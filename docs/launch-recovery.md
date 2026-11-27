@@ -55,6 +55,13 @@ inside tmux against a healthy bound session on a server with no attached tmux
 clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
 exact `tmux attach-session` command.
 
+A Rex binding records the Rex server generation. Rex restores tabs and panes
+after a server restart with new programs, so the restored tab is a different
+backend context and `amq launch` reports `foreign_binding`.
+`amq launch --launcher rex --rebind` starts a fresh generation; the operator
+closes the restored tab. Managed agents start with an empty `OSC7577_TOKEN`, so
+Rex program resume does not restart them outside AMQ.
+
 If an operator chooses to abandon recovery evidence, first inspect the exact
 target without mutation:
 
