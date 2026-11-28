@@ -286,8 +286,9 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 		return decision, nil
 	}
 	_, selected, unresolved := codexResumeSelection(args)
+	facts, _ := harness.ForExecutable(binaryPath)
 	daemonCandidate := selected && !unresolved ||
-		named.enabled && coopNamedModeFor(binaryPath) == coopNamedModeTUI && !agentArgsPreventAutoNameFor(binaryPath, args)
+		named.enabled && facts.Naming == harness.NamingTUI && !agentArgsPreventAutoName(facts, args)
 	if daemonCandidate {
 		daemonArgs := pinCodexResumeLaunchDir(binaryPath, args, wd, true, resumeChoice)
 		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true); err != nil {

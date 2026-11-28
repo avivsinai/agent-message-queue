@@ -13,6 +13,32 @@ lives in the narrowest scope that owns it.
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
 
+## Renamed harness executables
+
+A user can declare that a locally installed executable runs a known harness.
+Put the declaration in `~/.amq/harnesses.json` on the machine that runs it.
+
+```json
+{"aliases": {"work-agent": "pi"}}
+```
+
+Keys are executable basenames. Matching ignores case and one trailing
+`.exe`. Use letters, digits, dots, underscores, plus signs or hyphens. Paths,
+leading hyphens, built-in names (including `other` and `cursor`), and
+`amq-acp` are reserved or invalid. Values are the stable names `claude`,
+`codex`, `cursor`, `grok`, `pi`, or `agy`. A malformed file, an unknown
+target, or a duplicate key (including names that normalize alike) stops
+an unmanaged `coop exec` before its wake starts. A missing file uses the
+built-in table.
+
+Each new unmanaged launch reads this user file. The choice is restart-only
+for that seat. It supplies the harness for mailbox identity, session naming,
+resume-argument detection, and terminal behavior. When `amq-acp host` wraps
+a renamed executable, the inner program supplies identity and the wrapper
+owns the terminal. Managed launches derive identity from the launch ticket.
+To include sessions in a second data home on the board, configure the
+existing `usage.homes` entry separately.
+
 ## Settings precedence
 
 For a setting that has layers, the most specific layer that sets a key wins,

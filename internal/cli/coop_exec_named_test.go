@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // Regression: #949, every seat of a downstream CLI printed a manual
@@ -23,7 +25,7 @@ func TestCoopNamedUnknownCLIIsQuietByDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, stderr := captureOutput(t, func() error {
-			_, _, err := applyCoopNamedBeforeExecAt(named, "downstream-cli", nil, "s1/lead", time.Now(), nil)
+			_, _, err := applyCoopNamedBeforeExecAt(named, "downstream-cli", harness.Lookup(harness.Other), nil, "s1/lead", time.Now(), nil)
 			return err
 		})
 		if got := strings.Contains(stderr, "manually"); got != tc.wantReminder {

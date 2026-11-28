@@ -15,24 +15,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
 
-type coopNamedMode = harness.NamingMode
-
-const (
-	coopNamedModeArgv    = harness.NamingArgv
-	coopNamedModeTUI     = harness.NamingTUI
-	coopNamedModeUnknown = harness.NamingUnknown
-)
-
 // coopWakeHarness names the harness the wake types into, for its --harness:
 // the harness of the managed launch's provider when there is one, else the
 // binary's harness, or "other" for a program the table does not know, which
 // gets generic wake behavior instead of a guess from the handle.
-func coopWakeHarness(binary, managedProvider string) string {
+func coopWakeHarness(terminal harness.Facts, managedProvider string) string {
 	if managedProvider != "" {
 		return launch.HarnessForProvider(managedProvider)
 	}
-	facts, _ := harness.ForExecutable(binary)
-	return facts.Name
+	return terminal.Name
 }
 
 // managedInvocation names what a managed launch ticket runs, for the
@@ -63,29 +54,8 @@ func coopWakeInjectMode(requested, wakeHarness string) string {
 	return harness.Lookup(wakeHarness).WakeInjectMode
 }
 
-func coopNamedModeFor(binary string) coopNamedMode {
-	facts, _ := harness.ForExecutable(binary)
-	return facts.Naming
-}
-
-func agentArgsHasNameFlag(args []string) bool {
-	return launch.ArgsHaveNameFlag(args)
-}
-
-func agentArgsPreventAutoNameFor(cmdName string, args []string) bool {
-	facts, _ := harness.ForExecutable(cmdName)
-	return agentArgsHasNameFlag(args) || agentArgsHaveResume(args, facts.Resume)
-}
-
-func agentArgsHaveResume(args []string, syntax harness.ResumeSyntax) bool {
-	return launch.ArgsHaveResume(args, syntax)
-}
-
-func injectCoopNamedArgv(cmdName string, agentArgs []string, me string) []string {
-	if coopNamedModeFor(cmdName) != coopNamedModeArgv || agentArgsPreventAutoNameFor(cmdName, agentArgs) {
-		return agentArgs
-	}
-	return append([]string{"--name", me}, agentArgs...)
+func agentArgsPreventAutoName(facts harness.Facts, args []string) bool {
+	return launch.ArgsHaveNameFlag(args) || launch.ArgsHaveResume(args, facts.Resume)
 }
 
 func coopNamedSessionLabel(session, handle string) string {
@@ -569,6 +539,7 @@ func coopNamedUnknownReminder(me, binary string) string {
 func applyCoopNamedBeforeExecAt(
 	named coopNamedChoice,
 	cmdName string,
+	facts harness.Facts,
 	agentArgs []string,
 	name string,
 	execStart time.Time,
@@ -577,24 +548,24 @@ func applyCoopNamedBeforeExecAt(
 	if !named.enabled {
 		return agentArgs, nil, nil
 	}
-	if agentArgsPreventAutoNameFor(cmdName, agentArgs) {
+	if agentArgsPreventAutoName(facts, agentArgs) {
 		return agentArgs, nil, nil
 	}
-	switch coopNamedModeFor(cmdName) {
-	case coopNamedModeArgv:
-		return injectCoopNamedArgv(cmdName, agentArgs, name), nil, nil
-	case coopNamedModeTUI:
+	switch facts.Naming {
+	case harness.NamingArgv:
+		return append([]string{"--name", name}, agentArgs...), nil, nil
+	case harness.NamingTUI:
 		if !named.daemonless {
 			if args, done := startCodexOnNamedDaemonThread(cmdName, agentArgs, name, record); done {
 				return args, nil, nil
 			}
 		}
 		return agentArgs, func(root, handle string) {
-			if err := startCoopNamedTUIInjector(name, cmdName, root, handle, execStart); err != nil {
+			if err := startCoopNamedTUIInjector(name, cmdName, facts.Name, root, handle, execStart); err != nil {
 				_ = writeStderr("warning: coop named inject: %v\n", err)
 			}
 		}, nil
-	case coopNamedModeUnknown:
+	case harness.NamingUnknown:
 		// Default naming is best effort: an unknown CLI starts quietly. Only
 		// an explicit request is owed the manual step (7ja).
 		if named.explicit {

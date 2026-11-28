@@ -97,7 +97,7 @@ func TestRunCoopNamedTUISkipsNamedStoreAndConfirmsReadback(t *testing.T) {
 		return nil
 	}
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "feature/codex", "codex", "/tmp/project", time.Now(), nil)
+		return runCoopNamedTUI(reader, "feature/codex", "codex", "codex", "/tmp/project", time.Now(), nil)
 	})
 	if err != nil || injections != 0 || stderr != "" {
 		t.Fatalf("named store skip: err=%v injections=%d stderr=%q", err, injections, stderr)
@@ -107,7 +107,7 @@ func TestRunCoopNamedTUISkipsNamedStoreAndConfirmsReadback(t *testing.T) {
 	coopNamedTUIReadbackTimeout = time.Second
 	coopNamedReadbackSleep = func(time.Duration) {}
 	_, stderr, err = captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "feature/codex", "codex", "/tmp/project", time.Now(), nil)
+		return runCoopNamedTUI(reader, "feature/codex", "codex", "codex", "/tmp/project", time.Now(), nil)
 	})
 	if err != nil || injections != 1 || !strings.Contains(stderr, "named feature/codex") {
 		t.Fatalf("readback success: err=%v injections=%d stderr=%q", err, injections, stderr)
@@ -132,7 +132,7 @@ func TestCoopNamedSlashCommandStopsWhenADialogOpens(t *testing.T) {
 		checks++
 		return checks == 1
 	}
-	err := injectCoopNamedSlashCommand("s1/cur", "cursor-agent", inputFree)
+	err := injectCoopNamedSlashCommand("s1/cur", "cursor", inputFree)
 	if err == nil || len(written) != 1 || written[0] != "/rename s1/cur" {
 		t.Fatalf("err = %v, written = %q; want the command typed and no Enter after the dialog opened", err, written)
 	}
@@ -251,7 +251,7 @@ func TestRunCoopNamedTUIDoesNotAdoptLateConcurrentCursorChat(t *testing.T) {
 		return nil
 	}
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", cwd, start, nil)
+		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", "cursor", cwd, start, nil)
 	})
 	if err != nil || reader.lookups != 1 || !strings.Contains(stderr, "no new Cursor chat store candidate") {
 		t.Fatalf("named lookup: err=%v lookups=%d stderr=%q; want one scan and a manual reminder", err, reader.lookups, stderr)
@@ -271,7 +271,7 @@ func TestRunCoopNamedTUIRefusesConcurrentCursorChatsInConfiguredStore(t *testing
 		return nil
 	}
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", cwd, start, nil)
+		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", "cursor", cwd, start, nil)
 	})
 	if err != nil || !strings.Contains(stderr, "2 new Cursor chat store candidates are ambiguous") {
 		t.Fatalf("named lookup: err=%v stderr=%q; want ambiguity and a manual reminder", err, stderr)

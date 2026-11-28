@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
@@ -44,6 +46,50 @@ func TestCoopExecRecordsTheHarnessItStarts(t *testing.T) {
 	reg := roster.ClassifyAt(roster.For(root, ""), root, "reviewer")
 	if reg.Status != registrationObserved {
 		t.Fatalf("reviewer registration = %q, want observed", reg.Status)
+	}
+}
+
+// A renamed Pi build was published as Other (agent-message-queue-yuef).
+func TestCoopExecRunsTheDeclaredAlias(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	userDir := filepath.Join(home, ".amq")
+	if err := os.Mkdir(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "harnesses.json"), []byte(`{"aliases":{"work-agent":"pi"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "WORK-AGENT.exe")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(secureTempDirForTest(t), "queue")
+	sentinel := errors.New("exec sentinel")
+	old := coopExecProcess
+	var actualPath string
+	var actualArgv []string
+	coopExecProcess = func(path string, argv, _ []string) error {
+		actualPath, actualArgv = path, argv
+		return sentinel
+	}
+	t.Cleanup(func() { coopExecProcess = old })
+	_, stderr := captureOutput(t, func() error {
+		err := runCoopExec([]string{"--root", root, "--me", "reviewer", "--no-wake", "--named", bin, "--", "--name", "user-selected", "a b"})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("exec: %v", err)
+		}
+		return nil
+	})
+	record, err := agentidentity.Read(root, "reviewer")
+	if err != nil || record.Harness != "pi" || record.UserAlias != "WORK-AGENT.exe" {
+		t.Fatalf("alias identity = %+v, err=%v", record, err)
+	}
+	if actualPath != bin || !slices.Equal(actualArgv, []string{bin, "--name", "user-selected", "a b"}) {
+		t.Fatalf("exec path=%q argv=%q", actualPath, actualArgv)
+	}
+	if strings.Count(stderr, "WORK-AGENT.exe runs as harness pi (user alias)") != 1 {
+		t.Fatalf("missing or duplicate alias notice: %q", stderr)
 	}
 }
 

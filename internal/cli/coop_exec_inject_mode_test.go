@@ -5,6 +5,8 @@ package cli
 import (
 	"slices"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // Bead agent-message-queue-vd4.5 (surface audit defect 4): the wake picked
@@ -33,7 +35,8 @@ func TestCoopWakeTypesByHarnessNotHandle(t *testing.T) {
 		{"reviewer", "/usr/bin/sandbox-wrapper", "claude", wakeInjectModeAuto, wakeInjectModeRaw, "claude", "", true},
 		{"reviewer", "/usr/bin/sandbox-wrapper", "cursor-agent", wakeInjectModeAuto, wakeInjectModePaste, "cursor", "", false},
 	} {
-		wakeHarness := coopWakeHarness(tc.binary, tc.managedProvider)
+		terminal, _ := harness.ForExecutable(tc.binary)
+		wakeHarness := coopWakeHarness(terminal, tc.managedProvider)
 		args := buildCoopWakeArgs(tc.me, "/q", coopWakeInjectMode(tc.requested, wakeHarness), wakeHarness, "", nil, "")
 		mode, harnessFlag := slices.Index(args, "--inject-mode"), slices.Index(args, "--harness")
 		if mode < 0 || harnessFlag < 0 || args[mode+1] != tc.mode || args[harnessFlag+1] != tc.harness {

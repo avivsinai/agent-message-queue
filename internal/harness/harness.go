@@ -172,8 +172,9 @@ const acpHost = "amq-acp"
 // Invocation is what one argv runs: the harness that does the work and the
 // wrapper executable in front of it, if any.
 type Invocation struct {
-	Harness string
-	Wrapper string
+	UserAlias string
+	Harness   string
+	Wrapper   string
 }
 
 // ResolveInvocation names the harness behind executable and its arguments.
@@ -181,10 +182,16 @@ type Invocation struct {
 // other wrapper form names the harness Other rather than searching argument
 // text for a recognizable name. The terminal behavior of a wrapped
 // invocation is the wrapper's, which ForExecutable reports.
-func ResolveInvocation(executable string, args []string) Invocation {
+func (a Aliases) ResolveInvocation(executable string, args []string) Invocation {
+	classify := func(binary, wrapper string) Invocation {
+		if target, ok := a[executableName(binary)]; ok {
+			return Invocation{Harness: target, Wrapper: wrapper, UserAlias: filepath.Base(binary)}
+		}
+		facts, _ := ForExecutable(binary)
+		return Invocation{Harness: facts.Name, Wrapper: wrapper}
+	}
 	if executableName(executable) != acpHost {
-		facts, _ := ForExecutable(executable)
-		return Invocation{Harness: facts.Name}
+		return classify(executable, "")
 	}
 	inv := Invocation{Harness: Other, Wrapper: acpHost}
 	if len(args) == 0 || args[0] != "host" {
@@ -195,17 +202,14 @@ func ResolveInvocation(executable string, args []string) Invocation {
 		switch {
 		case arg == "--":
 			if i+1 < len(args) {
-				facts, _ := ForExecutable(args[i+1])
-				inv.Harness = facts.Name
+				return classify(args[i+1], acpHost)
 			}
 			return inv
 		case arg == "--cwd" || arg == "-cwd" || arg == "--protocol" || arg == "-protocol":
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
-			facts, _ := ForExecutable(arg)
-			inv.Harness = facts.Name
-			return inv
+			return classify(arg, acpHost)
 		}
 	}
 	return inv
