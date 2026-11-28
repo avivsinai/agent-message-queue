@@ -18,8 +18,8 @@ func TestEpicWithChildrenStaysOffFlow(t *testing.T) {
 		alias := "beads:/work/.beads:" + id
 		fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: Ref{Kind: RefBead, ID: id},
 			Title: id, State: state, Structural: true,
-			Owner:    Owner{Kind: OwnerAgent, Handle: "worker"},
-			Reason:   Reason{Field: "status", Since: now.Add(-time.Hour)},
+			Owner:     Owner{Kind: OwnerAgent, Handle: "worker"},
+			Reason:    Reason{Field: "status", Since: now.Add(-time.Hour)},
 			Relations: relations}
 		if epic {
 			fact.Evidence = []Evidence{{Field: "issue_type", Value: "epic", At: now.Add(-time.Hour)}}

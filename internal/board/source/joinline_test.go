@@ -74,7 +74,6 @@ func TestBeadJoinLineIsTheWholeLine(t *testing.T) {
 	}
 }
 
-
 // Two pull requests that name the same bead BOTH join (bead
 // agent-message-queue-sfci ruling D): a fix and its follow-up are one
 // piece of work. Two beads claiming one PR stays refused (design 4.3):
