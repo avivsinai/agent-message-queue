@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -55,57 +56,15 @@ func openExistingWakeAgentDir(root, me string) (*wakeAgentDir, error) {
 }
 
 func openWakeDirectory(path, label string) (*wakeAgentDir, error) {
-	before, err := os.Lstat(path)
+	file, err := ownedfile.OpenDirectory(path, label)
 	if err != nil {
-		return nil, fmt.Errorf("stat %s %s: %w", label, path, err)
-	}
-	if err := validateWakeDirectory(label, path, before); err != nil {
 		return nil, err
-	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open %s %s: %w", label, path, err)
-	}
-	file := os.NewFile(uintptr(fd), path)
-	opened, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("stat opened %s %s: %w", label, path, err)
-	}
-	if err := validateWakeDirectory(label, path, opened); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	after, err := os.Lstat(path)
-	if err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("re-stat %s %s: %w", label, path, err)
-	}
-	if err := validateWakeDirectory(label, path, after); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	// Directory ctime changes for ordinary child creates/removes. Device+inode
-	// identity is the stable capability boundary here; the metadata files inside
-	// it retain the stricter ctime-aware generation checks.
-	if !os.SameFile(before, opened) || !os.SameFile(opened, after) {
-		_ = file.Close()
-		return nil, newWakeSnapshotReadChangedError(
-			fmt.Errorf("%s %s changed while opening", label, path),
-		)
 	}
 	return &wakeAgentDir{path: path, file: file}, nil
 }
 
 func validateWakeAgentDir(path string, info os.FileInfo) error {
-	return validateWakeDirectory("wake agent directory", path, info)
-}
-
-func validateWakeDirectory(label, path string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("%s %s must be a directory, not a symlink", label, path)
-	}
-	return validateWakeTargetPathOwnership(label, path, info)
+	return ownedfile.ValidateDirectory("wake agent directory", path, info)
 }
 
 func (d *wakeAgentDir) withFD(fn func(int) error) error {

@@ -38,6 +38,7 @@ func managedInvocation(ticket launch.ExecutionTicket) harness.Invocation {
 		inv.Wrapper = harness.WrapperName(ticket.Wrapper.Executable)
 		providerIndex = len(ticket.Wrapper.Args) + 1
 	}
+	inv.UserAlias = ticket.PiAlias()
 	if inv.Harness == harness.Other && providerIndex < len(ticket.TargetArgv) {
 		facts, _ := harness.ForExecutable(ticket.TargetArgv[providerIndex])
 		inv.Harness = facts.Name

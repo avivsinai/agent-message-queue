@@ -192,3 +192,18 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 A daemon seat's settings have two carriers. The Codex terminal takes `--model <value>` and `--no-alt-screen` in its arguments. It refuses permission settings on a daemon resume, so AMQ sets `--sandbox`, `--ask-for-approval`, `-c approvals_reviewer=...` and `-c model_reasoning_effort=...` on the thread, in the request that starts or resumes it, and refuses the seat when the daemon's answer does not hold them: `codex daemon thread <id> does not hold the seat's pins (<setting>: want <value>, daemon has <value>)`. The execution ticket keeps the settings in their order, followed by the thread ID and any initial prompt; the terminal is started without the ones the thread carries.
 
 `-c sandbox_workspace_write.network_access=...` and `-c sandbox_workspace_write.writable_roots=[]` are decided by the daemon's own configuration. A seat that pins one runs on the daemon only when that configuration already has the same value; otherwise it keeps the embedded path and says why. `--search`, the mailbox writable root, wrappers, environment overlays and bypass options also keep the embedded path. AMQ does not alter saved Codex configuration, and it does not read the thread's settings again after the terminal attaches: the owner can change them there.
+
+## Renamed Pi executables
+
+For a user-declared Pi executable, AMQ passes an exact session ID at launch.
+The seat’s wake gives the Pi bridge 30 seconds after dispatch to report it.
+Only a heartbeat from the launched process or a verified descendant can
+confirm the ID. Commands printed for later execution begin this check when
+they run. Stock Pi uses its existing version and flag checks.
+
+A different reported ID or an expired confirmation makes the conversation
+stale. With the wake disabled, the conversation stays pending. The seat can
+run in either case. A subsequent resume exits 6 and shows the requested ID
+and the reported ID or `none reported`. Enable the bridge and wake for
+confirmation on the next explicit fresh launch. Use `--fresh` to start a new
+conversation, or `--allow-fresh-fallback` to permit one for a stale seat.

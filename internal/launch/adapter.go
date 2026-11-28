@@ -49,6 +49,26 @@ func ProviderForExecutable(executable string) string {
 	return ""
 }
 
+// ManagedProvider resolves the adapter for a launch input. Only Pi can verify
+// a user-declared executable by observing its live conversation at dispatch.
+func ManagedProvider(executable string) (string, error) {
+	if provider := ProviderForExecutable(executable); provider != "" {
+		return provider, nil
+	}
+	key, err := harness.AliasKey(filepath.Base(executable))
+	if err != nil {
+		return "", nil
+	}
+	aliases, err := harness.UserAliases()
+	if err != nil {
+		return "", err
+	}
+	if aliases[key] == harness.Pi {
+		return PiProvider, nil
+	}
+	return "", nil
+}
+
 // HarnessForProvider returns the harness name of a provider name, or
 // harness.Other for a provider no built-in adapter serves.
 func HarnessForProvider(provider string) string {
@@ -257,7 +277,10 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	if executable == "" || strings.TrimSpace(executable) != executable || strings.ContainsRune(executable, 0) {
 		return "", fmt.Errorf("executable is invalid")
 	}
-	provider := ProviderForExecutable(executable)
+	provider, err := ManagedProvider(executable)
+	if err != nil {
+		return "", err
+	}
 	var envRules map[string]valueRule
 	var argRules map[string]argumentRule
 	var bypassAllowed map[string]struct{}
@@ -543,8 +566,14 @@ func resolveExternalExecutable(executable, projectRoot, label string, matchProvi
 	if err != nil {
 		return "", fmt.Errorf("resolve %s executable: %w", provider, err)
 	}
-	if matchProvider && ProviderForExecutable(executable) != provider {
-		return "", fmt.Errorf("adapter %s cannot execute %q", provider, resolvedExecutable)
+	if matchProvider {
+		selected, err := ManagedProvider(executable)
+		if err != nil {
+			return "", err
+		}
+		if selected != provider {
+			return "", fmt.Errorf("adapter %s cannot execute %q", provider, resolvedExecutable)
+		}
 	}
 	if strings.TrimSpace(projectRoot) == "" {
 		return "", fmt.Errorf("project root is required for executable validation")

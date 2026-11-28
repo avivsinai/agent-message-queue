@@ -781,6 +781,9 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			ticket.ProviderProcess = &provider
 		})
 	case AdapterModeMint:
+		if ticket.PiAlias() != "" {
+			return dispatchPiAlias(root, lease, ticket)
+		}
 		if ticket.State == ExecutionPending {
 			ticket, err = CompareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted")
 			if err != nil {
@@ -797,19 +800,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			if record.LaunchNonce != nonce || !validUUID(ticket.ConversationID) {
 				return ticket, fmt.Errorf("pending conversation does not match execution generation")
 			}
-			// A mint ticket without a backend identity keeps the commands
-			// identity.
-			backend, profile := ticket.Backend, ticket.Profile
-			if backend == "" {
-				backend, profile = CommandsBackendName, CommandsProfile().Identity()
-			}
-			record.State = CaptureReady
-			record.Identity = ConversationIdentity{Provider: ticket.Provider, ID: ticket.ConversationID}
-			record.ExecutionEvidence = &ConversationExecutionEvidence{
-				Backend: backend, Profile: profile, Outcome: OutcomeCreated,
-				LaunchNonce: nonce, ConversationID: ticket.ConversationID,
-			}
-			record.Reason = ""
+			markMintReady(&record, ticket)
 			if err := WriteConversation(root, lease, record); err != nil {
 				return ticket, err
 			}
@@ -832,6 +823,23 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	default:
 		return ticket, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
 	}
+}
+
+func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
+	// A mint ticket without a backend identity keeps the commands
+	// identity.
+	backend, profile := ticket.Backend, ticket.Profile
+	if backend == "" {
+		backend, profile = CommandsBackendName, CommandsProfile().Identity()
+	}
+	record.State = CaptureReady
+	record.Identity = ConversationIdentity{Provider: ticket.Provider, ID: ticket.ConversationID}
+	record.ExecutionEvidence = &ConversationExecutionEvidence{
+		Backend: backend, Profile: profile, Outcome: OutcomeCreated,
+		LaunchNonce: ticket.LaunchNonce, ConversationID: ticket.ConversationID,
+	}
+	record.Reason = ""
+	record.PiSession = nil
 }
 
 func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error) (ExecutionTicket, error) {
@@ -1244,14 +1252,15 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 		if loadErr != nil {
 			return loadErr
 		}
-		if record.State == CaptureReady && record.LaunchNonce == nonce && record.ExecutionEvidence != nil && record.ExecutionEvidence.LaunchNonce == nonce {
+		if record.LaunchNonce == nonce && (record.PiSession != nil || (record.State == CaptureReady && record.ExecutionEvidence != nil && record.ExecutionEvidence.LaunchNonce == nonce)) {
+			record.PiSession = nil
 			record.State, record.Identity, record.ExecutionEvidence, record.EvidenceRefs = CapturePending, ConversationIdentity{}, nil, nil
 			record.Reason = CaptureReason("spawn_failed")
 			if err := WriteConversation(root, lease, record); err != nil {
 				return err
 			}
 		}
-		_, err = CompareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed")
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) { ticket.ProviderProcess = nil })
 		return err
 	}
 	if ticket.Mode == AdapterModeUnsupported {
