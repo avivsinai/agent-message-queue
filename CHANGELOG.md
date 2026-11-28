@@ -8,6 +8,16 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.176.0](https://github.com/avivsinai/agent-message-queue/compare/v0.175.0...v0.176.0) (2026-11-28)
+
+
+### Features
+
+* **board:** cost says its uncertainty once, Requests are short, five views are gone ([#1692](https://github.com/avivsinai/agent-message-queue/issues/1692)) ([c278b6d](https://github.com/avivsinai/agent-message-queue/commit/c278b6d5cac5769724d1c202bb38ffc9f5ede42d))
+* **board:** everything that waits on the owner is in the Inbox and counted once ([#1681](https://github.com/avivsinai/agent-message-queue/issues/1681)) ([88cf49a](https://github.com/avivsinai/agent-message-queue/commit/88cf49ababfb6afc673ac4cf5585260208deaeb5))
+* **board:** retro says how long work waited on the owner ([#1693](https://github.com/avivsinai/agent-message-queue/issues/1693)) ([a0b2270](https://github.com/avivsinai/agent-message-queue/commit/a0b2270044c05c17c4cd9ccf27552ad1cd3d489f))
+* **launch:** amq launch resumes retained dead tmux seats in their panes ([#1691](https://github.com/avivsinai/agent-message-queue/issues/1691)) ([f6215c8](https://github.com/avivsinai/agent-message-queue/commit/f6215c829b823d885b201158a0f04e171f9876e6))
+
 ## [0.175.0](https://github.com/avivsinai/agent-message-queue/compare/v0.174.0...v0.175.0) (2026-11-28)
 
 
