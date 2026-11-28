@@ -151,3 +151,156 @@ func withPRBody(t *testing.T, number int, body string) string {
 	}
 	return string(out)
 }
+
+// The stage reads ALL members of the group (review P1-A): a PR joined by
+// its Bead: line is a member, so an open one holds the card In review
+// whatever the bead says, and a merged one with the bead still active is
+// Shipped. The rows run the real path: source items through Build and
+// placement, never a hand-set stage.
+func TestGitHubTrailerJoinedPRSetsTheStage(t *testing.T) {
+	t.Run("open PR by trailer holds the card In review", func(t *testing.T) {
+		cards := trailerBoard(t)
+		c := cards["bead:demo-g1"]
+		if c.ID == "" || len(c.Items) != 2 {
+			t.Fatalf("demo-g1 card = %+v, want the bead and its trailer PR", c)
+		}
+		if c.Stage != board.StageInReview {
+			t.Errorf("stage = %v, want In review: an open PR is not shipped work", c.Stage)
+		}
+	})
+	t.Run("merged PR by trailer ships the active bead's card", func(t *testing.T) {
+		r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
+			"gh api graphql": func(string) string {
+				// The open alias drops #15 (states: OPEN); the merged
+				// alias gains it, as GitHub returns it.
+				return moveToMerged(t, "github-trailer.json", 15, "2026-10-22T11:00:00Z")
+			},
+		}}
+		m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
+		c := cardsByRef(m)["bead:demo-g1"]
+		if c.ID == "" || len(c.Items) != 2 {
+			t.Fatalf("demo-g1 card = %+v, want the bead and its trailer PR", c)
+		}
+		if c.Stage != board.StageShipped {
+			t.Errorf("stage = %v, want Shipped: the merged PR proves the work shipped", c.Stage)
+		}
+	})
+	t.Run("closed bead with an open trailer PR stays In review", func(t *testing.T) {
+		r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
+			"bd --readonly --sandbox list --json --all --limit 0": func(string) string {
+				return withBeadStatus(t, "demo-g1", "closed")
+			},
+		}}
+		m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
+		// The closed bead moves to Historical; the joined card keeps its
+		// id and the open PR holds In review.
+		c := cardsByRef(m)["bead:demo-g1"]
+		if c.ID == "" {
+			c = cardsByRef(m)["forge:github.com/octo-org/demo#15"]
+		}
+		if c.ID == "" || len(c.Items) != 2 {
+			t.Fatalf("demo-g1 card = %+v, want the bead and its trailer PR", c)
+		}
+		if c.Stage != board.StageInReview {
+			t.Errorf("stage = %v, want In review: the PR is open, the fact line must not contradict the stage", c.Stage)
+		}
+	})
+	t.Run("merged PR joined by external_ref ships the active bead's card", func(t *testing.T) {
+		r := fakeRunner{t: t, outputs: githubOutputs(), edit: map[string]func(string) string{
+			"gh api graphql": func(string) string {
+				return moveToMerged(t, "github-graphql.json", 15, "2026-10-22T11:00:00Z")
+			},
+		}}
+		m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
+		c := cardsByRef(m)["bead:demo-g1"]
+		if c.ID == "" || len(c.Items) != 2 {
+			t.Fatalf("demo-g1 card = %+v, want the bead and its external_ref PR", c)
+		}
+		if c.Stage != board.StageShipped {
+			t.Errorf("stage = %v, want Shipped: the merged PR proves the work shipped", c.Stage)
+		}
+	})
+}
+
+// moveToMergedFile moves one pull request from the open list to the merged
+// list in a captured GraphQL payload, as GitHub's states split returns it.
+func moveToMerged(t *testing.T, file string, number int, mergedAt string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	data := top["data"].(map[string]any)
+	r0 := data["r0"].(map[string]any)
+	open := r0["pullRequests"].(map[string]any)["nodes"].([]any)
+	var kept []any
+	var moved map[string]any
+	for _, n := range open {
+		node := n.(map[string]any)
+		if int(node["number"].(float64)) == number {
+			node["mergedAt"] = mergedAt
+			delete(node, "reviewDecision")
+			delete(node, "reviewRequests")
+			moved = node
+			continue
+		}
+		kept = append(kept, node)
+	}
+	if moved == nil {
+		t.Fatalf("PR %d not in the open list", number)
+	}
+	r0["pullRequests"].(map[string]any)["nodes"] = kept
+	if _, ok := r0["merged"]; !ok {
+		r0["merged"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}, "totalCount": 0, "nodes": []any{}}
+	}
+	mergedList := r0["merged"].(map[string]any)["nodes"].([]any)
+	r0["merged"].(map[string]any)["nodes"] = append(mergedList, map[string]any{
+		"number":      moved["number"],
+		"title":       moved["title"],
+		"body":        moved["body"],
+		"url":         moved["url"],
+		"headRefName": moved["headRefName"],
+		"createdAt":   moved["createdAt"],
+		"updatedAt":   moved["updatedAt"],
+		"mergedAt":    mergedAt,
+		"author":      moved["author"],
+	})
+	out, err := json.Marshal(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// withBeadStatus rewrites one bead's status in the captured bd list.
+func withBeadStatus(t *testing.T, id, status string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "bd-list-trailer.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row["id"] == id {
+			row["status"] = status
+		}
+	}
+	out, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func trailerBoardEdit(t *testing.T, r fakeRunner) map[string]board.Card {
+	t.Helper()
+	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
+	return cardsByRef(m)
+}

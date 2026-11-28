@@ -87,16 +87,20 @@ type StageView struct {
 const shippedShown = 12
 
 // flowStage is the stage table, first match wins. fact is the card's
-// authority fact; linked are the forge items that are the same work (for a
-// forge-only card, the item itself). It reports false when the card is not
-// on Flow: finished work with no recorded close time inside the window and
-// no open pull request. The time is the deciding fact's since; zero means
-// unknown.
+// authority fact; linked are the card's other members, however each joined
+// (a relation, a Bead: body line, an external_ref). The stage reads ALL
+// members of the group: an open pull request holds the card In review
+// whatever the bead says (work that is not merged is not shipped); with no
+// open PR and at least one merged PR the card is Shipped; otherwise the
+// bead's own stage. It reports false when the card is not on Flow:
+// finished work with no recorded close time inside the window and no open
+// pull request. The time is the deciding fact's since; zero means unknown.
 func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Time, bool) {
 	var review, draft *Item
 	var shipped time.Time
-	for i := range linked {
-		it := &linked[i]
+	members := append([]Item{fact}, linked...)
+	for i := range members {
+		it := &members[i]
 		if it.State == StateDone {
 			if t := closeTime(*it); !t.IsZero() && !t.Before(shippedAfter) && t.After(shipped) {
 				shipped = t
@@ -113,28 +117,44 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Ti
 			draft = it
 		}
 	}
-	if fact.State == StateDone {
-		if t := closeTime(fact); !t.IsZero() && !t.Before(shippedAfter) && t.After(shipped) {
-			shipped = t
-		}
-	}
 	switch {
 	case review != nil:
 		return StageInReview, review.Reason.Since, true
-	case fact.State == StateBlocked:
-		return StageBlocked, fact.Reason.Since, true
-	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
-		return StageInProgress, fact.Reason.Since, true
 	case draft != nil:
 		return StageInProgress, draft.Reason.Since, true
 	case !shipped.IsZero():
 		return StageShipped, shipped, true
+	case fact.State == StateBlocked:
+		return StageBlocked, fact.Reason.Since, true
+	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
+		return StageInProgress, fact.Reason.Since, true
 	case fact.State == StateDone:
 		return "", time.Time{}, false
 	case fact.State == StateQueued:
 		return StageReady, fact.Reason.Since, true
 	}
 	return StageBacklog, fact.Reason.Since, true
+}
+
+// itemsHave reports whether items already holds ref; refsHave the same for
+// a ref slice. A member can reach a card twice (a relation on the fact and
+// its own claim); the card lists it once.
+func itemsHave(items []Item, ref Ref) bool {
+	for _, it := range items {
+		if it.Ref == ref {
+			return true
+		}
+	}
+	return false
+}
+
+func refsHave(refs []Ref, ref Ref) bool {
+	for _, r := range refs {
+		if r == ref {
+			return true
+		}
+	}
+	return false
 }
 
 // openedAt is when the first open pull request among items was created, or
@@ -285,6 +305,15 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 				linked = append(linked, f)
 			}
 		}
+		// Every card item beyond the authority fact is a member however it
+		// joined (a relation on the fact, a Bead: body line of its own).
+		// The same member can appear twice when both hold; dedup by ref.
+		for _, it := range c.Items[1:] {
+			if !seen[it.Ref] {
+				seen[it.Ref] = true
+				linked = append(linked, it)
+			}
+		}
 		sort.Slice(linked, func(i, j int) bool { return linked[i].Ref.ID < linked[j].Ref.ID })
 		stage, since, ok := flowStage(fact, linked, shippedAfter)
 		if !ok {
@@ -292,8 +321,12 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		for _, f := range linked {
 			claimed[f.Ref] = true
-			c.Items = append(c.Items, f)
-			c.Refs = append(c.Refs, f.Ref)
+			if f.Ref != fact.Ref && !itemsHave(c.Items, f.Ref) {
+				c.Items = append(c.Items, f)
+			}
+			if !refsHave(c.Refs, f.Ref) {
+				c.Refs = append(c.Refs, f.Ref)
+			}
 			if ForgeType(f) == ForgePullRequest {
 				if a, ok := OpenPR(f.Ref); ok {
 					c.Actions = append(c.Actions, a)
