@@ -293,6 +293,13 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			return
 		}
 		fact := c.Items[0]
+		// An epic that has children is not a card on Flow (bead
+		// agent-message-queue-sfci ruling E; RATIFIED: epics are not
+		// cards); its children carry "Part of". An epic with no children is
+		// a card like any task.
+		if isEpicCard(*c) && epicHasChildren(m, c.Items[0].Ref) {
+			return
+		}
 		var linked []Item
 		seen := map[Ref]bool{}
 		for _, it := range c.Items {
@@ -509,6 +516,30 @@ func attachEpics(m *Model) {
 	}
 	attach(m.Historical)
 	attach(m.Forge)
+}
+
+// isEpicCard says whether the card's authority bead is an epic issue.
+func isEpicCard(c Card) bool {
+	return isEpic(c)
+}
+
+// epicHasChildren says whether any card's bead names ref as its parent.
+func epicHasChildren(m *Model, epic Ref) bool {
+	for i := range m.Columns {
+		for _, c := range m.Columns[i].Cards {
+			for _, it := range c.Items {
+				if it.Ref.Kind != RefBead {
+					continue
+				}
+				for _, r := range it.Relations {
+					if r.Kind == RelationRelated && r.Basis == "parent-child" && r.To == epic {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // cardFlags says who must act next: Needs you when an open item of the card
