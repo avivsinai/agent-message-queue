@@ -193,8 +193,10 @@ type Card struct {
 // EpicRef names one epic: its bead id, title, and how many of its child
 // beads in the snapshot are done.
 type EpicRef struct {
-	ID, Title string
-	Done, Of  int
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Done  int    `json:"done"`
+	Of    int    `json:"of"`
 }
 
 // RosterSession is one session's agents. Quiet agents are folded.
