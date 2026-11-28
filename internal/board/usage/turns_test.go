@@ -1,0 +1,181 @@
+package usage
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+)
+
+// Each harness reader turns a typed prompt into one prompt event with a
+// class, and a turn is that prompt plus its responses: a transcript with an
+// owner prompt, two responses, a doorbell prompt and three responses reads
+// as one owner turn with the cost of the two and one doorbell turn with the
+// cost of the three. Rows that are not typed prompts (tool results, system
+// notes, injected context) name no prompt and no turn.
+func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
+	const (
+		ownerAt    = "2026-10-22T10:00:00.000Z"
+		doorbellAt = "2026-10-22T10:30:00.000Z"
+	)
+	doorbell := ": AMQ doorbell run amq drain --for-turn then act on actionable mail"
+	legacy := ": AMQ doorbell run amq drain --include-body then act on it"
+
+	claudeHome := t.TempDir()
+	// Two owner prompts, one doorbell. The second response of the owner
+	// turn carries the price of both; the doorbell turn's three responses
+	// carry theirs.
+	claudeUser := func(at, text string) string {
+		return `{"type":"user","timestamp":"` + at + `","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"content":"` + text + `"}}`
+	}
+	claudeAssistant := func(at, id, cost string) string {
+		return `{"type":"assistant","timestamp":"` + at + `","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"id":"` + id + `","model":"claude-sonnet-5-5","usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1,"costUSD":` + cost + `}}}`
+	}
+	_ = legacy
+	writeFile(t, claudeHome+"/projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl",
+		claudeUser(ownerAt, "check the floor"),
+		claudeAssistant("2026-10-22T10:01:00.000Z", "msg_a", "0.10"),
+		claudeAssistant("2026-10-22T10:02:00.000Z", "msg_b", "0.30"),
+		claudeUser(doorbellAt, doorbell),
+		claudeAssistant("2026-10-22T10:31:00.000Z", "msg_c", "1.00"),
+		claudeAssistant("2026-10-22T10:32:00.000Z", "msg_d", "0.20"),
+		claudeAssistant("2026-10-22T10:33:00.000Z", "msg_e", "0.30"),
+		// Not prompts: a tool result row and a system note.
+		`{"type":"user","timestamp":"2026-10-22T10:05:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"ok"}]}}`,
+		claudeUser("2026-10-22T10:06:00.000Z", "<task-notification>done</task-notification>"),
+	)
+
+	codexHome := t.TempDir()
+	codexUser := func(at, text string) string {
+		return `{"timestamp":"` + at + `","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}`
+	}
+	codexToken := func(at string, total int) string {
+		return `{"timestamp":"` + at + `","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":` + fmt.Sprint(total) + `,"cached_input_tokens":0,"output_tokens":0,"total_tokens":` + fmt.Sprint(total) + `},"last_token_usage":{"input_tokens":` + fmt.Sprint(total/2) + `,"cached_input_tokens":0,"output_tokens":0,"total_tokens":` + fmt.Sprint(total/2) + `}}}}`
+	}
+	writeFile(t, codexHome+"/sessions/2026/10/22/rollout-2026-10-22T09-00-00-cccccccc-0000-4000-8000-000000000003.jsonl",
+		`{"timestamp":"2026-10-22T09:00:00.000Z","type":"session_meta","payload":{"id":"cccccccc-0000-4000-8000-000000000003","cwd":"/work/demo","cli_version":"0.163.0","source":"cli"}}`,
+		`{"timestamp":"2026-10-22T09:00:01.000Z","type":"turn_context","payload":{"model":"gpt-6.1-terra"}}`,
+		codexUser(ownerAt, "check the floor"),
+		// The first total is the baseline the deltas rise from, and the
+		// reader counts the baseline into the turn that holds it: the
+		// owner turn's spend is the first 200 input tokens and the
+		// doorbell turn's the last rise of 100.
+		codexToken("2026-10-22T10:05:00.000Z", 100),
+		codexToken("2026-10-22T10:20:00.000Z", 200),
+		codexUser(doorbellAt, doorbell),
+		codexToken("2026-10-22T10:35:00.000Z", 300),
+		// Not a prompt: the CLI's environment context row.
+		codexUser("2026-10-22T09:01:00.000Z", "# AGENTS.md instructions for /work/demo"),
+	)
+
+	piHome := t.TempDir()
+	piUser := func(at, text string) string {
+		return `{"type":"message","timestamp":"` + at + `","message":{"role":"user","content":[{"type":"text","text":"` + text + `"}]}}`
+	}
+	piAssistant := func(id, at string, in, out int) string {
+		return `{"type":"message","id":"` + id + `","timestamp":"` + at + `","message":{"role":"assistant","model":"gpt-6.1-terra","usage":{"input":` + itoa(in) + `,"output":` + itoa(out) + `,"cacheRead":0,"cacheWrite":0}}}`
+	}
+	writeFile(t, piHome+"/agent/sessions/--work-demo--/2026-10-22T09-30-00-000Z_eeeeeeee-0000-4000-8000-000000000005.jsonl",
+		`{"type":"session","version":3,"id":"eeeeeeee-0000-4000-8000-000000000005","timestamp":"2026-10-22T09:30:00.000Z","cwd":"/work/demo"}`,
+		piUser(ownerAt, "check the floor"),
+		piAssistant("a1b2c3d4", "2026-10-22T10:10:00.000Z", 100, 50),
+		piUser(doorbellAt, doorbell),
+		piAssistant("b5c6d7e8", "2026-10-22T10:40:00.000Z", 10, 5),
+	)
+
+	wantSince, _ := time.Parse(time.RFC3339, ownerAt)
+	for _, tc := range []struct {
+		name      string
+		harness   string
+		home      string
+		turns     int
+		ownerGot  int
+		doorGot   int
+		doorCost  float64
+		ownerCost float64
+	}{
+		// Each assistant event prices (1 input*2 + 1 output*10)/1e6 =
+		// 0.000012: the doorbell turn's three cost 0.000036, the
+		// owner turn's two 0.000024.
+		{"claude", Claude, claudeHome, 2, 1, 1, 0.000036, 0.000024},
+		// The doorbell turn's rise is 100 uncached input tokens and
+		// the owner turn's 100: each prices 0.0001 at the shipped table.
+		{"codex", Codex, codexHome, 2, 1, 1, 0.0001, 0.0002},
+		{"pi", Pi, piHome, 2, 1, 1, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := Read(Config{Homes: map[string][]string{tc.harness: {tc.home}}, Prices: shipped}, testNow, demoRoots, nil)
+			a := rep.Accounts[0]
+			if len(a.Sessions) != 1 {
+				t.Fatalf("sessions = %d, want 1", len(a.Sessions))
+			}
+			s := a.Sessions[0]
+			tr := s.Turns(testNow.Add(-span))
+			if tr == nil {
+				t.Fatal("no turns read from a transcript with typed prompts")
+			}
+			if !tr.From.Equal(wantSince) {
+				t.Fatalf("prompts_since = %v, want %v", tr.From, wantSince)
+			}
+			if tr.Owner.Turns != tc.ownerGot || tr.Doorbell.Turns != tc.doorGot {
+				t.Fatalf("owner/doorbell turns = %d/%d, want %d/%d", tr.Owner.Turns, tr.Doorbell.Turns, tc.ownerGot, tc.doorGot)
+			}
+			if tc.harness == Pi {
+				return // pi costs come from its own cost field; the fixture has none
+			}
+			if tr.Doorbell.Cost == nil || *tr.Doorbell.Cost != tc.doorCost {
+				t.Fatalf("doorbell cost = %v, want %v", tr.Doorbell.Cost, tc.doorCost)
+			}
+			if tr.Owner.Cost == nil || *tr.Owner.Cost != tc.ownerCost {
+				t.Fatalf("owner cost = %v, want %v", tr.Owner.Cost, tc.ownerCost)
+			}
+		})
+	}
+}
+
+// A line that only contains the doorbell's words is not a doorbell: the
+// matcher takes a line the wake typed, exact or as a queued prefix.
+func TestWakePromptMatcherTakesOnlyTheWakeLine(t *testing.T) {
+	yes := []string{
+		": AMQ doorbell run amq drain --for-turn then act on actionable mail",
+		": AMQ doorbell run amq drain --include-body then act on it",
+		"  : AMQ doorbell run amq drain --include-body then act on it  ",
+		"AMQ messages may be pending; run amq drain --include-body",
+	}
+	no := []string{
+		"",
+		"check the floor",
+		"as I said about the \"AMQ doorbell run amq drain --include-body then act on it\" (many times) doorbells",
+		"AMQ messages may be pending; run amq drain --include-body, but first finish",
+		"the doorbell run amq drain --for-turn then act on actionable mail",
+	}
+	for _, s := range yes {
+		if !harness.IsWakePrompt(s) {
+			t.Errorf("IsWakePrompt(%q) = false, want true", s)
+		}
+	}
+	for _, s := range no {
+		if harness.IsWakePrompt(s) {
+			t.Errorf("IsWakePrompt(%q) = true, want false", s)
+		}
+	}
+}
+
+// A session that spent but read no prompt rows is not measured, not zero.
+func TestSessionWithoutPromptsIsNotMeasured(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home+"/projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl",
+		claudeLineJSON("2.1.300", "msg_a"))
+	rep := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil)
+	s := rep.Accounts[0].Sessions[0]
+	if !s.Counted() {
+		t.Fatal("the session's spend was not counted")
+	}
+	if s.HasPrompts() {
+		t.Fatal("a session with no user rows read a prompt")
+	}
+	if tr := s.Turns(testNow.Add(-span)); tr != nil {
+		t.Fatalf("a session without prompts read turns: %+v", tr)
+	}
+}

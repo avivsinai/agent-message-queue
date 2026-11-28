@@ -60,7 +60,7 @@ func IsWakePrompt(text string) bool {
 		return true
 	}
 	t := strings.TrimSpace(text)
-	return strings.HasPrefix(t, "AMQ messages may be pending; run amq drain")
+	return t == "AMQ messages may be pending; run amq drain --include-body"
 }
 
 // ClaudeRewakeRingExit is the wait hook's ring result. The installed hook

@@ -88,13 +88,11 @@ type codexPromptLine struct {
 	Timestamp time.Time `json:"timestamp"`
 	Payload   struct {
 		Type    string `json:"type"`
-		Message struct {
-			Role    string `json:"role"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"message"`
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
 	} `json:"payload"`
 }
 
@@ -104,11 +102,11 @@ type codexPromptLine struct {
 // "# AGENTS.md instructions" or a "<" tag) are not prompts.
 func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[string]*Session) {
 	var l codexPromptLine
-	if json.Unmarshal(raw, &l) != nil || l.Payload.Type != "message" || l.Payload.Message.Role != "user" || l.Timestamp.Before(since) {
+	if json.Unmarshal(raw, &l) != nil || l.Payload.Type != "message" || l.Payload.Role != "user" || l.Timestamp.Before(since) {
 		return
 	}
 	var text string
-	for _, c := range l.Payload.Message.Content {
+	for _, c := range l.Payload.Content {
 		if c.Type != "input_text" {
 			return
 		}
@@ -193,6 +191,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			roots[root] = r
 		}
 		r.events = append(r.events, s.events...)
+		r.prompts = append(r.prompts, s.prompts...)
 		if r.Unknown == "" {
 			r.Unknown = s.Unknown
 		}
