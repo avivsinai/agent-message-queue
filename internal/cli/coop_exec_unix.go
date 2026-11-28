@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -304,6 +303,10 @@ func runCoopExec(args []string) error {
 					return err
 				}
 				wakeEnv = setEnvVar(wakeEnv, envClaudeNativeLaunch, string(encoded))
+			}
+			wakeEnv = unsetEnvVar(wakeEnv, envPiConfirmationNonce)
+			if managedTicket != nil && managedTicket.PiAlias() != "" {
+				wakeEnv = setEnvVar(wakeEnv, envPiConfirmationNonce, managedTicket.LaunchNonce)
 			}
 			wakeCmd.Env = wakeEnv
 			wakeCmd.Stdin = os.Stdin
@@ -628,9 +631,9 @@ func (c *coopExecRun) classifyHarness() error {
 		// No valid declaration can change this launch.
 		return nil
 	}
-	aliases, err := readUserHarnessAliases()
+	aliases, err := harness.UserAliases()
 	if err != nil {
-		return err
+		return WithExitCode(ExitUsage, err)
 	}
 	if target, ok := aliases[key]; ok {
 		c.terminalFacts = harness.Lookup(target)
@@ -638,29 +641,6 @@ func (c *coopExecRun) classifyHarness() error {
 		return writeStderr("%s runs as harness %s (user alias)\n", base, target)
 	}
 	return nil
-}
-
-func readUserHarnessAliases() (harness.Aliases, error) {
-	dir, err := amqhome.Dir()
-	if err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(dir) {
-		return nil, fmt.Errorf("user harness configuration requires an absolute home directory")
-	}
-	path := filepath.Join(dir, "harnesses.json")
-	data, exists, err := readUserSettingsFile(dir, "harnesses.json", "harness aliases", 64<<10, 0)
-	if err == nil && !exists {
-		return nil, nil
-	}
-	var aliases harness.Aliases
-	if err == nil {
-		aliases, err = harness.ParseAliases(data)
-	}
-	if err != nil {
-		return nil, UsageError("%s: %v; correct or remove this file", path, err)
-	}
-	return aliases, nil
 }
 
 // provisionRoot creates the session or root when needed, pins the root to
@@ -1003,10 +983,22 @@ func (c *coopExecRun) execAgent() error {
 	}
 	codexMarker, codexHold, codexDecided, embeddedOnly := launchDecision.marker, launchDecision.hold, launchDecision.decided, launchDecision.embeddedOnly
 	named.daemonless = embeddedOnly
-	var startNamer func(root, handle string)
+	var startNamer func(root, handle, createdChatID string)
+	// Naming reads the caller's own arguments and decides first: the chat
+	// is created only when this launch will be named through the terminal
+	// sidecar. In every other case nothing is created and the command line
+	// stays the caller's.
 	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.terminalFacts, c.agentArgs, namedLabel, execStart, recordIdentity)
 	if err != nil {
 		return err
+	}
+	var createdChatID, cursorChatFallback string
+	if startNamer != nil {
+		createdChatID, cursorChatFallback = cursorCreatedChatIDForNaming(c.binaryPath, env, wd, c.agentArgs)
+		if cursorChatFallback != "" {
+			_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(cursorChatFallback))
+		}
+		c.agentArgs = cursorPrependCreatedChatID(c.agentArgs, createdChatID)
 	}
 	// The thread is recorded only after the Startup marker exists: a
 	// recorded thread lets amq-remote admit turns on it, and its guard
@@ -1088,7 +1080,7 @@ func (c *coopExecRun) execAgent() error {
 		if c.invocation.UserAlias != "" && c.terminalFacts.Name == harness.Cursor && dialogGuardEnabled(harness.Cursor) {
 			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "the alias has no confirmed startup readiness"))
 		} else {
-			startNamer(c.root, c.agentHandle)
+			startNamer(c.root, c.agentHandle, createdChatID)
 		}
 	}
 	if c.wakeStartupHold != nil {

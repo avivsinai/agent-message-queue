@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package selfupgrade
+package ownedfile
 
 import (
 	"os"

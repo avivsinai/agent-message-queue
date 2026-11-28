@@ -205,6 +205,7 @@ const (
 )
 
 type RequiredActionV1 struct {
+	Detail           string               `json:"detail,omitempty"`
 	ActionID         string               `json:"action_id"`
 	Kind             RequiredActionKindV1 `json:"kind"`
 	Handles          []string             `json:"handles,omitempty"`

@@ -79,8 +79,7 @@ func prepareClaudeNativeLaunch(ticket *launch.ExecutionTicket) (*claudeNativeLau
 	if runtime.GOOS != "darwin" {
 		return nil, fmt.Errorf("claude-native requires macOS")
 	}
-	if ticket == nil || ticket.Provider != launch.ClaudeProvider || ticket.Mode != launch.AdapterModeMint ||
-		!launch.ClaudeNativeVersionSupported(ticket.ProviderVersion) || ticket.ConversationID == "" || ticket.ConversationID != ticket.LaunchNonce || ticket.Wrapper != nil {
+	if !ticket.IsFreshClaudeLaunch() || !launch.ClaudeNativeVersionSupported(ticket.ProviderVersion) {
 		return nil, fmt.Errorf("claude-native requires a fresh managed Claude %s or later launch without a wrapper", launch.ClaudeNativeMinimumVersion)
 	}
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")

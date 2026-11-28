@@ -269,6 +269,11 @@ Provider arguments follow `--`. Permission-bypass arguments are operator-only
 and are rejected from committed `.amq/launch.json`; use the committed safe
 provider settings or consult `amq coop exec --help` before using a bypass.
 
+Seat naming of the Cursor CLI creates the chat first: `coop exec` runs
+`create-chat` and starts the CLI with `--resume <id>`, so the name is set on
+that chat. `--named=false`, or any chat-selecting argument of your own, starts
+the CLI unchanged.
+
 For scripts without `exec`:
 
 ```sh

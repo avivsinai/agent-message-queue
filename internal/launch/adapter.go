@@ -2,6 +2,8 @@ package launch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -25,6 +28,17 @@ const (
 	GrokProvider   = "grok"
 	PiProvider     = "pi"
 )
+
+// mintSessionID derives a provider-scoped session ID from the launch nonce and its
+// validated lowercase handle as an RFC 9562 version 8 UUID. It is stable for one launch
+// generation, so a recovered launch plans the same ID.
+func mintSessionID(provider, nonce, handle string) string {
+	sum := sha256.Sum256([]byte("amq-" + provider + "-session\x00" + nonce + "\x00" + handle))
+	sum[6] = sum[6]&0x0f | 0x80
+	sum[8] = sum[8]&0x3f | 0x80
+	id := hex.EncodeToString(sum[:16])
+	return id[0:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32]
+}
 
 // providerHarness maps each built-in adapter's provider name to its harness.
 var providerHarness = map[string]string{
@@ -47,6 +61,26 @@ func ProviderForExecutable(executable string) string {
 		}
 	}
 	return ""
+}
+
+// ManagedProvider resolves the adapter for a launch input. Only Pi can verify
+// a user-declared executable by observing its live conversation at dispatch.
+func ManagedProvider(executable string) (string, error) {
+	if provider := ProviderForExecutable(executable); provider != "" {
+		return provider, nil
+	}
+	key, err := harness.AliasKey(filepath.Base(executable))
+	if err != nil {
+		return "", nil
+	}
+	aliases, err := harness.UserAliases()
+	if err != nil {
+		return "", err
+	}
+	if aliases[key] == harness.Pi {
+		return PiProvider, nil
+	}
+	return "", nil
 }
 
 // HarnessForProvider returns the harness name of a provider name, or
@@ -257,7 +291,10 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 	if executable == "" || strings.TrimSpace(executable) != executable || strings.ContainsRune(executable, 0) {
 		return "", fmt.Errorf("executable is invalid")
 	}
-	provider := ProviderForExecutable(executable)
+	provider, err := ManagedProvider(executable)
+	if err != nil {
+		return "", err
+	}
 	var envRules map[string]valueRule
 	var argRules map[string]argumentRule
 	var bypassAllowed map[string]struct{}
@@ -438,6 +475,9 @@ func ValidateAdapterCapabilities(adapter HarnessAdapter, capabilities AdapterCap
 }
 
 func validatePlanRequest(request PlanRequest, executable, provider string, envRules map[string]valueRule, argRules map[string]argumentRule, bypassAllowed map[string]struct{}) (string, error) {
+	if err := fsq.ValidateHandle(request.Handle); err != nil {
+		return "", err
+	}
 	if !validUUID(request.LaunchNonce) {
 		return "", fmt.Errorf("launch nonce must be a UUID")
 	}
@@ -543,8 +583,14 @@ func resolveExternalExecutable(executable, projectRoot, label string, matchProvi
 	if err != nil {
 		return "", fmt.Errorf("resolve %s executable: %w", provider, err)
 	}
-	if matchProvider && ProviderForExecutable(executable) != provider {
-		return "", fmt.Errorf("adapter %s cannot execute %q", provider, resolvedExecutable)
+	if matchProvider {
+		selected, err := ManagedProvider(executable)
+		if err != nil {
+			return "", err
+		}
+		if selected != provider {
+			return "", fmt.Errorf("adapter %s cannot execute %q", provider, resolvedExecutable)
+		}
 	}
 	if strings.TrimSpace(projectRoot) == "" {
 		return "", fmt.Errorf("project root is required for executable validation")

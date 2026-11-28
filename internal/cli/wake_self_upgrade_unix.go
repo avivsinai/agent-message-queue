@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"golang.org/x/sys/unix"
 )
@@ -863,6 +864,6 @@ func removeWakeSelfUpgradeDiagnosticAt(dirfd int) error {
 // selfUpgradeCurrentUID and selfUpgradeFileOwnerUID are the uid reads the
 // launch-locator check uses; a test replaces them.
 var (
-	selfUpgradeCurrentUID   = selfupgrade.CurrentUID
-	selfUpgradeFileOwnerUID = selfupgrade.FileOwnerUID
+	selfUpgradeCurrentUID   = ownedfile.CurrentUID
+	selfUpgradeFileOwnerUID = ownedfile.FileOwnerUID
 )

@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.175.0](https://github.com/avivsinai/agent-message-queue/compare/v0.174.0...v0.175.0) (2026-11-28)
+
+
+### Features
+
+* **board:** answer an owner question from the served board page ([#1684](https://github.com/avivsinai/agent-message-queue/issues/1684)) ([5b74eed](https://github.com/avivsinai/agent-message-queue/commit/5b74eed37a5721226b7e240a335bf536679092d1))
+* **board:** one navigation bar in the same place on every view ([#1683](https://github.com/avivsinai/agent-message-queue/issues/1683)) ([1a120aa](https://github.com/avivsinai/agent-message-queue/commit/1a120aa3423b795505d6bae1963ee985ce52614d))
+* **coop:** a user can declare a renamed program as a build of a known harness ([#1685](https://github.com/avivsinai/agent-message-queue/issues/1685)) ([f37de13](https://github.com/avivsinai/agent-message-queue/commit/f37de1320acddc461a385f4630dd846a862c338e))
+
+
+### Bug Fixes
+
+* **coop:** a Cursor seat is named on the chat that coop exec created for it ([#1687](https://github.com/avivsinai/agent-message-queue/issues/1687)) ([a9bced6](https://github.com/avivsinai/agent-message-queue/commit/a9bced6e1978c5d4cd8f1b1b0802530df3524692))
+* **launch:** each Claude seat in one launch gets its own session id ([#1686](https://github.com/avivsinai/agent-message-queue/issues/1686)) ([1b72a25](https://github.com/avivsinai/agent-message-queue/commit/1b72a253b8f9c81905a7f513810094d2bf765124))
+
 ## [0.174.0](https://github.com/avivsinai/agent-message-queue/compare/v0.173.0...v0.174.0) (2026-11-28)
 
 
