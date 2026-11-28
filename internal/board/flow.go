@@ -213,8 +213,8 @@ func evidenceValue(it Item, field string) string {
 }
 
 // ciOf reads a pull request's checks rollup.
-// cardFacts names each forge member of a one-card group in Link order
-// (bead agent-message-queue-sfci ruling 2): a merged pull request is
+// cardFacts names each forge member of a one-card group in Link order:
+// a merged pull request is
 // "PR #1664 ● CI green", an open one carries its review or check words,
 // an issue is "Issue #1660". The tracker item is the card itself and
 // speaks in the title, so it never gets a fact line.
@@ -293,9 +293,8 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			return
 		}
 		fact := c.Items[0]
-		// An epic that has children is not a card on Flow (bead
-		// agent-message-queue-sfci ruling E; RATIFIED: epics are not
-		// cards); its children carry "Part of". An epic with no children is
+		// An epic that has children is not a card on Flow (RATIFIED: epics are
+		// not cards); its children carry "Part of". An epic with no children is
 		// a card like any task.
 		if isEpicCard(*c) && epicHasChildren(m, c.Items[0].Ref) {
 			return
@@ -341,8 +340,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			}
 		}
 		// A joined card's owner is the tracker owner; a PR author's identity
-		// names the push, it does not own the work (bead
-		// agent-message-queue-sfci review ruling I).
+		// names the push, it does not own the work.
 		if len(c.Owners) > 1 {
 			c.Owners = []Owner{c.Owners[0]}
 			marks := c.Marks[:0]
@@ -438,8 +436,8 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 	}
 }
 
-// attachEpics names each card's parent epic (bead
-// agent-message-queue-sfci ruling 3): an epic is not a card, so a child
+// attachEpics names each card's parent epic: an epic is not a card, so a
+// child
 // says "Part of: <title> (<d> of <t> done)". The counts come from the
 // snapshot's bead items: Of counts the parent's child beads, Done the
 // closed ones; a child outside the snapshot is simply not counted.

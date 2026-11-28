@@ -758,10 +758,10 @@ type githubMapper struct {
 	attention map[board.Ref]bool
 }
 
-// ownerWords is the one name for a person on a face (bead
-// agent-message-queue-sfci review ruling B): the viewer reads "your
-// account", never "you"; an outside login reads "contributor"; an unknown
-// login reads "contributor" too. A mapped agent or a listed human keeps
+// ownerWords is the one name for a person on a face: the viewer reads
+// "your account", never "you"; an outside login reads "contributor"; an
+// unknown login reads "contributor" too. A mapped agent or a listed human
+// keeps
 // its own owner.
 func (m githubMapper) ownerWords(login string) string {
 	o := m.owner(login)
@@ -850,7 +850,7 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	if author != "" {
 		// The author's words travel as evidence so every face reads them
 		// without re-resolving the viewer: "your account" or "contributor",
-		// else the mapped display (bead agent-message-queue-sfci).
+		// else the mapped display.
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "author", Value: authorOwner.Display, Text: author, At: updated})
 	}
 	fact("reviewDecision", decision)
@@ -941,8 +941,8 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 			it.Mentions = append(it.Mentions, board.Mention{Token: tok, Basis: src.basis})
 		}
 	}
-	// A body line that is exactly "Bead: <id>" claims the same work (bead
-	// agent-message-queue-sfci ruling 1). One bead named joins it; two
+	// A body line that is exactly "Bead: <id>" claims the same work. One
+	// bead named joins it; two
 	// different lines make the claim ambiguous and join nothing, and the
 	// side sheet says why. A bare mention above stays a names note.
 	first, second := beadTrailer(body)

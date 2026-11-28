@@ -216,8 +216,7 @@ func obligationMaxAgeString(cfg Config) string {
 // https is refused: the row then has no link and Details says why.
 // pushedBy is the row words for who pushed a pull request card: "pushed
 // from your account" for the viewer's own PR, "pushed by contributor" for an
-// outside author, "" for an unknown login (bead agent-message-queue-sfci,
-// design row anatomy F1).
+// outside author, "" for an unknown login (// design row anatomy F1).
 func pushedBy(c Card) string {
 	for _, it := range c.Items {
 		for _, e := range it.Evidence {

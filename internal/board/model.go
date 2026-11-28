@@ -176,12 +176,12 @@ type Card struct {
 	Flags    []Flag    `json:"flags,omitempty"`
 	CI       CI        `json:"ci,omitempty"`
 	// Facts are the card's per-member fact lines, one per forge member in
-	// Link order (bead agent-message-queue-sfci ruling 2): "PR #1664 ● CI
+	// Link order: "PR #1664 ● CI
 	// green", "Issue #1660". The tracker item IS the card and speaks in
 	// its own title; only its forge members speak here.
 	Facts []string `json:"facts,omitempty"`
 	// Epic is the card's parent epic when its bead carries one (bead
-	// agent-message-queue-sfci ruling 3): an epic is not a card; the child
+	// an epic is not a card; the child
 	// says "Part of: <title> (<d> of <t> done)".
 	Epic  *EpicRef `json:"epic,omitempty"`
 	stale bool

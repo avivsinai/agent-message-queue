@@ -59,7 +59,7 @@ type group struct {
 // Link builds cards as the connected components of same-work relations only.
 // A same-work relation merges when its target resolves to exactly one item.
 // Any number of pull requests may claim one bead: a fix and its follow-up
-// are one piece of work (bead agent-message-queue-sfci ruling D). One pull
+// are one piece of work. One pull
 // request claimed by two beads stays refused (design 4.3): every claimant
 // shows the target as an ambiguous related reference. A relation whose
 // target does not resolve stays a claim.

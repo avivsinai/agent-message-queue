@@ -766,7 +766,7 @@ func tokenLabel(t Token) string {
 }
 
 // personWords is the one name for a person on a card face (bead
-// agent-message-queue-sfci review ruling B): the words the source recorded
+// the words the source recorded
 // for a push ("your account", "contributor") stand; the owner words "you"
 // and "not mapped:" never name who pushed a pull request.
 func personWords(o Owner) string {

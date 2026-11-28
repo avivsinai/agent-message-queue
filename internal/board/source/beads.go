@@ -226,8 +226,8 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 		}
 	}
 	// A bead's parent epic is not same work; it names the epic the bead is
-	// part of (bead agent-message-queue-sfci ruling 3: an epic is not a
-	// card, children say "Part of: <title> (<d> of <t> done)"). The board
+	// part of (an epic is not a card; children say "Part of: <title> (<d>
+	// of <t> done)"). The board
 	// reads the relation only when the parent is in the snapshot.
 	if p, ok := board.Bead(r.Parent); ok && r.Parent != r.ID {
 		if _, known := byID[r.Parent]; known {
