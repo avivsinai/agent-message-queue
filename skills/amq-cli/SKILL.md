@@ -1,6 +1,6 @@
 ---
 name: amq-cli
-version: 0.173.0 # x-release-please-version
+version: 0.174.0 # x-release-please-version
 description: Coordinate coding agents through AMQ. Use for agent messages, inboxes, receipts, sessions, wake delivery, cross-project routing, managed launches, or AMQ diagnostics. Use amq-spec for collaborative design; do not use this for general message queues or single-agent work.
 metadata:
   short-description: Inter-agent messaging via AMQ CLI
@@ -143,6 +143,11 @@ yield to the existing wake while the recipient works.
 after yours. Any message counts, also a report on other work: the clock asks
 whether the recipient is heard from. Use `--follow-up` for each request's completion. Closing a request ends both clocks.
 The recipient sees the news deadline as `News by:` in its drain.
+
+`--reminder-notify wake|passive` chooses whether the notice of `--follow-up` or
+`--news-within` wakes you (the default) or only waits in your inbox. Use
+`passive` for an advisory check you will read later and `wake` for a deadline
+that needs you to act.
 
 When the brief names a reviewer and a candidate is ready, hand it off with one
 command: `amq handoff --id <request> --to <reviewer> --commit <full sha> --body @<file>`.
