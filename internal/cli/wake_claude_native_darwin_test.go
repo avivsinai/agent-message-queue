@@ -161,6 +161,8 @@ func TestNativeConfigDirSelectsRegistryHome(t *testing.T) {
 		ProviderVersion: launch.ClaudeNativeMinimumVersion,
 		ConversationID:  "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 		LaunchNonce:     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		TargetArgv:      []string{"claude", "--session-id", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+		DynamicArgv:     []launch.DynamicArg{{Index: 2, Kind: launch.DynamicArgLaunchNonce}},
 		Cwd:             t.TempDir(),
 	})
 	if err != nil {
