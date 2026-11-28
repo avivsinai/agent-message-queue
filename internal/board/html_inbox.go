@@ -58,6 +58,8 @@ type pageInboxItem struct {
 	// command instead.
 	Buttons  []pageButton
 	NoAnswer string
+	// Notes are facts the Details show as text, never links.
+	Notes []Action
 	// Commands are every command of the item as selectable fields, so a
 	// failed copy has a field to select.
 	Commands []Action
@@ -203,6 +205,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Commands = append(pi.Commands, a)
 	}
 	pi.Commands = append(pi.Commands, acknowledge...)
+	pi.Notes = it.Notes
 	if it.Link != "" {
 		pi.Link = it.Link
 	}

@@ -91,6 +91,9 @@ type pageAttention struct {
 	Blocking  int
 	Oldest    string
 	InboxLink string
+	// View is the board view the link opens: every link to a view carries
+	// data-view-link so the navigation handler opens it at the top.
+	View string
 }
 
 type pageStage struct {
@@ -126,7 +129,7 @@ func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink 
 		f.Stages = append(f.Stages, st)
 	}
 	attention := needsYou(m)
-	f.Attention = pageAttention{Count: attention.count, InboxLink: inboxLink("")}
+	f.Attention = pageAttention{Count: attention.count, InboxLink: inboxLink(""), View: "inbox"}
 	for _, it := range m.Inbox.Items {
 		if it.Blocking {
 			f.Attention.Blocking++

@@ -35,6 +35,9 @@ type OwnerItem struct {
 	// Link is the URL the owner acts through, set for a pull request that
 	// asks for the owner's review.
 	Link string `json:"link,omitempty"`
+	// Notes carry facts the row's Details show as text, for example a pull
+	// request address refused as a link because it is not https.
+	Notes []Action `json:"notes,omitempty"`
 }
 
 // OwnerOption is one option of a decision.
@@ -249,7 +252,10 @@ func forgeItem(c Card) OwnerItem {
 				if u, err := url.Parse(e.URL); err == nil && u.Scheme == "https" {
 					it.Link = e.URL
 				} else {
-					it.NoAnswer = "the pull request link is not https: " + e.URL
+					// The row says why there is no link; the raw address is
+					// text in Details, never a link.
+					it.NoAnswer = "No link: the pull request address is not https."
+					it.Notes = append(it.Notes, Action{Label: "pull request address", Command: e.URL})
 				}
 			}
 		}
