@@ -194,19 +194,16 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			models.add(s, windows, au.Partial)
 			fleetModels.add(s, trailing, au.Partial)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
-			if !mapped {
-				// Spend with no worker behind it is the account's other
-				// sessions: no seat row, no turn row, no unmeasured mark.
-				continue
-			}
-			if t := s.Turns(trailing[len(trailing)-1].from); t != nil {
+			if t := s.Turns(trailing[len(trailing)-1].from); mapped && t != nil {
 				if seatTurns[key] == nil {
 					seatTurns[key] = &usage.Turns{}
 				}
 				mergeTurns(seatTurns[key], t)
-			} else if s.Counted() && !s.HasPrompts() {
+			} else if mapped && s.Counted() && !s.HasPrompts() {
 				// A session that spent but read no prompt rows is not
-				// measured: named once in the coverage note.
+				// measured: named once in the coverage note. Spend with
+				// no worker behind it is the account's other sessions:
+				// no seat row, no turn row, no unmeasured mark.
 				seatUnmeasured[key] = true
 				seatUnmeasuredHarness[key] = a.Harness
 			}
