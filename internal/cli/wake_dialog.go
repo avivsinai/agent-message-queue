@@ -156,9 +156,9 @@ func holdWakeForDialog(
 // no marker exists; busy marks a harness turn in progress (an agy working
 // marker) rather than a dialog that waits for the person.
 type wakeDialogHoldCause struct {
-	reason string
-	marker bool
-	busy   bool
+	noticeReason func() string
+	marker       bool
+	busy         bool
 	// generation names the marker version (a hash of its bytes), or "".
 	generation string
 }
@@ -167,9 +167,9 @@ type wakeDialogHoldCause struct {
 // generic dialog.
 func (cfg *wakeConfig) dialogHoldCause() wakeDialogHoldCause {
 	if cfg.dialogHoldReason == nil {
-		return wakeDialogHoldCause{reason: wakeDialogGenericHoldReason, marker: true}
+		return wakeDialogHoldCause{marker: true}
 	}
-	return cfg.dialogHoldReason()
+	return cfg.dialogHoldReason(cfg.wakeDoorbellNow())
 }
 
 // presentWakeDialogHold shows a held doorbell to the owner: the desktop
@@ -197,7 +197,11 @@ func presentWakeDialogHold(cfg *wakeConfig, output wakePayload, pending int, cau
 	}
 	cfg.doorbell.recordHeldNotice(now)
 	if cfg.settings.heldNotice && cfg.desktopNotify != nil {
-		if err := cfg.desktopNotify(wakeDesktopNoticeTitle, wakeHeldNoticeBody(cfg.me, pending, cause.reason)); err != nil {
+		reason := wakeDialogGenericHoldReason
+		if cause.noticeReason != nil {
+			reason = cause.noticeReason()
+		}
+		if err := cfg.desktopNotify(wakeDesktopNoticeTitle, wakeHeldNoticeBody(cfg.me, pending, reason)); err != nil {
 			_ = writeWakeDiagnostic(cfg, "amq wake: held-doorbell desktop notice failed: %v\n", err)
 		}
 	}

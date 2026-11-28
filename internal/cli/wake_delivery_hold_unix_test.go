@@ -1,0 +1,133 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+)
+
+// wq5p: the lead's wake held eight messages behind its child's Bash
+// permission request. Neither the sender nor wake check named the hold.
+func TestChildPermissionHoldNamesTheCauseToSenderAndOwner(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claude.InstallCommandHooks(home, dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEvents)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runInit([]string{"--root", h.root, "--agents", "alice,codex"}); err != nil {
+		t.Fatal(err)
+	}
+	host, err := launch.HolderOf(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.now = time.Now()
+	opened := h.now.Add(-12 * time.Minute)
+	marker := wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", SessionID: "main-session", AgentID: "areview-onecard", TranscriptPath: filepath.Join(home, "main-session.jsonl"), Host: &host, OpenedAt: opened.UTC().Format(time.RFC3339)}
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fsq.AgentBase(h.root, "codex"), wakeDialogFileName)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+	writeWakeLockForTest(t, h.root, "codex", wakeLock{PID: 4242, TTY: "/dev/ttys005", Started: opened.UTC().Format(time.RFC3339), ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq", WakeMode: wakeInjectModeRaw, Generation: "typed-generation"})
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+	// The sender has its own home, without the recipient's dialog hooks.
+	senderHome := t.TempDir()
+	t.Setenv("HOME", senderHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(senderHome, ".claude"))
+	line, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", h.root, "--me", "alice", "--to", "codex", "--body", "please review", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct{ Held []string }
+	if err := json.Unmarshal([]byte(line), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Held) != 1 || !strings.Contains(sent.Held[0], "may be held") || !strings.Contains(sent.Held[0], "subagent (Bash)") || !strings.Contains(sent.Held[0], "12 min") || strings.Contains(sent.Held[0], "amq drain") {
+		t.Errorf("sender hold = %v", sent.Held)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	line, err = captureStdout(t, func() error { return runWakeCheck([]string{"--root", h.root, "--me", "codex", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check struct {
+		Hold struct {
+			Tool, Remedy string
+			AgentID      string `json:"agent_id"`
+		} `json:"delivery_hold"`
+	}
+	if err := json.Unmarshal([]byte(line), &check); err != nil {
+		t.Fatal(err)
+	}
+	if check.Hold.AgentID != marker.AgentID || check.Hold.Tool != "Bash" || !strings.Contains(check.Hold.Remedy, "amq drain --me codex --for-turn") {
+		t.Errorf("wake check hold = %+v", check.Hold)
+	}
+	dir, err := openExistingWakeAgentDir(h.root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	h.cfg.dialogSource = wakeDialogSourceInDir(dir, "claude")
+	h.cfg.dialogHoldReason = wakeDialogHoldReasonInDir(dir)
+	h.cfg.settings.heldNotice = true
+	var notice string
+	h.cfg.desktopNotify = func(_, body string) error { notice = body; return nil }
+	h.scan(h.cfg)
+	if !strings.Contains(notice, "subagent (Bash)") || !strings.Contains(notice, "12 min") {
+		t.Errorf("desktop notice = %q", notice)
+	}
+}
+
+// Each harness emits its own lifecycle facts. The owner action must describe
+// a release that this marker's writer can actually report.
+func TestDialogHoldReleaseConditions(t *testing.T) {
+	for _, tc := range []struct{ harness, event, kind, tool, wantKind, wantRelease string }{
+		{"", "PermissionRequest", "", "Bash", "permission", "main session's next prompt"},
+		{"", "PreToolUse", "", "AskUserQuestion", "tool_dialog", "matching tool result"},
+		{"codex", "PermissionRequest", "", "Bash", "permission", "being interrupted"},
+		{"cursor", "preToolUse", "", "Shell", "turn", "matching turn stopping"},
+		{"agy", "OSC7501", "working", "", "turn", "reporting done or idle"},
+		{"agy", "OSC7501", "permission", "", "permission", "reporting done or idle"},
+		{"agy", "OSC7501", "auth", "", "auth", "reporting done or idle"},
+		{"pi", "project_trust", "", "", "project_trust", "session starting"},
+		{"pi", "ui_prompt", "select", "", "ui_prompt", "extension prompt returning"},
+	} {
+		t.Run(strings.Join([]string{tc.harness, tc.event, tc.kind}, "/"), func(t *testing.T) {
+			m := wakeDialogMarker{Schema: 1, Harness: tc.harness, Event: tc.event, Kind: tc.kind, Tool: tc.tool}
+			now := time.Now()
+			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "worker")
+			if h.Kind != tc.wantKind || !strings.Contains(h.Release, tc.wantRelease) {
+				t.Fatalf("hold = %+v", h)
+			}
+		})
+	}
+}
