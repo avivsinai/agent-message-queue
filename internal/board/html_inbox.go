@@ -35,8 +35,10 @@ type pageOldMail struct {
 
 // pageOldMailRow is one old session's folded mail line.
 type pageOldMailRow struct {
-	Session, Oldest string
-	Read            *Action
+	Session string
+	Unread  int
+	Oldest  string
+	Read    *Action
 }
 
 type pageInboxItem struct {
@@ -115,7 +117,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 			Oldest:   age(seconds(inbox.OldMail.OldestAgeSeconds)),
 		}
 		for _, mail := range inbox.OldMail.Rows {
-			row := pageOldMailRow{Session: clean(mail.Session), Oldest: age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
+			row := pageOldMailRow{Session: clean(mail.Session), Unread: mail.Unread, Oldest: age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 			om.Rows = append(om.Rows, row)
 		}
 		p.OldMail = om
