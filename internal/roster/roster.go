@@ -199,6 +199,7 @@ type RegistrationJSON struct {
 type IdentityJSON struct {
 	Harness    string `json:"harness"`
 	Wrapper    string `json:"wrapper,omitempty"`
+	UserAlias  string `json:"user_alias,omitempty"`
 	ObservedAt string `json:"observed_at"`
 }
 
@@ -209,6 +210,7 @@ func (r Registration) JSON() RegistrationJSON {
 		out.Identity = &IdentityJSON{
 			Harness:    r.Identity.Harness,
 			Wrapper:    r.Identity.Wrapper,
+			UserAlias:  r.Identity.UserAlias,
 			ObservedAt: r.Identity.ObservedAt,
 		}
 	}

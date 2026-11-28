@@ -118,7 +118,7 @@ func TestInjectCoopNamedSlashCommand(t *testing.T) {
 		// Enter under ~0.3 s later ran the turn but left the text in the
 		// composer. The rename used the same 150 ms burst; its Enter now
 		// follows Cursor's paste submit delay.
-		{binary: "agent", want: []string{"/rename coder1", "sleep:500ms", "\r"}},
+		{binary: "cursor", want: []string{"/rename coder1", "sleep:500ms", "\r"}},
 	}
 	for _, tc := range tests {
 		injected = nil

@@ -192,3 +192,27 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 A daemon seat's settings have two carriers. The Codex terminal takes `--model <value>` and `--no-alt-screen` in its arguments. It refuses permission settings on a daemon resume, so AMQ sets `--sandbox`, `--ask-for-approval`, `-c approvals_reviewer=...` and `-c model_reasoning_effort=...` on the thread, in the request that starts or resumes it, and refuses the seat when the daemon's answer does not hold them: `codex daemon thread <id> does not hold the seat's pins (<setting>: want <value>, daemon has <value>)`. The execution ticket keeps the settings in their order, followed by the thread ID and any initial prompt; the terminal is started without the ones the thread carries.
 
 `-c sandbox_workspace_write.network_access=...` and `-c sandbox_workspace_write.writable_roots=[]` are decided by the daemon's own configuration. A seat that pins one runs on the daemon only when that configuration already has the same value; otherwise it keeps the embedded path and says why. `--search`, the mailbox writable root, wrappers, environment overlays and bypass options also keep the embedded path. AMQ does not alter saved Codex configuration, and it does not read the thread's settings again after the terminal attaches: the owner can change them there.
+
+## Renamed Pi executables
+
+For a user-declared Pi executable, AMQ passes an exact session ID at launch.
+The seat’s wake gives the Pi bridge 30 seconds after dispatch to report it.
+Only a heartbeat from the launched process or a verified descendant can
+confirm the ID. Commands printed for later execution begin this check when
+they run. Stock Pi uses its existing version and flag checks.
+
+A new ID stays pending until the wake confirms it. If the bridge fails to
+report within the observation window, the wake marks the request stale.
+With the wake disabled, the new ID stays pending. Enable the Pi bridge and
+the wake for this seat to confirm a new ID.
+
+Once confirmed, the ID stays ready across resumes. AMQ trusts the program
+to continue honoring it, as it trusts stock Pi. A missing report on resume
+leaves that evidence intact. A contradictory report in the observation window
+makes the conversation stale and the next resume identifies both IDs. Use
+`--fresh` or the public API’s `fresh_once` decision to start a new conversation.
+
+The heartbeat has no authenticated launch nonce, so a process running as the
+same user can report a descendant PID and the requested ID visible in argv,
+within that user's existing authority over local launch state.
+On Windows AMQ does not read user aliases or admit renamed Pi executables.

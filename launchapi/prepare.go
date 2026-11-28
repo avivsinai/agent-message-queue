@@ -185,7 +185,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 		public.RequiredActions = append(public.RequiredActions, RequiredActionV1{
 			ActionID: action.ActionID, Kind: RequiredActionKindV1(action.Kind),
 			Handles: slices.Clone(action.Handles), Resources: slices.Clone(action.Resources),
-			AllowedDecisions: allowed, ReasonCode: action.ReasonCode,
+			AllowedDecisions: allowed, ReasonCode: action.ReasonCode, Detail: action.Detail,
 		})
 	}
 	for _, participant := range result.Participants {

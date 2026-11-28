@@ -1,4 +1,4 @@
-package selfupgrade
+package ownedfile
 
 import (
 	"fmt"

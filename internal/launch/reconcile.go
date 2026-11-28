@@ -970,7 +970,7 @@ func keepPromotedCapture(root *fsq.DeliveryRoot, pending ConversationRecord) (Co
 	if err != nil {
 		return pending, err
 	}
-	if stored.State == CaptureReady && stored.LaunchNonce == pending.LaunchNonce {
+	if (stored.State == CaptureReady || stored.PiSession != nil) && stored.LaunchNonce == pending.LaunchNonce {
 		return stored, nil
 	}
 	return pending, nil
@@ -1119,6 +1119,13 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			continue
 		}
 		forceFresh := request.Fresh || policy == ResumeFresh || policy == ResumeDisabled
+		if request.ResumeOnly || !forceFresh {
+			if err := checkLegacyClaudeConversation(request.Root, conversation); err != nil {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, err.Error()
+				result.Agents = append(result.Agents, item)
+				continue
+			}
+		}
 		freshAllowed := capabilities.Fresh && (adapter.Mode() != AdapterModeCapture || capabilities.Capture)
 		freshReason := capabilities.Reason
 		if freshReason == "" {
@@ -1144,6 +1151,9 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonNoSavedConversation
 			result.Agents = append(result.Agents, item)
 			continue
+		} else if !forceFresh && hasConversation && conversation.PiSession != nil {
+			capabilityRefusal = conversation.piSessionRemedy("--fresh")
+			err = errors.New(capabilityRefusal)
 		} else if request.ResumeOnly {
 			if conversation.State == CaptureReady {
 				if !capabilities.Resume {

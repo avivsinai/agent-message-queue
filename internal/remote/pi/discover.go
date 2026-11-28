@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 )
@@ -75,7 +76,7 @@ func (d discoverer) Discover(_ context.Context, req registry.DiscoverRequest) ([
 			continue
 		}
 		native := ""
-		if validSessionID(live.sessionID) {
+		if harness.ValidPiSessionID(live.sessionID) {
 			native = live.sessionID
 		}
 		cfg := Config(h, "")
