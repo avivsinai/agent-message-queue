@@ -112,6 +112,42 @@ func TestLimitsLineReadsPastAppServerLimitAsPast(t *testing.T) {
 	}
 }
 
+// A reached limit keeps its three wordings apart: one in force with its
+// reset, one the account worked after, and the plan that reported none.
+// Observed in the x36b.11 review: the in-force form printed the past
+// sentence, which said the account had worked since a limit it still sat on.
+func TestLimitFactSentenceKeepsTheReachedCasesApart(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	resets := now.Add(2 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		l    usage.Limit
+		want string
+	}{
+		{
+			name: "reached in force with its reset",
+			l:    usage.Limit{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-30 * time.Minute), Source: "transcript-rejection"},
+			want: "5 h limit reached, resets " + resets.Local().Format("15:04"),
+		},
+		{
+			name: "reached and worked after",
+			l:    usage.Limit{Kind: "reached", Name: "five_hour", Past: true, AsOf: now.Add(-12 * time.Minute)},
+			want: "A 5 h limit was reported 12m ago. The account has worked since.",
+		},
+		{
+			name: "not reported",
+			l:    usage.Limit{Kind: "unknown", Source: "rollout", Reason: "windows not reported by this plan"},
+			want: "Codex did not report its 5 h and weekly limits.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := limitFactSentence(tc.l, usage.Codex, now); got != tc.want {
+				t.Errorf("limitFactSentence = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Each seat shows one context line: the latest response's prompt size with
 // its age, and the 5 h cache-read share when the window holds cache reads
 // (pi records none). Origin: Field observation, 2026-11-25: a seat's latest
@@ -329,5 +365,13 @@ func TestCostSaysItsUncertaintyOnce(t *testing.T) {
 	}
 	if !strings.Contains(line, "or more") {
 		t.Fatalf("text cost block lacks the row's or-more mark:\n%s", line)
+	}
+	if !strings.Contains(line, "fleet: at least 5 h ") {
+		t.Fatalf("text fleet line does not lead with its at-least words:\n%s", line)
+	}
+	for _, l := range strings.Split(line, "\n") {
+		if strings.Contains(l, "  fleet:") && strings.Count(l, "at least") != 1 {
+			t.Fatalf("fleet line says at least %d times, want once: %q", strings.Count(l, "at least"), l)
+		}
 	}
 }

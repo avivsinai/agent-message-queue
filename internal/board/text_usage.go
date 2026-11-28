@@ -59,10 +59,10 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		fleetPartial = fleetPartial || w.Partial
 		fleet = append(fleet, windowName(w.Window)+" "+costFigure(w))
 	}
-	if fleetPartial {
+	if fleetPartial && len(fleet) > 0 {
 		// The uncertainty is said once, in the fleet line; rows below say
 		// "or more" on their own.
-		fleet[0] = strings.Replace(fleet[0], " ", " at least ", 1)
+		fleet[0] = "at least " + fleet[0]
 	}
 	if n := u.Fleet[len(u.Fleet)-1].Unpriced; n > 0 {
 		fleet = append(fleet, si(n)+" tokens of an unpriced model not counted")
@@ -390,8 +390,9 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 // print layer; the collector's stored words are never changed. The raw
 // sources' words (a rollout's "windows not reported by this plan", the
 // app-server's "windows not reported in the app-server reply") name the
-// harness and its report, and a reached limit the account worked after is
-// one sentence about the report and the work since.
+// harness and its report. A reached limit in force names the limit and its
+// reset; a reached limit the account worked after is one sentence about the
+// report and the work since.
 func limitFactSentence(l usage.Limit, harness string, now time.Time) string {
 	switch {
 	case l.Kind == "unknown" && strings.Contains(l.Reason, "windows not reported"):
@@ -402,12 +403,17 @@ func limitFactSentence(l usage.Limit, harness string, now time.Time) string {
 			name = harnessLabel(name)
 		}
 		return name + " did not report its 5 h and weekly limits."
-	case l.Kind == "reached":
+	case l.Kind == "reached" && l.Past:
 		p := "A " + limitName(l.Name) + " limit was reported"
 		if !l.AsOf.IsZero() {
 			p += " " + age(now.Sub(l.AsOf)) + " ago"
 		}
-		p += ". The account has worked since."
+		return p + ". The account has worked since."
+	case l.Kind == "reached":
+		p := limitName(l.Name) + " limit reached"
+		if l.ResetsAt != nil {
+			p += ", resets " + resetTime(*l.ResetsAt, now)
+		}
 		return p
 	}
 	return clean(l.Reason)

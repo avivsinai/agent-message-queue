@@ -31,7 +31,7 @@ type pageCostRow struct {
 	Name, Meta, Harness, Cost, Share string
 	Fresh, Cached, Output            string
 	Cost5h, Context, CacheShare      string
-	OrMore                           bool
+	OrMore, OrMore5h                 bool
 	Other                            bool
 }
 
@@ -136,6 +136,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil}
 		if w5, ok := windowOf(s.usage, usage.Window5h); ok {
 			row.Cost5h = clean(costFigure(w5))
+			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			if !w5.LastAt.IsZero() && w5.LastContextTokens > 0 {
 				row.Context = si(w5.LastContextTokens) + ", " + age(now.Sub(w5.LastAt)) + " ago"
 			}
@@ -152,6 +153,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		row := pageCostRow{Name: "Other sessions", Meta: strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
 		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
 			row.Cost5h = clean(costFigure(w5))
+			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			row.CacheShare, _ = cacheReadShare(w5)
 		}
 		p.Seats = append(p.Seats, row)

@@ -275,6 +275,7 @@ func Build(in Input) Model {
 			continue
 		}
 		c := buildCard(g, col, idx, in, observed, threadSize, sessionPaths, peers)
+		c.current = true
 		byColumn[col] = append(byColumn[col], c)
 	}
 
@@ -292,6 +293,11 @@ func Build(in Input) Model {
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
 	buildInbox(&m, nil, sessionPaths, peers)
+	// Flow stages every current card, so a model built directly (tests, the
+	// acquire path) carries the same staged cards the publish path projects.
+	// The publish path strips forge items before Build and stages again in
+	// Project, which replaces this one.
+	buildFlow(&m, nil, in, observed)
 	return m
 }
 
