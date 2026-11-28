@@ -1418,7 +1418,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	switch inspection.Status {
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
-		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected {
+		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected && tmux.hasRecoveryTarget(request, binding) {
 			recordSeatRefusal(result, errors.New(inspection.Evidence))
 			for pane, handle := range tmuxPersistedPaneHandles(binding) {
 				view, err := tmux.seatView(request.Context, pane)

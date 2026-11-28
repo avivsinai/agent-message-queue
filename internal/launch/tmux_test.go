@@ -17,6 +17,7 @@ import (
 )
 
 func TestTmuxBackendLifecycleAndRecovery(t *testing.T) {
+	testenv.LeaveCallerTmux(t)
 	// Bead agent-message-queue-j51: this proof starts a real tmux server and
 	// missed a 5s command deadline under load. It is not part of make ci.
 	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
@@ -118,6 +119,7 @@ func TestTmuxBackendLifecycleAndRecovery(t *testing.T) {
 }
 
 func TestTmuxReconcileCrashRestartThenRelaunchResumes(t *testing.T) {
+	testenv.LeaveCallerTmux(t)
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
 	}

@@ -49,10 +49,11 @@ const (
 // the process which actually starts a command. It is evidence, not execution
 // authority: writes require the live launch lease and the matching handle lock.
 type ExecutionTicket struct {
-	RecoveryAttempt   *TmuxSeatAttempt `json:"recovery_attempt,omitempty"`
-	RecoverExitedSeat bool             `json:"recover_exited_seat,omitempty"`
-	TmuxPane          *TmuxSeatProcess `json:"tmux_pane,omitempty"`
-	Version           int              `json:"version"`
+	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
+	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
+	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
+	TmuxPane          *TmuxSeatProcess   `json:"tmux_pane,omitempty"`
+	Version           int                `json:"version"`
 
 	Handle             string      `json:"handle"`
 	LaunchNonce        string      `json:"launch_nonce"`
@@ -241,6 +242,12 @@ func (ticket ExecutionTicket) Validate() error {
 	if !validUUID(ticket.LaunchNonce) {
 		return fmt.Errorf("launch nonce must be a UUID")
 	}
+	if issue := ticket.RecoveryIssue; issue != nil {
+		if ticket.RecoveryAttempt != nil || ticket.TmuxPane == nil || !validUUID(issue.PreviousGeneration) ||
+			issue.PreviousGeneration == ticket.LaunchNonce || issue.Detail == "" {
+			return errors.New("invalid tmux recovery outcome")
+		}
+	}
 	if a := ticket.RecoveryAttempt; a != nil {
 		if !ticket.RecoverExitedSeat || !validUUID(a.PreviousGeneration) || a.PreviousGeneration == ticket.LaunchNonce || !validDigest(a.Authority) {
 			return fmt.Errorf("invalid tmux recovery attempt")
@@ -248,13 +255,8 @@ func (ticket ExecutionTicket) Validate() error {
 		if _, err := strconv.ParseUint(a.ExitedAt, 10, 64); err != nil {
 			return fmt.Errorf("invalid retained pane exit time")
 		}
-		if a.Neighbors == nil {
-			return fmt.Errorf("tmux recovery attempt lacks its neighbor snapshot")
-		}
-		for handle, digest := range a.Neighbors {
-			if handle == ticket.Handle || fsq.ValidateHandle(handle) != nil || !validDigest(digest) {
-				return fmt.Errorf("invalid neighbor in tmux recovery attempt")
-			}
+		if err := a.validateNeighbors(ticket.Handle); err != nil {
+			return err
 		}
 		if err := a.Previous.validate(); err != nil {
 			return err

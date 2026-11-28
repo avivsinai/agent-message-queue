@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +70,86 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// In review case c6, a failed dispatch followed by a neighbor's exit made
+// the saved comparison reject both seats on every subsequent launch.
+func TestRecoveryAfterNeighborExits(t *testing.T) {
+	for _, phase := range []string{"before dispatch", "after dispatch"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRetainedFleet(t, []string{"first"}, phase)
+			run := func() ReconcileResult {
+				t.Helper()
+				result := ReconcileResult{Agents: slices.Clone(f.result.Agents), SemanticDigest: f.result.SemanticDigest}
+				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			if r := run(); r.Outcome != OutcomeActionRequired {
+				t.Fatalf("lost dispatch result: %+v", r)
+			}
+			if phase == "after dispatch" {
+				_, err := f.backend.seatView(f.req.Context, "%0")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.panes["%1"].dead, f.panes["%1"].deadTime = true, "234"
+			f.fault = ""
+			next := func() ReconcileResult {
+				nonce, err := generateNonce()
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.lease = f.lock(nonce, []string{"first", "second", "observer"})
+				return run()
+			}
+			r := next()
+			if phase == "after dispatch" {
+				if r.Outcome != OutcomeActionRequired || !strings.Contains(r.Reason, "neighbor second: pane %1 exited at 234") || r.Agents[1].Reason != "dead; waits for first to be recovered first" {
+					t.Fatalf("neighbor exit not reported: %+v", r)
+				}
+				ticket, err := LoadExecutionTicket(f.req.Root, "first")
+				if err != nil || ticket.RecoveryAttempt != nil || ticket.RecoveryIssue == nil || ticket.RecoveryIssue.Detail != r.Agents[0].Reason {
+					t.Fatalf("missing terminal recovery outcome: issue %+v, attempt %+v, error %v", ticket.RecoveryIssue, ticket.RecoveryAttempt, err)
+				}
+				r = next()
+			}
+			if r.Outcome != OutcomeRecovered || r.Agents[1].RecoveredPane != "%1" {
+				t.Fatalf("subsequent launch: %s (%s)", r.Outcome, r.Reason)
+			}
+			want := []string{"%0", "%1"}
+			if phase == "before dispatch" {
+				want = []string{"%0", "%0", "%1"}
+			}
+			if !slices.Equal(f.dispatches, want) {
+				t.Fatalf("dispatches %v, want %v", f.dispatches, want)
+			}
+		})
+	}
+}
+
+// The no-target review row compares the ordinary unknown-layout result.
+func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
+	f := newRetainedFleet(t, nil, "unknown layout")
+	var results []ReconcileResult
+	for _, on := range []bool{false, true} {
+		f.req.Config.RecoverExitedSeats = on
+		r := ReconcileResult{Agents: slices.Clone(f.result.Agents)}
+		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results = append(results, r)
+	}
+	if results[0].Reason != "inspect_unknown" || !reflect.DeepEqual(results[0], results[1]) {
+		t.Fatalf("off %+v, on %+v", results[0], results[1])
 	}
 }
 
@@ -162,6 +243,18 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 				exec.PID = 2147483647
 			}
 		}
+		if h == "second" && (fault == "before dispatch" || fault == "after dispatch") {
+			exec.PID = 2147483646
+			v.panePID = exec.PID
+			original := inspectProcess
+			inspectProcess = func(pid int) processInfo {
+				if pid == exec.PID {
+					return processInfo{PID: pid, Running: !v.dead, StartToken: exec.ProcessStart, BootID: exec.BootID}
+				}
+				return original(pid)
+			}
+			t.Cleanup(func() { inspectProcess = original })
+		}
 		f.acknowledge(initial, v, exec)
 		if i == 0 && fault == "wrong nonce" {
 			v.generation = testConversationID
@@ -221,6 +314,9 @@ func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIden
 	}
 	ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
 	ticket.TmuxPane = &TmuxSeatProcess{Session: v.session, Window: v.window, Pane: v.pane, LayoutNonce: v.layout, Server: f.holder, PaneProcess: f.holder, Exec: holder}
+	if !v.dead {
+		ticket.TmuxPane.PaneProcess = holder
+	}
 	if err := writeExecutionTicket(f.req.Root, l, ticket, false); err != nil {
 		f.t.Fatal(err)
 	}
@@ -240,6 +336,9 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 		return tmuxNonceEnvironment + "=" + testLaunchNonce, nil
 	case "list-panes":
 		var rows []string
+		if f.fault == "unknown layout" {
+			rows = append(rows, "$1|trial|%9|unbound")
+		}
 		for _, pane := range f.panes {
 			rows = append(rows, "$1|trial|"+pane.pane+"|"+pane.handle)
 		}
@@ -261,6 +360,7 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 			}
 			lease := f.lock(ticket.LaunchNonce, []string{v.handle})
 			v.generation, v.dead, v.deadTime = ticket.LaunchNonce, false, ""
+			v.panePID = f.holder.PID
 			f.acknowledge(lease, v, f.holder)
 			if err := lease.Release(); err != nil {
 				f.t.Fatal(err)
@@ -271,8 +371,8 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 		if v.dead {
 			dead = "1"
 		}
-		if args[4] == tmuxFormat("pane_id", "pane_dead") {
-			return v.pane + "|" + dead, nil
+		if args[4] == tmuxFormat("pane_id", "pane_dead", tmuxSeatGenerationOption) {
+			return v.pane + "|" + dead + "|" + v.generation, nil
 		}
 		return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d|%d|%s|%s|on|%s|1", v.session, v.window, v.pane, v.handle, v.layout, v.generation, v.serverPID, v.panePID, dead, v.deadTime, v.epoch), nil
 	case "if-shell":
@@ -283,7 +383,13 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 		if f.fault == "refused dispatch" && v.pane == "%1" {
 			return "", errors.New("raw tmux command")
 		}
+		if f.fault == "before dispatch" {
+			return "", errors.New("dispatch interrupted")
+		}
 		f.spawning = v.pane
+		if f.fault == "after dispatch" {
+			return "", errors.New("acknowledgment lost")
+		}
 		return "dispatched", nil
 	default:
 		f.t.Fatalf("unexpected tmux command: %v", args)

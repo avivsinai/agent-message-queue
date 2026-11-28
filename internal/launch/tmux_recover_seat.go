@@ -27,12 +27,15 @@ const (
 // tmux. The old pane marker is consumed before respawn. If dispatch stops
 // between those operations the result is uncertain and cannot be retried.
 type TmuxSeatAttempt struct {
-	PreviousGeneration string            `json:"previous_generation"`
-	Previous           TmuxSeatProcess   `json:"previous"`
-	ExitedAt           string            `json:"exited_at"`
-	Neighbors          map[string]string `json:"neighbors"`
-	Authority          string            `json:"authority"`
+	PreviousGeneration string                       `json:"previous_generation"`
+	Previous           TmuxSeatProcess              `json:"previous"`
+	ExitedAt           string                       `json:"exited_at"`
+	Neighbors          map[string]string            `json:"neighbors,omitzero"` // digests from earlier tickets
+	NeighborSeats      map[string]tmuxNeighborState `json:"neighbor_seats,omitzero"`
+	Authority          string                       `json:"authority"`
 }
+
+const unconfirmedSeatRemedy = "retry amq launch after the replacement identifies itself, or retire the bound layout and run amq launch to recreate it"
 
 type retainedSeat struct {
 	agent  plannedAgent
@@ -90,8 +93,8 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 		if t.RecoveryAttempt == nil && t.State != ExecutionAcknowledged && !waitingCapture {
 			return seat, fmt.Errorf("previous exec did not acknowledge the saved session")
 		}
-		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce {
-			return seat, fmt.Errorf("replacement exited before recovery was confirmed")
+		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && t.State != ExecutionAcknowledged {
+			return seat, fmt.Errorf("replacement exited without acknowledging its conversation")
 		}
 		if holderState != LeaseStale {
 			return seat, fmt.Errorf("recorded exec is not proven stale")
@@ -126,40 +129,146 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	return t.Mode == AdapterModeCapture && !t.PreSpawnAcquire && t.State == ExecutionSpawnAttempted && t.LaunchNonce == r.LaunchNonce && t.TmuxPane != nil && t.ProviderProcess != nil && sameProcessHolder(t.TmuxPane.Exec, *t.ProviderProcess)
 }
 
-func (s retainedSeat) neighborDigest() (string, error) {
-	return digestCanonical(struct {
-		Pane         *TmuxSeatProcess
-		Generation   string
-		Conversation ConversationRecord
-		Wake         string
-		ExitedAt     string `json:",omitempty"`
-	}{s.ticket.TmuxPane, s.ticket.LaunchNonce, s.agent.record, s.wake, s.view.deadTime})
+// TmuxRecoveryIssue records why confirmation ended with an operator-visible refusal.
+type TmuxRecoveryIssue struct {
+	PreviousGeneration string `json:"previous_generation"`
+	Detail             string `json:"detail"`
+}
+
+// Keep each comparison fact so a changed neighbor can be named precisely.
+type tmuxNeighborState struct {
+	Anchor       TmuxSeatProcess `json:"anchor"`
+	Generation   string          `json:"generation"`
+	Conversation string          `json:"conversation"`
+	Wake         string          `json:"wake"`
+	ExitedAt     string          `json:"exited_at,omitempty"`
+}
+
+func (s retainedSeat) anchor() *TmuxSeatProcess {
+	if a := s.ticket.RecoveryAttempt; a != nil && s.view.generation == a.PreviousGeneration {
+		return &a.Previous
+	}
+	return s.ticket.TmuxPane
+}
+
+func (s retainedSeat) neighborState() (tmuxNeighborState, error) {
+	digest, err := digestCanonical(s.agent.record)
+	if err != nil {
+		return tmuxNeighborState{}, err
+	}
+	return tmuxNeighborState{*s.anchor(), s.view.generation, digest, s.wake, s.view.deadTime}, nil
+}
+
+func (a *TmuxSeatAttempt) validateNeighbors(target string) error {
+	if (a.Neighbors == nil) == (a.NeighborSeats == nil) {
+		return errors.New("tmux recovery attempt requires one neighbor snapshot")
+	}
+	for h, d := range a.Neighbors {
+		if h == target || fsq.ValidateHandle(h) != nil || !validDigest(d) {
+			return errors.New("invalid digest in tmux neighbor snapshot")
+		}
+	}
+	for h, s := range a.NeighborSeats {
+		if h == target || fsq.ValidateHandle(h) != nil || !validUUID(s.Generation) || !validDigest(s.Conversation) || s.Anchor.validate() != nil {
+			return errors.New("invalid seat in tmux neighbor snapshot")
+		}
+		if s.ExitedAt != "" {
+			if _, err := strconv.ParseUint(s.ExitedAt, 10, 64); err != nil {
+				return errors.New("invalid neighbor exit time")
+			}
+		}
+	}
+	return nil
+}
+
+func (a *TmuxSeatAttempt) neighborDifference(seat retainedSeat) (string, error) {
+	handle := seat.ticket.Handle
+	if a.Neighbors != nil {
+		// Earlier tickets kept just one digest for all four identity facts.
+		digest, err := digestCanonical(struct {
+			Pane         *TmuxSeatProcess
+			Generation   string
+			Conversation ConversationRecord
+			Wake         string
+			ExitedAt     string `json:",omitempty"`
+		}{seat.anchor(), seat.view.generation, seat.agent.record, seat.wake, seat.view.deadTime})
+		if err != nil {
+			return "", err
+		}
+		if digest != a.Neighbors[handle] {
+			return "managed seat differs from the recorded digest", nil
+		}
+		return "", nil
+	}
+	old, ok := a.NeighborSeats[handle]
+	if !ok {
+		return "seat was absent from the recorded layout", nil
+	}
+	now, err := seat.neighborState()
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case old.ExitedAt != now.ExitedAt && now.ExitedAt != "":
+		return fmt.Sprintf("pane %s exited at %s", seat.view.pane, now.ExitedAt), nil
+	case old.ExitedAt != now.ExitedAt:
+		return "previously dead pane is live", nil
+	case old.Generation != now.Generation:
+		return "launch generation changed", nil
+	case old.Anchor != now.Anchor:
+		return "pane or managed process identity changed", nil
+	case old.Conversation != now.Conversation:
+		return "saved conversation changed", nil
+	case old.Wake != now.Wake:
+		return "wake identity changed", nil
+	default:
+		return "", nil
+	}
 }
 
 // Recovery is opt-in on a present layout. A live pane needs no further
 // proof to take the ordinary focus path unless dispatch is outstanding.
-func (b *TmuxBackend) needsSeatRecovery(r ReconcileRequest, handle, pane string) (bool, error) {
+type seatRecoveryState struct {
+	dead, dispatched bool
+}
+
+func (s seatRecoveryState) target() bool { return s.dead || s.dispatched }
+
+func (b *TmuxBackend) seatRecoveryState(r ReconcileRequest, handle, pane string) (seatRecoveryState, error) {
+	var state seatRecoveryState
+	t, err := LoadExecutionTicket(r.Root, handle)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return state, seatRefusal(handle, "cannot inspect recovery attempt", err)
+	}
+	// A recorded dispatch is a target even if tmux cannot inspect its pane.
+	state.dispatched = t.RecoveryAttempt != nil
 	ctx, cancel := context.WithTimeout(r.Context, backendCommandTimeout)
 	defer cancel()
-	out, err := b.run(ctx, b.args("display-message", "-p", "-t", pane, tmuxFormat("pane_id", "pane_dead"))...)
+	out, err := b.run(ctx, b.args("display-message", "-p", "-t", pane, tmuxFormat("pane_id", "pane_dead", tmuxSeatGenerationOption))...)
 	if err != nil {
-		return false, seatRefusal(handle, "cannot inspect bound pane "+pane, err)
+		return state, seatRefusal(handle, "cannot inspect bound pane "+pane, err)
 	}
-	switch strings.TrimSpace(out) {
-	case pane + "|1":
-		return true, nil
-	case pane + "|0":
-	default:
-		return false, seatRefusal(handle, "cannot verify bound pane "+pane, nil)
+	f := strings.Split(strings.TrimSpace(out), "|")
+	if len(f) != 3 || f[0] != pane || (f[1] != "0" && f[1] != "1") {
+		return state, seatRefusal(handle, "cannot verify bound pane "+pane, nil)
 	}
-	ticket, err := LoadExecutionTicket(r.Root, handle)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	state.dead = f[1] == "1"
+	if state.dead && t.RecoveryAttempt != nil && f[2] == t.RecoveryAttempt.PreviousGeneration {
+		state.dispatched = false
 	}
-	if err != nil {
-		return false, seatRefusal(handle, "cannot inspect recovery attempt", err)
+	return state, nil
+}
+
+// An unknown layout keeps its ordinary refusal unless a pane or a ticket
+// positively identifies a recovery target.
+func (b *TmuxBackend) hasRecoveryTarget(r ReconcileRequest, binding BindingRecord) bool {
+	for pane, h := range tmuxPersistedPaneHandles(binding) {
+		state, _ := b.seatRecoveryState(r, h, pane)
+		if state.target() {
+			return true
+		}
 	}
-	return ticket.RecoveryAttempt != nil, nil
+	return false
 }
 
 type seatRecoveryError struct {
@@ -174,7 +283,7 @@ func seatRefusal(handle, reason string, detail error) error {
 
 func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, binding BindingRecord, result *ReconcileResult) (bool, error) {
 	byHandle := make(map[string]string)
-	needsRecovery := make(map[string]bool)
+	needsRecovery := make(map[string]seatRecoveryState)
 	var firstTarget string
 	for _, resource := range binding.Resources.Resources {
 		pane, ok := parseTmuxPaneResource(resource.OpaqueID)
@@ -186,12 +295,12 @@ func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents
 			return true, seatRefusal(h, "multiple bound panes", nil)
 		}
 		byHandle[h] = pane
-		needs, err := b.needsSeatRecovery(r, h, pane)
+		state, err := b.seatRecoveryState(r, h, pane)
 		if err != nil {
 			return true, err
 		}
-		if needs {
-			needsRecovery[h] = true
+		if state.target() {
+			needsRecovery[h] = state
 			if firstTarget == "" {
 				firstTarget = h
 			}
@@ -206,31 +315,41 @@ func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents
 	if len(byHandle) != len(agents) || len(agents) != len(r.Config.Agents) {
 		return true, seatRefusal(firstTarget, "bound seats differ from the complete resume plan", nil)
 	}
-	var targets []string
+	var dispatched, waiting []string
 	for _, cfg := range r.Config.Agents {
 		if byHandle[cfg.Handle] == "" {
 			return true, seatRefusal(cfg.Handle, "no bound pane in the layout", nil)
 		}
-		if needsRecovery[cfg.Handle] {
-			targets = append(targets, cfg.Handle)
+		state := needsRecovery[cfg.Handle]
+		if state.dispatched {
+			dispatched = append(dispatched, cfg.Handle)
+		} else if state.dead {
+			waiting = append(waiting, cfg.Handle)
 		}
 	}
 	for _, a := range agents {
 		row := &result.Agents[a.index]
 		row.ConversationDisposition = DispositionUnchanged
 		row.Reason = ""
-		if needsRecovery[a.plan.Handle] {
+		if needsRecovery[a.plan.Handle].target() {
 			row.ConversationDisposition = DispositionNotAttempted
 		}
 	}
 	var err error
-	for i, handle := range targets {
+	// Finish already dispatched work before starting dead seats in declaration order.
+	for i, handle := range append(dispatched, waiting...) {
 		if i == 0 {
 			err = b.recoverBoundSeat(r, lease, agents, byHandle, binding, handle, result)
 		} else {
 			err = b.recoverNextSeat(r, agents, byHandle, binding, handle, result)
 		}
 		if err != nil {
+			for j := range result.Agents {
+				row := &result.Agents[j]
+				if row.Handle != handle && row.ConversationDisposition == DispositionNotAttempted && needsRecovery[row.Handle].dead {
+					row.Reason = fmt.Sprintf("dead; waits for %s to be recovered first", handle)
+				}
+			}
 			return true, err
 		}
 	}
@@ -270,19 +389,20 @@ func (b *TmuxBackend) recoverNextSeat(r ReconcileRequest, agents []plannedAgent,
 }
 
 func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, panes map[string]string, binding BindingRecord, handle string, result *ReconcileResult) error {
-	seats := make([]retainedSeat, 0, len(agents))
 	var target retainedSeat
 	for _, a := range agents {
-		seat, err := b.inspectSeat(r, binding, a, panes[a.plan.Handle], handle)
+		if a.plan.Handle != handle {
+			continue
+		}
+		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			return seatRefusal(a.plan.Handle, err.Error(), nil)
+			if seat.ticket.RecoveryAttempt != nil {
+				return seatRefusal(handle, err.Error()+"; "+unconfirmedSeatRemedy, nil)
+			}
+			return seatRefusal(handle, err.Error(), nil)
 		}
-		if a.plan.Handle == handle {
-			target = seat
-		} else if seat.ticket.RecoveryAttempt != nil {
-			return seatRefusal(a.plan.Handle, "another recovery is outstanding", nil)
-		}
-		seats = append(seats, seat)
+		target = seat
+		break
 	}
 	if target.ticket.Handle == "" {
 		return seatRefusal(handle, "missing recovery target", nil)
@@ -291,7 +411,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		return seatRefusal(handle, "pane changed before recovery; launch again", nil)
 	}
 	target.agent.plan.LaunchNonce = lease.LaunchNonce()
-	if err := b.recoverSeat(r, lease, seats, binding, target, result.SemanticDigest); err != nil {
+	if err := b.recoverSeat(r, lease, agents, panes, binding, target, result.SemanticDigest); err != nil {
 		var refusal *seatRecoveryError
 		if errors.As(err, &refusal) {
 			return err
@@ -324,46 +444,45 @@ func recordSeatRefusal(result *ReconcileResult, err error) {
 	}
 }
 
-func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, seats []retainedSeat, binding BindingRecord, s retainedSeat, authority string) error {
+func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, panes map[string]string, binding BindingRecord, s retainedSeat, authority string) error {
 	t, v := s.ticket, s.view
 	plan := s.agent.plan
-	neighbors := make(map[string]string, len(seats)-1)
-	for _, neighbor := range seats {
-		if neighbor.ticket.Handle == t.Handle {
-			continue
-		}
-		digest, err := neighbor.neighborDigest()
-		if err != nil {
-			return err
-		}
-		neighbors[neighbor.ticket.Handle] = digest
-	}
-	if a := t.RecoveryAttempt; a != nil {
-		for handle, digest := range neighbors {
-			if a.Neighbors[handle] != digest {
-				return fmt.Errorf("seat %s changed since recovery was recorded", handle)
+	dispatched := t.RecoveryAttempt != nil && v.generation == t.LaunchNonce
+	if !dispatched {
+		neighbors := make(map[string]tmuxNeighborState, len(agents)-1)
+		for _, a := range agents {
+			h := a.plan.Handle
+			if h == t.Handle {
+				continue
 			}
-		}
-		if len(a.Neighbors) != len(neighbors) {
-			return fmt.Errorf("neighbor roster changed since recovery was recorded")
-		}
-		if a.Authority != authority {
-			return fmt.Errorf("outstanding attempt differs from the authorized resume")
-		}
-		// Replay only the existing ticket. The new reconcile lease owns the
-		// handle, but the wrapper must present the recorded dispatch nonce.
-		plan.LaunchNonce = t.LaunchNonce
-	}
-	if v.dead {
-		if t.RecoveryAttempt == nil {
-			attempt := &TmuxSeatAttempt{PreviousGeneration: t.LaunchNonce, Previous: *t.TmuxPane, ExitedAt: v.deadTime, Authority: authority, Neighbors: neighbors}
-			if err := writeTicketsForAttempt(r, lease, []plannedAgent{s.agent}, r.AMQPath, LauncherTMux, binding.Profile, attempt); err != nil {
+			neighbor, err := b.inspectSeat(r, binding, a, panes[h], t.Handle)
+			if err != nil {
+				return seatRefusal(h, err.Error(), nil)
+			}
+			if prior := neighbor.ticket.RecoveryAttempt; prior != nil && (!neighbor.view.dead || neighbor.view.generation != prior.PreviousGeneration) {
+				return seatRefusal(h, "another dispatch is outstanding; run amq launch again", nil)
+			}
+			snapshot, err := neighbor.neighborState()
+			if err != nil {
 				return err
 			}
+			neighbors[h] = snapshot
+		}
+		// A still-dead previous generation at the identical exit time proves the
+		// prior command unexecuted. Recheck the fleet and replace the old attempt.
+		anchor := s.anchor()
+		attempt := &TmuxSeatAttempt{PreviousGeneration: v.generation, Previous: *anchor, ExitedAt: v.deadTime, Authority: authority, NeighborSeats: neighbors}
+		if err := writeTicketsForAttempt(r, lease, []plannedAgent{s.agent}, r.AMQPath, LauncherTMux, binding.Profile, attempt); err != nil {
+			return err
 		}
 		cmd := agentCommand(CreateRequest{AMQPath: r.AMQPath, Root: r.Root}, plan)
 		if err := b.respawnRetained(r.Context, v, plan.LaunchNonce, cmd); err != nil {
 			return err
+		}
+	} else {
+		plan.LaunchNonce = t.LaunchNonce
+		if t.RecoveryAttempt.Authority != authority {
+			return errors.New("outstanding dispatch differs from the authorized resume; restore its declaration and run amq launch")
 		}
 	}
 	if err := lease.Release(); err != nil {
@@ -376,59 +495,97 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, seats []reta
 	waitRequest.Context = ctx
 	for {
 		live, err := b.inspectSeat(waitRequest, binding, s.agent, v.pane, t.Handle)
-		if err == nil && !live.view.dead && live.ticket.LaunchNonce == plan.LaunchNonce {
+		if err == nil && live.ticket.TmuxPane != nil && live.ticket.State == ExecutionAcknowledged && live.view.generation == plan.LaunchNonce {
 			break
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
-			return fmt.Errorf("replacement is unconfirmed: %v", err)
+			if err != nil {
+				return fmt.Errorf("replacement is unconfirmed: %w; %s", err, unconfirmedSeatRemedy)
+			}
+			return errors.New("replacement is unconfirmed; " + unconfirmedSeatRemedy)
 		}
 	}
 	finish, err := acquireExecutionLease(r.Root, plan.LaunchNonce)
 	if err != nil {
 		return err
 	}
-	return b.finishSeat(r, finish, binding, seats, s)
+	return b.finishSeat(r, finish, binding, agents, panes, s)
 }
 
-func (b *TmuxBackend) finishSeat(r ReconcileRequest, lease *Lease, binding BindingRecord, seats []retainedSeat, s retainedSeat) (err error) {
+func (b *TmuxBackend) finishSeat(r ReconcileRequest, lease *Lease, binding BindingRecord, agents []plannedAgent, panes map[string]string, s retainedSeat) (err error) {
 	defer func() { err = errors.Join(err, lease.Release()) }()
-	handles := make([]string, 0, len(seats))
-	for _, before := range seats {
-		handles = append(handles, before.ticket.Handle)
+	handles := make([]string, 0, len(agents))
+	for _, a := range agents {
+		handles = append(handles, a.plan.Handle)
 	}
-	if err = lease.LockHandles(handles...); err != nil {
+	if err := lease.LockHandles(handles...); err != nil {
 		return err
 	}
 	current, err := LoadBinding(r.Root)
 	if err != nil || !reflect.DeepEqual(current, binding) {
-		return fmt.Errorf("layout binding changed before confirmation")
+		return errors.New("layout binding changed before confirmation")
 	}
-	var completed ExecutionTicket
-	for _, before := range seats {
-		after, err := b.inspectSeat(r, binding, before.agent, before.view.pane, s.ticket.Handle)
-		if err != nil {
-			return fmt.Errorf("seat %s: %w", before.ticket.Handle, err)
-		}
-		if before.ticket.Handle == s.ticket.Handle && after.view.dead {
-			return fmt.Errorf("seat %s exited during confirmation", after.ticket.Handle)
-		}
-		if before.ticket.Handle == s.ticket.Handle {
-			completed = after.ticket
-			continue
-		}
-		if after.ticket.RecoveryAttempt != nil || after.view.dead != before.view.dead || after.view.deadTime != before.view.deadTime ||
-			after.ticket.LaunchNonce != before.ticket.LaunchNonce || !reflect.DeepEqual(after.ticket.TmuxPane, before.ticket.TmuxPane) || after.wake != before.wake {
-			return fmt.Errorf("seat %s changed during recovery", before.ticket.Handle)
-		}
+	self, err := b.inspectSeat(r, binding, s.agent, s.view.pane, s.ticket.Handle)
+	if err != nil {
+		return err
 	}
-	if completed.LaunchNonce != lease.LaunchNonce() || completed.State != ExecutionAcknowledged {
-		return fmt.Errorf("replacement generation is unconfirmed")
+	completed := self.ticket
+	if self.view.generation != lease.LaunchNonce() || completed.State != ExecutionAcknowledged {
+		return errors.New("replacement generation is unconfirmed")
 	}
-	if completed.RecoveryAttempt == nil {
+	attempt := completed.RecoveryAttempt
+	if attempt == nil {
+		if self.view.dead {
+			return errors.New("confirmed replacement exited; run amq launch to recover it")
+		}
 		return nil
 	}
+	// Once the replacement owns its ticket, a spent comparison can never block a later
+	// launch. An unproven dispatch retains the old anchor until ownership or layout retirement.
+	problem := b.changedNeighbor(r, binding, agents, panes, completed)
+	if self.view.dead {
+		if problem != "" {
+			problem += "; "
+		}
+		problem += "replacement exited before confirmation; run amq launch to recover it"
+	}
 	completed.RecoveryAttempt = nil
-	return writeExecutionTicket(r.Root, lease, completed, false)
+	completed.RecoveryIssue = nil
+	if problem != "" {
+		completed.RecoveryIssue = &TmuxRecoveryIssue{PreviousGeneration: attempt.PreviousGeneration, Detail: problem}
+	}
+	if err := writeExecutionTicket(r.Root, lease, completed, false); err != nil {
+		return err
+	}
+	if problem != "" {
+		return errors.New(problem)
+	}
+	return nil
+}
+
+func (b *TmuxBackend) changedNeighbor(r ReconcileRequest, binding BindingRecord, agents []plannedAgent, panes map[string]string, target ExecutionTicket) string {
+	attempt := target.RecoveryAttempt
+	for _, a := range agents {
+		handle := a.plan.Handle
+		if handle == target.Handle {
+			continue
+		}
+		neighbor, err := b.inspectSeat(r, binding, a, panes[handle], target.Handle)
+		if err != nil {
+			return fmt.Sprintf("neighbor %s cannot verify its recorded seat: %v", handle, err)
+		}
+		difference, err := attempt.neighborDifference(neighbor)
+		if err != nil {
+			return fmt.Sprintf("neighbor %s snapshot is unreadable", handle)
+		}
+		if difference != "" {
+			return fmt.Sprintf("neighbor %s: %s", handle, difference)
+		}
+	}
+	if len(attempt.NeighborSeats)+len(attempt.Neighbors) != len(agents)-1 {
+		return "neighbor roster changed since dispatch"
+	}
+	return ""
 }
 
 // The tmux server evaluates the complete guard against the selected pane.

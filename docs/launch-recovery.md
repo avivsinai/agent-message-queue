@@ -211,9 +211,20 @@ ancestry is unavailable after exit. Darwin has one PID space and also accepts a
 matching wake lock whose recorded process is proven stale.
 
 The seat’s execution ticket records the attempt before tmux receives it. The
-next launch retries an untouched dead generation or adopts a verified
-replacement. If tmux consumed the generation and the replacement cannot be
-identified, AMQ preserves the pane for inspection. Recovery prints the seat,
+next launch starts a fresh attempt when the same dead pane still has its
+original generation and exit time. Neighbors can have exited in the meantime.
+After a dispatch, AMQ verifies the replacement and compares the neighbors with
+the snapshot taken for that dispatch. A change names the affected seat and
+fact, returns exit 6 once, and records the outcome on the replacement ticket.
+The next launch can recover any remaining dead seats.
+
+An attempt cannot keep refusing because of an obsolete comparison. If tmux
+consumed the generation but the replacement has yet to identify itself, the
+attempt holds the only evidence of the original exec. Run `amq launch` again
+when the managed holder, conversation and wake are verifiable. If that evidence
+is permanently lost, the owner can save the live neighbors, retire the bound
+tmux layout, and run `amq launch` for that session to recreate it after AMQ
+proves the old layout absent. Recovery prints the seat,
 pane and resumed ID after the replacement is live, and exposes them in the
 per-seat JSON result.
 
