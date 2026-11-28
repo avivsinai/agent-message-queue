@@ -623,7 +623,11 @@ exec "$@"
 	if claudeNonce == "" {
 		t.Fatal("emitted Claude command omitted managed launch nonce")
 	}
-	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--session-id", claudeNonce}
+	sessionID := commandArgValue(commands["claude"].Argv, "--session-id")
+	if sessionID == "" || sessionID == claudeNonce {
+		t.Fatalf("emitted Claude session ID %q, launch nonce %q", sessionID, claudeNonce)
+	}
+	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--session-id", sessionID}
 	gotWrapperArgv := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
 	if !slices.Equal(gotWrapperArgv, wantWrapperArgv) {
 		t.Fatalf("real wrapper argv = %#v, want %#v", gotWrapperArgv, wantWrapperArgv)
