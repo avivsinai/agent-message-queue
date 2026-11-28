@@ -154,26 +154,6 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*a
 	return newAnswerFixtureMode(t, exe, replyStartedURL, false, opts...)
 }
 
-// resync re-reads the mailboxes into the store, as a live board's sync pass
-// does, so a test can change a message file after the fixture published.
-func (f *answerFixture) resync(t *testing.T) {
-	t.Helper()
-	history, messages, blobs := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
-	if history.Status != board.StatusOK {
-		t.Fatalf("history: %s", history.Detail)
-	}
-	acquisition := board.Acquisition{Input: board.Input{Dir: f.model.Dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, Evidence: blobs}
-	acquisition.ProjectID = f.store.ProjectID
-	if err := f.store.Commit(t.Context(), acquisition); err != nil {
-		t.Fatal(err)
-	}
-	state, err := f.store.ReadContext(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
-}
-
 func (f *answerFixture) request(body string) *http.Request {
 	key, _ := json.Marshal(f.key)
 	r := httptest.NewRequest("POST", "http://"+actionHost+"/read/actions", strings.NewReader(strings.ReplaceAll(body, `"$ITEM"`, string(key))))
@@ -365,7 +345,7 @@ func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
 	f := newAnswerFixture(t, exe, "", func(f *answerFixture) {
 		// The opener's copies live under the project's agent-mail root;
 		// make its question a one-way door before the board reads.
-		filepath.WalkDir(f.projectDir, func(p string, d os.DirEntry, err error) error {
+		if err := filepath.WalkDir(f.projectDir, func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
 				return nil
 			}
@@ -384,7 +364,9 @@ func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
 			}
 			patched++
 			return nil
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	})
 	if patched == 0 {
 		t.Fatal("patched no message file")
