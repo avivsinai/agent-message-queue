@@ -1,0 +1,219 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+)
+
+// The board's prompt wait reads the per-agent dialog object of doctor
+// --ops: an open Claude Code permission marker reports state open with its
+// opened_at and tool, and a seat with no marker under a guardless harness
+// never reads none when nothing was measured.
+
+func TestRunOpsChecksReportsDialogState(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"alice"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	// The seat's identity names Claude Code, so its dialog state is measured.
+	rec := agentidentity.New("alice", harness.Claude, "", time.Now())
+	if err := os.WriteFile(agentidentity.Path(root, "alice"), func() []byte {
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An open permission marker, fresh by the wake's classification.
+	opened := time.Now().Add(-2 * time.Minute)
+	raw, err := json.Marshal(wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", SessionID: "s1", OpenedAt: opened.UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentBase(root, "alice"), wakeDialogFileName), append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(fsq.AgentBase(root, "alice"), wakeDialogFileName), opened, opened); err != nil {
+		t.Fatal(err)
+	}
+
+	result := runOpsChecks(root, "test_source", false)
+	if len(result.Agents) != 1 {
+		t.Fatalf("agents = %+v, want alice only", result.Agents)
+	}
+	d := result.Agents[0].Dialog
+	if d == nil {
+		t.Fatal("alice has no dialog object")
+	}
+	if d.State != "open" || d.What != "Bash" || d.Harness != harness.Claude {
+		t.Fatalf("dialog = %+v, want open with what Bash and harness claude", d)
+	}
+	if d.OpenedAt == "" || d.AgeSeconds == nil || *d.AgeSeconds < 0 {
+		t.Fatalf("dialog = %+v, want opened_at and a non-negative age", d)
+	}
+}
+
+// The rest of the state table, one row per ruling:
+//   - a marker 3 hours old reads unconfirmed, not none (the marker still
+//     exists, so the seat may still wait);
+//   - a hostile what (an escape, a newline, 3000 characters) reads absent
+//     in the JSON and says "a prompt" in the text row;
+//   - a guardless Claude Code seat with no marker reads not_assessed;
+//   - a pi seat with a live bridge reads none; without one, not_assessed;
+//   - an agy working marker at any age reads none (it proves the relay is
+//     on and hides nothing); an agy seat without a marker reads
+//     not_assessed.
+func TestRunOpsChecksDialogStateTable(t *testing.T) {
+	writeMarker := func(t *testing.T, root, handle string, marker wakeDialogMarker, mtime time.Time) {
+		t.Helper()
+		raw, err := json.Marshal(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentBase(root, handle), wakeDialogFileName)
+		if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seat := func(t *testing.T, root, handle, identity string) {
+		t.Helper()
+		if err := fsq.EnsureAgentDirs(root, handle); err != nil {
+			t.Fatal(err)
+		}
+		rec := agentidentity.New(handle, identity, "", time.Now())
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(agentidentity.Path(root, handle), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := func(t *testing.T) string {
+		t.Helper()
+		root := secureTempDirForTest(t)
+		if err := fsq.EnsureRootDirs(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"alice", "pi1", "agy1"}}, true); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	dialogOf := func(t *testing.T, root, handle string) *opsAgentDialog {
+		t.Helper()
+		result := runOpsChecks(root, "test_source", false)
+		for _, a := range result.Agents {
+			if a.Handle == handle {
+				return a.Dialog
+			}
+		}
+		t.Fatalf("no agent %s in %+v", handle, result.Agents)
+		return nil
+	}
+	now := time.Now()
+
+	t.Run("a marker three hours old reads unconfirmed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Claude)
+		old := now.Add(-3 * time.Hour)
+		seatWrite := writeMarker
+		_ = seatWrite
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateUnconfirmed {
+			t.Fatalf("dialog = %+v, want state %q: a marker that still exists may still wait, never none", d, dialogStateUnconfirmed)
+		}
+	})
+
+	t.Run("a hostile what reads empty in the JSON and the row", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Claude)
+		hostile := "Bash\nrm -rf /\x1b]0;pwned\a" + strings.Repeat("x", 3000)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: hostile, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open", d)
+		}
+		if d.What != "" {
+			t.Fatalf("what = %q, want empty: the marker text is not a name", d.What)
+		}
+		// The text row takes the same check through dialogRowNote: a
+		// hostile what says "a prompt" with no bracket, never the marker
+		// text.
+		note := dialogRowNote(opsAgent{Dialog: &opsAgentDialog{State: dialogStateOpen, What: dialogName(hostile), OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}}, now)
+		if strings.Contains(note, "pwned") || strings.Contains(note, "\n") || strings.Contains(note, "(") {
+			t.Fatalf("text note carries the hostile tool text: %q", note)
+		}
+		if !strings.Contains(note, "dialog open, opened") {
+			t.Fatalf("text note = %q, want a prompt with its age", note)
+		}
+	})
+
+	t.Run("a guardless Claude Code seat with no marker reads not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Claude)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no fact the guard is on", d, dialogStateNotAssessed)
+		}
+	})
+
+	t.Run("a pi seat with a live bridge reads none, without one not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "pi1", harness.Pi)
+		d := dialogOf(t, root, "pi1")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no live bridge", d, dialogStateNotAssessed)
+		}
+		dir := filepath.Join(root, "agents", "pi1", "extensions", "pi-bridge")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		liveness := `{"protocol":"amq:pi-bridge:v1","live":true,"pid":1,"session_generation":"g1","surface":"tui","doorbell":true}`
+		if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), []byte(liveness), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d = dialogOf(t, root, "pi1")
+		if d == nil || d.State != dialogStateNone {
+			t.Fatalf("dialog = %+v, want %q behind a live bridge heartbeat", d, dialogStateNone)
+		}
+	})
+
+	t.Run("an agy working marker at any age reads none, no marker not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "agy1", harness.Agy)
+		d := dialogOf(t, root, "agy1")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no live relay fact", d, dialogStateNotAssessed)
+		}
+		old := now.Add(-30 * time.Minute)
+		writeMarker(t, root, "agy1", wakeDialogMarker{Schema: 1, Event: "OSC7501", Harness: harness.Agy, Kind: "working", OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d = dialogOf(t, root, "agy1")
+		if d == nil || d.State != dialogStateNone {
+			t.Fatalf("dialog = %+v, want %q: a working marker proves the relay is on, at any age", d, dialogStateNone)
+		}
+	})
+}

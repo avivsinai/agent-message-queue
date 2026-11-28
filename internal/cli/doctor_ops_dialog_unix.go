@@ -39,23 +39,44 @@ const (
 // dialogWhat is the what field: the tool name of a prompt marker (Claude
 // Code AskUserQuestion, ExitPlanMode or a permission; Codex
 // PermissionRequest), the prompt kind of a pi marker, the kind of an agy
-// marker, or empty. No marker carries command text.
+// marker, or empty. No marker carries command text. The value is a NAME:
+// only [A-Za-z0-9_.:-], at most 64 characters; anything else reads empty
+// (not cut, not escaped) so the row says "a prompt" with no bracket and no
+// marker text reaches the JSON or the text row.
 func dialogWhat(marker wakeDialogMarker) string {
 	switch marker.Harness {
 	case "", launch.ClaudeProvider:
 		// Claude Code dialog hooks write no harness.
-		return marker.Tool
+		return dialogName(marker.Tool)
 	case launch.CodexProvider:
-		return marker.Tool
+		return dialogName(marker.Tool)
 	case harness.Pi, harness.Agy:
-		return marker.Kind
+		return dialogName(marker.Kind)
 	}
 	return ""
 }
 
-// opsAgentDialogFor fills one agent row's Dialog field. A non-prompt tool
-// event (a Cursor or agy working marker proves nothing about a prompt) is
-// not assessed; for the rest the state is agentDialogState's.
+// dialogName keeps a name-shaped value: [A-Za-z0-9_.:-], at most 64
+// characters. Anything else reads empty. Both outputs of doctor --ops (the
+// JSON object and the text row) take their what through this one check.
+func dialogName(value string) string {
+	if value == "" || len(value) > 64 {
+		return ""
+	}
+	for _, r := range value {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9',
+			r == '_', r == '.', r == ':', r == '-':
+		default:
+			return ""
+		}
+	}
+	return value
+}
+
+// opsAgentDialogFor fills one agent row's Dialog field from the seat's
+// dialog state read through the wake's own reader. A harness whose dialog
+// source cannot be measured reads not_assessed; see agentDialogState.
 func opsAgentDialogFor(agent *opsAgent, root, handle string, now time.Time) *opsAgentDialog {
 	harness := ""
 	if agent.Identity != nil {
@@ -122,14 +143,25 @@ func dialogAssessed(name string) bool {
 
 // agentDialogState reads the agent's dialog markers through the canonical
 // reader and reduces them to the reported state, oldest waiting prompt
-// marker first. The wake's classification (classifyWakeDialogMarker)
-// decides open: fresh proves open; past the quiet hold the marker still
-// exists, so the state is unconfirmed. A marker that cannot be read, and a
-// non-prompt marker that still holds the wake's input, also read
-// unconfirmed: uncertain state fails toward may still wait. none needs the
-// guard on for Claude Code and Codex (an off guard means a marker nothing
-// would close was never guarded); pi and agy write markers only through
-// their own opt-ins, so no marker there reads none.
+// marker first. The wake's close proofs decide open, not the marker's age
+// alone: a Claude Code marker whose transcript proves its dialog answered
+// (claudeDialogAnswered, read-only) or whose recorded host process is
+// proven gone (launch.InspectHolder, read-only) reads closed exactly as
+// the wake's own source closes it; a marker that proves a prompt wins over
+// a missing guard. What doctor cannot call from the wake it also cannot
+// use: removeWakeDialogEntryVersion and removeWakeDialogEntryVersion's
+// unlink effects are writes, so a proven-gone marker stays on disk and the
+// state is read from the same proofs without removing anything. Fresh
+// proves open; past the quiet hold the marker still exists, so the state
+// is unconfirmed. A marker that cannot be read, and a non-prompt marker
+// that still holds the wake's input, also read unconfirmed: uncertain
+// state fails toward may still wait. none needs a positive fact that the
+// seat's dialog source is on: for Claude Code and Codex the guard's
+// installed check; for pi the bridge heartbeat the wake itself reads
+// (readWakePiBridgeLiveness, fresh within its bound); for agy the relay's
+// own liveness fact the wake has none of, so a markerless agy seat reads
+// not_assessed; a marker that proves a prompt (Codex with the guard off,
+// pi, agy) still reads what it proves.
 func agentDialogState(root, handle, identityHarness string, now time.Time) opsAgentDialog {
 	if !dialogAssessed(identityHarness) {
 		return opsAgentDialog{State: dialogStateNotAssessed}
@@ -148,7 +180,9 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	guard := dialogGuardEnabled(identityHarness)
 	var open, unconfirmed *dialogWait
 	uncertain := false
+	sourceOn := false
 	startup := startupDialogCache{}
+	read := newClaudeTranscriptReader()
 	for _, entry := range entries {
 		if entry.readErr != nil {
 			uncertain = true
@@ -162,16 +196,38 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		if startupDialogClosed(entry.raw, &startup) {
 			continue
 		}
+		// The wake's host-gone close, read-only: the same proof
+		// (launch.InspectHolder) the wake applies before it removes the
+		// marker. doctor cannot call removeWakeDialogEntryVersion (a
+		// write), so the marker stays on disk; the state still reads
+		// closed, which is the fact the board needs.
+		if _, gone := wakeDialogHostGone(entry.raw); gone {
+			continue
+		}
+		// The wake's answered close, read-only: the same transcript proof
+		// (claudeDialogAnswered) the wake applies before it removes the
+		// marker. The proof stays positive-only: an unreadable transcript
+		// proves nothing, and the marker keeps aging below.
+		if entry.info != nil && proofAnswered(marker, entry.raw, entry.info.ModTime(), read) {
+			continue
+		}
 		modTime := time.Time{}
 		if entry.info != nil {
 			modTime = entry.info.ModTime()
 		}
 		state, _ := classifyWakeDialogMarker(modTime, true, nil, now)
 		if !dialogPromptMarker(marker) {
-			// A busy-turn or guard marker holds the wake's input while
-			// it is fresh and the guard is on, but it is never a prompt
-			// the owner must answer. Past the quiet hold it is uncertain
-			// state again: it may hide a prompt whose close never fired.
+			// An agy working marker is a running turn, never a dialog, at
+			// any age: it proves the seat's dialog source is on and hides
+			// nothing (the relay rewrites it for each state), so it is
+			// neither a wait nor uncertain state. A Cursor or other guard
+			// marker holds the wake's input while it is fresh and the
+			// guard is on, but past the quiet hold it is uncertain again:
+			// it may hide a prompt whose close never fired.
+			if agyTurnMarker(marker) {
+				sourceOn = true
+				continue
+			}
 			if state == wakeDialogUnknown || state == wakeDialogOpen && guard {
 				uncertain = true
 			}
@@ -206,10 +262,41 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		return unconfirmed.report(dialogStateUnconfirmed, now)
 	case uncertain:
 		return opsAgentDialog{State: dialogStateUnconfirmed, Harness: identityHarness}
-	case (identityHarness == launch.ClaudeProvider || identityHarness == launch.CodexProvider) && !guard:
+	// A marker that proves a prompt wins over a missing guard: the
+	// marker is the proof the prompt showed, the guard only gates the
+	// markers that prove nothing.
+	case (identityHarness == launch.ClaudeProvider || identityHarness == launch.CodexProvider) && !guard && !sourceOn:
 		return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
+	case identityHarness == harness.Pi:
+		// none needs the seat's dialog source ON: the wake's own read of
+		// the pi bridge heartbeat (readWakePiBridgeLiveness, fresh inside
+		// wakePiBridgeHeartbeatMaxAge). A pi seat without a live bridge is
+		// not measured.
+		if liveness, ok := readWakePiBridgeLiveness(root, handle, now); !ok || !liveness.Doorbell {
+			return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
+		}
+		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
+	case identityHarness == harness.Agy:
+		// The relay's status is a terminal stream the wake watches live,
+		// and doctor cannot read it back: the wake keeps no agy liveness
+		// file. A working marker (seen above) proves the relay is on;
+		// no marker and no such fact reads not measured.
+		if !sourceOn {
+			return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
+		}
+		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
 	}
 	return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
+}
+
+// proofAnswered is the wake's transcript close proof, read-only: a Claude
+// Code marker whose transcript proves its dialog answered reads closed,
+// exactly as the wake closes it before it would remove the marker. The
+// proof never removes anything and never reads a file a second way: it is
+// the wake's own claudeDialogProof through the shared per-check reader.
+func proofAnswered(marker wakeDialogMarker, raw []byte, modTime time.Time, read claudeTranscriptReader) bool {
+	proof := claudeDialogProof{}
+	return proof.answered(raw, modTime, read)
 }
 
 // dialogWait is one waiting prompt marker.
