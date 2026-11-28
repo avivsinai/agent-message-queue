@@ -770,13 +770,11 @@ type stationSummary struct {
 
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {
 	s := stationSummary{Harness: clean(harnessName(st.Harness)), Now: "no owned work", Says: cleanTitle(st.Says), Limit: clean(st.LimitNote)}
-	// Status is a self-report shown with its age, and hidden once older
-	// than the freshness window; the side sheet keeps it under Older
-	// notes. A status with no age at all stays hidden rather than
-	// pretending it is current.
-	if st.Status != "" && st.StatusAgeSeconds > 0 && seconds(st.StatusAgeSeconds) <= FreshnessWindow(cfg) {
-		s.Status = cleanTitle(st.Status) + " · " + age(seconds(st.StatusAgeSeconds)) + " ago"
-	}
+	// A status is never shown as current: the presence record has no set
+	// time for its text, so its only age would be the heartbeat's. Every
+	// status reads through the Older notes as "set at an unknown time",
+	// once, on every face.
+	s.Status = ""
 	// What the plate hides joins the side sheet under Older notes: a note
 	// past the freshness window, and every status (the presence record has
 	// no set time for its text, so a status is never shown as current).
