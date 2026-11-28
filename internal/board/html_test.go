@@ -143,8 +143,8 @@ func TestHTMLEscapesHostileTextAndRoundTripsTheModel(t *testing.T) {
 	}
 }
 
-// Live board, 2026-10-25: a missing age repeated its label. The age label
-// appears once per rendering, including the Next and Requests views.
+// Live board, 2026-10-25: a missing age repeated its label. Every rendering
+// of the row reads the missing age once.
 func TestHTMLUnknownStateAgeReadsOnce(t *testing.T) {
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	ref, _ := Obligation("s1/alpha/demo")
@@ -161,8 +161,8 @@ func TestHTMLUnknownStateAgeReadsOnce(t *testing.T) {
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	if html := page.String(); strings.Contains(html, "Requested Requested") || strings.Count(html, "Requested unknown") != 2 {
-		t.Error(`the missing request age must read "Requested unknown" once in each view`)
+	if html := page.String(); strings.Contains(html, "Requested Requested") || strings.Contains(html, "unknown unknown") {
+		t.Error(`a missing age must not repeat its label in one rendering`)
 	}
 	if !strings.Contains(page.String(), `datetime="2026-10-25T11:00:00Z"`) {
 		t.Error("snapshot timestamp became the later view-render time")
@@ -200,10 +200,10 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 	if !strings.Contains(html, `<span class="cc">fix(board)</span> Coverage notes name real gaps`) {
 		t.Error("the title prefix is not a chip before the title")
 	}
-	// The Work row shows the summary in place of a reason that only restates
-	// the state.
+	// The card sheet shows the summary in place of a reason that only
+	// restates the state.
 	if !strings.Contains(html, `<p class="item-summary">Coverage notes name only the sources that missed records.</p>`) || strings.Contains(html, `<p class="item-reason">bead blocked</p>`) {
-		t.Error("the Work row does not replace the restated reason with its summary")
+		t.Error("the card sheet does not replace the restated reason with its summary")
 	}
 }
 
@@ -388,9 +388,14 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 		t.Fatal("the navigation bar does not sit between the header and the content")
 	}
 	bar := html[navStart:navEnd]
-	for _, link := range []string{"inbox", "flow", "floor", "cost", "requests", "history", "sources", "suggestions", "older-requests", "agents"} {
+	for _, link := range []string{"inbox", "flow", "floor", "cost", "requests", "history", "sources"} {
 		if !strings.Contains(bar, `data-view-link="`+link+`"`) {
 			t.Errorf("the bar does not link the %s view", link)
+		}
+	}
+	for _, link := range []string{"next", "work", "backlog", "older-requests", "agents"} {
+		if strings.Contains(html, `data-view-link="`+link+`"`) || strings.Contains(html, "view-"+link) {
+			t.Errorf("the removed %s view still has a link or a section", link)
 		}
 	}
 	if !strings.Contains(bar, `id="appearance"`) {

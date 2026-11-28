@@ -20,8 +20,10 @@ func kindWord(kind string, ruling bool) string {
 	return strings.ReplaceAll(kind, "_", " ")
 }
 
-// deadlineSuffix includes its separator so an untimed agent request adds no text.
-func deadlineSuffix(kind string, human bool, due time.Time) string {
+// deadlineSuffix includes its separator so an untimed agent request adds no
+// text. The time reads in the viewer's local clock at minutes precision;
+// an overdue due adds "overdue" after the clock.
+func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) string {
 	takesDefault := human && (kind == "question" || kind == "ruling")
 	if due.IsZero() {
 		if takesDefault {
@@ -33,12 +35,20 @@ func deadlineSuffix(kind string, human bool, due time.Time) string {
 	if takesDefault {
 		prefix = " · default at "
 	}
-	return prefix + due.UTC().Format(time.RFC3339)
+	suffix := prefix + due.Local().Format("15:04")
+	if !now.IsZero() && due.Before(now) {
+		suffix += ", overdue"
+	}
+	return suffix
 }
 
 func requestDeadline(r Request) string {
+	return requestDeadlineAt(r, time.Time{})
+}
+
+func requestDeadlineAt(r Request, now time.Time) string {
 	human := slices.Contains(r.Message.To, reservedHuman)
-	return deadlineSuffix(kindWord(r.Message.Kind, r.Ruling), human, r.ReplyBy)
+	return deadlineSuffix(kindWord(r.Message.Kind, r.Ruling), human, r.ReplyBy, now)
 }
 
 // ownerAttention holds the waiting cards and a bounded display of human asks.
@@ -72,7 +82,7 @@ func needsYou(m Model) ownerAttention {
 		human++
 		if human <= viewLimit {
 			kind := kindWord(a.Kind, a.Ruling)
-			view.rows = append(view.rows, clean(kind)+" · "+cleanTitle(a.Subject)+" · from "+clean(participantLabel(a.From))+deadlineSuffix(kind, true, a.ReplyBy))
+			view.rows = append(view.rows, clean(kind)+" · "+cleanTitle(a.Subject)+" · from "+clean(participantLabel(a.From))+deadlineSuffix(kind, true, a.ReplyBy, m.GeneratedAt))
 		}
 	}
 	view.count = len(m.Inbox.Items)
@@ -234,6 +244,8 @@ func WriteText(w io.Writer, m Model) error {
 
 	writeInbox(&b, m.Inbox, now)
 
+	// The Next block stays in text: lead agents read the terminal face,
+	// though the page no longer carries a Next view.
 	if len(m.Next) > 0 {
 		b.WriteString("\n== Next ==\n")
 		byID := map[string]Card{}
@@ -273,9 +285,29 @@ func WriteText(w io.Writer, m Model) error {
 		if count == 0 {
 			fmt.Fprintf(&b, "  %s\n", clean(c.Empty))
 		}
-		for _, card := range c.Cards {
+		// Backlog is a parking list: one line per card names it, its
+		// owner and its age; the full fact sheet stays in --json.
+		if c.ID == ColumnUnclaimed {
+			shown := c.Cards[:min(len(c.Cards), textRowsShown)]
+			for _, card := range shown {
+				who := "no owner"
+				if len(card.Owners) > 0 {
+					who = "owner " + ownerLabel(card.Owners[0], live)
+				}
+				since := "age unknown"
+				if !card.Reason.Since.IsZero() {
+					since = age(now.Sub(card.Reason.Since)) + " ago"
+				}
+				fmt.Fprintf(&b, "  * %s · %s · %s\n", cleanTitle(card.Title), clean(who), since)
+			}
+			writeJSONHasEvery(&b, len(c.Cards)-len(shown), c.Title+" card")
+			continue
+		}
+		shown := c.Cards[:min(len(c.Cards), textRowsShown)]
+		for _, card := range shown {
 			writeCard(&b, card, now, live)
 		}
+		writeJSONHasEvery(&b, len(c.Cards)-len(shown), c.Title+" card")
 	}
 
 	if len(m.Suggestions) > 0 {
@@ -292,10 +324,12 @@ func WriteText(w io.Writer, m Model) error {
 		}
 		writeJSONHasEvery(&b, len(m.Suggestions)-min(len(m.Suggestions), textRowsShown), "suggestion")
 	}
+	// History prints one line per card: closed work needs its name and
+	// age, not its full fact sheet. --json keeps every field.
 	fmt.Fprintf(&b, "\n== Historical tasks (%d, outside current work counts) ==\n", len(m.Historical))
-	historical := newestCards(m.Historical)
+	historical := newestCards(m.Historical)[:min(len(m.Historical), textRowsShown)]
 	for _, card := range historical {
-		writeCard(&b, card, now, live)
+		fmt.Fprintf(&b, "  * %s\n", cleanTitle(card.Title))
 	}
 	writeJSONHasEvery(&b, len(m.Historical)-len(historical), "older historical task")
 	writeRequests(&b, m, now)
@@ -497,11 +531,11 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 			fmt.Fprintf(b, "    %s: %s\n", asks[0].Action.Label+" of the newest request", asks[0].Action.Command)
 		}
 	}
-	for _, fact := range c.SourceFacts {
+	// One source fact and one command name where a card came from; the
+	// rest stay in --json, so a card costs a fixed few lines.
+	if len(c.SourceFacts) > 0 {
+		fact := c.SourceFacts[0]
 		fmt.Fprintf(b, "    source %s: %s; %s\n", clean(fact.Alias), clean(string(fact.Fact.State)), cleanTitle(fact.Fact.Title))
-	}
-	for _, alias := range c.Aliases {
-		fmt.Fprintf(b, "    alias: %s\n", clean(alias))
 	}
 	for _, attachment := range c.Attachments {
 		state := "attached"
@@ -565,10 +599,13 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
 	named := askTasks(m.Columns)
+	// One newest row per addressee; each row costs three lines, so even
+	// a dozen addressees stay within a screen.
 	requestsShown := 0
+	const perAddressee = 1
 	for _, g := range recentGroups(v) {
 		fmt.Fprintf(b, "  %s (%d)\n", clean(g.Addressee), len(g.Requests))
-		shown := g.Requests[:min(len(g.Requests), textRowsShown)]
+		shown := g.Requests[:min(len(g.Requests), perAddressee)]
 		for _, r := range shown {
 			writeRequest(b, r, named, now)
 			requestsShown++
@@ -594,7 +631,7 @@ func writeRequest(b *strings.Builder, r Request, named map[string][]Card, now ti
 	if r.Sender != nil {
 		from = participantLabel(*r.Sender)
 	}
-	fmt.Fprintf(b, "    %s · %s · from %s · %s%s\n", clean(kindWord(m.Kind, r.Ruling)), cleanTitle(m.Subject), clean(from), when, requestDeadline(r))
+	fmt.Fprintf(b, "    %s · %s · from %s · %s%s\n", clean(kindWord(m.Kind, r.Ruling)), cleanTitle(m.Subject), clean(from), when, requestDeadlineAt(r, now))
 	for _, fact := range requestFacts(r) {
 		fmt.Fprintf(b, "      %s\n", clean(fact.Text))
 	}
@@ -614,6 +651,7 @@ func writeRequest(b *strings.Builder, r Request, named map[string][]Card, now ti
 		}
 		fmt.Fprintf(b, "      %s\n", cleanTitle(line))
 	}
+	// One command per request row; the row's other commands stay in --json.
 	if actions := messageActions(m); len(actions) > 0 {
 		fmt.Fprintf(b, "      %s: %s\n", actions[0].Label, actions[0].Command)
 	}

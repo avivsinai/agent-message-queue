@@ -234,6 +234,10 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
    harness line under it may wrap, and an account's home path anywhere. */
 .cell-name { display: block; white-space: nowrap; }
 .cell-meta { display: block; color: var(--muted); font-size: .875rem; font-weight: 400; line-height: 1.4286; overflow-wrap: anywhere; }
+.cell-more { display: block; color: var(--muted); font-size: .875rem; font-weight: 400; }
+.limit-detail summary { color: var(--muted); cursor: pointer; }
+.limit-detail p { margin: .375rem 0 0; }
+.older-toggle { display: flex; gap: .5rem; align-items: center; margin-block: .5rem; color: var(--ink); cursor: pointer; }
 .cost-table thead th { border-top: 0; color: var(--muted); font-size: .875rem; font-weight: 600; line-height: 1.4286; }
 .cost-table tbody th { font-weight: 600; }
 .cost-table .num { text-align: right; white-space: nowrap; }

@@ -436,6 +436,11 @@ func buildPage(m Model, regenerate string) pageData {
 	p.Inbox = buildInboxPage(m.Inbox, now)
 	p.Flow = buildFlowPage(m, now, live, p.Inbox.link)
 	p.Floor = buildFloorPage(m, now)
+	// The Agents view folds into Floor: wake and presence observations sit
+	// under a disclosure on the Floor view instead of their own view.
+	p.Floor.Roster, p.Floor.QuietRoster = p.Roster, p.QuietRoster
+	p.Floor.QuietTitle, p.Floor.RosterNote = p.QuietTitle, p.RosterNote
+	p.Floor.Fleet, p.Floor.Limits = p.Fleet, p.Limits
 	p.Cost = buildCostPage(m.Usage, now)
 	p.Requests = buildRequestsPage(m, now)
 	if m.SuggestionDiagnostic.Status != "" {

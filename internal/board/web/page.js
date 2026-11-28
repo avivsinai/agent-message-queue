@@ -133,6 +133,17 @@
     if (search) { search.focus({preventScroll:true}); }
   }
 
+  // Include older than 14 days folds the old Older-requests view into
+  // Requests: one checkbox shows or hides its group.
+  var olderToggle = document.getElementById("include-older");
+  var olderGroup = document.querySelector(".request-older-group");
+  if (olderToggle && olderGroup) {
+    olderToggle.addEventListener("change", function () {
+      olderGroup.hidden = !olderToggle.checked;
+      filter(olderGroup.closest(".view"));
+      save();
+    });
+  }
   // More is one closed menu under the bar on every view and width.
   function placeSecondary() { if (secondary) { secondary.open = false; } }
   function closeMenu(focus) {
