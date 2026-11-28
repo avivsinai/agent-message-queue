@@ -260,6 +260,11 @@ is not a second project-onboarding flow. Without an eligible root, it can create
 `.amqrc` and `.agent-mail` in the worktree after it asks; `-y` answers yes for a
 caller with no terminal, and `--no-init` turns that into an error.
 
+For a renamed harness, declare its executable basename in your [user harness
+configuration](docs/configuration.md#renamed-harness-executables). On a direct
+launch, `coop exec` prints which harness the alias selects. `amq who --json`
+shows the observed harness and its original basename in `identity.user_alias`.
+
 Provider arguments follow `--`. Permission-bypass arguments are operator-only
 and are rejected from committed `.amq/launch.json`; use the committed safe
 provider settings or consult `amq coop exec --help` before using a bypass.

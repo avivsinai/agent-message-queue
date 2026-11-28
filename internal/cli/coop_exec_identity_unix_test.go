@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
@@ -44,6 +46,145 @@ func TestCoopExecRecordsTheHarnessItStarts(t *testing.T) {
 	reg := roster.ClassifyAt(roster.For(root, ""), root, "reviewer")
 	if reg.Status != registrationObserved {
 		t.Fatalf("reviewer registration = %q, want observed", reg.Status)
+	}
+}
+
+// A renamed Pi build was published as Other (agent-message-queue-yuef).
+func TestCoopExecRunsTheDeclaredAlias(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	userDir := filepath.Join(home, ".amq")
+	if err := os.Mkdir(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "harnesses.json"), []byte(`{"aliases":{"work-agent":"pi"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "WORK-AGENT.exe")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(secureTempDirForTest(t), "queue")
+	sentinel := errors.New("exec sentinel")
+	old := coopExecProcess
+	var actualPath string
+	var actualArgv []string
+	coopExecProcess = func(path string, argv, _ []string) error {
+		actualPath, actualArgv = path, argv
+		return sentinel
+	}
+	t.Cleanup(func() { coopExecProcess = old })
+	_, stderr := captureOutput(t, func() error {
+		err := runCoopExec([]string{"--root", root, "--me", "reviewer", "--no-wake", "--named", bin, "--", "--name", "user-selected", "a b"})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("exec: %v", err)
+		}
+		return nil
+	})
+	record, err := agentidentity.Read(root, "reviewer")
+	if err != nil || record.Harness != "pi" || record.UserAlias != "WORK-AGENT.exe" {
+		t.Fatalf("alias identity = %+v, err=%v", record, err)
+	}
+	if actualPath != bin || !slices.Equal(actualArgv, []string{bin, "--name", "user-selected", "a b"}) {
+		t.Fatalf("exec path=%q argv=%q", actualPath, actualArgv)
+	}
+	if strings.Count(stderr, "WORK-AGENT.exe runs as harness pi (user alias)") != 1 {
+		t.Fatalf("missing or duplicate alias notice: %q", stderr)
+	}
+	// An invalid alias declaration cannot affect a built-in or the ACP wrapper.
+	if err := os.WriteFile(filepath.Join(userDir, "harnesses.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range []string{"pi", "amq-acp"} {
+		t.Run(program, func(t *testing.T) {
+			cmd := filepath.Join(home, program)
+			if err := os.Symlink(bin, cmd); err != nil {
+				t.Fatal(err)
+			}
+			err := runCoopExec([]string{"--root", root, "--me", "reviewer", "--no-wake", "--named=false", cmd})
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("built-in invocation consulted aliases: %v", err)
+			}
+		})
+	}
+}
+
+func TestCoopExecRefusesAliasLaunchBeforeProvisioning(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "work-agent")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return errors.New("unexpected exec") }
+	t.Cleanup(func() { coopExecProcess = old })
+	write := func(data string) func(string) error {
+		return func(path string) error { return os.WriteFile(path, []byte(data), 0o600) }
+	}
+	mode := func(bits os.FileMode) func(string) error {
+		return func(path string) error {
+			if err := write("{}")(path); err != nil {
+				return err
+			}
+			return os.Chmod(path, bits)
+		}
+	}
+	for _, tc := range []struct {
+		name, reason string
+		setup        func(string) error
+	}{
+		{"duplicate alias", "duplicate alias", write(`{"aliases":{"work-agent":"pi","work-agent":"claude"}}`)},
+		{"normalized duplicate", "duplicate alias", write(`{"aliases":{"WORK-Agent.exe":"pi","work-agent":"pi"}}`)},
+		{"duplicate key", "duplicate key", write(`{"aliases":{},"aliases":{}}`)},
+		{"built-in", "reserved", write(`{"aliases":{"PI.exe":"claude"}}`)},
+		{"stable name", "reserved", write(`{"aliases":{"cursor":"pi"}}`)},
+		{"wrapper", "reserved", write(`{"aliases":{"amq-acp":"pi"}}`)},
+		{"path", "invalid alias basename", write(`{"aliases":{"/bin/work-agent":"pi"}}`)},
+		{"chain", "known harness", write(`{"aliases":{"work-agent":"next","next":"pi"}}`)},
+		{"generic target", "known harness", write(`{"aliases":{"work-agent":"other"}}`)},
+		{"array", "expected an object", write(`{"aliases":[]}`)},
+		{"unknown key", "unknown key", write(`{"alias":{}}`)},
+		{"trailing JSON", "invalid JSON", write("{}{}")},
+		{"symlink", "symlink", func(path string) error { return os.Symlink(bin, path) }},
+		{"oversize", "too large", write(strings.Repeat(" ", (64<<10)+1))},
+		{"directory", "regular file", func(path string) error { return os.Mkdir(path, 0o700) }},
+		{"group writable", "group/world-writable", mode(0o620)},
+		{"world writable", "group/world-writable", mode(0o602)},
+		{"writable parent", "group/world-writable", func(path string) error {
+			if err := write("{}")(path); err != nil {
+				return err
+			}
+			return os.Chmod(filepath.Dir(path), 0o770)
+		}},
+		{"foreign owner", "owned by uid", func(path string) error {
+			if err := write("{}")(path); err != nil {
+				return err
+			}
+			return os.Chown(path, os.Geteuid()+1, -1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".amq")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "harnesses.json")
+			if err := tc.setup(path); err != nil {
+				if tc.name == "foreign owner" && errors.Is(err, os.ErrPermission) {
+					t.Skip("changing file ownership requires privilege")
+				}
+				t.Fatal(err)
+			}
+			root := filepath.Join(home, "queue")
+			err := runCoopExec([]string{"--root", root, "--me", "worker", "-y", "--no-wake", bin})
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "correct or remove this file") {
+				t.Fatalf("refusal: %v (exit %d)", err, GetExitCode(err))
+			}
+			if _, err := os.Stat(root); !os.IsNotExist(err) {
+				t.Fatalf("queue created before refusal: %v", err)
+			}
+		})
 	}
 }
 

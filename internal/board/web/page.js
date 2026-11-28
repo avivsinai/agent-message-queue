@@ -6,7 +6,6 @@
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
-  var mobile = window.matchMedia("(max-width: 959px)");
   var snapshot = {};
   try { snapshot = JSON.parse(document.getElementById("model").textContent); } catch (e) { /* the server still renders every record */ }
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
@@ -54,12 +53,6 @@
       showAll.textContent = "Show all " + rows.length + " known next actions";
     }
   }
-  // On compact layouts the primary links scroll sideways; the current one
-  // is kept in view.
-  function showLink(link) {
-    var strip = link.parentElement, box = strip.getBoundingClientRect(), at = link.getBoundingClientRect();
-    if (at.left < box.left || at.right > box.right) { strip.scrollLeft += at.left - box.left; }
-  }
   // A fragment names a view (#view-inbox) or a record inside one, such as
   // an Inbox item a Needs you tile links to; a record opens its view.
   function hashTarget() {
@@ -78,14 +71,17 @@
     root.setAttribute("data-view", current);
     views.forEach(function (view) { view.hidden = view !== chosen; });
     links.forEach(function (link) {
-      if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); showLink(link); }
+      if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
     filter(chosen);
     placeSecondary();
     // One view shows at a time, so a view link opens it from the top with
-    // the masthead and navigation in place instead of jumping to its anchor.
-    if (requested === current) { window.scrollTo(0, 0); }
+    // the masthead and navigation in place instead of jumping to its
+    // anchor. The scroll lands before the browser's own anchor jump for
+    // this fragment, which would otherwise move the page and take the
+    // bar off screen.
+    window.scrollTo(0, 0);
     if (target) {
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
@@ -110,10 +106,24 @@
   (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
   root.classList.add("enhanced");
   selectView(false);
+  // A click on a view link opens the view itself and keeps the page at the
+  // top. pushState records the address without a fragment navigation: a
+  // young document keeps retrying the jump for a fragment set through
+  // location.hash, which lands after this scroll and moves the bar off
+  // screen.
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest("[data-view-link]");
+    if (!link) { return; }
+    event.preventDefault();
+    var id = link.getAttribute("href").slice(1);
+    if (window.location.hash !== "#" + id) { history.pushState(null, "", "#" + id); }
+    selectView(true);
+  });
+  window.addEventListener("popstate", function () { selectView(true); });
   window.addEventListener("hashchange", function () { selectView(true); });
   // The browser scrolls to the fragment after load, so the view opens from
   // the top once that scroll has happened.
-  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#view-" + current) { window.scrollTo(0, 0); } }, 0); });
+  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#view-" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
   if (saved.focus) {
     var previous = document.getElementById(saved.focus);
@@ -123,12 +133,10 @@
     if (search) { search.focus({preventScroll:true}); }
   }
 
-  // More is an open rail beside the reading views and a closed menu on the
-  // top row of Flow and Floor and on compact layouts.
-  function menu() { return mobile.matches || current === "flow" || current === "floor"; }
-  function placeSecondary() { if (secondary) { secondary.open = !menu(); } }
+  // More is one closed menu under the bar on every view and width.
+  function placeSecondary() { if (secondary) { secondary.open = false; } }
   function closeMenu(focus) {
-    if (!secondary || !secondary.open || !menu()) { return false; }
+    if (!secondary || !secondary.open) { return false; }
     secondary.open = false;
     if (focus) { secondary.querySelector("summary").focus({preventScroll:true}); }
     return true;
@@ -170,7 +178,6 @@
     applyTheme(appearance.value);
     try { window.localStorage.setItem("amq-board-appearance", appearance.value); } catch (e) { /* theme still applies to this view */ }
   });
-  mobile.addEventListener("change", placeSecondary);
 
   function manualCopy(button, command) {
     var row = button.closest(".strip");
@@ -260,6 +267,78 @@
   }
   tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
+  var inbox = document.getElementById("view-inbox");
+  if (inbox && inbox.dataset.writeToken) {
+    var rows = inbox.querySelectorAll("[data-question]");
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], .own-words textarea"); }
+    function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
+    function result(row, message, note, error) {
+      var line = row.querySelector(".answer-result");
+      line.classList.toggle("answer-error", error);
+      line.textContent = message;
+      row.querySelector(".answer-note").textContent = note;
+      say(message + " " + note);
+    }
+    function stale(row) {
+      var elapsed = Date.now() - generated;
+      if (Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000) { return false; }
+      disable(row, true);
+      var message = Number.isFinite(elapsed) ? "Update first: this view is " + ageText(elapsed) + " old." : "Update first: the age of this view is unknown.";
+      if (row.querySelector(".answer-result").textContent !== message) { result(row, message, "", false); }
+      return true;
+    }
+    rows.forEach(function (row) {
+      row.querySelector(".owner-actions").hidden = true;
+      row.querySelector(".answer-controls").hidden = false;
+      row.querySelectorAll("[data-option]").forEach(function (node) { node.hidden = false; });
+      stale(row);
+    });
+    window.setInterval(function () { rows.forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
+    inbox.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-option], [data-answer]");
+      if (!button) { return; }
+      var row = button.closest("[data-question]");
+      if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
+      var payload = {action: "answer", item: row.dataset.question};
+      if (button.hasAttribute("data-option")) { payload.option = button.dataset.option; }
+      else {
+        payload.text = row.querySelector(".own-words textarea").value;
+        if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
+      }
+      if (!navigator.onLine) {
+        result(row, "Not sent: the board server did not answer. Nothing was sent.", "Try again, or copy the command from Details.", true);
+        return;
+      }
+      row.dataset.delivery = "sending";
+      disable(row, true);
+      var label = button.textContent;
+      button.textContent = "Sending…";
+      button.setAttribute("aria-busy", "true");
+      result(row, "Sending…", "", false);
+      function uncertain(command) {
+        row.dataset.delivery = "unconfirmed";
+        var check = row.querySelector(".check-thread");
+        if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; }
+        check.hidden = false;
+        result(row, "Delivery unconfirmed. Check the thread:", "", true);
+      }
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json();
+        if (response.ok && reply.id) {
+          row.dataset.delivery = "sent";
+          row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
+          var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+          result(row, "Sent to " + reply.recipient + ": " + (payload.option || payload.text) + ". " + clock + ".", "It moves to Answered at the next update.", false);
+        } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+          delete row.dataset.delivery;
+          disable(row, false);
+          result(row, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
+        } else { uncertain(reply.check_thread); }
+      } catch (_) { uncertain(); }
+      finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+    });
+  }
   function applyFreshPane(model) {
     // pane.json is a bounded freshness face, not the whole board model.
     // A newer pane that is only available changes the Update affordance

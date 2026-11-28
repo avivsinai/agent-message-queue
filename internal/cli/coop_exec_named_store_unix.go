@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 const (
@@ -42,9 +42,9 @@ type coopNamedStoreReader interface {
 	readName(candidate coopNamedStoreCandidate) (string, error)
 }
 
-func coopNamedStoreReaderFor(binary string) (coopNamedStoreReader, bool) {
-	switch launch.ProviderForExecutable(binary) {
-	case launch.CursorProvider:
+func coopNamedStoreReaderFor(harnessName string) (coopNamedStoreReader, bool) {
+	switch harnessName {
+	case harness.Cursor:
 		return cursorNamedStoreReader{}, true
 	default:
 		return nil, false
