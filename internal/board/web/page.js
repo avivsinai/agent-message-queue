@@ -89,11 +89,11 @@
     });
     filter(chosen);
     placeSecondary();
-    // One view shows at a time, so a view link opens it from the top with
-    // the masthead and navigation in place instead of jumping to its
-    // anchor. The scroll lands before the browser's own anchor jump for
-    // this fragment, which would otherwise move the page and take the
-    // bar off screen.
+    // The page decides its own scroll for every entry: a view address opens
+    // at the top, a record fragment scrolls to its record. The browser
+    // scrolls to a fragment's element before hashchange fires, and a young
+    // document keeps retrying that jump, so the scroll is set here after
+    // the view is shown and again on the next turn for the retries.
     window.scrollTo(0, 0);
     if (target) {
       var title = target.querySelector("h2") || target;
@@ -103,6 +103,12 @@
       var heading = chosen.querySelector("h1");
       if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
     }
+    // The browser's deferred fragment scroll can land after the call above
+    // (it retries while the document is young); one more turn puts the
+    // page back where this function decided it belongs.
+    window.setTimeout(function () {
+      if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, 0); }
+    }, 0);
     save();
   }
   views.forEach(function (view) {

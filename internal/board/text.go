@@ -857,9 +857,8 @@ func age(d time.Duration) string {
 	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
 }
 
-// durationWords writes a distance the way the deadline rulings read it:
-// minutes under an hour ("11 min", "20 min"), then hours and days. The
-// reply-by words on both faces and the seat's context age share it.
+// durationWords writes a distance in minutes under an hour, then hours and
+// days: "11 min", "20 min", "7 d".
 func durationWords(d time.Duration) string {
 	switch {
 	case d < time.Minute:
