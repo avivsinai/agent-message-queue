@@ -8,49 +8,10 @@ import (
 	"time"
 )
 
+// buildViews lists the secondary views the page keeps: History alone.
+// Next, Work and Backlog were slices of Flow and are gone; Requests has
+// its own section, and Sources and Suggestions render outside this list.
 func buildViews(m Model, now time.Time, live map[[2]string]string) []pageView {
-	views := []pageView{
-		{ID: "next", Title: "Next", Description: "Useful next actions from the available records.", Empty: "No next actions identified in the available data. Explore Backlog or Requests."},
-		{ID: "work", Title: "Work", Description: "Declared work and recorded blockers. Tracker state does not prove a worker is running.", Empty: "No work is marked started or blocked in the available data."},
-		{ID: "backlog", Title: "Backlog", Description: "Open work that has not started. Assignment alone does not mean work is underway.", Empty: "No queued work found in the available data."},
-	}
-	byID := map[string]pageStrip{}
-	for _, col := range m.Columns {
-		for _, card := range col.Cards {
-			s := buildStrip(card, now, live)
-			byID[card.ID] = s
-			i := 1
-			if col.ID == ColumnUnclaimed || col.ID == ColumnRequests {
-				i = 2
-			}
-			views[i].Strips = append(views[i].Strips, s)
-		}
-	}
-	for _, action := range m.Next {
-		if s, ok := byID[action.CardID]; ok {
-			// A Next reason is the tier of the card's column, which the
-			// state word already says; a summary takes its line.
-			s.Why = ""
-			if s.Summary == "" {
-				s.Why = clean(action.Reason)
-			}
-			views[0].Strips = append(views[0].Strips, s)
-		}
-	}
-	coverageColumns := [][]Column{
-		{ColumnWaiting, ColumnBlocked, ColumnUnclaimed, ColumnRequests},
-		{ColumnWaiting, ColumnInFlight, ColumnBlocked},
-		{ColumnUnclaimed},
-	}
-	for i := range views {
-		views[i].Coverage = coverageGaps(m.Sources, func(source SourceView) bool {
-			relevant := len(source.Feeds) == 0
-			for _, col := range coverageColumns[i] {
-				relevant = relevant || feeds(source.Feeds, col)
-			}
-			return relevant
-		})
-	}
 	history := pageView{ID: "history", Title: "History", Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
 	historical := newestCards(m.Historical)
 	if omitted := len(m.Historical) - len(historical); omitted > 0 {
@@ -59,7 +20,7 @@ func buildViews(m Model, now time.Time, live map[[2]string]string) []pageView {
 	for _, card := range historical {
 		history.Strips = append(history.Strips, buildStrip(card, now, live))
 	}
-	return append(views, history)
+	return []pageView{history}
 }
 
 // coverageGaps lists the sources a view rests on that were not fully read.
@@ -187,6 +148,14 @@ type pageFloor struct {
 	Coverage         pageGaps
 	DormantBy        []string
 	Sessions         []pageFloorSession
+	// Agents folds the old Agents view in: the sessions with wake and
+	// presence observations, then the quiet ones under one disclosure.
+	Roster      []pageSession
+	QuietRoster []pageSession
+	QuietTitle  string
+	RosterNote  string
+	Fleet       string
+	Limits      []pageLimit
 }
 
 type pageCount struct{ State, Glyph, Text string }

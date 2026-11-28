@@ -82,7 +82,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 				},
 			}}}
 			got := WithPlanLimits(rep, tc.r, now).Accounts[0].Limits
-			if line := limitsLine(got, now); line != tc.want {
+			if line := limitsLine(got, now, "codex"); line != tc.want {
 				t.Fatalf("strip = %q\nwant    %q", line, tc.want)
 			}
 			for _, l := range got {

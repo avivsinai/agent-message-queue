@@ -284,18 +284,26 @@ func TestRequestsRenderFactsAndOpinionsSeparately(t *testing.T) {
 		t.Fatalf("bound task = %+v", tasks)
 	}
 	text, page := renderFaces(t, m)
-	for _, want := range []string{"1 recent request to agents has no direct reply observed", "worker in s1: no direct reply observed; no later message in this thread", "from lead, 1h ago"} {
+	// The text row is one line now; the observations, the attributed opinion
+	// and their wording stay on the page.
+	for _, want := range []string{"1 recent request to agents has no direct reply observed"} {
 		if !strings.Contains(text, want) || !strings.Contains(page, want) {
 			t.Errorf("text or html lacks %q", want)
 		}
 	}
-	if !strings.Contains(text, "opinion: likely done · test-model/requests-v1") || !strings.Contains(page, `<span class="opinion-value">likely done</span> · test-model/requests-v1`) {
-		t.Error("the opinion is not attributed to its classifier")
+	if !strings.Contains(page, "from lead, 1h ago") {
+		t.Error("the page lacks the opinion's quoted source")
+	}
+	if !strings.Contains(page, "worker in s1: no direct reply observed; no later message in this thread") {
+		t.Error("the page lacks the recipient's observation")
+	}
+	if !strings.Contains(page, `<span class="opinion-value">likely done</span> · test-model/requests-v1`) || strings.Contains(text, "opinion:") {
+		t.Error("the opinion is not on the page alone, attributed to its classifier")
 	}
 	if strings.Contains(page, "<script>alert") || !strings.Contains(page, "&lt;script&gt;alert(1)&lt;/script&gt; shipped") {
 		t.Error("the opinion quote is not escaped")
 	}
-	if !strings.Contains(page, `class="opinion"`) || !strings.Contains(page, `class="request-facts"`) || !strings.Contains(page, `id="view-older-requests"`) || !strings.Contains(page, "Archived parser question") {
+	if !strings.Contains(page, `class="opinion"`) || !strings.Contains(page, `class="request-facts"`) || !strings.Contains(page, "Archived parser question") {
 		t.Error("the page does not separate facts, opinions and older requests")
 	}
 	// Fix review: an import during a degraded sync dropped every other
@@ -343,6 +351,44 @@ func TestDigestCoversReplySenderScope(t *testing.T) {
 	b := requestSnapshot(ask, reply).RequestView(requestNow).Recent[0]
 	if len(a.Recipients[0].DirectReplies) != 1 || len(b.Recipients[0].DirectReplies) != 0 || a.EvidenceDigest == b.EvidenceDigest {
 		t.Fatalf("replies %v -> %v, digest changed %v", a.Recipients[0].DirectReplies, b.Recipients[0].DirectReplies, a.EvidenceDigest != b.EvidenceDigest)
+	}
+}
+
+// The text Requests row carries the same deadline words as the page: a
+// future due reads "(in 7 d)", a past due "(overdue 20 min)", and a plain
+// todo has no distance. The old text printed only the clock with
+// ", overdue", so this row shape is new.
+func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
+	future := requestMessage("ask-future", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
+	future.ReplyBy = requestNow.Add(7 * 24 * time.Hour).Format(time.RFC3339)
+	past := requestMessage("ask-past", "todo", "work", "lead", []string{"reviewer"}, "s1", requestNow.Add(-time.Hour))
+	pastDue := requestNow.Add(-20 * time.Minute)
+	past.ReplyBy = pastDue.Format(time.RFC3339)
+	plain := requestMessage("ask-plain", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	m := requestSnapshot(future, past, plain).Project(DefaultConfig(), requestNow, "test")
+	text, page := renderFaces(t, m)
+	due, _ := time.Parse(time.RFC3339, future.ReplyBy)
+	for _, want := range []string{
+		"todo · subject ask-future · from lead in s1 → worker in s1 · 1h ago · reply by " + clockWords(due) + " (in 7 d)",
+		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1h ago · reply by " + clockWords(pastDue) + " (overdue 20 min)",
+		"todo · subject ask-plain · from lead in s1 → worker in s1 · 2h ago\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text Requests lacks the ruled row %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, ", overdue") {
+		t.Error("the text row kept the old overdue wording")
+	}
+	// The page repeats the words with warning ink on the past row, and the
+	// clock carries its zone word from the one server-side formatter.
+	for _, want := range []string{clockWords(due), "(in 7 d)", clockWords(pastDue), "(overdue 20 min)"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page Requests lacks %q", want)
+		}
+	}
+	if strings.Contains(page, ">15:04<") || strings.Contains(page, "(overdue 20m)") {
+		t.Error("the page kept the bare clock or the m-unit distance")
 	}
 }
 
