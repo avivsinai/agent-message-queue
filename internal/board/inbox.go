@@ -315,31 +315,23 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 	return it
 }
 
-// seenQuestionBeads collects the bead ids open questions name in
-// context.bead, the shared record of which decisions a question carries.
-// context.bead, the shared record of which decisions a question carries.
-func seenQuestionBeads(messages map[string]Message) map[string]bool {
+// seenQuestionBeads collects the bead ids the open asks name in context.bead:
+// a task folds only into a question that is itself an Inbox row, so the
+// record is read from the asks the obligation rule kept open, never from all
+// messages. An answered or expired question folds nothing.
+func seenQuestionBeads(asks []Ask) map[string]bool {
 	seen := map[string]bool{}
-	if messages == nil {
-		return seen
-	}
-	for _, a := range humanAsks(messages) {
-		if bead, ok := questionBead(a); ok {
-			seen[bead] = true
+	for _, a := range asks {
+		if !a.Human || a.Kind != "question" {
+			continue
+		}
+		if a.question != nil {
+			if bead, ok := questionBead(*a.question); ok {
+				seen[bead] = true
+			}
 		}
 	}
 	return seen
-}
-
-// humanAsks lists the messages that are open questions to the owner handle.
-func humanAsks(messages map[string]Message) []Message {
-	var out []Message
-	for _, msg := range messages {
-		if msg.Kind == "question" && len(msg.To) == 1 && msg.To[0] == reservedHuman {
-			out = append(out, msg)
-		}
-	}
-	return out
 }
 
 // questionBead reads context.bead of a question: the task a question asks

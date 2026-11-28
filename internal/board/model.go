@@ -294,7 +294,7 @@ func Build(in Input) Model {
 
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
-	m.SeenQuestions = seenQuestionBeads(nil)
+	m.SeenQuestions = map[string]bool{}
 	buildInbox(&m, nil, sessionPaths, peers, in.Config)
 	return m
 }

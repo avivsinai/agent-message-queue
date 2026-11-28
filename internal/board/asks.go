@@ -24,6 +24,10 @@ type Ask struct {
 	NewsBy       time.Time   `json:"news_by,omitzero"`
 	// answer is the route of an ask owed by the owner handle.
 	answer *ObligationFacts
+
+	// question is the message of an open question to the owner handle; the
+	// record of which decisions the asks carry reads it.
+	question *Message
 }
 
 func (cfg Config) obligationCutoff(now time.Time) time.Time {
@@ -59,6 +63,9 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask) {
 		})
 		if human {
 			asks[len(asks)-1].answer = obligationAnswer(ob)
+			if m.Kind == "question" {
+				asks[len(asks)-1].question = &m
+			}
 		}
 	}
 	slices.SortFunc(asks, func(a, b Ask) int {
