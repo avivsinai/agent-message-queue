@@ -24,15 +24,14 @@ func (t ExecutionTicket) PiAlias() string {
 	return filepath.Base(exe)
 }
 
-func (r ConversationRecord) piSessionRemedy() string {
+func (r ConversationRecord) piSessionRemedy(fresh string) string {
 	if r.PiSession == nil {
 		return ""
 	}
-	reported := "none reported"
 	if r.PiSession.Reported != "" {
-		reported = "reported " + r.PiSession.Reported
+		return fmt.Sprintf("%s requested Pi session %s; the seat reported %s; start it fresh with %s", r.Handle, r.PiSession.Requested, r.PiSession.Reported, fresh)
 	}
-	return fmt.Sprintf("%s requested Pi session %s (%s); enable the Pi bridge and wake, or explicitly start fresh with --fresh", r.Handle, r.PiSession.Requested, reported)
+	return fmt.Sprintf("%s requested Pi session %s (none reported); enable the Pi bridge and the wake for this seat, or start it fresh with %s", r.Handle, r.PiSession.Requested, fresh)
 }
 
 func dispatchPiAlias(root *fsq.DeliveryRoot, lease *Lease, t ExecutionTicket) (ExecutionTicket, error) {
@@ -52,16 +51,18 @@ func dispatchPiAlias(root *fsq.DeliveryRoot, lease *Lease, t ExecutionTicket) (E
 	if holder.BootID == "" {
 		return t, fmt.Errorf("managed Pi provider boot identity unavailable")
 	}
-	t, err = compareAndSwapExecutionTicket(root, lease, t.Handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) { ticket.ProviderProcess = &holder })
+	at := time.Now().UTC()
+	t, err = compareAndSwapExecutionTicket(root, lease, t.Handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", func(ticket *ExecutionTicket) { ticket.ProviderProcess = &holder; ticket.PiDispatchedAt = &at })
 	if err != nil {
 		return t, err
 	}
-	// No exec occurs until both writes succeed. From this write onward the
-	// requested ID cannot be resumed until the matching heartbeat is observed.
-	r = ConversationRecord{Version: ConversationVersion, Handle: t.Handle, LaunchNonce: t.LaunchNonce, State: CapturePending,
-		PiSession: &PiSessionConfirmation{Requested: t.ConversationID, DispatchedAt: time.Now().UTC()}}
-	if err := WriteConversation(root, lease, r); err != nil {
-		return t, err
+	// The ready record belongs to the conversation. Its first confirmation
+	// survives a new exec and its independently timed observation window.
+	if pending {
+		r.PiSession = &PiSessionConfirmation{Requested: t.ConversationID, DispatchedAt: at}
+		if err := WriteConversation(root, lease, r); err != nil {
+			return t, err
+		}
 	}
 	return CompareAndSwapExecutionTicket(root, lease, t.Handle, ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged")
 }
@@ -89,10 +90,10 @@ func ConfirmPiSession(root *fsq.DeliveryRoot, handle, nonce string, owner Holder
 	if err != nil {
 		return true, err
 	}
-	if r.LaunchNonce != nonce || r.State != CapturePending || r.PiSession == nil {
+	dispatchedAt, observing := piObservationStart(r, t)
+	if !observing {
 		return true, nil
 	}
-	dispatchedAt := r.PiSession.DispatchedAt
 	deadline := dispatchedAt.Add(PiConfirmationWindow)
 	id, pid, reportedAt := report.SessionID, report.PID, report.At
 	valid := harness.ValidPiSessionID(id) && !reportedAt.Before(dispatchedAt) && !reportedAt.After(now) && !reportedAt.After(deadline)
@@ -101,6 +102,9 @@ func ConfirmPiSession(root *fsq.DeliveryRoot, handle, nonce string, owner Holder
 		reporter, err = HolderOf(pid)
 		start, startErr := ProcessStartTime(reporter)
 		valid = err == nil && reporter.BootID != "" && startErr == nil && !reportedAt.Before(start) && ProcessRunsUnder(pid, *t.ProviderProcess)
+	}
+	if r.State == CaptureReady && (!valid || id == t.ConversationID) {
+		return !now.Before(deadline), nil
 	}
 	if !valid && now.Before(deadline) {
 		return false, nil
@@ -128,27 +132,46 @@ func ConfirmPiSession(root *fsq.DeliveryRoot, handle, nonce string, owner Holder
 	if err != nil {
 		return true, err
 	}
-	if r.State != CapturePending || r.LaunchNonce != nonce || r.PiSession == nil || r.PiSession.Requested != current.ConversationID || !r.PiSession.DispatchedAt.Equal(dispatchedAt) {
+	start, observing := piObservationStart(r, current)
+	if !observing || !start.Equal(dispatchedAt) {
 		return true, nil
 	}
 	if valid {
 		state, _ := InspectHolder(reporter)
 		valid = state == LeaseValid && ProcessRunsUnder(pid, *current.ProviderProcess)
 	}
+	if !valid && now.Before(deadline) {
+		return false, nil
+	}
+	if r.State == CaptureReady && (!valid || id == current.ConversationID) {
+		return !now.Before(deadline), nil
+	}
 	if valid && id == current.ConversationID {
 		markMintReady(&r, current)
-	} else {
-		if !valid && now.Before(deadline) {
-			return false, nil
-		}
-		r.State = CaptureStale
-		r.Reason = "pi_session_not_reported"
-		if valid {
-			r.PiSession.Reported = id
-			r.Reason = "pi_session_mismatch"
-		}
+		return !now.Before(deadline), WriteConversation(root, lease, r)
+	}
+	r = ConversationRecord{Version: ConversationVersion, Handle: handle, LaunchNonce: nonce, State: CaptureStale, Reason: "pi_session_not_reported",
+		PiSession: &PiSessionConfirmation{Requested: current.ConversationID, DispatchedAt: dispatchedAt}}
+	if valid {
+		r.PiSession.Reported = id
+		r.Reason = "pi_session_mismatch"
 	}
 	return true, WriteConversation(root, lease, r)
+}
+
+// Older pending records carry the dispatch time in the conversation only.
+func piObservationStart(r ConversationRecord, t ExecutionTicket) (time.Time, bool) {
+	switch r.State {
+	case CapturePending:
+		if r.LaunchNonce == t.LaunchNonce && r.PiSession != nil && r.PiSession.Requested == t.ConversationID {
+			return r.PiSession.DispatchedAt, true
+		}
+	case CaptureReady:
+		if t.PiDispatchedAt != nil && r.Identity == (ConversationIdentity{Provider: PiProvider, ID: t.ConversationID}) {
+			return *t.PiDispatchedAt, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func samePiProcess(a, b HolderIdentity) bool {

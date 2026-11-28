@@ -1255,7 +1255,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		if participant.ResumePolicy == ResumeEnabled && hasConversation {
 			actions = append(actions, PrepareRequiredAction{
 				Kind: ActionStaleConversation, Handles: []string{participant.Handle},
-				AllowedDecisions: []string{"fresh_once", "abort"}, ReasonCode: ReasonStaleConversation, Detail: conversation.piSessionRemedy(),
+				AllowedDecisions: []string{"fresh_once", "abort"}, ReasonCode: ReasonStaleConversation, Detail: conversation.piSessionRemedy("fresh_once"),
 			})
 			if conversation.State == CapturePending {
 				// A fresh_once decision authorizes a concrete candidate. Include

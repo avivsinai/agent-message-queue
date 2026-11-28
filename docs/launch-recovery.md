@@ -201,9 +201,18 @@ Only a heartbeat from the launched process or a verified descendant can
 confirm the ID. Commands printed for later execution begin this check when
 they run. Stock Pi uses its existing version and flag checks.
 
-A different reported ID or an expired confirmation makes the conversation
-stale. With the wake disabled, the conversation stays pending. The seat can
-run in either case. A subsequent resume exits 6 and shows the requested ID
-and the reported ID or `none reported`. Enable the bridge and wake for
-confirmation on the next explicit fresh launch. Use `--fresh` to start a new
-conversation, or `--allow-fresh-fallback` to permit one for a stale seat.
+A new ID stays pending until the wake confirms it. If the bridge fails to
+report within the observation window, the wake marks the request stale.
+With the wake disabled, the new ID stays pending. Enable the Pi bridge and
+the wake for this seat to confirm a new ID.
+
+Once confirmed, the ID stays ready across resumes. AMQ trusts the program
+to continue honoring it, as it trusts stock Pi. A missing report on resume
+leaves that evidence intact. A contradictory report in the observation window
+makes the conversation stale and the next resume identifies both IDs. Use
+`--fresh` or the public API’s `fresh_once` decision to start a new conversation.
+
+The heartbeat has no authenticated launch nonce, so a process running as the
+same user can report a descendant PID and the requested ID visible in argv,
+within that user's existing authority over local launch state.
+On Windows AMQ does not read user aliases or admit renamed Pi executables.

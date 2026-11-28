@@ -49,14 +49,7 @@ func TestRenamedPiResumesOnlyTheSessionReportedByItsProcess(t *testing.T) {
 				t.Fatalf("first launch: %+v %v", first, err)
 			}
 			id := first.Plan.Agents[0].ConversationID
-			ticket, err := LoadExecutionTicket(req.Root, handle)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ticket, err = PrepareExecution(req.Root, handle, ticket.LaunchNonce, ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution})
-			if err != nil {
-				t.Fatal(err)
-			}
+			ticket := dispatchTestPi(t, req, handle)
 			pending, err := LoadConversation(req.Root, handle)
 			if err != nil || pending.State != CapturePending || pending.PiSession == nil || pending.PiSession.Requested != id || ticket.ProviderProcess == nil {
 				t.Fatalf("dispatched conversation %+v, %v", pending, err)
@@ -86,6 +79,7 @@ func TestRenamedPiResumesOnlyTheSessionReportedByItsProcess(t *testing.T) {
 				if record.State != CaptureReady || record.Identity.ID != id || next.AggregateCode != 0 || next.Agents[0].ConversationDisposition != DispositionResumed || next.Plan.Agents[0].ConversationID != id {
 					t.Fatalf("resume %+v: %+v", record, next)
 				}
+				checkConfirmedPiResume(t, req, handle, id)
 			} else {
 				want := "none reported"
 				if tc.reported == "other-session" {
@@ -97,4 +91,53 @@ func TestRenamedPiResumesOnlyTheSessionReportedByItsProcess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkConfirmedPiResume(t *testing.T, req ReconcileRequest, handle, id string) {
+	t.Helper()
+	before, err := LoadConversation(req.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := dispatchTestPi(t, req, handle)
+	after, err := LoadConversation(req.Root, handle)
+	if err != nil || after.State != CaptureReady || after.LaunchNonce != before.LaunchNonce || after.Identity != before.Identity {
+		t.Fatalf("resume demoted confirmed Pi conversation: %+v, %v", after, err)
+	}
+	at := time.Now().UTC()
+	_, err = ConfirmPiSession(req.Root, handle, ticket.LaunchNonce, *ticket.ProviderProcess, harness.PiSessionReport{}, at.Add(PiConfirmationWindow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err = LoadConversation(req.Root, handle)
+	if err != nil || after.State != CaptureReady {
+		t.Fatalf("missing report on resume: %+v, %v", after, err)
+	}
+	next, err := Reconcile(req)
+	if err != nil || next.AggregateCode != 0 {
+		t.Fatalf("resume after absent report: %+v, %v", next, err)
+	}
+	ticket = dispatchTestPi(t, req, handle)
+	at = time.Now().UTC()
+	_, err = ConfirmPiSession(req.Root, handle, ticket.LaunchNonce, *ticket.ProviderProcess, harness.PiSessionReport{PID: os.Getpid(), SessionID: "other-session", At: at}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err = LoadConversation(req.Root, handle)
+	if err != nil || after.State != CaptureStale || after.PiSession == nil || after.PiSession.Requested != id || after.PiSession.Reported != "other-session" {
+		t.Fatalf("contradiction after confirmed resume: %+v, %v", after, err)
+	}
+}
+
+func dispatchTestPi(t *testing.T, req ReconcileRequest, handle string) ExecutionTicket {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(req.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = PrepareExecution(req.Root, handle, ticket.LaunchNonce, ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ticket
 }

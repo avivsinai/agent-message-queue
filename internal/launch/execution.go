@@ -88,6 +88,9 @@ type ExecutionTicket struct {
 	Execution     *PrepareExecutionOptions `json:"execution,omitempty"`
 	CallerContext map[string]string        `json:"caller_context,omitempty"`
 
+	// PiDispatchedAt starts this execution’s bounded bridge observation.
+	PiDispatchedAt *time.Time `json:"pi_dispatched_at,omitempty"`
+
 	// ProviderProcess is the process that execs a post-spawn capture provider,
 	// recorded at spawn_attempted. Only that process and its descendants may
 	// report the provider's identity for this ticket.

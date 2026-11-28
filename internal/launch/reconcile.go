@@ -1145,7 +1145,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		} else if !forceFresh && hasConversation && conversation.PiSession != nil {
-			capabilityRefusal = conversation.piSessionRemedy()
+			capabilityRefusal = conversation.piSessionRemedy("--fresh")
 			err = errors.New(capabilityRefusal)
 		} else if request.ResumeOnly {
 			if conversation.State == CaptureReady {
