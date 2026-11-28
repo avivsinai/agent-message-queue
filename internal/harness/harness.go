@@ -48,6 +48,21 @@ func StartsWithDoorbell(text string) bool {
 	return strings.HasPrefix(text, Doorbell) || strings.HasPrefix(text, LegacyDoorbell)
 }
 
+// IsWakePrompt reports whether text is a line the wake types: a doorbell,
+// or the scan-fallback notice an older loop emits when it cannot inject
+// ("AMQ messages may be pending; run amq drain --include-body"). Both start
+// a turn the mail alert started, so the usage reader classes both as
+// doorbell prompts. The fallback text lives in internal/cli; it is matched
+// by its stable wording here, where the transcript readers already import
+// this package.
+func IsWakePrompt(text string) bool {
+	if IsDoorbell(text) {
+		return true
+	}
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, "AMQ messages may be pending; run amq drain")
+}
+
 // ClaudeRewakeRingExit is the wait hook's ring result. The installed hook
 // maps this code to 2 without treating an AMQ usage error as a ring.
 const ClaudeRewakeRingExit = 10
