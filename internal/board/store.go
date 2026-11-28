@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1597,16 +1598,32 @@ func messageActions(message Message) []Action {
 }
 
 // OverruleActions builds the replies that reverse a recorded decision: one
-// todo to the decider per option not taken, quoting the option. Keeping the
-// decision needs no action.
-func OverruleActions(m Message, notTaken []string) []Action {
-	if !validHandle(m.From) || !validMessageID(m.ID) || !validThread(m.Thread) || len(notTaken) == 0 {
+// routed reply per option not taken, through the one answer builder. The
+// route answers as the owner from the mailbox that received the record, in
+// the record's thread, referencing the record; kind todo makes the decider
+// owe the reversal. Keeping the decision needs no action.
+func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) []Action {
+	if len(notTaken) == 0 || m.From == "" || m.Session == "" {
+		return nil
+	}
+	root := sessionPaths[m.Session]
+	if root == "" {
+		for _, c := range m.Copies {
+			if c.Session == m.Session && slices.Contains(c.Agents, reservedHuman) {
+				root = c.Root
+				break
+			}
+		}
+	}
+	d := Destination{Handle: m.From, Session: m.Session, Project: m.FromProject}
+	o := ObligationFacts{OpenerID: m.ID, Thread: m.Thread, OwnerSession: m.Session, Destination: &d}
+	plan, reason := questionPlan(&o, peers, root)
+	if reason != "" {
 		return nil
 	}
 	out := make([]Action, 0, len(notTaken))
 	for _, label := range notTaken {
-		argv := []string{"amq", "reply", "--id", m.ID, "--me", reservedHuman, "--kind", format.KindTodo, "--body", "Overrule: choose " + label}
-		out = append(out, newOwnerAction("Copy overrule: "+label, argv...))
+		out = append(out, plan.copy("Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
 	}
 	return out
 }

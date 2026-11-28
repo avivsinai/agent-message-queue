@@ -76,7 +76,13 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	f.run("session", "create", "owner")
 	f.run("session", "create", "source")
 	var sent struct{ ID string }
-	raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--thread", "publish", "--body", "When?", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json")
+	openerArgs := []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--thread", "publish", "--json"}
+	if os.Getenv("AMQ_BOARD_TEST_DECISION") != "" {
+		openerArgs = append(openerArgs, "--kind", "decision", "--body", "Went with Later", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","if_later":"move the date back"}}`)
+	} else {
+		openerArgs = append(openerArgs, "--kind", "question", "--body", "When?", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`)
+	}
+	raw := f.run(openerArgs...)
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +121,14 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	live.Refresh(ctx, false)
 	f.handler = live.Handler("read", actionHost)
 	return f
+}
+
+// newDecisionRecordFixture is newAnswerFixture with the opener sent as a
+// decision record addressed to the owner.
+func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
+	t.Helper()
+	t.Setenv("AMQ_BOARD_TEST_DECISION", "1")
+	return newAnswerFixture(t, exe, "")
 }
 
 func (f *answerFixture) request(body string) *http.Request {

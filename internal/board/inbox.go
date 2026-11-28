@@ -156,7 +156,7 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		inbox.Mail = append(inbox.Mail, mail)
 	}
-	inbox.Decided = decidedRecords(messages, now, decidedWindow, peers)
+	inbox.Decided = decidedRecords(messages, now, decidedWindow, peers, sessionPaths)
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
 }
@@ -168,7 +168,7 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 // records and records between agents are not listed: only what an agent
 // decided for the owner waits here. The overrule command replies with kind
 // todo: the answer opens an obligation the decider owes.
-func decidedRecords(messages map[string]Message, now time.Time, window time.Duration, peers map[string]bool) []DecidedRecord {
+func decidedRecords(messages map[string]Message, now time.Time, window time.Duration, peers map[string]bool, sessionPaths map[string]string) []DecidedRecord {
 	if window <= 0 {
 		return nil
 	}
@@ -205,7 +205,7 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 				rec.NotTaken = append(rec.NotTaken, o.Label)
 			}
 		}
-		rec.Overrule = OverruleActions(m, rec.NotTaken)
+		rec.Overrule = OverruleActions(m, rec.NotTaken, peers, sessionPaths)
 		for _, a := range messageActions(m) {
 			read := a
 			rec.Read = &read

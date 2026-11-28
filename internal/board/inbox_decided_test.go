@@ -33,9 +33,18 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	if len(rec.Overrule) != 1 || rec.Overrule[0].Command == "" {
 		t.Fatalf("overrule = %+v, want one command", rec.Overrule)
 	}
-	want := "amq reply --id rec --me user --kind todo --body " + Quote([]string{"Overrule: choose One retry"})
-	if rec.Overrule[0].Command != want {
-		t.Errorf("overrule = %q, want %q", rec.Overrule[0].Command, want)
+	// The overrule rides the one routed answer builder: it answers as the
+	// owner from the mailbox that received the record, in the record's
+	// thread, referencing the record.
+	cmd := rec.Overrule[0].Command
+	for _, want := range []string{
+		"(amq_context=\"$(amq env --root /base/s1 --me user --shell sh)\" && eval \"$amq_context\" && ",
+		"printf '%s' " + Quote([]string{"Overrule: choose One retry"}) + " | ",
+		"amq reply --me user --id rec --kind todo --body -",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("overrule = %q, want it to carry %q", cmd, want)
+		}
 	}
 	if len(m.Inbox.Items) != 0 {
 		t.Errorf("a record is not a waiting item, got %d", len(m.Inbox.Items))
