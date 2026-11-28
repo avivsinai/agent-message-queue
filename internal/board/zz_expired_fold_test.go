@@ -12,7 +12,7 @@ import (
 // made the task vanish from the Inbox and the counts.
 func TestZZExpiredQuestionFoldsNothing(t *testing.T) {
 	now := requestNow
-	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"bead":"demo-9"}`
+	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"task_ref":"demo-9"}`
 	s, _ := atkSnap(now, false, StateNeedsHuman, "decision", Owner{}, opt)
 	for k, m := range s.Messages {
 		m.Created = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)

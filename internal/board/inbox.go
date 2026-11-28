@@ -85,16 +85,16 @@ type Inbox struct {
 // rule send applies; an invalid or absent decision gives a plain item.
 func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]string, peers map[string]bool, cfg Config) {
 	inbox := Inbox{Items: []OwnerItem{}}
-	seenQuestions := m.SeenQuestions
-	if seenQuestions == nil {
-		seenQuestions = map[string]bool{}
+	seenTasks := m.SeenTasks
+	if seenTasks == nil {
+		seenTasks = map[string]bool{}
 	}
 	for _, col := range m.Columns {
 		if col.ID != ColumnWaiting {
 			continue
 		}
 		for _, c := range col.Cards {
-			it := cardItem(c, peers, sessionPaths, seenQuestions)
+			it := cardItem(c, peers, sessionPaths, seenTasks)
 			if it.Kind != "hidden" {
 				inbox.Items = append(inbox.Items, it)
 			}
@@ -253,7 +253,7 @@ func forgeItem(c Card) OwnerItem {
 // cardItem is a Needs you card as an owner item: a decision task with no
 // question that names it says the options have not been sent; a bead shows
 // its show-bead command; an obligation card answers through AnswerActions.
-func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, seenQuestions map[string]bool) OwnerItem {
+func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, seenTasks map[string]bool) OwnerItem {
 	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since}
 	if c.Requester != nil {
 		it.From = ownerLabel(*c.Requester, nil)
@@ -264,8 +264,8 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 			break
 		}
 	}
-	if decisionJoined(c, seenQuestions) {
-		// A question with context.bead names this task; the question's row
+	if decisionJoined(c, seenTasks) {
+		// A question with context.task_ref names this task; the question's row
 		// carries the decision, so the task folds into it.
 		it.Kind = "hidden"
 		return it
@@ -308,34 +308,55 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 	return it
 }
 
-// seenQuestionBeads collects the bead ids the open asks name in context.bead:
-// a task folds only into a question that is itself an Inbox row, so the
-// record is read from the asks the obligation rule kept open, never from all
-// messages. An answered or expired question folds nothing.
-func seenQuestionBeads(asks []Ask) map[string]bool {
+// seenTaskRefs collects the task references the open asks name in
+// context.task_ref: a task folds only into a question that is itself an
+// Inbox row, so the record is read from the asks the obligation rule kept
+// open, never from all messages. An answered or expired question folds
+// nothing. The map holds the reference strings verbatim; the fold matches
+// them by exact equality against the task a card stands for.
+func seenTaskRefs(asks []Ask) map[string]bool {
 	seen := map[string]bool{}
 	for _, a := range asks {
 		if !a.Human || a.Kind != "question" {
 			continue
 		}
 		if a.question != nil {
-			if bead, ok := questionBead(*a.question); ok {
-				seen[bead] = true
+			if ref, ok := questionTaskRef(*a.question); ok {
+				seen[ref] = true
 			}
 		}
 	}
 	return seen
 }
 
-// questionBead reads context.bead of a question: the task a question asks
-// about, when it names one. The value must be shaped like a bead id; any
-// other text never joins a task.
-func questionBead(m Message) (string, bool) {
-	bead, ok := m.Context["bead"].(string)
-	if !ok || !beadShapeRe.MatchString(bead) {
+// validTaskRef says whether the string can be a context.task_ref value:
+// 1 to 64 Unicode code points, no whitespace, control or bidi format
+// characters (bead x36b.2's contract read; format.ParseTaskRef owns the
+// shared form once x36b.2 merges).
+func validTaskRef(ref string) bool {
+	if ref == "" || len([]rune(ref)) > 64 {
+		return false
+	}
+	for _, r := range ref {
+		if r <= 0x20 || r == 0x7f || (r >= 0x200b && r <= 0x200f) || r == 0x2028 || r == 0x2029 ||
+			r == 0x2066 || r == 0x202a || r == 0x202c || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
+			return false
+		}
+	}
+	return true
+}
+
+// questionTaskRef reads context.task_ref of a question: the opaque task: the opaque task
+// reference the question names, when it names one. The value is matched by
+// exact equality against the ids of the tasks the snapshot really has; a
+// syntactic check alone never joins a task (bead x36b.2's contract read).
+// format.ParseTaskRef replaces this local read when x36b.2 merges.
+func questionTaskRef(m Message) (string, bool) {
+	ref, ok := m.Context["task_ref"].(string)
+	if !ok || !validTaskRef(ref) {
 		return "", false
 	}
-	return bead, true
+	return ref, true
 }
 
 // isDecisionItem says whether a Needs you card is a decision the owner must
@@ -350,27 +371,41 @@ func isDecisionItem(c Card) bool {
 	return false
 }
 
-// decisionJoined says an open question with context.bead names the task, so
-// the question's row carries the decision.
-func decisionJoined(c Card, seenQuestions map[string]bool) bool {
-	return cardBead(c) != "" && seenQuestions[cardBead(c)]
+// decisionJoined says an open question with context.task_ref names the task,
+// so the question's row carries the decision. The reference matches by exact
+// equality against the ids of the tasks the snapshot really has; a task that
+// only looks named keeps its row.
+func decisionJoined(c Card, seenTasks map[string]bool) bool {
+	return cardTaskRef(c) != "" && seenTasks[cardTaskRef(c)]
 }
 
 // decisionNeedsOptions is the one predicate for "this decision task is named
 // by an open question". buildInbox folds the task into the question's row;
 // Check does not raise decision_without_options for it.
-func decisionNeedsOptions(c Card, seenQuestions map[string]bool) bool {
-	return isDecisionItem(c) && !seenQuestions[cardBead(c)]
+func decisionNeedsOptions(c Card, seenTasks map[string]bool) bool {
+	return isDecisionItem(c) && !seenTasks[cardTaskRef(c)]
 }
 
-// cardBead is the bead id a card stands for, or "".
-func cardBead(c Card) string {
+// cardTaskRefs lists the task ids a card stands for: its tracker task ids
+// and its bead refs. A question's context.task_ref folds the card only by
+// exact equality with one of these.
+func cardTaskRefs(c Card) []string {
+	refs := []string{}
 	for _, ref := range c.Refs {
 		if ref.Kind == RefBead {
-			return ref.ID
+			refs = append(refs, ref.ID)
 		}
 	}
-	return ""
+	return refs
+}
+
+// cardTaskRef is the one task reference a card stands for, or "".
+func cardTaskRef(c Card) string {
+	refs := cardTaskRefs(c)
+	if len(refs) == 0 {
+		return ""
+	}
+	return refs[0]
 }
 
 // obligationAnswer is the answer route of an obligation the snapshot's

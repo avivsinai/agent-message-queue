@@ -7,7 +7,7 @@ import (
 
 func TestAtk2(t *testing.T) {
 	now := requestNow
-	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"bead":"demo-9"}`
+	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"task_ref":"demo-9"}`
 	for _, tc := range []struct {
 		name  string
 		owner Owner

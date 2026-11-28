@@ -117,10 +117,10 @@ func TestInboxCountsAFlaggedPullRequestTheSameAsTheHeadline(t *testing.T) {
 
 // A decision bead that no question names is an Inbox row that says the
 // options have not been sent, with no answer command; the notifier reports
-// it once as decision_without_options. A question whose context.bead names
+// it once as decision_without_options. A question whose context.task_ref names
 // the task folds the task into the question row.
 func TestInboxDecisionWithoutOptionsAndQuestionFold(t *testing.T) {
-	const withBead = `{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"recommended":"Go","blocking":true},"bead":"demo-9"}`
+	const withBead = `{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"recommended":"Go","blocking":true},"task_ref":"demo-9"}`
 	for _, tc := range []struct {
 		name, context string
 		items         int

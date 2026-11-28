@@ -62,9 +62,10 @@ type Model struct {
 	Config              Config `json:"-"`
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
-	// SeenQuestions holds the bead ids open questions name in context.bead;
-	// the Inbox fold and the decision_without_options rule share it.
-	SeenQuestions map[string]bool `json:"-"`
+	// SeenTasks holds the task references open questions name in
+	// context.task_ref, matched by exact equality; the Inbox fold and the
+	// decision_without_options rule share it.
+	SeenTasks map[string]bool `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Requests are the recorded request messages with their observations
@@ -294,7 +295,7 @@ func Build(in Input) Model {
 
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
-	m.SeenQuestions = map[string]bool{}
+	m.SeenTasks = map[string]bool{}
 	buildInbox(&m, nil, sessionPaths, peers, in.Config)
 	return m
 }

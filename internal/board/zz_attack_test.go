@@ -82,7 +82,7 @@ func atkReport(t *testing.T, label string, m Model, now time.Time) {
 func TestAtk(t *testing.T) {
 	now := requestNow
 	agent := Owner{Kind: OwnerAgent, Handle: "claude"}
-	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}],"recommended":"Go"},"bead":"demo-9"}`
+	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}],"recommended":"Go"},"task_ref":"demo-9"}`
 	for _, tc := range []struct {
 		name string
 		pr   bool
@@ -92,13 +92,13 @@ func TestAtk(t *testing.T) {
 	}{
 		{"PR+task+question-names-it", true, StateNeedsHuman, "decision", []string{opt}},
 		{"PR+task no question", true, StateNeedsHuman, "decision", nil},
-		{"question names missing bead", false, StateNeedsHuman, "decision", []string{`{"bead":"demo-77"}`}},
+		{"question names missing bead", false, StateNeedsHuman, "decision", []string{`{"task_ref":"demo-77"}`}},
 		{"question names task, task not decision", false, StateNeedsHuman, "task", []string{opt}},
 		{"closed decision task", false, StateDone, "decision", nil},
 		{"two questions same task", false, StateNeedsHuman, "decision", []string{opt, opt}},
-		{"bead number", false, StateNeedsHuman, "decision", []string{`{"bead":5}`}},
-		{"bead object", false, StateNeedsHuman, "decision", []string{`{"bead":{"a":1}}`}},
-		{"bead long", false, StateNeedsHuman, "decision", []string{`{"bead":"` + strings.Repeat("a", 100000) + `"}`}},
+		{"bead number", false, StateNeedsHuman, "decision", []string{`{"task_ref":5}`}},
+		{"bead object", false, StateNeedsHuman, "decision", []string{`{"task_ref":{"a":1}}`}},
+		{"bead long", false, StateNeedsHuman, "decision", []string{`{"task_ref":"` + strings.Repeat("a", 100000) + `"}`}},
 		{"question second session only", false, StateNeedsHuman, "decision", []string{`{}`, opt}},
 	} {
 		s, keys := atkSnap(now, tc.pr, tc.st, tc.typ, agent, tc.ctx...)

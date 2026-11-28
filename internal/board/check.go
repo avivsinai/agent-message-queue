@@ -84,10 +84,10 @@ func decisionOwnerItem(c Card) bool {
 	return false
 }
 
-// seenDecisionQuestions collects the bead ids open questions name in
-// context.bead; Check has no message map, so the model's asks carry it.
+// seenDecisionQuestions collects the task references open questions name in
+// context.task_ref; Check has no message map, so the model's asks carry it.
 func seenDecisionQuestions(m Model) map[string]bool {
-	return m.SeenQuestions
+	return m.SeenTasks
 }
 
 // Check lists the floor problems of a projected model. It is pure.
