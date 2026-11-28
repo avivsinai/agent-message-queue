@@ -30,12 +30,16 @@ type PaneSource struct {
 }
 type PaneStrip struct {
 	TaskID  string    `json:"task_id"`
+	Kind    string    `json:"kind,omitempty"`
 	Title   string    `json:"title"`
 	Summary string    `json:"summary,omitempty"`
 	Reason  string    `json:"reason"`
 	Since   time.Time `json:"since"`
 	Command string    `json:"command"`
 	Stage   Stage     `json:"stage,omitempty"`
+	// Blocking marks a question that holds other work until it is ruled on:
+	// a task card has no such flag, and beads or pull requests leave it false.
+	Blocking bool `json:"blocking,omitempty"`
 }
 
 // PaneModel is a bounded presentation of current tasks, never an evidence export.
@@ -90,31 +94,34 @@ func paneCommand(command string) bool {
 // ProjectPane retains complete current counts while bounding display rows.
 func ProjectPane(model Model) PaneModel {
 	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, Dir: model.Dir, Project: paneText(model.Project, 160), Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
-	// Needs you counts the Inbox items on every face.
+	// Needs you counts the Inbox items on every face: cards, questions,
+	// review requests and todos owed by the owner, up to the cap, in the
+	// Inbox's own order. A task card keeps its stage; a question or review
+	// request carries its kind and blocking flag and, when one exists, the
+	// read command the Inbox already offers.
 	p.WaitingTotal = len(model.Inbox.Items)
 	for _, column := range model.Columns {
 		total := len(column.Cards)
 		p.Columns = append(p.Columns, PaneColumn{ID: column.ID, Total: total})
 		p.CurrentTotal += total
-		if column.ID != ColumnWaiting {
-			continue
+	}
+	for _, it := range model.Inbox.Items {
+		if len(p.Waiting) == paneWaitingLimit {
+			break
 		}
-		for _, card := range column.Cards {
-			if len(p.Waiting) == paneWaitingLimit {
-				continue
-			}
-			strip := PaneStrip{TaskID: card.ID, Title: paneText(card.Title, 160), Summary: paneText(card.Summary, 160), Reason: paneText(card.Reason.Text, 160), Since: card.Reason.Since, Stage: card.Stage}
-			for _, action := range card.Actions {
-				if action.Purpose != ActionContext || strings.TrimSpace(action.Command) == "" {
-					continue
-				}
-				if paneCommand(action.Command) {
-					strip.Command = action.Command
-				}
-				break
-			}
-			p.Waiting = append(p.Waiting, strip)
+		strip := PaneStrip{TaskID: it.ID, Kind: it.Kind, Title: paneText(it.Title, 160), Summary: paneText(it.Summary, 160), Since: it.Since, Blocking: it.Blocking}
+		if it.Read != nil && paneCommand(it.Read.Command) {
+			strip.Command = it.Read.Command
 		}
+		if it.Read == nil || !paneCommand(it.Read.Command) {
+			for _, a := range it.Answer {
+				if a.Purpose == ActionContext && paneCommand(a.Command) {
+					strip.Command = a.Command
+					break
+				}
+			}
+		}
+		p.Waiting = append(p.Waiting, strip)
 	}
 	p.WaitingOmitted = p.WaitingTotal - len(p.Waiting)
 	// The cap must never drop a publication error: board-state first, then

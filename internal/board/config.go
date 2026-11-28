@@ -144,10 +144,40 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		warn("%s: %v; using defaults", path, err)
 		return raw, false
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	// Decode the file as one object per key, then re-decode each known key
+	// into its expected type so one malformed key does not discard every
+	// valid one. An unknown key is ignored exactly as the typed decoder
+	// always ignored it; an invalid file or a non-object body still falls
+	// back to defaults.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
 		warn("%s: %v; using defaults", path, err)
 		return raw, false
 	}
+	anyOK := false
+	decode := func(key string, into any) bool {
+		raw, present := fields[key]
+		if !present {
+			return false
+		}
+		if err := json.Unmarshal(raw, into); err != nil {
+			warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
+			return false
+		}
+		anyOK = true
+		return true
+	}
+	decode("suggestions", &raw.Suggestions)
+	decode("humans", &raw.Humans)
+	decode("identities", &raw.Identities)
+	decode("liveness_window", &raw.LivenessWindow)
+	decode("stale_after", &raw.StaleAfter)
+	decode("shipped_window", &raw.ShippedWindow)
+	decode("obligation_max_age", &raw.ObligationMaxAge)
+	decode("sources", &raw.Sources)
+	decode("forges", &raw.Forges)
+	decode("providers", &raw.Providers)
+	_ = anyOK
 	return raw, true
 }
 

@@ -138,6 +138,11 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	maxRestarts := fs.Int("max-restarts", 0, "maximum respawns before giving up (0 = unlimited)")
 	self := fs.String("self", executablePath(), "amq-remote executable path to spawn serve")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return 0, nil
+		}
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
 	}
 	if len(fs.Args()) > 0 {

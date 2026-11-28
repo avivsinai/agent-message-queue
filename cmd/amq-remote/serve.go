@@ -82,6 +82,11 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	me, useFake, codexSocket, codexThread := sf.me, sf.useFake, sf.codexSocket, sf.codexThread
 	manifestPath, discover, poll := sf.manifestPath, sf.discover, sf.poll
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return 0, nil
+		}
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
 	}
 	if *poll <= 0 {

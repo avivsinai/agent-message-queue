@@ -286,7 +286,9 @@ exact flags. This table defines the owning workflow for each surface.
 
 Exit codes are `0` success, `1` general error, `2` usage, `3` not found, `4`
 timeout, `5` context mismatch, and `6` action required. JSON output does not
-change exit codes. `--json-schema` requires `--json`.
+change exit codes. `doctor`, `thread open`, `thread settle` and `wake check`
+accept `--json-schema`; every other command does not define it. `amq handoff`
+with the sender as the reviewer is a usage error (exit 2).
 
 `send` and `reply` resolve `--body` from a literal, `@file`, or stdin. Empty or
 whitespace-only input is a usage error unless `--allow-empty` is explicit.
