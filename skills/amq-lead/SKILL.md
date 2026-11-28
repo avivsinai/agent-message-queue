@@ -17,6 +17,19 @@ You own: the order of work, each brief, each review, the merge decision, and
 what the owner is told. You do not build what a worker can build, and you do
 not hold your turn open to wait.
 
+## Ask the published board
+
+| Lead question | Command |
+| --- | --- |
+| What waits on the owner? | `amq-board --view inbox --json` |
+| Which seats are stalled or at their limit? | `amq-board --view floor --json` |
+| Which task can the next free builder take? | `amq-board --view next --json` (look for “Open; not started” and check its owners) |
+| What is the state of this task, and who owns it? | `amq-board --task TASK_ID --json` |
+| What did the last seven days cost, and which seat cost most? | `amq-board --view cost` |
+
+Each command also accepts the other output format. Check freshness before
+dispatching work.
+
 ## The loop
 
 Run it when a doorbell brings a report and before you end a turn. A lead that

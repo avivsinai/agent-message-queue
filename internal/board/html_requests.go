@@ -101,7 +101,7 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 		}
 		return out
 	}
-	for i, g := range recentGroups(v) {
+	for i, g := range v.RecentGroups() {
 		group := pageRequestGroup{ID: "requests-" + strconv.Itoa(i), Addressee: clean(g.Addressee), Count: pluralize(len(g.Requests), "request")}
 		all := rows(g.Requests, group.ID)
 		// Five rows stand open; the next 20 sit inside a closed disclosure
@@ -210,9 +210,9 @@ func olderRow(r Request, now time.Time) pageRequest {
 		row.ReplyBy, row.ReplyByAt = clockWords(r.ReplyBy), r.ReplyBy.Format(time.RFC3339)
 		row.Overdue = r.ReplyBy.Before(now)
 		if r.ReplyBy.Before(now) {
-			row.ReplyIn = "overdue " + durationWords(now.Sub(r.ReplyBy))
+			row.ReplyIn = "overdue " + age(now.Sub(r.ReplyBy))
 		} else {
-			row.ReplyIn = "in " + durationWords(r.ReplyBy.Sub(now))
+			row.ReplyIn = "in " + age(r.ReplyBy.Sub(now))
 		}
 	}
 	if actions := messageActions(msg); len(actions) > 0 {

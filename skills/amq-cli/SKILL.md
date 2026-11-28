@@ -130,8 +130,8 @@ settlement, inspect `amq thread settle --help`, then preview the selection with
 settlement scans the default 14-day obligation window. Use
 `amq thread open --max-age 0` to inspect older requests explicitly.
 
-A local send or reply can report `held` after delivery. The recipient has
-not reported startup readiness for ten minutes. The recipient's owner can
+A local send or reply can report `held` after delivery. A dialog has held the recipient's typed
+doorbell for at least ten minutes. The recipient's owner can
 run `amq wake check --me <seat>` in that session for recovery instructions.
 
 `amq send --follow-up 30m` arms one notice in the sender's inbox.

@@ -193,6 +193,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			}
 			if w.Identity != nil {
 				e.Harness = w.Identity.Harness
+				e.StartedAt = startedAt(w.Identity, c.ObservedAt)
 			}
 			if w.Active {
 				e.PresenceStatus = "active"
@@ -274,7 +275,23 @@ type whoAgent struct {
 // identity is the harness AMQ recorded for a mailbox (who and doctor
 // --ops).
 type identity struct {
-	Harness string `json:"harness"`
+	Harness    string `json:"harness"`
+	ObservedAt string `json:"observed_at"`
+}
+
+// startedAt is the identity record's observed time: when the seat was
+// started or attached, fixed from then on. A time ahead of the reader's
+// clock is no fact. The who path and doctor --ops carry it through the
+// same registration JSON.
+func startedAt(i *identity, observed time.Time) time.Time {
+	if i == nil || i.ObservedAt == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, i.ObservedAt)
+	if err != nil || t.After(observed) {
+		return time.Time{}
+	}
+	return t
 }
 
 func parseWho(data []byte) (map[[2]string]whoAgent, error) {
@@ -363,7 +380,11 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			LastReadAt:             agedFrom(observed, a.LastReadAgeSeconds),
 		})
 		if a.Identity != nil {
-			entries[len(entries)-1].Harness = a.Identity.Harness
+			e := &entries[len(entries)-1]
+			if e.Harness == "" {
+				e.Harness = a.Identity.Harness
+			}
+			e.StartedAt = startedAt(a.Identity, observed)
 		}
 	}
 	var gate *board.Gate

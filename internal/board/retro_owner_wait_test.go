@@ -56,7 +56,7 @@ func TestRetroOwnerWaitCountsTheHumanObligations(t *testing.T) {
 	if err := s.WriteRetroText(out, view, "6h"); err != nil {
 		t.Fatal(err)
 	}
-	const wantLine = "Owner wait: 11h over 3 items (blocking: 6h over 1) · waiting now: 1, oldest 30h"
+	const wantLine = "Owner wait: 11 h over 3 items (blocking: 6 h over 1) · waiting now: 1, oldest 30 h"
 	if !strings.Contains(out.String(), wantLine) {
 		t.Fatalf("retro text =\n%s\nwant line %q", out.String(), wantLine)
 	}
@@ -129,7 +129,7 @@ func TestRetroOwnerWaitLinePrintsWhenNoRequestOpenedInThePeriod(t *testing.T) {
 	if err := s.WriteRetroText(out, view, "1h"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"No requests in this period.", "Owner wait: 1h over 1 item · waiting now: 1, oldest 2d"} {
+	for _, want := range []string{"No requests in this period.", "Owner wait: 1 h over 1 item · waiting now: 1, oldest 2 d"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("retro text =\n%s\nwant it to hold %q", out.String(), want)
 		}
