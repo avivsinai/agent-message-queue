@@ -84,11 +84,11 @@ func TestAtk(t *testing.T) {
 	agent := Owner{Kind: OwnerAgent, Handle: "claude"}
 	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}],"recommended":"Go"},"bead":"demo-9"}`
 	for _, tc := range []struct {
-		name  string
-		pr    bool
-		st    State
-		typ   string
-		ctx   []string
+		name string
+		pr   bool
+		st   State
+		typ  string
+		ctx  []string
 	}{
 		{"PR+task+question-names-it", true, StateNeedsHuman, "decision", []string{opt}},
 		{"PR+task no question", true, StateNeedsHuman, "decision", nil},

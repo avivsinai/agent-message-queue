@@ -136,7 +136,7 @@ func TestInboxDecisionWithoutOptionsAndQuestionFold(t *testing.T) {
 			ref, _ := Bead("demo-9")
 			alias := "beads:/work/.beads:demo-9"
 			// Owner items only: an unassigned decision is the owner's to
-			// make (review point 10).
+			// make (agent-message-queue-x36b.10 review, seen on 1500a966).
 			fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "demo-9", State: StateNeedsHuman, Structural: true,
 				Owner:    Owner{Kind: OwnerNone},
 				Reason:   Reason{Field: "issue_type", Text: "decision waits on you", Since: now.Add(-time.Hour)},
@@ -220,7 +220,7 @@ func TestInboxMailSplitsAtObligationAge(t *testing.T) {
 	}
 }
 
-// Review 1500a966 point 1: the mail split re-parsed obligation_max_age as
+// Agent-message-queue-x36b.10 review, seen on 1500a966: the mail split re-parsed obligation_max_age as
 // seconds-of-seconds, so "1h" folded nothing and printed an absurd max age.
 // The split uses the ask cutoff's rule exactly: "1h" folds 3601 s, keeps
 // 3599 s, and "0" (expiry disabled) folds nothing with no max-age line.
@@ -263,7 +263,7 @@ func TestInboxMailSplitUsesTheObligationRuleUnits(t *testing.T) {
 	}
 }
 
-// Review 1500a966 point 3: the review row was "Review #1664" with no age,
+// Agent-message-queue-x36b.10 review, seen on 1500a966: the review row was "Review #1664" with no age,
 // and the Flow attention line's oldest was empty. The row carries the PR's
 // title and its opened time.
 func TestInboxReviewRowCarriesTitleAndAge(t *testing.T) {
