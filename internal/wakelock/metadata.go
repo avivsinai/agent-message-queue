@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
 // MaxMetadataFileBytes bounds every wake metadata read.
@@ -22,25 +24,6 @@ func ReadBounded(file *os.File, label, path string) ([]byte, error) {
 	return data, nil
 }
 
-// SnapshotReadChangedError marks an observation that could not bind one
-// stable file identity. It is retryable only when the caller can restart the
-// complete read-only decision without reusing evidence from the failed read.
-type SnapshotReadChangedError struct {
-	err error
-}
+type SnapshotReadChangedError = ownedfile.SnapshotReadChangedError
 
-func (err *SnapshotReadChangedError) Error() string {
-	return err.err.Error()
-}
-
-func (err *SnapshotReadChangedError) Unwrap() error {
-	return err.err
-}
-
-// NewSnapshotReadChangedError wraps err; it returns nil for a nil err.
-func NewSnapshotReadChangedError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &SnapshotReadChangedError{err: err}
-}
+func NewSnapshotReadChangedError(err error) error { return ownedfile.NewSnapshotReadChangedError(err) }

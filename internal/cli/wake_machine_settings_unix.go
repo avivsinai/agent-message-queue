@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
 // The machine wake settings: ~/.amq/wake.settings sets wake settings for
@@ -48,35 +48,7 @@ func readMachineWakeSettings() ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, nil
 	}
-	return readUserSettingsFile(dir, wakeMachineSettingsFileName, wakeMachineSettingsLabel, maxWakeMetadataFileBytes, 0o600)
-}
-
-// readUserSettingsFile pins the user directory before opening its child.
-func readUserSettingsFile(dir, name, label string, maxBytes int, requiredMode os.FileMode) ([]byte, bool, error) {
-	// An absent setting contributes no configuration, even when its directory
-	// would be refused for a file that exists.
-	if _, err := os.Lstat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil, false, nil
-	}
-	home, err := openMachineWakeHome(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, true, err
-	}
-	defer func() { _ = home.Close() }()
-	var raw []byte
-	var exists bool
-
-	if err := home.withFD(func(dirfd int) error {
-		var err error
-		raw, _, exists, err = readOwnedMetadataAt(dirfd, name, label, filepath.Join(dir, name), maxBytes, requiredMode)
-		return err
-	}); err != nil {
-		return nil, true, err
-	}
-	return raw, exists, nil
+	return ownedfile.ReadSetting(dir, wakeMachineSettingsFileName, wakeMachineSettingsLabel, maxWakeMetadataFileBytes, 0o600)
 }
 
 func readMachineWakeSettingsAt(dirfd int, home *wakeAgentDir) ([]byte, bool, error) {

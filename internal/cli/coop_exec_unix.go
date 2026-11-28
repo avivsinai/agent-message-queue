@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -304,6 +303,10 @@ func runCoopExec(args []string) error {
 					return err
 				}
 				wakeEnv = setEnvVar(wakeEnv, envClaudeNativeLaunch, string(encoded))
+			}
+			wakeEnv = unsetEnvVar(wakeEnv, envPiConfirmationNonce)
+			if managedTicket != nil && managedTicket.PiAlias() != "" {
+				wakeEnv = setEnvVar(wakeEnv, envPiConfirmationNonce, managedTicket.LaunchNonce)
 			}
 			wakeCmd.Env = wakeEnv
 			wakeCmd.Stdin = os.Stdin
@@ -628,9 +631,9 @@ func (c *coopExecRun) classifyHarness() error {
 		// No valid declaration can change this launch.
 		return nil
 	}
-	aliases, err := readUserHarnessAliases()
+	aliases, err := harness.UserAliases()
 	if err != nil {
-		return err
+		return WithExitCode(ExitUsage, err)
 	}
 	if target, ok := aliases[key]; ok {
 		c.terminalFacts = harness.Lookup(target)
@@ -638,29 +641,6 @@ func (c *coopExecRun) classifyHarness() error {
 		return writeStderr("%s runs as harness %s (user alias)\n", base, target)
 	}
 	return nil
-}
-
-func readUserHarnessAliases() (harness.Aliases, error) {
-	dir, err := amqhome.Dir()
-	if err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(dir) {
-		return nil, fmt.Errorf("user harness configuration requires an absolute home directory")
-	}
-	path := filepath.Join(dir, "harnesses.json")
-	data, exists, err := readUserSettingsFile(dir, "harnesses.json", "harness aliases", 64<<10, 0)
-	if err == nil && !exists {
-		return nil, nil
-	}
-	var aliases harness.Aliases
-	if err == nil {
-		aliases, err = harness.ParseAliases(data)
-	}
-	if err != nil {
-		return nil, UsageError("%s: %v; correct or remove this file", path, err)
-	}
-	return aliases, nil
 }
 
 // provisionRoot creates the session or root when needed, pins the root to
