@@ -797,6 +797,19 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 		author = pr.Author.Login
 	}
 	authorOwner := m.owner(author)
+	// The author's words (bead agent-message-queue-sfci, design card
+	// anatomy): "your account" for a PR author that maps to the viewer,
+	// "contributor" for an outside author. The login stays in the sheet.
+	switch authorOwner.Kind {
+	case board.OwnerHuman:
+		if author != "" && strings.EqualFold(author, m.viewer) {
+			it2 := authorOwner
+			it2.Display = "your account"
+			authorOwner = it2
+		}
+	case board.OwnerUnmapped:
+		authorOwner = board.Owner{Kind: board.OwnerUnmapped, Display: "contributor"}
+	}
 	url := httpsGitHubURL(pr.URL)
 	decision := ""
 	if pr.ReviewDecision != nil {
