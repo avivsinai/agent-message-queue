@@ -15,7 +15,8 @@ import (
 // question to the owner.
 const DecisionKey = "decision"
 
-// Limits of a decision object.
+// Limits of a decision object. Every limit counts Unicode code points, so a
+// combining sequence or an emoji can use several.
 const (
 	decisionMinOptions  = 2
 	decisionMaxOptions  = 6
@@ -25,14 +26,17 @@ const (
 	decisionPointMax    = 120
 	decisionIfLaterMax  = 200
 	decisionWhyMax      = 300
-	decisionBeadMax     = 64
+	decisionUndoMax     = 200
+	decisionTaskRefMax  = 64
 	decisionContextPath = "context." + DecisionKey
 )
 
-// BeadKey is the header context key that names the task a question or a
-// decision record is about. It sits beside DecisionKey, not inside it: the
-// board folds a task's own row into the question that names it.
-const BeadKey = "bead"
+// TaskRefKey is the header context key that names the task a question or a
+// decision record is about. It sits beside DecisionKey, not inside it. The
+// value is data: a reader matches it by exact equality against the ids of
+// the tasks it actually has; a syntactic match alone never proves the task
+// exists.
+const TaskRefKey = "task_ref"
 
 // Door values: whether what the decision changes can be undone.
 const (
@@ -54,6 +58,9 @@ type Decision struct {
 	// Why is the reason the recommendation is what it is; a question to the
 	// owner gives it. It is refused when Recommended is absent or empty.
 	Why string `json:"why,omitempty"`
+	// Undo says how the recorded decision is reversed. A record may carry
+	// it; a question may not.
+	Undo string `json:"undo,omitempty"`
 }
 
 // IsOneWayDoor reports whether the decision names a one-way door.
@@ -73,6 +80,13 @@ func IsControl(r rune) bool {
 	return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029
 }
 
+// IsBidiControl reports the Unicode bidi override and isolate controls:
+// characters that change the visible order of text without appearing, so a
+// label's visible choice could differ from its exact value.
+func IsBidiControl(r rune) bool {
+	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+}
+
 var jsonIndexRe = regexp.MustCompile(`\.(\d+)`)
 
 // jsonKindName names a decoded Go kind in JSON terms.
@@ -90,6 +104,165 @@ func jsonKindName(k reflect.Kind) string {
 	return "another type"
 }
 
+// decisionContractKeys are the keys a decision object may carry, all lower
+// case, with the JSON type each must have. Any other key — unknown, or a
+// case variant of a known one — is refused: the struct decoder would accept
+// a case variant silently, and two spellings of one field is not a
+// contract.
+var decisionContractKeys = map[string]string{
+	"options":     "list",
+	"recommended": "text",
+	"blocking":    "bool",
+	"if_later":    "text",
+	"door":        "text",
+	"decided":     "text",
+	"why":         "text",
+	"undo":        "text",
+}
+
+// checkDecisionObject enforces the contract at the JSON boundary, before
+// any struct decode: every key is a known contract key spelled exactly in
+// lower case, every value has the contract's JSON type, and no value is
+// null. A map decode has already folded duplicate keys, so duplicates are
+// refused earlier, on the raw bytes, by ParseContextStrict.
+func checkDecisionObject(object map[string]any) error {
+	for key, value := range object {
+		want, known := decisionContractKeys[key]
+		if !known {
+			return fmt.Errorf("%s.%s: unknown field", decisionContextPath, key)
+		}
+		var got string
+		switch value.(type) {
+		case string:
+			got = "text"
+		case bool:
+			got = "bool"
+		case []any:
+			got = "list"
+		case nil:
+			got = "null"
+		default:
+			got = "other"
+		}
+		if got != want {
+			return fmt.Errorf("%s.%s: want %s, got %s", decisionContextPath, key, decisionWantWord(want), got)
+		}
+	}
+	return nil
+}
+
+func decisionWantWord(want string) string {
+	switch want {
+	case "text":
+		return "text"
+	case "bool":
+		return "true or false"
+	default:
+		return "a list"
+	}
+}
+
+// ParseContextStrict parses a raw --context JSON object with duplicate-key
+// detection and returns the decoded map. JSON's map decode silently keeps
+// the last of two duplicate keys; the contract refuses them. Use it on
+// writer input, where the raw bytes still exist.
+func ParseContextStrict(data []byte) (map[string]any, error) {
+	if err := findDuplicateKeys(data); err != nil {
+		return nil, fmt.Errorf("parse context JSON: %w", err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("parse context JSON: %w", err)
+	}
+	return result, nil
+}
+
+// findDuplicateKeys walks raw JSON and refuses any object that spells one
+// key twice. JSON permits duplicates; this contract does not.
+func findDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return errors.New("want a JSON object")
+	}
+	return walkDuplicateKeys(dec)
+}
+
+func walkDuplicateKeys(dec *json.Decoder) error {
+	seen := map[string]bool{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := keyTok.(string)
+		if seen[key] {
+			return fmt.Errorf("duplicate key %q", key)
+		}
+		seen[key] = true
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			continue
+		}
+		switch delim {
+		case '{':
+			if err := walkDuplicateKeys(dec); err != nil {
+				return err
+			}
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
+		case '[':
+			for dec.More() {
+				if err := walkArrayValues(dec); err != nil {
+					return err
+				}
+			}
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func walkArrayValues(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		if err := walkDuplicateKeys(dec); err != nil {
+			return err
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+	case '[':
+		for dec.More() {
+			if err := walkArrayValues(dec); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ParseDecision reads context.decision. ok is false when the key is absent.
 // A present value that breaks the shape is an error that names the field;
 // writers refuse it and readers treat the message as a plain question.
@@ -102,9 +275,19 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 	if !isObject {
 		return Decision{}, true, fmt.Errorf("%s: want an object", decisionContextPath)
 	}
-	if blocking, present := object["blocking"]; present {
-		if _, isBool := blocking.(bool); !isBool {
-			return Decision{}, true, fmt.Errorf("%s.blocking: want true or false", decisionContextPath)
+	if err := checkDecisionObject(object); err != nil {
+		return Decision{}, true, err
+	}
+	// Presence and emptiness are separate facts a struct decode loses: a
+	// key set to null, "" or blank is refused, not folded into "absent".
+	for _, key := range []string{"why", "undo"} {
+		if s, present := object[key]; present && strings.TrimSpace(s.(string)) == "" {
+			return Decision{}, true, fmt.Errorf("%s.%s: want a non-empty string or an absent key", decisionContextPath, key)
+		}
+	}
+	for _, key := range []string{"door", "decided", "recommended", "if_later"} {
+		if s, present := object[key]; present && s.(string) == "" {
+			return Decision{}, true, fmt.Errorf("%s.%s: want a non-empty string or an absent key", decisionContextPath, key)
 		}
 	}
 	data, err := json.Marshal(raw)
@@ -122,23 +305,11 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 		}
 		return Decision{}, true, fmt.Errorf("%s: %s", decisionContextPath, strings.TrimPrefix(err.Error(), "json: "))
 	}
-	// One spelling of "not stated": an empty why is refused, not ignored.
-	if why, present := object["why"]; present {
-		s, isString := why.(string)
-		if !isString || s == "" {
-			return Decision{}, true, fmt.Errorf("%s.why: want a non-empty string or an absent key", decisionContextPath)
-		}
-	}
 	if err := d.validate(); err != nil {
 		return Decision{}, true, err
 	}
 	return d, true, nil
 }
-
-// beadIDShape accepts a task id by shape only, by the same rule the board's
-// bead vocabulary uses (project prefix, hyphen, the id's own token, optional
-// dot-separated numbers). Shape never proves the task exists.
-var beadIDShape = regexp.MustCompile(`^[a-z][a-z0-9-]*-[0-9a-z]+(\.[0-9]+)*$`)
 
 func (d Decision) validate() error {
 	if n := len(d.Options); n < decisionMinOptions || n > decisionMaxOptions {
@@ -154,9 +325,11 @@ func (d Decision) validate() error {
 		case strings.TrimSpace(o.Label) != o.Label:
 			return fmt.Errorf("%s.label: starts or ends with white space", field)
 		case utf8.RuneCountInString(o.Label) > decisionLabelMax:
-			return fmt.Errorf("%s.label: longer than %d characters", field, decisionLabelMax)
+			return fmt.Errorf("%s.label: longer than %d code points", field, decisionLabelMax)
 		case strings.ContainsFunc(o.Label, IsControl):
 			return fmt.Errorf("%s.label: contains a control character", field)
+		case strings.ContainsFunc(o.Label, IsBidiControl):
+			return fmt.Errorf("%s.label: contains a bidi control character", field)
 		case strings.HasPrefix(o.Label, "-") || strings.HasPrefix(o.Label, "@"):
 			// The label is the body argument of its answer command, where a
 			// leading - or @ reads stdin or a file.
@@ -164,7 +337,7 @@ func (d Decision) validate() error {
 		case folded[strings.ToLower(o.Label)]:
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
 		case utf8.RuneCountInString(o.Summary) > decisionSummaryMax:
-			return fmt.Errorf("%s.summary: longer than %d characters", field, decisionSummaryMax)
+			return fmt.Errorf("%s.summary: longer than %d code points", field, decisionSummaryMax)
 		}
 		labels[o.Label] = true
 		folded[strings.ToLower(o.Label)] = true
@@ -178,7 +351,7 @@ func (d Decision) validate() error {
 			}
 			for j, p := range points {
 				if utf8.RuneCountInString(p) > decisionPointMax {
-					return fmt.Errorf("%s.%s[%d]: longer than %d characters", field, name, j, decisionPointMax)
+					return fmt.Errorf("%s.%s[%d]: longer than %d code points", field, name, j, decisionPointMax)
 				}
 			}
 		}
@@ -187,16 +360,27 @@ func (d Decision) validate() error {
 		return fmt.Errorf("%s.recommended: %q is not one of the option labels", decisionContextPath, d.Recommended)
 	}
 	if utf8.RuneCountInString(d.IfLater) > decisionIfLaterMax {
-		return fmt.Errorf("%s.if_later: longer than %d characters", decisionContextPath, decisionIfLaterMax)
+		return fmt.Errorf("%s.if_later: longer than %d code points", decisionContextPath, decisionIfLaterMax)
 	}
 	if d.Why != "" && d.Recommended == "" {
 		return fmt.Errorf("%s.why: a reason needs a recommended option; add recommended or drop why", decisionContextPath)
 	}
 	if utf8.RuneCountInString(d.Why) > decisionWhyMax {
-		return fmt.Errorf("%s.why: longer than %d characters", decisionContextPath, decisionWhyMax)
+		return fmt.Errorf("%s.why: longer than %d code points", decisionContextPath, decisionWhyMax)
 	}
 	if strings.ContainsFunc(d.Why, IsControl) {
 		return fmt.Errorf("%s.why: holds a control character", decisionContextPath)
+	}
+	if d.Undo != "" {
+		if utf8.RuneCountInString(d.Undo) > decisionUndoMax {
+			return fmt.Errorf("%s.undo: longer than %d code points", decisionContextPath, decisionUndoMax)
+		}
+		if strings.ContainsFunc(d.Undo, IsControl) {
+			return fmt.Errorf("%s.undo: holds a control character", decisionContextPath)
+		}
+		if d.Decided == "" {
+			return fmt.Errorf("%s.undo: only a record (decided) says how to undo it", decisionContextPath)
+		}
 	}
 	switch d.Door {
 	case "":
@@ -213,29 +397,42 @@ func (d Decision) validate() error {
 	if d.Decided != "" && d.IsOneWayDoor() {
 		return fmt.Errorf("%s.decided: a one-way door waits for the owner; send a question instead", decisionContextPath)
 	}
+	if d.Decided != "" && d.IfLater != "" {
+		return fmt.Errorf("%s.if_later: a record defers nothing; if_later is a question's field", decisionContextPath)
+	}
 	return nil
 }
 
-// beadContextPath names the top-level context key in writer errors.
-const beadContextPath = "context." + BeadKey
-
-// ParseBead reads context.bead, the task a question or a record is about.
-// ok is false when the key is absent. Shape never proves the task exists:
-// the board folds a task's own row into the message that names it.
-func ParseBead(context map[string]any) (string, bool, error) {
-	raw, ok := context[BeadKey]
+// ParseTaskRef reads context.task_ref, the task a question or a record is
+// about. ok is false when the key is absent. The value is an opaque,
+// case-sensitive string of 1 to 64 Unicode code points with no white space,
+// no control characters and no bidi format characters: ids such as
+// agent-message-queue-x36b.2, PROJ-42, #123 and 42 are all legal. Shape
+// never proves the task exists; a reader matches the value by exact
+// equality against the ids of the tasks it actually has.
+func ParseTaskRef(context map[string]any) (string, bool, error) {
+	raw, ok := context[TaskRefKey]
 	if !ok {
 		return "", false, nil
 	}
+	if raw == nil {
+		return "", true, fmt.Errorf("context.%s: want text, got null", TaskRefKey)
+	}
 	s, isString := raw.(string)
 	if !isString {
-		return "", true, fmt.Errorf("%s: want text, got %s", beadContextPath, jsonKindName(reflect.TypeOf(raw).Kind()))
+		return "", true, fmt.Errorf("context.%s: want text, got %s", TaskRefKey, jsonKindName(reflect.TypeOf(raw).Kind()))
 	}
-	if utf8.RuneCountInString(s) > decisionBeadMax {
-		return "", true, fmt.Errorf("%s: longer than %d characters", beadContextPath, decisionBeadMax)
+	if s == "" {
+		return "", true, fmt.Errorf("context.%s: want a non-empty string or an absent key", TaskRefKey)
 	}
-	if !beadIDShape.MatchString(s) {
-		return "", true, fmt.Errorf("%s: %q is not a task id", beadContextPath, s)
+	if utf8.RuneCountInString(s) > decisionTaskRefMax {
+		return "", true, fmt.Errorf("context.%s: longer than %d code points", TaskRefKey, decisionTaskRefMax)
+	}
+	if strings.ContainsFunc(s, IsControl) || strings.ContainsFunc(s, IsBidiControl) {
+		return "", true, fmt.Errorf("context.%s: holds a control or bidi character", TaskRefKey)
+	}
+	if strings.ContainsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' }) {
+		return "", true, fmt.Errorf("context.%s: holds white space", TaskRefKey)
 	}
 	return s, true, nil
 }

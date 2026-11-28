@@ -73,7 +73,7 @@
         <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
         {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
         <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
-        {{if .IfLater}}<p class="if-later">To undo: {{.IfLater}}</p>{{end}}
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
       </div>
       {{if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
       {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}

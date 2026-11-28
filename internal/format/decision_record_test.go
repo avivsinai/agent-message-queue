@@ -6,26 +6,39 @@ import (
 	"testing"
 )
 
-// A decision question may name its door, and both a question and a record
-// may name their task in context.bead, beside the decision. The board folds
-// a task's own row into the message that names it, so bead is validated by
-// shape only.
+// The door, decided, why and undo rules, at the JSON boundary: presence and
+// emptiness are separate facts, keys differ only as spelled, and every
+// refusal names its field.
 func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 	const base = `"options":[{"label":"On"},{"label":"Off"}],"blocking":true`
 	for _, tc := range []struct{ name, field, patch string }{
 		{"door two-way", "", `"door":"two-way"`},
 		{"door one-way blocking", "", `"door":"one-way"`},
 		{"record of the option taken", "", `"decided":"On"`},
+		{"door null", "context.decision.door", `"door":null`},
+		{"door empty", "context.decision.door", `"door":""`},
 		{"door not a known value", "context.decision.door", `"door":"sideways"`},
 		{"door not a string", "context.decision.door", `"door":true`},
 		{"one-way door not blocking", "context.decision.blocking", `"door":"one-way","blocking":false`},
+		{"decided null", "context.decision.decided", `"decided":null`},
+		{"decided empty", "context.decision.decided", `"decided":""`},
 		{"decided not among the labels", "context.decision.decided", `"decided":"Maybe"`},
 		{"decided not a string", "context.decision.decided", `"decided":true`},
+		{"decided with if_later", "context.decision.if_later", `"decided":"On","if_later":"we reopen next week"`},
 		{"why with a recommendation", "", `"recommended":"On","why":"cheap and quick"`},
 		{"why without recommended", "context.decision.why", `"why":"cheap and quick"`},
+		{"why null", "context.decision.why", `"recommended":"On","why":null`},
 		{"why empty", "context.decision.why", `"recommended":"On","why":""`},
-		{"why over 300 characters", "context.decision.why", `"recommended":"On","why":"` + strings.Repeat("x", 301) + `"`},
-		{"why with a control character", "context.decision.why", `"recommended":"On","why":"ok\u2028fine"`},
+		{"why blank", "context.decision.why", `"recommended":"On","why":"   "`},
+		{"why over 300 code points", "context.decision.why", `"recommended":"On","why":"` + strings.Repeat("x", 301) + `"`},
+		{"why with a control character", "context.decision.why", `"recommended":"On","why":"ok fine"`},
+		{"undo on a record", "", `"decided":"On","undo":"flip the flag back"`},
+		{"undo without decided", "context.decision.undo", `"undo":"flip the flag back"`},
+		{"undo empty", "context.decision.undo", `"decided":"On","undo":" "`},
+		{"undo null", "context.decision.undo", `"decided":"On","undo":null`},
+		{"undo over 200 code points", "context.decision.undo", `"decided":"On","undo":"` + strings.Repeat("x", 201) + `"`},
+		{"unknown field", "context.decision.reason", `"reason":"because"`},
+		{"case variant key", "context.decision.Door", `"Door":"two-way"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := `{"decision":{` + base + `,` + tc.patch + `}}`
@@ -65,46 +78,89 @@ func TestParseDecisionRefusesDecidedOneWayDoor(t *testing.T) {
 	}
 }
 
-// context.bead names the task a question or a record is about, beside the
-// decision; it is validated by shape only.
-func TestParseBead(t *testing.T) {
-	for _, tc := range []struct{ name, bead, field string }{
+// Option labels refuse the Unicode bidi override and isolate controls, so
+// the visible choice is the exact value; labels compare exactly, with no
+// normalization.
+func TestParseDecisionRefusesBidiLabel(t *testing.T) {
+	for _, r := range []rune{0x202a, 0x202e, 0x2066, 0x2069} {
+		var context map[string]any
+		raw := `{"decision":{"options":[{"label":"a` + string(r) + `b"},{"label":"Ok"}]}}`
+		if err := json.Unmarshal([]byte(raw), &context); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := ParseDecision(context)
+		if err == nil || !strings.Contains(err.Error(), "bidi") {
+			t.Fatalf("label with U+%04X: err = %v, want a bidi refusal", r, err)
+		}
+	}
+}
+
+// ParseContextStrict refuses a JSON object that spells one key twice; the
+// plain map decode would silently keep the last.
+func TestParseContextStrictRefusesDuplicateKeys(t *testing.T) {
+	if _, err := ParseContextStrict([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"door":"two-way","door":"one-way"}}`)); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("err = %v, want a duplicate-key refusal", err)
+	}
+	if _, err := ParseContextStrict([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}]}}`)); err != nil {
+		t.Fatalf("valid context refused: %v", err)
+	}
+	var context map[string]any
+	if err := json.Unmarshal([]byte(`{"decision":{"door":"two-way","Door":"two-way"}}`), &context); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ParseDecision(context); err == nil || !strings.Contains(err.Error(), "Door") {
+		t.Fatalf("err = %v, want a refusal naming the case variant", err)
+	}
+}
+
+// context.task_ref names the task a question or a record is about, beside
+// the decision. It is opaque data: the contract bounds its shape, never its
+// grammar, and a reader matches it by exact equality.
+func TestParseTaskRef(t *testing.T) {
+	for _, tc := range []struct{ name, ref, field string }{
 		{"task id with the project prefix", "agent-message-queue-x36b.2", ""},
-		{"short task id", "amq-1.2.3", ""},
+		{"issue id with a hash", "#123", ""},
+		{"uppercase tracker id", "PROJ-42", ""},
+		{"bare number", "42", ""},
 		{"absent", "", ""},
-		{"not a string", "17", "context.bead"},
-		{"bare id without the project prefix", "x36b.2", "context.bead"},
-		{"with spaces", "not a task", "context.bead"},
-		{"with a control character", "a\u2028b-1", "context.bead"},
-		{"longer than 64 characters", "agent-message-queue-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "context.bead"},
+		{"null", "\x00null", "context.task_ref"},
+		{"not a string", "17", "context.task_ref"},
+		{"empty", "\x00empty", "context.task_ref"},
+		{"with a space", "not a task", "context.task_ref"},
+		{"with a control character", "a\u2028b", "context.task_ref"},
+		{"with a bidi control", "a\u202ab", "context.task_ref"},
+		{"65 code points", strings.Repeat("a", 65), "context.task_ref"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var context map[string]any
 			raw := "{}"
-			if tc.bead != "" {
-				raw = `{"bead":` + func() string {
-					if tc.bead == "17" {
-						return "17"
-					}
-					return `"` + tc.bead + `"`
-				}() + `}`
+			switch tc.ref {
+			case "":
+			case "\x00null":
+				raw = `{"task_ref":null}`
+			case "\x00empty":
+				raw = `{"task_ref":""}`
+			case "17":
+				raw = `{"task_ref":17}`
+			default:
+				raw = `{"task_ref":` + quoteJSON(tc.ref) + `}`
 			}
 			if err := json.Unmarshal([]byte(raw), &context); err != nil {
 				t.Fatal(err)
 			}
-			bead, ok, err := ParseBead(context)
-			if tc.field == "" && tc.bead == "" {
-				if ok || bead != "" {
-					t.Fatalf("absent bead read as %q", bead)
+			ref, ok, err := ParseTaskRef(context)
+			if tc.field == "" && tc.ref == "" {
+				if ok || ref != "" {
+					t.Fatalf("absent task_ref read as %q", ref)
 				}
 				return
 			}
 			if !ok {
-				t.Fatal("bead key not found")
+				t.Fatal("task_ref key not found")
 			}
 			if tc.field == "" {
-				if err != nil || bead != tc.bead {
-					t.Fatalf("bead = %q err = %v, want %q", bead, err, tc.bead)
+				if err != nil || ref != tc.ref {
+					t.Fatalf("task_ref = %q err = %v, want %q", ref, err, tc.ref)
 				}
 				return
 			}
@@ -113,6 +169,11 @@ func TestParseBead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func quoteJSON(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // IsDecisionRecord marks the messages that record a taken option: they are

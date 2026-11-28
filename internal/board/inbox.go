@@ -56,7 +56,7 @@ type DecidedRecord struct {
 	// still choose instead.
 	Decided  string   `json:"decided,omitempty"`
 	NotTaken []string `json:"not_taken,omitempty"`
-	IfLater  string   `json:"if_later,omitempty"`
+	Undo     string   `json:"undo,omitempty"`
 	// Overrule is one reply per option not taken that reverses the decision;
 	// it opens a todo the decider owes. Keeping the decision needs no action.
 	Overrule []Action `json:"overrule,omitempty"`
@@ -191,7 +191,7 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 		}
 		rec := DecidedRecord{
 			ID: key, Title: m.Subject, Summary: Sentence(m.Body), Since: created,
-			Decided: d.Decided, IfLater: d.IfLater,
+			Decided: d.Decided, Undo: d.Undo,
 		}
 		if rec.Title == "" {
 			rec.Title = "decision by " + m.From

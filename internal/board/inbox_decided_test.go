@@ -14,7 +14,7 @@ import (
 // or a message outside the window is not a record row.
 func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","if_later":"change the setting back"}}`), &record.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","undo":"change the setting back"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
 	outside := requestMessage("old", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-25*time.Hour))
@@ -81,7 +81,7 @@ func TestDecidedWindowConfigurable(t *testing.T) {
 // waiting items and the mail lines.
 func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","if_later":"change the setting back"}}`), &record.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","undo":"change the setting back"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
 	m := requestSnapshot(record).Project(DefaultConfig(), requestNow, "test")

@@ -31,7 +31,7 @@ type pageDecided struct {
 	ID, Title, Summary, From string
 	Chose, NotChosen         string
 	Age, AgeAt               string
-	IfLater                  string
+	Undo                     string
 	Buttons                  []pageButton
 	Commands                 []Action
 }
@@ -101,7 +101,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p.DecidedWindow = decidedWindowFor(inbox)
 	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
 	for _, rec := range shownDecided {
-		pd := pageDecided{ID: inboxAnchor("decided/" + rec.ID), Title: cleanTitle(rec.Title), Summary: clean(rec.Summary), From: clean(rec.From), Chose: clean(rec.Decided), IfLater: clean(rec.IfLater)}
+		pd := pageDecided{ID: inboxAnchor("decided/" + rec.ID), Title: cleanTitle(rec.Title), Summary: clean(rec.Summary), From: clean(rec.From), Chose: clean(rec.Decided), Undo: clean(rec.Undo)}
 		if pd.Title == "" {
 			pd.Title = pd.From + " decided"
 		}

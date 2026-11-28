@@ -191,8 +191,8 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 				}
 				fmt.Fprintf(b, "    Not chosen: %s.\n", strings.Join(quoted, ", "))
 			}
-			if rec.IfLater != "" {
-				fmt.Fprintf(b, "    To undo: %s\n", clean(rec.IfLater))
+			if rec.Undo != "" {
+				fmt.Fprintf(b, "    To undo: %s\n", clean(rec.Undo))
 			}
 			for _, a := range rec.Overrule {
 				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
