@@ -214,6 +214,27 @@ func obligationMaxAgeString(cfg Config) string {
 // age starts at the pull request's opened time, and its link is the pull
 // request's web URL, so the owner opens it in one step. A link that is not
 // https is refused: the row then has no link and Details says why.
+// pushedBy is the row words for who pushed a pull request card: "pushed
+// from your account" for the viewer's own PR, "pushed by contributor" for an
+// outside author, "" for an unknown login (bead agent-message-queue-sfci,
+// design row anatomy F1).
+func pushedBy(c Card) string {
+	for _, it := range c.Items {
+		for _, e := range it.Evidence {
+			if e.Field != "author" {
+				continue
+			}
+			switch e.Value {
+			case "your account":
+				return "pushed from your account"
+			case "contributor":
+				return "pushed by contributor"
+			}
+		}
+	}
+	return ""
+}
+
 func forgeItem(c Card) OwnerItem {
 	it := OwnerItem{ID: c.ID, Kind: "review_request", Title: c.Title, Summary: c.Summary, Since: c.OpenedAt}
 	if it.Since.IsZero() {
@@ -232,17 +253,9 @@ func forgeItem(c Card) OwnerItem {
 			if e.Field == "type" && e.Value == ForgePullRequest && e.Text != "" {
 				it.Title = "Review " + strings.TrimPrefix(e.Text, "PR ") + ": " + i.Title
 			}
-			// The author's words: the owner words are "you" only for the
-			// owner; "pushed from your account" names the viewer's own PR,
-			// "pushed by a contributor" an outside author (bead
-			// agent-message-queue-sfci, design row anatomy F1).
+			// The author's words, one function for every face (ruling B).
 			if e.Field == "author" && it.From == "" {
-				switch e.Value {
-				case "your account":
-					it.From = "pushed from your account"
-				default:
-					it.From = "pushed by " + e.Value
-				}
+				it.From = pushedBy(c)
 			}
 			if e.Field == FieldSummary && it.Summary == "" {
 				it.Summary = Sentence(e.Text)
@@ -269,6 +282,9 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since}
 	if c.Requester != nil {
 		it.From = ownerLabel(*c.Requester, nil)
+	} else if pushed := pushedBy(c); pushed != "" {
+		// An unclaimed pull request names who pushed it (ruling B).
+		it.From = pushed
 	}
 	for _, ref := range c.Refs {
 		if ref.Kind == RefBead {

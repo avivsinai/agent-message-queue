@@ -28,9 +28,12 @@ func trailerOutputs() map[string]string {
 }
 
 // trailerBoard builds the model from the one-card fixtures.
-func trailerBoard(t *testing.T) map[string]board.Card {
+func trailerBoard(t *testing.T, runners ...fakeRunner) map[string]board.Card {
 	t.Helper()
 	r := fakeRunner{t: t, outputs: trailerOutputs()}
+	for _, extra := range runners {
+		r.edit = extra.edit
+	}
 	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
 	return cardsByRef(m)
 }
@@ -298,4 +301,5 @@ func withBeadStatus(t *testing.T, id, status string) string {
 	}
 	return string(out)
 }
+
 

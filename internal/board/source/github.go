@@ -758,6 +758,25 @@ type githubMapper struct {
 	attention map[board.Ref]bool
 }
 
+// ownerWords is the one name for a person on a face (bead
+// agent-message-queue-sfci review ruling B): the viewer reads "your
+// account", never "you"; an outside login reads "contributor"; an unknown
+// login reads "contributor" too. A mapped agent or a listed human keeps
+// its own owner.
+func (m githubMapper) ownerWords(login string) string {
+	o := m.owner(login)
+	switch o.Kind {
+	case board.OwnerHuman:
+		if login != "" && strings.EqualFold(login, m.viewer) {
+			return "your account"
+		}
+		return o.Display
+	case board.OwnerUnmapped:
+		return "contributor"
+	}
+	return o.Display
+}
+
 func (m githubMapper) owner(login string) board.Owner {
 	l := strings.ToLower(login)
 	switch l {
@@ -797,18 +816,10 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 		author = pr.Author.Login
 	}
 	authorOwner := m.owner(author)
-	// The author's words (bead agent-message-queue-sfci, design card
-	// anatomy): "your account" for a PR author that maps to the viewer,
-	// "contributor" for an outside author. The login stays in the sheet.
-	switch authorOwner.Kind {
-	case board.OwnerHuman:
-		if author != "" && strings.EqualFold(author, m.viewer) {
-			it2 := authorOwner
-			it2.Display = "your account"
-			authorOwner = it2
-		}
-	case board.OwnerUnmapped:
-		authorOwner = board.Owner{Kind: board.OwnerUnmapped, Display: "contributor"}
+	// The author's words: one function for every face (ruling B). The
+	// login stays in the sheet.
+	if w := m.ownerWords(author); w != authorOwner.Display {
+		authorOwner = board.Owner{Kind: authorOwner.Kind, Display: w}
 	}
 	url := httpsGitHubURL(pr.URL)
 	decision := ""

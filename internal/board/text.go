@@ -318,7 +318,7 @@ func WriteText(w io.Writer, m Model) error {
 			for _, card := range shown {
 				who := "no owner"
 				if len(card.Owners) > 0 {
-					who = "owner " + ownerLabel(card.Owners[0], live)
+					who = "owner " + personWords(card.Owners[0])
 				}
 				since := "age unknown"
 				if !card.Reason.Since.IsZero() {
@@ -535,7 +535,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	fmt.Fprintf(b, "    %s %s%s\n", clean(c.Reason.Text), since, checked)
 	var who []string
 	for _, o := range c.Owners {
-		who = append(who, "owner "+ownerLabel(o, live))
+		who = append(who, "owner "+personWords(o))
 	}
 	if len(c.Owners) == 0 {
 		who = append(who, "no owner")
@@ -760,6 +760,18 @@ func tokenLabel(t Token) string {
 		notes = append(notes, "closed")
 	}
 	return label + " (" + strings.Join(notes, ", ") + ")"
+}
+
+// personWords is the one name for a person on a card face (bead
+// agent-message-queue-sfci review ruling B): the words the source recorded
+// for a push ("your account", "contributor") stand; the owner words "you"
+// and "not mapped:" never name who pushed a pull request.
+func personWords(o Owner) string {
+	switch o.Display {
+	case "your account", "contributor":
+		return o.Display
+	}
+	return ownerLabel(o, nil)
 }
 
 func ownerLabel(o Owner, live map[[2]string]string) string {

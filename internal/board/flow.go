@@ -333,6 +333,19 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 				}
 			}
 		}
+		// A joined card's owner is the tracker owner; a PR author's identity
+		// names the push, it does not own the work (bead
+		// agent-message-queue-sfci review ruling I).
+		if len(c.Owners) > 1 {
+			c.Owners = []Owner{c.Owners[0]}
+			marks := c.Marks[:0]
+			for _, mk := range c.Marks {
+				if mk != "owners disagree" {
+					marks = append(marks, mk)
+				}
+			}
+			c.Marks = marks
+		}
 		c.Facts = cardFacts(c.Items[1:])
 		c.Stage, c.StageSince = stage, since
 		c.OpenedAt = openedAt(c.Items)
@@ -571,7 +584,7 @@ func summarizeFlow(c Card, now time.Time) flowSummary {
 	if len(c.Owners) > 0 {
 		var names []string
 		for _, o := range c.Owners {
-			names = append(names, ownerLabel(o, nil))
+			names = append(names, personWords(o))
 		}
 		s.Owner = strings.Join(names, ", ")
 	}

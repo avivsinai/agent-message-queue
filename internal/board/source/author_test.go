@@ -14,7 +14,12 @@ import (
 // payload.
 func withPRAuthor(t *testing.T, number int, login string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "github-graphql.json"))
+	return withPRAuthorFile(t, "github-graphql.json", number, login)
+}
+
+func withPRAuthorFile(t *testing.T, file string, number int, login string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
 		t.Fatal(err)
 	}

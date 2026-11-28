@@ -580,7 +580,7 @@ func buildStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	default:
 		var names []string
 		for _, o := range c.Owners {
-			names = append(names, ownerLabel(o, nil))
+			names = append(names, personWords(o))
 		}
 		s.Owner = clean(strings.Join(names, ", "))
 	}
@@ -732,7 +732,7 @@ func faceOwners(owners []Owner) []pageOwner {
 			out = append(out, pageOwner{Name: clean(o.Display), Unmapped: true})
 			continue
 		}
-		out = append(out, pageOwner{Name: clean(ownerLabel(o, nil))})
+		out = append(out, pageOwner{Name: clean(personWords(o))})
 	}
 	return out
 }
