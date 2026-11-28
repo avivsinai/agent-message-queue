@@ -911,7 +911,50 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 			it.Mentions = append(it.Mentions, board.Mention{Token: tok, Basis: src.basis})
 		}
 	}
+	// A body line that is exactly "Bead: <id>" claims the same work (bead
+	// agent-message-queue-sfci ruling 1). One bead named joins it; two
+	// different lines make the claim ambiguous and join nothing, and the
+	// side sheet says why. A bare mention above stays a names note.
+	first, second := beadTrailer(body)
+	switch {
+	case first != "" && second == "":
+		if ref, ok := board.Bead(first); ok {
+			it.Relations = append(it.Relations, board.Relation{Kind: board.RelationSameWork, To: ref, Basis: "pr_trailer"})
+		}
+	case first != "" && second != "":
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "bead_trailer", Value: "refused", Text: "Bead: lines name " + first + " and " + second + "; two different beads join nothing.", At: updated})
+		for _, id := range []string{first, second} {
+			if ref, ok := board.Bead(id); ok {
+				it.Relations = append(it.Relations, board.Relation{Kind: board.RelationRelated, To: ref, Basis: "pr_trailer"})
+			}
+		}
+	}
 	return it, true
+}
+
+// beadTrailer reads the pull request body's "Bead: <id>" lines: the whole
+// line, trimmed. It returns the first two distinct bead ids named, in body
+// order; ids that are not bead id shapes are not named.
+func beadTrailer(body string) (string, string) {
+	first, second := "", ""
+	for _, line := range strings.Split(body, "\n") {
+		named, ok := strings.CutPrefix(strings.TrimSpace(line), "Bead: ")
+		if !ok {
+			continue
+		}
+		named = strings.TrimSpace(named)
+		if _, valid := board.Bead(named); !valid || named == first || named == second {
+			continue
+		}
+		if first == "" {
+			first = named
+		} else if second == "" {
+			second = named
+		} else {
+			return first, second
+		}
+	}
+	return first, second
 }
 
 func (m githubMapper) issue(slug string, is ghIssue) (board.Item, bool) {
