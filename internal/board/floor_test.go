@@ -251,6 +251,17 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 	// The usage view: one pi account whose read listed pi-abc among its
 	// files, with no rows from it.
 	listed := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}}}}
+	// A partial claude account beside a complete pi account leaves the pi
+	// seat its own reason (a); a failed codex account fails only codex
+	// seats; a snapshot with no listing proves no reason sentence.
+	partial := &UsageView{Accounts: []AccountUsage{
+		{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}},
+		{Key: "claude:~/.claude", Harness: usage.Claude, ListedIDs: []string{}, Unlisted: true},
+	}}
+	piUnlisted := &UsageView{Accounts: []AccountUsage{
+		{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}, Unlisted: true},
+	}}
+	noListing := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}
 	for _, tc := range []struct {
 		name  string
 		seat  RosterAgent
@@ -258,11 +269,11 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 		u     *UsageView
 		want  string
 	}{
-		{"off", seat(), UsageOff, nil, "Usage reading is off."},
-		{"failed read", seat(), UsageUnverified, &UsageView{}, "The usage read failed in this snapshot."},
+		{"off", seat(), UsageOff, listed, "Usage reading is off."},
+		{"failed read", seat(), "", &UsageView{}, "The usage read failed in this snapshot."},
 		{"no usage at all", seat(), "", nil, "The usage read failed in this snapshot."},
 		{
-			"a: empty roster harness, ready record names pi, id listed with no rows", piReady, UsageOK, listed,
+			"a: empty roster harness, ready record names pi, id listed with no rows", piReady, "", listed,
 			"Its session has no usage rows yet.",
 		},
 		{
@@ -270,15 +281,23 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 				a := piReady
 				a.ReadySessionID = "pi-gone"
 				return a
-			}(), UsageOK, listed,
+			}(), "", listed,
 			"Its session file is not in a folder the board reads. Add the folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"a hedged: the provider's listing was partial", func() RosterAgent {
+				a := piReady
+				a.ReadySessionID = "pi-gone"
+				return a
+			}(), "", piUnlisted,
+			"The pi usage read was partial; this session may be among the files it did not read.",
 		},
 		{
 			"b: covered harness, no ready record", func() RosterAgent {
 				a := seat()
 				a.Harness = usage.Pi
 				return a
-			}(), UsageOK, listed,
+			}(), "", listed,
 			"No session of this seat was found in the folders the board reads. Add the folder under usage.homes.pi in the user board file.",
 		},
 		{
@@ -286,8 +305,20 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 				a := seat()
 				a.Harness = "gemini"
 				return a
-			}(), UsageOK, listed,
+			}(), "", listed,
 			"The board has no usage reader for this harness.",
+		},
+		{
+			"a failed codex account fails only codex seats", func() RosterAgent {
+				a := seat()
+				a.Harness = usage.Codex
+				return a
+			}(), "", partial,
+			"The codex usage read failed in this snapshot.",
+		},
+		{
+			"a snapshot with no listing proves no reason", piReady, "", noListing,
+			"",
 		},
 	} {
 		st := newStation(&Model{UsageState: tc.state, Usage: tc.u}, tc.seat, false, now, cfg, now)
@@ -340,7 +371,7 @@ func TestStartIsAFactWithAFixedTime(t *testing.T) {
 	}
 	// An unmeasured seat inside the window names the start; past it, no
 	// mail activity means the reason says so instead.
-	okView := &Model{UsageState: UsageOK, Usage: &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}}
+	okView := &Model{Usage: &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{}}}}}
 	youngUnmeasured := newStation(okView, base(now.Add(-2*time.Minute), false), false, now, cfg, now)
 	if youngUnmeasured.State != StationNotMeasured || !strings.Contains(youngUnmeasured.StateWhy, "Started 2 min ago, no work seen yet.") {
 		t.Errorf("young unmeasured: %q (%s)", youngUnmeasured.State, youngUnmeasured.StateWhy)

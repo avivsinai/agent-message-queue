@@ -89,10 +89,9 @@ type Snapshot struct {
 	PublishedAt       time.Time                     `json:"published_at"`
 	Input             Input                         `json:"input"`
 	Usage             *UsageView                    `json:"usage,omitempty"`
-	// UsageState records what the last usage read proved: "ok" a full
-	// read, "off" usage disabled, "unverified" a read that could not
-	// prove coverage. Empty means the state was never recorded, which
-	// reads as unverified.
+	// UsageState is "off" when the board configuration turns the usage
+	// read off; it is the only stored word. The not-measured reasons read
+	// the usage view itself, per provider.
 	UsageState      string             `json:"usage_state,omitempty"`
 	Tasks           map[string]Task    `json:"tasks"`
 	Anchors         map[string]string  `json:"admission_anchors"`
@@ -178,8 +177,8 @@ type Acquisition struct {
 	NotifierHandle string
 	Input          Input
 	Usage          *UsageView
-	// UsageState is what this acquisition's usage read proved; see
-	// Snapshot.UsageState.
+	// UsageState is "off" when this acquisition's configuration turns the
+	// usage read off; see Snapshot.UsageState.
 	UsageState string
 	Messages   []Message
 	Evidence   [][]byte

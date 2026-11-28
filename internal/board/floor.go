@@ -506,17 +506,15 @@ func factName(st Station, a RosterAgent) string {
 // known: the newest mail fact, or the seat's fixed start time inside the
 // liveness window, or that no mail activity was seen.
 func whyNotMeasured(st Station, a RosterAgent, now time.Time, cfg Config, state string, u *UsageView) string {
-	var why string
+	why := harnessNotMeasuredWhy(a, u)
 	switch {
 	case state == UsageOff:
-		// Reason (d), off.
+		// The one stored word: the board configuration turns usage off.
 		why = "Usage reading is off."
-	case state != UsageOK || u == nil:
-		// Reason (d): the read failed or could not prove its coverage in
-		// this snapshot.
+	case u == nil:
+		// A snapshot with no usage view and usage not off: the read
+		// failed before it produced anything.
 		why = "The usage read failed in this snapshot."
-	default:
-		why = harnessNotMeasuredWhy(a, u)
 	}
 	known := "No mail activity seen."
 	if at := newestEvidence(a); !at.IsZero() {
@@ -532,9 +530,17 @@ func whyNotMeasured(st Station, a RosterAgent, now time.Time, cfg Config, state 
 	return why + " " + known
 }
 
-// harnessNotMeasuredWhy is reason (a), (b) or (c) for a usage read that
-// ran and proved itself.
+// harnessNotMeasuredWhy reads the seat's provider account in the usage
+// view of the snapshot itself, never one global word: a partial Claude
+// account beside a complete pi account leaves the pi seat its own reason.
 func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
+	if u == nil {
+		return ""
+	}
+	if len(u.Accounts) == 0 {
+		// The read ran and produced no account at all: it failed.
+		return "The usage read failed in this snapshot."
+	}
 	provider := a.Harness
 	id := a.ReadySessionID
 	if a.HasReadyRecord && a.ReadyProvider != "" {
@@ -548,15 +554,35 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 		}
 		return "No session of this seat was found in the folders the board reads."
 	}
+	// The provider's own account in this snapshot. Absent means the read
+	// produced no account for this harness: its read failed.
+	var acct *AccountUsage
+	for i := range u.Accounts {
+		if u.Accounts[i].Harness == provider {
+			acct = &u.Accounts[i]
+			break
+		}
+	}
+	if acct == nil {
+		return "The " + provider + " usage read failed in this snapshot."
+	}
+	// A snapshot that carries no listing at all (written before this
+	// change: the field is absent, not empty) proves no reason; say only
+	// what the mail facts say.
+	if acct.ListedIDs == nil && !acct.Unlisted {
+		return ""
+	}
 	if a.HasReadyRecord {
 		// Reason (a): a ready record once mapped a native session file to
 		// this seat. The read listing that id with no usage rows means the
 		// session simply has no rows yet; the id absent from the listed
-		// ids means the file left every folder the board reads.
-		for _, acct := range u.Accounts {
-			if acct.Harness == provider && slices.Contains(acct.ListedIDs, id) {
-				return "Its session has no usage rows yet."
-			}
+		// ids means the file left every folder the board reads — unless
+		// the listing itself was partial, which only hedges.
+		if slices.Contains(acct.ListedIDs, id) {
+			return "Its session has no usage rows yet."
+		}
+		if acct.Unlisted {
+			return "The " + provider + " usage read was partial; this session may be among the files it did not read."
 		}
 		return "Its session file is not in a folder the board reads. Add the folder under usage.homes." + provider + " in the user board file."
 	}

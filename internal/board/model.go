@@ -86,10 +86,10 @@ type Model struct {
 	Roster      []RosterSession `json:"roster"`
 	RosterNote  string          `json:"roster_note,omitempty"`
 	Usage       *UsageView      `json:"usage,omitempty"`
-	// UsageState is what the last usage read proved: "ok", "off" or
-	// "unverified"; see Snapshot.UsageState.
-	// UsageState is what the last usage read proved: "ok", "off" or
-	// "unverified"; see Snapshot.UsageState.
+	// UsageState is "off" when the board configuration turns the usage
+	// read off; see Snapshot.UsageState. Any other value, including the
+	// empty string an older snapshot wrote, means nothing: the reasons
+	// read the usage view itself.
 	UsageState string `json:"usage_state,omitempty"`
 	// Flow is the lifecycle view: every current card in one stage. Its
 	// card IDs name cards in Columns, Historical (recently shipped), or
@@ -109,13 +109,11 @@ type Model struct {
 	Conversations []Conversation `json:"-"`
 }
 
-// What a usage read proved. UsageOff is the board configuration turning
-// usage off; UsageUnverified is a read that could not prove it read every
-// eligible session file, so its spend figures are not a measurement.
+// What the usage read's configuration is. UsageOff is the board
+// configuration turning the usage read off; it is the only stored word.
+// A read that ran proves itself per provider through its view.
 const (
-	UsageOK         = "ok"
-	UsageOff        = "off"
-	UsageUnverified = "unverified"
+	UsageOff = "off"
 )
 
 // SourceView is one token of the sources strip.

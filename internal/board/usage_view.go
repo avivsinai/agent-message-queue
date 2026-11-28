@@ -86,6 +86,10 @@ type AccountUsage struct {
 	// listed in this account's homes, whether or not rows came back from
 	// them; the Floor's not-measured reason (a) reads it.
 	ListedIDs []string `json:"listed_ids,omitempty"`
+	// Unlisted marks a listing that could not name every session file: an
+	// id absent from ListedIDs may still be among the files the read
+	// missed. It is reason (a)'s hedge.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 // WorkerUsage is one worker's spend on one account and the harness session
@@ -136,7 +140,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	fleetPartial := false
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
