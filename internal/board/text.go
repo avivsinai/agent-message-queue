@@ -1025,8 +1025,8 @@ func Sentence(text string) string {
 	return cut + "…"
 }
 
-// windowForPeople formats a window the way the faces name it: 24 h, 3 h,
-// 90 min. One helper, so the text header and the page note say the same.
+// repliedAge suffixes a reply age the way the text view prints it:
+// " 2h ago".
 func repliedAge(age string) string {
 	if age == "" {
 		return ""
