@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -80,11 +81,14 @@ func IsControl(r rune) bool {
 	return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029
 }
 
-// IsBidiControl reports the Unicode bidi override and isolate controls:
-// characters that change the visible order of text without appearing, so a
-// label's visible choice could differ from its exact value.
+// IsBidiControl reports the Unicode bidi controls: the override, embedding
+// and isolate characters (U+202A–U+202E, U+2066–U+2069), plus the Arabic
+// letter mark, and the left-to-right and right-to-left marks (U+061C,
+// U+200E, U+200F). They change the visible order or direction of text
+// without appearing, so a label's visible choice could differ from its
+// exact value.
 func IsBidiControl(r rune) bool {
-	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+	return unicode.Is(unicode.Bidi_Control, r)
 }
 
 var jsonIndexRe = regexp.MustCompile(`\.(\d+)`)
@@ -120,35 +124,105 @@ var decisionContractKeys = map[string]string{
 	"undo":        "text",
 }
 
+// decisionOptionContractKeys are the keys an option object may carry, with
+// the JSON type each must have.
+var decisionOptionContractKeys = map[string]string{
+	"label":   "text",
+	"summary": "text",
+	"pros":    "text-list",
+	"cons":    "text-list",
+}
+
 // checkDecisionObject enforces the contract at the JSON boundary, before
 // any struct decode: every key is a known contract key spelled exactly in
 // lower case, every value has the contract's JSON type, and no value is
-// null. A map decode has already folded duplicate keys, so duplicates are
-// refused earlier, on the raw bytes, by ParseContextStrict.
+// null. The same checks run on every option object and on every element of
+// its pros and cons, so the struct decoder's case folding and zero-value
+// folding of null never reach a field. A map decode has already folded
+// duplicate keys, so duplicates are refused earlier, on the raw bytes, by
+// ParseContextStrict.
 func checkDecisionObject(object map[string]any) error {
-	for key, value := range object {
-		want, known := decisionContractKeys[key]
-		if !known {
-			return fmt.Errorf("%s.%s: unknown field", decisionContextPath, key)
+	if err := checkContractObject(decisionContextPath, decisionContractKeys, object); err != nil {
+		return err
+	}
+	options, ok := object["options"].([]any)
+	if !ok {
+		return nil
+	}
+	for i, raw := range options {
+		option, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s.options[%d]: want an object", decisionContextPath, i)
 		}
-		var got string
-		switch value.(type) {
-		case string:
-			got = "text"
-		case bool:
-			got = "bool"
-		case []any:
-			got = "list"
-		case nil:
-			got = "null"
-		default:
-			got = "other"
+		path := fmt.Sprintf("%s.options[%d]", decisionContextPath, i)
+		if err := checkContractObject(path, decisionOptionContractKeys, option); err != nil {
+			return err
 		}
-		if got != want {
-			return fmt.Errorf("%s.%s: want %s, got %s", decisionContextPath, key, decisionWantWord(want), got)
+		for _, side := range []string{"pros", "cons"} {
+			points, ok := option[side].([]any)
+			if !ok {
+				continue
+			}
+			for j, point := range points {
+				if _, isText := point.(string); !isText {
+					return fmt.Errorf("%s.%s[%d]: want text, got %s", path, side, j, jsonValueName(point))
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// checkContractObject applies the shared key checks to one JSON object: a
+// key must be in the contract spelled exactly in lower case, its value must
+// have the contract's JSON type, and no value is null.
+func checkContractObject(path string, contract map[string]string, object map[string]any) error {
+	for key, want := range contract {
+		value, present := object[key]
+		if !present {
+			continue
+		}
+		got := jsonValueName(value)
+		if jsonTypeName(got) == want || want == "text-list" && got == "a list" {
+			continue
+		}
+		return fmt.Errorf("%s.%s: want %s, got %s", path, key, decisionWantWord(want), got)
+	}
+	for key := range object {
+		if _, known := contract[key]; !known {
+			return fmt.Errorf("%s.%s: unknown field", path, key)
+		}
+	}
+	return nil
+}
+
+// jsonTypeName folds a display name back to its contract word, so the type
+// comparison and the refusal text share one vocabulary.
+func jsonTypeName(got string) string {
+	switch got {
+	case "text":
+		return "text"
+	case "true or false":
+		return "bool"
+	default:
+		return "list"
+	}
+}
+
+// jsonValueName names a decoded JSON value the refusal shows the owner.
+func jsonValueName(value any) string {
+	switch value.(type) {
+	case string:
+		return "text"
+	case bool:
+		return "true or false"
+	case []any:
+		return "a list"
+	case nil:
+		return "null"
+	default:
+		return "another type"
+	}
 }
 
 func decisionWantWord(want string) string {
@@ -431,7 +505,7 @@ func ParseTaskRef(context map[string]any) (string, bool, error) {
 	if strings.ContainsFunc(s, IsControl) || strings.ContainsFunc(s, IsBidiControl) {
 		return "", true, fmt.Errorf("context.%s: holds a control or bidi character", TaskRefKey)
 	}
-	if strings.ContainsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' }) {
+	if strings.ContainsFunc(s, unicode.IsSpace) {
 		return "", true, fmt.Errorf("context.%s: holds white space", TaskRefKey)
 	}
 	return s, true, nil

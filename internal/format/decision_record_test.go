@@ -39,6 +39,14 @@ func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 		{"undo over 200 code points", "context.decision.undo", `"decided":"On","undo":"` + strings.Repeat("x", 201) + `"`},
 		{"unknown field", "context.decision.reason", `"reason":"because"`},
 		{"case variant key", "context.decision.Door", `"Door":"two-way"`},
+		{"option label in another case", "context.decision.options[0].Label", `"options":[{"Label":"On"},{"label":"Off"}],"blocking":true`},
+		{"option unknown key", "context.decision.options[0].colour", `"options":[{"label":"On","colour":"red"},{"label":"Off"}],"blocking":true`},
+		{"option summary null", "context.decision.options[0].summary", `"options":[{"label":"On","summary":null},{"label":"Off"}],"blocking":true`},
+		{"option pros element null", "context.decision.options[0].pros", `"options":[{"label":"On","pros":[null]},{"label":"Off"}],"blocking":true`},
+		{"option pros not a list", "context.decision.options[0].pros", `"options":[{"label":"On","pros":"cheap"},{"label":"Off"}],"blocking":true`},
+		{"option label null", "context.decision.options[0].label", `"options":[{"label":null},{"label":"Off"}],"blocking":true`},
+		{"label with bidi strong isolate", "context.decision.options[0].label", `"options":[{"label":"On\u2066"},{"label":"Off"}],"blocking":true`},
+		{"label with bidi pop direction", "context.decision.options[0].label", `"options":[{"label":"On\u200f"},{"label":"Off"}],"blocking":true`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := `{"decision":{` + base + `,` + tc.patch + `}}`
@@ -129,6 +137,9 @@ func TestParseTaskRef(t *testing.T) {
 		{"with a space", "not a task", "context.task_ref"},
 		{"with a control character", "a\u2028b", "context.task_ref"},
 		{"with a bidi control", "a\u202ab", "context.task_ref"},
+		{"with a non-ascii space", "a\u00a0b", "context.task_ref"},
+		{"with an em space", "a\u2003b", "context.task_ref"},
+		{"with the arabic letter mark", "a\u061cb", "context.task_ref"},
 		{"65 code points", strings.Repeat("a", 65), "context.task_ref"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
