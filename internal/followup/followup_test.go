@@ -68,14 +68,14 @@ func TestPromoteDeliversOneNoticeWhenDueAndUnanswered(t *testing.T) {
 	sent := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	timer := armTestTimer(t, root, sent)
 
-	if err := Promote(root, "alice", timer.Due.Add(-time.Second)); err != nil {
+	if err := Promote(root, "alice", timer.Due.Add(-time.Second), nil); err != nil {
 		t.Fatal(err)
 	}
 	if names := inboxNames(t, base); len(names) != 0 {
 		t.Fatalf("before due the inbox holds %v, want nothing", names)
 	}
 
-	if err := Promote(root, "alice", timer.Due); err != nil {
+	if err := Promote(root, "alice", timer.Due, nil); err != nil {
 		t.Fatal(err)
 	}
 	names := inboxNames(t, base)
@@ -96,7 +96,7 @@ func TestPromoteDeliversOneNoticeWhenDueAndUnanswered(t *testing.T) {
 		t.Fatalf("timers after the notice = %v (err %v), want none", timers, err)
 	}
 
-	if err := Promote(root, "alice", timer.Due.Add(time.Hour)); err != nil {
+	if err := Promote(root, "alice", timer.Due.Add(time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
 	if names := inboxNames(t, base); len(names) != 1 {
@@ -113,7 +113,7 @@ func TestPromoteStillOpenTodoAfterProgressReply(t *testing.T) {
 	if _, err := fsq.DeliverToInbox(root, "alice", progress.Header.ID+".md", marshal(t, progress)); err != nil {
 		t.Fatal(err)
 	}
-	if err := Promote(root, "alice", timer.Due); err != nil {
+	if err := Promote(root, "alice", timer.Due, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(inboxNames(t, base), timer.NoticeID+".md") {
@@ -146,7 +146,7 @@ func TestPromoteDropsTimerWhenRequestSettled(t *testing.T) {
 			tc.settle(t, root, timer)
 			before := inboxNames(t, base)
 
-			if err := Promote(root, "alice", timer.Due); err != nil {
+			if err := Promote(root, "alice", timer.Due, nil); err != nil {
 				t.Fatal(err)
 			}
 			if names := inboxNames(t, base); !slices.Equal(names, before) {

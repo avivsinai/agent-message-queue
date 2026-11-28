@@ -214,6 +214,11 @@ type RosterEntry struct {
 	// not_assessed, never none. Nil when doctor reported no dialog object
 	// (an older amq binary).
 	Dialog *RosterDialog `json:"dialog,omitempty"`
+	// StartedAt is when the seat's identity record was published (its
+	// start or attach observed time), read from doctor --ops registration
+	// JSON; zero when no record exists. It is fixed at start and never
+	// refreshed by a wake, so it is a fact, though not work.
+	StartedAt time.Time `json:"started_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`

@@ -431,18 +431,18 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 	}}
 	station := Station{
 		Session: "s1", Handle: "stuck", Harness: harness.Claude, Counted: true,
-		State: StationDialog, StateWhy: "its terminal shows a prompt (Bash), opened 10m0s ago",
+		State: StationDialog, StateWhy: "its terminal shows a prompt (Bash), opened 10 min ago",
 		Dialog: &SeatDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute), What: "Bash"},
 		Wake:   StationWake{Live: true, Mode: "doorbell"},
 	}
 	// The may wait is its own plate: a neutral state with the may words.
 	mayStation := Station{
 		Session: "s2", Handle: "dim", Harness: harness.Pi, Counted: true,
-		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4h ago, not confirmed",
+		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4 h ago, not confirmed",
 		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
 		Wake:   StationWake{Live: true},
 	}
-	m := Model{GeneratedAt: now, Roster: []RosterSession{
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
 		{Session: "s1", Agents: []RosterAgent{open}},
 		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
 	}, Stations: []Station{station, mayStation}}
@@ -463,10 +463,46 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 			t.Errorf("Inbox view lacks %q", want)
 		}
 	}
-	if !strings.Contains(html, "Waits on a prompt") || !strings.Contains(html, "opened 10m0s ago") {
+	if !strings.Contains(html, "Waits on a prompt") || !strings.Contains(html, "opened 10 min ago") {
 		t.Errorf("Floor view lacks the waits-on-a-prompt state and its why")
 	}
 	if !strings.Contains(html, "May wait on a prompt") || !strings.Contains(html, "◇") {
 		t.Errorf("Floor view lacks the may-wait state and its glyph")
+	}
+}
+
+// P2-J, round three: the Floor page names each silent state with its own
+// word, carries the state reason and the older notes, and marks the
+// usage-off plate so a visitor reads why work is not measured.
+func TestHTMLFloorPageNamesTheSilentStates(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	unmeasured := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", PresenceStatus: "active", PresenceAgeSeconds: 30,
+	}}
+	quiet := unmeasured
+	quiet.Handle = "beta"
+	quiet.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-time.Hour)}}
+	off := unmeasured
+	off.Handle = "gamma"
+	off.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+	m := Model{Config: cfg}
+	for _, a := range []RosterAgent{unmeasured, quiet, off} {
+		m.Stations = append(m.Stations, newStation(&m, a, false, now, cfg, now))
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	for _, want := range []string{
+		"Not measured", "Quiet", "Off",
+		"The usage read failed in this snapshot.",
+		"No mail activity seen.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("floor page misses %q", want)
+		}
 	}
 }

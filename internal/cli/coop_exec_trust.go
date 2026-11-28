@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"golang.org/x/sys/unix"
@@ -906,6 +908,11 @@ func withWakeStartupHold(source func(time.Time) (wakeDialogState, error), releas
 // inspectWakeStartupHold reports the agent's Startup marker while it holds
 // input, or nil.
 func inspectWakeStartupHold(root, handle string, now time.Time) *wakeStartupHoldStatus {
+	// Most seats have no marker. A directory here can contain a promoted
+	// Startup entry, so only definite absence skips the canonical reader.
+	if _, err := os.Lstat(filepath.Join(fsq.AgentBase(root, handle), wakeDialogFileName)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	marker, raw, modTime, ok := readWakeStartupMarker(root, handle)
 	if !ok || !wakeStartupMarkerHolds(raw, modTime, now) {
 		return nil
@@ -923,10 +930,30 @@ func inspectWakeStartupHold(root, handle string, now time.Time) *wakeStartupHold
 		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s",
 			marker.Harness, held)
 	}
-	return &wakeStartupHoldStatus{
-		Harness: marker.Harness, Dir: marker.Cwd,
+	// The wake measures the hold from the marker file's mtime. Use that same
+	// instant for both the opening timestamp and the elapsed time.
+	hold := &wakeStartupHoldStatus{
+		Harness: marker.Harness, Dir: marker.Cwd, OpenedAt: modTime.UTC().Format(time.RFC3339Nano),
 		AgeSeconds: int64(now.Sub(modTime).Seconds()), Release: release,
 	}
+	if now.Sub(modTime) >= wakeDialogQuietHold {
+		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
+		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
+		switch marker.Harness {
+		case harness.Claude, harness.Codex, harness.Cursor:
+			action = "Run amq wake install-dialog-hook --harness " + marker.Harness + "."
+			if marker.Harness == harness.Codex {
+				action += " Trust the installed AMQ hooks in /hooks."
+			}
+			where := "this session"
+			if session := resolveSessionName(root); validateSessionName(session) == nil {
+				where = "session " + session
+			}
+			action += " Restart the seat in " + where + " using its original amq coop exec command and the resume arguments for its conversation."
+		}
+		hold.Remedy = hold.summary(handle) + ". Look at its terminal and answer the prompt if one is open. If the terminal is ready, its startup hooks may not be reaching AMQ. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
+	}
+	return hold
 }
 
 // readWakeStartupMarker reads the agent's Startup marker through the dialog

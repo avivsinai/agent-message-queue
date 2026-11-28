@@ -453,7 +453,7 @@ are a separate owner-adopted surface.
 
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings include
 `sources`, `humans`, `forges`, `providers`, `liveness_window`, `stale_after`,
-`dialog_wait` (default `3m`: how long a prompt marker waits before the
+`ready_grace` (default `15m`), `dialog_wait` (default `3m`: how long a prompt marker waits before the
 blocking Inbox row and the floor problem appear),
 `shipped_window` (default `7d`), `obligation_max_age`, and user-only `usage`. Sync and serve reload configuration;
 a refused edit keeps the last good value. Source identity is restart-only.
@@ -535,13 +535,24 @@ dormant count per session, and so does a mailbox whose fresh mail arrived after
 more than `stale_after` without activity. The state is the first that matches:
 Limit reached (the account reports a reached limit whose reset is ahead, and
 neither the seat nor any session of that account was active after the limit
-was read: a limit is account-wide), Stalled (mail older than
-`liveness_window` waits and the last activity is older than that mail; unread
-ages date from the AMQ read),
-Working (activity inside `liveness_window`), Idle (the wake is live and the
-inbox is counted; no mail waits without an activity record), Off (no wake and
-no recent activity; the inbox is counted), and Unknown (the inbox was not
-counted, or mail waits and no activity was observed). Activity is the newest
+was read: a limit is account-wide),
+Unknown (the inbox was not counted, or mail waits and no activity was
+observed), Off (no wake is live and no fact of any kind — a usage record,
+sent or read mail, or a fixed start time — is inside `liveness_window`; the
+reason names the newest fact it saw and its age), Not measured (the board has
+no usage record for the seat, and the reason names why from evidence: the
+usage read is off or failed, the read ran and proved itself but no session in
+the read homes carries the seat's id — with the `usage.homes.<provider>`
+folder to add when one is known — or the harness has no usage reader; a seat
+whose only fact is that it was started reads "Started N min ago, no work seen
+yet."), Quiet (the seat is measured, and its newest usage record is older
+than `liveness_window`), Working (measured activity inside `liveness_window`:
+a usage record, or fresh mail when the seat's work is measured), and Stalled
+(mail older than `liveness_window` waits and the last activity is older than
+that mail; unread ages date from the AMQ read). The first matching state wins: Limit, then Stalled, then
+Working, then Unknown, then Off, then Not measured, then Quiet. A seat's
+fixed start time comes from its identity record, so a seat started 2 minutes
+ago with 5-hour-old usage and no wake reads Quiet, not Off. Activity is the newest
 of the seat's last sent message and its last read of mail (both from
 `amq doctor --ops`, the same for every harness), the worker's newest usage
 record, and presence last seen when no wake is live: a live wake refreshes
@@ -556,7 +567,14 @@ handle without a session is listed under each seat of that handle with
 "handle in N sessions". The Floor ages a presence note from its own `note_at`, not wake activity. It prints the age, removes the note at the liveness bound, and reports `age unknown` if the original record has no timestamp. `amq presence list` preserves the old note and labels the same age.
 
 The agent's presence note (Says) and free-text status
-are quoted, never treated as facts. A limit read before later activity shows
+are quoted, never treated as facts, and each shows its age; either is hidden
+once older than the freshness window, and a status with no recorded age stays
+hidden. `ready_not_started` is raised only when the seat's work is measured
+and the card has been ready with the seat past `ready_grace` (default 15m)
+with no usage, sent mail or read receipt in that time; a seat whose work is
+not measured never raises it, and its unread-mail stall stands on its own.
+The handle `amq-board sync --watch --as` sends floor notices from is not a
+seat: its own sent mail is alarm traffic. A limit read before later activity shows
 as "limit reported N ago; active since" (or "the account was active since");
 a limit with no reset time shows when it was read. Claude Code error turns
 (`isApiErrorMessage`, model `<synthetic>`) are not spend or activity. `--json` carries `stations` and

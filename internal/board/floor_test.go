@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -30,8 +31,9 @@ func TestStationStates(t *testing.T) {
 	working.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
 	limited := live(seat(3*time.Hour, 0, 0))
 	limited.LimitReached = limit
+	limited.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
 	accountActive := live(seat(2*time.Hour, 0, 0))
-	accountActive.LimitReached, accountActive.AccountActiveAt = limit, now.Add(-time.Hour)
+	accountActive.LimitReached, accountActive.AccountActiveAt, accountActive.Usage = limit, now.Add(-time.Hour), []Usage{{Window: usage.Window5h, AsOf: now.Add(-30 * time.Minute)}}
 	// AMQ read 20 min before the render: mail 40 min old then, usage 30
 	// min before the read, so the seat worked after the mail arrived.
 	lateRender := live(seat(0, 1, 40*time.Minute))
@@ -41,7 +43,7 @@ func TestStationStates(t *testing.T) {
 	sentBeforeMail := live(seat(time.Minute, 27, 8*time.Hour))
 	sentBeforeMail.LastSentAt = now.Add(-9 * time.Hour)
 	sentAfterMail := live(seat(time.Minute, 27, 8*time.Hour))
-	sentAfterMail.LastSentAt = now.Add(-time.Hour)
+	sentAfterMail.LastSentAt, sentAfterMail.Usage = now.Add(-time.Hour), []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
 	// The dialog facts come from doctor --ops dated at its read; the wait
 	// grows with the render time, so a 4-minute-old prompt at the read is
 	// past dialog_wait by the render.
@@ -49,14 +51,28 @@ func TestStationStates(t *testing.T) {
 	promptOpen.Dialog = &RosterDialog{State: "open", OpenedAt: now.Add(-4 * time.Minute).Format(time.RFC3339), AgeSeconds: 240, Harness: harness.Claude, What: "Bash"}
 	// Field, 2026-11-06: a session sat 8 hours on an unanswered prompt. The
 	// marker is past the wake's quiet hold, so it is unconfirmed, not gone:
-	// the seat reads may-still-wait instead of folding into Idle.
+	// the seat reads may-still-wait instead of folding into Off.
 	promptStale := live(seat(3*time.Hour, 0, 0))
 	promptStale.Dialog = &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour).Format(time.RFC3339), AgeSeconds: 3 * 3600, Harness: harness.Pi, What: "ui_prompt"}
 	// A Cursor marker opens on every tool call, so it proves nothing: the
 	// doctor reports not_assessed and the seat keeps its mail state.
 	promptCursor := seat(9*time.Hour, 3, 5*time.Hour)
 	promptCursor.Dialog = &RosterDialog{State: "not_assessed", Harness: harness.Cursor}
-
+	// Presence 20 min old and a live wake: the newest usage is 2 h old,
+	// outside the liveness window, so the seat is not Working (P1-1) - it
+	// reads Quiet.
+	staleUsageFreshWake := live(seat(20*time.Minute, 0, 0))
+	staleUsageFreshWake.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
+	// Its twin: presence 20 min old, NO wake, usage 5 h old - Off, though
+	// e4eda356 read Working from the presence alone.
+	deadProcess := seat(20*time.Minute, 0, 0)
+	deadProcess.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+	// A measured seat with nothing inside the liveness window reads Quiet
+	// with a live wake, and Off without one.
+	quietMeasured := live(seat(time.Hour, 0, 0))
+	quietMeasured.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
+	quietNoWake := seat(time.Hour, 0, 0)
+	quietNoWake.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
 	for _, tc := range []struct {
 		name  string
 		seat  RosterAgent
@@ -66,18 +82,28 @@ func TestStationStates(t *testing.T) {
 		read time.Duration
 	}{
 		{"working after its limit was read", working, false, StationWorking, 0},
-		{"idle; its account was active after the limit was read", accountActive, false, StationIdle, 0},
+		// The account-active row's fixture now carries usage (spent 30 min
+		// before now, after the limit was read), so the row keeps its
+		// meaning instead of re-reading as Not measured: Quiet.
+		{"quiet; its account was active after the limit was read", accountActive, false, StationQuiet, 0},
+		// P1-1: presence (even a live wake's) never makes Working. The
+		// seat above has usage 2 h old; with fresh presence and a live
+		// wake it reads Quiet.
+		{"quiet with fresh presence and usage past the liveness window", staleUsageFreshWake, false, StationQuiet, 0},
+		// The twin, no wake and usage 5 h old: Off, where e4eda356 read
+		// Working from presence alone.
+		{"off with fresh presence and usage past the liveness window", deadProcess, true, StationOff, 0},
 		// Observed in the 2026-11-01 live render: live33c/claude, a wake with
 		// no agent work, read Working because the wake refreshes presence.
-		{"idle with fresh wake presence", live(seat(time.Minute, 0, 0)), false, StationIdle, 0},
+		// A seat with no usage source is not measured, however fresh its presence.
+		{"not measured with fresh wake presence", live(seat(time.Minute, 0, 0)), false, StationNotMeasured, 0},
 		// Review of the Floor build: unread ages date from the AMQ read, so
 		// a later render must not turn this seat Stalled.
-		{"idle when rendered after the read", lateRender, false, StationIdle, 20 * time.Minute},
+		{"quiet when rendered after the read", lateRender, false, StationQuiet, 20 * time.Minute},
 		{"stalled", seat(9*time.Hour, 3, 5*time.Hour), false, StationStalled, 0},
 		// Field, 2026-11-26: a pi seat with a live wake, 27 unread for 8 hours
 		// and no usage record read Unknown, and check reported nothing.
 		{"stalled from its own mail activity", sentBeforeMail, false, StationStalled, 0},
-		{"idle when it sent after the mail arrived", sentAfterMail, false, StationIdle, 0},
 		{"open prompt outranks the mail rules", promptOpen, false, StationDialog, 0},
 		{"an old unconfirmed marker may still wait", promptStale, false, StationDialogMay, 0},
 		{"measured work beats an unconfirmed marker", func() RosterAgent {
@@ -86,12 +112,17 @@ func TestStationStates(t *testing.T) {
 			return a
 		}(), false, StationWorking, 0},
 		{"a cursor seat's dialog is never assessed", promptCursor, false, StationStalled, 0},
+		// Sent an hour ago, after the 8-hour mail arrived, so the seat is
+		// not stalled; usage 2 h old keeps it Quiet with the wake live and
+		// the unread still shows on the plate.
+		{"quiet when it sent after the mail arrived; the unread still shows", sentAfterMail, false, StationQuiet, 0},
 		{"limit", limited, false, StationLimit, 0},
-		{"off", seat(72*time.Hour, 0, 0), true, StationOff, 0},
 		{"unknown", uncounted, false, StationUnknown, 0},
+		{"quiet, measured, wake live", quietMeasured, false, StationQuiet, 0},
+		{"off, measured, no wake", quietNoWake, true, StationOff, 0},
 		{"dormant", seat(40*24*time.Hour, 2, 3*time.Hour), false, stationDormant, 0},
 	} {
-		st := newStation(tc.seat, tc.owns, now.Add(-tc.read), cfg, now)
+		st := newStation(&Model{}, tc.seat, tc.owns, now.Add(-tc.read), cfg, now)
 		if st.State != tc.state {
 			t.Errorf("%s: state %q (%s), want %q", tc.name, st.State, st.StateWhy, tc.state)
 		}
@@ -103,18 +134,18 @@ func TestStationStates(t *testing.T) {
 		}
 	}
 	// An unknown harness prints no label, not "other".
-	if s := summarizeStation(Station{Harness: harness.Other}, nil, now); s.Harness != "" {
+	if s := summarizeStation(Station{Harness: harness.Other}, nil, DefaultConfig(), now); s.Harness != "" {
 		t.Errorf("unknown harness label = %q, want none", s.Harness)
 	}
-	if st := newStation(working, false, now, cfg, now); st.LimitNote == "" || st.Limit == nil {
+	if st := newStation(&Model{}, working, false, now, cfg, now); st.LimitNote == "" || st.Limit == nil {
 		t.Errorf("a seat active after its limit was read keeps the limit as a note: %+v", st)
 	}
 	// The state table must put the prompt wait before every state the mail
 	// rules would give the same seat.
-	if s := newStation(promptOpen, false, now, cfg, now); s.State != StationDialog || s.StateWhy == "" {
-		t.Errorf("open prompt state = %q (%s), want waits_on_prompt with a why", s.State, s.StateWhy)
+	if s := newStation(&Model{}, promptOpen, false, now, cfg, now); s.State != StationDialog || s.StateWhy == "" {
+		t.Errorf("open prompt state = %q (%s), want waits_on_dialog with a why", s.State, s.StateWhy)
 	}
-	if s := newStation(promptStale, false, now, cfg, now); s.State != StationDialogMay || !strings.Contains(s.StateWhy, "not confirmed") {
+	if s := newStation(&Model{}, promptStale, false, now, cfg, now); s.State != StationDialogMay || !strings.Contains(s.StateWhy, "not confirmed") {
 		t.Errorf("stale marker state = %q (%s / %s), want may wait on a prompt, not confirmed", s.State, s.StateWhy, s.DialogMay)
 	}
 }
@@ -182,15 +213,210 @@ func TestStationNoteUsesItsOwnTimestamp(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	for _, row := range []struct{ name, at, want string }{
 		{"old note", now.Add(-2 * time.Hour).Format(time.RFC3339), ""},
-		{"young note", now.Add(-5 * time.Minute).Format(time.RFC3339), "waiting (5m ago)"},
-		{"legacy record", "", "waiting (age unknown)"},
+		{"young note", now.Add(-5 * time.Minute).Format(time.RFC3339), "waiting (5 min ago)"},
+		// Old: legacy record read "waiting (age unknown)" on the plate. A
+		// record with no set time is never current: it reads Older notes.
+		{"legacy record", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", PresenceStatus: "active", Note: "waiting", NoteAt: row.at}}
-			if got := newStation(a, false, now.Add(-time.Hour), DefaultConfig(), now).Says; got != row.want {
+			st := newStation(&Model{}, a, false, now.Add(-time.Hour), DefaultConfig(), now)
+			if got := st.Says; got != row.want {
 				t.Fatalf("note=%q want %q", got, row.want)
 			}
+			if row.name == "legacy record" && st.olderSays != "waiting (set at an unknown time)" {
+				t.Fatalf("older says=%q, want the legacy note with its unknown time", st.olderSays)
+			}
 		})
+	}
+}
+
+// P1-A, round three: the published station keeps the seat's own status and
+// says keys exactly as e4eda356 emitted them, whatever their age; the
+// Older-notes text is a page decision and never enters --json.
+func TestStationJSONKeepsStatusAndSays(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", PresenceStatus: "reviewing the diff", PresenceAgeSeconds: 90,
+		Note: "waiting on review", NoteAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+	}}
+	st := newStation(&Model{}, a, false, now.Add(-time.Minute), DefaultConfig(), now)
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["status_age_seconds"]; !ok {
+		t.Errorf("station json of a seat with a presence record has no status_age_seconds key: %s", data)
+	}
+	for _, key := range []string{"older_status", "older_says", "older_says_age"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("station json carries page key %q: %s", key, data)
+		}
+	}
+	if !strings.Contains(st.olderSays, "waiting on review") {
+		t.Errorf("page older notes lost the note: %q", st.olderSays)
+	}
+}
+
+// P1-B, round three: the not-measured reason reads the seat's own records,
+// never its roster harness name. (d) comes from the snapshot's usage state;
+// (a) compares the ready record's provider and native id with the ids the
+// read listed; (b) is a covered harness with no ready record; (c) is a
+// harness with no reader.
+func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	seat := func() RosterAgent {
+		return RosterAgent{RosterEntry: RosterEntry{
+			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+			PresenceSource: "notifier_live", PresenceStatus: "active",
+		}}
+	}
+	piReady := seat()
+	piReady.HasReadyRecord, piReady.ReadyProvider, piReady.ReadySessionID = true, usage.Pi, "pi-abc"
+	// The usage view: one pi account whose read listed pi-abc among its
+	// files, with no rows from it.
+	listed := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}}}}
+	// A partial claude account beside a complete pi account leaves the pi
+	// seat its own reason (a); a failed codex account fails only codex
+	// seats; a snapshot with no listing proves no reason sentence.
+	// An empty listing is a fact: the read ran and found no file, so a
+	// ready record of that provider reads reason (a) with the folder hint.
+	empty := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}}}}
+	partial := &UsageView{Accounts: []AccountUsage{
+		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}},
+		{Key: "claude:~/.claude", Harness: usage.Claude, Listed: true, ListedIDs: []string{}, Unlisted: true},
+	}}
+	piUnlisted := &UsageView{Accounts: []AccountUsage{
+		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}, Unlisted: true},
+	}}
+	noListing := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}
+	for _, tc := range []struct {
+		name  string
+		seat  RosterAgent
+		state string
+		u     *UsageView
+		want  string
+	}{
+		{"off", seat(), UsageOff, listed, "Usage reading is off."},
+		{"failed read", seat(), "", &UsageView{}, "The usage read failed in this snapshot."},
+		{"no usage at all", seat(), "", nil, "The usage read failed in this snapshot."},
+		{
+			"a: empty roster harness, ready record names pi, id listed with no rows", piReady, "", listed,
+			"Its session has no usage rows yet.",
+		},
+		{
+			"a: the listing ran and listed nothing", piReady, "", empty,
+			"The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"a: the seat's session is not among the sessions the board read", func() RosterAgent {
+				a := piReady
+				a.ReadySessionID = "pi-gone"
+				return a
+			}(), "", listed,
+			"The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"a hedged: the provider's listing was partial", func() RosterAgent {
+				a := piReady
+				a.ReadySessionID = "pi-gone"
+				return a
+			}(), "", piUnlisted,
+			"The pi usage read was partial; this session may be among the files it did not read.",
+		},
+		{
+			"b: covered harness, no ready record", func() RosterAgent {
+				a := seat()
+				a.Harness = usage.Pi
+				return a
+			}(), "", listed,
+			"No session of this seat was found in the folders the board reads. Add the folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"c: a harness with no reader", func() RosterAgent {
+				a := seat()
+				a.Harness = "gemini"
+				return a
+			}(), "", listed,
+			"The board has no usage reader for this harness.",
+		},
+		{
+			"a failed codex account fails only codex seats", func() RosterAgent {
+				a := seat()
+				a.Harness = usage.Codex
+				return a
+			}(), "", partial,
+			"The codex usage read failed in this snapshot.",
+		},
+		{
+			"a snapshot with no listing proves no reason", piReady, "", noListing,
+			"",
+		},
+	} {
+		st := newStation(&Model{UsageState: tc.state, Usage: tc.u}, tc.seat, false, now, cfg, now)
+		if st.State != StationNotMeasured {
+			t.Errorf("%s: state %q (%s), want not_measured", tc.name, st.State, st.StateWhy)
+			continue
+		}
+		if !strings.HasPrefix(st.StateWhy, tc.want) {
+			t.Errorf("%s: why %q, want prefix %q", tc.name, st.StateWhy, tc.want)
+		}
+	}
+}
+
+// P2-F and P2-G, round three: the seat's fixed start time is a fact, though
+// not work. A seat started 2 min ago with usage 5 h old and no wake reads
+// Quiet; the same seat started 40 min ago reads Off; and "Started" comes
+// from the identity record's observed time, never from the presence age a
+// wake refreshes.
+func TestStartIsAFactWithAFixedTime(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	base := func(started time.Time, measured bool) RosterAgent {
+		a := RosterAgent{RosterEntry: RosterEntry{
+			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+			PresenceStatus: "active", PresenceAgeSeconds: 30, StartedAt: started,
+		}}
+		if measured {
+			a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+		}
+		return a
+	}
+	// The ruling's own row: measured, no wake, usage 5 h old, started
+	// 2 min ago - Quiet, and the reason carries the started fact.
+	young := newStation(&Model{}, base(now.Add(-2*time.Minute), true), false, now, cfg, now)
+	if young.State != StationQuiet || !strings.Contains(young.StateWhy, "Started 2 min ago") {
+		t.Errorf("started 2 min ago: %q (%s), want quiet with a started fact", young.State, young.StateWhy)
+	}
+	// The same seat with its start 40 min ago reads Off, naming the start.
+	old := newStation(&Model{}, base(now.Add(-40*time.Minute), true), false, now, cfg, now)
+	if old.State != StationOff || !strings.Contains(old.StateWhy, "Started 40 min ago") {
+		t.Errorf("started 40 min ago: %q (%s), want off naming the started fact", old.State, old.StateWhy)
+	}
+	// The start is fixed: the same seat with a presence age that claims a
+	// fresh heartbeat still reads from StartedAt, not from presence.
+	refreshed := base(now.Add(-40*time.Minute), true)
+	refreshed.PresenceAgeSeconds = 0
+	st := newStation(&Model{}, refreshed, false, now, cfg, now)
+	if st.State != StationOff {
+		t.Errorf("refreshed presence: %q (%s), want off; a wake heartbeat must not revive the start", st.State, st.StateWhy)
+	}
+	// An unmeasured seat inside the window names the start; past it, no
+	// mail activity means the reason says so instead.
+	okView := &Model{Usage: &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{}}}}}
+	youngUnmeasured := newStation(okView, base(now.Add(-2*time.Minute), false), false, now, cfg, now)
+	if youngUnmeasured.State != StationNotMeasured || !strings.Contains(youngUnmeasured.StateWhy, "Started 2 min ago, no work seen yet.") {
+		t.Errorf("young unmeasured: %q (%s)", youngUnmeasured.State, youngUnmeasured.StateWhy)
+	}
+	oldUnmeasured := newStation(okView, base(now.Add(-2*time.Hour), false), false, now, cfg, now)
+	if oldUnmeasured.State != StationOff || !strings.Contains(oldUnmeasured.StateWhy, "Started 2 h ago") {
+		t.Errorf("old unmeasured: %q (%s), want off naming the 2 h old start", oldUnmeasured.State, oldUnmeasured.StateWhy)
 	}
 }
 
@@ -206,7 +432,7 @@ func TestStationMayWaitLosesToWorking(t *testing.T) {
 	}}
 	// Working: a usage record inside the window beats the may.
 	a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
-	if st := newStation(a, false, now, cfg, now); st.State != StationWorking || st.DialogMay == "" {
+	if st := newStation(&Model{}, a, false, now, cfg, now); st.State != StationWorking || st.DialogMay == "" {
 		t.Fatalf("state = %q (%s), want working with the may note kept (%q)", st.State, st.StateWhy, st.DialogMay)
 	}
 	// With no work evidence the may wait reads as its own state, after
@@ -215,7 +441,7 @@ func TestStationMayWaitLosesToWorking(t *testing.T) {
 	a.Usage = nil
 	a.PresenceStatus = ""
 	a.PresenceSource = "notifier_live"
-	st := newStation(a, false, now, cfg, now)
+	st := newStation(&Model{}, a, false, now, cfg, now)
 	if st.State != StationDialogMay {
 		t.Fatalf("state = %q (%s), want may wait on a prompt", st.State, st.StateWhy)
 	}
@@ -228,37 +454,39 @@ func TestStationMayWaitLosesToWorking(t *testing.T) {
 	}
 }
 
-// The may wait wins only over the states that read nothing: Idle, Off and
-// Unknown lose to it; a Limit reached, a Stalled or a Working seat never
-// reads as a prompt may, and a confirmed prompt was never a may at all.
-func TestStationMayWaitWinsOverIdleOffUnknown(t *testing.T) {
+// The may wait wins only over the states that read nothing: Off, Not
+// measured, Quiet and Unknown lose to it; a Limit reached, a Stalled or a
+// Working seat never reads as a prompt may, and a confirmed prompt was
+// never a may at all.
+func TestStationMayWaitWinsOverStatesThatReadNothing(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
 	base := RosterAgent{RosterEntry: RosterEntry{
 		Session: "s1", Handle: "dim", ValidHandle: true, Counted: true,
 		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour).Format(time.RFC3339), AgeSeconds: 3 * 3600, Harness: harness.Pi, What: "ui_prompt"},
 	}}
-	// Off: no wake, no activity fact.
-	off := base
-	off.PresenceStatus = ""
-	off.PresenceSource = "notifier_live"
-	if st := newStation(off, false, now, cfg, now); st.State != StationDialogMay {
-		t.Errorf("off seat = %q (%s), want the may wait", st.State, st.StateWhy)
+	// Off or Not measured: a live wake, no usage fact.
+	wake := base
+	wake.PresenceStatus = ""
+	wake.PresenceSource = "notifier_live"
+	if st := newStation(&Model{}, wake, false, now, cfg, now); st.State != StationDialogMay {
+		t.Errorf("wake seat with no work source = %q (%s), want the may wait", st.State, st.StateWhy)
 	}
 	// Unknown: the inbox is not counted.
 	unknown := base
 	unknown.Counted = false
 	unknown.PresenceStatus = ""
 	unknown.PresenceSource = "notifier_live"
-	if st := newStation(unknown, false, now, cfg, now); st.State != StationDialogMay {
+	if st := newStation(&Model{}, unknown, false, now, cfg, now); st.State != StationDialogMay {
 		t.Errorf("unknown seat = %q (%s), want the may wait", st.State, st.StateWhy)
 	}
-	// Idle: a live wake, no unread.
-	idle := base
-	idle.PresenceStatus = "active"
-	idle.PresenceSource = "notifier_live"
-	if st := newStation(idle, false, now, cfg, now); st.State != StationDialogMay {
-		t.Errorf("idle seat = %q (%s), want the may wait", st.State, st.StateWhy)
+	// Quiet, measured: usage just past the liveness window.
+	quiet := base
+	quiet.PresenceStatus = "active"
+	quiet.PresenceSource = "notifier_live"
+	quiet.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
+	if st := newStation(&Model{}, quiet, false, now, cfg, now); st.State != StationDialogMay {
+		t.Errorf("quiet seat = %q (%s), want the may wait", st.State, st.StateWhy)
 	}
 	// Limit reached never loses to the may.
 	limited := base
@@ -266,19 +494,19 @@ func TestStationMayWaitWinsOverIdleOffUnknown(t *testing.T) {
 	limited.PresenceSource = "notifier_live"
 	resets := now.Add(2 * time.Hour)
 	limited.LimitReached = &usage.Limit{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-time.Minute), Source: "transcript-rejection"}
-	if st := newStation(limited, false, now, cfg, now); st.State != StationLimit {
+	if st := newStation(&Model{}, limited, false, now, cfg, now); st.State != StationLimit {
 		t.Errorf("limited seat = %q (%s), want limit reached over the may", st.State, st.StateWhy)
 	}
 	// Working never loses: the measured-work case is the earlier test's.
 	working := base
 	working.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
-	if st := newStation(working, false, now, cfg, now); st.State != StationWorking {
+	if st := newStation(&Model{}, working, false, now, cfg, now); st.State != StationWorking {
 		t.Errorf("working seat = %q (%s), want working over the may", st.State, st.StateWhy)
 	}
 	// A confirmed prompt was never a may.
 	confirmed := base
 	confirmed.Dialog = &RosterDialog{State: "open", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339), AgeSeconds: 3600, Harness: harness.Claude, What: "Bash"}
-	if st := newStation(confirmed, false, now, cfg, now); st.State != StationDialog || st.DialogMay != "" {
+	if st := newStation(&Model{}, confirmed, false, now, cfg, now); st.State != StationDialog || st.DialogMay != "" {
 		t.Errorf("confirmed seat = %q (%s), want the confirmed prompt state", st.State, st.StateWhy)
 	}
 }
