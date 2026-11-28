@@ -574,31 +574,18 @@ func seenTaskRefs(asks []Ask) map[string]bool {
 	return seen
 }
 
-// validTaskRef says whether the string can be a context.task_ref value:
-// 1 to 64 Unicode code points, no whitespace, control or bidi format
-// characters (bead x36b.2's contract read; format.ParseTaskRef owns the
-// shared form once x36b.2 merges).
-func validTaskRef(ref string) bool {
-	if ref == "" || len([]rune(ref)) > 64 {
-		return false
-	}
-	for _, r := range ref {
-		if r <= 0x20 || r == 0x7f || (r >= 0x200b && r <= 0x200f) || r == 0x2028 || r == 0x2029 ||
-			r == 0x2066 || r == 0x202a || r == 0x202c || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
-			return false
-		}
-	}
-	return true
-}
-
-// questionTaskRef reads context.task_ref of a question: the opaque task: the opaque task
-// reference the question names, when it names one. The value is matched by
-// exact equality against the ids of the tasks the snapshot really has; a
-// syntactic check alone never joins a task (bead x36b.2's contract read).
-// format.ParseTaskRef replaces this local read when x36b.2 merges.
+// questionTaskRef reads context.task_ref of a question through
+// format.ParseTaskRef, the one shape rule. The value is matched by exact
+// equality against the ids of the tasks the snapshot really has; a
+// syntactic check alone never joins a task. A message whose context is
+// ambiguous (context_error set) joins nothing: its task_ref was read from
+// a decode that folded a repeated key.
 func questionTaskRef(m Message) (string, bool) {
-	ref, ok := m.Context["task_ref"].(string)
-	if !ok || !validTaskRef(ref) {
+	if m.ContextError != "" {
+		return "", false
+	}
+	ref, _, err := format.ParseTaskRef(m.Context)
+	if err != nil || ref == "" {
 		return "", false
 	}
 	return ref, true

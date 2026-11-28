@@ -451,3 +451,46 @@ func TestInboxOneWayDoorPage(t *testing.T) {
 		t.Errorf("the combined page lost the mark or the not-valid line")
 	}
 }
+
+// The task join reads context.task_ref through format.ParseTaskRef, the
+// one shape rule: a value the format refuses (white space such as U+00A0,
+// which the old local check accepted) joins nothing, and a message whose
+// context_error is set joins nothing.
+func TestInboxTaskRefJoinUsesFormatShape(t *testing.T) {
+	now := requestNow
+	// U+00A0 inside the ref: the format refuses white space anywhere.
+	const nbspRef = `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"task_ref":"demo\u00a09"}`
+	s, _ := inboxQuestionSnapshot(now, nbspRef, Owner{Kind: OwnerNone})
+	m := s.Project(DefaultConfig(), now, "test")
+	joined := false
+	for _, it := range m.Inbox.Items {
+		if it.Kind == "hidden" || (it.Kind == "question" && it.Bead == "demo-9") {
+			joined = true
+		}
+	}
+	if joined {
+		t.Fatalf("a ref with U+00A0 joined the task: items = %+v", m.Inbox.Items)
+	}
+	found := false
+	for _, it := range m.Inbox.Items {
+		if it.Kind == "bead" && it.Summary == "The options have not been sent yet." {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the task lost its unsent-options row: items = %+v", m.Inbox.Items)
+	}
+	// A message whose context is ambiguous joins nothing, whatever the ref
+	// says.
+	s2, _ := inboxQuestionSnapshot(now, `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"task_ref":"demo-9"}`, Owner{Kind: OwnerNone})
+	for k, msg := range s2.Messages {
+		msg.ContextError = "context.decision.decided"
+		s2.Messages[k] = msg
+	}
+	m2 := s2.Project(DefaultConfig(), now, "test")
+	for _, it := range m2.Inbox.Items {
+		if it.Kind == "hidden" || (it.Kind == "question" && it.Bead == "demo-9") {
+			t.Fatalf("an ambiguous message joined the task: items = %+v", m2.Inbox.Items)
+		}
+	}
+}
