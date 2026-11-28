@@ -616,7 +616,7 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	if err := os.WriteFile(marker, []byte(accepted), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if hold := inspectWakeStartupHold(root, "codex", time.Now()); hold == nil {
+	if hold := inspectWakeHolds(root, "codex", time.Now(), recipientHoldView).startup; hold == nil {
 		t.Fatal("no startup hold reported after the shared trust record changed")
 	}
 	// Review of the wake dialog entries (D8): a Claude Code dialog that
@@ -635,7 +635,7 @@ func TestWakeCheckReportsAnOpenTrustHold(t *testing.T) {
 	if err := os.Chtimes(legacy, opened, opened); err != nil {
 		t.Fatal(err)
 	}
-	if hold := inspectWakeStartupHold(root, "codex", time.Now()); hold == nil || hold.Harness != "codex" || hold.AgeSeconds < 600 {
+	if hold := inspectWakeHolds(root, "codex", time.Now(), recipientHoldView).startup; hold == nil || hold.Harness != "codex" || hold.AgeSeconds < 600 {
 		t.Fatalf("startup hold in the legacy entry = %#v", hold)
 	}
 	if _, ok := codexStartupHoldHint(root, "codex"); !ok {
@@ -963,7 +963,7 @@ func TestWakeStartupHoldNamesCursorRelease(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fsq.AgentBase(root, "cursor"), wakeDialogFileName), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hold := inspectWakeStartupHold(root, "cursor", time.Now())
+	hold := inspectWakeHolds(root, "cursor", time.Now(), recipientHoldView).startup
 	if hold == nil || !strings.Contains(hold.Release, "sessionStart hook") || strings.Contains(hold.Release, "trusts the directory") {
 		t.Fatalf("cursor startup hold = %#v", hold)
 	}

@@ -12,10 +12,16 @@ metadata:
 ## Read the board
 
 ```sh
-amq-board                          # text
-amq-board --json                   # published model, including source coverage
+amq-board --view inbox             # one section as text
+amq-board --view next --json       # ranked actions and the cards they name
+amq-board --task TASK_ID --json    # card ID, alias, bead ID or forge number
 amq-board --html --out board.html  # one static page
 ```
+
+Ask for one view with `--view inbox|flow|floor|cost|requests|sources|next`.
+Add `--json` to read its fields. With `--task`, use an exact task ID or
+alias. Plain `amq-board` prints the full text board. Full `amq-board --json`
+is for tools that need every record, including request bodies.
 
 The page opens on Flow; its other primary views are Inbox (what waits on the
 owner, with a copy command per answer), Floor, and Cost (list-price spend by
