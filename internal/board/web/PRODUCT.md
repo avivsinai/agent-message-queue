@@ -59,12 +59,14 @@ the owner adopts them.
   GitHub pull requests and issues are Flow cards too; one joins a task card
   only when the task records it as the same work. Needs you is a flag on
   cards, not a stage.
-- Floor shows each agent seat with recent evidence as a station in one of six
-  states: Limit reached, Stalled, Working, Idle, Off, or Unknown. Each state
-  names its evidence (mail, presence, wake, usage, account limits); the board
-  cannot see processes, so it never says a worker runs or has stopped. Mailboxes
-  with no recent evidence fold into one dormant count. An agent's presence note
-  and status are quoted as self-reports, never shown as facts.
+- Floor shows each agent seat with recent evidence as a station in one of
+  seven states: Limit reached, Stalled, Working, Not measured, Quiet, Off, or
+  Unknown. Each state names its evidence and its reason reads that evidence
+  (mail, a fixed start time, presence, wake, usage, account limits); the board
+  cannot see processes, so it never says a worker runs or has stopped. A seat
+  with a start record but no wake and no recent activity reads Quiet, not Off.
+  Mailboxes with no recent evidence fold into one dormant count. An agent's
+  presence note and status are quoted as self-reports, never shown as facts.
 - Requests shows recorded questions, review requests, and todos of the last
   14 days by scoped addressee, each with the first sentence of its message
   body. Each recipient carries an observation (direct
