@@ -397,9 +397,8 @@ func attachEpics(m *Model) {
 	// child beads in the snapshot, Done the closed ones; a child outside
 	// the snapshot is not counted.
 	type epic struct {
-		title string
-		done  int
-		of    int
+		done int
+		of   int
 	}
 	epics := map[Ref]*epic{}
 	titles := map[Ref]string{}
