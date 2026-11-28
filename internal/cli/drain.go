@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
@@ -224,7 +225,7 @@ func writeDrainItemText(item inboxItem, includeBody bool) error {
 		}
 	}
 	if item.ContextError != "" {
-		if err := writeStdout("  Context is not valid: it repeats the key %s.\n", item.ContextError); err != nil {
+		if err := writeStdout("  %s\n", format.ContextKeyRepeatsSentence(item.ContextError)); err != nil {
 			return err
 		}
 	}

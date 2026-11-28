@@ -363,6 +363,14 @@ func firstDuplicateInArray(dec *json.Decoder, prefix string) string {
 	return ""
 }
 
+// ContextKeyRepeatsSentence is the one sentence every face prints for a
+// message whose raw context repeated a key. The CLI's read, drain and
+// thread call it, and the board's ask pages call ContextKeyRepeats, so
+// both faces carry the same words by construction.
+func ContextKeyRepeatsSentence(path string) string {
+	return "Context is not valid: it repeats the key " + path + "."
+}
+
 func pathJoin(prefix, key string) string {
 	if prefix == "" {
 		return key

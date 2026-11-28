@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -112,7 +113,7 @@ func runThread(args []string) error {
 			return err
 		}
 		if entry.ContextError != "" {
-			if err := writeStdoutLine("Context is not valid: it repeats the key " + entry.ContextError + "."); err != nil {
+			if err := writeStdoutLine(format.ContextKeyRepeatsSentence(entry.ContextError)); err != nil {
 				return err
 			}
 		}

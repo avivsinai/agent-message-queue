@@ -161,7 +161,7 @@ func runRead(args []string) error {
 		return errors.Join(claimErr, repairErr, writeJSON(os.Stdout, out))
 	}
 	if msg.Header.ContextError != "" {
-		if err := writeStdout("Context is not valid: it repeats the key %s.\n", msg.Header.ContextError); err != nil {
+		if err := writeStdout("%s\n", format.ContextKeyRepeatsSentence(msg.Header.ContextError)); err != nil {
 			return err
 		}
 	}
