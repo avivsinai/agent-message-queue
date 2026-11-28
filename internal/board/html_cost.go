@@ -323,7 +323,9 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 		row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
 		row.Turns = strconv.Itoa(st.DoorbellTurns)
 		row.Cost = costOrNone(st.DoorbellCost)
-		row.OrMore = st.DoorbellTurns > 0 && st.DoorbellCost == nil
+		// A figure is a lower bound when a turn had no priced response
+		// or a session of the seat was not measured.
+		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0
 		k := st.Session + "\x00" + st.Handle
 		if st.DoorbellCost != nil && totals[k] > 0 {
 			row.Share = shareWords(100 * *st.DoorbellCost / totals[k])
@@ -351,6 +353,9 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			} else if st.DoorbellTurns > 0 {
 				anyOpen = true
 			}
+			if st.Unmeasured > 0 {
+				anyOpen = true
+			}
 		}
 		if turns > 0 {
 			tot := &pageTurnTotal{
@@ -369,12 +374,21 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 	// One muted line under the table: what it does not include.
 	var note []string
 	note = append(note, "A mail alert delivered by a hook into a running turn starts no turn and is not counted.")
+	var unmeasuredSeats []string
+	for _, st := range u.SeatTurns {
+		if st.Unmeasured > 0 {
+			unmeasuredSeats = append(unmeasuredSeats, st.Handle)
+		}
+	}
+	if len(unmeasuredSeats) > 0 {
+		note = append(note, "Not measured: sessions of "+strings.Join(unmeasuredSeats, ", ")+" whose records hold no prompt rows, so these figures are lower bounds.")
+	}
 	if len(u.TurnCoverage) > 0 {
 		var names []string
 		for _, h := range u.TurnCoverage {
 			names = append(names, harnessLabel(h))
 		}
-		note = append(note, "Not measured: sessions whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
+		note = append(note, "Not measured: sessions of no listed seat whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
 	}
 	if u.Fleet[len(u.Fleet)-1].Partial {
 		note = append(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.")
