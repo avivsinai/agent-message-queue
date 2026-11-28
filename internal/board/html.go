@@ -293,6 +293,9 @@ type pageStrip struct {
 	ReasonField, Priority string
 	// Flow card facts. Anchor is where a Needs you tile links in the Inbox.
 	Stage, StageID, StageAge, PR, CI, CIText, NamesBead, Anchor string
+	// Facts is the card's facts line, one entry per forge member (bead
+	// agent-message-queue-sfci ruling 2): "PR #1664 ● CI green".
+	Facts []string
 	// Opened is an open pull request's age ("open 30d"); CardAge is the age
 	// a card face shows: time in stage, else Opened.
 	Opened, CardAge string

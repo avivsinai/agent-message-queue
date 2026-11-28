@@ -363,6 +363,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .card-meta { display: flex; flex-wrap: wrap; gap: .125rem .75rem; margin-top: .375rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 .card-meta > span { min-width: 0; overflow-wrap: anywhere; }
 .card-meta > .c-owner { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-facts { display: flex; flex-wrap: wrap; gap: .125rem .75rem; margin-top: .25rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; font-variant-numeric: tabular-nums; }
+.card-facts > .card-fact, .card-facts > li { min-width: 0; overflow-wrap: anywhere; list-style: none; }
 .pr { color: var(--ink); font-variant-numeric: tabular-nums; }
 .ci { color: var(--muted); white-space: nowrap; }
 .ci::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .3125rem; border-radius: 50%; vertical-align: .0625rem; border: 1.5px solid currentColor; }
