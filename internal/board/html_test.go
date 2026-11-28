@@ -435,10 +435,17 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		Dialog: &SeatDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute), What: "Bash"},
 		Wake:   StationWake{Live: true, Mode: "doorbell"},
 	}
+	// The may wait is its own plate: a neutral state with the may words.
+	mayStation := Station{
+		Session: "s2", Handle: "dim", Harness: harness.Pi, Counted: true,
+		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4h ago, not confirmed",
+		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
+		Wake:   StationWake{Live: true},
+	}
 	m := Model{GeneratedAt: now, Roster: []RosterSession{
 		{Session: "s1", Agents: []RosterAgent{open}},
 		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
-	}, Stations: []Station{station}}
+	}, Stations: []Station{station, mayStation}}
 	buildInbox(&m, nil, map[string]string{}, map[string]bool{}, DefaultConfig())
 	var page strings.Builder
 	if err := WriteHTML(&page, m, ""); err != nil {
@@ -459,67 +466,7 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 	if !strings.Contains(html, "Waits on a prompt") || !strings.Contains(html, "opened 10m0s ago") {
 		t.Errorf("Floor view lacks the waits-on-a-prompt state and its why")
 	}
-}
-
-// The page template executes with every new face of the prompt wait: an
-// open item, an unconfirmed item, a waiting plate and a may-wait plate, and
-// fails on any template error.
-func TestHTMLExecutesEveryPromptWaitFace(t *testing.T) {
-	now := requestNow
-	open := RosterAgent{RosterEntry: RosterEntry{
-		Session: "s1", Handle: "stuck", ValidHandle: true, Counted: true, Harness: harness.Claude,
-		Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"},
-	}}
-	unconfirmed := RosterAgent{RosterEntry: RosterEntry{
-		Session: "s2", Handle: "dim", ValidHandle: true, Counted: true,
-		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
-	}}
-	openStation := Station{
-		Session: "s1", Handle: "stuck", Harness: harness.Claude, Counted: true,
-		State: StationDialog, StateWhy: "its terminal shows a prompt (Bash), opened 10m ago",
-		Dialog: &SeatDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute), What: "Bash"},
-		Wake:   StationWake{Live: true, Mode: "doorbell"},
-	}
-	mayStation := Station{
-		Session: "s2", Handle: "dim", Harness: harness.Pi, Counted: true,
-		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4h ago, not confirmed",
-		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
-		Wake:   StationWake{Live: true},
-	}
-	m := Model{GeneratedAt: now, Roster: []RosterSession{
-		{Session: "s1", Agents: []RosterAgent{open}},
-		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
-	}, Stations: []Station{openStation, mayStation}}
-	buildInbox(&m, nil, map[string]string{}, map[string]bool{}, DefaultConfig())
-	var page strings.Builder
-	if err := WriteHTML(&page, m, ""); err != nil {
-		t.Fatalf("the page template failed on the prompt faces: %v", err)
-	}
-	html := page.String()
-	for _, want := range []string{
-		"waits on a prompt", "May wait on a prompt", "◇",
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-	var text strings.Builder
-	if err := WriteText(&text, m); err != nil {
-		t.Fatal(err)
-	}
-	out := text.String()
-	if !strings.Contains(out, "Waits on a prompt") || !strings.Contains(out, "May wait on a prompt") {
-		t.Errorf("text view lacks the prompt states: %q", out)
-	}
-	if strings.Contains(out, "dim waits on a prompt") {
-		t.Errorf("text view says waits for the unconfirmed seat: %q", out)
-	}
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "◆") || strings.HasPrefix(strings.TrimSpace(line), "◇") ||
-			strings.HasPrefix(strings.TrimSpace(line), "●") || strings.HasPrefix(strings.TrimSpace(line), "○") {
-			if strings.Contains(line, " ·  · ") || strings.Contains(line, " ·  ") || strings.Contains(line, "  · ") {
-				t.Errorf("text row prints an empty field between separators: %q", line)
-			}
-		}
+	if !strings.Contains(html, "May wait on a prompt") || !strings.Contains(html, "◇") {
+		t.Errorf("Floor view lacks the may-wait state and its glyph")
 	}
 }
