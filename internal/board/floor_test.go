@@ -80,7 +80,11 @@ func TestStationStates(t *testing.T) {
 		{"idle when it sent after the mail arrived", sentAfterMail, false, StationIdle, 0},
 		{"open prompt outranks the mail rules", promptOpen, false, StationDialog, 0},
 		{"an old unconfirmed marker may still wait", promptStale, false, StationDialogMay, 0},
-		{"measured work beats an unconfirmed marker", func() RosterAgent { a := promptStale; a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}; return a }(), false, StationWorking, 0},
+		{"measured work beats an unconfirmed marker", func() RosterAgent {
+			a := promptStale
+			a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
+			return a
+		}(), false, StationWorking, 0},
 		{"a cursor seat's dialog is never assessed", promptCursor, false, StationStalled, 0},
 		{"limit", limited, false, StationLimit, 0},
 		{"off", seat(72*time.Hour, 0, 0), true, StationOff, 0},

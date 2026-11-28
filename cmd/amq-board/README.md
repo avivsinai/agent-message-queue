@@ -63,6 +63,10 @@ scan mailboxes itself or fall back to a different source.
 - `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a person
   must answer at that terminal. An open prompt (or an unconfirmed marker past
   `dialog_wait`) reads this way; an unconfirmed marker is a may and says so.
+  The prompt markers are the Claude Code permission and question dialogs,
+  the Codex permission requests, the pi prompts, the agy permission and
+  auth screens, and the coop exec Startup markers of Claude Code, Codex and
+  Cursor (the trust, update or hook-review screens before the first turn).
 - `reply_overdue` covers overdue agent replies, owner questions and owner rulings. For owner questions and rulings the sender reads the thread before taking the default or closing the ruling. Owner todos and review requests stay under Needs you.
 
 An unclosed request older than `obligation_max_age` (14 days by default) expires, as in `amq thread open`. It leaves Needs you and the overdue check. Set `obligation_max_age` to `0` to disable expiry.
