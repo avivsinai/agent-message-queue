@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -35,7 +36,42 @@ type TmuxSeatAttempt struct {
 	Authority          string                       `json:"authority"`
 }
 
-const unconfirmedSeatRemedy = "retry amq launch after the replacement identifies itself, or retire the bound layout and run amq launch to recreate it"
+// Render the operator's command against the inspected server, even if it
+// will be pasted in a shell with a different TMUX or TMUX_TMPDIR.
+func unconfirmedSeatRemedy(binding BindingRecord, session string) string {
+	server := "tmux -S " + tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))
+	var retire []string
+	if _, name, err := parseTmuxSessionResource(binding); err == nil {
+		retire = append(retire, server+" kill-session -t "+tmuxRemedyArg("="+name))
+	} else if window, ok := parseTmuxWindowOwned(binding); ok && tmuxObjectID(window, '@') {
+		retire = append(retire, server+" kill-window -t "+window)
+	} else {
+		// A current-window placement owns only the participant panes.
+		for _, pane := range tmuxOwnedPaneIDs(binding) {
+			if pane != binding.Placement.Effective.LauncherPane {
+				retire = append(retire, server+" kill-pane -t "+pane)
+			}
+		}
+	}
+	relaunch := "amq launch --session " + shellQuote(session)
+	return "retry " + relaunch + " after the replacement identifies itself, or let the current turns end and run " +
+		strings.Join(retire, " && ") + "; this ends the live seats of that layout too; their saved conversations resume on the next " + relaunch
+}
+
+// Shell quotes preserve ordinary paths. Octal quoting also keeps control
+// bytes out of the printed terminal line while preserving the argument.
+func tmuxRemedyArg(value string) string {
+	if strings.IndexFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+		return shellQuote(value)
+	}
+	var arg strings.Builder
+	arg.WriteString("$'")
+	for i := 0; i < len(value); i++ {
+		fmt.Fprintf(&arg, "\\%03o", value[i])
+	}
+	arg.WriteByte('\'')
+	return arg.String()
+}
 
 type retainedSeat struct {
 	agent  plannedAgent
@@ -397,7 +433,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
 			if seat.ticket.RecoveryAttempt != nil {
-				return seatRefusal(handle, err.Error()+"; "+unconfirmedSeatRemedy, nil)
+				return seatRefusal(handle, err.Error()+"; "+unconfirmedSeatRemedy(binding, r.Session), nil)
 			}
 			return seatRefusal(handle, err.Error(), nil)
 		}
@@ -500,9 +536,9 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []pla
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
 			if err != nil {
-				return fmt.Errorf("replacement is unconfirmed: %w; %s", err, unconfirmedSeatRemedy)
+				return fmt.Errorf("replacement is unconfirmed: %w; %s", err, unconfirmedSeatRemedy(binding, r.Session))
 			}
-			return errors.New("replacement is unconfirmed; " + unconfirmedSeatRemedy)
+			return errors.New("replacement is unconfirmed; " + unconfirmedSeatRemedy(binding, r.Session))
 		}
 	}
 	finish, err := acquireExecutionLease(r.Root, plan.LaunchNonce)

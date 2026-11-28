@@ -76,7 +76,7 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 // In review case c6, a failed dispatch followed by a neighbor's exit made
 // the saved comparison reject both seats on every subsequent launch.
 func TestRecoveryAfterNeighborExits(t *testing.T) {
-	for _, phase := range []string{"before dispatch", "after dispatch"} {
+	for _, phase := range []string{"before dispatch", "after dispatch", "consumed without replacement"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newRetainedFleet(t, []string{"first"}, phase)
 			run := func() ReconcileResult {
@@ -111,6 +111,14 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 				return run()
 			}
 			r := next()
+			if phase == "consumed without replacement" {
+				want := "tmux -S " + shellQuote(f.backend.socketPath()) + " kill-session -t =trial"
+				reason := r.Agents[0].Reason
+				if r.Outcome != OutcomeActionRequired || !strings.Contains(reason, want) || !strings.Contains(reason, "this ends the live seats") || !strings.Contains(reason, "amq launch --session collab") {
+					t.Fatalf("missing owner recovery command or cost: %s", reason)
+				}
+				return
+			}
 			if phase == "after dispatch" {
 				if r.Outcome != OutcomeActionRequired || !strings.Contains(r.Reason, "neighbor second: pane %1 exited at 234") || r.Agents[1].Reason != "dead; waits for first to be recovered first" {
 					t.Fatalf("neighbor exit not reported: %+v", r)
@@ -382,6 +390,14 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 		f.dispatches = append(f.dispatches, v.pane)
 		if f.fault == "refused dispatch" && v.pane == "%1" {
 			return "", errors.New("raw tmux command")
+		}
+		if f.fault == "consumed without replacement" {
+			ticket, err := LoadExecutionTicket(f.req.Root, v.handle)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			v.generation = ticket.LaunchNonce
+			return "", errors.New("respawn interrupted after consuming the generation")
 		}
 		if f.fault == "before dispatch" {
 			return "", errors.New("dispatch interrupted")

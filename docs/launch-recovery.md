@@ -222,9 +222,13 @@ An attempt cannot keep refusing because of an obsolete comparison. If tmux
 consumed the generation but the replacement has yet to identify itself, the
 attempt holds the only evidence of the original exec. Run `amq launch` again
 when the managed holder, conversation and wake are verifiable. If that evidence
-is permanently lost, the owner can save the live neighbors, retire the bound
-tmux layout, and run `amq launch` for that session to recreate it after AMQ
-proves the old layout absent. Recovery prints the seat,
+is permanently lost, let the live neighbors finish their current turns. For a
+dedicated session, the refusal prints `tmux -S SOCKET kill-session -t =NAME`
+with the bound socket path and exact tmux session name. This ends every live
+seat in that layout too. Run the printed `amq launch --session SESSION` to
+resume their saved conversations once AMQ confirms the old layout is absent.
+For a shared tmux session the refusal names only the owned window
+(`kill-window`) or individual participant panes (`kill-pane`). Recovery prints the seat,
 pane and resumed ID after the replacement is live, and exposes them in the
 per-seat JSON result.
 
