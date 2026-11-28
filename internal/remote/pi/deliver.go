@@ -193,6 +193,9 @@ type livenessRecord struct {
 	// SessionID is pi's own session id (revision 4): stable across reload
 	// and compaction, new on a new session or fork. A relay share pins it.
 	SessionID string `json:"session_id,omitempty"`
+	// SessionFile is the absolute path of pi's current session file
+	// (revision 8); absent when unavailable (for example an in-memory session).
+	SessionFile string `json:"session_file,omitempty"`
 	// Upgrade is the extension's own remedy for an owner whose bridge is too
 	// old, for example the command that updates the pi build that ships it.
 	Upgrade string `json:"upgrade,omitempty"`
@@ -244,19 +247,20 @@ type bridgeDir struct {
 // livenessState is the classified heartbeat: live with the age, or dead with
 // a typed reason ("absent" | "stale" | "malformed" | "unreadable").
 type livenessState struct {
-	reportedAt string
-	live       bool
-	age        time.Duration
-	reason     string
-	pid        int    // the live bridge process (set only when live)
-	gen        string // the live bridge's advisory generation ("" = not published)
-	revision   int    // the live bridge's bridge_revision (0 = not published)
-	sessionID  string // the live bridge's pi session id ("" = not published)
-	upgrade    string // the live bridge's own remedy, bounded ("" = not published)
-	activity   int    // the live bridge's activity version (0 = not published)
-	surface    string // the live bridge's pi run mode ("" = not published)
-	gate       bool   // the live bridge gates a granted run's tool calls
-	doorbell   bool   // the live bridge serves the wake doorbell exchange
+	reportedAt  string
+	live        bool
+	age         time.Duration
+	reason      string
+	pid         int    // the live bridge process (set only when live)
+	gen         string // the live bridge's advisory generation ("" = not published)
+	revision    int    // the live bridge's bridge_revision (0 = not published)
+	sessionID   string // the live bridge's pi session id ("" = not published)
+	sessionFile string // the live bridge's pi session file path ("" = not published)
+	upgrade     string // the live bridge's own remedy, bounded ("" = not published)
+	activity    int    // the live bridge's activity version (0 = not published)
+	surface     string // the live bridge's pi run mode ("" = not published)
+	gate        bool   // the live bridge gates a granted run's tool calls
+	doorbell    bool   // the live bridge serves the wake doorbell exchange
 }
 
 // publishRequest publishes one request with create-new semantics: an
@@ -410,7 +414,7 @@ func (b bridgeDir) liveness(now time.Time) livenessState {
 	if !rec.Live || rec.PID <= 0 {
 		return livenessState{age: age, reason: "malformed"}
 	}
-	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
+	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: rec.SessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
 }
 
 // sessionAsks is whether the live bridge asks the person at the terminal

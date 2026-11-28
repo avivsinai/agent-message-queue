@@ -356,7 +356,9 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 		}
 	}
 	mapping := board.UsageMapping(m.Conversations)
-	rep := boardusage.Read(st.Config, env.Now(), roots, mapping)
+	cfg := st.Config
+	cfg.SessionFiles = board.UsageSessionFiles(m.Conversations)
+	rep := boardusage.Read(cfg, env.Now(), roots, mapping)
 	if limits != nil {
 		rep = board.WithPlanLimits(rep, <-limits, env.Now())
 	}

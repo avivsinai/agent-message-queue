@@ -382,9 +382,10 @@ func TestPiLiveBridgeNamesSeatConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "3b3d8b96-c4e1-4179-8039-66951ada578c"
+	const sessionFile = "/tmp/amit/agent/sessions/demo/2026-11-28T00-00-00Z_3b3d8b96-c4e1-4179-8039-66951ada578c.jsonl"
 	now := time.Now().UTC()
-	record := fmt.Sprintf(`{"protocol":%q,"live":true,"at":%q,"pid":%d,"surface":"rpc","session_generation":"gen-1","bridge_revision":5,"session_id":%q}`,
-		pi.ProtocolV1, now.Format(time.RFC3339Nano), os.Getpid(), id)
+	record := fmt.Sprintf(`{"protocol":%q,"live":true,"at":%q,"pid":%d,"surface":"rpc","session_generation":"gen-1","bridge_revision":8,"session_id":%q,"session_file":%q}`,
+		pi.ProtocolV1, now.Format(time.RFC3339Nano), os.Getpid(), id, sessionFile)
 	path := filepath.Join(dir, "bridge.liveness")
 	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
 		t.Fatal(err)
@@ -393,7 +394,7 @@ func TestPiLiveBridgeNamesSeatConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := (conversationSources{now: now}).forSession(root, []string{"alice"})
-	want := []sessionConversation{{Handle: "alice", Provider: launch.PiProvider, ID: id, State: conversationReady, Source: "pi-bridge"}}
+	want := []sessionConversation{{Handle: "alice", Provider: launch.PiProvider, ID: id, State: conversationReady, Source: "pi-bridge", SessionFile: sessionFile}}
 	if !reflect.DeepEqual(out, want) {
 		t.Fatalf("conversations = %#v, want %#v", out, want)
 	}

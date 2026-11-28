@@ -56,9 +56,13 @@ const maxLine = 16 << 20
 type Config struct {
 	// Homes lists, per harness, the home directories to read; each home is
 	// its own account.
-	Homes       map[string][]string
-	BudgetWall  time.Duration
-	BudgetBytes int64
+	Homes map[string][]string
+	// SessionFiles lists explicit session file paths recorded by ready seats
+	// (for example, a pi build whose home is not configured in Homes), keyed
+	// by harness. Each path is verified fail-closed before reading.
+	SessionFiles map[string][]string
+	BudgetWall   time.Duration
+	BudgetBytes  int64
 	// Prices gives each counted event a list-price equivalent.
 	Prices Prices
 }
@@ -252,6 +256,7 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		first         func(string) bool
 		files         []file
 		unlisted      bool
+		notes         []string
 	}
 	var homes []home
 	for _, harness := range []string{Claude, Codex, Pi} {
@@ -270,6 +275,55 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		h := &homes[i]
 		b := &budget{deadline: share(listed, len(homes)-i), bytes: cfg.BudgetBytes, clock: clock}
 		h.files, h.unlisted = sessionFiles(h.harness, h.path, now.Add(-span), h.first, b)
+	}
+	since := now.Add(-span)
+	for _, harness := range []string{Claude, Codex, Pi} {
+		recorded := cfg.SessionFiles[harness]
+		if len(recorded) == 0 {
+			continue
+		}
+		target := -1
+		var existing []os.FileInfo
+		seenPath := map[string]bool{}
+		for i := range homes {
+			if homes[i].harness != harness {
+				continue
+			}
+			if target < 0 {
+				target = i
+			}
+			for _, f := range homes[i].files {
+				clean := filepath.Clean(f.path)
+				seenPath[clean] = true
+				if info, err := os.Lstat(clean); err == nil {
+					existing = append(existing, info)
+				}
+			}
+		}
+		if target < 0 {
+			homes = append(homes, home{harness: harness, first: func(string) bool { return false }})
+			target = len(homes) - 1
+		}
+		for _, p := range recorded {
+			info, reason := validateRecordedSessionFile(p)
+			if reason != "" {
+				note := "recorded session_file skipped (" + reason + ")"
+				if !slices.Contains(homes[target].notes, note) {
+					homes[target].notes = append(homes[target].notes, note)
+				}
+				continue
+			}
+			clean := filepath.Clean(p)
+			if seenPath[clean] || sameFileIn(info, existing) {
+				continue
+			}
+			seenPath[clean] = true
+			existing = append(existing, info)
+			if info.ModTime().Before(since) {
+				continue
+			}
+			homes[target].files = append(homes[target].files, file{path: clean, mtime: info.ModTime()})
+		}
 	}
 	// Homes with fewer files read first, so the budget a small home leaves
 	// passes on to the large ones.
@@ -297,14 +351,18 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 			}
 		}
 		acct.Unlisted = h.unlisted
-		accounts[i] = withDetail(acct)
+		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
 	return Report{Now: now, Accounts: accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
 func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget) Account {
-	acct := Account{Key: harness + ":" + displayHome(home), Harness: harness, Home: home}
+	key := harness + ":" + displayHome(home)
+	if home == "" {
+		key = harness + ":recorded"
+	}
+	acct := Account{Key: key, Harness: harness, Home: home}
 	acct.Files = len(files)
 	type keyed struct {
 		f             file
@@ -415,8 +473,56 @@ func fileIDs(harness string, files []file) []string {
 	return out
 }
 
+// validateRecordedSessionFile verifies a seat-recorded session_file fail-closed:
+// absolute path, .jsonl suffix, regular file (not symlink) owned by the current
+// user, inside a real directory owned by the current user.
+func validateRecordedSessionFile(p string) (os.FileInfo, string) {
+	if !filepath.IsAbs(p) {
+		return nil, "not an absolute path"
+	}
+	if !strings.HasSuffix(p, ".jsonl") {
+		return nil, "not a .jsonl file"
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, "unreadable"
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, "symlink"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "not a regular file"
+	}
+	if !ownedByCurrentUser(info) {
+		return nil, "not owned by user"
+	}
+	dirInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		return nil, "directory unreadable"
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, "directory is a symlink"
+	}
+	if !dirInfo.IsDir() {
+		return nil, "parent is not a directory"
+	}
+	if !ownedByCurrentUser(dirInfo) {
+		return nil, "directory not owned by user"
+	}
+	return info, ""
+}
+
+func sameFileIn(info os.FileInfo, list []os.FileInfo) bool {
+	for _, other := range list {
+		if os.SameFile(info, other) {
+			return true
+		}
+	}
+	return false
+}
+
 // withDetail says what an account's totals miss.
-func withDetail(acct Account) Account {
+func withDetail(acct Account, notes []string) Account {
 	acct.Detail = ""
 	if acct.Read < acct.Files {
 		acct.Detail = "partial: " + itoa(acct.Read) + " of " + itoa(acct.Files) + " files"
@@ -429,6 +535,9 @@ func withDetail(acct Account) Account {
 	}
 	if acct.Unlisted {
 		acct.Detail = joinDetail(acct.Detail, "session files not all listed")
+	}
+	for _, note := range notes {
+		acct.Detail = joinDetail(acct.Detail, note)
 	}
 	return acct
 }

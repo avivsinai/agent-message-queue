@@ -129,6 +129,28 @@ func UsageMapping(convs []Conversation) usage.Mapping {
 	return out
 }
 
+// UsageSessionFiles collects recorded session_file paths from ready seats,
+// keyed by provider, deduplicated in order.
+func UsageSessionFiles(convs []Conversation) map[string][]string {
+	var out map[string][]string
+	seen := map[[2]string]bool{}
+	for _, c := range convs {
+		if c.State != "ready" || c.Provider == "" || c.SessionFile == "" {
+			continue
+		}
+		k := [2]string{c.Provider, c.SessionFile}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[c.Provider] = append(out[c.Provider], c.SessionFile)
+	}
+	return out
+}
+
 // WithUsage adds the usage report to the model: per account limits, per
 // worker spend through mapping, the rest as the account's other sessions,
 // and the fleet total. Accounts align their windows to their own resets, so

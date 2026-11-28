@@ -333,6 +333,41 @@ func TestUnpricedSeatReadsNotPricedWithTokens(t *testing.T) {
 	}
 }
 
+// Bead agent-message-queue-x36b.14: a renamed pi build whose home is not
+// configured in usage.homes is measured in Cost by seat when its ready
+// conversation carries session_file.
+func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	defaultPiHome := t.TempDir()
+	amitHome := t.TempDir()
+	const sid = "019a165a-0000-7000-8000-0000000000aa"
+	dir := filepath.Join(amitHome, "agent", "sessions", "--work-demo--")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := filepath.Join(dir, "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	lines := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":1000,"output":500,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.25,"totalFromProvider":true}}}}` + "\n"
+	if err := os.WriteFile(sessionFile, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	convs := []Conversation{{Session: "s1", Handle: "amit", Provider: usage.Pi, ID: sid, State: "ready", Source: "pi-bridge", SessionFile: sessionFile}}
+	mapping := UsageMapping(convs)
+	rep := usage.Read(usage.Config{
+		Homes:        map[string][]string{usage.Pi: {defaultPiHome}},
+		SessionFiles: UsageSessionFiles(convs),
+	}, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt:   now,
+		Conversations: convs,
+		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "amit", ValidHandle: true}}}}},
+	}, rep, mapping)
+	page := buildCostPage(m.Usage, now)
+	if len(page.Seats) != 1 || page.Seats[0].Name != "amit" || page.Seats[0].Cost != "$1.25 provider-billed" {
+		t.Fatalf("Cost seats = %+v, want amit $1.25 provider-billed", page.Seats)
+	}
+}
+
 // A plan window used faster than its clock says it is on pace to reach the
 // limit before the reset; a window used slower says nothing more (field,
 // 2026-11-26: the board had no burn rate for a known limit).

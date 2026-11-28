@@ -231,11 +231,12 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			Kind          string   `json:"kind"`
 			Agents        []string `json:"agents"`
 			Conversations []struct {
-				Handle   string `json:"handle"`
-				Provider string `json:"provider"`
-				ID       string `json:"id"`
-				State    string `json:"state"`
-				Source   string `json:"source"`
+				Handle      string `json:"handle"`
+				Provider    string `json:"provider"`
+				ID          string `json:"id"`
+				State       string `json:"state"`
+				Source      string `json:"source"`
+				SessionFile string `json:"session_file"`
 			} `json:"conversations"`
 		} `json:"sessions"`
 	}
@@ -253,7 +254,7 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 				continue
 			}
 			row.conversations = append(row.conversations, board.Conversation{
-				Session: s.Name, Handle: c.Handle, Provider: c.Provider, ID: c.ID, State: c.State, Source: c.Source,
+				Session: s.Name, Handle: c.Handle, Provider: c.Provider, ID: c.ID, State: c.State, Source: c.Source, SessionFile: c.SessionFile,
 			})
 		}
 		sessions = append(sessions, row)

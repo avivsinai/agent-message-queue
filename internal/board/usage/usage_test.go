@@ -604,3 +604,48 @@ func TestSessionFileIDMatchesListedIDsAndMapping(t *testing.T) {
 		})
 	}
 }
+
+// Bead agent-message-queue-x36b.14: a renamed pi build whose home is not
+// configured in usage.homes is still measured when its ready seat records
+// session_file; unsafe paths (symlink, non-.jsonl, relative) fail closed with
+// a reason in the account coverage note.
+func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.T) {
+	defaultPiHome := t.TempDir()
+	unconfiguredBuildHome := t.TempDir()
+	const sid = "01a0bb0f-e4c5-7000-8000-000000000001"
+	recordedFile := filepath.Join(unconfiguredBuildHome, "agent", "sessions", "--work-demo--", "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	body := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":1200,"output":300,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.05,"totalFromProvider":true}}}}` + "\n"
+	writeFile(t, recordedFile, body)
+
+	linkPath := filepath.Join(unconfiguredBuildHome, "symlink.jsonl")
+	if err := os.Symlink(recordedFile, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	nonJSONL := filepath.Join(unconfiguredBuildHome, "notes.txt")
+	writeFile(t, nonJSONL, body)
+
+	mapping := Mapping{{Harness: Pi, ID: sid}: {Session: "s1", Handle: "amit"}}
+	rep := Read(Config{
+		Homes: map[string][]string{Pi: {defaultPiHome}},
+		SessionFiles: map[string][]string{
+			Pi: {recordedFile, linkPath, nonJSONL, "relative/file.jsonl"},
+		},
+	}, testNow, demoRoots, mapping)
+	if len(rep.Accounts) != 1 {
+		t.Fatalf("accounts = %d, want 1", len(rep.Accounts))
+	}
+	acct := rep.Accounts[0]
+	if len(acct.Sessions) != 1 || acct.Sessions[0].ID != sid {
+		t.Fatalf("sessions = %+v, want [%s]", acct.Sessions, sid)
+	}
+	tot, _ := acct.Sessions[0].Totals(testNow.Add(-5 * time.Hour))
+	if tot.Fresh() != 1500 {
+		t.Fatalf("fresh tokens = %d, want 1500", tot.Fresh())
+	}
+	for _, want := range []string{"symlink", "not a .jsonl file", "not an absolute path"} {
+		if !strings.Contains(acct.Detail, want) {
+			t.Errorf("account Detail = %q, want reason %q", acct.Detail, want)
+		}
+	}
+}

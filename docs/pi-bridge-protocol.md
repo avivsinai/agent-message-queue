@@ -268,10 +268,11 @@ nothing: it never decides a request outcome.
   "pid": 4242,
   "surface": "tui",
   "session_generation": "3f0c...",
-  "bridge_revision": 7,
+  "bridge_revision": 8,
   "doorbell": true,
   "gate": true,
   "session_id": "0199c0de-0000-7000-8000-000000000000",
+  "session_file": "/path/to/sessions/2026-01-01T00-00-00Z_0199c0de-0000-7000-8000-000000000000.jsonl",
   "activity": 2
 }
 ```
@@ -296,10 +297,12 @@ record without it writes version 1, which has no runs. The activity version is
 separate from `bridge_revision`, which names the request rules. `gate: true`
 (revision 6) says that the extension asks the person at pi's terminal before
 a granted task's tool calls; it is absent when the extension cannot (see
-[Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell:
-true` (revision 7) says that the extension serves the wake doorbell exchange
+[Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell: true` (revision 7) says that the extension serves the wake doorbell exchange
 (below); the wake still checks `surface`, the owner process and the
-generation itself before it asks.
+generation itself before it asks. `session_file` (revision 8, optional) is the
+absolute path pi's session manager reports for the current session's `.jsonl`
+file, omitted when unavailable (for example an in-memory session); readers
+verify the path fail-closed before reading it.
 
 ## Bridge revision
 

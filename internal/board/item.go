@@ -237,12 +237,13 @@ type Gate struct {
 // agent of a session (amq session list --json conversations[]). State is
 // ready, revoked, or uncertain; nothing in it is inferred from a cwd.
 type Conversation struct {
-	Session  string `json:"session"`
-	Handle   string `json:"handle"`
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Source   string `json:"source"`
+	Session     string `json:"session"`
+	Handle      string `json:"handle"`
+	Provider    string `json:"provider"`
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Source      string `json:"source"`
+	SessionFile string `json:"session_file,omitempty"`
 }
 
 // AMQContext is what the AMQ source learns about the project itself.

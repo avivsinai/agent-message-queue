@@ -26,11 +26,12 @@ import (
 // mailbox that names its session). State is ready, revoked (a later coop exec
 // replaced it), or uncertain. Nothing is inferred from a cwd.
 type sessionConversation struct {
-	Handle   string `json:"handle"`
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Source   string `json:"source"`
+	Handle      string `json:"handle"`
+	Provider    string `json:"provider"`
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Source      string `json:"source"`
+	SessionFile string `json:"session_file,omitempty"`
 }
 
 const (
@@ -82,17 +83,20 @@ func (sources conversationSources) forSession(sessionRoot string, agents []strin
 		out = append(out, sources.codexConversations(rootID)...)
 		out = append(out, sources.execConversations(rootID)...)
 	}
-	seen := map[[3]string]struct{}{}
-	for _, conv := range out {
-		seen[[3]string{conv.Handle, conv.Provider, conv.ID}] = struct{}{}
+	seen := map[[3]string]int{}
+	for i, conv := range out {
+		seen[[3]string{conv.Handle, conv.Provider, conv.ID}] = i
 	}
 	for _, handle := range agents {
 		_, sessionID, _, ok := pi.LiveBridge(sessionRoot, handle, sources.now)
 		if ok && sessionID != "" {
+			sessionFile := pi.LiveSessionFile(sessionRoot, handle, sources.now)
 			key := [3]string{handle, harness.Pi, sessionID}
-			if _, exists := seen[key]; !exists {
-				out = append(out, sessionConversation{Handle: handle, Provider: harness.Pi, ID: sessionID, State: conversationReady, Source: "pi-bridge"})
-				seen[key] = struct{}{}
+			if idx, exists := seen[key]; !exists {
+				seen[key] = len(out)
+				out = append(out, sessionConversation{Handle: handle, Provider: harness.Pi, ID: sessionID, State: conversationReady, Source: "pi-bridge", SessionFile: sessionFile})
+			} else if out[idx].SessionFile == "" && sessionFile != "" {
+				out[idx].SessionFile = sessionFile
 			}
 		}
 	}
