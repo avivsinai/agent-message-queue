@@ -48,10 +48,14 @@ func readMachineWakeSettings() ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, nil
 	}
-	// No file is no machine layer, before ~/.amq is trusted: a ~/.amq that
-	// other writers accept (group-writable under umask 0002) must not mark
-	// every wake's machine layer refused for a file nobody made.
-	if _, err := os.Lstat(filepath.Join(dir, wakeMachineSettingsFileName)); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	return readUserSettingsFile(dir, wakeMachineSettingsFileName, wakeMachineSettingsLabel, maxWakeMetadataFileBytes, 0o600)
+}
+
+// readUserSettingsFile pins the user directory before opening its child.
+func readUserSettingsFile(dir, name, label string, maxBytes int, requiredMode os.FileMode) ([]byte, bool, error) {
+	// An absent setting contributes no configuration, even when its directory
+	// would be refused for a file that exists.
+	if _, err := os.Lstat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, false, nil
 	}
 	home, err := openMachineWakeHome(dir)
@@ -64,14 +68,15 @@ func readMachineWakeSettings() ([]byte, bool, error) {
 	defer func() { _ = home.Close() }()
 	var raw []byte
 	var exists bool
-	var readErr error
+
 	if err := home.withFD(func(dirfd int) error {
-		raw, exists, readErr = readMachineWakeSettingsAt(dirfd, home)
-		return nil
+		var err error
+		raw, _, exists, err = readOwnedMetadataAt(dirfd, name, label, filepath.Join(dir, name), maxBytes, requiredMode)
+		return err
 	}); err != nil {
 		return nil, true, err
 	}
-	return raw, exists, readErr
+	return raw, exists, nil
 }
 
 func readMachineWakeSettingsAt(dirfd int, home *wakeAgentDir) ([]byte, bool, error) {
