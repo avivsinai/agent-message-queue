@@ -90,11 +90,11 @@ var wrapperTags = []string{
 }
 
 func wrapperClose(open string) string {
-	i := strings.IndexByte(open, ' ')
-	if i < 0 {
-		i = len(open)
+	name := strings.TrimSuffix(open, ">")
+	if i := strings.IndexByte(name, ' '); i >= 0 {
+		name = name[:i]
 	}
-	return "</" + open[1:i] + ">"
+	return "</" + name[1:] + ">"
 }
 
 // unwrapDelivery strips full-wrap envelope tags, outermost first, as far
@@ -113,6 +113,8 @@ func unwrapDelivery(text string) string {
 			}
 			close := wrapperClose(open)
 			if !strings.HasSuffix(t, close) {
+				// The wrapper does not close the row (a Stop-hook row
+				// opens with one unmatched tag): nothing here strips.
 				break
 			}
 			inner := t[len(open) : len(t)-len(close)]
@@ -177,15 +179,17 @@ func WakeTurnClass(text string) string {
 			return Doorbell
 		}
 	}
-	if strings.HasPrefix(t, "<") {
-		if strings.HasPrefix(t, "<command-name>") {
-			// A slash command a person typed.
-			return Owner
+	// A row the harness or a hook delivered in a wrapper and that held
+	// no wake line is its notice: a finished task, a reminder, another
+	// agent's mail. No person typed it and the wake did not send it.
+	for _, open := range wrapperTags {
+		if strings.HasPrefix(strings.TrimSpace(text), open) {
+			return Other
 		}
-		// A system note the harness wrote: a notice, a caveat, a "#" or
-		// "<" environment row, an unmatched wrapper that held no wake
-		// line.
-		return Other
+	}
+	if strings.HasPrefix(t, "<command-name>") {
+		// A slash command a person typed.
+		return Owner
 	}
 	if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "Caveat:") {
 		// Codex's environment context rows open with "#"; Claude Code's

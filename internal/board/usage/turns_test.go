@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -41,7 +42,9 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		claudeAssistant("2026-10-22T10:31:00.000Z", "msg_c", "1.00"),
 		claudeAssistant("2026-10-22T10:32:00.000Z", "msg_d", "0.20"),
 		claudeAssistant("2026-10-22T10:33:00.000Z", "msg_e", "0.30"),
-		// Not prompts: a tool result row and a system note.
+		// Not prompts: a tool result row and a system note the harness
+		// wrote (the matcher classes the note other, and other rows
+		// count in no column).
 		`{"type":"user","timestamp":"2026-10-22T10:05:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"ok"}]}}`,
 		claudeUser("2026-10-22T10:06:00.000Z", "<task-notification>done</task-notification>"),
 	)
@@ -174,5 +177,119 @@ func TestSessionWithoutPromptsIsNotMeasured(t *testing.T) {
 	}
 	if tr := s.Turns(testNow.Add(-span)); tr != nil {
 		t.Fatalf("a session without prompts read turns: %+v", tr)
+	}
+}
+
+// Every ruled shape of a turn-starting row lands in one of the three
+// classes, per harness: a native wrapped doorbell, a queued doorbell, an
+// owner with an image, an owner that starts with "<", a slash command,
+// a Claude stop-hook delivery, a Codex "#" row, a pi plain-string row and
+// a pi image row.
+func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
+	const (
+		firstAt  = "2026-10-22T10:00:00.000Z"
+		secondAt = "2026-10-22T11:00:00.000Z"
+	)
+	// jq quotes a content string the way the transcript holds it.
+	jq := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	db := ": AMQ doorbell run amq drain --for-turn then act on actionable mail"
+	legacy := ": AMQ doorbell run amq drain --include-body then act on it"
+	wrapped := "<cross-session-message from=\"amq-doorbell\" from-session=\"amq\" from-name=\"amq-wake\" from-mode=\"code\">\n" + db + "\n</cross-session-message>"
+	hooked := "<task-notification><summary>Stop hook feedback</summary></task-notification><system-reminder>\nAMQ has mail for this seat: \"top\": " + legacy + "\n</system-reminder>"
+
+	home := t.TempDir()
+	sid := "aaaaaaaa-0000-4000-8000-000000000001"
+	u := func(at, content string) string {
+		return `{"type":"user","timestamp":"` + at + `","sessionId":"` + sid + `","cwd":"/work/demo","version":"2.1.300","message":{"content":` + content + `}}`
+	}
+	a := func(at, id string) string {
+		return `{"type":"assistant","timestamp":"` + at + `","sessionId":"` + sid + `","cwd":"/work/demo","version":"2.1.300","message":{"id":"` + id + `","model":"claude-sonnet-5-5","usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1}}}`
+	}
+	writeFile(t, home+"/projects/-work-demo/"+sid+".jsonl",
+		u(firstAt, jq("plain owner")),
+		a("2026-10-22T10:01:00.000Z", "m1"),
+		// Native wrapped doorbell: the tag around the wake's line.
+		u("2026-10-22T10:10:00.000Z", `[{"type":"text","text":`+jq(wrapped)+`}]`),
+		a("2026-10-22T10:11:00.000Z", "m2"),
+		// Queued doorbell: the wake's line with more text joined.
+		u("2026-10-22T10:20:00.000Z", jq(db+"\n\nand another thing")),
+		a("2026-10-22T10:11:30.000Z", "m3"),
+		// Owner with an image beside the text.
+		u("2026-10-22T10:20:30.000Z", `[{"type":"text","text":"look"},{"type":"image","source":{}}]`),
+		a("2026-10-22T10:12:00.000Z", "m4"),
+		// Owner whose text starts with "<".
+		u("2026-10-22T10:30:00.000Z", jq("<b>bold</b> please")),
+		a("2026-10-22T10:31:00.000Z", "m5"),
+		// A slash command a person typed.
+		u("2026-10-22T10:40:00.000Z", jq("<command-name>/compact</command-name>")),
+		a("2026-10-22T10:41:00.000Z", "m6"),
+		// The Stop-hook delivery: prose, then the wake's line after a
+		// quoted key.
+		u("2026-10-22T11:00:00.000Z", jq(hooked)),
+		a("2026-10-22T11:01:00.000Z", "m6b"),
+		// A plain doorbell.
+		u("2026-10-22T11:10:00.000Z", jq(db)),
+		a("2026-10-22T11:11:00.000Z", "m7"),
+		// A system note: other.
+		u("2026-10-22T11:20:00.000Z", jq("<task-notification>build finished</task-notification>")),
+		a("2026-10-22T11:21:00.000Z", "m8"),
+		// A caveat row: other.
+		u("2026-10-22T11:30:00.000Z", jq("Caveat: the messages below were generated")),
+		a("2026-10-22T11:31:00.000Z", "m9"),
+	)
+	rep := Read(Config{Homes: map[string][]string{Claude: {home}}, Prices: shipped}, testNow, demoRoots, nil)
+	s := rep.Accounts[0].Sessions[0]
+	tr := s.Turns(testNow.Add(-span))
+	if tr == nil {
+		t.Fatal("no turns from a transcript with typed rows")
+	}
+	// owner: plain, image, bold-tag, slash command; doorbell: wrapped,
+	// queued, stop-hook, plain; other: task notice, caveat.
+	if tr.Owner.Turns != 4 || tr.Doorbell.Turns != 4 || tr.OtherTurns != 2 {
+		t.Fatalf("owner/doorbell/other = %d/%d/%d, want 4/4/2", tr.Owner.Turns, tr.Doorbell.Turns, tr.OtherTurns)
+	}
+
+	codexHome := t.TempDir()
+	cu := func(at, text string) string {
+		return `{"timestamp":"` + at + `","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}`
+	}
+	writeFile(t, codexHome+"/sessions/2026/10/22/rollout-2026-10-22T09-00-00-cccccccc-0000-4000-8000-000000000003.jsonl",
+		`{"timestamp":"2026-10-22T09:00:00.000Z","type":"session_meta","payload":{"id":"cccccccc-0000-4000-8000-000000000003","cwd":"/work/demo","cli_version":"0.163.0","source":"cli"}}`,
+		cu(firstAt, "owner one"),
+		cu("2026-10-22T10:10:00.000Z", db+"\n\nqueued extra"),
+		cu("2026-10-22T11:00:00.000Z", "# AGENTS.md instructions for /work/demo"),
+		cu("2026-10-22T11:10:00.000Z", db),
+	)
+	rep = Read(Config{Homes: map[string][]string{Codex: {codexHome}}, Prices: shipped}, testNow, demoRoots, nil)
+	s = rep.Accounts[0].Sessions[0]
+	if tr = s.Turns(testNow.Add(-span)); tr == nil {
+		t.Fatal("no codex turns")
+	}
+	// owner: plain + queued-with-extra (the wake line opens it);
+	// doorbell: plain; other: the "#" environment row.
+	if tr.Owner.Turns != 1 || tr.Doorbell.Turns != 1 || tr.OtherTurns != 1 {
+		t.Fatalf("codex owner/doorbell/other = %d/%d/%d, want 1/1/1", tr.Owner.Turns, tr.Doorbell.Turns, tr.OtherTurns)
+	}
+
+	piHome := t.TempDir()
+	pu := func(at, content string) string {
+		return `{"type":"message","timestamp":"` + at + `","message":{"role":"user","content":` + content + `}}`
+	}
+	writeFile(t, piHome+"/agent/sessions/--work-demo--/2026-10-22T09-30-00-000Z_eeeeeeee-0000-4000-8000-000000000005.jsonl",
+		`{"type":"session","version":3,"id":"eeeeeeee-0000-4000-8000-000000000005","timestamp":"2026-10-22T09:30:00.000Z","cwd":"/work/demo"}`,
+		// A plain-string row pi records for a typed prompt.
+		pu(firstAt, `"plain string owner"`),
+		// A text block row carrying the wake's line with text joined.
+		pu("2026-10-22T10:10:00.000Z", `[{"type":"text","text":"`+db+`\n\nqueued"}]`),
+		// An image row starts no counted figure: no text, no typed row.
+		pu("2026-10-22T11:00:00.000Z", `[{"type":"image"}]`),
+	)
+	rep = Read(Config{Homes: map[string][]string{Pi: {piHome}}, Prices: shipped}, testNow, demoRoots, nil)
+	s = rep.Accounts[0].Sessions[0]
+	if tr = s.Turns(testNow.Add(-span)); tr == nil {
+		t.Fatal("no pi turns")
+	}
+	if tr.Owner.Turns != 1 || tr.Doorbell.Turns != 1 {
+		t.Fatalf("pi owner/doorbell = %d/%d, want 1/1", tr.Owner.Turns, tr.Doorbell.Turns)
 	}
 }
