@@ -26,6 +26,7 @@ type pageCost struct {
 	Turns      []pageTurnRow
 	TurnsEmpty string
 	TurnsNote  string
+	TurnsTotal *pageTurnTotal
 }
 
 // pageTurnRow is one seat's line of the turns table.
@@ -37,6 +38,15 @@ type pageTurnRow struct {
 	Median     string
 	Owner      string
 	OrMore     bool
+}
+
+// pageTurnTotal is the turns table's totals row: the sum over the seat
+// rows, what the table's figures cover.
+type pageTurnTotal struct {
+	Turns  string
+	Cost   string
+	Owner  string
+	OrMore bool
 }
 
 // pageCostRow is one table row. Meta is a seat row's session and harness
@@ -326,6 +336,35 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			row.Owner += " · " + dollars(*st.OwnerCost)
 		}
 		p.Turns = append(p.Turns, row)
+	}
+	// The totals row: the sum over the seat rows, marked "or more" when
+	// any seat's figure is a lower bound.
+	if len(p.Turns) > 0 {
+		turns, cost, priced, anyOpen := 0, 0.0, false, false
+		owner := 0
+		for _, st := range u.SeatTurns {
+			turns += st.DoorbellTurns
+			owner += st.OwnerTurns
+			if st.DoorbellCost != nil {
+				cost += *st.DoorbellCost
+				priced = true
+			} else if st.DoorbellTurns > 0 {
+				anyOpen = true
+			}
+		}
+		if turns > 0 {
+			tot := &pageTurnTotal{
+				Turns:  strconv.Itoa(turns),
+				Owner:  strconv.Itoa(owner),
+				OrMore: anyOpen,
+			}
+			if priced {
+				tot.Cost = dollars(cost)
+			} else {
+				tot.Cost = "none"
+			}
+			p.TurnsTotal = tot
+		}
 	}
 	// One muted line under the table: what it does not include.
 	var note []string
