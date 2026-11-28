@@ -45,7 +45,7 @@ type wakeCheckResult struct {
 	RestartCapability        string `json:"restart_capability"`
 	OperatorTerminalRequired bool   `json:"operator_terminal_required"`
 	NextAction               string `json:"next_action"`
-	// StartupHold is an open trust-dialog hold coop exec placed.
+	// StartupHold describes a Startup marker that currently holds wake input.
 	StartupHold *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
 
 	// Doorbell is absent with no live wake.
@@ -1145,7 +1145,10 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		fmt.Sprintf("  Restart capability: %s", result.RestartCapability),
 	}
 	if hold := result.StartupHold; hold != nil {
-		lines = append(lines, fmt.Sprintf("  Startup hold: %s trust dialog for %s, open %ds; %s", hold.Harness, hold.Dir, hold.AgeSeconds, hold.Release))
+		lines = append(lines, fmt.Sprintf("  %s startup hold in %s, open %ds; %s", hold.Harness, hold.Dir, hold.AgeSeconds, hold.Release))
+		if hold.Remedy != "" {
+			lines = append(lines, "  "+hold.Remedy)
+		}
 	}
 	lines = append(lines, fmt.Sprintf("  Next action: %s", result.NextAction))
 	for _, line := range lines {

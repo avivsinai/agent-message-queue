@@ -593,9 +593,9 @@ supports it.
   harness, tool, age, and transcript state.
 
 - **Startup prompts.** Claude Code and Codex ask whether to trust a new
-  directory before the session starts, and Enter at that dialog ends the
-  session. Codex can also show its update prompt first, whose default choice
-  runs the upgrade. Startup holds apply only with the guard of that harness
+  directory before the session starts. Enter submits the selected answer.
+  Codex can also show its update prompt first, whose default choice runs
+  the upgrade. Startup holds apply only with the guard of that harness
   on; a plain launch gets no `Startup` marker, runs no Codex probe, and keeps
   a Codex seat on the daemon. With the guard on, before it execs either
   harness, `amq coop exec` reads
@@ -638,6 +638,31 @@ supports it.
   `startup_hold`, and `amq doctor --ops` as `codex_trust_hold` for Codex:
   the harness, the directory, how long it has been open, and what releases
   it.
+
+  **If a seat still has a Startup hold after ten minutes**, check its
+  terminal and answer any prompt there. For Codex, Cursor, and native Claude Code, only
+  evidence from that launch releases its Startup hold. An enabled guard never releases a hold because of
+  its age, since Enter on a trust screen can accept trust for the user. After
+  ten minutes the hold and warning persist only with that harness's dialog
+  guard installed and enabled. Without the guard, the seat gets its doorbell.
+
+  If the terminal is ready, restore the dialog hooks with
+  `amq wake install-dialog-hook --harness claude`, `--harness codex` or
+  `--harness cursor`, as printed by `amq wake check --me SEAT`. In Codex,
+  also trust the installed hooks in `/hooks`. End the old seat and start it
+  in the same session with its original `amq coop exec` command. Keep its
+  conversation resume arguments to continue the same conversation.
+  If the relaunch reports a stale owner-bound wake, the owner can inspect
+  `amq wake check --me SEAT --json` and follow its `next_action` for that claim.
+  To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
+  Pi and agy use their own prompt events and do not create this Startup hold.
+
+  Local sends and replies still deliver the message. After the bound their
+  text output warns about each held recipient, and JSON includes a `held`
+  array of those warnings. A follow-up or news notice for a local recipient
+  reports a hold present when the sender publishes the notice. Once the bound
+  is reached, each warning directs the recipient's owner to
+  `amq wake check --me SEAT` for the recovery procedure.
 
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker releases only through the dialog hook's first-turn close.
