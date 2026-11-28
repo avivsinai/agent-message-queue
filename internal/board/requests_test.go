@@ -284,13 +284,21 @@ func TestRequestsRenderFactsAndOpinionsSeparately(t *testing.T) {
 		t.Fatalf("bound task = %+v", tasks)
 	}
 	text, page := renderFaces(t, m)
-	for _, want := range []string{"1 recent request to agents has no direct reply observed", "worker in s1: no direct reply observed; no later message in this thread", "from lead, 1h ago"} {
+	// The text row is one line now; the observations, the attributed opinion
+	// and their wording stay on the page.
+	for _, want := range []string{"1 recent request to agents has no direct reply observed"} {
 		if !strings.Contains(text, want) || !strings.Contains(page, want) {
 			t.Errorf("text or html lacks %q", want)
 		}
 	}
-	if !strings.Contains(text, "opinion: likely done · test-model/requests-v1") || !strings.Contains(page, `<span class="opinion-value">likely done</span> · test-model/requests-v1`) {
-		t.Error("the opinion is not attributed to its classifier")
+	if !strings.Contains(page, "from lead, 1h ago") {
+		t.Error("the page lacks the opinion's quoted source")
+	}
+	if !strings.Contains(page, "worker in s1: no direct reply observed; no later message in this thread") {
+		t.Error("the page lacks the recipient's observation")
+	}
+	if !strings.Contains(page, `<span class="opinion-value">likely done</span> · test-model/requests-v1`) || strings.Contains(text, "opinion:") {
+		t.Error("the opinion is not on the page alone, attributed to its classifier")
 	}
 	if strings.Contains(page, "<script>alert") || !strings.Contains(page, "&lt;script&gt;alert(1)&lt;/script&gt; shipped") {
 		t.Error("the opinion quote is not escaped")
@@ -346,6 +354,34 @@ func TestDigestCoversReplySenderScope(t *testing.T) {
 	}
 }
 
+// The text Requests row carries the same deadline words as the page: a
+// future due reads "(in 7d)", a past due "(overdue 20m)", and a plain todo
+// has no distance. The old text printed only the clock with ", overdue", so
+// this row shape is new.
+func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
+	future := requestMessage("ask-future", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
+	future.ReplyBy = requestNow.Add(7 * 24 * time.Hour).Format(time.RFC3339)
+	past := requestMessage("ask-past", "todo", "work", "lead", []string{"reviewer"}, "s1", requestNow.Add(-time.Hour))
+	pastDue := requestNow.Add(-20 * time.Minute)
+	past.ReplyBy = pastDue.Format(time.RFC3339)
+	plain := requestMessage("ask-plain", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	m := requestSnapshot(future, past, plain).Project(DefaultConfig(), requestNow, "test")
+	text, _ := renderFaces(t, m)
+	due, _ := time.Parse(time.RFC3339, future.ReplyBy)
+	for _, want := range []string{
+		"todo · subject ask-future · from lead in s1 → worker in s1 · 1h ago · reply by " + due.Local().Format("15:04") + " (in " + age(due.Sub(requestNow)) + ")",
+		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1h ago · reply by " + pastDue.Local().Format("15:04") + " (overdue 20m)",
+		"todo · subject ask-plain · from lead in s1 → worker in s1 · 2h ago\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text Requests lacks the ruled row %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, ", overdue") {
+		t.Error("the text row kept the old overdue wording")
+	}
+}
+
 // The owner asked what to do with "220 recent requests with no direct reply
 // observed" at the top of the board (2026-11-09): nearly all were requests
 // between agents. The headline counts only requests to the owner; the
@@ -366,7 +402,7 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	if !strings.Contains(page, `<p class="request-note">`+agents+`</p>`) || !strings.Contains(text, "== Requests (outside task counts) ==\n  1 item waits on you in the Inbox\n    "+agents+"\n") {
 		t.Errorf("the Requests section does not keep the agents' count apart from the owner's")
 	}
-	row := "ruling · subject ask-owner · from lead in s1 · 1h ago · default at " + clock
+	row := "ruling · subject ask-owner · from lead in s1 → user in s1 · 1h ago · default at " + clock + " (in " + age(due.Sub(requestNow)) + ")"
 	if !strings.Contains(text, row) || !strings.Contains(text, "== Needs you (") || !strings.Contains(text, "    ruling · subject ask-owner · from lead in s1 · default at "+clock) {
 		t.Errorf("the owner request does not show its ruling and clock under Needs you and Requests:\n%s", text)
 	}

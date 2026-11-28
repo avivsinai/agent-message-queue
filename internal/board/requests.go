@@ -730,8 +730,3 @@ func quoteSource(o RequestOpinion, now time.Time) string {
 	}
 	return src
 }
-
-// opinionText is one attributed opinion in words.
-func opinionText(l RequestOpinion) string {
-	return requestLabelValues[l.Value] + " · " + l.Classifier
-}

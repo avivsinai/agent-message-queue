@@ -21,8 +21,9 @@ func kindWord(kind string, ruling bool) string {
 }
 
 // deadlineSuffix includes its separator so an untimed agent request adds no
-// text. The time reads in the viewer's local clock at minutes precision;
-// an overdue due adds "overdue" after the clock.
+// text. The time reads in the viewer's local clock at minutes precision and
+// the words name the distance once, the same words the page prints: a future
+// due says "(in 11m)", a past due "(overdue 20m)".
 func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) string {
 	takesDefault := human && (kind == "question" || kind == "ruling")
 	if due.IsZero() {
@@ -36,8 +37,12 @@ func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) strin
 		prefix = " · default at "
 	}
 	suffix := prefix + due.Local().Format("15:04")
-	if !now.IsZero() && due.Before(now) {
-		suffix += ", overdue"
+	if !now.IsZero() {
+		if due.Before(now) {
+			suffix += " (overdue " + age(now.Sub(due)) + ")"
+		} else {
+			suffix += " (in " + age(due.Sub(now)) + ")"
+		}
 	}
 	return suffix
 }
@@ -587,9 +592,10 @@ func newestCards(cards []Card) []Card {
 }
 
 // writeRequests prints the request headline, then Recent requests by
-// addressee, the newest textRowsShown rows each with their observations and
-// attributed opinions, and the Older and Undated counts; --json has every
-// record and message body.
+// addressee, the newest five each on one line (title · from → to · age ·
+// the deadline words when a deadline exists), each addressee's count of the
+// rest, and the Older and Undated counts; --json has every record and its
+// commands.
 func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	v := m.Requests
 	fmt.Fprintf(b, "\n== Requests (outside task counts) ==\n")
@@ -598,30 +604,26 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
-	named := askTasks(m.Columns)
-	// One newest row per addressee; each row costs three lines, so even
-	// a dozen addressees stay within a screen.
-	requestsShown := 0
-	const perAddressee = 1
 	for _, g := range recentGroups(v) {
 		fmt.Fprintf(b, "  %s (%d)\n", clean(g.Addressee), len(g.Requests))
-		shown := g.Requests[:min(len(g.Requests), perAddressee)]
+		shown := g.Requests[:min(len(g.Requests), textRowsShown)]
 		for _, r := range shown {
-			writeRequest(b, r, named, now)
-			requestsShown++
+			fmt.Fprintf(b, "    %s\n", requestLine(r, now))
+		}
+		if rest := len(g.Requests) - len(shown); rest > 0 {
+			fmt.Fprintf(b, "      %s\n", omittedLine(rest, "request"))
 		}
 	}
-	requestTotal := 0
-	for _, g := range recentGroups(v) {
-		requestTotal += len(g.Requests)
-	}
-	writeJSONHasEvery(b, requestTotal-requestsShown, "request")
+	writeJSONHasEvery(b, 0, "record")
 	if n := len(v.Older) + len(v.Undated); n > 0 {
 		fmt.Fprintf(b, "  %s not listed; %s\n", pluralize(n, "older or undated request"), jsonPointer)
 	}
 }
 
-func writeRequest(b *strings.Builder, r Request, named map[string][]Card, now time.Time) {
+// requestLine reads one line: kind and subject, sender → recipients, the
+// age, and the deadline words when a deadline exists. The observations,
+// opinions, and commands of the row stay on the page and in --json.
+func requestLine(r Request, now time.Time) string {
 	m := r.Message
 	when := "time unknown"
 	if at, ok := messageTime(m); ok {
@@ -631,30 +633,16 @@ func writeRequest(b *strings.Builder, r Request, named map[string][]Card, now ti
 	if r.Sender != nil {
 		from = participantLabel(*r.Sender)
 	}
-	fmt.Fprintf(b, "    %s · %s · from %s · %s%s\n", clean(kindWord(m.Kind, r.Ruling)), cleanTitle(m.Subject), clean(from), when, requestDeadlineAt(r, now))
-	for _, fact := range requestFacts(r) {
-		fmt.Fprintf(b, "      %s\n", clean(fact.Text))
-	}
-	for _, t := range r.Tasks {
-		fmt.Fprintf(b, "      task: %s (%s) · %s · recorded %s\n", cleanTitle(t.Title), clean(t.TaskID), t.Binding, clean(string(t.State)))
-	}
-	for _, card := range named[m.Key] {
-		fmt.Fprintf(b, "      mentions task: %s (%s)\n", cleanTitle(card.Title), clean(card.ID))
-	}
-	for _, o := range r.Opinions {
-		line := "opinion: " + opinionText(o)
-		if o.Quote != nil {
-			line += ": “" + o.Quote.Text + "”"
-			if src := quoteSource(o, now); src != "" {
-				line += " (" + src + ")"
-			}
+	to := make([]string, 0, len(r.Recipients))
+	for _, rec := range r.Recipients {
+		if rec.Scoped {
+			to = append(to, rec.participant().Handle+" in "+rec.Session)
+		} else {
+			to = append(to, rec.Handle+" (scope unknown)")
 		}
-		fmt.Fprintf(b, "      %s\n", cleanTitle(line))
 	}
-	// One command per request row; the row's other commands stay in --json.
-	if actions := messageActions(m); len(actions) > 0 {
-		fmt.Fprintf(b, "      %s: %s\n", actions[0].Label, actions[0].Command)
-	}
+	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(strings.Join(to, ", ")) + " · " + when
+	return line + deadlineSuffix(kindWord(m.Kind, r.Ruling), slices.Contains(m.To, reservedHuman), r.ReplyBy, now)
 }
 
 // splitRelated separates the requests that name a card from its other

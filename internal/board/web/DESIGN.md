@@ -242,7 +242,7 @@ Suggestions use the shared white list surface and fine dividers. Each entry show
 
 ## Text view
 
-The terminal face of the same board stays a few screens. A column shows its five newest cards in full; Backlog is a parking list and prints one line per card (title, owner, age). Historical tasks print one line per card. Requests show the newest row per addressee. Each section ends with a count of what --json holds and no other pointer. Due times read as "reply by 16:01" in the viewer's local clock, with ", overdue" once past.
+The terminal face of the same board stays a few screens. A column shows its five newest cards in full; Backlog is a parking list and prints one line per card (title, owner, age). Historical tasks print one line per card. Requests show the newest five requests per addressee, one line each (kind and subject, sender → recipients, age, and the deadline words when a deadline exists); each addressee's row carries its count of the rest, and the section ends with one pointer to `--json`. Due times read the same words on both faces: "reply by 16:01 (in 11 min)" in the viewer's local clock, "(overdue 20 min)" once past; the page adds the warning ink, the text has the words. "default at" names only the time at which a sender takes its default on an owner ruling.
 
 ## Do's and Don'ts
 
