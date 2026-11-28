@@ -250,16 +250,19 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 	piReady.HasReadyRecord, piReady.ReadyProvider, piReady.ReadySessionID = true, usage.Pi, "pi-abc"
 	// The usage view: one pi account whose read listed pi-abc among its
 	// files, with no rows from it.
-	listed := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}}}}
+	listed := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}}}}
 	// A partial claude account beside a complete pi account leaves the pi
 	// seat its own reason (a); a failed codex account fails only codex
 	// seats; a snapshot with no listing proves no reason sentence.
+	// An empty listing is a fact: the read ran and found no file, so a
+	// ready record of that provider reads reason (a) with the folder hint.
+	empty := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}}}}
 	partial := &UsageView{Accounts: []AccountUsage{
-		{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}},
-		{Key: "claude:~/.claude", Harness: usage.Claude, ListedIDs: []string{}, Unlisted: true},
+		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}},
+		{Key: "claude:~/.claude", Harness: usage.Claude, Listed: true, ListedIDs: []string{}, Unlisted: true},
 	}}
 	piUnlisted := &UsageView{Accounts: []AccountUsage{
-		{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}, Unlisted: true},
+		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}, Unlisted: true},
 	}}
 	noListing := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}
 	for _, tc := range []struct {
@@ -277,12 +280,16 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 			"Its session has no usage rows yet.",
 		},
 		{
-			"a: the file left every folder the board reads", func() RosterAgent {
+			"a: the listing ran and listed nothing", piReady, "", empty,
+			"The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"a: the seat's session is not among the sessions the board read", func() RosterAgent {
 				a := piReady
 				a.ReadySessionID = "pi-gone"
 				return a
 			}(), "", listed,
-			"Its session file is not in a folder the board reads. Add the folder under usage.homes.pi in the user board file.",
+			"The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes.pi in the user board file.",
 		},
 		{
 			"a hedged: the provider's listing was partial", func() RosterAgent {

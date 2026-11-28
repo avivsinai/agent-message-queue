@@ -471,7 +471,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		if f.Harness != "" {
 			parts = append(parts, f.Harness)
 		}
-		parts = append(parts, clean(st.StateWhy))
+		if why := clean(st.StateWhy); why != "" {
+			parts = append(parts, why)
+		}
 		work := "now: " + f.Now
 		if f.NowStage != "" {
 			work += " (" + f.NowStage + ")"

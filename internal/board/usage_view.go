@@ -90,6 +90,10 @@ type AccountUsage struct {
 	// id absent from ListedIDs may still be among the files the read
 	// missed. It is reason (a)'s hedge.
 	Unlisted bool `json:"unlisted,omitempty"`
+	// Listed marks that the read listed this account's homes, even when it
+	// listed no file: an empty listing is a fact, an absent field means a
+	// snapshot written before listings were carried.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // WorkerUsage is one worker's spend on one account and the harness session
@@ -140,7 +144,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	fleetPartial := false
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}

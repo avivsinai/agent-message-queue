@@ -571,10 +571,9 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 	if acct == nil {
 		return "The " + provider + " usage read failed in this snapshot."
 	}
-	// A snapshot that carries no listing at all (written before this
-	// change: the field is absent, not empty) proves no reason; say only
-	// what the mail facts say.
-	if acct.ListedIDs == nil && !acct.Unlisted {
+	// A snapshot written before listings were carried (the Listed field
+	// absent) proves no reason; say only what the mail facts say.
+	if !acct.Listed {
 		return ""
 	}
 	if a.HasReadyRecord {
@@ -589,7 +588,7 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 		if acct.Unlisted {
 			return "The " + provider + " usage read was partial; this session may be among the files it did not read."
 		}
-		return "Its session file is not in a folder the board reads. Add the folder under usage.homes." + provider + " in the user board file."
+		return "The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes." + provider + " in the user board file."
 	}
 	// Reason (b). With no roster name and no ready record, no config key
 	// exists to point at.

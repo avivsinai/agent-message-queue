@@ -177,6 +177,9 @@ type Account struct {
 	// against this list. Claude and pi take the id from the file's name,
 	// codex from the rollout meta every file already reads.
 	ListedIDs []string
+	// Listed records that the listing ran, even when it saw no files: an
+	// empty listing is a fact, not the absence of one.
+	Listed bool
 }
 
 // Partial reports whether the account's totals miss anything: a file, a
@@ -332,6 +335,7 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 		readPi(&acct, files, now, eligible, b)
 	}
 	acct.ListedIDs = fileIDs(harness, files)
+	acct.Listed = true
 	return acct
 }
 
