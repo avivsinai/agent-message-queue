@@ -545,6 +545,15 @@ func validateSetupCommittedConfig(cfg launch.ProjectConfig, projectRoot string, 
 	for _, agent := range cfg.Agents {
 		adapter, ok := byName[agent.Adapter]
 		if !ok {
+			provider, err := launch.ManagedProvider(agent.Command[0])
+			if err != nil {
+				return err
+			}
+			if provider == launch.PiProvider {
+				adapter, ok = launch.NewPiAdapter(agent.Command[0]), true
+			}
+		}
+		if !ok {
 			return &setupConfigRefusalError{
 				Handle: agent.Handle, Adapter: agent.Adapter,
 				Err: fmt.Errorf("adapter is not supported by this AMQ build"),
@@ -622,7 +631,19 @@ func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabiliti
 			continue
 		}
 		if _, ok := available[adapterName]; !ok {
-			return nil, UsageError("agent %q is not available through a supported adapter probe", selection.Adapter)
+			provider, err := launch.ManagedProvider(selection.Adapter)
+			if err != nil {
+				return nil, err
+			}
+			if provider != launch.PiProvider || launch.ProviderForExecutable(selection.Adapter) != "" {
+				return nil, UsageError("agent %q is not available through a supported adapter probe", selection.Adapter)
+			}
+			if err := launch.ValidateExecutableContainment(selection.Adapter, options.projectRoot, provider); err != nil {
+				return nil, err
+			}
+			if cap := launch.NewPiAdapter(selection.Adapter).Capabilities(context.Background()); !cap.Available {
+				return nil, UsageError("agent %q: %s", selection.Adapter, cap.Reason)
+			}
 		}
 		command := selection.Adapter
 		if adapterName == launch.CursorProvider {

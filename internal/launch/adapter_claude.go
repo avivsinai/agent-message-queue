@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 type ClaudeAdapter struct {
@@ -69,12 +71,13 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		}
 		argv = append(argv, "--name", name)
 	}
-	argv = append(argv, "--session-id", request.LaunchNonce)
+	id := mintSessionID(ClaudeProvider, request.LaunchNonce, request.Handle)
+	argv = append(argv, "--session-id", id)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
-		LaunchNonce: request.LaunchNonce, ConversationID: request.LaunchNonce,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgLaunchNonce}},
+		LaunchNonce: request.LaunchNonce, ConversationID: id,
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 	}
 	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
 		return AgentPlan{}, err
@@ -281,4 +284,24 @@ func oneOf(values ...string) valueRule {
 		}
 		return false
 	}
+}
+
+// IsFreshClaudeLaunch identifies the session minted by this unwrapped Claude ticket.
+// Earlier fresh tickets carried the launch nonce itself in the --session-id slot.
+func (ticket *ExecutionTicket) IsFreshClaudeLaunch() bool {
+	if ticket == nil || ticket.Provider != ClaudeProvider || ticket.Mode != AdapterModeMint || ticket.Wrapper != nil || !validUUID(ticket.LaunchNonce) {
+		return false
+	}
+	for _, slot := range ticket.DynamicArgv {
+		if slot.Index < 2 || slot.Index >= len(ticket.TargetArgv) || ticket.TargetArgv[slot.Index-1] != "--session-id" || ticket.TargetArgv[slot.Index] != ticket.ConversationID {
+			continue
+		}
+		switch slot.Kind {
+		case DynamicArgLaunchNonce:
+			return ticket.ConversationID == ticket.LaunchNonce
+		case DynamicArgConversationID:
+			return fsq.ValidateHandle(ticket.Handle) == nil && ticket.ConversationID == mintSessionID(ClaudeProvider, ticket.LaunchNonce, ticket.Handle)
+		}
+	}
+	return false
 }

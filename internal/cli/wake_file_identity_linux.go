@@ -5,13 +5,11 @@ package cli
 import (
 	"os"
 	"syscall"
+
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
-func sameWakeFileIdentity(a, b os.FileInfo) bool {
-	sa, oa := a.Sys().(*syscall.Stat_t)
-	sb, ob := b.Sys().(*syscall.Stat_t)
-	return oa && ob && sa.Dev == sb.Dev && sa.Ino == sb.Ino && sa.Ctim == sb.Ctim
-}
+func sameWakeFileIdentity(a, b os.FileInfo) bool { return ownedfile.SameIdentity(a, b) }
 
 func captureWakeFileIdentity(info os.FileInfo) (wakeFileIdentity, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)

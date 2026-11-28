@@ -2,8 +2,6 @@ package launch
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -40,20 +38,32 @@ func (adapter *PiAdapter) Capabilities(ctx context.Context) AdapterCapabilities 
 		result.Reason = "executable_not_found"
 		return result
 	}
-	version, err := adapter.probe.Output(ctx, executable, "--version")
-	if err != nil {
-		result.Reason = "version_probe_failed"
-		return result
-	}
-	result.ProviderVersion = strings.TrimSpace(string(version))
-	if !releaseAtLeast(result.ProviderVersion, piMinimumVersion) {
-		result.Reason = "provider_version_unsupported"
-		return result
-	}
-	help, err := adapter.probe.Output(ctx, executable, "--help")
-	if err != nil || !grokHelpHasFlag(string(help), "--session-id") {
-		result.Reason = "identity_flags_unsupported"
-		return result
+	if ProviderForExecutable(adapter.executable) != PiProvider {
+		provider, err := ManagedProvider(adapter.executable)
+		if err != nil {
+			result.Reason = err.Error()
+			return result
+		}
+		if provider != PiProvider {
+			result.Reason = "executable_not_declared_as_pi"
+			return result
+		}
+	} else {
+		version, err := adapter.probe.Output(ctx, executable, "--version")
+		if err != nil {
+			result.Reason = "version_probe_failed"
+			return result
+		}
+		result.ProviderVersion = strings.TrimSpace(string(version))
+		if !releaseAtLeast(result.ProviderVersion, piMinimumVersion) {
+			result.Reason = "provider_version_unsupported"
+			return result
+		}
+		help, err := adapter.probe.Output(ctx, executable, "--help")
+		if err != nil || !grokHelpHasFlag(string(help), "--session-id") {
+			result.Reason = "identity_flags_unsupported"
+			return result
+		}
 	}
 	result.Available = true
 	result.Executable = executable
@@ -75,7 +85,7 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	if request.InitialInput != nil && strings.HasPrefix(request.InitialInput.Value, "@") {
 		return AgentPlan{}, fmt.Errorf("pi initial input must not begin with '@'")
 	}
-	sessionID := piSessionID(request.LaunchNonce, request.Handle)
+	sessionID := mintSessionID(PiProvider, request.LaunchNonce, request.Handle)
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, "--session-id", sessionID)
 	plan := AgentPlan{
@@ -123,17 +133,6 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 
 func (adapter *PiAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
-}
-
-// piSessionID derives a seat's session ID from the launch nonce and its
-// handle as an RFC 9562 version 8 UUID. It is stable for one launch
-// generation, so a recovered launch plans the same ID.
-func piSessionID(nonce, handle string) string {
-	sum := sha256.Sum256([]byte("amq-pi-session\x00" + nonce + "\x00" + handle))
-	sum[6] = sum[6]&0x0f | 0x80
-	sum[8] = sum[8]&0x3f | 0x80
-	id := hex.EncodeToString(sum[:16])
-	return id[0:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32]
 }
 
 func piEnvRules() map[string]valueRule { return commonCommittedEnvRules() }

@@ -6,8 +6,11 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 const (
@@ -15,9 +18,17 @@ const (
 	conversationDir     = "meta/launch/conversations"
 )
 
+// PiSessionConfirmation retains what a dispatched seat requested and observed.
+type PiSessionConfirmation struct {
+	Requested    string    `json:"requested"`
+	Reported     string    `json:"reported,omitempty"`
+	DispatchedAt time.Time `json:"dispatched_at"`
+}
+
 // ConversationRecord is provider-qualified runtime state for one
 // (session, handle). It carries no execution authority.
 type ConversationRecord struct {
+	PiSession         *PiSessionConfirmation         `json:"pi_session,omitempty"`
 	Version           int                            `json:"version"`
 	Handle            string                         `json:"handle"`
 	State             CaptureState                   `json:"state"`
@@ -72,6 +83,13 @@ func (record ConversationRecord) Validate() error {
 		}
 		seenEvidence[id] = struct{}{}
 	}
+	if proof := record.PiSession; proof != nil {
+		if !validUUID(proof.Requested) || proof.DispatchedAt.IsZero() ||
+			(record.State != CapturePending && record.State != CaptureStale) ||
+			(proof.Reported != "" && (record.State != CaptureStale || !harness.ValidPiSessionID(proof.Reported))) {
+			return fmt.Errorf("invalid Pi session confirmation")
+		}
+	}
 	switch record.State {
 	case CapturePending:
 		if record.Identity.Provider != "" || record.Identity.ID != "" {
@@ -123,6 +141,32 @@ func WriteConversation(root *fsq.DeliveryRoot, lease *Lease, record Conversation
 	data = append(data, '\n')
 	_, err = root.WriteFileAtomic(conversationDir, record.Handle+".json", data, 0o600)
 	return err
+}
+
+// A legacy Claude ID was the nonce shared by the entire launch. Preserve a
+// transcript claimed by two seats until its owner resolves their identities.
+func checkLegacyClaudeConversation(root *fsq.DeliveryRoot, record ConversationRecord) error {
+	if record.State != CaptureReady || record.Identity.Provider != ClaudeProvider || record.Identity.ID != record.LaunchNonce {
+		return nil
+	}
+	entries, err := root.ReadDir(conversationDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		handle, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || handle == record.Handle {
+			continue
+		}
+		other, err := LoadConversation(root, handle)
+		if err != nil {
+			return fmt.Errorf("verify legacy Claude conversation ownership: %w", err)
+		}
+		if other.State == CaptureReady && other.Identity == record.Identity {
+			return exitcode.ActionRequiredError("Claude seats %s and %s share conversation %s; run amq launch --fresh to start new conversations", record.Handle, handle, record.Identity.ID)
+		}
+	}
+	return nil
 }
 
 func LoadConversation(root *fsq.DeliveryRoot, handle string) (ConversationRecord, error) {

@@ -318,6 +318,7 @@ type PrepareDependencies struct {
 }
 
 type PrepareRequiredAction struct {
+	Detail           string             `json:"detail,omitempty"`
 	ActionID         string             `json:"action_id"`
 	Kind             RequiredActionKind `json:"kind"`
 	Handles          []string           `json:"handles,omitempty"`
@@ -1248,13 +1249,16 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		}
 	}
 	if useResume {
+		if err := checkLegacyClaudeConversation(state.sessionRoot, conversation); err != nil {
+			return prepared, observation, nil, nil, err
+		}
 		plan, err = planResume(adapter, state.sessionRoot, base, conversation)
 		prepared.PlannedOutcome = "resume"
 	} else {
 		if participant.ResumePolicy == ResumeEnabled && hasConversation {
 			actions = append(actions, PrepareRequiredAction{
 				Kind: ActionStaleConversation, Handles: []string{participant.Handle},
-				AllowedDecisions: []string{"fresh_once", "abort"}, ReasonCode: ReasonStaleConversation,
+				AllowedDecisions: []string{"fresh_once", "abort"}, ReasonCode: ReasonStaleConversation, Detail: conversation.piSessionRemedy("fresh_once"),
 			})
 			if conversation.State == CapturePending {
 				// A fresh_once decision authorizes a concrete candidate. Include
@@ -1272,6 +1276,10 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 			return prepared, observation, nil, actions, nil
 		}
 		base.ResumePolicy = participant.ResumePolicy
+		if base.ResumePolicy == ResumeEnabled && conversation.PiSession != nil {
+			// The fresh_once candidate uses the same policy in Reconcile.
+			base.ResumePolicy = ResumeFresh
+		}
 		plan, err = adapter.PlanFresh(base)
 		prepared.PlannedOutcome = "fresh"
 		if participant.ResumePolicy == ResumeDisabled {
