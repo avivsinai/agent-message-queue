@@ -170,7 +170,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 			t.Fatalf("tmux Apply = %#v", applied)
 		}
 		// CI run 40430733603: the child replaces its ticket before exec.
-		waitForProviderLog(t, fixture.providerLog, "--session-id ")
+		waitForProviderLog(t, fixture.providerLog, socketDir, "--session-id ")
 		rootIdentity, err := fsq.SnapshotDeliveryRoot(fixture.sessionRoot)
 		if err != nil {
 			t.Fatal(err)
