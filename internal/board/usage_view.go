@@ -194,6 +194,11 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			models.add(s, windows, au.Partial)
 			fleetModels.add(s, trailing, au.Partial)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
+			if !mapped {
+				// Spend with no worker behind it is the account's other
+				// sessions: no seat row, no turn row, no unmeasured mark.
+				continue
+			}
 			if t := s.Turns(trailing[len(trailing)-1].from); t != nil {
 				if seatTurns[key] == nil {
 					seatTurns[key] = &usage.Turns{}

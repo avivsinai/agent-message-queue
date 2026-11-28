@@ -100,7 +100,7 @@ type codexPromptLine struct {
 // recorded. The environment context rows the CLI writes (they open with
 // "# AGENTS.md instructions" or a "<" tag) class other through the wake
 // matcher, and no column counts them.
-func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[string]*Session) {
+func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[string]*Session, child map[string]bool) {
 	var l codexPromptLine
 	if json.Unmarshal(raw, &l) != nil || l.Payload.Type != "message" || l.Payload.Role != "user" || l.Timestamp.Before(since) {
 		return
@@ -120,6 +120,12 @@ func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[str
 	if s == nil {
 		s = &Session{Harness: Codex, ID: thread}
 		threads[thread] = s
+	}
+	// A child thread's prompts are its tasking from the parent, not the
+	// seat's: they mark no turn. The child's spend still rolls up into
+	// the turn that was open when it ran.
+	if child[thread] {
+		return
 	}
 	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
 }
@@ -152,6 +158,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	since := now.Add(-span)
 	threads := map[string]*Session{}
 	parents := map[string]string{}
+	child := map[string]bool{}
 	var facts codexAccount
 	for _, fl := range files {
 		if b.spent() {
@@ -161,7 +168,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 		if err != nil {
 			continue // unread: the totals say "at least"
 		}
-		switch readRollout(f, since, eligible, b, &acct.Skipped, threads, parents, &facts) {
+		switch readRollout(f, since, eligible, b, &acct.Skipped, threads, parents, &facts, child) {
 		case readDone:
 			acct.Read++
 		case readUnverified:
@@ -187,7 +194,11 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			roots[root] = r
 		}
 		r.events = append(r.events, s.events...)
-		r.prompts = append(r.prompts, s.prompts...)
+		if !child[id] {
+			// A child's prompts are its tasking, not the seat's; its
+			// spend rolled up above into the turn that was open.
+			r.prompts = append(r.prompts, s.prompts...)
+		}
 		if r.Unknown == "" {
 			r.Unknown = s.Unknown
 		}
@@ -226,7 +237,7 @@ const (
 )
 
 // readRollout reads one rollout.
-func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skipped *int, threads map[string]*Session, parents map[string]string, facts *codexAccount) readOutcome {
+func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skipped *int, threads map[string]*Session, parents map[string]string, facts *codexAccount, child map[string]bool) readOutcome {
 	meta, ok := rolloutMeta(f, b)
 	if !ok || meta.Payload.ID == "" || meta.Payload.Cwd == "" {
 		return readIncomplete
@@ -239,6 +250,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skip
 	if len(meta.Payload.Source) > 0 && json.Unmarshal(meta.Payload.Source, &spawn) == nil {
 		if p := spawn.Subagent.ThreadSpawn.ParentThreadID; p != "" && p != id {
 			parents[id] = p
+			child[id] = true
 		}
 	}
 	if !codexVersions.has(meta.Payload.CLIVersion) {
@@ -267,7 +279,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skip
 		model := ""
 		done := scan(f, off, codexScanKeys, b, skipped, func(raw []byte) bool {
 			if bytes.Contains(raw, codexUserKey) {
-				noteCodexPrompt(raw, since, id, threads)
+				noteCodexPrompt(raw, since, id, threads, child)
 				return true
 			}
 			var turn codexTurn
