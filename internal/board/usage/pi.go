@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 )
 
 // piHeader is a pi session file's first line. A fork records the path of
