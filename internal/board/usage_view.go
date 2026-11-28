@@ -198,6 +198,12 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
 		for _, s := range a.Sessions {
+			// A session the read kept for its prompts but that counted no
+			// usage is not a session of the usage view: every count it
+			// joins is zero everywhere.
+			if !s.Counted() {
+				continue
+			}
 			models.add(s, windows, au.Partial)
 			fleetModels.add(s, trailing, au.Partial)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]

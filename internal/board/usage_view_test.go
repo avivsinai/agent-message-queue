@@ -86,6 +86,37 @@ func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	}
 }
 
+// A session with prompts and no usage rows is not a session of the usage
+// view (review x36b.7 P2-K): it joined no count before, but it inflated
+// "other sessions (N)" and the seat's session list.
+func TestPromptOnlySessionIsNoUsageSession(t *testing.T) {
+	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	// One session: a typed prompt, then no assistant row.
+	path := home + "/projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","timestamp":"2026-10-22T10:00:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"content":"check the floor"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {home}}}, now, []string{"/work/demo"}, nil)
+	if len(rep.Accounts) == 0 || len(rep.Accounts[0].Sessions) != 1 {
+		t.Fatalf("read keeps %d sessions, want the prompt-only session read", len(rep.Accounts[0].Sessions))
+	}
+	view := WithUsage(Model{}, rep, usage.Mapping{})
+	if view.Usage == nil || len(view.Usage.Accounts) == 0 {
+		t.Fatal("no account usage")
+	}
+	au := view.Usage.Accounts[0]
+	if au.OtherSessions != 0 {
+		t.Errorf("other sessions = %d, want 0: a prompt-only session is not a usage session", au.OtherSessions)
+	}
+	if len(au.Workers) != 0 {
+		t.Errorf("workers = %d, want 0", len(au.Workers))
+	}
+}
+
 // A Codex account's windows align to the reset the app-server reports, like
 // Claude's, instead of trailing (audit 2026-11-10).
 func TestCodexWindowsAlignToReportedReset(t *testing.T) {
