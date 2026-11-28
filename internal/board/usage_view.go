@@ -87,6 +87,13 @@ type SeatTurns struct {
 	DoorbellMedian *float64 `json:"doorbell_median_cost,omitempty"`
 	// PromptsSince is the oldest prompt read for the seat in the window.
 	PromptsSince time.Time `json:"prompts_since,omitzero"`
+	// UnmeasuredSessions is how many of the seat's sessions spent but
+	// read no prompt rows: the figures are lower bounds while it is
+	// above zero, as every partial figure of the Cost view is.
+	Unmeasured int `json:"unmeasured_sessions,omitempty"`
+	// UnmeasuredHarness names the harness of an unmeasured session, for
+	// the coverage note when no seat can carry it.
+	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -274,8 +281,12 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			view.Fleet = append(view.Fleet, makeUsage(win, fleet[i], fleetAsOf[i], fleetPartial, fleetSpend.unknown()))
 		}
 		view.FleetModels = fleetModels.view(trailing)
-		view.SeatTurns = seatTurnsView(seatTurns, seatUnmeasured)
-		view.TurnCoverage = turnCoverage(seatUnmeasured, seatUnmeasuredHarness)
+		view.SeatTurns = seatTurnsView(seatTurns, seatUnmeasured, seatUnmeasuredHarness)
+		named := map[usage.RosterKey]bool{}
+		for key := range seatTurns {
+			named[key] = true
+		}
+		view.TurnCoverage = turnCoverage(seatUnmeasured, named, seatUnmeasuredHarness)
 	}
 	m.Usage = view
 	attachUsage(&m)
@@ -572,7 +583,7 @@ func mergeTurns(into, from *usage.Turns) {
 // seatTurnsView writes the per-seat turn objects, largest doorbell cost
 // first. Only mapped seats appear: spend with no worker behind it is the
 // account's other sessions, not a seat.
-func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[usage.RosterKey]bool) []SeatTurns {
+func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[usage.RosterKey]bool, harness map[usage.RosterKey]string) []SeatTurns {
 	var out []SeatTurns
 	for key, t := range seatTurns {
 		st := SeatTurns{
@@ -581,6 +592,9 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 			DoorbellTurns: t.Doorbell.Turns,
 			OwnerTurns:    t.Owner.Turns,
 			PromptsSince:  t.From,
+		}
+		if unmeasured[key] {
+			st.Unmeasured, st.UnmeasuredHarness = 1, harness[key]
 		}
 		if t.Doorbell.Cost != nil {
 			st.DoorbellCost = t.Doorbell.Cost
@@ -612,13 +626,15 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 	return out
 }
 
-// turnCoverage names what the seat-turn figures do not cover.
-func turnCoverage(unmeasured map[usage.RosterKey]bool, harness map[usage.RosterKey]string) []string {
-	if len(unmeasured) == 0 {
-		return nil
-	}
+// turnCoverage names the harnesses whose unmeasured sessions belong to no
+// seat the turns table has a row for: the figures cover nobody who could
+// be named. A seat with a row carries its own unmeasured mark.
+func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey]bool, harness map[usage.RosterKey]string) []string {
 	names := map[string]bool{}
 	for key := range unmeasured {
+		if !unmeasured[key] || named[key] {
+			continue
+		}
 		names[harness[key]] = true
 	}
 	var out []string
