@@ -87,7 +87,7 @@ func TestWakeDialogHoldsDoorbellUntilDialogCloses(t *testing.T) {
 		t.Fatalf("holding diagnostic = %q, want a UTC-stamped line naming the marker event, kind, harness, tool, age and the unreadable transcript", stderr)
 	}
 	if len(notices) != 1 || !strings.Contains(notices[0], "AMQ: codex: 1 message waiting") ||
-		!strings.Contains(notices[0], "Claude Code dialog open") {
+		!strings.Contains(notices[0], "a Claude Code dialog (AskUserQuestion)") {
 		t.Fatalf("notices on the first held attempt = %q, want one for codex's 1 message", notices)
 	}
 	h.advance(wakeDialogRecheck)
