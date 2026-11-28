@@ -64,6 +64,9 @@ type pageInboxItem struct {
 	Age, AgeAt                 string
 	ReplyBy, ReplyByAt         string
 	Overdue, Blocking          bool
+	// Door carries the one-way-door mark: the page prints "One-way door"
+	// beside the title, because the go the owner chooses cannot be undone.
+	Door string
 	// Link is the URL the owner acts through (a pull request's web page);
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
@@ -192,7 +195,7 @@ func (p pageInbox) link(id string) string {
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
-	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer)}
+	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
 	if it.question != nil && it.Read != nil {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command

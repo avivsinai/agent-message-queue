@@ -88,6 +88,9 @@ func needsYou(m Model) ownerAttention {
 			break
 		}
 		line := cleanTitle(it.Title)
+		if it.Door != "" {
+			line = "[one-way door] " + line
+		}
 		if it.Blocking {
 			line = "[blocking] " + line
 		}
@@ -140,6 +143,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		line := cleanTitle(it.Title)
+		if it.Door != "" {
+			line = "[one-way door] " + line
+		}
 		if it.Blocking {
 			line = "[blocking] " + line
 		}

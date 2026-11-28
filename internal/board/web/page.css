@@ -329,6 +329,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
    the text colour, filled as the state advances. */
 .mark { display: inline-block; flex: none; width: .625em; height: .625em; margin-right: .4375em; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: .03em; }
 .mark-flag { width: .5em; height: .5em; margin-inline: .0625em .5em; border-radius: .0625rem; background: currentColor; transform: rotate(45deg); vertical-align: .1em; }
+.mark-door { width: .5em; height: .5em; margin-inline: .0625em .5em; border-radius: .0625rem; border: 1px solid currentColor; background: none; vertical-align: .1em; }
 .mark-replied { background: currentColor; }
 .mark-unknown { border-style: dashed; }
 .view-flow > .coverage { margin-bottom: .75rem; }

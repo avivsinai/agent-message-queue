@@ -374,3 +374,80 @@ func TestInboxReviewRowCarriesTitleAndAge(t *testing.T) {
 		t.Fatalf("the review row has no age: %+v", page.Items)
 	}
 }
+
+// The one-way mark rides only a VALID decision on an open obligation owed
+// to the human: the item shows "One-way door" on its first line, the
+// options stay the answer, and a not-valid block never marks the item.
+func TestInboxOneWayDoorMark(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go","summary":"Ships the unreversible release."},{"label":"Not yet"}],"door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %d, want 1", len(m.Inbox.Items))
+	}
+	it := m.Inbox.Items[0]
+	if it.Door != "one-way" {
+		t.Fatalf("door = %q, want one-way", it.Door)
+	}
+	if len(it.Options) != 2 || !it.Blocking {
+		t.Fatalf("options %v blocking %v, want the options as the answer", it.Options, it.Blocking)
+	}
+	var text strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "[one-way door]") {
+		t.Errorf("text lacks the one-way mark:\n%s", text.String())
+	}
+	// A not-valid one-way block (blocking false here) leaves the item
+	// unmarked and without options.
+	bad := requestMessage("bad", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"}],"door":"one-way","blocking":false}}`), &bad.Context); err != nil {
+		t.Fatal(err)
+	}
+	m2 := requestSnapshot(bad).Project(DefaultConfig(), requestNow, "test")
+	if len(m2.Inbox.Items) != 1 || m2.Inbox.Items[0].Door != "" || m2.Inbox.Items[0].NoAnswer == "" {
+		t.Fatalf("not-valid block marked the item: door %q no-answer %q", m2.Inbox.Items[0].Door, m2.Inbox.Items[0].NoAnswer)
+	}
+}
+
+// The page executes the one-way shape and shows the mark beside the title;
+// the flow card carries the same mark (row 5c of the round-three list).
+func TestInboxOneWayDoorPage(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go","summary":"Ships the unreversible release."},{"label":"Not yet"}],"door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	page := &strings.Builder{}
+	if err := WriteHTML(page, m, "amq-board --html"); err != nil {
+		t.Fatalf("WriteHTML failed on the one-way shape: %v", err)
+	}
+	if !strings.Contains(page.String(), "One-way door") {
+		t.Errorf("page lacks the one-way mark")
+	}
+	if !strings.Contains(page.String(), `class="mark mark-door"`) {
+		t.Errorf("page lacks the door glyph")
+	}
+	// The combined shape: one not-valid item beside the one-way item and a
+	// Decided row, so the page executes every shape of the mark at once.
+	bad := requestMessage("bad", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"}],"door":"one-way","blocking":false}}`), &bad.Context); err != nil {
+		t.Fatal(err)
+	}
+	rec := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-3*time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"door":"two-way","decided":"Go"}}`), &rec.Context); err != nil {
+		t.Fatal(err)
+	}
+	m2 := requestSnapshot(ask, bad, rec).Project(DefaultConfig(), requestNow, "test")
+	page2 := &strings.Builder{}
+	if err := WriteHTML(page2, m2, "amq-board --html"); err != nil {
+		t.Fatalf("WriteHTML failed on the combined shape: %v", err)
+	}
+	html2 := page2.String()
+	if !strings.Contains(html2, "One-way door") || strings.Count(html2, "not valid") < 1 {
+		t.Errorf("the combined page lost the mark or the not-valid line")
+	}
+}

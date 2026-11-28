@@ -14,16 +14,20 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
-	question    *QuestionPlan
-	ID          string        `json:"id"`   // the card or request it links to
-	Kind        string        `json:"kind"` // question, review_request, todo, bead, task
-	Bead        string        `json:"bead,omitempty"`
-	Title       string        `json:"title"`
-	Summary     string        `json:"summary,omitempty"`
-	From        string        `json:"from,omitempty"`
-	Since       time.Time     `json:"since"`
-	ReplyBy     *time.Time    `json:"reply_by,omitempty"`
-	Blocking    bool          `json:"blocking"`
+	question *QuestionPlan
+	ID       string     `json:"id"`   // the card or request it links to
+	Kind     string     `json:"kind"` // question, review_request, todo, bead, task
+	Bead     string     `json:"bead,omitempty"`
+	Title    string     `json:"title"`
+	Summary  string     `json:"summary,omitempty"`
+	From     string     `json:"from,omitempty"`
+	Since    time.Time  `json:"since"`
+	ReplyBy  *time.Time `json:"reply_by,omitempty"`
+	Blocking bool       `json:"blocking"`
+	// Door is the mark of a valid one-way-door decision on this item: the
+	// go on a one-way door is an answer to the question, and the options
+	// stay the answer. Empty for every two-way or unmarked item.
+	Door        string        `json:"door,omitempty"`
 	Options     []OwnerOption `json:"options,omitempty"`
 	Recommended string        `json:"recommended,omitempty"`
 	Why         string        `json:"why,omitempty"`
@@ -162,6 +166,9 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		var labels []string
 		if d, ok, why := readDecision(message); ok {
+			if d.IsOneWayDoor() {
+				it.Door = format.DoorOneWay
+			}
 			it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
 			for _, o := range d.Options {
 				it.Options = append(it.Options, OwnerOption(o))
