@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +187,39 @@ func TestStationNoteUsesItsOwnTimestamp(t *testing.T) {
 				t.Fatalf("note=%q want %q", got, row.want)
 			}
 		})
+	}
+}
+
+// A may wait and a working fact: the table order rules. The unconfirmed
+// marker never outranks measured work inside the window, and the may words
+// keep their facts wherever they land.
+func TestStationMayWaitLosesToWorking(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceStatus: "active",
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour).Format(time.RFC3339), AgeSeconds: 3 * 3600, Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	// Working: a usage record inside the window beats the may.
+	a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
+	if st := newStation(a, false, now, cfg, now); st.State != StationWorking || st.DialogMay == "" {
+		t.Fatalf("state = %q (%s), want working with the may note kept (%q)", st.State, st.StateWhy, st.DialogMay)
+	}
+	// With no work evidence the may wait reads as its own state, after
+	// every confirmed rule: drop the live wake too, so no other fact
+	// beats the may.
+	a.Usage = nil
+	a.PresenceStatus = ""
+	a.PresenceSource = "notifier_live"
+	st := newStation(a, false, now, cfg, now)
+	if st.State != StationDialogMay {
+		t.Fatalf("state = %q (%s), want may wait on a prompt", st.State, st.StateWhy)
+	}
+	if st.DialogMay != "" || !strings.Contains(st.StateWhy, "may still show a prompt") || !strings.Contains(st.StateWhy, "not confirmed") {
+		t.Fatalf("why = %q, want the may words in the state why", st.StateWhy)
+	}
+	// The may state is ordered after Working in the Floor's rule order.
+	if slices.Index(StationStates, StationDialogMay) < slices.Index(StationStates, StationWorking) {
+		t.Error("may_wait_on_prompt must read after working in the state table")
 	}
 }

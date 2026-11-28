@@ -418,6 +418,25 @@ func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
 	if !strings.Contains(m.Inbox.Items[0].Summary, "may still show a prompt") {
 		t.Fatalf("summary = %q, want may still wait", m.Inbox.Items[0].Summary)
 	}
+	if m.Inbox.Items[0].Title != "worker may still wait on a prompt" {
+		t.Fatalf("title = %q, want may still wait on a prompt", m.Inbox.Items[0].Title)
+	}
+
+	// Review round two: a blocking question, an ordinary question and an
+	// open prompt sort by the one rule - the blocking items first, oldest
+	// first, the prompt among them.
+	cfg := DefaultConfig()
+	cfg.DialogWait = 20 * time.Minute
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "open", OpenedAt: requestNow.Add(-12 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none: a 12-minute prompt under a 20-minute dialog_wait is under the one threshold", m.Inbox.Items)
+	}
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-25 * time.Minute).Format(time.RFC3339)
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 1 || !m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one blocking item past the shared threshold", m.Inbox.Items)
+	}
 
 	// No dialog object (an older amq binary) or a measured none: no item.
 	s.Input.Results[0].Result.Roster[0].Dialog = nil

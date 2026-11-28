@@ -312,3 +312,63 @@ func TestAccountNearCapIncidentKeysOnAccountAndReset(t *testing.T) {
 }
 
 func ptrFloat(f float64) *float64 { return &f }
+
+// Review round two of the prompt-wait check: both marker states past
+// dialog_wait report, an unconfirmed one as a may; the incident key is the
+// marker's own opened_at, so one prompt syncs once across snapshots whose
+// read times differ; a marker with no opened_at shares one unknown key.
+func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	station := func(d *SeatDialog) Model {
+		return Model{PublishedAt: now, Stations: []Station{{
+			Session: "s1", Handle: "amit", State: StationDialog, Dialog: d,
+			StateWhy: "its terminal shows a prompt",
+		}}}
+	}
+	problems, err := Check(station(&SeatDialog{State: "open", OpenedAt: now.Add(-12 * time.Minute), What: "Bash"}), cfg, now)
+	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatWaitsOnDialog {
+		t.Fatalf("problems = %+v, %v; want one prompt wait", problems, err)
+	}
+	if problems[0].Text != "s1/amit waits on a prompt, 12m" {
+		t.Fatalf("text = %q", problems[0].Text)
+	}
+	key := problems[0].Incident()
+
+	// The same marker, snapshotted three minutes later: the key is the
+	// marker's opened_at, so the incident does not move.
+	later, err := Check(station(&SeatDialog{State: "open", OpenedAt: now.Add(-12 * time.Minute), What: "Bash"}), cfg, now.Add(3*time.Minute))
+	if err != nil || len(later) != 1 || later[0].Incident() != key {
+		t.Fatalf("problems = %+v, %v; the key must not move with the read time", later, err)
+	}
+
+	// An unconfirmed marker 3 hours old is the field case: a may, past
+	// the threshold, with the may words.
+	may, err := Check(station(&SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour), What: "shell"}), cfg, now)
+	if err != nil || len(may) != 1 || may[0].Kind != ProblemSeatWaitsOnDialog {
+		t.Fatalf("problems = %+v, %v; want the unconfirmed marker reported", may, err)
+	}
+	if may[0].Text != "s1/amit may still wait on a prompt, opened 3h ago, not confirmed" {
+		t.Fatalf("text = %q, want the may words", may[0].Text)
+	}
+	if may[0].Incident() == key {
+		t.Fatal("an open prompt and an unconfirmed marker share one incident identity")
+	}
+
+	// A marker with no opened_at shares one unknown key: one notice, and
+	// a later read does not notice again.
+	unknown, err := Check(station(&SeatDialog{State: "unconfirmed"}), cfg, now)
+	if err != nil || len(unknown) != 1 || unknown[0].CardID != "unknown" {
+		t.Fatalf("problems = %+v, %v; want one unknown-key incident", unknown, err)
+	}
+	again, err := Check(station(&SeatDialog{State: "unconfirmed"}), cfg, now.Add(30*time.Second))
+	if err != nil || len(again) != 1 || again[0].Incident() != unknown[0].Incident() {
+		t.Fatalf("problems = %+v, %v; the unknown key must not move", again, err)
+	}
+
+	// Under the threshold: no problem.
+	quiet, err := Check(station(&SeatDialog{State: "open", OpenedAt: now.Add(-time.Minute)}), cfg, now)
+	if err != nil || len(quiet) != 0 {
+		t.Fatalf("problems = %+v, %v; want none under dialog_wait", quiet, err)
+	}
+}
