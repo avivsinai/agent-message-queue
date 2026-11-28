@@ -57,9 +57,12 @@ type group struct {
 }
 
 // Link builds cards as the connected components of same-work relations only.
-// A same-work relation merges only when its target resolves to exactly one
-// item and exactly one item claims it; otherwise every claimant shows the
-// target as an ambiguous related reference (design 4.3).
+// A same-work relation merges when its target resolves to exactly one item.
+// Any number of pull requests may claim one bead: a fix and its follow-up
+// are one piece of work (bead agent-message-queue-sfci ruling D). One pull
+// request claimed by two beads stays refused (design 4.3): every claimant
+// shows the target as an ambiguous related reference. A relation whose
+// target does not resolve stays a claim.
 func Link(items []Item) []group {
 	byRef := map[Ref][]int{}
 	for i, it := range items {
@@ -84,13 +87,33 @@ func Link(items []Item) []group {
 		}
 		return i
 	}
+	// A forge item claimed by more than one bead is contested (design 4.3):
+	// every claim on it is refused, in both directions, and every claimant
+	// shows it as an ambiguous related reference.
+	contested := map[Ref]bool{}
+	for ref, cs := range claimants {
+		if ts := byRef[ref]; len(ts) == 1 && len(cs) > 1 && items[ts[0]].Ref.Kind == RefForge {
+			contested[ref] = true
+		}
+	}
 	ambiguous := map[int]map[Ref]bool{}
 	for ref, cs := range claimants {
 		targets := byRef[ref]
-		if len(targets) == 1 && len(cs) == 1 {
-			a, b := find(cs[0]), find(targets[0])
-			if a != b {
-				parent[a] = b
+		if contested[ref] || contested[items[cs[0]].Ref] {
+			for _, c := range cs {
+				if ambiguous[c] == nil {
+					ambiguous[c] = map[Ref]bool{}
+				}
+				ambiguous[c][ref] = true
+			}
+			continue
+		}
+		if len(targets) == 1 {
+			b := find(targets[0])
+			for _, c := range cs {
+				if a := find(c); a != b {
+					parent[a] = b
+				}
 			}
 			continue
 		}
