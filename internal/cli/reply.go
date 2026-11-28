@@ -353,6 +353,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			kind = originalMsg.Header.Kind
 		}
 	}
+	if err := validateDecisionEnvelope(context, kind, labels, priority, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
+	}
 
 	sourceSession := ""
 	if targetProject != "" || targetSession != "" {

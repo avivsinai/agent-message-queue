@@ -458,6 +458,9 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
+	if err := validateDecisionEnvelope(context, kind, splitList(*labelsFlag), priority, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
+	}
 
 	// Detect whether sender is inside a session (needed for reply_to and thread IDs).
 	senderInSession := sourceSession != "" || classifyRoot(root) != ""

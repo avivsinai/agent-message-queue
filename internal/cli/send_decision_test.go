@@ -16,11 +16,15 @@ func TestSendRefusesOneWayDoorRulesAndShapesRecords(t *testing.T) {
 	const oneway = `{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"door":"one-way","blocking":true}}`
 	const onewayOpen = `{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"door":"one-way","blocking":false}}`
 	const decidedOneWay = `{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"door":"one-way","blocking":true,"decided":"Go"}}`
-	const record = `{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","blocking":false}}`
+	const record = `{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","blocking":false,"door":"two-way"}}`
+	const recordNoDoor = `{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}`
 	for _, tc := range []struct{ name, context, kind, notify, want string }{
 		{"one-way door with blocking false", onewayOpen, "question", "", "context.decision.blocking"},
 		{"decided on a one-way door", decidedOneWay, "question", "", "context.decision.decided"},
 		{"record as a question", record, "question", "", "--kind decision"},
+		{"one-way door on a status", oneway, "status", "", "never waits on the owner"},
+		{"record without an explicit two-way", recordNoDoor, "decision", "", "door \"two-way\" stated explicitly"},
+		{"record with blocking true", `{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way","blocking":true}}`, "decision", "", "a record asks for nothing"},
 		{"record with wake delivery", record, "decision", "wake", "--notify wake"},
 		{"valid record", record, "decision", "passive", ""},
 		{"valid one-way question", oneway, "question", "", ""},

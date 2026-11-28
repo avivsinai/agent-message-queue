@@ -947,6 +947,53 @@ func validateDecisionContext(context map[string]any) error {
 	return nil
 }
 
+// validateDecisionEnvelope checks that the envelope agrees with what the
+// owner sees. One-way doors are allowed only on a message that opens an
+// obligation (an opener kind without a closing label) and always blocking;
+// a record requires an explicit door two-way — the agent's positive
+// assertion that the thing can be undone — no blocking, kind decision,
+// low priority and passive delivery. Run it after the kind, recipients and
+// labels of send and reply are resolved, including reply's defaults.
+func validateDecisionEnvelope(context map[string]any, kind string, labels []string, priority string, followUp, newsWithin time.Duration) error {
+	d, ok, err := format.ParseDecision(context)
+	if err != nil {
+		return UsageError("%v", err)
+	}
+	if !ok {
+		return nil
+	}
+	if d.Decided != "" {
+		if d.Door != format.DoorTwoWay {
+			return UsageError("context.decision.door: a record needs door \"two-way\" stated explicitly; the owner reads it as the promise the decision can be undone")
+		}
+		if d.Blocking {
+			return UsageError("context.decision.blocking: a record asks for nothing; drop blocking")
+		}
+		if kind != format.KindDecision {
+			return UsageError("--kind %s: a message with context.decision.decided is a record; send it as --kind %s", kind, format.KindDecision)
+		}
+		if priority != "" && priority != format.PriorityLow {
+			return UsageError("--priority %s: a decision record starts no turn; drop --priority or set low", priority)
+		}
+		if followUp > 0 {
+			return UsageError("--follow-up: a decision record starts no turn and arms no timer")
+		}
+		if newsWithin > 0 {
+			return UsageError("--news-within: a decision record starts no turn and arms no clock")
+		}
+		return nil
+	}
+	if d.IsOneWayDoor() {
+		if !thread.OpensObligation(kind, labels) {
+			return UsageError("context.decision.door: a one-way door is a question the owner answers; --kind %s never waits on the owner", kind)
+		}
+		if !d.Blocking {
+			return UsageError("context.decision.blocking: a one-way door is always blocking; set blocking to true")
+		}
+	}
+	return nil
+}
+
 // applyDecisionRecord forces the envelope of a decision record: kind
 // decision, low priority, and passive delivery, so a record asks for
 // nothing and starts no turn. An explicit --notify wake, an explicit
