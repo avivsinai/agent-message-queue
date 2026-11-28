@@ -467,15 +467,13 @@ func mailFactName(source string) string {
 // or notes the seat has none; the wording carries no work-coverage detail,
 // because the Not measured states keep their own reasons.
 func offWhy(st Station, a RosterAgent, now time.Time) string {
-	at, name := st.EvidenceAt, ""
-	if a.StartedAt.After(at) {
-		at, name = a.StartedAt, "Started"
-	}
+	at := st.EvidenceAt
 	if at.IsZero() {
 		return "No wake. Nothing seen in the last liveness window."
 	}
-	if name == "" {
-		name = factName(st, a)
+	name := factName(st, a)
+	if a.StartedAt.Equal(at) {
+		name = "Started"
 	}
 	return "No wake. " + name + " " + age(now.Sub(at)) + " ago, nothing newer."
 }
@@ -522,13 +520,14 @@ func whyNotMeasured(st Station, a RosterAgent, now time.Time, cfg Config, state 
 	}
 	known := "No mail activity seen."
 	if at := newestEvidence(a); !at.IsZero() {
-		name := "Sent mail"
-		if a.LastReadAt.After(a.LastSentAt) {
-			name = "Read mail"
+		switch {
+		case a.StartedAt.Equal(at):
+			known = "Started " + age(now.Sub(at)) + " ago, no work seen yet."
+		case a.LastReadAt.After(a.LastSentAt):
+			known = "Read mail " + age(now.Sub(at)) + " ago."
+		default:
+			known = "Sent mail " + age(now.Sub(at)) + " ago."
 		}
-		known = name + " " + age(now.Sub(at)) + " ago."
-	} else if !a.StartedAt.IsZero() && now.Sub(a.StartedAt) < cfg.LivenessWindow {
-		known = "Started " + age(now.Sub(a.StartedAt)) + " ago, no work seen yet."
 	}
 	return why + " " + known
 }
@@ -542,8 +541,12 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 		provider = a.ReadyProvider
 	}
 	if !readersCover(provider) {
-		// Reason (c): nothing to add.
-		return "The board has no usage reader for this harness."
+		// Reason (c) needs a name to fail on; a seat with neither a ready
+		// record nor a roster name falls to (b) with no folder to name.
+		if provider != "" {
+			return "The board has no usage reader for this harness."
+		}
+		return "No session of this seat was found in the folders the board reads."
 	}
 	if a.HasReadyRecord {
 		// Reason (a): a ready record once mapped a native session file to
@@ -557,7 +560,11 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 		}
 		return "Its session file is not in a folder the board reads. Add the folder under usage.homes." + provider + " in the user board file."
 	}
-	// Reason (b).
+	// Reason (b). With no roster name and no ready record, no config key
+	// exists to point at.
+	if provider == "" {
+		return "No session of this seat was found in the folders the board reads."
+	}
 	return "No session of this seat was found in the folders the board reads. Add the folder under usage.homes." + provider + " in the user board file."
 }
 

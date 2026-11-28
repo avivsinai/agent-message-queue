@@ -1,6 +1,8 @@
 package board
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,5 +197,156 @@ func TestStationNoteUsesItsOwnTimestamp(t *testing.T) {
 				t.Fatalf("older says=%q, want the legacy note with its unknown time", st.olderSays)
 			}
 		})
+	}
+}
+
+// P1-A, round three: the published station keeps the seat's own status and
+// says keys exactly as e4eda356 emitted them, whatever their age; the
+// Older-notes text is a page decision and never enters --json.
+func TestStationJSONKeepsStatusAndSays(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", PresenceStatus: "reviewing the diff", PresenceAgeSeconds: 90,
+		Note: "waiting on review", NoteAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+	}}
+	st := newStation(&Model{}, a, false, now.Add(-time.Minute), DefaultConfig(), now)
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["status_age_seconds"]; !ok {
+		t.Errorf("station json of a seat with a presence record has no status_age_seconds key: %s", data)
+	}
+	for _, key := range []string{"older_status", "older_says", "older_says_age"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("station json carries page key %q: %s", key, data)
+		}
+	}
+	if !strings.Contains(st.olderSays, "waiting on review") {
+		t.Errorf("page older notes lost the note: %q", st.olderSays)
+	}
+}
+
+// P1-B, round three: the not-measured reason reads the seat's own records,
+// never its roster harness name. (d) comes from the snapshot's usage state;
+// (a) compares the ready record's provider and native id with the ids the
+// read listed; (b) is a covered harness with no ready record; (c) is a
+// harness with no reader.
+func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	seat := func() RosterAgent {
+		return RosterAgent{RosterEntry: RosterEntry{
+			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+			PresenceSource: "notifier_live", PresenceStatus: "active",
+		}}
+	}
+	piReady := seat()
+	piReady.HasReadyRecord, piReady.ReadyProvider, piReady.ReadySessionID = true, usage.Pi, "pi-abc"
+	// The usage view: one pi account whose read listed pi-abc among its
+	// files, with no rows from it.
+	listed := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi, ListedIDs: []string{"pi-abc"}}}}
+	for _, tc := range []struct {
+		name  string
+		seat  RosterAgent
+		state string
+		u     *UsageView
+		want  string
+	}{
+		{"off", seat(), UsageOff, nil, "Usage reading is off."},
+		{"failed read", seat(), UsageUnverified, &UsageView{}, "The usage read failed in this snapshot."},
+		{"no usage at all", seat(), "", nil, "The usage read failed in this snapshot."},
+		{
+			"a: empty roster harness, ready record names pi, id listed with no rows", piReady, UsageOK, listed,
+			"Its session has no usage rows yet.",
+		},
+		{
+			"a: the file left every folder the board reads", func() RosterAgent {
+				a := piReady
+				a.ReadySessionID = "pi-gone"
+				return a
+			}(), UsageOK, listed,
+			"Its session file is not in a folder the board reads. Add the folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"b: covered harness, no ready record", func() RosterAgent {
+				a := seat()
+				a.Harness = usage.Pi
+				return a
+			}(), UsageOK, listed,
+			"No session of this seat was found in the folders the board reads. Add the folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"c: a harness with no reader", func() RosterAgent {
+				a := seat()
+				a.Harness = "gemini"
+				return a
+			}(), UsageOK, listed,
+			"The board has no usage reader for this harness.",
+		},
+	} {
+		st := newStation(&Model{UsageState: tc.state, Usage: tc.u}, tc.seat, false, now, cfg, now)
+		if st.State != StationNotMeasured {
+			t.Errorf("%s: state %q (%s), want not_measured", tc.name, st.State, st.StateWhy)
+			continue
+		}
+		if !strings.HasPrefix(st.StateWhy, tc.want) {
+			t.Errorf("%s: why %q, want prefix %q", tc.name, st.StateWhy, tc.want)
+		}
+	}
+}
+
+// P2-F and P2-G, round three: the seat's fixed start time is a fact, though
+// not work. A seat started 2 min ago with usage 5 h old and no wake reads
+// Quiet; the same seat started 40 min ago reads Off; and "Started" comes
+// from the identity record's observed time, never from the presence age a
+// wake refreshes.
+func TestStartIsAFactWithAFixedTime(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	base := func(started time.Time, measured bool) RosterAgent {
+		a := RosterAgent{RosterEntry: RosterEntry{
+			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+			PresenceStatus: "active", PresenceAgeSeconds: 30, StartedAt: started,
+		}}
+		if measured {
+			a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+		}
+		return a
+	}
+	// The ruling's own row: measured, no wake, usage 5 h old, started
+	// 2 min ago - Quiet, and the reason carries the started fact.
+	young := newStation(&Model{}, base(now.Add(-2*time.Minute), true), false, now, cfg, now)
+	if young.State != StationQuiet || !strings.Contains(young.StateWhy, "Started 2 min ago") {
+		t.Errorf("started 2 min ago: %q (%s), want quiet with a started fact", young.State, young.StateWhy)
+	}
+	// The same seat with its start 40 min ago reads Off, naming the start.
+	old := newStation(&Model{}, base(now.Add(-40*time.Minute), true), false, now, cfg, now)
+	if old.State != StationOff || !strings.Contains(old.StateWhy, "Started 40 min ago") {
+		t.Errorf("started 40 min ago: %q (%s), want off naming the started fact", old.State, old.StateWhy)
+	}
+	// The start is fixed: the same seat with a presence age that claims a
+	// fresh heartbeat still reads from StartedAt, not from presence.
+	refreshed := base(now.Add(-40*time.Minute), true)
+	refreshed.PresenceAgeSeconds = 0
+	st := newStation(&Model{}, refreshed, false, now, cfg, now)
+	if st.State != StationOff {
+		t.Errorf("refreshed presence: %q (%s), want off; a wake heartbeat must not revive the start", st.State, st.StateWhy)
+	}
+	// An unmeasured seat inside the window names the start; past it, no
+	// mail activity means the reason says so instead.
+	okView := &Model{UsageState: UsageOK, Usage: &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}}
+	youngUnmeasured := newStation(okView, base(now.Add(-2*time.Minute), false), false, now, cfg, now)
+	if youngUnmeasured.State != StationNotMeasured || !strings.Contains(youngUnmeasured.StateWhy, "Started 2 min ago, no work seen yet.") {
+		t.Errorf("young unmeasured: %q (%s)", youngUnmeasured.State, youngUnmeasured.StateWhy)
+	}
+	oldUnmeasured := newStation(okView, base(now.Add(-2*time.Hour), false), false, now, cfg, now)
+	if oldUnmeasured.State != StationOff || !strings.Contains(oldUnmeasured.StateWhy, "Started 2 h ago") {
+		t.Errorf("old unmeasured: %q (%s), want off naming the 2 h old start", oldUnmeasured.State, oldUnmeasured.StateWhy)
 	}
 }
