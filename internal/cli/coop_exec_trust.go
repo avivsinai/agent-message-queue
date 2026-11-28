@@ -234,17 +234,31 @@ func syncStartupDialogMarker(root, handle, binaryPath string, args []string, rec
 
 // A guarded alias may keep trust and update state in a different home.
 // Only its readiness hook can release this launch's startup hold.
-func syncAliasStartupDialog(root, handle, name string, args []string) error {
+func aliasStartupDialog(name string, args []string, noWake bool, mode string) (wakeDialogMarker, error) {
 	if !dialogGuardEnabled(name) {
-		return publishStartupDialogMarker(root, handle, wakeDialogMarker{}, false, "")
+		return wakeDialogMarker{}, nil
 	}
-	interactive := !printMode(args)
+	marker := wakeDialogMarker{Schema: 1, Harness: name}
+	if noWake {
+		return marker, nil
+	}
 	if name == harness.Codex {
-		interactive = !codexArgsNonInteractive(args)
+		if codexArgsNonInteractive(args) {
+			return marker, nil
+		}
+		// A shared daemon's prompt hook cannot release this process's hold.
+		if !codexAliasEmbedded(args) {
+			if mode == wakeInjectModeNone {
+				return marker, nil
+			}
+			return wakeDialogMarker{}, ActionRequiredError("the Codex alias has an installed dialog guard, but this launch does not prove the prompt hook will run under its TUI; select an embedded TUI with --no-daemon, or use coop exec --no-wake or --wake-inject-mode none")
+		}
+	} else if printMode(args) {
+		return marker, nil
 	}
-	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: name}
+	marker.Event = wakeDialogStartupEvent
 	bindStartupDialogLaunch(&marker)
-	return publishStartupDialogMarker(root, handle, marker, interactive, name)
+	return marker, nil
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness

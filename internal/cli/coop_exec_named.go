@@ -280,6 +280,13 @@ func codexLaunchArgs(args []string) (embedded, unknown, tui bool) {
 	return embedded, unknown, tui
 }
 
+// codexAliasEmbedded uses only the invocation. A renamed executable can
+// read a different home and reach a different daemon.
+func codexAliasEmbedded(args []string) bool {
+	embedded, unknown, tui := codexLaunchArgs(args)
+	return tui && !unknown && (embedded || codexlaunch.EmbeddedEnvironment())
+}
+
 // codexLaunchBackend reports where a Codex TUI started with args in wd runs
 // (codex-cli 0.160 tui/src/startup_orchestration.rs:176-540), with the
 // effective features for its directory. A Codex that reports no
@@ -351,8 +358,7 @@ func startCodexOnNamedDaemonThread(cmdName string, agentArgs []string, name stri
 	if launch.ProviderForExecutable(cmdName) != launch.CodexProvider {
 		// An alias can use the process-bound namer when the launch itself
 		// selects an embedded TUI. Its daemon and home have no AMQ binding.
-		embedded, unknown, tui := codexLaunchArgs(agentArgs)
-		if tui && !unknown && (embedded || codexlaunch.EmbeddedEnvironment()) {
+		if codexAliasEmbedded(agentArgs) {
 			return nil, false
 		}
 		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, cmdName, "the alias has no verified embedded naming target"))

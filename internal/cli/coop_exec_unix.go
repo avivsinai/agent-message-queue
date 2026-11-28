@@ -115,6 +115,7 @@ type coopExecRun struct {
 	// invocation identifies the worker. terminalFacts describes the outer program.
 	invocation    harness.Invocation
 	terminalFacts harness.Facts
+	aliasStartup  wakeDialogMarker
 	// rootID is the identity token of the directory whose mailbox
 	// provisionRoot proved, read from that opened directory, never from a
 	// later lookup of the path; "" (unreadable) matches no directory. The
@@ -631,7 +632,12 @@ func (c *coopExecRun) classifyHarness() error {
 		if c.invocation.Wrapper == "" {
 			c.terminalFacts = harness.Lookup(c.invocation.Harness)
 		}
-		return writeStderr("%s runs as harness %s (user alias)\n", c.invocation.UserAlias, c.invocation.Harness)
+		if err := writeStderr("%s runs as harness %s (user alias)\n", c.invocation.UserAlias, c.invocation.Harness); err != nil {
+			return err
+		}
+		var err error
+		c.aliasStartup, err = aliasStartupDialog(c.terminalFacts.Name, c.agentArgs, *c.noWakeFlag, c.wakeInjectMode)
+		return err
 	}
 	return nil
 }
@@ -1061,7 +1067,7 @@ func (c *coopExecRun) execAgent() error {
 				// prompt off. Clear any marker an earlier launch left.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
 			case c.invocation.UserAlias != "" && c.invocation.Wrapper == "":
-				return syncAliasStartupDialog(c.root, c.agentHandle, c.terminalFacts.Name, c.agentArgs)
+				return publishStartupDialogMarker(c.root, c.agentHandle, c.aliasStartup, c.aliasStartup.Event != "", c.aliasStartup.Harness)
 			case agyRelay:
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
 			}
@@ -1083,7 +1089,7 @@ func (c *coopExecRun) execAgent() error {
 		}
 	}
 	if startNamer != nil {
-		if !c.wakeOwned && c.invocation.UserAlias != "" && c.terminalFacts.Name == harness.Cursor && dialogGuardEnabled(harness.Cursor) {
+		if !c.wakeOwned && c.aliasStartup.Harness == harness.Cursor {
 			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "this launch owns no wake to guard startup input"))
 		} else {
 			startNamer(c.root, c.agentHandle)
