@@ -15,11 +15,11 @@ import (
 // or a message outside the window is not a record row.
 func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","undo":"change the setting back"}}`), &record.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","undo":"change the setting back","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
 	outside := requestMessage("old", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-25*time.Hour))
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}`), &outside.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &outside.Context); err != nil {
 		t.Fatal(err)
 	}
 	s := requestSnapshot(record, outside)
@@ -69,7 +69,7 @@ func TestDecidedWindowConfigurable(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DecidedWindow = time.Hour
 	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}`), &record.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
 	m := requestSnapshot(record).Project(cfg, requestNow, "test")
@@ -82,7 +82,7 @@ func TestDecidedWindowConfigurable(t *testing.T) {
 // waiting items and the mail lines.
 func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","undo":"change the setting back"}}`), &record.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","undo":"change the setting back","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
 	m := requestSnapshot(record).Project(DefaultConfig(), requestNow, "test")
@@ -103,7 +103,7 @@ func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 func TestInboxDecidedOnlyListsRecordsForTheOwner(t *testing.T) {
 	mk := func(id, from string, to []string) Message {
 		m := requestMessage(id, "decision", "p2p/lead__user", from, to, "s1", requestNow.Add(-2*time.Hour))
-		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}`), &m.Context); err != nil {
+		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &m.Context); err != nil {
 			t.Fatal(err)
 		}
 		return m
@@ -223,5 +223,64 @@ func TestHTMLInboxDecidedDisclosureHoldsRemainingRows(t *testing.T) {
 		if !strings.Contains(html, fmt.Sprintf("subject rec%d", i)) {
 			t.Errorf("page lacks row rec%d", i)
 		}
+	}
+}
+
+// The board treats a message whose decision block is not valid as one that
+// never decided: a stored record with a reply-by (a timer) or a normal
+// priority is ordinary unread mail, never a Decided row.
+func TestDecidedRecordsRefuseEnvelopeDisagreement(t *testing.T) {
+	for _, tc := range []struct{ name, patch string }{
+		{"normal priority", `{"priority":"normal"}`},
+		{"a reply-by", `{"reply_by":"2026-11-28T18:00:00Z"}`},
+		{"wake delivery", `{"notify":"wake"}`},
+		{"repeated context key", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+			raw := `{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`
+			if tc.patch != "" {
+				if err := json.Unmarshal([]byte(tc.patch), &record); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				record.ContextError = "context.decision.decided"
+			}
+			if err := json.Unmarshal([]byte(raw), &record.Context); err != nil {
+				t.Fatal(err)
+			}
+			m := requestSnapshot(record).Project(DefaultConfig(), requestNow, "test")
+			if len(m.Inbox.Decided) != 0 {
+				t.Fatalf("decided records = %d, want none", len(m.Inbox.Decided))
+			}
+		})
+	}
+}
+
+// A question whose decision block fails the envelope keeps its item with the
+// title, sender and Read action, but no option buttons, no recommended mark,
+// no blocking flag, and one line that says why and points at the thread.
+func TestInboxNotValidDecisionKeepsItemWithoutOptions(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"door":"one-way","blocking":true,"decided":"A"}}`), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %d, want 1", len(m.Inbox.Items))
+	}
+	it := m.Inbox.Items[0]
+	if len(it.Options) != 0 || it.Blocking || it.Recommended != "" {
+		t.Fatalf("item kept the decision: options %v blocking %v recommended %q", it.Options, it.Blocking, it.Recommended)
+	}
+	if it.NoAnswer == "" || !strings.Contains(it.NoAnswer, "not valid") {
+		t.Fatalf("no answer = %q, want the not-valid line", it.NoAnswer)
+	}
+	var text strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "not valid") || !strings.Contains(text.String(), "Answer in the thread") {
+		t.Errorf("text lacks the not-valid line:\n%s", text.String())
 	}
 }

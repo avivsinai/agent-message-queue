@@ -32,6 +32,8 @@ type answerFixture struct {
 	// package directory, which sits below a checkout with an .amqrc.
 	projectDir string
 	run        func(...string) []byte
+	env        board.Env
+	store      board.Store
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -43,11 +45,7 @@ func buildAnswerCLI(t *testing.T) string {
 	return exe
 }
 
-func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture {
-	return newAnswerFixtureMode(t, exe, replyStartedURL, false)
-}
-
-func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool) *answerFixture {
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -96,12 +94,21 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	f.opener = sent.ID
 	f.projectDir = dir
+	for _, opt := range opts {
+		opt(f)
+	}
 	f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.env, f.store = pinned, store
 	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state0, err := store.ReadContext(ctx)
+	_ = state0
+	if err != nil {
 		t.Fatal(err)
 	}
 	state, err := store.ReadContext(ctx)
@@ -109,6 +116,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		t.Fatal(err)
 	}
 	store.ProjectID = state.ProjectID
+	f.store.ProjectID = state.ProjectID
 	history, messages, blobs := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
@@ -137,6 +145,33 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
 	t.Helper()
 	return newAnswerFixtureMode(t, exe, "", true)
+}
+
+// newAnswerFixture builds the fixture, letting a test edit the mailboxes
+// after the opener is sent and before the board first reads them.
+func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
+	t.Helper()
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false, opts...)
+}
+
+// resync re-reads the mailboxes into the store, as a live board's sync pass
+// does, so a test can change a message file after the fixture published.
+func (f *answerFixture) resync(t *testing.T) {
+	t.Helper()
+	history, messages, blobs := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
+	if history.Status != board.StatusOK {
+		t.Fatalf("history: %s", history.Detail)
+	}
+	acquisition := board.Acquisition{Input: board.Input{Dir: f.model.Dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, Evidence: blobs}
+	acquisition.ProjectID = f.store.ProjectID
+	if err := f.store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -316,4 +351,57 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 	}
 	value, _ := json.Marshal(filepath.Join(f.model.Dir, ".agent-mail") + "#" + entries[0].ID)
 	return string(value[1 : len(value)-1])
+}
+
+// A stale page cannot answer a message that is no longer valid: the served
+// route resolves the opener's decision block through the same reader the
+// page used. Here the question's block arrives already a one-way door
+// without blocking — the kind of block a stale page was written before —
+// so the page keeps the item without options and the answer is refused
+// with nothing sent.
+func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	patched := 0
+	f := newAnswerFixture(t, exe, "", func(f *answerFixture) {
+		// The opener's copies live under the project's agent-mail root;
+		// make its question a one-way door before the board reads.
+		filepath.WalkDir(f.projectDir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+				return nil
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil || !strings.Contains(string(raw), f.opener) {
+				return nil
+			}
+			// The message file holds the context as one formatted JSON
+			// block; its option label is the first thing to edit.
+			next := strings.Replace(string(raw), `"label": "Today"`, `"door": "one-way", "label": "Today"`, 1)
+			if next == string(raw) {
+				return nil
+			}
+			if err := os.WriteFile(p, []byte(next), 0600); err != nil {
+				return err
+			}
+			patched++
+			return nil
+		})
+	})
+	if patched == 0 {
+		t.Fatal("patched no message file")
+	}
+	m := f.model
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].NoAnswer == "" {
+		t.Fatalf("board did not mark the question: items %+v", m.Inbox.Items)
+	}
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	var result board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || !strings.Contains(result.Reason, "not valid") {
+		t.Fatalf("HTTP %d reason %q, want the not-valid refusal", w.Code, result.Reason)
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("refused answer still delivered %d replies", got)
+	}
 }

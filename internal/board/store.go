@@ -155,6 +155,9 @@ type Message struct {
 	ReplyProject string         `json:"reply_project,omitempty"`
 	FromProject  string         `json:"from_project,omitempty"`
 	Context      map[string]any `json:"context,omitempty"`
+	// Notify is the message's delivery intent, wake or passive; empty is
+	// the wake default.
+	Notify string `json:"notify,omitempty"`
 	// ContextError records the first repeated context key the message's raw
 	// frontmatter held, empty when none; see thread.Entry.ContextError.
 	ContextError string `json:"context_error,omitempty"`
@@ -1609,10 +1612,21 @@ func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessio
 	return actions
 }
 
+// CheckDecisionUsable reports why the owner cannot answer or overrule m:
+// its decision block does not parse, disagrees with the message's envelope,
+// or carries a repeated context key. Empty when the block is usable.
+func CheckDecisionUsable(m Message) string {
+	_, ok, why := readDecision(m)
+	if ok {
+		return ""
+	}
+	return why
+}
+
 // MessageFromEntry preserves the complete exported source facts. Root/session
 // scope belongs to acquisition; the content itself remains immutable.
 func MessageFromEntry(base, root, session string, entry thread.Entry, hash string) Message {
-	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
+	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Notify: entry.Notify, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
 }
 
 func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
@@ -1658,6 +1672,10 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
 		// A snapshot written before the projection carried news_by has none.
 		if metadata.NewsBy == "" {
 			expectedMetadata.NewsBy = ""
+		}
+		// A snapshot written before the projection carried notify has none.
+		if metadata.Notify == "" {
+			expectedMetadata.Notify = ""
 		}
 		a, _ := json.Marshal(metadata)
 		b, _ := json.Marshal(expectedMetadata)

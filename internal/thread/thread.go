@@ -30,6 +30,9 @@ type Entry struct {
 	ReplyBy      string         `json:"reply_by,omitempty"`
 	NewsBy       string         `json:"news_by,omitempty"`
 	Context      map[string]any `json:"context,omitempty"`
+	// Notify is the message's delivery intent, wake or passive; empty is
+	// the wake default.
+	Notify string `json:"notify,omitempty"`
 	// ContextError records the first repeated context key the message's raw
 	// frontmatter held, empty when none; the read that decoded the header
 	// from file bytes recorded it. Additive JSON: older readers ignore it.
@@ -81,6 +84,7 @@ func EntryFromHeader(header format.Header) Entry {
 		ReplyProject: header.ReplyProject,
 		FromProject:  header.FromProject,
 		Context:      header.Context,
+		Notify:       header.Notify,
 		ContextError: header.ContextError,
 		ReplyBy:      header.ReplyBy,
 		NewsBy:       header.NewsBy,

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -160,13 +161,16 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 			it.ReplyBy = &due
 		}
 		var labels []string
-		if d, ok, err := format.ParseDecision(message.Context); ok && err == nil {
+		if d, ok, why := readDecision(message); ok {
 			it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
 			for _, o := range d.Options {
 				it.Options = append(it.Options, OwnerOption(o))
 				labels = append(labels, o.Label)
 			}
+		} else if why != "" {
+			it.NoAnswer = "its decision block is not valid: " + why + ". Answer in the thread."
 		}
+		notValid := it.NoAnswer != ""
 		if a.answer != nil {
 			root := sessionPaths[a.answer.OwnerSession]
 			if root == "" {
@@ -177,12 +181,16 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 					}
 				}
 			}
-			it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
-			if a.Owner.Project != "" {
-				it.question = nil
-			}
 			if read, ok := ShowThread(root, a.answer.Thread); ok {
 				it.Read = &read
+			}
+			// A not-valid decision block leaves no answer to click: the
+			// owner reads the thread and answers there.
+			if !notValid {
+				it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
+				if a.Owner.Project != "" {
+					it.question = nil
+				}
 			}
 		}
 		inbox.Items = append(inbox.Items, it)
@@ -247,6 +255,51 @@ func foldOldMail(inbox *Inbox, cfg Config) {
 	inbox.OldMail = &om
 }
 
+// readDecision is the one reader of a message's decision block, used by the
+// item options, the decided rows, and the resolution of a submitted answer
+// or overrule: a stale page cannot answer a message that is no longer
+// valid. ok is false, and why names the reason in one short sentence, when
+// the stored fact says the raw context repeated a key, the block does not
+// parse, the task_ref is malformed, or the block disagrees with its
+// message's envelope.
+func readDecision(m Message) (d format.Decision, ok bool, why string) {
+	if m.ContextError != "" {
+		return format.Decision{}, false, "the message's context repeats the key " + m.ContextError
+	}
+	d, present, err := format.ParseDecision(m.Context)
+	if err != nil {
+		return format.Decision{}, false, err.Error()
+	}
+	if !present {
+		return format.Decision{}, false, ""
+	}
+	if _, _, err := format.ParseTaskRef(m.Context); err != nil {
+		return format.Decision{}, false, err.Error()
+	}
+	envelope := format.DecisionEnvelope{
+		Kind:     m.Kind,
+		Opens:    thread.OpensObligation(m.Kind, m.Labels),
+		Priority: m.Priority,
+		Notify:   m.Notify,
+		Timers:   m.ReplyBy != "" || m.NewsBy != "",
+	}
+	if err := d.CheckEnvelope(envelope); err != nil {
+		return format.Decision{}, false, sentenceFromError(err.Error())
+	}
+	return d, true, ""
+}
+
+// sentenceFromError lower-cases the leading code letter of a refusal so it
+// reads as one sentence after "Its decision block is not valid: ".
+func sentenceFromError(s string) string {
+	if s == "" {
+		return s
+	}
+	r := []rune(s)
+	r[0] = unicode.ToLower(r[0])
+	return string(r)
+}
+
 // decidedRecords collects the decision records inside the window, newest
 // first. A record is a message of kind decision whose context.decision
 // carries the option taken; an agent cannot decide a one-way door, so every
@@ -271,8 +324,8 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 		if err != nil || created.Before(cutoff) {
 			continue
 		}
-		d, ok, err := format.ParseDecision(m.Context)
-		if !ok || err != nil || d.Decided == "" || d.IsOneWayDoor() {
+		d, ok, _ := readDecision(m)
+		if !ok || d.Decided == "" || d.IsOneWayDoor() {
 			continue
 		}
 		rec := DecidedRecord{
