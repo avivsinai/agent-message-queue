@@ -320,7 +320,7 @@ func TestRunCoopNamedTUIWithCreatedChatIDWaitsForTheRecordToAppear(t *testing.T)
 	reader := &fakeCoopNamedStoreReader{names: []string{"", "session1/cursor"}}
 	reader.locateErr = errors.New("the scan path must not run when an id is held")
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", "cursor", "/tmp/project", time.Now(), nil, id)
 	})
 	if err != nil || !injected || !strings.Contains(stderr, "named session1/cursor") {
 		t.Fatalf("created-chat wait: err=%v injected=%v stderr=%q", err, injected, stderr)
@@ -344,7 +344,7 @@ func TestRunCoopNamedTUIWithCreatedChatIDWarnsWhenTheRecordNeverAppears(t *testi
 	}
 
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(&fakeCoopNamedStoreReader{}, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+		return runCoopNamedTUI(&fakeCoopNamedStoreReader{}, "session1/cursor", "cursor-agent", "cursor", "/tmp/project", time.Now(), nil, id)
 	})
 	if err != nil || !strings.Contains(stderr, "Cursor did not open chat "+id+" (is a workspace trust prompt open?)") {
 		t.Fatalf("never-appears: err=%v stderr=%q", err, stderr)
@@ -380,7 +380,7 @@ func TestRunCoopNamedTUIWithCreatedChatIDNamesTwoRecordsCarryingTheID(t *testing
 	}
 
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(&fakeCoopNamedStoreReader{}, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+		return runCoopNamedTUI(&fakeCoopNamedStoreReader{}, "session1/cursor", "cursor-agent", "cursor", "/tmp/project", time.Now(), nil, id)
 	})
 	if err != nil || !strings.Contains(stderr, "two Cursor chat records carry id "+id) {
 		t.Fatalf("ambiguous id: err=%v stderr=%q", err, stderr)
@@ -410,7 +410,7 @@ func TestRunCoopNamedTUIWithCreatedChatIDKeepsAnAlreadyTitledChat(t *testing.T) 
 	}
 
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", "cursor", "/tmp/project", time.Now(), nil, id)
 	})
 	if err != nil || stderr != "" {
 		t.Fatalf("already-titled: err=%v stderr=%q; want a quiet return", err, stderr)

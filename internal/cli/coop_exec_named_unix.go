@@ -192,7 +192,7 @@ func runCoopNamedInject(args []string) error {
 	}
 	var createdChatID string
 	if id := strings.TrimSpace(*createdChatIDFlag); id != "" {
-		if binaryBase != launch.CursorProvider {
+		if facts.Name != harness.Cursor {
 			return UsageError("--created-chat-id is a Cursor launch argument")
 		}
 		createdChatID = id

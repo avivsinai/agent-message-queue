@@ -72,7 +72,7 @@ func TestCoopExecCursorCreateChatFailureLeavesTheCallerArgv(t *testing.T) {
 	var injectCalls int
 	oldInjector := startCoopNamedTUIInjector
 	t.Cleanup(func() { startCoopNamedTUIInjector = oldInjector })
-	startCoopNamedTUIInjector = func(string, string, string, string, time.Time, string) error {
+	startCoopNamedTUIInjector = func(string, string, string, string, string, time.Time, string) error {
 		injectCalls++
 		return nil
 	}
@@ -128,7 +128,7 @@ func TestCoopExecCreatedChatNamesThroughTheSidecar(t *testing.T) {
 	var gotCreatedChatID string
 	oldInjector := startCoopNamedTUIInjector
 	t.Cleanup(func() { startCoopNamedTUIInjector = oldInjector })
-	startCoopNamedTUIInjector = func(_, _, _, _ string, _ time.Time, createdChatID string) error {
+	startCoopNamedTUIInjector = func(_, _, _, _, _ string, _ time.Time, createdChatID string) error {
 		injectCalls++
 		gotCreatedChatID = createdChatID
 		return nil
@@ -185,7 +185,7 @@ func TestCoopExecNamingOffCreatesNoCursorChat(t *testing.T) {
 	var injectCalls int
 	oldInjector := startCoopNamedTUIInjector
 	t.Cleanup(func() { startCoopNamedTUIInjector = oldInjector })
-	startCoopNamedTUIInjector = func(string, string, string, string, time.Time, string) error {
+	startCoopNamedTUIInjector = func(string, string, string, string, string, time.Time, string) error {
 		injectCalls++
 		return nil
 	}
@@ -236,5 +236,21 @@ func TestCursorCreateChatBoundEndsAHoldingGrandchild(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("create-chat took %s, want the 200 ms bound", elapsed)
+	}
+}
+
+// A user alias that renames a program is no proof that the program has
+// create-chat: chat creation is keyed on the real Cursor CLI basename,
+// never on an alias that maps to the cursor harness.
+func TestCursorCreatedChatForNamingSkipsAnAliasedCursor(t *testing.T) {
+	oldRun := cursorCreateChatRun
+	t.Cleanup(func() { cursorCreateChatRun = oldRun })
+	cursorCreateChatRun = func(string, []string, string, time.Duration) (string, error) {
+		t.Fatal("create-chat ran for an aliased cursor")
+		return "", nil
+	}
+	id, created, reason := cursorCreateChatForNaming("my-cursor-alias", nil, t.TempDir(), []string{})
+	if created || id != "" || reason != "" {
+		t.Fatalf("aliased cursor: id=%q created=%v reason=%q; want no chat and no line", id, created, reason)
 	}
 }
