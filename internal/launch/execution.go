@@ -248,6 +248,14 @@ func (ticket ExecutionTicket) Validate() error {
 		if _, err := strconv.ParseUint(a.ExitedAt, 10, 64); err != nil {
 			return fmt.Errorf("invalid retained pane exit time")
 		}
+		if a.Neighbors == nil {
+			return fmt.Errorf("tmux recovery attempt lacks its neighbor snapshot")
+		}
+		for handle, digest := range a.Neighbors {
+			if handle == ticket.Handle || fsq.ValidateHandle(handle) != nil || !validDigest(digest) {
+				return fmt.Errorf("invalid neighbor in tmux recovery attempt")
+			}
+		}
 		if err := a.Previous.validate(); err != nil {
 			return err
 		}

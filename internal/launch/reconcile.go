@@ -60,7 +60,7 @@ type ReconcileRequest struct {
 	Adapters             map[string]HarnessAdapter
 	TrustStore           *TrustStore
 	TrustAuthorityDigest string
-	CheckSeatRuntime     func(ticket ExecutionTicket, exited bool) (string, error)
+	CheckSeatRuntime     func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
 	ConfirmTrust         ConfirmTrustFunc
 	ConfirmRebind        ConfirmRebindFunc
 	Fresh                bool

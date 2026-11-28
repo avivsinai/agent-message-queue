@@ -198,7 +198,9 @@ On explicit `amq launch`, AMQ can resume one retained dead pane when the layout,
 saved ID, former process, and wake ownership agree. Pi supplies its running ID
 through the Pi bridge. Claude Code supplies it through its process session
 record. Each live neighbor must still own its pane, conversation and wake.
-An unconfirmed wake, a live shell, or an adapter without running-session evidence
+Only the replacement reports its running session ID. The attempt records each
+neighbor’s exec, saved conversation, generation and wake for comparison on retry.
+An unconfirmed wake, a live shell, or a replacement adapter without running-session evidence
 returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
 its seat. Linux requires a live wake in the exec’s process tree or, for a dead
 seat, an absent wake lock.

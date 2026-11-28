@@ -13,14 +13,15 @@ import (
 
 // checkManagedSeatRuntime joins the wake and provider's independent reports
 // to the exact exec. A launch record alone describes the requested session.
-func checkManagedSeatRuntime(ticket launch.ExecutionTicket, exited bool) (string, error) {
-	if ticket.Provider != launch.PiProvider && ticket.Provider != launch.ClaudeProvider {
+func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+	replacement := state != launch.SeatLiveNeighbor
+	if replacement && ticket.Provider != launch.PiProvider && ticket.Provider != launch.ClaudeProvider {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
 	exec := ticket.TmuxPane.Exec
 	observation := inspectWakeLock(root, handle)
-	if exited && !observation.Exists && observation.Status == wakeLockMissing {
+	if state == launch.SeatExited && !observation.Exists && observation.Status == wakeLockMissing {
 		return "", nil
 	}
 	lock := observation.Lock
@@ -31,7 +32,7 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, exited bool) (string
 	if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
 		return "", fmt.Errorf("wake owner does not match the recorded exec; inspect amq wake check --me %s", handle)
 	}
-	if exited {
+	if state == launch.SeatExited {
 		if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
 			return "", nil
 		}
@@ -42,6 +43,12 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, exited bool) (string
 	}
 	if runtime.GOOS == "linux" && !launch.ProcessRunsUnder(lock.PID, exec) {
 		return "", fmt.Errorf("wake process cannot be tied to the exec in this PID namespace")
+	}
+	// A neighbor supplies its original process, record and wake. Only the
+	// replaced process must establish that it resumed the requested ID.
+	wake := fmt.Sprintf("%s/%d/%s", lock.Generation, lock.PID, lock.ProcessStart)
+	if !replacement {
+		return wake, nil
 	}
 	var id string
 	switch ticket.Provider {
@@ -62,5 +69,5 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, exited bool) (string
 	if id == "" || id != ticket.ConversationID {
 		return "", fmt.Errorf("running provider has not confirmed saved conversation %s", ticket.ConversationID)
 	}
-	return lock.Generation, nil
+	return wake, nil
 }

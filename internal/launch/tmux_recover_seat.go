@@ -11,14 +11,25 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+// SeatRuntimeState selects the independent evidence needed from the wake
+// and provider. A neighbor never needs to report a new conversation.
+type SeatRuntimeState int
+
+const (
+	SeatLiveNeighbor SeatRuntimeState = iota
+	SeatExited
+	SeatReplacement
+)
+
 // TmuxSeatAttempt is persisted with the replacement ticket before contacting
 // tmux. The old pane marker is consumed before respawn. If dispatch stops
 // between those operations the result is uncertain and cannot be retried.
 type TmuxSeatAttempt struct {
-	PreviousGeneration string          `json:"previous_generation"`
-	Previous           TmuxSeatProcess `json:"previous"`
-	ExitedAt           string          `json:"exited_at"`
-	Authority          string          `json:"authority"`
+	PreviousGeneration string            `json:"previous_generation"`
+	Previous           TmuxSeatProcess   `json:"previous"`
+	ExitedAt           string            `json:"exited_at"`
+	Neighbors          map[string]string `json:"neighbors"`
+	Authority          string            `json:"authority"`
 }
 
 type retainedSeat struct {
@@ -28,7 +39,7 @@ type retainedSeat struct {
 	view   tmuxSeatView
 }
 
-func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, agent plannedAgent, pane string) (retainedSeat, error) {
+func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, agent plannedAgent, pane, replacement string) (retainedSeat, error) {
 	seat := retainedSeat{agent: agent}
 	if agent.write || pane == "" {
 		return seat, fmt.Errorf("missing bound pane or saved conversation")
@@ -50,7 +61,7 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 		return seat, fmt.Errorf("managed exec evidence for this project and session is missing")
 	}
 	record, err := LoadConversation(r.Root, t.Handle)
-	if err != nil || record.State != CaptureReady || record.Identity.ID != t.ConversationID || record.Identity.Provider != t.Provider || record.Identity.ID != agent.plan.ConversationID || !reflect.DeepEqual(record, agent.record) {
+	if err != nil || record.State != CaptureReady || !ticketNamesConversation(t, record) || record.Identity.Provider != t.Provider || record.Identity.ID != agent.plan.ConversationID || !reflect.DeepEqual(record, agent.record) {
 		return seat, fmt.Errorf("saved conversation differs from the authorized resume")
 	}
 	v, err := b.seatView(r.Context, pane)
@@ -90,8 +101,32 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	if r.CheckSeatRuntime == nil {
 		return seat, fmt.Errorf("wake and runtime identity inspection unavailable")
 	}
-	seat.wake, err = r.CheckSeatRuntime(observed, v.dead)
+	state := SeatLiveNeighbor
+	if v.dead {
+		state = SeatExited
+	} else if t.RecoveryAttempt != nil || t.Handle == replacement {
+		state = SeatReplacement
+	}
+	seat.wake, err = r.CheckSeatRuntime(observed, state)
 	return seat, err
+}
+
+// Post-spawn capture writes the observed ID to the conversation record.
+// A fresh capture ticket still has the empty ID sent to the provider.
+func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
+	if t.ConversationID != "" {
+		return t.ConversationID == r.Identity.ID
+	}
+	return t.Mode == AdapterModeCapture && !t.PreSpawnAcquire && t.State == ExecutionSpawnAttempted && t.LaunchNonce == r.LaunchNonce && t.TmuxPane != nil && t.ProviderProcess != nil && sameProcessHolder(t.TmuxPane.Exec, *t.ProviderProcess)
+}
+
+func (s retainedSeat) neighborDigest() (string, error) {
+	return digestCanonical(struct {
+		Pane         *TmuxSeatProcess
+		Generation   string
+		Conversation ConversationRecord
+		Wake         string
+	}{s.ticket.TmuxPane, s.ticket.LaunchNonce, s.agent.record, s.wake})
 }
 
 func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, binding BindingRecord, result *ReconcileResult) (bool, error) {
@@ -109,7 +144,7 @@ func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents
 	seats := make([]retainedSeat, 0, len(agents))
 	var target *retainedSeat
 	for _, agent := range agents {
-		seat, err := b.inspectSeat(r, binding, agent, byHandle[agent.plan.Handle])
+		seat, err := b.inspectSeat(r, binding, agent, byHandle[agent.plan.Handle], "")
 		if err != nil {
 			return false, fmt.Errorf("seat %s: %w", agent.plan.Handle, err)
 		}
@@ -140,7 +175,26 @@ func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents
 func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, seats []retainedSeat, binding BindingRecord, s retainedSeat, authority string) error {
 	t, v := s.ticket, s.view
 	plan := s.agent.plan
+	neighbors := make(map[string]string, len(seats)-1)
+	for _, neighbor := range seats {
+		if neighbor.ticket.Handle == t.Handle {
+			continue
+		}
+		digest, err := neighbor.neighborDigest()
+		if err != nil {
+			return err
+		}
+		neighbors[neighbor.ticket.Handle] = digest
+	}
 	if a := t.RecoveryAttempt; a != nil {
+		for handle, digest := range neighbors {
+			if a.Neighbors[handle] != digest {
+				return fmt.Errorf("seat %s changed since recovery was recorded", handle)
+			}
+		}
+		if len(a.Neighbors) != len(neighbors) {
+			return fmt.Errorf("neighbor roster changed since recovery was recorded")
+		}
 		if a.Authority != authority {
 			return fmt.Errorf("outstanding attempt differs from the authorized resume")
 		}
@@ -150,7 +204,7 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, seats []reta
 	}
 	if v.dead {
 		if t.RecoveryAttempt == nil {
-			attempt := &TmuxSeatAttempt{PreviousGeneration: t.LaunchNonce, Previous: *t.TmuxPane, ExitedAt: v.deadTime, Authority: authority}
+			attempt := &TmuxSeatAttempt{PreviousGeneration: t.LaunchNonce, Previous: *t.TmuxPane, ExitedAt: v.deadTime, Authority: authority, Neighbors: neighbors}
 			if err := writeTicketsForAttempt(r, lease, []plannedAgent{s.agent}, r.AMQPath, LauncherTMux, binding.Profile, attempt); err != nil {
 				return err
 			}
@@ -169,7 +223,7 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, seats []reta
 	waitRequest := r
 	waitRequest.Context = ctx
 	for {
-		live, err := b.inspectSeat(waitRequest, binding, s.agent, v.pane)
+		live, err := b.inspectSeat(waitRequest, binding, s.agent, v.pane, t.Handle)
 		if err == nil && !live.view.dead && live.ticket.LaunchNonce == plan.LaunchNonce {
 			break
 		}
@@ -199,7 +253,7 @@ func (b *TmuxBackend) finishSeat(r ReconcileRequest, lease *Lease, binding Bindi
 	}
 	var completed ExecutionTicket
 	for _, before := range seats {
-		after, err := b.inspectSeat(r, binding, before.agent, before.view.pane)
+		after, err := b.inspectSeat(r, binding, before.agent, before.view.pane, s.ticket.Handle)
 		if err != nil {
 			return fmt.Errorf("seat %s: %w", before.ticket.Handle, err)
 		}

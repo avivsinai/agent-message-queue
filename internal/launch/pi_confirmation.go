@@ -83,7 +83,7 @@ func ConfirmPiSession(root *fsq.DeliveryRoot, handle, nonce string, owner Holder
 	if t.State == ExecutionPending || t.State == ExecutionSpawnAttempted {
 		return false, nil
 	}
-	if t.State != ExecutionAcknowledged || t.ProviderProcess == nil || !samePiProcess(owner, *t.ProviderProcess) {
+	if t.State != ExecutionAcknowledged || t.ProviderProcess == nil || !sameProcessHolder(owner, *t.ProviderProcess) {
 		return true, nil
 	}
 	r, err := LoadConversation(root, handle)
@@ -172,8 +172,4 @@ func piObservationStart(r ConversationRecord, t ExecutionTicket) (time.Time, boo
 		}
 	}
 	return time.Time{}, false
-}
-
-func samePiProcess(a, b HolderIdentity) bool {
-	return a.PID == b.PID && a.PIDNamespace == b.PIDNamespace && a.ProcessStart != "" && a.ProcessStart == b.ProcessStart && CompareBootID(a.BootID, b.BootID) == BootIDMatch
 }
