@@ -150,7 +150,7 @@ func TestStationNoteUsesItsOwnTimestamp(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	for _, row := range []struct{ name, at, want string }{
 		{"old note", now.Add(-2 * time.Hour).Format(time.RFC3339), ""},
-		{"young note", now.Add(-5 * time.Minute).Format(time.RFC3339), "waiting (5m ago)"},
+		{"young note", now.Add(-5 * time.Minute).Format(time.RFC3339), "waiting (5 min ago)"},
 		{"legacy record", "", "waiting (age unknown)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

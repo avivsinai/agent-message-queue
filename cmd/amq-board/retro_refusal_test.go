@@ -29,7 +29,7 @@ func TestRetroRefusesTheSameOldSnapshot(t *testing.T) {
 	if code != exitGeneral {
 		t.Fatalf("retro exit=%d want 1", code)
 	}
-	if string(got) != "amq-board retro: the board snapshot is 40h old; run amq-board sync first\n" {
+	if string(got) != "amq-board retro: the board snapshot is 40 h old; run amq-board sync first\n" {
 		t.Fatalf("stderr=%q", got)
 	}
 }

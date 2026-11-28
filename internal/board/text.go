@@ -783,13 +783,13 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 func age(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "<1m"
+		return "<1 min"
 	case d < time.Hour:
-		return strconv.Itoa(int(d/time.Minute)) + "m"
+		return strconv.Itoa(int(d/time.Minute)) + " min"
 	case d < 48*time.Hour:
-		return strconv.Itoa(int(d/time.Hour)) + "h"
+		return strconv.Itoa(int(d/time.Hour)) + " h"
 	}
-	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	return strconv.Itoa(int(d/(24*time.Hour))) + " d"
 }
 
 // SentenceLimit bounds a one-sentence summary in runes.
