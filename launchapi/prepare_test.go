@@ -77,7 +77,7 @@ func TestPrepareIsZeroWriteAndDeterministic(t *testing.T) {
 		t.Fatalf("distinct digest contract collapsed: %#v", first)
 	}
 	command := first.Preview.Participants[0].Command
-	if command == nil || !slices.Contains(command.Argv, "${launch_nonce}") || slices.Contains(command.Argv, prepareTestPlaceholderUUID) {
+	if command == nil || !slices.Contains(command.Argv, "${conversation_id}") || slices.Contains(command.Argv, prepareTestPlaceholderUUID) {
 		t.Fatalf("public command leaked runtime identity or omitted placeholder: %#v", command)
 	}
 	if command.Cwd != fixture.siblingCwd {

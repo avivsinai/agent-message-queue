@@ -15,17 +15,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 const (
 	coopNamedStoreClockSlack     = 2 * time.Second
 	coopNamedTUIReadbackInterval = 500 * time.Millisecond
+	cursorCreatedChatWaitTimeout = 30 * time.Second
 )
 
 var (
 	coopNamedTUIReadbackTimeout = 5 * time.Second
 	coopNamedReadbackSleep      = time.Sleep
+	// Injectable so no test waits in real time.
+	cursorCreatedChatWaitPolls = 60
 )
 
 type coopNamedStoreCandidate struct {
@@ -39,9 +42,9 @@ type coopNamedStoreReader interface {
 	readName(candidate coopNamedStoreCandidate) (string, error)
 }
 
-func coopNamedStoreReaderFor(binary string) (coopNamedStoreReader, bool) {
-	switch launch.ProviderForExecutable(binary) {
-	case launch.CursorProvider:
+func coopNamedStoreReaderFor(harnessName string) (coopNamedStoreReader, bool) {
+	switch harnessName {
+	case harness.Cursor:
 		return cursorNamedStoreReader{}, true
 	default:
 		return nil, false
@@ -151,6 +154,56 @@ func (cursorNamedStoreReader) readName(candidate coopNamedStoreCandidate) (strin
 		return "", fmt.Errorf("decode Cursor metadata %q: %w", candidate.storePath, err)
 	}
 	return meta.Title, nil
+}
+
+// cursorCreatedChatLookup is what one poll of the store found for the id.
+type cursorCreatedChatLookup struct {
+	metaPath string
+	// ambiguous is true when two chat directories carry the id: the wait
+	// cannot pick one and nothing is typed.
+	ambiguous bool
+}
+
+// cursorWaitForCreatedChat waits for exactly <store>/*/<id>/meta.json — the
+// record the CLI itself writes when it opens the chat coop exec created —
+// polling every coopNamedTUIReadbackInterval for at most 30 s. One glob on
+// the id: no walk of other chats, and the record's cwd is not compared, the
+// id is the binding.
+func cursorWaitForCreatedChat(id string) (coopNamedStoreCandidate, cursorCreatedChatLookup, bool) {
+	root, err := cursorNamedStoreRoot()
+	if err != nil {
+		return coopNamedStoreCandidate{}, cursorCreatedChatLookup{}, false
+	}
+	for poll := 0; poll < cursorCreatedChatWaitPolls; poll++ {
+		lookup := cursorCreatedChatLookupPath(root, id)
+		if lookup.ambiguous {
+			return coopNamedStoreCandidate{}, lookup, false
+		}
+		if lookup.metaPath != "" {
+			return coopNamedStoreCandidate{storePath: lookup.metaPath}, lookup, true
+		}
+		coopNamedReadbackSleep(coopNamedTUIReadbackInterval)
+	}
+	return coopNamedStoreCandidate{}, cursorCreatedChatLookup{}, false
+}
+
+// cursorCreatedChatLookupPath globs the id once. One match is the record;
+// two or more are two Cursor chat records carrying the same id; none is a
+// miss.
+func cursorCreatedChatLookupPath(root, id string) cursorCreatedChatLookup {
+	matches, err := filepath.Glob(filepath.Join(root, "*", id, "meta.json"))
+	if err != nil {
+		return cursorCreatedChatLookup{}
+	}
+	switch len(matches) {
+	case 1:
+		return cursorCreatedChatLookup{metaPath: matches[0]}
+	default:
+		if len(matches) > 1 {
+			return cursorCreatedChatLookup{ambiguous: true}
+		}
+		return cursorCreatedChatLookup{}
+	}
 }
 
 func cursorChatCreationTime(metaPath string, meta cursorChatMeta) (time.Time, bool, error) {

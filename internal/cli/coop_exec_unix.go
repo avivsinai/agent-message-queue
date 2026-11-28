@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -111,9 +112,9 @@ type coopExecRun struct {
 	// a wrapped seat runs behind its wrapper executable.
 	managedProvider    string
 	managedCodexDaemon bool
-	// managedInvocation is the harness and wrapper the managed launch ticket
-	// runs, for the identity record.
-	managedInvocation harness.Invocation
+	// invocation identifies the worker. terminalFacts describes the outer program.
+	invocation    harness.Invocation
+	terminalFacts harness.Facts
 	// rootID is the identity token of the directory whose mailbox
 	// provisionRoot proved, read from that opened directory, never from a
 	// later lookup of the path; "" (unreadable) matches no directory. The
@@ -154,7 +155,7 @@ func runCoopExec(args []string) error {
 		if ticket, ticketErr := launch.LoadExecutionTicket(c.managedGuard.root, c.agentHandle); ticketErr == nil && ticket.LaunchNonce == c.managedLaunchNonce {
 			c.managedProvider = ticket.Provider
 			c.managedCodexDaemon = ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire
-			c.managedInvocation = managedInvocation(ticket)
+			c.invocation = managedInvocation(ticket)
 			managedTicket = &ticket
 		}
 	}
@@ -168,6 +169,10 @@ func runCoopExec(args []string) error {
 	if err := c.selectRoot(); err != nil {
 		return err
 	}
+	if err := c.classifyHarness(); err != nil {
+		return err
+	}
+
 	if err := managedCodexDumbTerminalRefusal(managedTicket); err != nil {
 		return err
 	}
@@ -279,7 +284,7 @@ func runCoopExec(args []string) error {
 		} else {
 			c.cleanupWakeReady = cleanupReady
 			defer cleanupReady()
-			wakeCmd := exec.Command(amqBin, buildCoopWakeArgs(c.agentHandle, c.root, coopWakeInjectMode(c.wakeInjectMode, coopWakeHarness(c.binaryPath, c.managedProvider)), coopWakeHarness(c.binaryPath, c.managedProvider), c.wakeInjectVia, []string(c.wakeInjectArgFlags), readyPath)...)
+			wakeCmd := exec.Command(amqBin, buildCoopWakeArgs(c.agentHandle, c.root, coopWakeInjectMode(c.wakeInjectMode, coopWakeHarness(c.terminalFacts, c.managedProvider)), coopWakeHarness(c.terminalFacts, c.managedProvider), c.wakeInjectVia, []string(c.wakeInjectArgFlags), readyPath)...)
 			if wakeLaunchLocator != "" {
 				// Execute the already-running image, but preserve the absolute,
 				// unresolved invocation locator as argv[0] so the child can safely
@@ -606,6 +611,56 @@ func (c *coopExecRun) selectRoot() error {
 		return err
 	}
 	return nil
+}
+
+// classifyHarness fixes the observation and terminal facts for this launch.
+func (c *coopExecRun) classifyHarness() error {
+	c.terminalFacts, _ = harness.ForExecutable(c.binaryPath)
+	if c.invocation.Harness == "" {
+		c.invocation = harness.ResolveInvocation(c.binaryPath, c.agentArgs)
+	}
+	if c.managedLaunchNonce != "" {
+		return nil
+	}
+	base := filepath.Base(c.binaryPath)
+	key, err := harness.AliasKey(base)
+	if err != nil {
+		// No valid declaration can change this launch.
+		return nil
+	}
+	aliases, err := readUserHarnessAliases()
+	if err != nil {
+		return err
+	}
+	if target, ok := aliases[key]; ok {
+		c.terminalFacts = harness.Lookup(target)
+		c.invocation = harness.Invocation{Harness: target, UserAlias: base}
+		return writeStderr("%s runs as harness %s (user alias)\n", base, target)
+	}
+	return nil
+}
+
+func readUserHarnessAliases() (harness.Aliases, error) {
+	dir, err := amqhome.Dir()
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("user harness configuration requires an absolute home directory")
+	}
+	path := filepath.Join(dir, "harnesses.json")
+	data, exists, err := readUserSettingsFile(dir, "harnesses.json", "harness aliases", 64<<10, 0)
+	if err == nil && !exists {
+		return nil, nil
+	}
+	var aliases harness.Aliases
+	if err == nil {
+		aliases, err = harness.ParseAliases(data)
+	}
+	if err != nil {
+		return nil, UsageError("%s: %v; correct or remove this file", path, err)
+	}
+	return aliases, nil
 }
 
 // provisionRoot creates the session or root when needed, pins the root to
@@ -948,10 +1003,22 @@ func (c *coopExecRun) execAgent() error {
 	}
 	codexMarker, codexHold, codexDecided, embeddedOnly := launchDecision.marker, launchDecision.hold, launchDecision.decided, launchDecision.embeddedOnly
 	named.daemonless = embeddedOnly
-	var startNamer func(root, handle string)
-	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.agentArgs, namedLabel, execStart, recordIdentity)
+	var startNamer func(root, handle, createdChatID string)
+	// Naming reads the caller's own arguments and decides first: the chat
+	// is created only when this launch will be named through the terminal
+	// sidecar. In every other case nothing is created and the command line
+	// stays the caller's.
+	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.terminalFacts, c.agentArgs, namedLabel, execStart, recordIdentity)
 	if err != nil {
 		return err
+	}
+	var createdChatID, cursorChatFallback string
+	if startNamer != nil {
+		createdChatID, cursorChatFallback = cursorCreatedChatIDForNaming(c.binaryPath, env, wd, c.agentArgs)
+		if cursorChatFallback != "" {
+			_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(cursorChatFallback))
+		}
+		c.agentArgs = cursorPrependCreatedChatID(c.agentArgs, createdChatID)
 	}
 	// The thread is recorded only after the Startup marker exists: a
 	// recorded thread lets amq-remote admit turns on it, and its guard
@@ -1030,7 +1097,11 @@ func (c *coopExecRun) execAgent() error {
 		}
 	}
 	if startNamer != nil {
-		startNamer(c.root, c.agentHandle)
+		if c.invocation.UserAlias != "" && c.terminalFacts.Name == harness.Cursor && dialogGuardEnabled(harness.Cursor) {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "the alias has no confirmed startup readiness"))
+		} else {
+			startNamer(c.root, c.agentHandle, createdChatID)
+		}
 	}
 	if c.wakeStartupHold != nil {
 		if err := c.wakeStartupHold.Close(); err != nil {
@@ -1038,11 +1109,7 @@ func (c *coopExecRun) execAgent() error {
 		}
 	}
 
-	invocation := c.managedInvocation
-	if invocation.Harness == "" {
-		invocation = harness.ResolveInvocation(c.binaryPath, c.agentArgs)
-	}
-	publishAgentIdentity(c.root, c.rootID, c.agentHandle, invocation)
+	publishAgentIdentity(c.root, c.rootID, c.agentHandle, c.invocation)
 
 	// Build argv: command name + agent args.
 	argv := append([]string{c.cmdName}, c.agentArgs...)
@@ -1824,7 +1891,9 @@ func publishAgentIdentity(root, rootID, handle string, invocation harness.Invoca
 		if verifyTreeIdentityInfo(deliveryRoot.FileInfo(), rootID) != TreeRelationSame {
 			return fmt.Errorf("root %s is not the directory selected for this agent", root)
 		}
-		return agentidentity.Publish(deliveryRoot, agentidentity.New(handle, invocation.Harness, invocation.Wrapper, time.Now()))
+		rec := agentidentity.New(handle, invocation.Harness, invocation.Wrapper, time.Now())
+		rec.UserAlias = invocation.UserAlias
+		return agentidentity.Publish(deliveryRoot, rec)
 	}()
 	if err != nil {
 		_ = writeStderr("warning: cannot record that %s runs as %s: %v\n", invocation.Harness, handle, err)

@@ -79,13 +79,8 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 	switch launch.ProviderForExecutable(binaryPath) {
 	case launch.ClaudeProvider:
 		// Print mode runs no interactive session and asks nothing.
-		for _, arg := range args {
-			if arg == "--" {
-				break
-			}
-			if arg == "-p" || arg == "--print" {
-				return "", "", startupTrustUnknown
-			}
+		if printMode(args) {
+			return "", "", startupTrustUnknown
 		}
 		harness, dir = launch.ClaudeProvider, wd
 	case launch.CodexProvider:
@@ -108,13 +103,8 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		}
 		harness, dir = launch.CodexProvider, codexLaunchDir(args, wd)
 	case launch.CursorProvider:
-		for _, arg := range args {
-			if arg == "--" {
-				break
-			}
-			if arg == "-p" || arg == "--print" {
-				return "", "", startupTrustUnknown
-			}
+		if printMode(args) {
+			return "", "", startupTrustUnknown
 		}
 		// Trust can be followed by MCP or sandbox prompts. Only the
 		// session-ready hook or a human submission releases this hold.
@@ -123,6 +113,19 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		return "", "", startupTrustUnknown
 	}
 	return harness, dir, readStartupTrust(harness, dir)
+}
+
+// Claude and Cursor both use -p or --print for noninteractive output.
+func printMode(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return false
+		case "-p", "--print":
+			return true
+		}
+	}
+	return false
 }
 
 func readStartupTrust(harness, dir string) startupTrust {
@@ -286,8 +289,9 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 		return decision, nil
 	}
 	_, selected, unresolved := codexResumeSelection(args)
+	facts, _ := harness.ForExecutable(binaryPath)
 	daemonCandidate := selected && !unresolved ||
-		named.enabled && coopNamedModeFor(binaryPath) == coopNamedModeTUI && !agentArgsPreventAutoNameFor(binaryPath, args)
+		named.enabled && facts.Naming == harness.NamingTUI && !agentArgsPreventAutoName(facts, args)
 	if daemonCandidate {
 		daemonArgs := pinCodexResumeLaunchDir(binaryPath, args, wd, true, resumeChoice)
 		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true); err != nil {

@@ -1248,6 +1248,9 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		}
 	}
 	if useResume {
+		if err := checkLegacyClaudeConversation(state.sessionRoot, conversation); err != nil {
+			return prepared, observation, nil, nil, err
+		}
 		plan, err = planResume(adapter, state.sessionRoot, base, conversation)
 		prepared.PlannedOutcome = "resume"
 	} else {

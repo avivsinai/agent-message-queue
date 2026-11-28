@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -123,6 +124,32 @@ func WriteConversation(root *fsq.DeliveryRoot, lease *Lease, record Conversation
 	data = append(data, '\n')
 	_, err = root.WriteFileAtomic(conversationDir, record.Handle+".json", data, 0o600)
 	return err
+}
+
+// A legacy Claude ID was the nonce shared by the entire launch. Preserve a
+// transcript claimed by two seats until its owner resolves their identities.
+func checkLegacyClaudeConversation(root *fsq.DeliveryRoot, record ConversationRecord) error {
+	if record.State != CaptureReady || record.Identity.Provider != ClaudeProvider || record.Identity.ID != record.LaunchNonce {
+		return nil
+	}
+	entries, err := root.ReadDir(conversationDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		handle, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || handle == record.Handle {
+			continue
+		}
+		other, err := LoadConversation(root, handle)
+		if err != nil {
+			return fmt.Errorf("verify legacy Claude conversation ownership: %w", err)
+		}
+		if other.State == CaptureReady && other.Identity == record.Identity {
+			return exitcode.ActionRequiredError("Claude seats %s and %s share conversation %s; run amq launch --fresh to start new conversations", record.Handle, handle, record.Identity.ID)
+		}
+	}
+	return nil
 }
 
 func LoadConversation(root *fsq.DeliveryRoot, handle string) (ConversationRecord, error) {

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
-	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 const coopNamedTUIStartupDelay = 3 * time.Second
@@ -34,11 +33,11 @@ func openCoopNamedTTY() (*os.File, error) {
 
 func coopNamedStartupSleep(delay time.Duration) { time.Sleep(delay) }
 
-var startCoopNamedTUIInjector = func(name, cmdName, root, handle string, execStart time.Time) error {
-	return startCoopNamedTUIInjectorProcess(name, cmdName, root, handle, execStart)
+var startCoopNamedTUIInjector = func(name, cmdName, harnessName, root, handle string, execStart time.Time, createdChatID string) error {
+	return startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle, execStart, createdChatID)
 }
 
-func startCoopNamedTUIInjectorProcess(name, cmdName, root, handle string, execStart time.Time) error {
+func startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle string, execStart time.Time, createdChatID string) error {
 	amqExecutable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve amq executable for coop named inject: %w", err)
@@ -54,11 +53,15 @@ func startCoopNamedTUIInjectorProcess(name, cmdName, root, handle string, execSt
 		"named-inject",
 		"--name", name,
 		"--binary", cmdName,
+		"--harness", harnessName,
 		"--exec-start-ns", strconv.FormatInt(execStart.UnixNano(), 10),
 		"--root", root,
 		"--me", handle,
 	}
-	if launch.ProviderForExecutable(cmdName) == launch.CodexProvider {
+	if createdChatID != "" {
+		args = append(args, "--created-chat-id", createdChatID)
+	}
+	if harnessName == harness.Codex {
 		target, err := captureCodexNamingTarget(cmdName)
 		if err != nil {
 			return err
@@ -105,7 +108,9 @@ func runCoopNamedInject(args []string) error {
 	nameFlag := fs.String("name", "", "Session name to stamp onto the CLI session")
 	meFlag := fs.String("me", "", "Agent handle whose dialog marker holds the typed command")
 	rootFlag := fs.String("root", "", "Queue root of that agent")
+	harnessFlag := fs.String("harness", "", "Harness selected at coop exec startup")
 	binaryFlag := fs.String("binary", "", "Spawned CLI binary basename")
+	createdChatIDFlag := fs.String("created-chat-id", "", "Internal chat id coop exec created for this launch")
 	delayFlag := fs.Duration("startup-delay", coopNamedTUIStartupDelay, "Delay before terminal injection")
 	execStartFlag := fs.Int64("exec-start-ns", 0, "Internal coop exec start timestamp")
 	parentPIDFlag := fs.Int("parent-pid", os.Getppid(), "Internal spawned CLI PID")
@@ -137,7 +142,14 @@ func runCoopNamedInject(args []string) error {
 		return UsageError("--binary is required")
 	}
 	binaryBase := filepath.Base(binaryPath)
-	if coopNamedModeFor(binaryBase) != coopNamedModeTUI {
+	facts, known := harness.ForExecutable(binaryBase)
+	if *harnessFlag != "" {
+		if known && *harnessFlag != facts.Name {
+			return UsageError("harness %q conflicts with binary %q", *harnessFlag, binaryBase)
+		}
+		facts = harness.Lookup(*harnessFlag)
+	}
+	if facts.Naming != harness.NamingTUI {
 		return UsageError("--binary %q does not use coop named terminal injection", binaryBase)
 	}
 	execStart := time.Now()
@@ -147,7 +159,7 @@ func runCoopNamedInject(args []string) error {
 	if *delayFlag > 0 {
 		coopNamedStartupSleep(*delayFlag)
 	}
-	if launch.ProviderForExecutable(binaryBase) == launch.CodexProvider {
+	if facts.Name == harness.Codex {
 		target := codexNamingTarget{
 			PID:               *parentPIDFlag,
 			ProcessStart:      strings.TrimSpace(*parentProcessStartFlag),
@@ -173,15 +185,21 @@ func runCoopNamedInject(args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve coop named spawn cwd: %w", err)
 	}
-	reader, ok := coopNamedStoreReaderFor(binaryBase)
+	reader, ok := coopNamedStoreReaderFor(facts.Name)
 	if !ok {
 		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, "unsupported store"))
 		return nil
 	}
+	var createdChatID string
+	if id := strings.TrimSpace(*createdChatIDFlag); id != "" {
+		if facts.Name != harness.Cursor {
+			return UsageError("--created-chat-id is a Cursor launch argument")
+		}
+		createdChatID = id
+	}
 	// The typed command and its Enter would answer an open dialog, so it
 	// waits for the dialog marker exactly as the doorbell does.
 	root, handle := strings.TrimSpace(*rootFlag), strings.TrimSpace(*meFlag)
-	facts, _ := harness.ForExecutable(binaryBase)
 	if !waitCoopNamedInputFree(root, handle, facts.Name, wakeDialogQuietHold, wakeDialogRecheck) {
 		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, "a harness dialog stayed open"))
 		return nil
@@ -196,7 +214,7 @@ func runCoopNamedInject(args []string) error {
 		}
 		return waitCoopNamedInputFree(root, handle, facts.Name, 0, 0)
 	}
-	if err := runCoopNamedTUI(reader, name, binaryBase, cwd, execStart, inputFree); err != nil {
+	if err := runCoopNamedTUI(reader, name, binaryBase, facts.Name, cwd, execStart, inputFree, createdChatID); err != nil {
 		_ = writeStderr("warning: coop named inject: %v\n", err)
 	}
 	return nil
@@ -246,16 +264,37 @@ func validateCoopNamedSessionLabel(name string) error {
 	}
 }
 
-func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, cwd string, execStart time.Time, inputFree func() bool) error {
-	candidate, err := reader.locate(cwd, execStart)
-	if err != nil {
-		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
-		return nil
+func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, harnessName, cwd string, execStart time.Time, inputFree func() bool, createdChatID string) error {
+	var candidate coopNamedStoreCandidate
+	if createdChatID != "" {
+		found, lookup, ok := cursorWaitForCreatedChat(createdChatID)
+		if lookup.ambiguous {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatAmbiguousWarning(createdChatID)))
+			return nil
+		}
+		if !ok {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatNotFoundWarning(createdChatID)))
+			return nil
+		}
+		candidate = found
+		// The scan path returns early for a named candidate; the id path
+		// keeps that rule: a record that already carries a title is not
+		// typed over.
+		if title, err := reader.readName(candidate); err == nil && strings.TrimSpace(title) != "" {
+			candidate.name = title
+		}
+	} else {
+		found, err := reader.locate(cwd, execStart)
+		if err != nil {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
+			return nil
+		}
+		candidate = found
 	}
 	if strings.TrimSpace(candidate.name) != "" {
 		return nil
 	}
-	if err := coopNamedTTYInject(name, binaryBase, inputFree); err != nil {
+	if err := coopNamedTTYInject(name, harnessName, inputFree); err != nil {
 		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
 		return nil
 	}
@@ -287,14 +326,14 @@ var errCoopNamedDialogOpen = errors.New("a harness dialog opened")
 // injectCoopNamedSlashCommand types the naming command and Enter. inputFree
 // is checked before the command's write and again right before Enter, after
 // the settle delay; a dialog marker then stops the attempt.
-func injectCoopNamedSlashCommand(me, binaryBase string, inputFree func() bool) error {
+func injectCoopNamedSlashCommand(me, harnessName string, inputFree func() bool) error {
 	if !coopNamedTTYReady() {
 		if !tiocsti.Available() {
 			return errors.New("TIOCSTI terminal injection is unavailable")
 		}
 		return errors.New("no controlling terminal for coop named inject")
 	}
-	command := coopNamedTUICommand(binaryBase, me)
+	command := coopNamedTUICommand(harnessName, me)
 	for _, ch := range command {
 		if ch < 0x20 || ch > 0x7e {
 			return fmt.Errorf("coop named command contains non-printable ASCII")
@@ -310,7 +349,7 @@ func injectCoopNamedSlashCommand(me, binaryBase string, inputFree func() bool) e
 	// composer as a blank user message if the TUI is already at a prompt.
 	// A harness with a paste submit delay needs that much quiet before it.
 	delay := rawInjectSettleDelay
-	if facts, _ := harness.ForExecutable(binaryBase); facts.PasteSubmitDelay > delay {
+	if facts := harness.Lookup(harnessName); facts.PasteSubmitDelay > delay {
 		delay = facts.PasteSubmitDelay
 	}
 	rawInjectSleep(delay)
