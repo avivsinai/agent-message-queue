@@ -151,27 +151,22 @@ func dialogAssessed(name string) bool {
 	return false
 }
 
-// agentDialogState reads the agent's dialog markers through the canonical
-// reader and reduces them to the reported state, oldest waiting prompt
-// marker first. The wake's close proofs decide open, not the marker's age
-// alone: a Claude Code marker whose transcript proves its dialog answered
-// (claudeDialogProof.answered, read-only), whose recorded host or launch
-// process is proven gone (launch.InspectHolder, read-only), or whose native
-// startup acknowledgement matches (claudeNativeReadyCloses, read-only)
-// reads closed exactly as the wake reads it. What the wake applies by
-// writing (removeWakeDialogEntryVersion) doctor cannot: a proven-gone
-// marker stays on disk and its state is read from the same proofs without
-// removing anything. Fresh proves open; past the quiet hold the marker
-// still exists, so the state is unconfirmed. A marker that cannot be read,
-// and a non-prompt marker that still holds the wake's input, also read
-// unconfirmed: uncertain state fails toward may still wait. none needs a
-// positive fact that the seat's dialog source is on: for Claude Code and
-// Codex the guard's installed check; for pi the bridge heartbeat the wake
-// itself reads (readWakePiBridgeLiveness, fresh within its bound); for agy
-// no liveness fact exists the wake keeps on disk, so a markerless agy seat
-// reads not_assessed unless a working marker proves the relay on; a marker
-// that proves a prompt (Codex with the guard off, pi, agy) still reads what
-// it proves.
+// agentDialogState reads the agent's dialog markers through the wake's own
+// inspection (wakeDialogEvidence at the recipient view, the same entry
+// reader the wake and the held-delivery report use): the wake's close
+// proofs — the startup release, the host-gone check, the transcript proof
+// of an answered dialog, the guard's hold on markers that prove nothing —
+// decide each marker's state exactly once. Doctor writes nothing, so a
+// proven entry stays on disk and only reads closed. The board's own policy
+// stays on top: the name mapping, which harnesses are assessed, which
+// markers are prompts the owner must answer (dialogPromptMarker), and the
+// none rules (a guardless Claude Code or Codex seat, a pi seat without a
+// live bridge heartbeat, a markerless agy seat, a guardless Cursor seat).
+// Fresh proves open; past the quiet hold the marker still exists, so the
+// state is unconfirmed. What the wake holds, the board shows: an
+// unprovable launch or an unmatched acknowledgement holds the wake, so it
+// keeps its state here too — a suspected gap goes to the wake, not to a
+// second classification.
 func agentDialogState(root, handle, identityHarness string, now time.Time) opsAgentDialog {
 	// One name for the whole read: the identity record may carry a launch
 	// provider spelling, the markers a stable harness name, and both are
@@ -192,66 +187,28 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		return opsAgentDialog{State: dialogStateUnconfirmed, Harness: identityHarness}
 	}
 	guard := dialogGuardEnabled(identityHarness)
+	evidence := newWakeDialogEvidence(identityHarness)
+	read := newClaudeTranscriptReader()
 	var open, unconfirmed *dialogWait
 	uncertain := false
 	sourceOn := false
-	startup := startupDialogCache{}
-	read := newClaudeTranscriptReader()
 	for _, entry := range entries {
-		if entry.readErr != nil {
-			uncertain = true
+		state, _ := evidence.entryState(entry, now, read, func(int) bool { return true })
+		if state == wakeDialogClosed {
 			continue
 		}
 		var marker wakeDialogMarker
-		if json.Unmarshal(entry.raw, &marker) != nil {
+		if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil {
 			uncertain = true
 			continue
 		}
-		if startupDialogClosed(entry.raw, &startup) {
-			continue
-		}
-		// The wake's host-gone close, read-only: the same proof
-		// (launch.InspectHolder) the wake applies before it removes the
-		// marker. doctor cannot call removeWakeDialogEntryVersion (a
-		// write), so the marker stays on disk; the state still reads
-		// closed, which is the fact the board needs.
-		if _, gone := wakeDialogHostGone(entry.raw); gone {
-			continue
-		}
-		// The wake's launch-gone close, read-only: the same proof the wake
-		// applies before it removes a Codex or Cursor launch marker. The
-		// marker stays on disk and reads closed.
-		if _, gone := wakeDialogLaunchGone(entry.raw); gone {
-			continue
-		}
-		// The wake's native-ready close, read-only: the same proof
-		// (claudeNativeReadyCloses) the wake's notifier reads before it
-		// would deliver. A matching acknowledgement the launched session's
-		// own SessionStart or prompt hook wrote closes the marker; doctor
-		// removes nothing.
-		if marker.Kind == claudeNativeStartupKind && marker.SessionID != "" && marker.Launch != nil &&
-			claudeNativeReadyCloses(agentDir, marker.SessionID, *marker.Launch) {
-			continue
-		}
-		// The wake's answered close, read-only: the same transcript proof
-		// (claudeDialogAnswered) the wake applies before it removes the
-		// marker. The proof stays positive-only: an unreadable transcript
-		// proves nothing, and the marker keeps aging below.
-		if entry.info != nil && proofAnswered(marker, entry.raw, entry.info.ModTime(), read) {
-			continue
-		}
-		modTime := time.Time{}
-		if entry.info != nil {
-			modTime = entry.info.ModTime()
-		}
-		state, _ := classifyWakeDialogMarker(modTime, true, nil, now)
 		if !dialogPromptMarker(marker) {
 			// An agy working marker is a running turn, never a dialog, at
 			// any age: it proves the seat's dialog source is on and hides
 			// nothing (the relay rewrites it for each state), so it is
 			// neither a wait nor uncertain state. A Cursor or other guard
-			// marker holds the wake's input while it is fresh and the
-			// guard is on, but past the quiet hold it is uncertain again:
+			// marker holds the wake's input while the evidence reads it
+			// open or unknown, and is uncertain again once it ages out:
 			// it may hide a prompt whose close never fired.
 			if agyTurnMarker(marker) {
 				sourceOn = true
@@ -261,6 +218,10 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 				uncertain = true
 			}
 			continue
+		}
+		modTime := time.Time{}
+		if entry.info != nil {
+			modTime = entry.info.ModTime()
 		}
 		openedAt := modTime
 		if t, err := time.Parse(time.RFC3339Nano, marker.OpenedAt); err == nil {
@@ -278,8 +239,8 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 			}
 			continue
 		}
-		// Past the quiet hold or in the future: the marker still exists,
-		// so it may still wait.
+		// Unknown (the guard off, or past the quiet hold): the marker
+		// still exists, so it may still wait.
 		if unconfirmed == nil || openedAt.Before(unconfirmed.openedAt) {
 			unconfirmed = sum
 		}
@@ -324,16 +285,6 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
 	}
 	return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
-}
-
-// proofAnswered is the wake's transcript close proof, read-only: a Claude
-// Code marker whose transcript proves its dialog answered reads closed,
-// exactly as the wake closes it before it would remove the marker. The
-// proof never removes anything and never reads a file a second way: it is
-// the wake's own claudeDialogProof through the shared per-check reader.
-func proofAnswered(marker wakeDialogMarker, raw []byte, modTime time.Time, read claudeTranscriptReader) bool {
-	proof := claudeDialogProof{}
-	return proof.answered(raw, modTime, read)
 }
 
 // dialogWait is one waiting prompt marker.

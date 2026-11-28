@@ -536,17 +536,3 @@ func wakeDialogHostGone(raw []byte) (int, bool) {
 	state, _ := launch.InspectHolder(*marker.Host)
 	return marker.Host.PID, state == launch.LeaseStale
 }
-
-// wakeDialogLaunchGone reports a coop exec Startup marker whose recorded
-// launch process is proven gone, through the same holder inspection the
-// wake's host-gone close applies to a marker's host (launch.InspectHolder):
-// not running, or its pid now runs another process. A live or unprovable
-// launch (unverified, another pid namespace) keeps the marker open.
-func wakeDialogLaunchGone(raw []byte) (int, bool) {
-	var marker wakeDialogMarker
-	if json.Unmarshal(raw, &marker) != nil || marker.Launch == nil {
-		return 0, false
-	}
-	state, _ := launch.InspectHolder(*marker.Launch)
-	return marker.Launch.PID, state == launch.LeaseStale
-}

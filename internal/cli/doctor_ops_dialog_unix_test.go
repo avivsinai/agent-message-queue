@@ -12,9 +12,11 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
 // The board's prompt wait reads the per-agent dialog object of doctor
@@ -112,6 +114,26 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// guardOn installs the Claude Code dialog guard the way the wake's
+	// install command does, in a HOME whose settings the guard reads, and
+	// puts a fake claude binary on PATH for the version probe. The hooks'
+	// command names the test binary, which exists, so the binary check
+	// the guard makes passes.
+	guardOn := func(t *testing.T) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+		fakeClaudeOnPath(t, "2.1.310")
+		bin, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(dialogguard.InstalledClaudeVersion()))
+		if err := claude.InstallCommandHooks(home, hooks); err != nil {
+			t.Fatal(err)
+		}
+	}
 	seed := func(t *testing.T) string {
 		t.Helper()
 		root := secureTempDirForTest(t)
@@ -138,10 +160,9 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 
 	t.Run("a marker three hours old reads unconfirmed", func(t *testing.T) {
 		root := seed(t)
+		guardOn(t)
 		seat(t, root, "alice", harness.Claude)
 		old := now.Add(-3 * time.Hour)
-		seatWrite := writeMarker
-		_ = seatWrite
 		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", OpenedAt: old.UTC().Format(time.RFC3339)}, old)
 		d := dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateUnconfirmed {
@@ -234,8 +255,11 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
-	// The launch a real child of the test: its holder identity is read
-	// from the running process, so InspectHolder proves it live.
+	// The board shows the WAKE's truth: the wake's own inspection holds a
+	// startup marker by its freshness alone (the wake's quiet hold), so a
+	// marker that ages out reads may still wait even though its launch is
+	// a live process — the launch proof is not part of the inspection, and
+	// a suspected gap goes to the wake, not to a board-side override.
 	t.Run("a Startup marker whose launch is a live process reads its age, never closed", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Cursor)
@@ -249,20 +273,21 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		if d == nil || d.State != dialogStateOpen {
 			t.Fatalf("dialog = %+v, want open: the launch runs, the marker is fresh", d)
 		}
+		// Past the wake's quiet hold the marker reads unknown, and with
+		// no guard installed that reads closed at the recipient view: the
+		// seat is not measured. The wake's truth, not a board-side proof.
 		old := now.Add(-3 * time.Hour)
 		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &self, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
 		d = dialogOf(t, root, "alice")
-		if d == nil || d.State != dialogStateUnconfirmed {
-			t.Fatalf("dialog = %+v, want unconfirmed: the launch still runs, the marker only ages", d)
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: the wake holds a guardless Cursor marker only while it is fresh", d, dialogStateNotAssessed)
 		}
 	})
 
-	// A launch doctor cannot verify (unverified: a live pid with a start
-	// token the process state cannot confirm, an empty start token, a
-	// pid from another pid namespace) proves nothing, so it closes
-	// nothing: the marker keeps reading at its age, like a marker with
-	// no launch at all. Only a proven-dead launch (LeaseStale) reads
-	// closed.
+	// The board applies no holder inspection of its own: an unverified
+	// launch (a live pid with a start token the process state cannot
+	// confirm, an empty start token, a pid from another pid namespace)
+	// changes nothing here — the wake's freshness rule alone decides.
 	t.Run("a startup marker whose launch is unverified keeps its state", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Codex)
@@ -287,14 +312,19 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
-	t.Run("a Cursor startup marker whose launch is gone reads closed", func(t *testing.T) {
+	// The wake's inspection carries no launch-gone close: a Startup
+	// marker whose launch is proven dead still holds the wake's doorbell
+	// while it is fresh, so the board reports what the wake holds. (If
+	// the wake keeps holding past a proven-dead launch, that is a wake
+	// defect, filed there.)
+	t.Run("a Cursor startup marker with a dead launch still reads what the wake reads", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Cursor)
-		old := now.Add(-time.Minute)
-		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &launch.HolderIdentity{PID: 999999999, ProcessStart: "1"}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		fresh := now.Add(-time.Minute)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &launch.HolderIdentity{PID: 999999999, ProcessStart: "1"}, OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
 		d := dialogOf(t, root, "alice")
-		if d == nil || d.State != dialogStateNotAssessed {
-			t.Fatalf("dialog = %+v, want %q: the launch is gone, no guard on, nothing measured", d, dialogStateNotAssessed)
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want %q: the wake's inspection holds the fresh marker; the board reports it", d, dialogStateOpen)
 		}
 	})
 
@@ -305,11 +335,13 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		if d == nil || d.State != dialogStateNotAssessed {
 			t.Fatalf("dialog = %+v, want %q: no marker and no live relay fact", d, dialogStateNotAssessed)
 		}
-		old := now.Add(-30 * time.Minute)
-		writeMarker(t, root, "agy1", wakeDialogMarker{Schema: 1, Event: "OSC7501", Harness: harness.Agy, Kind: "working", OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		// A fresh working marker (the wake's quiet hold still covers it):
+		// it proves the relay is on.
+		fresh := now.Add(-2 * time.Minute)
+		writeMarker(t, root, "agy1", wakeDialogMarker{Schema: 1, Event: "OSC7501", Harness: harness.Agy, Kind: "working", OpenedAt: fresh.UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
 		d = dialogOf(t, root, "agy1")
 		if d == nil || d.State != dialogStateNone {
-			t.Fatalf("dialog = %+v, want %q: a working marker proves the relay is on, at any age", d, dialogStateNone)
+			t.Fatalf("dialog = %+v, want %q: a working marker proves the relay is on while it is fresh", d, dialogStateNone)
 		}
 	})
 }
