@@ -15,10 +15,6 @@ import (
 // question to the owner.
 const DecisionKey = "decision"
 
-// BeadKey is the header context key that names the task a question or a
-// decision record is about.
-const BeadKey = "bead"
-
 // Limits of a decision object.
 const (
 	decisionMinOptions  = 2
@@ -32,6 +28,11 @@ const (
 	decisionContextPath = "context." + DecisionKey
 )
 
+// BeadKey is the header context key that names the task a question or a
+// decision record is about. It sits beside DecisionKey, not inside it: the
+// board folds a task's own row into the question that names it.
+const BeadKey = "bead"
+
 // Door values: whether what the decision changes can be undone.
 const (
 	DoorTwoWay = "two-way"
@@ -42,8 +43,6 @@ const (
 // sender recommends, whether work waits on it, and what happens if the
 // answer comes later. Door names what the decision changes (two-way can be
 // undone, one-way cannot); a record of the option taken carries Decided.
-// Bead names the task the question or record is about; the board folds that
-// task's own row into the question that names it.
 type Decision struct {
 	Options     []DecisionOption `json:"options"`
 	Recommended string           `json:"recommended,omitempty"`
@@ -51,7 +50,6 @@ type Decision struct {
 	IfLater     string           `json:"if_later,omitempty"`
 	Door        string           `json:"door,omitempty"`
 	Decided     string           `json:"decided,omitempty"`
-	Bead        string           `json:"bead,omitempty"`
 }
 
 // IsOneWayDoor reports whether the decision names a one-way door.
@@ -195,13 +193,31 @@ func (d Decision) validate() error {
 	if d.Decided != "" && d.IsOneWayDoor() {
 		return fmt.Errorf("%s.decided: a one-way door waits for the owner; send a question instead", decisionContextPath)
 	}
-	if utf8.RuneCountInString(d.Bead) > decisionBeadMax {
-		return fmt.Errorf("%s.bead: longer than %d characters", decisionContextPath, decisionBeadMax)
-	}
-	if d.Bead != "" && !beadIDShape.MatchString(d.Bead) {
-		return fmt.Errorf("%s.bead: %q is not a task id", decisionContextPath, d.Bead)
-	}
 	return nil
+}
+
+// beadContextPath names the top-level context key in writer errors.
+const beadContextPath = "context." + BeadKey
+
+// ParseBead reads context.bead, the task a question or a record is about.
+// ok is false when the key is absent. Shape never proves the task exists:
+// the board folds a task's own row into the message that names it.
+func ParseBead(context map[string]any) (string, bool, error) {
+	raw, ok := context[BeadKey]
+	if !ok {
+		return "", false, nil
+	}
+	s, isString := raw.(string)
+	if !isString {
+		return "", true, fmt.Errorf("%s: want text, got %s", beadContextPath, jsonKindName(reflect.TypeOf(raw).Kind()))
+	}
+	if utf8.RuneCountInString(s) > decisionBeadMax {
+		return "", true, fmt.Errorf("%s: longer than %d characters", beadContextPath, decisionBeadMax)
+	}
+	if !beadIDShape.MatchString(s) {
+		return "", true, fmt.Errorf("%s: %q is not a task id", beadContextPath, s)
+	}
+	return s, true, nil
 }
 
 // IsDecisionRecord reports whether the context carries a taken option: such

@@ -932,11 +932,15 @@ func parseContext(raw string) (map[string]any, error) {
 	return result, nil
 }
 
-// validateDecisionContext checks context.decision by the rule writers and
-// readers share; ParseDecision holds the rule. A record (decided) is a
-// message, not a request; the one-way rules live in the format.
+// validateDecisionContext checks context.decision and context.bead by the
+// rule writers and readers share; the format holds the rule. A record
+// (decided) is a message, not a request; the one-way rules live in the
+// format.
 func validateDecisionContext(context map[string]any) error {
 	if _, _, err := format.ParseDecision(context); err != nil {
+		return UsageError("%v", err)
+	}
+	if _, _, err := format.ParseBead(context); err != nil {
 		return UsageError("%v", err)
 	}
 	return nil

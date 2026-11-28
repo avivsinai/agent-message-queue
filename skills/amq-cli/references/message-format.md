@@ -110,11 +110,11 @@ or one longer than 120 characters; a `recommended` that is not one of the
 labels; a `blocking` that is present and not `true` or `false`; an `if_later` longer than 200
 characters; a `door` that is not `two-way` or `one-way`; a `door: "one-way"` with
 `blocking: false`; a `decided` that is not one of the labels or sits on a
-one-way door; a `bead` that is not a task id; or an unknown field. A message
-with no `decision` key is not checked. The board reads the decision by the
+one-way door; or an unknown field. A message with no `decision` key is not
+checked. The board reads the decision by the
 same rule and shows a message whose decision breaks it as a plain question.
 
-### Door and record
+### Door, record, and the task the message is about
 
 `door` names what the decision changes. `two-way` can be undone; `one-way`
 cannot, so it is always blocking and never decided by an agent: ask the
@@ -125,8 +125,14 @@ question and wait.
 passive delivery, and refuse `--notify wake`, because a record asks for
 nothing and starts no turn. Decide two-way doors yourself and record them;
 ask one-way doors and wait; never batch several decisions in one record.
-`bead` names the task the question or record is about, so the board folds
-that task's own row into the message that names it.
+
+`bead` sits at the top level of `--context`, beside `decision` (for example
+`--context '{"decision":{...},"bead":"agent-message-queue-x36b.2"}'`). It
+names the task the question or record is about, so the board folds that
+task's own row into the message that names it. It is validated by shape
+only: a lowercase project prefix, a hyphen, and the task's own token, with
+optional dot-separated numbers, at most 64 characters; a wrong shape is
+refused as `context.bead`.
 
 ## Verified Buzz event
 
