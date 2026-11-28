@@ -926,7 +926,14 @@ func parseContext(raw string) (map[string]any, error) {
 		data = []byte(raw)
 	}
 
-	return format.ParseContextStrict(data)
+	context, err := format.ParseContextStrict(data)
+	if err != nil {
+		// Every context refusal has one shape: the field's full path and
+		// the usage exit code. The duplicate-key walk is part of parsing
+		// context, so its refusal takes the same shape.
+		return nil, UsageError("%v", err)
+	}
+	return context, nil
 }
 
 // validateDecisionContext checks context.decision and context.task_ref by

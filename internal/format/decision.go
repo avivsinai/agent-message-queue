@@ -381,10 +381,14 @@ func findDuplicateKeys(data []byte) error {
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return errors.New("want a JSON object")
 	}
-	return walkDuplicateKeys(dec)
+	// The raw bytes are a --context object: every key inside sits under
+	// context, the path the contract refuses by.
+	return walkDuplicateKeys(dec, "context")
 }
 
-func walkDuplicateKeys(dec *json.Decoder) error {
+// walkDuplicateKeys names the first repeated key's full JSON path, so the
+// refusal carries the same shape as every other contract refusal.
+func walkDuplicateKeys(dec *json.Decoder, path string) error {
 	seen := map[string]bool{}
 	for dec.More() {
 		keyTok, err := dec.Token()
@@ -392,8 +396,9 @@ func walkDuplicateKeys(dec *json.Decoder) error {
 			return err
 		}
 		key, _ := keyTok.(string)
+		keyPath := pathJoin(path, key)
 		if seen[key] {
-			return fmt.Errorf("duplicate key %q", key)
+			return fmt.Errorf("duplicate key %q", keyPath)
 		}
 		seen[key] = true
 		tok, err := dec.Token()
@@ -406,17 +411,15 @@ func walkDuplicateKeys(dec *json.Decoder) error {
 		}
 		switch delim {
 		case '{':
-			if err := walkDuplicateKeys(dec); err != nil {
+			if err := walkDuplicateKeys(dec, keyPath); err != nil {
 				return err
 			}
 			if _, err := dec.Token(); err != nil {
 				return err
 			}
 		case '[':
-			for dec.More() {
-				if err := walkArrayValues(dec); err != nil {
-					return err
-				}
+			if err := walkArrayValues(dec, keyPath); err != nil {
+				return err
 			}
 			if _, err := dec.Token(); err != nil {
 				return err
@@ -426,31 +429,35 @@ func walkDuplicateKeys(dec *json.Decoder) error {
 	return nil
 }
 
-func walkArrayValues(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		if err := walkDuplicateKeys(dec); err != nil {
+// walkArrayValues walks every element of one array, naming each element's
+// index on the path, so a duplicate inside the second element still carries
+// its full path and the decoder stays in step for what follows the array.
+func walkArrayValues(dec *json.Decoder, path string) error {
+	for index := 0; dec.More(); index++ {
+		elementPath := fmt.Sprintf("%s[%d]", path, index)
+		tok, err := dec.Token()
+		if err != nil {
 			return err
 		}
-		if _, err := dec.Token(); err != nil {
-			return err
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			continue
 		}
-	case '[':
-		for dec.More() {
-			if err := walkArrayValues(dec); err != nil {
+		switch delim {
+		case '{':
+			if err := walkDuplicateKeys(dec, elementPath); err != nil {
 				return err
 			}
-		}
-		if _, err := dec.Token(); err != nil {
-			return err
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
+		case '[':
+			if err := walkArrayValues(dec, elementPath); err != nil {
+				return err
+			}
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

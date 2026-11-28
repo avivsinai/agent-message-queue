@@ -97,3 +97,23 @@ func TestSendValidatesContextDecision(t *testing.T) {
 		})
 	}
 }
+
+// A duplicate key on the write is refused with the same shape as every
+// other context refusal: the full path and the usage exit code.
+func TestSendRefusesDuplicateContextKeyWithFullPath(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"lead", "user"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatalf("EnsureAgentDirs: %v", err)
+		}
+	}
+	configureSendTestRoot(t, root, "lead", "user")
+	err := runSend([]string{"--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--subject", "guard", "--body", "Pick one.",
+		"--context", `{"decision":{"options":[{"label":"On","label":"Off"}]}}`})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("exit = %d (%v), want usage (2)", GetExitCode(err), err)
+	}
+	if !strings.Contains(err.Error(), "context.decision.options[0].label") {
+		t.Fatalf("err = %v, want the full path context.decision.options[0].label", err)
+	}
+}
