@@ -3,7 +3,6 @@ package board
 import (
 	"fmt"
 	"math"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,27 +172,7 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 	if fleet > 0 && priced {
 		line += fmt.Sprintf(" (%.1f%% of fleet)", 100*cost/fleet)
 	}
-	med, ok := medianOf(u.SeatTurns)
-	if ok {
-		line += fmt.Sprintf(" · median %s", dollars(med))
-	}
 	b.WriteString("  " + clean(line) + "\n")
-}
-
-// medianOf is the median cost of one doorbell turn across the view's
-// seats, over the turns with a price.
-func medianOf(seats []SeatTurns) (float64, bool) {
-	var priced []float64
-	for _, st := range seats {
-		if st.DoorbellMedian != nil {
-			priced = append(priced, *st.DoorbellMedian)
-		}
-	}
-	if len(priced) == 0 {
-		return 0, false
-	}
-	slices.Sort(priced)
-	return (priced[(len(priced)-1)/2] + priced[len(priced)/2]) / 2, true
 }
 
 // costOrMore marks a partial figure's lower bound after its dollars, for

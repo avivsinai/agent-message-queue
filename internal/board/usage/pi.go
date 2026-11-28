@@ -78,23 +78,28 @@ func notePiPrompt(raw []byte, since time.Time, sessionID string, sessions map[st
 	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
 }
 
-// piPromptClass classes a user entry's content: text blocks are a typed
-// row, classed by the wake matcher; anything else (images, tool output)
-// is not a turn-starting row.
+// piPromptClass classes a user entry's content: a plain string, or text
+// blocks, are a typed row, classed by the wake matcher; anything else
+// (images, tool output) is not a turn-starting row.
 func piPromptClass(content json.RawMessage) (promptClass, bool) {
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(content, &blocks) != nil {
-		return "", false
-	}
 	var text string
-	for _, b := range blocks {
-		if b.Type != "text" {
+	var str string
+	if json.Unmarshal(content, &str) == nil {
+		text = str
+	} else {
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(content, &blocks) != nil {
 			return "", false
 		}
-		text += b.Text
+		for _, b := range blocks {
+			if b.Type != "text" {
+				return "", false
+			}
+			text += b.Text
+		}
 	}
 	return harnessClass(text)
 }

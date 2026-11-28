@@ -689,19 +689,16 @@ func (s Session) Turns(from time.Time) *Turns {
 		if i+1 < len(s.prompts) {
 			end = s.prompts[i+1].at
 		}
-		turn := (func() Turn {
-			t := Turn{}
-			for _, e := range s.events {
-				if e.at.Before(p.at) {
-					continue
-				}
-				if !end.IsZero() && !e.at.Before(end) {
-					break
-				}
-				t.Counts = add(t.Counts, e.Counts)
+		var turn Turn
+		for _, e := range s.events {
+			if e.at.Before(p.at) {
+				continue
 			}
-			return t
-		})()
+			if !end.IsZero() && !e.at.Before(end) {
+				break
+			}
+			turn.Counts = add(turn.Counts, e.Counts)
+		}
 		switch p.class {
 		case promptDoorbell:
 			out.Doorbell.Turns++
@@ -722,8 +719,8 @@ func (s Session) Turns(from time.Time) *Turns {
 	return out
 }
 
-// Turns is one prompt and every counted response of the same session from
-// that prompt's time up to the next prompt's time.
+// Turn is one turn-starting row and every counted response of the same
+// session from its time up to the next row's time.
 type Turn struct {
 	Counts
 }

@@ -73,15 +73,15 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 	piUser := func(at, text string) string {
 		return `{"type":"message","timestamp":"` + at + `","message":{"role":"user","content":[{"type":"text","text":"` + text + `"}]}}`
 	}
-	piAssistant := func(id, at string, in, out int) string {
-		return `{"type":"message","id":"` + id + `","timestamp":"` + at + `","message":{"role":"assistant","model":"gpt-6.1-terra","usage":{"input":` + itoa(in) + `,"output":` + itoa(out) + `,"cacheRead":0,"cacheWrite":0}}}`
+	piAssistant := func(id, at string, in, out int, cost string) string {
+		return `{"type":"message","id":"` + id + `","timestamp":"` + at + `","message":{"role":"assistant","model":"gpt-6.1-terra","usage":{"input":` + itoa(in) + `,"output":` + itoa(out) + `,"cacheRead":0,"cacheWrite":0,"cost":{"total":` + cost + `}}}}`
 	}
 	writeFile(t, piHome+"/agent/sessions/--work-demo--/2026-10-22T09-30-00-000Z_eeeeeeee-0000-4000-8000-000000000005.jsonl",
 		`{"type":"session","version":3,"id":"eeeeeeee-0000-4000-8000-000000000005","timestamp":"2026-10-22T09:30:00.000Z","cwd":"/work/demo"}`,
 		piUser(ownerAt, "check the floor"),
-		piAssistant("a1b2c3d4", "2026-10-22T10:10:00.000Z", 100, 50),
+		piAssistant("a1b2c3d4", "2026-10-22T10:10:00.000Z", 100, 50, "0.000024"),
 		piUser(doorbellAt, doorbell),
-		piAssistant("b5c6d7e8", "2026-10-22T10:40:00.000Z", 10, 5),
+		piAssistant("b5c6d7e8", "2026-10-22T10:40:00.000Z", 10, 5, "0.000036"),
 	)
 
 	wantSince, _ := time.Parse(time.RFC3339, ownerAt)
@@ -102,7 +102,7 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		// The doorbell turn's rise is 100 uncached input tokens and
 		// the owner turn's 100: each prices 0.0001 at the shipped table.
 		{"codex", Codex, codexHome, 2, 1, 1, 0.0001, 0.0002},
-		{"pi", Pi, piHome, 2, 1, 1, 0, 0},
+		{"pi", Pi, piHome, 2, 1, 1, 0.000036, 0.000024},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rep := Read(Config{Homes: map[string][]string{tc.harness: {tc.home}}, Prices: shipped}, testNow, demoRoots, nil)
@@ -120,9 +120,6 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 			}
 			if tr.Owner.Turns != tc.ownerGot || tr.Doorbell.Turns != tc.doorGot {
 				t.Fatalf("owner/doorbell turns = %d/%d, want %d/%d", tr.Owner.Turns, tr.Doorbell.Turns, tc.ownerGot, tc.doorGot)
-			}
-			if tc.harness == Pi {
-				return // pi costs come from its own cost field; the fixture has none
 			}
 			if tr.Doorbell.Cost == nil || *tr.Doorbell.Cost != tc.doorCost {
 				t.Fatalf("doorbell cost = %v, want %v", tr.Doorbell.Cost, tc.doorCost)
