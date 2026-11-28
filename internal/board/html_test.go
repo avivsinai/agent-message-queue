@@ -413,3 +413,39 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 		t.Error("the static footer does not say the page only copies")
 	}
 }
+
+// P2-J, round three: the Floor page names each silent state with its own
+// word, carries the state reason and the older notes, and marks the
+// usage-off plate so a visitor reads why work is not measured.
+func TestHTMLFloorPageNamesTheSilentStates(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	unmeasured := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", PresenceStatus: "active", PresenceAgeSeconds: 30,
+	}}
+	quiet := unmeasured
+	quiet.Handle = "beta"
+	quiet.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-time.Hour)}}
+	off := unmeasured
+	off.Handle = "gamma"
+	off.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+	m := Model{Config: cfg}
+	for _, a := range []RosterAgent{unmeasured, quiet, off} {
+		m.Stations = append(m.Stations, newStation(&m, a, false, now, cfg, now))
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	for _, want := range []string{
+		"Not measured", "Quiet", "Off",
+		"The usage read failed in this snapshot.",
+		"No mail activity seen.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("floor page misses %q", want)
+		}
+	}
+}

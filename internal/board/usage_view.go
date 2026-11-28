@@ -59,6 +59,11 @@ type UsageView struct {
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// ListedIDs holds, per harness, the native session ids of the session
+	// files the read listed in its homes, whether or not any rows came
+	// back from them. Reason (a) compares a seat's ready record against
+	// this list; nil means the read ran but listed nothing.
+	ListedIDs map[string][]string `json:"listed_ids,omitempty"`
 }
 
 // SeatTurns is what one seat's turns spent, for the 7 d window: the turns
@@ -107,6 +112,18 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// ListedIDs holds the native session ids of the session files the read
+	// listed in this account's homes, whether or not rows came back from
+	// them; the Floor's not-measured reason (a) reads it.
+	ListedIDs []string `json:"listed_ids,omitempty"`
+	// Unlisted marks a listing that could not name every session file: an
+	// id absent from ListedIDs may still be among the files the read
+	// missed. It is reason (a)'s hedge.
+	Unlisted bool `json:"unlisted,omitempty"`
+	// Listed marks that the read listed this account's homes, even when it
+	// listed no file: an empty listing is a fact, an absent field means a
+	// snapshot written before listings were carried.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // WorkerUsage is one worker's spend on one account and the harness session
@@ -160,7 +177,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
@@ -246,6 +263,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			au.Other = append(au.Other, makeUsage(win, other[i], otherAsOf[i], au.Partial, otherSpend.unknown()))
 		}
 		au.Models = models.view(windows)
+		au.ListedIDs = a.ListedIDs
 		fleetPartial = fleetPartial || au.Partial
 		view.Accounts = append(view.Accounts, au)
 	}

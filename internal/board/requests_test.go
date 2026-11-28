@@ -291,7 +291,7 @@ func TestRequestsRenderFactsAndOpinionsSeparately(t *testing.T) {
 			t.Errorf("text or html lacks %q", want)
 		}
 	}
-	if !strings.Contains(page, "from lead, 1h ago") {
+	if !strings.Contains(page, "from lead, 1 h ago") {
 		t.Error("the page lacks the opinion's quoted source")
 	}
 	if !strings.Contains(page, "worker in s1: no direct reply observed; no later message in this thread") {
@@ -369,9 +369,9 @@ func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	text, page := renderFaces(t, m)
 	due, _ := time.Parse(time.RFC3339, future.ReplyBy)
 	for _, want := range []string{
-		"todo · subject ask-future · from lead in s1 → worker in s1 · 1h ago · reply by " + clockWords(due) + " (in 7 d)",
-		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1h ago · reply by " + clockWords(pastDue) + " (overdue 20 min)",
-		"todo · subject ask-plain · from lead in s1 → worker in s1 · 2h ago\n",
+		"todo · subject ask-future · from lead in s1 → worker in s1 · 1 h ago · reply by " + clockWords(due) + " (in 7 d)",
+		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1 h ago · reply by " + clockWords(pastDue) + " (overdue 20 min)",
+		"todo · subject ask-plain · from lead in s1 → worker in s1 · 2 h ago\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text Requests lacks the ruled row %q:\n%s", want, text)
@@ -410,10 +410,10 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	if !strings.Contains(page, "1 thing waits on you in the Inbox") {
 		t.Error("the HTML attention line lacks the counted open ruling")
 	}
-	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 1h · reply by 2026-11-09T10:00:00Z") {
+	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 1 h · reply by 2026-11-09T10:00:00Z") {
 		t.Errorf("the Inbox row does not show its ruling and clock:\n%s", text)
 	}
-	if !strings.Contains(text, "    subject ask-owner · from lead in s1 · 27d · reply by 2026-11-09T10:00:00Z") {
+	if !strings.Contains(text, "    subject ask-owner · from lead in s1 · 27 d · reply by 2026-11-09T10:00:00Z") {
 		t.Errorf("the Needs you section does not repeat the ruling with its clock:\n%s", text)
 	}
 	agents := "1 recent request to agents has no direct reply observed. Agents often answer with a new message instead of a reply, so this is their bookkeeping, not work for you."
@@ -451,10 +451,10 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	// row (old format: "question · subject pending · from lead in s1 · no
 	// default") and the count both faces read is the Inbox's item count.
 	text, html := renderFaces(t, m)
-	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "subject pending · from lead in s1 · 1h") {
+	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "subject pending · from lead in s1 · 1 h") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
 	}
-	if !strings.Contains(text, "== Needs you (1) ==") || !strings.Contains(text, "    subject pending · from lead in s1 · 27d") {
+	if !strings.Contains(text, "== Needs you (1) ==") || !strings.Contains(text, "    subject pending · from lead in s1 · 27 d") {
 		t.Errorf("the Needs you section does not keep the open question:\n%s", text)
 	}
 	if !strings.Contains(html, `1 thing waits on you in the Inbox`) {

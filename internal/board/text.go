@@ -39,9 +39,9 @@ func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) strin
 	suffix := prefix + clockWords(due)
 	if !now.IsZero() {
 		if due.Before(now) {
-			suffix += " (overdue " + durationWords(now.Sub(due)) + ")"
+			suffix += " (overdue " + age(now.Sub(due)) + ")"
 		} else {
-			suffix += " (in " + durationWords(due.Sub(now)) + ")"
+			suffix += " (in " + age(due.Sub(now)) + ")"
 		}
 	}
 	return suffix
@@ -466,12 +466,14 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 			session = st.Session
 			fmt.Fprintf(b, "  %s\n", clean(session))
 		}
-		f := summarizeStation(st, cards, now)
+		f := summarizeStation(st, cards, m.Config, now)
 		parts := []string{st.State.Glyph() + " " + st.State.Title(), clean(st.Handle)}
 		if f.Harness != "" {
 			parts = append(parts, f.Harness)
 		}
-		parts = append(parts, clean(st.StateWhy))
+		if why := clean(st.StateWhy); why != "" {
+			parts = append(parts, why)
+		}
 		work := "now: " + f.Now
 		if f.NowStage != "" {
 			work += " (" + f.NowStage + ")"
@@ -488,6 +490,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		}
 		if f.Status != "" {
 			parts = append(parts, "status “"+f.Status+"”")
+		}
+		if f.Older != "" {
+			parts = append(parts, "older notes: "+f.Older)
 		}
 		if f.Limit != "" {
 			parts = append(parts, f.Limit)
@@ -846,20 +851,6 @@ func clean(s string) string {
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 func age(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "<1m"
-	case d < time.Hour:
-		return strconv.Itoa(int(d/time.Minute)) + "m"
-	case d < 48*time.Hour:
-		return strconv.Itoa(int(d/time.Hour)) + "h"
-	}
-	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
-}
-
-// durationWords writes a distance in minutes under an hour, then hours and
-// days: "11 min", "20 min", "7 d".
-func durationWords(d time.Duration) string {
 	switch {
 	case d < time.Minute:
 		return "<1 min"
