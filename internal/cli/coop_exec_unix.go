@@ -1003,10 +1003,22 @@ func (c *coopExecRun) execAgent() error {
 	}
 	codexMarker, codexHold, codexDecided, embeddedOnly := launchDecision.marker, launchDecision.hold, launchDecision.decided, launchDecision.embeddedOnly
 	named.daemonless = embeddedOnly
-	var startNamer func(root, handle string)
+	var startNamer func(root, handle, createdChatID string)
+	// Naming reads the caller's own arguments and decides first: the chat
+	// is created only when this launch will be named through the terminal
+	// sidecar. In every other case nothing is created and the command line
+	// stays the caller's.
 	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.terminalFacts, c.agentArgs, namedLabel, execStart, recordIdentity)
 	if err != nil {
 		return err
+	}
+	var createdChatID, cursorChatFallback string
+	if startNamer != nil {
+		createdChatID, cursorChatFallback = cursorCreatedChatIDForNaming(c.binaryPath, env, wd, c.agentArgs)
+		if cursorChatFallback != "" {
+			_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(cursorChatFallback))
+		}
+		c.agentArgs = cursorPrependCreatedChatID(c.agentArgs, createdChatID)
 	}
 	// The thread is recorded only after the Startup marker exists: a
 	// recorded thread lets amq-remote admit turns on it, and its guard
@@ -1088,7 +1100,7 @@ func (c *coopExecRun) execAgent() error {
 		if c.invocation.UserAlias != "" && c.terminalFacts.Name == harness.Cursor && dialogGuardEnabled(harness.Cursor) {
 			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "the alias has no confirmed startup readiness"))
 		} else {
-			startNamer(c.root, c.agentHandle)
+			startNamer(c.root, c.agentHandle, createdChatID)
 		}
 	}
 	if c.wakeStartupHold != nil {

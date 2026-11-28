@@ -33,11 +33,11 @@ func openCoopNamedTTY() (*os.File, error) {
 
 func coopNamedStartupSleep(delay time.Duration) { time.Sleep(delay) }
 
-var startCoopNamedTUIInjector = func(name, cmdName, harnessName, root, handle string, execStart time.Time) error {
-	return startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle, execStart)
+var startCoopNamedTUIInjector = func(name, cmdName, harnessName, root, handle string, execStart time.Time, createdChatID string) error {
+	return startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle, execStart, createdChatID)
 }
 
-func startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle string, execStart time.Time) error {
+func startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle string, execStart time.Time, createdChatID string) error {
 	amqExecutable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve amq executable for coop named inject: %w", err)
@@ -57,6 +57,9 @@ func startCoopNamedTUIInjectorProcess(name, cmdName, harnessName, root, handle s
 		"--exec-start-ns", strconv.FormatInt(execStart.UnixNano(), 10),
 		"--root", root,
 		"--me", handle,
+	}
+	if createdChatID != "" {
+		args = append(args, "--created-chat-id", createdChatID)
 	}
 	if harnessName == harness.Codex {
 		target, err := captureCodexNamingTarget(cmdName)
@@ -107,6 +110,7 @@ func runCoopNamedInject(args []string) error {
 	rootFlag := fs.String("root", "", "Queue root of that agent")
 	harnessFlag := fs.String("harness", "", "Harness selected at coop exec startup")
 	binaryFlag := fs.String("binary", "", "Spawned CLI binary basename")
+	createdChatIDFlag := fs.String("created-chat-id", "", "Internal chat id coop exec created for this launch")
 	delayFlag := fs.Duration("startup-delay", coopNamedTUIStartupDelay, "Delay before terminal injection")
 	execStartFlag := fs.Int64("exec-start-ns", 0, "Internal coop exec start timestamp")
 	parentPIDFlag := fs.Int("parent-pid", os.Getppid(), "Internal spawned CLI PID")
@@ -186,6 +190,13 @@ func runCoopNamedInject(args []string) error {
 		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, "unsupported store"))
 		return nil
 	}
+	var createdChatID string
+	if id := strings.TrimSpace(*createdChatIDFlag); id != "" {
+		if facts.Name != harness.Cursor {
+			return UsageError("--created-chat-id is a Cursor launch argument")
+		}
+		createdChatID = id
+	}
 	// The typed command and its Enter would answer an open dialog, so it
 	// waits for the dialog marker exactly as the doorbell does.
 	root, handle := strings.TrimSpace(*rootFlag), strings.TrimSpace(*meFlag)
@@ -203,7 +214,7 @@ func runCoopNamedInject(args []string) error {
 		}
 		return waitCoopNamedInputFree(root, handle, facts.Name, 0, 0)
 	}
-	if err := runCoopNamedTUI(reader, name, binaryBase, facts.Name, cwd, execStart, inputFree); err != nil {
+	if err := runCoopNamedTUI(reader, name, binaryBase, facts.Name, cwd, execStart, inputFree, createdChatID); err != nil {
 		_ = writeStderr("warning: coop named inject: %v\n", err)
 	}
 	return nil
@@ -253,11 +264,32 @@ func validateCoopNamedSessionLabel(name string) error {
 	}
 }
 
-func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, harnessName, cwd string, execStart time.Time, inputFree func() bool) error {
-	candidate, err := reader.locate(cwd, execStart)
-	if err != nil {
-		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
-		return nil
+func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, harnessName, cwd string, execStart time.Time, inputFree func() bool, createdChatID string) error {
+	var candidate coopNamedStoreCandidate
+	if createdChatID != "" {
+		found, lookup, ok := cursorWaitForCreatedChat(createdChatID)
+		if lookup.ambiguous {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatAmbiguousWarning(createdChatID)))
+			return nil
+		}
+		if !ok {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatNotFoundWarning(createdChatID)))
+			return nil
+		}
+		candidate = found
+		// The scan path returns early for a named candidate; the id path
+		// keeps that rule: a record that already carries a title is not
+		// typed over.
+		if title, err := reader.readName(candidate); err == nil && strings.TrimSpace(title) != "" {
+			candidate.name = title
+		}
+	} else {
+		found, err := reader.locate(cwd, execStart)
+		if err != nil {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
+			return nil
+		}
+		candidate = found
 	}
 	if strings.TrimSpace(candidate.name) != "" {
 		return nil

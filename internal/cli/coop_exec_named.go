@@ -557,7 +557,7 @@ func applyCoopNamedBeforeExecAt(
 	name string,
 	execStart time.Time,
 	record func(thread string) error,
-) ([]string, func(root, handle string), error) {
+) ([]string, func(root, handle, createdChatID string), error) {
 	if !named.enabled {
 		return agentArgs, nil, nil
 	}
@@ -573,8 +573,8 @@ func applyCoopNamedBeforeExecAt(
 				return args, nil, nil
 			}
 		}
-		return agentArgs, func(root, handle string) {
-			if err := startCoopNamedTUIInjector(name, cmdName, facts.Name, root, handle, execStart); err != nil {
+		return agentArgs, func(root, handle, createdChatID string) {
+			if err := startCoopNamedTUIInjector(name, cmdName, facts.Name, root, handle, execStart, createdChatID); err != nil {
 				_ = writeStderr("warning: coop named inject: %v\n", err)
 			}
 		}, nil
