@@ -80,8 +80,21 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p.Notes = append(p.Notes, note)
 	if partial {
 		// One muted note names the lower bounds for every figure marked
-		// "or more" below.
-		p.Notes = append(p.Notes, "Lower bounds: this snapshot did not read every harness session file. Figures marked “or more” count only the files it read.")
+		// "or more" below, with the harnesses whose files were not all read.
+		var names []string
+		seen := map[string]bool{}
+		for _, a := range u.Accounts {
+			if !a.Partial || seen[a.Harness] {
+				continue
+			}
+			seen[a.Harness] = true
+			names = append(names, harnessLabel(a.Harness))
+		}
+		note := "this snapshot did not read every session file"
+		if len(names) > 0 {
+			note = "this snapshot did not read every " + strings.Join(names, ", ") + " session file"
+		}
+		p.Notes = append(p.Notes, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
 	}
 	if n := longest.Unpriced; n > 0 {
 		p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
@@ -150,7 +163,9 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			continue
 		}
 		w, _ := windowOf(a.Other, longest.Window)
-		row := pageCostRow{Name: "Other sessions", Meta: strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
+		// The harness word stays in the row: accounts of different harnesses
+		// are otherwise indistinguishable lines of "N sessions".
+		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
 		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
 			row.Cost5h = clean(costFigure(w5))
 			row.OrMore5h = w5.Partial && w5.CostUSD != nil

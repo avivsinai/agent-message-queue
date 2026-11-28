@@ -126,7 +126,7 @@
     </ol>
     <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
   </div></details>
-  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session follow under Agents.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
+  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
   {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
   {{if .Roster}}<details class="context-block" id="floor-agents"><summary>Wake and presence observations</summary>{{range .Roster}}{{template "crew" .}}{{end}}
   {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}

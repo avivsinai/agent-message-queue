@@ -483,15 +483,14 @@ of the window: on pace to reach the limit before it resets`.
 
 Text, JSON, static HTML, and the live page use the same pure task projection.
 
-The page's primary destinations are Inbox, Flow, Floor, and Cost; Next, Work,
-Backlog, Requests, Older requests, Suggestions, History, Sources, and Agents
-are under More. Inbox lists each owner item with its options, the recommended
-one first, and a copy button per answer command, then the owner's unread mail
-per session; the Inbox tab shows the item count. Cost shows the list-price
-sentence, a table per model and a table per seat over 7 d with each row's
-share, and each account's limit sentences. Every figure comes from the
-published usage view in the text view's words; a share is the row's part of
-its table's priced total.
+The page's primary destinations are Inbox, Flow, Floor, and Cost; Requests,
+Suggestions, History, and Sources are under More. Inbox lists each owner item
+with its options, the recommended one first, and a copy button per answer
+command, then the owner's unread mail per session; the Inbox tab shows the
+item count. Cost shows the list-price sentence, a table per model and a table
+per seat over 7 d with each row's share, and each account's limit sentences.
+Every figure comes from the published usage view in the text view's words; a
+share is the row's part of its table's priced total.
 
 Flow is the default page view and a `== Flow ==` text section. It puts every
 current card in one stage, first match wins: In review (a linked pull request
@@ -512,8 +511,8 @@ need you, the unread messages for you, and the requests to you that have no
 direct reply; on the page each tile links to its item in the Inbox view. A pull request card shows its checks as CI green, CI red,
 CI running, or no CI. `--json` carries `flow` (stage, title, card IDs,
 omitted count) and `forge_cards`; each card carries `stage`, `stage_since`,
-`flags`, and `ci`. Pane task rows carry `stage`. Next, Work, Backlog, and
-Requests remain.
+`flags`, and `ci`. Pane task rows carry `stage`. Next leaves the page; the
+Inbox holds what waits on the owner and Blocked is a Flow stage.
 
 Floor is a page view and a `== Floor ==` text section with one station per
 agent seat of the AMQ roster. A seat is shown when its wake is live, it shows
@@ -567,15 +566,16 @@ activity attach to the seat. To read a pi home outside `~/.pi`, add
 `{"usage":{"homes":{"pi":["~/other-home"]}}}` to `~/.amq/board.json`.
 A request that names a current card's bead ID appears on that card as
 related context, with a count and the newest request's thread command. Text
-shows at most 25 Recent requests per addressee and the 25 most recently
-updated historical tasks, with counts. Per addressee, the page's Requests
-view lists up to 25 Recent requests without a direct reply, with their
-commands in Details, and the newest 5 with a direct reply from every scoped
-recipient as compact rows; the rest are counted. The searchable Older
-requests view lists the newest 200 and counts the rest. An opinion's quote names its sender and
-age. The text and HTML views withhold bodies. `--json` and `model.json` include
-the published request records and their bodies. Inspect the original thread when
-you need the text of a reply referenced by key.
+shows the newest 5 requests per addressee on one line each and the 25 most
+recently updated historical tasks, with counts. Per addressee, the page's
+Requests view shows 5 full rows, then a closed disclosure with the next 20,
+then one muted line naming `amq-board --json` for the rest; search matches
+rows inside the disclosure and opens it. The Include older than 14 days
+checkbox shows the older group, which lists the newest 200 and counts the
+rest. An opinion's quote names its sender and age. The text and HTML views
+withhold bodies. `--json` and `model.json` include the published request
+records and their bodies. Inspect the original thread when you need the text
+of a reply referenced by key.
 
 Static HTML is self-contained and escapes source content. The live server binds
 127.0.0.1 on a free port. Its random token protects every route; Host checks
