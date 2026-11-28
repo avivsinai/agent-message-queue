@@ -168,7 +168,7 @@ type Card struct {
 	// Epic is the card's parent epic when its bead carries one (bead
 	// agent-message-queue-sfci ruling 3): an epic is not a card; the child
 	// says "Part of: <title> (<d> of <t> done)".
-	Epic *EpicRef `json:"epic,omitempty"`
+	Epic  *EpicRef `json:"epic,omitempty"`
 	stale bool
 	// current is set for a task that is not cancelled and still reported,
 	// so recent finished work can reach Flow from History.
@@ -295,6 +295,7 @@ func Build(in Input) Model {
 			continue
 		}
 		c := buildCard(g, col, idx, in, observed, threadSize, sessionPaths, peers)
+		c.current = true
 		byColumn[col] = append(byColumn[col], c)
 	}
 
@@ -313,6 +314,11 @@ func Build(in Input) Model {
 	m.Next = selectNext(m.Columns)
 	m.SeenTasks = map[string]bool{}
 	buildInbox(&m, nil, sessionPaths, peers, in.Config)
+	// Flow stages every current card, so a model built directly (tests, the
+	// acquire path) carries the same staged cards the publish path projects.
+	// The publish path strips forge items before Build and stages again in
+	// Project, which replaces this one.
+	buildFlow(&m, nil, in, observed)
 	return m
 }
 
