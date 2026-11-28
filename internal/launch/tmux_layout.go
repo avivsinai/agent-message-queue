@@ -218,7 +218,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
 	sessionID, windowID, paneID := fields[0], fields[1], fields[2]
-	if err := b.markPane(ctx, paneID, first.Handle, first.LaunchNonce); err != nil {
+	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
@@ -234,7 +234,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		if !tmuxPaneID(paneID) {
 			return CreateResult{}, fmt.Errorf("tmux returned no pane identity for %s", agent.Handle)
 		}
-		if err := b.markPane(ctx, paneID, agent.Handle, agent.LaunchNonce); err != nil {
+		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
@@ -270,7 +270,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	if err := b.markOwnedWindow(ctx, windowID, first.LaunchNonce); err != nil {
 		return CreateResult{}, err
 	}
-	if err := b.markPane(ctx, paneID, first.Handle, first.LaunchNonce); err != nil {
+	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
@@ -286,7 +286,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		if !tmuxPaneID(paneID) {
 			return CreateResult{}, fmt.Errorf("tmux returned no pane identity for %s", agent.Handle)
 		}
-		if err := b.markPane(ctx, paneID, agent.Handle, agent.LaunchNonce); err != nil {
+		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
@@ -323,7 +323,7 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 		if !tmuxPaneID(paneID) {
 			return CreateResult{}, fmt.Errorf("tmux returned no pane identity for %s", agent.Handle)
 		}
-		if err := b.markPane(ctx, paneID, agent.Handle, agent.LaunchNonce); err != nil {
+		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
