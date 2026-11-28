@@ -232,35 +232,6 @@ func syncStartupDialogMarker(root, handle, binaryPath string, args []string, rec
 	return publishStartupDialogMarker(root, handle, marker, hold, guard)
 }
 
-// A guarded alias may keep trust and update state in a different home.
-// Only its readiness hook can release this launch's startup hold.
-func aliasStartupDialog(name string, args []string, noWake bool, mode string) (wakeDialogMarker, error) {
-	if !dialogGuardEnabled(name) {
-		return wakeDialogMarker{}, nil
-	}
-	marker := wakeDialogMarker{Schema: 1, Harness: name}
-	if noWake {
-		return marker, nil
-	}
-	if name == harness.Codex {
-		if codexArgsNonInteractive(args) {
-			return marker, nil
-		}
-		// A shared daemon's prompt hook cannot release this process's hold.
-		if !codexAliasEmbedded(args) {
-			if mode == wakeInjectModeNone {
-				return marker, nil
-			}
-			return wakeDialogMarker{}, ActionRequiredError("the Codex alias has an installed dialog guard, but this launch does not prove the prompt hook will run under its TUI; select an embedded TUI with --no-daemon, or use coop exec --no-wake or --wake-inject-mode none")
-		}
-	} else if printMode(args) {
-		return marker, nil
-	}
-	marker.Event = wakeDialogStartupEvent
-	bindStartupDialogLaunch(&marker)
-	return marker, nil
-}
-
 // removeHarnessDialogMarker removes the agent's marker when the harness
 // name wrote it, under the marker lock.
 func removeHarnessDialogMarker(root, handle, name string) error {
@@ -351,20 +322,14 @@ func decideStartupDialogMarker(binaryPath string, args []string, recorded, guard
 		return wakeDialogMarker{}, false, err
 	}
 	marker, hold := startupDialogMarkerFor(binaryPath, args, wd, recorded)
-	if hold {
-		bindStartupDialogLaunch(&marker)
-	}
-	return marker, hold, nil
-}
-
-func bindStartupDialogLaunch(marker *wakeDialogMarker) {
-	if marker.Harness == launch.CodexProvider {
+	if hold && marker.Harness == launch.CodexProvider {
 		// coop exec execs Codex in this process, so its pid and start time
 		// name the launch whose prompt hook may release the marker.
 		if holder, err := launch.HolderOf(os.Getpid()); err == nil {
 			marker.Launch = &holder
 		}
 	}
+	return marker, hold, nil
 }
 
 // publishStartupDialogMarker publishes a decided Startup marker and says on

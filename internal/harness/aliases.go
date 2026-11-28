@@ -35,13 +35,22 @@ func ParseAliases(data []byte) (Aliases, error) {
 	return aliases, nil
 }
 
-func (aliases Aliases) add(base string, raw json.RawMessage) error {
+// AliasKey gives the normalized lookup key for a basename the user can declare.
+func AliasKey(base string) (string, error) {
 	name := executableName(base)
 	if filepath.Base(base) != base || name == "" || name == "." || name == ".." || strings.HasPrefix(name, "-") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789._+-") != "" {
-		return fmt.Errorf("invalid alias basename %q", base)
+		return "", fmt.Errorf("invalid alias basename %q", base)
 	}
 	if _, builtIn := executables[name]; builtIn || name == acpHost || name == Other || Lookup(name).Name != Other {
-		return fmt.Errorf("alias %q is reserved", base)
+		return "", fmt.Errorf("alias %q is reserved", base)
+	}
+	return name, nil
+}
+
+func (aliases Aliases) add(base string, raw json.RawMessage) error {
+	name, err := AliasKey(base)
+	if err != nil {
+		return err
 	}
 	if _, exists := aliases[name]; exists {
 		return fmt.Errorf("duplicate alias %q after normalization", base)

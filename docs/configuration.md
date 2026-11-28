@@ -15,36 +15,26 @@ root: a root on shared storage meets each host's own user scope.
 
 ## Renamed harness executables
 
-A user can declare that a locally installed executable runs a known harness.
-Put the declaration in `~/.amq/harnesses.json` on the machine that runs it.
+Declare a direct executable’s harness in `~/.amq/harnesses.json`:
 
 ```json
 {"aliases": {"work-agent": "pi"}}
 ```
 
-Keys are executable basenames. Matching ignores case and one trailing
-`.exe`. Use letters, digits, dots, underscores, plus signs or hyphens. Paths,
-leading hyphens, built-in names (including `other` and `cursor`), and
-`amq-acp` are reserved or invalid. Values are the stable names `claude`,
-`codex`, `cursor`, `grok`, `pi`, or `agy`. A malformed file, an unknown
-target, or a duplicate key (including names that normalize alike) stops
-an unmanaged `coop exec` before its wake starts. A missing file uses the
-built-in table.
+Use a regular file of at most 64 KiB. The file and its containing directory
+must belong to you and allow writes only by you. Keys are basenames made
+of letters, digits, dots, underscores, plus signs or hyphens, without a
+leading hyphen. Matching ignores case and one trailing `.exe`. Built-in
+names and `amq-acp` are reserved. Values are `claude`, `codex`, `cursor`,
+`grok`, `pi`, or `agy`. Invalid or duplicate declarations stop the launch.
 
-Each new unmanaged launch reads this user file. The choice is restart-only
-for that seat. It supplies the harness for mailbox identity, session naming,
-resume-argument detection, and terminal behavior. When `amq-acp host` wraps
-a renamed executable, the inner program supplies identity and the wrapper
-owns the terminal. An installed startup dialog guard waits for the renamed
-harness’s own ready hook. Codex aliases use automatic naming only when the
-launch selects an embedded TUI. Other Codex launches through an alias print
-a manual naming reminder when naming is enabled and applicable. An injecting wake with the Codex dialog
-guard needs an embedded TUI whose prompt hook can release its startup hold.
-Use `--no-daemon` on a plain Codex TUI launch, or select `--no-wake` or
-`--wake-inject-mode none` on `coop exec`.
-Managed launches derive identity from the launch ticket.
-To include sessions in a second data home on the board, configure the
-existing `usage.homes` entry separately.
+Unmanaged `coop exec` reads the file only for a basename you can declare.
+Changes take effect at the next launch. A match prints
+`<basename> runs as harness <name> (user alias)` on stderr.
+It supplies identity, naming, resume syntax and
+terminal behavior. Managed adapters, trust, attachment and native delivery
+require their own evidence. A renamed build may load hooks from a different
+home, so an alias alone never creates a Startup marker.
 
 ## Settings precedence
 

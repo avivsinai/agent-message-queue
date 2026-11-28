@@ -182,16 +182,10 @@ type Invocation struct {
 // other wrapper form names the harness Other rather than searching argument
 // text for a recognizable name. The terminal behavior of a wrapped
 // invocation is the wrapper's, which ForExecutable reports.
-func (a Aliases) ResolveInvocation(executable string, args []string) Invocation {
-	classify := func(binary, wrapper string) Invocation {
-		if target, ok := a[executableName(binary)]; ok {
-			return Invocation{Harness: target, Wrapper: wrapper, UserAlias: filepath.Base(binary)}
-		}
-		facts, _ := ForExecutable(binary)
-		return Invocation{Harness: facts.Name, Wrapper: wrapper}
-	}
+func ResolveInvocation(executable string, args []string) Invocation {
 	if executableName(executable) != acpHost {
-		return classify(executable, "")
+		facts, _ := ForExecutable(executable)
+		return Invocation{Harness: facts.Name}
 	}
 	inv := Invocation{Harness: Other, Wrapper: acpHost}
 	if len(args) == 0 || args[0] != "host" {
@@ -202,14 +196,17 @@ func (a Aliases) ResolveInvocation(executable string, args []string) Invocation 
 		switch {
 		case arg == "--":
 			if i+1 < len(args) {
-				return classify(args[i+1], acpHost)
+				facts, _ := ForExecutable(args[i+1])
+				inv.Harness = facts.Name
 			}
 			return inv
 		case arg == "--cwd" || arg == "-cwd" || arg == "--protocol" || arg == "-protocol":
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
-			return classify(arg, acpHost)
+			facts, _ := ForExecutable(arg)
+			inv.Harness = facts.Name
+			return inv
 		}
 	}
 	return inv

@@ -18,7 +18,7 @@ func TestResolveInvocation(t *testing.T) {
 		{"amq-acp", []string{"host", "--check", "pi"}, Invocation{Harness: Pi, Wrapper: "amq-acp"}},
 		{"amq-acp", []string{"--mailbox", "codex"}, Invocation{Harness: Other, Wrapper: "amq-acp"}},
 	} {
-		if got := Aliases(nil).ResolveInvocation(tc.executable, tc.args); got != tc.want {
+		if got := ResolveInvocation(tc.executable, tc.args); got != tc.want {
 			t.Fatalf("ResolveInvocation(%s %v) = %+v, want %+v", tc.executable, tc.args, got, tc.want)
 		}
 	}

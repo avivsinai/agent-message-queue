@@ -115,7 +115,6 @@ type coopExecRun struct {
 	// invocation identifies the worker. terminalFacts describes the outer program.
 	invocation    harness.Invocation
 	terminalFacts harness.Facts
-	aliasStartup  wakeDialogMarker
 	// rootID is the identity token of the directory whose mailbox
 	// provisionRoot proved, read from that opened directory, never from a
 	// later lookup of the path; "" (unreadable) matches no directory. The
@@ -617,27 +616,26 @@ func (c *coopExecRun) selectRoot() error {
 // classifyHarness fixes the observation and terminal facts for this launch.
 func (c *coopExecRun) classifyHarness() error {
 	c.terminalFacts, _ = harness.ForExecutable(c.binaryPath)
-	var aliases harness.Aliases
-	if c.managedLaunchNonce == "" {
-		var err error
-		aliases, err = readUserHarnessAliases()
-		if err != nil {
-			return err
-		}
-	}
 	if c.invocation.Harness == "" {
-		c.invocation = aliases.ResolveInvocation(c.binaryPath, c.agentArgs)
+		c.invocation = harness.ResolveInvocation(c.binaryPath, c.agentArgs)
 	}
-	if c.invocation.UserAlias != "" {
-		if c.invocation.Wrapper == "" {
-			c.terminalFacts = harness.Lookup(c.invocation.Harness)
-		}
-		if err := writeStderr("%s runs as harness %s (user alias)\n", c.invocation.UserAlias, c.invocation.Harness); err != nil {
-			return err
-		}
-		var err error
-		c.aliasStartup, err = aliasStartupDialog(c.terminalFacts.Name, c.agentArgs, *c.noWakeFlag, c.wakeInjectMode)
+	if c.managedLaunchNonce != "" {
+		return nil
+	}
+	base := filepath.Base(c.binaryPath)
+	key, err := harness.AliasKey(base)
+	if err != nil {
+		// No valid declaration can change this launch.
+		return nil
+	}
+	aliases, err := readUserHarnessAliases()
+	if err != nil {
 		return err
+	}
+	if target, ok := aliases[key]; ok {
+		c.terminalFacts = harness.Lookup(target)
+		c.invocation = harness.Invocation{Harness: target, UserAlias: base}
+		return writeStderr("%s runs as harness %s (user alias)\n", base, target)
 	}
 	return nil
 }
@@ -651,16 +649,16 @@ func readUserHarnessAliases() (harness.Aliases, error) {
 		return nil, fmt.Errorf("user harness configuration requires an absolute home directory")
 	}
 	path := filepath.Join(dir, "harnesses.json")
-	data, err := fsq.ReadRegularNoFollowBounded(path, 64<<10)
-	if errors.Is(err, os.ErrNotExist) {
+	data, exists, err := readUserSettingsFile(dir, "harnesses.json", "harness aliases", 64<<10, 0)
+	if err == nil && !exists {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("read user harness aliases: %w", err)
+	var aliases harness.Aliases
+	if err == nil {
+		aliases, err = harness.ParseAliases(data)
 	}
-	aliases, err := harness.ParseAliases(data)
 	if err != nil {
-		return nil, UsageError("%s: %v", path, err)
+		return nil, UsageError("%s: %v; correct or remove this file", path, err)
 	}
 	return aliases, nil
 }
@@ -1066,8 +1064,6 @@ func (c *coopExecRun) execAgent() error {
 				// -C pins its directory, and its own -c turns the update
 				// prompt off. Clear any marker an earlier launch left.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
-			case c.invocation.UserAlias != "" && c.invocation.Wrapper == "":
-				return publishStartupDialogMarker(c.root, c.agentHandle, c.aliasStartup, c.aliasStartup.Event != "", c.aliasStartup.Harness)
 			case agyRelay:
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
 			}
@@ -1089,8 +1085,8 @@ func (c *coopExecRun) execAgent() error {
 		}
 	}
 	if startNamer != nil {
-		if !c.wakeOwned && c.aliasStartup.Harness == harness.Cursor {
-			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "this launch owns no wake to guard startup input"))
+		if c.invocation.UserAlias != "" && c.terminalFacts.Name == harness.Cursor && dialogGuardEnabled(harness.Cursor) {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "the alias has no confirmed startup readiness"))
 		} else {
 			startNamer(c.root, c.agentHandle)
 		}

@@ -563,6 +563,12 @@ func readWakeRepairMetadataAt(
 	path string,
 	maxBytes int,
 ) ([]byte, os.FileInfo, bool, error) {
+	return readOwnedMetadataAt(dirfd, name, label, path, maxBytes, 0o600)
+}
+
+// readOwnedMetadataAt reads the same owned regular file throughout. A zero
+// requiredMode allows any mode the ownership check accepts.
+func readOwnedMetadataAt(dirfd int, name, label, path string, maxBytes int, requiredMode os.FileMode) ([]byte, os.FileInfo, bool, error) {
 	open := func() (*os.File, error) {
 		fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -588,8 +594,8 @@ func readWakeRepairMetadataAt(
 	if !info.Mode().IsRegular() {
 		return nil, nil, true, fmt.Errorf("%s %s must be a regular file", label, path)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		return nil, nil, true, fmt.Errorf("%s %s mode is %o, want 0600", label, path, got)
+	if got := info.Mode().Perm(); requiredMode != 0 && got != requiredMode {
+		return nil, nil, true, fmt.Errorf("%s %s mode is %o, want %04o", label, path, got, requiredMode)
 	}
 	if err := validateWakeTargetPathOwnership(label, path, info); err != nil {
 		return nil, nil, true, err
