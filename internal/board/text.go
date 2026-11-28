@@ -235,7 +235,11 @@ func WriteText(w io.Writer, m Model) error {
 		count := attention.columnCount(c)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
-	fmt.Fprintf(&b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), now.Format(time.RFC3339))
+	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
+	if health := HealthLine(m, now); health != "" {
+		header += " · " + health
+	}
+	fmt.Fprintf(&b, "%s · generated %s\n", header, now.Format(time.RFC3339))
 
 	var strip []string
 	for _, s := range m.Sources {
@@ -459,6 +463,12 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	if problems := floorProblems(m, now); len(problems) > 0 {
+		b.WriteString("  problems:\n")
+		for _, p := range problems {
+			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
+		}
+	}
 	cards := m.FlowCards()
 	session := ""
 	for _, st := range m.Stations {

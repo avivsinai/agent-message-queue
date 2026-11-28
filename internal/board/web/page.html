@@ -21,6 +21,7 @@
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="page-age"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
+  {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
 </header>
 <div class="workspace">
 <nav class="navigation" aria-label="Board views">
@@ -113,8 +114,11 @@
   <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description">{{.Summary}}</p>{{if .Counts}}<p class="floor-counts">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
   <div class="flow-notes">
-  {{template "coverage" .Coverage}}
-  <details class="stage-rules"><summary>How states are decided</summary><div class="detail-content">
+  {{if .Problems}}<ul class="floor-problems">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}</li>{{end}}</ul>{{else}}<p class="floor-no-problems">No problems.</p>{{end}}
+  <details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary><div class="detail-content">
+    <h3>Coverage gaps</h3>
+    {{if .Coverage}}{{range .Coverage}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .Coverage.NothingToDo}}<p>Nothing for you to do.</p>{{end}}<p><a href="#view-sources">Sources</a> says why.</p>{{else}}<p>Every source the board reads was read in full.</p>{{end}}
+    <h3>How states are decided</h3>
     <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
     <ol class="state-rules">
       <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
@@ -126,13 +130,14 @@
       <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
     </ol>
     <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
+    <h3>Dormant mailboxes</h3>
+    {{if .Dormant}}<p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>None.</p>{{end}}
+    <h3>Wake and presence observations</h3>
+    {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
+    {{if .Roster}}{{range .Roster}}{{template "crew" .}}{{end}}{{else}}<p>No session has a seat with a live wake or recent presence.</p>{{end}}
   </div></details>
-  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
-  {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
-  {{if .Roster}}<details class="context-block" id="floor-agents"><summary>Wake and presence observations</summary>{{range .Roster}}{{template "crew" .}}{{end}}
   {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
   {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
-  </details>{{end}}
   {{if .QuietRoster}}<details class="context-block quiet-sessions"><summary>{{.QuietTitle}}</summary>{{range .QuietRoster}}{{template "crew" .}}{{end}}</details>{{end}}
   </div>
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}

@@ -145,6 +145,7 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 type pageFloor struct {
 	Counts           []pageCount
 	Summary, Dormant string
+	Problems         []pageProblem
 	Coverage         pageGaps
 	DormantBy        []string
 	Sessions         []pageFloorSession
@@ -159,6 +160,10 @@ type pageFloor struct {
 }
 
 type pageCount struct{ State, Glyph, Text string }
+
+type pageProblem struct {
+	Kind, KindLabel, Text, SeatID string
+}
 
 type pageFloorSession struct {
 	Name, Count string
@@ -197,6 +202,12 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	}
 	for _, d := range m.Dormant {
 		f.DormantBy = append(f.DormantBy, clean(d.Session)+": "+strconv.Itoa(d.Count))
+	}
+	for _, p := range floorProblems(m, now) {
+		f.Problems = append(f.Problems, pageProblem{
+			Kind: string(p.Kind), KindLabel: problemLabel(p.Kind), Text: clean(p.Text),
+			SeatID: seatPlateID(m, p),
+		})
 	}
 	cards := m.FlowCards()
 	for _, st := range m.Stations {

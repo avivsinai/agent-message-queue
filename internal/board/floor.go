@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"slices"
 	"sort"
 	"strconv"
@@ -766,6 +768,13 @@ func floorCounts(m Model) (states []string, dormant string) {
 // cleaned for display.
 type stationSummary struct {
 	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, Older, Limit, Spend string
+}
+
+// stationPlateID is the DOM id of a station's plate on the page, from the
+// same hash buildFloorPage uses; both faces must never drift.
+func stationPlateID(session, handle string) string {
+	hash := sha256.Sum256([]byte(session + "/" + handle))
+	return "station-" + base64.RawURLEncoding.EncodeToString(hash[:12])
 }
 
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {

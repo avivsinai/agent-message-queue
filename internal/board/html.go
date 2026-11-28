@@ -95,6 +95,7 @@ type pageData struct {
 	JS                   template.JS
 	CSP                  string
 	Project              string
+	Health               string
 	Generated            string
 	Clock                string
 	Sessions             string
@@ -160,6 +161,15 @@ type pageTask struct {
 	State      State  `json:"recorded_state,omitempty"`
 	Cancelled  bool   `json:"cancelled"`
 	Historical bool   `json:"historical"`
+}
+
+// healthLine words the masthead's fleet-health field. A stale snapshot
+// claims no health; the stale alert says why.
+func healthLine(m Model, now time.Time) string {
+	if m.Stale {
+		return ""
+	}
+	return HealthLine(m, now)
 }
 
 func staleText(m Model) string {
@@ -359,6 +369,7 @@ func buildPage(m Model, regenerate string) pageData {
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
 		Project:         clean(project),
+		Health:          healthLine(m, now),
 		Generated:       published.Format(time.RFC3339),
 		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
 		Sessions:        pluralize(len(m.Sessions), "session"),
