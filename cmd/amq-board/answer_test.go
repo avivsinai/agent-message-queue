@@ -30,7 +30,16 @@ type answerFixture struct {
 	run         func(...string) []byte
 }
 
-func newAnswerFixture(t *testing.T, cliEnv ...string) *answerFixture {
+func buildAnswerCLI(t *testing.T) string {
+	t.Helper()
+	exe := filepath.Join(t.TempDir(), "amq.exe")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", exe, "../amq").CombinedOutput(); err != nil {
+		t.Fatalf("build amq: %v: %s", err, out)
+	}
+	return exe
+}
+
+func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -43,14 +52,15 @@ func newAnswerFixture(t *testing.T, cliEnv ...string) *answerFixture {
 		t.Fatalf("init scratch project: %v: %s", err, out)
 	}
 	base := filepath.Join(dir, ".agent-mail")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"}}
+	if replyStartedURL != "" {
+		// Only the disconnect case interposes a signal before forwarding to the real CLI.
+		runner.amqExe, err = os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.amqEnv = append(runner.amqEnv, "AMQ_BOARD_TEST_FORWARD_TO="+exe, "AMQ_BOARD_TEST_REPLY_STARTED="+replyStartedURL, "GORACE=atexit_sleep_ms=0")
 	}
-	// The boundary under test is an installed CLI selected once. Re-enter
-	// its real dispatcher in a child with no ambient AMQ session or identity.
-	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "AM_ROOT=" + base, "AMQ_BOARD_TEST_CLI=1", "AMQ_NO_UPDATE_CHECK=1", "GORACE=atexit_sleep_ms=0"}}
-	runner.amqEnv = append(runner.amqEnv, cliEnv...)
 	env := newEnv(dir, runner)
 	ctx := t.Context()
 	f := &answerFixture{}
@@ -135,9 +145,10 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 // A browser answer is delivered through the original reply route, including
 // a free answer outside the options the asker offered.
 func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
+	exe := buildAnswerCLI(t)
 	for _, tc := range []struct{ name, field, body string }{{"option", "option", "Later"}, {"own words", "text", "@neither: choose another time"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newAnswerFixture(t)
+			f := newAnswerFixture(t, exe, "")
 			w := f.serve(f.request(fmt.Sprintf(`{"action":"answer","item":"$ITEM","%s":%q}`, tc.field, tc.body)))
 			var result board.AnswerResult
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
@@ -160,7 +171,7 @@ func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
 		defer disconnect()
 		started := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { disconnect() }))
 		defer started.Close()
-		f := newAnswerFixture(t, "AMQ_BOARD_TEST_REPLY_STARTED="+started.URL)
+		f := newAnswerFixture(t, exe, started.URL)
 		req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`).WithContext(ctx)
 		w := f.serve(req)
 		answers := f.answers(t)
@@ -177,7 +188,8 @@ func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
 }
 
 func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
-	f := newAnswerFixture(t)
+	exe := buildAnswerCLI(t)
+	f := newAnswerFixture(t, exe, "")
 	const good = `{"action":"answer","item":"$ITEM","option":"Later"}`
 	for _, tc := range []struct {
 		name, body string
