@@ -58,8 +58,8 @@ func dialogWhat(marker wakeDialogMarker) string {
 // not assessed; for the rest the state is agentDialogState's.
 func opsAgentDialogFor(agent *opsAgent, root, handle string, now time.Time) *opsAgentDialog {
 	harness := ""
-	if agent.agentRegistrationJSON.Identity != nil {
-		harness = agent.agentRegistrationJSON.Identity.Harness
+	if agent.Identity != nil {
+		harness = agent.Identity.Harness
 	}
 	out := agentDialogState(root, handle, harness, now)
 	return &out
