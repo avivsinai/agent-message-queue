@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestTmuxBackendLifecycleAndRecovery(t *testing.T) {
+	testenv.LeaveCallerTmux(t)
 	// Bead agent-message-queue-j51: this proof starts a real tmux server and
 	// missed a 5s command deadline under load. It is not part of make ci.
 	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
@@ -117,6 +119,7 @@ func TestTmuxBackendLifecycleAndRecovery(t *testing.T) {
 }
 
 func TestTmuxReconcileCrashRestartThenRelaunchResumes(t *testing.T) {
+	testenv.LeaveCallerTmux(t)
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
 	}
@@ -248,5 +251,57 @@ func stopTmuxTestServer(t *testing.T, backend *TmuxBackend) {
 			t.Fatalf("tmux test teardown left pane pids alive after %s: %v", backendCommandTimeout, pids)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTmuxRespawnsOneRetainedGeneration(t *testing.T) {
+	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
+		t.Skip("set AMQ_TMUX_LIVE=1 for the real tmux respawn boundary")
+	}
+	testenv.LeaveCallerTmux(t)
+	b := NewTmuxBackend("tmux")
+	b.socketName = fmt.Sprintf("amq-retained-%d-%d", os.Getpid(), time.Now().UnixNano())
+	t.Cleanup(func() { stopTmuxTestServer(t, b) })
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	out, err := b.run(ctx, b.args("new-session", "-d", "-P", "-F", "#{pane_id}", "read ignored")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane := strings.TrimSpace(out)
+	agent := AgentPlan{Handle: "builder", LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e7a5"}
+	if err = b.markPane(ctx, pane, agent, agent.LaunchNonce, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.run(ctx, b.args("send-keys", "-t", pane, "Enter")...); err != nil {
+		t.Fatal(err)
+	}
+	var old tmuxSeatView
+	for {
+		old, err = b.seatView(ctx, pane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if old.dead {
+			break
+		}
+		if err = sleepContext(ctx, 10*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const next = "019c5a10-75d8-7eef-8db7-5ee77f70e7a6"
+	if err = b.respawnRetained(ctx, old, next, "exec /bin/sleep 30"); err != nil {
+		t.Fatal(err)
+	}
+	live, err := b.seatView(ctx, pane)
+	if err != nil || live.dead || live.generation != next {
+		t.Fatalf("respawn: %+v, %v", live, err)
+	}
+	if err = b.respawnRetained(ctx, old, next, "exec /bin/sleep 30"); err == nil {
+		t.Fatal("replayed the consumed pane generation")
+	}
+	after, err := b.seatView(ctx, pane)
+	if err != nil || after != live {
+		t.Fatalf("replay changed live pane: %+v, %v", after, err)
 	}
 }

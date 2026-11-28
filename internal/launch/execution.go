@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,7 +49,11 @@ const (
 // the process which actually starts a command. It is evidence, not execution
 // authority: writes require the live launch lease and the matching handle lock.
 type ExecutionTicket struct {
-	Version int `json:"version"`
+	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
+	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
+	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
+	TmuxPane          *TmuxSeatProcess   `json:"tmux_pane,omitempty"`
+	Version           int                `json:"version"`
 
 	Handle             string      `json:"handle"`
 	LaunchNonce        string      `json:"launch_nonce"`
@@ -236,6 +241,34 @@ func (ticket ExecutionTicket) Validate() error {
 	}
 	if !validUUID(ticket.LaunchNonce) {
 		return fmt.Errorf("launch nonce must be a UUID")
+	}
+	if issue := ticket.RecoveryIssue; issue != nil {
+		if ticket.RecoveryAttempt != nil || ticket.TmuxPane == nil || !validUUID(issue.PreviousGeneration) ||
+			issue.PreviousGeneration == ticket.LaunchNonce || issue.Detail == "" {
+			return errors.New("invalid tmux recovery outcome")
+		}
+	}
+	if a := ticket.RecoveryAttempt; a != nil {
+		if !ticket.RecoverExitedSeat || !validUUID(a.PreviousGeneration) || a.PreviousGeneration == ticket.LaunchNonce || !validDigest(a.Authority) {
+			return fmt.Errorf("invalid tmux recovery attempt")
+		}
+		if _, err := strconv.ParseUint(a.ExitedAt, 10, 64); err != nil {
+			return fmt.Errorf("invalid retained pane exit time")
+		}
+		if err := a.validateNeighbors(ticket.Handle); err != nil {
+			return err
+		}
+		if err := a.Previous.validate(); err != nil {
+			return err
+		}
+	}
+	if ticket.TmuxPane != nil {
+		if !ticket.RecoverExitedSeat {
+			return fmt.Errorf("unexpected tmux seat identity")
+		}
+		if err := ticket.TmuxPane.validate(); err != nil {
+			return err
+		}
 	}
 	if ticket.Mode != AdapterModeMint && ticket.Mode != AdapterModeCapture && ticket.Mode != AdapterModeUnsupported {
 		return fmt.Errorf("invalid execution mode %q", ticket.Mode)
@@ -769,6 +802,11 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, errors.Join(err, codexExecutionRecoveryRequired(ticket))
 		}
 		return ticket, err
+	}
+	if ticket.RecoverExitedSeat {
+		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
+			return ticket, err
+		}
 	}
 	switch ticket.Mode {
 	case AdapterModeCapture:

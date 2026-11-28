@@ -187,6 +187,51 @@ Prepare authorizes the selected native or embedded identity contract. A daemon
 or sign-in change that changes that selection before Apply requires a new
 Prepare; Apply does not execute a different plan under the earlier authorization.
 
+## Recover an exited tmux seat
+
+Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
+new managed tmux panes after their foreground job exits. The default is false.
+Each seat’s execution ticket records its pane, launch nonce and managed process.
+Existing layouts need this evidence before they can be recovered.
+
+With no dead pane or pending attempt, explicit `amq launch` focuses the layout
+as usual. Otherwise it recovers retained dead seats one at a time, in declaration
+order. Each attempt rechecks the layout, saved ID, former process and wake.
+Other proven-dead seats wait in their original panes. Launch stops on the first
+refusal and reports completed recoveries and seats still awaiting an attempt. Pi supplies its running ID
+through the Pi bridge. Claude Code supplies it through its process session
+record. Each live neighbor must still own its pane, conversation and wake.
+Only the replacement reports its running session ID. The attempt records each
+neighbor’s exec, saved conversation, generation and wake for comparison on retry.
+An unconfirmed wake, a live shell, or a replacement adapter without running-session evidence
+returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
+its seat. Linux requires a live wake in the exec’s process tree or, for a dead
+seat, an absent wake lock. Linux locks omit the PID namespace, and process
+ancestry is unavailable after exit. Darwin has one PID space and also accepts a
+matching wake lock whose recorded process is proven stale.
+
+The seat’s execution ticket records the attempt before tmux receives it. The
+next launch starts a fresh attempt when the same dead pane still has its
+original generation and exit time. Neighbors can have exited in the meantime.
+After a dispatch, AMQ verifies the replacement and compares the neighbors with
+the snapshot taken for that dispatch. A change names the affected seat and
+fact, returns exit 6 once, and records the outcome on the replacement ticket.
+The next launch can recover any remaining dead seats.
+
+An attempt cannot keep refusing because of an obsolete comparison. If tmux
+consumed the generation but the replacement has yet to identify itself, the
+attempt holds the only evidence of the original exec. Run `amq launch` again
+when the managed holder, conversation and wake are verifiable. If that evidence
+is permanently lost, let the live neighbors finish their current turns. For a
+dedicated session, the refusal prints `tmux -S SOCKET kill-session -t =NAME`
+with the bound socket path and exact tmux session name. This ends every live
+seat in that layout too. Run the printed `amq launch --session SESSION` to
+resume their saved conversations once AMQ confirms the old layout is absent.
+For a shared tmux session the refusal names only the owned window
+(`kill-window`) or individual participant panes (`kill-pane`). Recovery prints the seat,
+pane and resumed ID after the replacement is live, and exposes them in the
+per-seat JSON result.
+
 ## Native resume settings
 
 A daemon seat's settings have two carriers. The Codex terminal takes `--model <value>` and `--no-alt-screen` in its arguments. It refuses permission settings on a daemon resume, so AMQ sets `--sandbox`, `--ask-for-approval`, `-c approvals_reviewer=...` and `-c model_reasoning_effort=...` on the thread, in the request that starts or resumes it, and refuses the seat when the daemon's answer does not hold them: `codex daemon thread <id> does not hold the seat's pins (<setting>: want <value>, daemon has <value>)`. The execution ticket keeps the settings in their order, followed by the thread ID and any initial prompt; the terminal is started without the ones the thread carries.

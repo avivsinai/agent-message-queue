@@ -25,17 +25,21 @@ type pageCost struct {
 
 // pageCostRow is one table row. Meta is a seat row's session and harness
 // line. Share is the row's part of its table's priced total, empty for a row
-// with no price.
+// with no price. OrMore marks the row's cost a lower bound; the headline
+// said the uncertainty once, so the cell only adds the two words.
 type pageCostRow struct {
 	Name, Meta, Harness, Cost, Share string
 	Fresh, Cached, Output            string
 	Cost5h, Context, CacheShare      string
+	OrMore, OrMore5h                 bool
 	Other                            bool
 }
 
-// pageCostLimit is one account and its limits, one line each.
+// pageCostLimit is one account and its limits, one line each. Detail is the
+// account's home path, which is not a headline; the page puts it in Details.
 type pageCostLimit struct {
 	Account string
+	Detail  string
 	Lines   []pageLimitLine
 }
 
@@ -53,15 +57,20 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
 	var figures []string
-	priced := false
+	priced, partial := false, false
 	for _, w := range u.Fleet {
 		priced = priced || w.CostUSD != nil || w.Unknown != ""
+		partial = partial || w.Partial
 		// The unpriced tokens are named once, under the sentence.
 		w.Unpriced = 0
 		figures = append(figures, clean(costFigure(w))+" in "+fleetWindowPhrase(w.Window))
 	}
 	p.Headline = "No token spend in this snapshot has a price."
 	if priced {
+		if partial {
+			// The uncertainty is said once, in the sentence.
+			figures[0] = "at least " + figures[0]
+		}
 		p.Headline = "List-price equivalent: " + strings.Join(figures, ", ") + "."
 	}
 	note := "A subscription is not billed this way."
@@ -69,6 +78,24 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		note = "Prices as of " + clean(u.PricesAsOf) + ". " + note
 	}
 	p.Notes = append(p.Notes, note)
+	if partial {
+		// One muted note names the lower bounds for every figure marked
+		// "or more" below, with the harnesses whose files were not all read.
+		var names []string
+		seen := map[string]bool{}
+		for _, a := range u.Accounts {
+			if !a.Partial || seen[a.Harness] {
+				continue
+			}
+			seen[a.Harness] = true
+			names = append(names, harnessLabel(a.Harness))
+		}
+		note := "this snapshot did not read every session file"
+		if len(names) > 0 {
+			note = "this snapshot did not read every " + strings.Join(names, ", ") + " session file"
+		}
+		p.Notes = append(p.Notes, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
+	}
 	if n := longest.Unpriced; n > 0 {
 		p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
 	}
@@ -82,7 +109,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		models = append(models, w)
 		p.Models = append(p.Models, pageCostRow{
 			Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Cost: clean(costFigure(w)),
-			Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out),
+			Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out), OrMore: w.Partial && w.CostUSD != nil,
 		})
 	}
 	setShares(p.Models, models)
@@ -119,9 +146,10 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	var seatUsage []Usage
 	for _, s := range seats {
 		w, _ := windowOf(s.usage, longest.Window)
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(costFigure(w))}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil}
 		if w5, ok := windowOf(s.usage, usage.Window5h); ok {
 			row.Cost5h = clean(costFigure(w5))
+			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			if !w5.LastAt.IsZero() && w5.LastContextTokens > 0 {
 				row.Context = si(w5.LastContextTokens) + ", " + age(now.Sub(w5.LastAt)) + " ago"
 			}
@@ -135,9 +163,12 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			continue
 		}
 		w, _ := windowOf(a.Other, longest.Window)
-		row := pageCostRow{Name: "Other sessions", Meta: otherCount(a) + " session" + plural(a.OtherSessions) + " · " + clean(accountName(a.Key)), Cost: clean(costFigure(w)), Other: true}
+		// The harness word stays in the row: accounts of different harnesses
+		// are otherwise indistinguishable lines of "N sessions".
+		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
 		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
 			row.Cost5h = clean(costFigure(w5))
+			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			row.CacheShare, _ = cacheReadShare(w5)
 		}
 		p.Seats = append(p.Seats, row)
@@ -147,12 +178,12 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
 	for _, a := range u.Accounts {
-		pl := pageCostLimit{Account: clean(accountName(a.Key))}
+		pl := pageCostLimit{Account: clean(limitAccountName(a.Key)), Detail: clean(a.Key)}
 		if len(a.Limits) == 0 {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now)})
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
 		}
 		for _, l := range a.Limits {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{l}, now)), Reached: l.Kind == "reached" && !l.Past})
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{l}, now, a.Harness)), Reached: l.Kind == "reached" && !l.Past})
 		}
 		p.Limits = append(p.Limits, pl)
 	}
@@ -187,6 +218,21 @@ func windowOf(us []Usage, window string) (Usage, bool) {
 		}
 	}
 	return Usage{}, false
+}
+
+// limitAccountName names a limits account by its harness, which is what
+// the user knows; the home path is a detail, not a heading.
+func limitAccountName(key string) string {
+	harness, _, _ := strings.Cut(key, ":")
+	switch harness {
+	case usage.Claude:
+		return "Claude"
+	case usage.Codex:
+		return "Codex"
+	case usage.Pi:
+		return "pi"
+	}
+	return clean(harness)
 }
 
 // fleetWindowPhrase names a trailing fleet window in a sentence.

@@ -59,10 +59,11 @@ func TestFleetCountsTheTrailingWindows(t *testing.T) {
 
 // Observed on the live board 2026-11-02: the limits line read "7 d limit
 // reached, resets 05:00" and the chip "limit reached until 05:00" from a
-// rejection on Oct 30, after which the account spent ~3M fresh tokens.
+// rejection on Oct 30, after which the account spent ~3M fresh tokens. The
+// sentence names the report and the work since it (slice x36b.11 copy).
 func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	m, now := liveBoardUsage(t)
-	const want = "7 d limit reported 3 d ago; the account was active since then"
+	const want = "A 7 d limit was reported 3d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), accountName(m.Usage.Accounts[0].Key)+": "+want) {
@@ -105,9 +106,45 @@ func TestCodexWindowsAlignToReportedReset(t *testing.T) {
 func TestLimitsLineReadsPastAppServerLimitAsPast(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	l := usage.Limit{Kind: "reached", Name: "seven_day", Source: appServer, Past: true, AsOf: now.Add(-3 * 24 * time.Hour)}
-	got := limitsLine([]usage.Limit{l}, now)
-	if !strings.Contains(got, "limit reported 3 d ago; the account was active since then") {
+	got := limitsLine([]usage.Limit{l}, now, "codex")
+	if !strings.Contains(got, "A 7 d limit was reported 3d ago. The account has worked since.") {
 		t.Fatalf("limitsLine = %q, want the past form", got)
+	}
+}
+
+// A reached limit keeps its three wordings apart: one in force with its
+// reset, one the account worked after, and the plan that reported none.
+// Observed in the x36b.11 review: the in-force form printed the past
+// sentence, which said the account had worked since a limit it still sat on.
+func TestLimitFactSentenceKeepsTheReachedCasesApart(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	resets := now.Add(2 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		l    usage.Limit
+		want string
+	}{
+		{
+			name: "reached in force with its reset",
+			l:    usage.Limit{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-30 * time.Minute), Source: "transcript-rejection"},
+			want: "5 h limit reached, resets " + resets.Local().Format("15:04"),
+		},
+		{
+			name: "reached and worked after",
+			l:    usage.Limit{Kind: "reached", Name: "five_hour", Past: true, AsOf: now.Add(-12 * time.Minute)},
+			want: "A 5 h limit was reported 12m ago. The account has worked since.",
+		},
+		{
+			name: "not reported",
+			l:    usage.Limit{Kind: "unknown", Source: "rollout", Reason: "windows not reported by this plan"},
+			want: "Codex did not report its 5 h and weekly limits.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := limitFactSentence(tc.l, usage.Codex, now); got != tc.want {
+				t.Errorf("limitFactSentence = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -132,18 +169,18 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 		{Window: usage.Window5h, In: 1294337, CacheRead: 38630586, Fresh: 1394337, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
 		{Window: usage.Window7d, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
 	}}
-	row(lead, "context 887.8K at 1 h ago · cache reads 96.5% of 5 h")
+	row(lead, "context 887.8K at 1h ago · cache reads 96.5% of 5 h")
 	// A pi seat records no cache reads: the context shows, the share does not.
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, In: 86359, Fresh: 87182, LastContextTokens: 86359, LastAt: now.Add(-2 * time.Minute)}}},
-		"context 86.4K at 2 min ago")
+		"context 86.4K at 2m ago")
 	// A near-total share truncates to one decimal instead of rounding up:
 	// only a genuinely zero fresh count prints 100.0 (field observation
 	// 2026-11-25: 99.96% rounded to 100.0 would overstate the share).
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 9996, Fresh: 4, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1 h ago · cache reads 99.9% of 5 h")
+		"context 887.8K at 1h ago · cache reads 99.9% of 5 h")
 	// Zero fresh with cache reads is genuinely 100.0.
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 1000, Fresh: 0, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1 h ago · cache reads 100.0% of 5 h")
+		"context 887.8K at 1h ago · cache reads 100.0% of 5 h")
 	// No counted response (no mapped session, or a pure output turn): no line.
 	row(RosterAgent{}, "")
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, LastContextTokens: 0, LastAt: now.Add(-time.Hour)}}}, "")
@@ -160,7 +197,7 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 	lines := strings.Split(out.String(), "\n")
 	for i, l := range lines {
 		if strings.Contains(l, "cache reads") && i > 0 && strings.Contains(lines[i-1], "5 h ") {
-			if l != "      context 887.8K at 1 h ago · cache reads 99.9% of 5 h" {
+			if l != "      context 887.8K at 1h ago · cache reads 99.9% of 5 h" {
 				t.Errorf("context line = %q, want its own indented line with the truncated 99.9 share", l)
 			}
 			return
@@ -182,7 +219,7 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 	}
 	html := page.String()
 	const spend = "5 h 1.4M fresh, 38.6M cached"
-	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1 h ago · cache reads 96.5% of 5 h</p>") {
+	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1h ago · cache reads 96.5% of 5 h</p>") {
 		t.Errorf("the context line is not its own paragraph after the spend line:\n%s", html)
 	}
 }
@@ -272,8 +309,69 @@ func TestWindowPaceNamesALimitReachedBeforeItsReset(t *testing.T) {
 		want bool
 	}{{62, true}, {30, false}} {
 		l := usage.Limit{Kind: "window", Name: "5h", UsedPercent: &tc.used, WindowMinutes: 300, ResetsAt: &resets, AsOf: now}
-		if got := limitsLine([]usage.Limit{l}, now); strings.Contains(got, "on pace") != tc.want || tc.want && !strings.Contains(got, pace) {
+		if got := limitsLine([]usage.Limit{l}, now, "codex"); strings.Contains(got, "on pace") != tc.want || tc.want && !strings.Contains(got, pace) {
 			t.Errorf("used %v%%: limitsLine = %q, want pace sentence %v", tc.used, got, tc.want)
+		}
+	}
+}
+
+// A partial snapshot said "at least" in the headline, every table cell and
+// every text row of the Cost view, and never explained itself. The
+// uncertainty is said once: "at least" in the headline sentence (text: the
+// fleet line), an "or more" mark per partial row, and one note naming the
+// lower bounds. F13 in the board design pass.
+func TestCostSaysItsUncertaintyOnce(t *testing.T) {
+	cost := 1.25
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	fleet := []Usage{
+		{Window: usage.Window5h, Fresh: 10, CostUSD: &cost, CostKind: usage.ListPrice, Partial: true},
+		{Window: usage.Window7d, Fresh: 20, CostUSD: &cost, CostKind: usage.ListPrice, Partial: true},
+	}
+	u := &UsageView{Fleet: fleet, FleetModels: []ModelUsage{{Model: "m", Harness: usage.Claude, Usage: fleet}}, Accounts: []AccountUsage{{
+		Key: "claude:~/.claude", Harness: usage.Claude, Partial: true,
+		Workers: []WorkerUsage{{Session: "s1", Handle: "w", Usage: fleet}},
+	}}}
+
+	page := buildCostPage(u, now)
+	if !strings.HasPrefix(page.Headline, "List-price equivalent: at least ") {
+		t.Fatalf("headline = %q, want it to say at least once", page.Headline)
+	}
+	if got := strings.Count(page.Headline, "at least"); got != 1 {
+		t.Fatalf("headline says at least %d times, want once: %q", got, page.Headline)
+	}
+	var lowerNote string
+	for _, n := range page.Notes {
+		if strings.Contains(n, "Lower bounds") {
+			lowerNote = n
+		}
+	}
+	if lowerNote == "" {
+		t.Fatalf("notes %v lack the one lower-bounds note", page.Notes)
+	}
+	for _, row := range append(append([]pageCostRow{}, page.Models...), page.Seats...) {
+		if !row.OrMore {
+			t.Fatalf("row %q is partial but has no or-more mark", row.Name)
+		}
+		if strings.Contains(row.Cost, "at least") {
+			t.Fatalf("cell %q says at least; the headline said it", row.Cost)
+		}
+	}
+
+	var b strings.Builder
+	writeCost(&b, u)
+	line := b.String()
+	if got := strings.Count(line, "at least"); got != 1 {
+		t.Fatalf("text cost block says at least %d times, want once:\n%s", got, line)
+	}
+	if !strings.Contains(line, "or more") {
+		t.Fatalf("text cost block lacks the row's or-more mark:\n%s", line)
+	}
+	if !strings.Contains(line, "fleet: at least 5 h ") {
+		t.Fatalf("text fleet line does not lead with its at-least words:\n%s", line)
+	}
+	for _, l := range strings.Split(line, "\n") {
+		if strings.Contains(l, "  fleet:") && strings.Count(l, "at least") != 1 {
+			t.Fatalf("fleet line says at least %d times, want once: %q", strings.Count(l, "at least"), l)
 		}
 	}
 }

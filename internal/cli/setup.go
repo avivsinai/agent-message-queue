@@ -336,6 +336,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	if projectExists {
 		projectConfig.Named = existingProject.Named
+		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)
 	if err != nil {

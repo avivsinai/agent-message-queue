@@ -65,12 +65,18 @@ func (b *TmuxBackend) windowsWithNonce(ctx context.Context, nonce string) ([]str
 	return ids, nil
 }
 
-func (b *TmuxBackend) markPane(ctx context.Context, paneID, handle, nonce string) error {
+func (b *TmuxBackend) markPane(ctx context.Context, paneID string, agent AgentPlan, nonce string, recoverExited bool) error {
+	handle := agent.Handle
 	if _, err := b.run(ctx, b.args("set-option", "-p", "-t", paneID, "@amq_pane_agent", handle)...); err != nil {
 		return fmt.Errorf("mark tmux pane for %s: %w", handle, err)
 	}
 	if _, err := b.run(ctx, b.args("set-option", "-p", "-t", paneID, tmuxPaneNonceOption, nonce)...); err != nil {
 		return fmt.Errorf("mark tmux pane nonce for %s: %w", handle, err)
+	}
+	if recoverExited {
+		if _, err := b.run(ctx, b.args("set-option", "-p", "-t", paneID, "remain-on-exit", "on", ";", "set-option", "-p", "-t", paneID, tmuxSeatGenerationOption, agent.LaunchNonce, ";", "set-option", "-pF", "-t", paneID, tmuxSeatCommandOption, "#{pane_start_command}")...); err != nil {
+			return fmt.Errorf("retain tmux pane for %s: %w", handle, err)
+		}
 	}
 	return nil
 }

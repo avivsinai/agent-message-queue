@@ -1485,6 +1485,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	}
 	open, asks := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
+	m.SeenTasks = seenTaskRefs(asks)
 	m.Requests = s.requestView(now, open)
 	var unattached []Message
 	for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
@@ -1506,9 +1507,9 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		}
 	}
 	sessionPaths, peers := amqRoutes(amqCtx)
-	buildInbox(&m, s.Messages, sessionPaths, peers)
 	buildFlow(&m, forge, input, observed)
 	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
+	buildInbox(&m, s.Messages, sessionPaths, peers, cfg)
 	return m
 }
 

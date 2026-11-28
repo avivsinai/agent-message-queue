@@ -74,8 +74,11 @@ the owner adopts them.
   assessed); a classifier's opinion is shown apart, with its name, an exact
   quote, and the quoted sender and age. The headline counts the Inbox items
   and links to the Inbox; the count for requests to agents stays in the
-  Requests view as the agents' bookkeeping, and is not unfinished work. Older requests are a separate, searchable view of the
-  newest 200.
+  Requests view as the agents' bookkeeping, and is not unfinished work. Each
+  addressee shows five rows before its Show-more note. A checkbox, Include
+  older than 14 days, folds the old Older-requests view into Requests as one
+  disclosure of the newest 200. Every reply-by time reads in the viewer's
+  local time and turns to an overdue warning once past.
 - Cost shows the fleet's list-price equivalent for the last 5 h and 7 d, a
   table of spend per model and one per seat, and each account's limits with
   the pace sentence. A subscription is not billed this way; tokens of a model
@@ -103,9 +106,11 @@ the owner adopts them.
 - Inbox, Flow, Floor, and Cost are the primary destinations. Inbox holds what
   waits on the owner. Flow, the default, leads with where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Next, Work, Backlog, Requests, Older requests, Suggestions, and
-  History are separate views under More; Sources and Agents provide secondary
-  context.
+  limits. Requests, Suggestions, History, and Sources sit under More;
+  Suggestions appear there only when the model published some. Agents and
+  Older requests are not views: Agents folds into Floor as a wake-and-
+  presence disclosure, and Older requests folds into Requests behind the
+  include-older checkbox.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
 
