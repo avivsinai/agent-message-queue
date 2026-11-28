@@ -93,14 +93,14 @@ type Snapshot struct {
 	// read, "off" usage disabled, "unverified" a read that could not
 	// prove coverage. Empty means the state was never recorded, which
 	// reads as unverified.
-	UsageState string `json:"usage_state,omitempty"`
-	Tasks             map[string]Task               `json:"tasks"`
-	Anchors           map[string]string             `json:"admission_anchors"`
-	Aliases           map[string]string             `json:"aliases"`
-	Messages          map[string]Message            `json:"messages"`
-	Dismissed         map[string]bool               `json:"dismissed"`
-	ActionCancelled   map[string]bool               `json:"action_cancelled"`
-	Withdrawals       map[string]string             `json:"withdrawal_adoptions"`
+	UsageState      string             `json:"usage_state,omitempty"`
+	Tasks           map[string]Task    `json:"tasks"`
+	Anchors         map[string]string  `json:"admission_anchors"`
+	Aliases         map[string]string  `json:"aliases"`
+	Messages        map[string]Message `json:"messages"`
+	Dismissed       map[string]bool    `json:"dismissed"`
+	ActionCancelled map[string]bool    `json:"action_cancelled"`
+	Withdrawals     map[string]string  `json:"withdrawal_adoptions"`
 	// RequestLabels are classifier opinions keyed by RequestLabelKey.
 	RequestLabels map[string]RequestLabel `json:"request_labels,omitempty"`
 	// PrunedIDs maps the id of each pruned message created at or after
@@ -181,8 +181,8 @@ type Acquisition struct {
 	// UsageState is what this acquisition's usage read proved; see
 	// Snapshot.UsageState.
 	UsageState string
-	Messages       []Message
-	Evidence       [][]byte
+	Messages   []Message
+	Evidence   [][]byte
 }
 
 func NewStore(base, identity, hostID string) (Store, error) {

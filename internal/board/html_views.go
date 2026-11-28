@@ -193,16 +193,16 @@ type pageFloorSession struct {
 }
 
 type pageStation struct {
-	ID, Key, State, Word, Glyph, Why                       string
-	Handle, Session, Harness                               string
-	Now, NowStage, NowMore, Shared                         string
-	Says, Status, OlderNotes, Inbox, Activity, Wake        string
-	WakeReason, Foot, ActivitySource                       string
-	WakePresence                                           bool
-	Limit, LimitNote, Spend                                string
-	Work                                                   []string
-	SharedN                                                int
-	Action                                                 *Action
+	ID, Key, State, Word, Glyph, Why                string
+	Handle, Session, Harness                        string
+	Now, NowStage, NowMore, Shared                  string
+	Says, Status, OlderNotes, Inbox, Activity, Wake string
+	WakeReason, Foot, ActivitySource                string
+	WakePresence                                    bool
+	Limit, LimitNote, Spend                         string
+	Work                                            []string
+	SharedN                                         int
+	Action                                          *Action
 }
 
 // buildFloorPage renders the Floor: one plate per station under its

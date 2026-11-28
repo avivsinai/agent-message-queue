@@ -88,8 +88,8 @@ type Station struct {
 	// status: self-reports, quoted, never facts. The published station
 	// keeps the seat's own text whatever its age; what the plate shows and
 	// when it hides it are page decisions (summarizeStation).
-	Says   string  `json:"says,omitempty"`
-	Status string  `json:"status,omitempty"`
+	Says   string `json:"says,omitempty"`
+	Status string `json:"status,omitempty"`
 	// StatusAgeSeconds is how long ago the status was set, dated from
 	// when AMQ was read; absent when the record carries no age.
 	StatusAgeSeconds float64 `json:"status_age_seconds,omitempty"`
@@ -128,8 +128,8 @@ type Station struct {
 	// StartedAt is when the seat was started or attached, from its
 	// identity record's observed time; a fact, though not work, and never
 	// refreshed by a wake. Zero when no record exists.
-	StartedAt time.Time `json:"started_at,omitzero"`
-	Wake       StationWake `json:"wake"`
+	StartedAt time.Time   `json:"started_at,omitzero"`
+	Wake      StationWake `json:"wake"`
 	// Limit is the account's reached limit while its reset is ahead. When
 	// the seat, or any session of the account, was active after the limit
 	// was read, LimitNote says so and the state comes from the other rules.
