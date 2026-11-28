@@ -376,8 +376,9 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .station-limit_reached { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--warning-bg); }
 .station-stalled { --tone: var(--error); --tone-ink: var(--error); --plate: var(--error-bg); }
 .station-working { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--surface); }
-.station-idle { --tone: var(--ink); --tone-ink: var(--ink); --plate: var(--surface); }
+.station-quiet { --tone: var(--ink); --tone-ink: var(--ink); --plate: var(--surface); }
 .station-off { --tone: var(--control); --tone-ink: var(--muted); --plate: var(--surface); }
+.station-not_measured { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--surface); }
 .station-unknown { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--surface); }
 .station-word { color: var(--tone-ink); font-weight: 650; white-space: nowrap; }
 .station-glyph { display: inline-block; min-width: 1.125em; text-align: center; }
@@ -394,7 +395,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .station > details > summary { position: relative; display: flex; flex-direction: column; gap: .5rem; width: auto; height: 100%; min-height: 0; padding: .875rem 1rem .875rem 1.375rem; list-style: none; color: var(--ink); background: var(--plate); border: 1px solid var(--divider); border-radius: .5rem; overflow: hidden; font-size: 1rem; }
 .station > details > summary::-webkit-details-marker { display: none; }
 .station > details > summary::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 6px; background: var(--tone); }
-.station-unknown > details > summary::before { background: repeating-linear-gradient(var(--tone) 0 .5rem, transparent .5rem .875rem); }
+.station-unknown > details > summary::before, .station-not_measured > details > summary::before { background: repeating-linear-gradient(var(--tone) 0 .5rem, transparent .5rem .875rem); }
 .station > details > summary:hover { text-decoration: none; border-color: var(--control); }
 .station > details[open] > summary { border-color: var(--accent); }
 .station > details > summary > .station-word { font-size: 1.125rem; line-height: 1.3334; }

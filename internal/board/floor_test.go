@@ -28,8 +28,9 @@ func TestStationStates(t *testing.T) {
 	working.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
 	limited := live(seat(3*time.Hour, 0, 0))
 	limited.LimitReached = limit
+	limited.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
 	accountActive := live(seat(2*time.Hour, 0, 0))
-	accountActive.LimitReached, accountActive.AccountActiveAt = limit, now.Add(-time.Hour)
+	accountActive.LimitReached, accountActive.AccountActiveAt, accountActive.Usage = limit, now.Add(-time.Hour), []Usage{{Window: usage.Window5h, AsOf: now.Add(-30 * time.Minute)}}
 	// AMQ read 20 min before the render: mail 40 min old then, usage 30
 	// min before the read, so the seat worked after the mail arrived.
 	lateRender := live(seat(0, 1, 40*time.Minute))
@@ -39,8 +40,16 @@ func TestStationStates(t *testing.T) {
 	sentBeforeMail := live(seat(time.Minute, 27, 8*time.Hour))
 	sentBeforeMail.LastSentAt = now.Add(-9 * time.Hour)
 	sentAfterMail := live(seat(time.Minute, 27, 8*time.Hour))
-	sentAfterMail.LastSentAt = now.Add(-time.Hour)
-
+	sentAfterMail.LastSentAt, sentAfterMail.Usage = now.Add(-time.Hour), []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
+	// Presence 20 min old and a live wake: the newest usage is 2 h old,
+	// outside the liveness window, so the seat is not Working (P1-1) - it
+	// reads Quiet.
+	staleUsageFreshWake := live(seat(20*time.Minute, 0, 0))
+	staleUsageFreshWake.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}
+	// Its twin: presence 20 min old, NO wake, usage 5 h old - Off, though
+	// e4eda356 read Working from the presence alone.
+	deadProcess := seat(20*time.Minute, 0, 0)
+	deadProcess.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
 	// A measured seat with nothing inside the liveness window reads Quiet
 	// with a live wake, and Off without one.
 	quietMeasured := live(seat(time.Hour, 0, 0))
@@ -56,7 +65,17 @@ func TestStationStates(t *testing.T) {
 		read time.Duration
 	}{
 		{"working after its limit was read", working, false, StationWorking, 0},
-		{"quiet; its account was active after the limit was read", accountActive, false, StationNotMeasured, 0},
+		// The account-active row's fixture now carries usage (spent 30 min
+		// before now, after the limit was read), so the row keeps its
+		// meaning instead of re-reading as Not measured: Quiet.
+		{"quiet; its account was active after the limit was read", accountActive, false, StationQuiet, 0},
+		// P1-1: presence (even a live wake's) never makes Working. The
+		// seat above has usage 2 h old; with fresh presence and a live
+		// wake it reads Quiet.
+		{"quiet with fresh presence and usage past the liveness window", staleUsageFreshWake, false, StationQuiet, 0},
+		// The twin, no wake and usage 5 h old: Off, where e4eda356 read
+		// Working from presence alone.
+		{"off with fresh presence and usage past the liveness window", deadProcess, true, StationOff, 0},
 		// Observed in the 2026-11-01 live render: live33c/claude, a wake with
 		// no agent work, read Working because the wake refreshes presence.
 		// A seat with no usage source is not measured, however fresh its presence.
@@ -68,15 +87,11 @@ func TestStationStates(t *testing.T) {
 		// Field, 2026-11-26: a pi seat with a live wake, 27 unread for 8 hours
 		// and no usage record read Unknown, and check reported nothing.
 		{"stalled from its own mail activity", sentBeforeMail, false, StationStalled, 0},
-		{"not measured when it sent after the mail arrived; the unread still shows", sentAfterMail, false, StationNotMeasured, 0},
+		// Sent an hour ago, after the 8-hour mail arrived, so the seat is
+		// not stalled; usage 2 h old keeps it Quiet with the wake live and
+		// the unread still shows on the plate.
+		{"quiet when it sent after the mail arrived; the unread still shows", sentAfterMail, false, StationQuiet, 0},
 		{"limit", limited, false, StationLimit, 0},
-		// A live wake holds the seat out of dormant; with no wake, presence is
-		// the one activity fact. Neither proves work: work reads not measured
-		// whenever no usage source covers the seat.
-		{"off; presence alone is never work", seat(72*time.Hour, 0, 0), true, StationNotMeasured, 0},
-		// Presence is the only activity fact on this seat, and no wake is live:
-		// it proves attendance, not work, so the seat is not measured.
-
 		{"unknown", uncounted, false, StationUnknown, 0},
 		{"quiet, measured, wake live", quietMeasured, false, StationQuiet, 0},
 		{"off, measured, no wake", quietNoWake, true, StationOff, 0},
@@ -165,13 +180,19 @@ func TestStationNoteUsesItsOwnTimestamp(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	for _, row := range []struct{ name, at, want string }{
 		{"old note", now.Add(-2 * time.Hour).Format(time.RFC3339), ""},
-		{"young note", now.Add(-5 * time.Minute).Format(time.RFC3339), "waiting (5m ago)"},
-		{"legacy record", "", "waiting (age unknown)"},
+		{"young note", now.Add(-5 * time.Minute).Format(time.RFC3339), "waiting (5 min ago)"},
+		// Old: legacy record read "waiting (age unknown)" on the plate. A
+		// record with no set time is never current: it reads Older notes.
+		{"legacy record", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", PresenceStatus: "active", Note: "waiting", NoteAt: row.at}}
-			if got := newStation(a, false, now.Add(-time.Hour), DefaultConfig(), now).Says; got != row.want {
+			st := newStation(a, false, now.Add(-time.Hour), DefaultConfig(), now)
+			if got := st.Says; got != row.want {
 				t.Fatalf("note=%q want %q", got, row.want)
+			}
+			if row.name == "legacy record" && st.OlderSays != "waiting (set at an unknown time)" {
+				t.Fatalf("older says=%q, want the legacy note with its unknown time", st.OlderSays)
 			}
 		})
 	}

@@ -857,16 +857,17 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	if a.ProjectID == "" {
 		return errors.New("acquisition requires the published project identity captured before source reads")
 	}
+	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
+		return ErrProjectChanged
+	}
 	if a.NotifierHandle != "" {
-		// The observer handle rides the snapshot: views fold it out of the
-		// seats on every projection, and the value may change across
-		// restarts of the same store.
+		// The observer handle rides the snapshot, after the project-identity
+		// check: a commit refused for another project must not store it.
+		// Views fold it out of the seats on every projection, and the value
+		// may change across restarts of the same store.
 		if err := s.update(ctx, func(state *Snapshot) error { state.NotifierHandle = a.NotifierHandle; return nil }); err != nil {
 			return err
 		}
-	}
-	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
-		return ErrProjectChanged
 	}
 	s.ProjectID = a.ProjectID
 	// A new base between staging and publication can remove the staged

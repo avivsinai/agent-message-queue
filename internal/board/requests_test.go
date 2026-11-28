@@ -284,7 +284,7 @@ func TestRequestsRenderFactsAndOpinionsSeparately(t *testing.T) {
 		t.Fatalf("bound task = %+v", tasks)
 	}
 	text, page := renderFaces(t, m)
-	for _, want := range []string{"1 recent request to agents has no direct reply observed", "worker in s1: no direct reply observed; no later message in this thread", "from lead, 1h ago"} {
+	for _, want := range []string{"1 recent request to agents has no direct reply observed", "worker in s1: no direct reply observed; no later message in this thread", "from lead, 1 h ago"} {
 		if !strings.Contains(text, want) || !strings.Contains(page, want) {
 			t.Errorf("text or html lacks %q", want)
 		}
@@ -364,7 +364,7 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	if !strings.Contains(page, `<p class="request-note">`+agents+`</p>`) || !strings.Contains(text, "== Requests (outside task counts) ==\n  1 item waits on you in the Inbox\n    "+agents+"\n") {
 		t.Errorf("the Requests section does not keep the agents' count apart from the owner's")
 	}
-	row := "ruling · subject ask-owner · from lead in s1 · 1h ago · default at 2026-11-09T10:00:00Z"
+	row := "ruling · subject ask-owner · from lead in s1 · 1 h ago · default at 2026-11-09T10:00:00Z"
 	if !strings.Contains(text, row) || !strings.Contains(text, "== Needs you (") || !strings.Contains(text, "    ruling · subject ask-owner · from lead in s1 · default at 2026-11-09T10:00:00Z") {
 		t.Errorf("the owner request does not show its ruling and clock under Needs you and Requests:\n%s", text)
 	}

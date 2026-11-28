@@ -41,14 +41,11 @@ type Input struct {
 	Results []NamedResult
 	// Known maps every verified bead id (open, and closed ones resolved for
 	// mentions) to its status.
-	Known map[string]string
-	// Notifier is the handle floor notices are sent from; the Floor
-	// shows it as no seat. Empty when the watch sends no notices.
-	Notifier string
-	Config   Config
-	Now      time.Time
-	Version  string
-	Dir      string
+	Known   map[string]string
+	Config  Config
+	Now     time.Time
+	Version string
+	Dir     string
 }
 
 // Model is the board: what every face renders.
@@ -189,6 +186,11 @@ type RosterAgent struct {
 	// any of its sessions. A reached limit is account-wide, so a record
 	// after the limit was read shows the account served requests since.
 	AccountActiveAt time.Time `json:"account_active_at,omitzero"`
+	// HasReadyRecord is set when an AMQ record in the ready or revoked
+	// state ties a native session id to this seat. The usage mapping comes
+	// from exactly these records, so a seat with one and no usage row has
+	// its session file outside every folder the board reads.
+	HasReadyRecord bool `json:"-"`
 }
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
@@ -523,6 +525,12 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 	if ctx == nil {
 		return out
 	}
+	readyRecords := map[[2]string]bool{}
+	for _, c := range ctx.Conversations {
+		if (c.State == "ready" || c.State == "revoked") && c.ID != "" {
+			readyRecords[[2]string{c.Session, c.Handle}] = true
+		}
+	}
 	owes := map[[2]string]int{}
 	for _, it := range items {
 		if it.Obligation != nil && it.Owner.Handle != "" {
@@ -535,7 +543,8 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 			if e.Session != s.Name {
 				continue
 			}
-			a := RosterAgent{RosterEntry: e, Obligations: owes[[2]string{e.Session, e.Handle}]}
+			key := [2]string{e.Session, e.Handle}
+			a := RosterAgent{RosterEntry: e, Obligations: owes[key], HasReadyRecord: readyRecords[key]}
 			notifierLive, recentPresence := false, false
 			if !e.Human {
 				notifierLive = e.PresenceSource == "notifier_live"

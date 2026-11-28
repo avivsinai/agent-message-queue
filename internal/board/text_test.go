@@ -118,7 +118,7 @@ func TestTextStartsWithSnapshotAge(t *testing.T) {
 	if err := WriteText(&out, injected); err != nil {
 		t.Fatal(err)
 	}
-	if first, _, _ := strings.Cut(out.String(), "\n"); !strings.HasPrefix(first, "STALE: published 2m ago") {
+	if first, _, _ := strings.Cut(out.String(), "\n"); !strings.HasPrefix(first, "STALE: published 2 min ago") {
 		t.Fatalf("injected stale verdict lost its line: %q", first)
 	}
 	m.Stale = false

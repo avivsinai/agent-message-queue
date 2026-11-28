@@ -62,7 +62,7 @@ func TestFleetCountsTheTrailingWindows(t *testing.T) {
 // rejection on Oct 30, after which the account spent ~3M fresh tokens.
 func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	m, now := liveBoardUsage(t)
-	const want = "7 d limit reported 3d ago; the account was active since then"
+	const want = "7 d limit reported 3 d ago; the account was active since then"
 	var b strings.Builder
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), accountName(m.Usage.Accounts[0].Key)+": "+want) {
@@ -106,7 +106,7 @@ func TestLimitsLineReadsPastAppServerLimitAsPast(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	l := usage.Limit{Kind: "reached", Name: "seven_day", Source: appServer, Past: true, AsOf: now.Add(-3 * 24 * time.Hour)}
 	got := limitsLine([]usage.Limit{l}, now)
-	if !strings.Contains(got, "limit reported 3d ago; the account was active since then") {
+	if !strings.Contains(got, "limit reported 3 d ago; the account was active since then") {
 		t.Fatalf("limitsLine = %q, want the past form", got)
 	}
 }
@@ -132,18 +132,18 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 		{Window: usage.Window5h, In: 1294337, CacheRead: 38630586, Fresh: 1394337, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
 		{Window: usage.Window7d, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
 	}}
-	row(lead, "context 887.8K at 1h ago · cache reads 96.5% of 5 h")
+	row(lead, "context 887.8K at 1 h ago · cache reads 96.5% of 5 h")
 	// A pi seat records no cache reads: the context shows, the share does not.
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, In: 86359, Fresh: 87182, LastContextTokens: 86359, LastAt: now.Add(-2 * time.Minute)}}},
-		"context 86.4K at 2m ago")
+		"context 86.4K at 2 min ago")
 	// A near-total share truncates to one decimal instead of rounding up:
 	// only a genuinely zero fresh count prints 100.0 (field observation
 	// 2026-11-25: 99.96% rounded to 100.0 would overstate the share).
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 9996, Fresh: 4, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1h ago · cache reads 99.9% of 5 h")
+		"context 887.8K at 1 h ago · cache reads 99.9% of 5 h")
 	// Zero fresh with cache reads is genuinely 100.0.
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 1000, Fresh: 0, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1h ago · cache reads 100.0% of 5 h")
+		"context 887.8K at 1 h ago · cache reads 100.0% of 5 h")
 	// No counted response (no mapped session, or a pure output turn): no line.
 	row(RosterAgent{}, "")
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, LastContextTokens: 0, LastAt: now.Add(-time.Hour)}}}, "")
@@ -160,7 +160,7 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 	lines := strings.Split(out.String(), "\n")
 	for i, l := range lines {
 		if strings.Contains(l, "cache reads") && i > 0 && strings.Contains(lines[i-1], "5 h ") {
-			if l != "      context 887.8K at 1h ago · cache reads 99.9% of 5 h" {
+			if l != "      context 887.8K at 1 h ago · cache reads 99.9% of 5 h" {
 				t.Errorf("context line = %q, want its own indented line with the truncated 99.9 share", l)
 			}
 			return
@@ -182,7 +182,7 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 	}
 	html := page.String()
 	const spend = "5 h 1.4M fresh, 38.6M cached"
-	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1h ago · cache reads 96.5% of 5 h</p>") {
+	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1 h ago · cache reads 96.5% of 5 h</p>") {
 		t.Errorf("the context line is not its own paragraph after the spend line:\n%s", html)
 	}
 }

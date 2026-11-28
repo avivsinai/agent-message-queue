@@ -412,8 +412,8 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		if f.Says != "" {
 			parts = append(parts, "says “"+f.Says+"”")
 		}
-		if f.Status != "" {
-			parts = append(parts, "status “"+f.Status+"”")
+		if f.Older != "" {
+			parts = append(parts, "older notes: "+f.Older)
 		}
 		if f.Limit != "" {
 			parts = append(parts, f.Limit)
@@ -769,13 +769,13 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 func age(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "<1m"
+		return "<1 min"
 	case d < time.Hour:
-		return strconv.Itoa(int(d/time.Minute)) + "m"
+		return strconv.Itoa(int(d/time.Minute)) + " min"
 	case d < 48*time.Hour:
-		return strconv.Itoa(int(d/time.Hour)) + "h"
+		return strconv.Itoa(int(d/time.Hour)) + " h"
 	}
-	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	return strconv.Itoa(int(d/(24*time.Hour))) + " d"
 }
 
 // SentenceLimit bounds a one-sentence summary in runes.
