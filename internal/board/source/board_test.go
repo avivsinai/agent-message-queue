@@ -209,7 +209,7 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 	// the options have not been sent; the row keeps its show command and
 	// the tracker kind stays "bead".
 	i := slices.IndexFunc(m.Inbox.Items, func(it board.OwnerItem) bool { return it.ID == "bead:demo-b11" })
-	if i < 0 || m.Inbox.Items[i].Kind != "bead" || m.Inbox.Items[i].Summary != "The options have not been sent yet." {
+	if i < 0 || m.Inbox.Items[i].Kind != "bead" || m.Inbox.Items[i].Read == nil || m.Inbox.Items[i].Summary != "The options have not been sent yet." {
 		t.Errorf("the decision bead is not an Inbox decision row without options: %+v", m.Inbox.Items)
 	}
 	if _, ok := cards["bead:demo-b9"]; ok {

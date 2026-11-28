@@ -250,11 +250,16 @@ func TestInboxMailSplitUsesTheObligationRuleUnits(t *testing.T) {
 		t.Fatalf("page old mail rows = %+v, want s2 with its read command", page.OldMail)
 	}
 	cfg.ObligationMaxAge = "0"
-	in = requestSnapshot().Project(cfg, requestNow, "test").Inbox
-	in.Mail = []OwnerMail{{Session: "s2", Unread: 2, OldestAgeSeconds: 127 * 24 * 3600}}
-	// A zero cutoff disables expiry: nothing folds, nothing to show.
-	if in.MaxAge != "" {
-		t.Fatalf("max age for \"0\" = %q, want empty", in.MaxAge)
+	s = requestSnapshot()
+	s.Input.Results[0].Result.AMQ.Gates = []Gate{
+		{Session: "s1", OpenCount: 2, OldestAgeSeconds: 127 * 24 * 3600},
+		{Session: "s2", OpenCount: 3, OldestAgeSeconds: 400 * 24 * 3600},
+	}
+	in = s.Project(cfg, requestNow, "test").Inbox
+	// A zero cutoff disables expiry: nothing folds even when every
+	// session's oldest message is far past any real age.
+	if len(in.Mail) != 2 || in.OldMail != nil {
+		t.Fatalf("mail = %+v old = %+v, want two open rows and nothing folded", in.Mail, in.OldMail)
 	}
 }
 
