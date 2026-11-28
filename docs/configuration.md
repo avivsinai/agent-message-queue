@@ -13,6 +13,29 @@ lives in the narrowest scope that owns it.
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
 
+## Renamed harness executables
+
+Declare a direct executable’s harness in `~/.amq/harnesses.json`:
+
+```json
+{"aliases": {"work-agent": "pi"}}
+```
+
+Use a regular file of at most 64 KiB. The file and its containing directory
+must belong to you and allow writes only by you. Keys are basenames made
+of letters, digits, dots, underscores, plus signs or hyphens, without a
+leading hyphen. Matching ignores case and one trailing `.exe`. Built-in
+names and `amq-acp` are reserved. Values are `claude`, `codex`, `cursor`,
+`grok`, `pi`, or `agy`. Invalid or duplicate declarations stop the launch.
+
+Unmanaged `coop exec` reads the file only for a basename you can declare.
+Changes take effect at the next launch. A match prints
+`<basename> runs as harness <name> (user alias)` on stderr.
+It supplies identity, naming, resume syntax and
+terminal behavior. Managed adapters, trust, attachment and native delivery
+require their own evidence. A renamed build may load hooks from a different
+home, so an alias alone never creates a Startup marker.
+
 ## Settings precedence
 
 For a setting that has layers, the most specific layer that sets a key wins,
