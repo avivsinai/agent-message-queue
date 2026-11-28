@@ -86,7 +86,7 @@ func TestPromoteNewsTimerNoticesASilentRecipientOnce(t *testing.T) {
 	request := sendRequest(t, root, sent, "", nil)
 	timer := armNews(t, root, request, sent, 20*time.Minute)
 
-	if err := Promote(root, "alice", sent.Add(21*time.Minute)); err != nil {
+	if err := Promote(root, "alice", sent.Add(21*time.Minute), nil); err != nil {
 		t.Fatal(err)
 	}
 	if names := inboxNames(t, base); !slices.Equal(names, []string{timer.NoticeID + ".md"}) {
@@ -105,7 +105,7 @@ func TestPromoteNewsTimerNoticesASilentRecipientOnce(t *testing.T) {
 	if timers, err := List(root, "alice"); err != nil || len(timers) != 0 {
 		t.Fatalf("timers after the notice = %v (err %v), want none", timers, err)
 	}
-	if err := Promote(root, "alice", sent.Add(time.Hour)); err != nil {
+	if err := Promote(root, "alice", sent.Add(time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
 	if names := inboxNames(t, base); len(names) != 1 {
@@ -197,7 +197,7 @@ func TestPromoteNewsAndCompletionTimers(t *testing.T) {
 				tc.arrange(t, root, request)
 			}
 			for _, s := range tc.steps {
-				if err := Promote(root, "alice", sent.Add(s.at)); err != nil {
+				if err := Promote(root, "alice", sent.Add(s.at), nil); err != nil {
 					t.Fatal(err)
 				}
 				var got []string
@@ -295,7 +295,7 @@ func TestPromoteNewsFromRecipient(t *testing.T) {
 			if _, err := fsq.DeliverToInbox(root, "alice", id+".md", marshal(t, msg)); err != nil {
 				t.Fatal(err)
 			}
-			if err := Promote(root, "alice", sent.Add(2*time.Hour)); err != nil {
+			if err := Promote(root, "alice", sent.Add(2*time.Hour), nil); err != nil {
 				t.Fatal(err)
 			}
 			names := inboxNames(t, base)

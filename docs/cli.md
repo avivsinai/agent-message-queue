@@ -262,6 +262,8 @@ Usage:
   amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]
 
 
+A local recipient held at startup for ten minutes is reported after delivery (held in JSON).
+
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
   amq send --root .agent-mail --from-session cto --me alice --to bob --session qa --body "..."
@@ -667,6 +669,7 @@ Usage:
   amq reply --me <agent> --id <msg_id> [options]
 
 Reply to a message with automatic thread/refs handling.
+A local recipient held at startup for ten minutes is reported after delivery (held in JSON).
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 To follow up on a sent cross-session message, use amq send --session instead.

@@ -12,7 +12,7 @@ import (
 // reads the inbox. A failure is a warning and never changes the command's
 // outcome; the timers stay for the next pass.
 func promoteFollowUps(root *fsq.DeliveryRoot, me string) {
-	if err := followup.Promote(root, me, time.Now()); err != nil {
+	if err := promoteFollowUpsInRoot(root, me, time.Now()); err != nil {
 		_ = writeStderr("warning: %v\n", err)
 	}
 }
@@ -32,5 +32,17 @@ func promoteFollowUpsAtPath(root, me string, now time.Time) error {
 		return err
 	}
 	defer func() { _ = deliveryRoot.Close() }()
-	return followup.Promote(deliveryRoot, me, now)
+	return promoteFollowUpsInRoot(deliveryRoot, me, now)
+}
+
+func promoteFollowUpsInRoot(root *fsq.DeliveryRoot, me string, now time.Time) error {
+	return followup.Promote(root, me, now, func(timer followup.Timer) (string, string) {
+		if timer.TargetProject != "" || (timer.TargetSession != "" && timer.TargetSession != resolveSessionName(root.Base())) {
+			return "", ""
+		}
+		if hold := inspectWakeStartupHold(root.Base(), timer.To, now); hold != nil {
+			return hold.summary(timer.To), hold.Remedy
+		}
+		return "", ""
+	})
 }

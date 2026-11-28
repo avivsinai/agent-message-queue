@@ -2,6 +2,7 @@ package cli
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -468,5 +469,11 @@ type wakeStartupHoldStatus struct {
 	Harness    string `json:"harness"`
 	Dir        string `json:"dir"`
 	AgeSeconds int64  `json:"age_seconds"`
+	OpenedAt   string `json:"opened_at,omitempty"`
 	Release    string `json:"release"`
+	Remedy     string `json:"remedy,omitempty"`
+}
+
+func (hold wakeStartupHoldStatus) summary(handle string) string {
+	return fmt.Sprintf("%s has not reported that it started (%d min)", handle, max(hold.AgeSeconds, 0)/60)
 }

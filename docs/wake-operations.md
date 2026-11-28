@@ -639,6 +639,29 @@ supports it.
   the harness, the directory, how long it has been open, and what releases
   it.
 
+  **If a seat still has a Startup hold after ten minutes**, check its
+  terminal and answer any prompt there. Enter can accept workspace trust, so
+  the wake keeps holding input until the existing harness-specific release
+  condition is met. The ten-minute bound changes the diagnostic. It grants
+  no permission to inject input.
+
+  If the terminal is ready, restore the dialog hooks with
+  `amq wake install-dialog-hook --harness claude`, `--harness codex` or
+  `--harness cursor`, as printed by `amq wake check --me SEAT`. In Codex,
+  also trust the installed hooks in `/hooks`. End the old seat and start it
+  in the same session with its original `amq coop exec` command. Keep its
+  conversation resume arguments to continue the same conversation.
+  If the relaunch reports a stale owner-bound wake, the owner can inspect
+  `amq wake check --me SEAT --json` and follow its `next_action` for that claim.
+  To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
+  Pi and agy use their own prompt events and do not create this Startup hold.
+
+  Local sends and replies still deliver the message. After the bound their
+  text output warns about each held recipient, and JSON includes a `held`
+  array of those warnings. A follow-up or news notice for a local recipient
+  reports a hold present when the sender publishes the notice. It includes
+  the recovery procedure once the bound is reached.
+
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker releases only through the dialog hook's first-turn close.
   coop exec and `amq launch` start a Codex seat that carries AMQ's `-c`

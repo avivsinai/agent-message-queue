@@ -1145,7 +1145,10 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		fmt.Sprintf("  Restart capability: %s", result.RestartCapability),
 	}
 	if hold := result.StartupHold; hold != nil {
-		lines = append(lines, fmt.Sprintf("  Startup hold: %s trust dialog for %s, open %ds; %s", hold.Harness, hold.Dir, hold.AgeSeconds, hold.Release))
+		lines = append(lines, fmt.Sprintf("  Startup hold: %s in %s, open %ds; %s", hold.Harness, hold.Dir, hold.AgeSeconds, hold.Release))
+		if hold.Remedy != "" {
+			lines = append(lines, "  "+hold.Remedy)
+		}
 	}
 	lines = append(lines, fmt.Sprintf("  Next action: %s", result.NextAction))
 	for _, line := range lines {
