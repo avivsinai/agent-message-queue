@@ -206,9 +206,9 @@ func ParseMessage(data []byte) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	var header Header
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
-		return Message{}, fmt.Errorf("parse frontmatter: %w", err)
+	header, err := decodeHeaderBytes(headerBytes)
+	if err != nil {
+		return Message{}, err
 	}
 	return Message{Header: header, Body: string(body)}, nil
 }
@@ -218,10 +218,22 @@ func ParseHeader(data []byte) (Header, error) {
 	if err != nil {
 		return Header{}, err
 	}
+	return decodeHeaderBytes(headerBytes)
+}
+
+// decodeHeaderBytes is the one decoder of header bytes. Every decoder goes
+// through it — the stream reader in ReadHeader, the byte decoders behind
+// ParseHeader and ParseMessage — so the repeated-context-key fact survives
+// on every route a reader takes. The fact is recorded in context only: a
+// repeated key anywhere inside context is the ambiguity that folds two
+// decisions; a duplicate of an unrelated envelope key is not attributed to
+// context.
+func decodeHeaderBytes(headerBytes []byte) (Header, error) {
 	var header Header
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return Header{}, fmt.Errorf("parse frontmatter: %w", err)
 	}
+	header.ContextError = FirstDuplicateContextKey(headerBytes)
 	return header, nil
 }
 

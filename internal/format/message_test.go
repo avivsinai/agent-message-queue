@@ -274,6 +274,7 @@ func TestReadHeaderRecordsFirstDuplicateContextKey(t *testing.T) {
 	for _, tc := range []struct{ name, raw, want string }{
 		{"clean", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}` + "\n---\nbody\n", ""},
 		{"repeated decided", front + repeat + tail, "context.decision.decided"},
+		{"repeated subject outside context", "---json\n" + `{"schema":1,"id":"dup-subject","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","subject":"x","subject":"y","context":{"decision":{"decided":"A"}}}` + "\n---\nbody\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "msg.md")

@@ -251,14 +251,13 @@ func ParseContextStrict(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
-// FirstDuplicateContextKey walks raw context JSON and names the first
-// repeated key's path, empty when none. The read path records the fact on
-// the header it decodes; the write path refuses outright.
-func FirstDuplicateContextKey(data []byte) string {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return ""
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+// FirstDuplicateContextKey walks raw header JSON, finds the raw context
+// member, and names the first repeated key's path inside it, empty when
+// the context is clean or absent. A duplicate of an unrelated envelope
+// key is not attributed to context. The read path records the fact on the
+// header it decodes; the write path refuses outright.
+func FirstDuplicateContextKey(headerBytes []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(headerBytes))
 	tok, err := dec.Token()
 	if err != nil {
 		return ""
@@ -266,7 +265,30 @@ func FirstDuplicateContextKey(data []byte) string {
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return ""
 	}
-	return firstDuplicatePath(dec, "")
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		key, _ := keyTok.(string)
+		if key != "context" {
+			// Skip the value without walking it.
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return ""
+			}
+			continue
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+			return ""
+		}
+		return firstDuplicatePath(dec, "context")
+	}
+	return ""
 }
 
 func firstDuplicatePath(dec *json.Decoder, prefix string) string {

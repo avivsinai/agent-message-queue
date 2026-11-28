@@ -344,3 +344,65 @@ func TestEntryFromHeaderCarriesContextError(t *testing.T) {
 		t.Fatalf("entry JSON lost the fact: %s", raw)
 	}
 }
+
+// The board's history hydrates named entries from the full message file,
+// whose map decode folds a repeated key. The one header decoder records
+// the fact, so the named entry of a message whose raw context repeats a
+// decision key carries context_error; a repeated envelope key outside
+// context is not attributed to context.
+func TestCollectNamedEntryRecordsDuplicateContextKey(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatalf("EnsureRootDirs: %v", err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatalf("EnsureAgentDirs codex: %v", err)
+	}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	msg := format.Message{
+		Header: format.Header{
+			Schema: 1, ID: "dup-named", From: "codex", To: []string{"claude"},
+			Thread: "p2p/claude__codex", Subject: "decided", Kind: "decision",
+			Created: now.Format(time.RFC3339Nano),
+			Context: map[string]any{"decision": map[string]any{
+				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
+				"decided": "A",
+			}},
+		},
+		Body: "recorded",
+	}
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The message file holds the context as one formatted JSON member;
+	// make the raw context repeat "decided" before anything decodes it.
+	raw := string(data)
+	if !strings.Contains(raw, `"decided": "A"`) {
+		t.Fatalf("fixture lacks the decided key: %s", data)
+	}
+	raw = strings.Replace(raw, `"decided": "A"`, `"decided": "A", "decided": "B"`, 1)
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "codex"), "dup-named.md"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := CollectNamed(root, "p2p/claude__codex", []string{"codex"}, []string{"dup-named"}, true)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("named entries = %+v, %v", entries, err)
+	}
+	if entries[0].ContextError != "context.decision.decided" {
+		t.Fatalf("context_error = %q, want context.decision.decided", entries[0].ContextError)
+	}
+	// A repeated envelope key outside context is not attributed to context.
+	dupSubject := `{"schema":1,"id":"dup-subject","from":"codex","to":["claude"],"thread":"p2p/claude__codex","kind":"decision","created":"` + now.Format(time.RFC3339Nano) + `","subject":"x","subject":"y","context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}`
+	path := filepath.Join(fsq.AgentOutboxSent(root, "codex"), "dup-subject.md")
+	if err := os.WriteFile(path, []byte("---json\n"+dupSubject+"\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries2, err := CollectNamed(root, "p2p/claude__codex", []string{"codex"}, []string{"dup-subject"}, true)
+	if err != nil || len(entries2) != 1 {
+		t.Fatalf("subject-repeat entries = %+v, %v", entries2, err)
+	}
+	if entries2[0].ContextError != "" {
+		t.Fatalf("context_error = %q, want empty: the repeat is outside context", entries2[0].ContextError)
+	}
+}
