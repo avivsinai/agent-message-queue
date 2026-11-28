@@ -1022,10 +1022,13 @@ func WriteViewText(w io.Writer, m Model, view string) error {
 }
 
 // WriteCardText prints the full text view's fact sheet for one task.
-func WriteCardText(w io.Writer, m Model, c Card) error {
+func WriteCardText(w io.Writer, m Model, c Card, redirectedFrom string) error {
 	var b strings.Builder
 	if m.Stale {
 		b.WriteString(StalenessText(m) + "\n")
+	}
+	if redirectedFrom != "" {
+		fmt.Fprintf(&b, "Redirected %q to %q\n", redirectedFrom, c.ID)
 	}
 	writeCard(&b, c, m.GeneratedAt, rosterLiveness(m))
 	_, err := io.WriteString(w, b.String())

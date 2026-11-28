@@ -20,56 +20,111 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		Sources:  []board.SourceView{{Name: "git", Status: board.StatusDegraded}},
 		Stations: []board.Station{},
 	}
-	var all, section strings.Builder
+	m.Columns = []board.ColumnView{{Title: "Work", Cards: []board.Card{card}}}
+	m.Dormant = []board.DormantMailboxes{{Session: "work", Count: 1}}
+	m.Next = []board.NextAction{{CardID: card.ID, Reason: "Review"}}
+	m.Usage = &board.UsageView{PricesAsOf: "2026-11-01"}
+	m.Requests.Recent = []board.Request{{Message: board.Message{ID: "request", Body: "body excluded from summary", Kind: "todo", To: []string{"worker"}}}}
+	var all strings.Builder
 	if err := board.WriteText(&all, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeSelection(&section, m, "flow", "", false); err != nil {
-		t.Fatal(err)
+	full := all.String()
+	header, tail, ok := strings.Cut(full, "sources: ")
+	if !ok {
+		t.Fatal("missing coverage in full board")
 	}
-	header, _, ok := strings.Cut(all.String(), "  git degraded:")
-	_, flow, found := strings.Cut(all.String(), "\n== Flow ==")
-	flow, _, end := strings.Cut(flow, "\n== Floor ==")
-	if !ok || !found || !end || section.String() != header+"\n== Flow =="+flow {
-		t.Fatalf("one Flow section differs from full text:\n%s", section.String())
-	}
-	section.Reset()
-	if err := writeSelection(&section, m, "flow", "", true); err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(section.String()), &got); err != nil {
-		t.Fatal(err)
-	}
-	full, err := json.Marshal(m)
+	coverage, _, _ := strings.Cut(tail, "\n")
+	common := header + "sources: " + coverage + "\n"
+	serialized, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var model map[string]json.RawMessage
-	if err := json.Unmarshal(full, &model); err != nil {
+	if err := json.Unmarshal(serialized, &model); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range strings.Fields("schema version generated_at published_at stale published_age_seconds project sessions generation flow") {
-		value, err := json.Marshal(got[key])
-		if err != nil || string(value) != string(model[key]) {
-			t.Errorf("%s = %s, want %s", key, value, model[key])
-		}
-		delete(got, key)
-	}
-	var cards []cardSummary
-	if err := json.Unmarshal(got["cards"], &cards); err != nil || len(cards) != 1 || cards[0].Title != card.Title || cards[0].ID != card.ID {
-		t.Fatalf("named cards = %s", got["cards"])
-	}
-	if string(got["view"]) != `"flow"` || len(got) != 2 {
-		t.Fatalf("unexpected view fields: %v", got)
+	for _, tc := range []struct{ view, start, end, fields string }{
+		{"inbox", "\n== Inbox ==", "\n== Next ==", "inbox"},
+		{"flow", "\n== Flow ==", "\n== Floor ==", "flow cards"},
+		{"floor", "\n== Floor ==", "\n== Work (", "stations dormant_mailboxes"},
+		{"cost", "usage: fleet ", "\n== Inbox ==", "usage"},
+		{"requests", "\n== Requests (", "\n== Roster ==", "requests"},
+		{"sources", "sources: ", "usage: fleet ", "sources"},
+		{"next", "\n== Next ==", "\n== Flow ==", "next cards"},
+	} {
+		t.Run(tc.view, func(t *testing.T) {
+			begin := strings.Index(full, tc.start)
+			if begin < 0 {
+				t.Fatalf("full board missing %q", tc.start)
+			}
+			part, _, ok := strings.Cut(full[begin:], tc.end)
+			if !ok {
+				t.Fatalf("full board missing %q after %q", tc.end, tc.start)
+			}
+			prefix := common
+			if tc.view == "sources" {
+				prefix = header
+			}
+			var out strings.Builder
+			if err := writeSelection(&out, m, tc.view, "", false); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != prefix+part {
+				t.Fatalf("selected text differs from full board section:\n%s", out.String())
+			}
+			out.Reset()
+			if err := writeSelection(&out, m, tc.view, "", true); err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+				t.Fatal(err)
+			}
+			var view string
+			if err := json.Unmarshal(got["view"], &view); err != nil || view != tc.view {
+				t.Fatalf("view = %q", view)
+			}
+			delete(got, "view")
+			for _, key := range strings.Fields("schema version generated_at published_at stale published_age_seconds project sessions generation " + tc.fields) {
+				val, ok := got[key]
+				if !ok {
+					t.Fatalf("missing %s", key)
+				}
+				delete(got, key)
+				switch key {
+				case "cards":
+					var named []cardSummary
+					if err := json.Unmarshal(val, &named); err != nil || len(named) != 1 || named[0].ID != card.ID || named[0].Title != card.Title {
+						t.Errorf("named cards = %s", val)
+					}
+				case "requests":
+					var summary struct{ Recent int }
+					if err := json.Unmarshal(val, &summary); err != nil || summary.Recent != 1 || strings.Contains(string(val), "body excluded from summary") {
+						t.Errorf("requests = %s", val)
+					}
+				default:
+					normalized, err := json.Marshal(val)
+					if err != nil || string(normalized) != string(model[key]) {
+						t.Errorf("selected %s differs from full JSON", key)
+					}
+				}
+			}
+			if len(got) != 0 {
+				t.Errorf("unrequested fields: %v", got)
+			}
+		})
 	}
 }
 
+// x36b.13: the published bead and forge identities could not be reopened with --task.
 func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
-	m := board.Model{Columns: []board.ColumnView{{Cards: []board.Card{{ID: "current", Aliases: []string{"tracker:42"}}}}},
+	bead, _ := board.Bead("agent-message-queue-m0ef")
+	forge, _ := board.GitHubRepoRef("avivsinai/agent-message-queue", 1664)
+	m := board.Model{Columns: []board.ColumnView{{Cards: []board.Card{{ID: "current", Aliases: []string{"tracker:42"}, Refs: []board.Ref{bead}}}}}, Forge: []board.Card{{ID: forge.String(), Refs: []board.Ref{forge}}},
 		Historical: []board.Card{{ID: "closed"}}, Redirects: map[string]string{"old": "current"}}
 	for _, tc := range []struct{ query, want, redirected string }{
-		{"tracker:42", "current", ""}, {"closed", "closed", ""}, {"old", "current", "old"}, {"missing", "", ""},
+		{"agent-message-queue-m0ef", "current", ""}, {forge.String(), forge.String(), ""}, {forge.ID, forge.String(), ""}, {"1664", forge.String(), ""}, {"#1664", forge.String(), ""}, {"tracker:42", "current", ""}, {"closed", "closed", ""}, {"old", "current", "old"}, {"missing", "", ""},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			var out strings.Builder
@@ -92,4 +147,24 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ambiguous forge number", func(t *testing.T) {
+		other, _ := board.GitHubRepoRef("example/another", 1664)
+		m.Historical = append(m.Historical, board.Card{ID: "historical-pr", Refs: []board.Ref{other}})
+		var out strings.Builder
+		err := writeSelection(&out, m, "", "#1664", true)
+		if exitcode.GetExitCode(err) != exitcode.ExitUsage || !strings.Contains(err.Error(), forge.String()) || !strings.Contains(err.Error(), "historical-pr") || out.Len() != 0 {
+			t.Fatalf("ambiguous match returned %q, %v", out.String(), err)
+		}
+	})
+	t.Run("stale redirect", func(t *testing.T) {
+		m.Stale = true
+		var out strings.Builder
+		if err := writeSelection(&out, m, "", "old", false); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(out.String(), board.StalenessText(m)+"\nRedirected ") {
+			t.Fatalf("stale task = %q", out.String())
+		}
+	})
+
 }

@@ -14,7 +14,7 @@ metadata:
 ```sh
 amq-board --view inbox             # one section as text
 amq-board --view next --json       # ranked actions and the cards they name
-amq-board --task TASK_ID --json    # one current or historical card
+amq-board --task TASK_ID --json    # card ID, alias, bead ID or forge number
 amq-board --html --out board.html  # one static page
 ```
 

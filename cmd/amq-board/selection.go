@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -33,17 +33,16 @@ func writeSelection(w io.Writer, m board.Model, view, task string, asJSON bool) 
 	if canonical, ok := m.Redirects[task]; ok {
 		id = canonical
 	}
-	card, ok := taskCard(m, id)
-	if !ok {
-		return exitcode.NotFoundError("task not found: %q", task)
+	card, err := taskCard(m, id)
+	if err != nil {
+		return err
+	}
+	redirected := ""
+	if id != task {
+		redirected = task
 	}
 	if !asJSON {
-		if id != task {
-			if _, err := fmt.Fprintf(w, "Redirected %q to %q\n", task, id); err != nil {
-				return err
-			}
-		}
-		return board.WriteCardText(w, m, card)
+		return board.WriteCardText(w, m, card, redirected)
 	}
 	out := map[string]any{"task": card}
 	if id != task {
@@ -107,17 +106,75 @@ func writeSelectionJSON(w io.Writer, m board.Model, out map[string]any) error {
 	return enc.Encode(out)
 }
 
-func taskCard(m board.Model, id string) (board.Card, bool) {
-	matches := func(c board.Card) bool { return c.ID == id || slices.Contains(c.Aliases, id) }
-	for _, column := range m.Columns {
-		if i := slices.IndexFunc(column.Cards, matches); i >= 0 {
-			return column.Cards[i], true
+type taskMatch int
+
+const (
+	matchCardID taskMatch = iota
+	matchAlias
+	matchReference
+	noTaskMatch
+)
+
+func taskMatchFor(c board.Card, id string) taskMatch {
+	if c.ID == id {
+		return matchCardID
+	}
+	if slices.Contains(c.Aliases, id) {
+		return matchAlias
+	}
+	for _, ref := range c.Refs {
+		if ref.String() == id {
+			return matchReference
+		}
+		switch ref.Kind {
+		case board.RefBead:
+			if ref.ID == id {
+				return matchReference
+			}
+		case board.RefForge:
+			_, number, ok := strings.Cut(ref.ID, "#")
+			if ref.ID == id || (ok && number != "" && (id == number || id == "#"+number)) {
+				return matchReference
+			}
 		}
 	}
-	if i := slices.IndexFunc(m.Historical, matches); i >= 0 {
-		return m.Historical[i], true
+	return noTaskMatch
+}
+
+// A card can appear in several projections. Keep the first copy of each
+// ID at the strongest matching tier across the entire publication.
+func taskCard(m board.Model, id string) (board.Card, error) {
+	best := noTaskMatch
+	matches := make(map[string]board.Card)
+	visit := func(cards []board.Card) {
+		for _, c := range cards {
+			rank := taskMatchFor(c, id)
+			if rank == noTaskMatch || rank > best {
+				continue
+			}
+			if rank < best {
+				clear(matches)
+				best = rank
+			}
+			if _, seen := matches[c.ID]; !seen {
+				matches[c.ID] = c
+			}
+		}
 	}
-	return board.Card{}, false
+	for _, col := range m.Columns {
+		visit(col.Cards)
+	}
+	visit(m.Historical)
+	visit(m.Forge)
+	switch len(matches) {
+	case 0:
+		return board.Card{}, exitcode.NotFoundError("task not found: %q", id)
+	case 1:
+		for _, c := range matches {
+			return c, nil
+		}
+	}
+	return board.Card{}, exitcode.UsageError("ambiguous task %q matches %q", id, slices.Sorted(maps.Keys(matches)))
 }
 
 type cardSummary struct {

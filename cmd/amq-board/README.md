@@ -32,7 +32,7 @@ time, freshness and project context of the full model.
 | `--view requests` | Counts and coverage, with up to five recent requests per addressee. Unreplied requests come first, then newer requests. JSON rows include the message ID, subject, sender, recipients and dates. |
 | `--view sources` | Source status, observation times and coverage. |
 | `--view next` | Ranked actions and the cards they name. |
-| `--task ID` | The full card for an exact task ID or alias in current work or history. A consolidated ID reports its destination and appears in JSON as `redirected_from`. A missing task exits 3. |
+| `--task ID` | The full card from current work, history, or the forge. Exact card IDs take precedence over aliases, then references. Use a bead ID, a full forge reference, or a pull request or issue number (`#1664` or `1664`). An ambiguous selector exits 2 and lists the matching card IDs. A consolidated ID reports its destination and appears in JSON as `redirected_from`. A missing task exits 3. |
 
 Views keep old publications readable as history. A publication past
 `liveness_window` or with no publication time starts text and HTML with the
