@@ -458,7 +458,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
-	if err := validateDecisionEnvelope(context, kind, splitList(*labelsFlag), priority, *followUpFlag, *newsWithinFlag); err != nil {
+	notify := *notifyFlag
+	if format.IsDecisionRecord(context) {
+		notify = format.NotifyPassive
+	}
+	if err := validateDecisionEnvelope(context, kind, splitList(*labelsFlag), priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
 

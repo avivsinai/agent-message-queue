@@ -606,6 +606,56 @@ func ParseTaskRef(context map[string]any) (string, bool, error) {
 	return s, true, nil
 }
 
+// DecisionEnvelope is the part of a message's envelope a decision must
+// agree with. Opens is computed by the caller with
+// thread.OpensObligation(kind, labels): format never imports thread.
+type DecisionEnvelope struct {
+	Kind     string
+	Opens    bool // the message opens an obligation
+	Priority string
+	Notify   string
+	Timers   bool // a reply-by or a news-by is set
+}
+
+// CheckEnvelope states the one agreement between a decision and its
+// message's envelope. A record (decided set) needs an explicit two-way
+// door, asks for nothing — never blocking, kind decision, low priority,
+// passive delivery, no timers. A one-way door is a question the owner
+// answers: the message must open an obligation and always block. A
+// two-way question carries no extra rule.
+func (d Decision) CheckEnvelope(e DecisionEnvelope) error {
+	if d.Decided != "" {
+		if d.Door != DoorTwoWay {
+			return fmt.Errorf(`%s.door: a record needs door "two-way" stated explicitly; the owner reads it as the promise the decision can be undone`, decisionContextPath)
+		}
+		if d.Blocking {
+			return fmt.Errorf("%s.blocking: a record asks for nothing; drop blocking", decisionContextPath)
+		}
+		if e.Kind != KindDecision {
+			return fmt.Errorf("--kind %s: a message with context.decision.decided is a record; send it as --kind %s", e.Kind, KindDecision)
+		}
+		if e.Priority != "" && e.Priority != PriorityLow {
+			return fmt.Errorf("--priority %s: a decision record starts no turn; drop --priority or set low", e.Priority)
+		}
+		if e.Notify == NotifyWake {
+			return fmt.Errorf("--notify wake: a decision record starts no turn; drop --notify or set passive")
+		}
+		if e.Timers {
+			return fmt.Errorf("--follow-up or --news-within: a decision record starts no turn and arms no timer")
+		}
+		return nil
+	}
+	if d.IsOneWayDoor() {
+		if !e.Opens {
+			return fmt.Errorf("%s.door: a one-way door is a question the owner answers; --kind %s never waits on the owner", decisionContextPath, e.Kind)
+		}
+		if !d.Blocking {
+			return fmt.Errorf("%s.blocking: a one-way door is always blocking; set blocking to true", decisionContextPath)
+		}
+	}
+	return nil
+}
+
 // IsDecisionRecord reports whether the context carries a taken option: such
 // a message records a decision instead of asking for one.
 func IsDecisionRecord(context map[string]any) bool {

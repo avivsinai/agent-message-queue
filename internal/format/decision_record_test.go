@@ -202,3 +202,40 @@ func TestIsDecisionRecord(t *testing.T) {
 		t.Error("no decision key is not a record")
 	}
 }
+
+func TestCheckEnvelope(t *testing.T) {
+	record := Decision{Options: []DecisionOption{{Label: "A"}, {Label: "B"}}, Decided: "A", Door: DoorTwoWay}
+	question := Decision{Options: []DecisionOption{{Label: "A"}, {Label: "B"}}, Door: DoorTwoWay}
+	for _, tc := range []struct {
+		name     string
+		decision Decision
+		envelope DecisionEnvelope
+		want     string
+	}{
+		{"record in a low passive decision", record, DecisionEnvelope{Kind: KindDecision, Priority: PriorityLow, Notify: NotifyPassive}, ""},
+		{"record with door one-way", func() Decision { d := record; d.Door = DoorOneWay; return d }(), DecisionEnvelope{Kind: KindDecision, Priority: PriorityLow, Notify: NotifyPassive}, "context.decision.door"},
+		{"record without the explicit two-way door", func() Decision { d := record; d.Door = ""; return d }(), DecisionEnvelope{Kind: KindDecision, Priority: PriorityLow, Notify: NotifyPassive}, "context.decision.door"},
+		{"record that blocks", func() Decision { d := record; d.Blocking = true; return d }(), DecisionEnvelope{Kind: KindDecision, Priority: PriorityLow, Notify: NotifyPassive}, "context.decision.blocking"},
+		{"record of another kind", record, DecisionEnvelope{Kind: KindStatus, Priority: PriorityLow, Notify: NotifyPassive}, "--kind"},
+		{"record at normal priority", record, DecisionEnvelope{Kind: KindDecision, Priority: PriorityNormal, Notify: NotifyPassive}, "--priority"},
+		{"record with a wake notice", record, DecisionEnvelope{Kind: KindDecision, Priority: PriorityLow, Notify: NotifyWake}, "--notify"},
+		{"record with a timer", record, DecisionEnvelope{Kind: KindDecision, Priority: PriorityLow, Notify: NotifyPassive, Timers: true}, "--follow-up or --news-within"},
+		{"one-way question on an obligation", func() Decision { d := question; d.Door = DoorOneWay; d.Blocking = true; return d }(), DecisionEnvelope{Kind: KindQuestion, Opens: true}, ""},
+		{"one-way door on a message that opens no obligation", func() Decision { d := question; d.Door = DoorOneWay; return d }(), DecisionEnvelope{Kind: KindStatus}, "context.decision.door"},
+		{"one-way door not blocking", func() Decision { d := question; d.Door = DoorOneWay; return d }(), DecisionEnvelope{Kind: KindQuestion, Opens: true}, "context.decision.blocking"},
+		{"two-way question without the record rules", question, DecisionEnvelope{Kind: KindQuestion}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.decision.CheckEnvelope(tc.envelope)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("valid envelope refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one naming %s", err, tc.want)
+			}
+		})
+	}
+}

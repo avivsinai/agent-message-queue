@@ -950,7 +950,11 @@ func validateDecisionContext(context map[string]any) error {
 // assertion that the thing can be undone — no blocking, kind decision,
 // low priority and passive delivery. Run it after the kind, recipients and
 // labels of send and reply are resolved, including reply's defaults.
-func validateDecisionEnvelope(context map[string]any, kind string, labels []string, priority string, followUp, newsWithin time.Duration) error {
+// validateDecisionEnvelope is the writer's call of the one shared rule,
+// format.Decision.CheckEnvelope, on the resolved envelope. Its own rule
+// text is gone; the agreement lives in format alone. notify is the resolved
+// delivery intent the message will carry.
+func validateDecisionEnvelope(context map[string]any, kind string, labels []string, priority, notify string, followUp, newsWithin time.Duration) error {
 	d, ok, err := format.ParseDecision(context)
 	if err != nil {
 		return UsageError("%v", err)
@@ -958,34 +962,15 @@ func validateDecisionEnvelope(context map[string]any, kind string, labels []stri
 	if !ok {
 		return nil
 	}
-	if d.Decided != "" {
-		if d.Door != format.DoorTwoWay {
-			return UsageError("context.decision.door: a record needs door \"two-way\" stated explicitly; the owner reads it as the promise the decision can be undone")
-		}
-		if d.Blocking {
-			return UsageError("context.decision.blocking: a record asks for nothing; drop blocking")
-		}
-		if kind != format.KindDecision {
-			return UsageError("--kind %s: a message with context.decision.decided is a record; send it as --kind %s", kind, format.KindDecision)
-		}
-		if priority != "" && priority != format.PriorityLow {
-			return UsageError("--priority %s: a decision record starts no turn; drop --priority or set low", priority)
-		}
-		if followUp > 0 {
-			return UsageError("--follow-up: a decision record starts no turn and arms no timer")
-		}
-		if newsWithin > 0 {
-			return UsageError("--news-within: a decision record starts no turn and arms no clock")
-		}
-		return nil
+	envelope := format.DecisionEnvelope{
+		Kind:     kind,
+		Opens:    thread.OpensObligation(kind, labels),
+		Priority: priority,
+		Notify:   notify,
+		Timers:   followUp > 0 || newsWithin > 0,
 	}
-	if d.IsOneWayDoor() {
-		if !thread.OpensObligation(kind, labels) {
-			return UsageError("context.decision.door: a one-way door is a question the owner answers; --kind %s never waits on the owner", kind)
-		}
-		if !d.Blocking {
-			return UsageError("context.decision.blocking: a one-way door is always blocking; set blocking to true")
-		}
+	if err := d.CheckEnvelope(envelope); err != nil {
+		return UsageError("%v", err)
 	}
 	return nil
 }
