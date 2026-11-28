@@ -364,6 +364,7 @@ func runDoctor(args []string) error {
 					a.NotifierReason,
 				)
 			}
+			line += dialogRowNote(a, time.Now())
 			if err := writeStdoutLine(line); err != nil {
 				return err
 			}

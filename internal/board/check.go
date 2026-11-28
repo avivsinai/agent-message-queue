@@ -19,6 +19,9 @@ const (
 	ProblemNewsOverdue    ProblemKind = "news_overdue"
 	ProblemBoardStale     ProblemKind = "board_stale"
 	ProblemSourceFailed   ProblemKind = "source_failed"
+	// ProblemSeatWaitsOnDialog is a seat whose terminal shows a prompt a
+	// person must answer (x36b.3): only open dialogs, past DialogWait.
+	ProblemSeatWaitsOnDialog ProblemKind = "seat_waits_on_dialog"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -28,6 +31,10 @@ func (p Problem) Incident() string {
 	switch p.Kind {
 	case ProblemSeatStalled, ProblemSeatAtLimit:
 		parts = append(parts, p.Session, p.Handle)
+	case ProblemSeatWaitsOnDialog:
+		// CardID is the marker's opened_at: one prompt notices once; a
+		// later prompt on the same seat notices again.
+		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
 		// period. A below-cap pass clears the delivered record instead.
@@ -59,7 +66,9 @@ type Problem struct {
 	Request string      `json:"request,omitempty"`
 	Source  string      `json:"source,omitempty"`
 	// Account and ResetsAt carry an account problem's identity: one
-	// notice per account per reset period.
+	// notice per account per reset period. CardID carries, for a dialog
+	// wait, the marker's opened_at: one prompt notices once; a later
+	// prompt on the same seat notices again.
 	Account  string     `json:"account,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
@@ -105,6 +114,12 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
 			seat = st.Session + "/" + seat
+		}
+		if d := st.Dialog; d != nil && d.State == "open" && !d.OpenedAt.IsZero() {
+			if wait := now.Sub(d.OpenedAt); wait > cfg.DialogWait {
+				add(st, ProblemSeatWaitsOnDialog, d.OpenedAt.UTC().Format(time.RFC3339),
+					fmt.Sprintf("%s waits on a prompt, %s", seat, age(wait)))
+			}
 		}
 		switch st.State {
 		case StationStalled:

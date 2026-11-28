@@ -22,17 +22,22 @@ const (
 	StationIdle    StationState = "idle"
 	StationOff     StationState = "off"
 	StationUnknown StationState = "unknown"
+	// StationDialog is a seat whose terminal shows a prompt a person must
+	// answer (x36b.3): the owner acts, so it sorts with the alarms.
+	StationDialog StationState = "waits_on_dialog"
 	// stationDormant folds a mailbox into the dormant count; it is never a
 	// station's state.
 	stationDormant StationState = "dormant"
 )
 
 // StationStates is the Floor's order: the rule order of the state table.
-var StationStates = []StationState{StationLimit, StationStalled, StationWorking, StationIdle, StationOff, StationUnknown}
+var StationStates = []StationState{StationDialog, StationLimit, StationStalled, StationWorking, StationIdle, StationOff, StationUnknown}
 
 // Title is the state word.
 func (s StationState) Title() string {
 	switch s {
+	case StationDialog:
+		return "Waits on a prompt"
 	case StationLimit:
 		return "Limit reached"
 	case StationStalled:
@@ -52,6 +57,8 @@ func (s StationState) Title() string {
 // Glyph is the state's shape, shown beside its word.
 func (s StationState) Glyph() string {
 	switch s {
+	case StationDialog:
+		return "◆"
 	case StationLimit:
 		return "■"
 	case StationStalled:
@@ -105,6 +112,25 @@ type Station struct {
 	Limit     *usage.Limit `json:"limit,omitempty"`
 	LimitNote string       `json:"limit_note,omitempty"`
 	Spend5h   *Usage       `json:"spend_5h,omitempty"`
+	// Dialog is the seat's measured prompt state from doctor --ops (the
+	// RosterEntry's dialog object): the earliest waiting prompt marker,
+	// dated from when AMQ was read. It drives the Waits-on-a-prompt state,
+	// which outranks the other state rules: a seat held at a prompt is not
+	// stalled, whatever its mail says.
+	Dialog *SeatDialog `json:"dialog,omitempty"`
+}
+
+// SeatDialog is one seat's waiting prompt, as doctor --ops dated it.
+type SeatDialog struct {
+	// State is open or unconfirmed; nil Station.Dialog or any other value
+	// means the dialog was not measured.
+	State string `json:"state"`
+	// OpenedAt is the earliest waiting prompt marker, dated from when AMQ
+	// was read; zero when unknown.
+	OpenedAt time.Time `json:"opened_at,omitzero"`
+	// What names the tool or prompt kind; empty when the marker names
+	// none. No marker carries command text.
+	What string `json:"what,omitempty"`
 }
 
 // StationWake is the seat's wake as presence and doctor report it.
@@ -254,6 +280,39 @@ func newStation(a RosterAgent, ownsWork bool, observed time.Time, cfg Config, no
 	known := !last.IsZero()
 	recent := known && now.Sub(last) < cfg.LivenessWindow
 	staleActivity := known && now.Sub(last) > cfg.StaleAfter
+	// The dialog object's age was measured when AMQ was read; the prompt
+	// opened then, and its wait grows with the render time.
+	if a.Dialog != nil {
+		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What}
+		if a.Dialog.OpenedAt != "" {
+			if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
+				// dated from when AMQ was read; a zero observed falls back
+				// to the marker's own opened_at.
+				d.OpenedAt = t
+				if !observed.IsZero() {
+					if at := observed.Add(-time.Duration(a.Dialog.AgeSeconds * float64(time.Second))); !at.IsZero() && at.Before(observed) {
+						d.OpenedAt = at
+					}
+				}
+			}
+		}
+		st.Dialog = d
+		if d.State == "open" || d.State == "unconfirmed" {
+			st.State = StationDialog
+			why := "its terminal shows a prompt"
+			if d.What != "" {
+				why += " (" + d.What + ")"
+			}
+			if !d.OpenedAt.IsZero() {
+				why += ", opened " + age(now.Sub(d.OpenedAt)) + " ago"
+			}
+			if d.State == "unconfirmed" {
+				why += "; may still wait, not confirmed"
+			}
+			st.StateWhy = why
+			return st
+		}
+	}
 	// The oldest unread age was measured when AMQ was read; the mail
 	// arrived then, and its age grows with the render time.
 	read := observed

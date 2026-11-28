@@ -20,11 +20,14 @@ type Config struct {
 	// ShippedWindow is how long finished work stays in the Flow Shipped
 	// stage before it is only in History.
 	ShippedWindow time.Duration
+	// DialogWait is how long an open prompt marker must wait before the
+	// floor problem and the blocking Inbox row appear.
+	DialogWait time.Duration
 }
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ShippedWindow: 7 * 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ShippedWindow: 7 * 24 * time.Hour, DialogWait: 3 * time.Minute}
 }
 
 // NamedResult is one source's read, in source order.
