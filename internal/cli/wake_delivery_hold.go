@@ -27,6 +27,13 @@ func (h wakeDeliveryHold) description() string {
 	return fmt.Sprintf("%s (%d min)", h.Cause, *h.AgeSeconds/60)
 }
 
+type wakeHoldView uint8
+
+const (
+	recipientHoldView wakeHoldView = iota
+	senderHoldView
+)
+
 type wakeHoldInspection struct {
 	delivery *wakeDeliveryHold
 	startup  *wakeStartupHoldStatus
@@ -43,9 +50,16 @@ func (i wakeHoldInspection) senderText(handle string) (summary, warning string) 
 	if h == nil {
 		return "", ""
 	}
-	summary = handle + " has mail waiting behind " + h.description()
-	if h.Transport == "typed_fallback" {
+	switch {
+	case h.Certainty == "unconfirmed":
+		summary = "Mail for " + handle + " may be held by " + h.description()
+		if h.Transport == "typed_fallback" {
+			summary += "; the hook channel is enabled"
+		}
+	case h.Transport == "typed_fallback":
 		summary = handle + " has a typed fallback held by " + h.description() + "; the hook channel is enabled"
+	default:
+		summary = handle + " has mail waiting behind " + h.description()
 	}
 	if h.AgeSeconds != nil && *h.AgeSeconds >= int64(wakeDialogQuietHold.Seconds()) {
 		warning = summary + ". Its owner can see how to end it: amq wake check --me " + handle

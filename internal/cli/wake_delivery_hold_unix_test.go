@@ -56,6 +56,10 @@ func TestChildPermissionHoldNamesTheCauseToSenderAndOwner(t *testing.T) {
 	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
 		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
 	})
+	// The sender has its own home, without the recipient's dialog hooks.
+	senderHome := t.TempDir()
+	t.Setenv("HOME", senderHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(senderHome, ".claude"))
 	line, err := captureStdout(t, func() error {
 		return runSend([]string{"--root", h.root, "--me", "alice", "--to", "codex", "--body", "please review", "--json"})
 	})
@@ -66,9 +70,11 @@ func TestChildPermissionHoldNamesTheCauseToSenderAndOwner(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &sent); err != nil {
 		t.Fatal(err)
 	}
-	if len(sent.Held) != 1 || !strings.Contains(sent.Held[0], "subagent (Bash)") || !strings.Contains(sent.Held[0], "12 min") || strings.Contains(sent.Held[0], "amq drain") {
+	if len(sent.Held) != 1 || !strings.Contains(sent.Held[0], "may be held") || !strings.Contains(sent.Held[0], "subagent (Bash)") || !strings.Contains(sent.Held[0], "12 min") || strings.Contains(sent.Held[0], "amq drain") {
 		t.Errorf("sender hold = %v", sent.Held)
 	}
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	line, err = captureStdout(t, func() error { return runWakeCheck([]string{"--root", h.root, "--me", "codex", "--json"}) })
 	if err != nil {
 		t.Fatal(err)

@@ -777,7 +777,7 @@ func startupTrustFileStamp(harness string) string {
 // dialog hook at the session's first turn; while it holds, the wake shows
 // the held-doorbell notice.
 func codexStartupHoldHint(root, handle string) (opsHint, bool) {
-	hold := inspectWakeHolds(root, handle, time.Now()).startup
+	hold := inspectWakeHolds(root, handle, time.Now(), recipientHoldView).startup
 	if hold == nil || hold.Harness != launch.CodexProvider {
 		return opsHint{}, false
 	}

@@ -40,6 +40,6 @@ func promoteFollowUpsInRoot(root *fsq.DeliveryRoot, me string, now time.Time) er
 		if timer.TargetProject != "" || (timer.TargetSession != "" && timer.TargetSession != resolveSessionName(root.Base())) {
 			return "", ""
 		}
-		return inspectWakeHolds(root.Base(), timer.To, now).senderText(timer.To)
+		return inspectWakeHolds(root.Base(), timer.To, now, senderHoldView).senderText(timer.To)
 	})
 }

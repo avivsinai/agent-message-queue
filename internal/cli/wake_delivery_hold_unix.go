@@ -17,7 +17,7 @@ import (
 
 // inspectWakeHolds reads the same versioned entries and closure evidence as
 // the wake. No file is retired by an inspection.
-func inspectWakeHolds(root, handle string, now time.Time) wakeHoldInspection {
+func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wakeHoldInspection {
 	var out wakeHoldInspection
 	if _, err := os.Lstat(filepath.Join(fsq.AgentBase(root, handle), wakeDialogFileName)); errors.Is(err, os.ErrNotExist) {
 		return out
@@ -49,7 +49,7 @@ func inspectWakeHolds(root, handle string, now time.Time) wakeHoldInspection {
 			break
 		}
 	}
-	out = inspectWakeDialogEntries(entries, name, root, handle, now)
+	out = inspectWakeDialogEntries(entries, name, root, handle, now, view)
 	if !typed {
 		out.delivery = nil
 	} else if out.delivery != nil && seat.channel == wakeChannelHook {
@@ -61,9 +61,10 @@ func inspectWakeHolds(root, handle string, now time.Time) wakeHoldInspection {
 
 // inspectWakeDialogEntries reduces the canonical marker set to its oldest
 // hold, while retaining the independent Startup projection for old clients.
-func inspectWakeDialogEntries(entries []wakeDialogEntry, name, root, handle string, now time.Time) wakeHoldInspection {
+func inspectWakeDialogEntries(entries []wakeDialogEntry, name, root, handle string, now time.Time, view wakeHoldView) wakeHoldInspection {
 	var out wakeHoldInspection
 	evidence := newWakeDialogEvidence(name)
+	evidence.view = view
 	read := newClaudeTranscriptReader()
 	for _, entry := range entries {
 		state, _ := evidence.entryState(entry, now, read, func(int) bool { return true })

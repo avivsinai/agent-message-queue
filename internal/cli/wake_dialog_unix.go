@@ -118,6 +118,7 @@ func wakeDialogSourceInDir(agentDir *wakeAgentDir, harnessName string) func(time
 // a running wake and a read-only observer. Only the running wake retires
 // a proven entry and revalidates its version under the marker lock.
 type wakeDialogEvidence struct {
+	view    wakeHoldView
 	harness string
 	startup startupDialogCache
 	proofs  map[string]*claudeDialogProof
@@ -133,6 +134,15 @@ func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, er
 	if name == "" {
 		name = e.harness
 	}
+	// The recipient's hook installation is not published by its wake.
+	if e.view == senderHoldView {
+		switch name {
+		case harness.Claude, harness.Cursor, harness.Codex, "":
+			return wakeDialogUnknown, err
+		default:
+			return wakeDialogClosed, nil
+		}
+	}
 	if !e.guard.enabled(name) {
 		return wakeDialogClosed, nil
 	}
@@ -141,7 +151,7 @@ func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, er
 
 func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, read claudeTranscriptReader, retire func(host int) bool) (wakeDialogState, error) {
 	raw, info, readErr := entry.raw, entry.info, entry.readErr
-	if readErr == nil && startupDialogClosed(raw, &e.startup) {
+	if e.view == recipientHoldView && readErr == nil && startupDialogClosed(raw, &e.startup) {
 		return wakeDialogClosed, nil
 	}
 	if host, gone := wakeDialogHostGone(raw); gone && retire(host) {
@@ -261,7 +271,7 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func(time.Time) wakeDialo
 		cause.noticeReason = func() string {
 			handle := filepath.Base(agentDir.path)
 			root := filepath.Dir(filepath.Dir(agentDir.path))
-			if hold := inspectWakeDialogEntries(entries, "", root, handle, now).delivery; hold != nil {
+			if hold := inspectWakeDialogEntries(entries, "", root, handle, now, recipientHoldView).delivery; hold != nil {
 				return "Mail waits behind " + hold.description()
 			}
 			return wakeDialogGenericHoldReason

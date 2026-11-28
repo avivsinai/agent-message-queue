@@ -135,7 +135,7 @@ func runWakeCheck(args []string) error {
 	}
 
 	decision := inspectWakeCheckDecision(root, me)
-	holds := inspectWakeHolds(root, me, time.Now())
+	holds := inspectWakeHolds(root, me, time.Now(), recipientHoldView)
 	if common.JSON {
 		if *jsonSchema == wakeCheckSchemaV2 {
 			result := renderWakeCheckV2(decision)
