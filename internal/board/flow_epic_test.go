@@ -1,6 +1,8 @@
 package board
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,5 +66,35 @@ func TestEpicWithChildrenStaysOffFlow(t *testing.T) {
 	}
 	if _, ok := stages2["task-lone-epic"]; !ok {
 		t.Errorf("the childless epic is not a card: %v", stages2)
+	}
+}
+
+// The facts lines reach the text face too (ruling H): a joined card's PR
+// facts line prints under the card line, same words as the HTML face.
+func TestFlowTextFacePrintsFactLines(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	prRef, _ := GitHubRepoRef("acme/app", 1664)
+	merged := Item{Ref: prRef, Title: "One needs-you rule", State: StateDone, Structural: true,
+		Owner:    Owner{Kind: OwnerAgent, Handle: "worker"},
+		Evidence: []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "checks", Value: "SUCCESS"}, {Field: "mergedAt", At: now.Add(-24 * time.Hour)}}}
+	alias := "beads:/work/.beads:x36b.10"
+	fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: Ref{Kind: RefBead, ID: "x36b.10"},
+		Title: "x36b.10", State: StateDone, Structural: true,
+		Owner:     Owner{Kind: OwnerAgent, Handle: "worker"},
+		Reason:    Reason{Field: "status", Since: now.Add(-48 * time.Hour)},
+		Relations: []Relation{{Kind: RelationSameWork, To: prRef, Basis: "external_ref"}},
+		Evidence:  []Evidence{{Field: "closed_at", At: now.Add(-24 * time.Hour)}}}
+	s.Tasks["task-x36b"] = Task{ID: "task-x36b", Title: "One needs-you rule", Authority: alias, Aliases: []string{alias}}
+	s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{merged}}}}
+	m := s.Project(DefaultConfig(), now, "test")
+	var out bytes.Buffer
+	if err := WriteText(&out, m); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "PR #1664") {
+		t.Errorf("the text face has no PR facts line:\n%s", text)
 	}
 }

@@ -438,6 +438,9 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 				flags += "◆ Needs you · "
 			}
 			fmt.Fprintf(b, "    %s%s\n", flags, clean(strings.Join(parts, " · ")))
+			for _, line := range c.Facts {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}
