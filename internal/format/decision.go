@@ -507,7 +507,6 @@ func (d Decision) validate() error {
 		return fmt.Errorf("%s.options: want %d to %d options, got %d", decisionContextPath, decisionMinOptions, decisionMaxOptions, n)
 	}
 	labels := map[string]bool{}
-	folded := map[string]bool{}
 	for i, o := range d.Options {
 		field := fmt.Sprintf("%s.options[%d]", decisionContextPath, i)
 		switch {
@@ -525,13 +524,12 @@ func (d Decision) validate() error {
 			// The label is the body argument of its answer command, where a
 			// leading - or @ reads stdin or a file.
 			return fmt.Errorf("%s.label: starts with - or @", field)
-		case folded[strings.ToLower(o.Label)]:
+		case labels[o.Label]:
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
 		case utf8.RuneCountInString(o.Summary) > decisionSummaryMax:
 			return fmt.Errorf("%s.summary: longer than %d code points", field, decisionSummaryMax)
 		}
 		labels[o.Label] = true
-		folded[strings.ToLower(o.Label)] = true
 		for _, list := range []struct {
 			name   string
 			points []string

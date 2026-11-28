@@ -104,7 +104,7 @@ Send it with `amq send --to user --kind question --subject "..." --body @file
 --context @decision.json`. `send` and `reply` refuse, as a usage error that
 names the field, a decision that is not an object with 2 to 6 options; a
 label that is empty, longer than 40 characters, starts or ends with white
-space, starts with `-` or `@`, repeats another label (ignoring case), or holds
+space, starts with `-` or `@`, repeats another label exactly, or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
 separators U+2028 and U+2029); a summary longer than 200 characters; more than 5 pros or 5 cons,
 or one longer than 120 characters; a `recommended` that is not one of the
