@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestTmuxBackendLifecycleAndRecovery(t *testing.T) {
@@ -255,6 +256,7 @@ func TestTmuxRespawnsOneRetainedGeneration(t *testing.T) {
 	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
 		t.Skip("set AMQ_TMUX_LIVE=1 for the real tmux respawn boundary")
 	}
+	testenv.LeaveCallerTmux(t)
 	b := NewTmuxBackend("tmux")
 	b.socketName = fmt.Sprintf("amq-retained-%d-%d", os.Getpid(), time.Now().UnixNano())
 	t.Cleanup(func() { stopTmuxTestServer(t, b) })

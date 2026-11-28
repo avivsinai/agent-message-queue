@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -136,7 +137,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		if _, err := exec.LookPath("tmux"); err != nil {
 			t.Skip("tmux is not installed")
 		}
-		leaveCallerTmux(t)
+		testenv.LeaveCallerTmux(t)
 		fixture := newPublicLaunchE2EFixture(t, binDir, launch.LauncherTMux)
 		intent := fixture.intent(launchapi.ResumePolicyFresh, false)
 		intent.Participants[0].Execution = &launchapi.ExecutionOptionsV1{Wake: launchapi.WakeOptionsV1{

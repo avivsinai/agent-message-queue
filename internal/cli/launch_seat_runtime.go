@@ -14,14 +14,15 @@ import (
 // checkManagedSeatRuntime joins the wake and provider's independent reports
 // to the exact exec. A launch record alone describes the requested session.
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
-	replacement := state != launch.SeatLiveNeighbor
+	exited := state == launch.SeatExited || state == launch.SeatWaiting
+	replacement := state == launch.SeatExited || state == launch.SeatReplacement
 	if replacement && ticket.Provider != launch.PiProvider && ticket.Provider != launch.ClaudeProvider {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
 	exec := ticket.TmuxPane.Exec
 	observation := inspectWakeLock(root, handle)
-	if state == launch.SeatExited && !observation.Exists && observation.Status == wakeLockMissing {
+	if exited && !observation.Exists && observation.Status == wakeLockMissing {
 		return "", nil
 	}
 	lock := observation.Lock
@@ -32,7 +33,10 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRun
 	if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
 		return "", fmt.Errorf("wake owner does not match the recorded exec; inspect amq wake check --me %s", handle)
 	}
-	if state == launch.SeatExited {
+	// Linux wake locks lack a PID namespace. A live process tree can prove
+	// ownership there, but that evidence disappears when the exec exits.
+	// Darwin has one PID space, so a positively stale matching lock suffices.
+	if exited {
 		if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
 			return "", nil
 		}

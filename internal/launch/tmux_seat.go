@@ -60,7 +60,7 @@ func (b *TmuxBackend) seatView(ctx context.Context, pane string) (tmuxSeatView, 
 	if len(f) != 13 || f[12] != "1" || f[2] != pane || !tmuxObjectID(f[0], '$') || !tmuxObjectID(f[1], '@') || f[10] != "on" {
 		return v, fmt.Errorf("retained pane identity unavailable for %s", pane)
 	}
-	v = tmuxSeatView{session: f[0], window: f[1], pane: pane, handle: f[3], layout: f[4], generation: f[5], deadTime: f[9], epoch: f[11]}
+	v = tmuxSeatView{session: f[0], window: f[1], pane: pane, handle: f[3], layout: f[4], generation: f[5], epoch: f[11]}
 	v.serverPID, err = strconv.Atoi(f[6])
 	if err != nil || v.serverPID <= 0 {
 		return v, fmt.Errorf("missing server PID")
@@ -71,6 +71,7 @@ func (b *TmuxBackend) seatView(ctx context.Context, pane string) (tmuxSeatView, 
 	switch f[8] {
 	case "1":
 		v.dead = true
+		v.deadTime = f[9]
 		if _, err = strconv.ParseUint(v.deadTime, 10, 64); err != nil {
 			return v, fmt.Errorf("missing pane exit time")
 		}

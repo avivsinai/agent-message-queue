@@ -191,11 +191,14 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
 new managed tmux panes after their foreground job exits. The default is false.
-Each participating pane records its launch generation and its managed process.
+Each seat’s execution ticket records its pane, launch nonce and managed process.
 Existing layouts need this evidence before they can be recovered.
 
-On explicit `amq launch`, AMQ can resume one retained dead pane when the layout,
-saved ID, former process, and wake ownership agree. Pi supplies its running ID
+With no dead pane or pending attempt, explicit `amq launch` focuses the layout
+as usual. Otherwise it recovers retained dead seats one at a time, in declaration
+order. Each attempt rechecks the layout, saved ID, former process and wake.
+Other proven-dead seats wait in their original panes. Launch stops on the first
+refusal and reports completed recoveries and seats still awaiting an attempt. Pi supplies its running ID
 through the Pi bridge. Claude Code supplies it through its process session
 record. Each live neighbor must still own its pane, conversation and wake.
 Only the replacement reports its running session ID. The attempt records each
@@ -203,7 +206,9 @@ neighbor’s exec, saved conversation, generation and wake for comparison on ret
 An unconfirmed wake, a live shell, or a replacement adapter without running-session evidence
 returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
 its seat. Linux requires a live wake in the exec’s process tree or, for a dead
-seat, an absent wake lock.
+seat, an absent wake lock. Linux locks omit the PID namespace, and process
+ancestry is unavailable after exit. Darwin has one PID space and also accepts a
+matching wake lock whose recorded process is proven stale.
 
 The seat’s execution ticket records the attempt before tmux receives it. The
 next launch retries an untouched dead generation or adopts a verified

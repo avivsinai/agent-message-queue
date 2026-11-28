@@ -21,6 +21,8 @@ const LauncherAuto = "auto"
 type ConversationDisposition string
 
 const (
+	DispositionUnchanged       ConversationDisposition = "unchanged"
+	DispositionNotAttempted    ConversationDisposition = "not_attempted"
 	DispositionResumed         ConversationDisposition = "resumed"
 	DispositionFresh           ConversationDisposition = "fresh"
 	DispositionFreshAfterStale ConversationDisposition = "fresh_after_stale"
@@ -105,6 +107,7 @@ type AuthorizedParticipantIdentity struct {
 }
 
 type AgentReconcileResult struct {
+	DebugDetail             string                  `json:"debug_detail,omitempty"`
 	RecoveredPane           string                  `json:"recovered_pane,omitempty"`
 	ResumedID               string                  `json:"resumed_id,omitempty"`
 	Handle                  string                  `json:"handle"`
@@ -421,6 +424,9 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 					code := reconcileErrorCode(err)
 					markPlannedAgents(&result, planned, code, "backend_reconciliation_failed")
 					result.AggregateCode, result.Reason = code, err.Error()
+					return result, nil
+				}
+				if result.Outcome == OutcomeActionRequired && result.AggregateCode == 6 {
 					return result, nil
 				}
 				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
@@ -1413,11 +1419,11 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
 		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected {
-			result.Reason = inspection.Evidence
+			recordSeatRefusal(result, errors.New(inspection.Evidence))
 			for pane, handle := range tmuxPersistedPaneHandles(binding) {
 				view, err := tmux.seatView(request.Context, pane)
 				if err != nil || view.handle != handle || view.layout != binding.LaunchNonce {
-					result.Reason = fmt.Sprintf("seat %s: pane %s cannot be verified (%s)", handle, pane, inspection.Evidence)
+					recordSeatRefusal(result, seatRefusal(handle, fmt.Sprintf("pane %s cannot be verified", pane), err))
 					break
 				}
 			}
@@ -1425,19 +1431,19 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		return selected, backend, detect, false, nil
 	case InspectPresent:
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
-			if !attachSafe {
-				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
-				return selected, backend, detect, false, nil
-			}
 			if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats {
 				handled, err := tmux.recoverExitedSeat(request, lease, planned, binding, result)
 				if err != nil {
-					result.Outcome, result.Reason = OutcomeActionRequired, err.Error()
+					recordSeatRefusal(result, err)
 					return selected, backend, detect, false, nil
 				}
 				if handled {
 					return selected, backend, detect, false, nil
 				}
+			}
+			if !attachSafe {
+				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
+				return selected, backend, detect, false, nil
 			}
 			focuser, ok := backend.(BackendFocuser)
 			if !ok || !detect.Profile.Has(CapFocus) {
