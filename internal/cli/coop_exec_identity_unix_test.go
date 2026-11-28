@@ -93,6 +93,58 @@ func TestCoopExecRunsTheDeclaredAlias(t *testing.T) {
 	}
 }
 
+func TestCoopExecRefusesAliasLaunchBeforeProvisioning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	for _, key := range []string{"CODEX_EXEC_SERVER_URL", "OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installTrustedCodexDialogHookForTest(t)
+	userDir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "work-agent")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(secureTempDirForTest(t), "queue")
+	for _, tc := range []struct {
+		document, reason string
+		code             int
+	}{
+		{`{"aliases":{"work-agent":"pi","work-agent":"claude"}}`, "duplicate alias", ExitUsage},
+		{`{"aliases":{"WORK-Agent.exe":"pi","work-agent":"pi"}}`, "duplicate alias", ExitUsage},
+		{`{"aliases":{},"aliases":{}}`, "duplicate key", ExitUsage},
+		{`{"aliases":{"PI.exe":"claude"}}`, "reserved", ExitUsage},
+		{`{"aliases":{"cursor":"pi"}}`, "reserved", ExitUsage},
+		{`{"aliases":{"amq-acp":"pi"}}`, "reserved", ExitUsage},
+		{`{"aliases":{"/bin/work-agent":"pi"}}`, "invalid alias basename", ExitUsage},
+		{`{"aliases":{"work-agent":"next","next":"pi"}}`, "known harness", ExitUsage},
+		{`{"aliases":{"work-agent":"other"}}`, "known harness", ExitUsage},
+		{`{"aliases":[]}`, "expected an object", ExitUsage},
+		{`{"alias":{}}`, "unknown key", ExitUsage},
+		{`{}` + `{}`, "invalid JSON", ExitUsage},
+		// Pre-merge review: a shared daemon's hook cannot release a hold bound to the TUI.
+		{`{"aliases":{"work-agent":"codex"}}`, "--no-daemon", ExitActionRequired},
+	} {
+		if err := os.WriteFile(filepath.Join(userDir, "harnesses.json"), []byte(tc.document), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := runCoopExec([]string{"--root", root, "--me", "worker", "-y", "--require-wake", bin})
+		if GetExitCode(err) != tc.code || !strings.Contains(err.Error(), tc.reason) {
+			t.Fatalf("%s: got %v, want exit %d containing %q", tc.document, err, tc.code, tc.reason)
+		}
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Fatalf("%s: queue created before refusal: %v", tc.document, err)
+		}
+	}
+}
+
 // Review of the identity-harness branch (P1): a managed launch took the
 // harness from the ticket's provider executable, which the ticket stores
 // symlink-resolved, so a symlinked claude install (a versions/2.1.310
