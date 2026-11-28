@@ -214,11 +214,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 
 func optionLetter(i int) string { return string(rune('A' + i)) }
 
-// WriteText renders the model for a terminal, in the page's order: header,
-// sources, Waiting on you, the other columns, roster, footer.
-func WriteText(w io.Writer, m Model) error {
-	var b strings.Builder
-	now := m.GeneratedAt
+func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
 	// One stale predicate: the model computes Stale and the age once, and
 	// every face prints from those two fields.
 	if m.Stale {
@@ -229,18 +225,19 @@ func WriteText(w io.Writer, m Model) error {
 	if project == "" {
 		project = m.Dir
 	}
-	attention := needsYou(m)
 	var counts []string
 	for _, c := range m.Columns {
 		count := attention.columnCount(c)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
 	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
-	if health := HealthLine(m, now); health != "" {
+	if health := HealthLine(m, m.GeneratedAt); health != "" {
 		header += " · " + health
 	}
-	fmt.Fprintf(&b, "%s · generated %s\n", header, now.Format(time.RFC3339))
+	fmt.Fprintf(b, "%s · generated %s\n", header, m.GeneratedAt.Format(time.RFC3339))
+}
 
+func writeSourceLine(b *strings.Builder, m Model) {
 	var strip []string
 	for _, s := range m.Sources {
 		tok := s.Name + " " + string(s.Status)
@@ -248,33 +245,39 @@ func WriteText(w io.Writer, m Model) error {
 			tok += " (partial)"
 		}
 		if !s.ObservedAt.IsZero() {
-			tok += " " + age(now.Sub(s.ObservedAt)) + " ago"
+			tok += " " + age(m.GeneratedAt.Sub(s.ObservedAt)) + " ago"
 		}
 		strip = append(strip, tok)
 	}
-	fmt.Fprintf(&b, "sources: %s\n", strings.Join(strip, " · "))
+	fmt.Fprintf(b, "sources: %s\n", strings.Join(strip, " · "))
+}
+
+func writeSources(b *strings.Builder, m Model) {
+	writeSourceLine(b, m)
 	for _, s := range m.Sources {
 		switch {
 		case s.Status == StatusDegraded || s.Status == StatusUnavailable:
-			fmt.Fprintf(&b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s).Gap)
+			fmt.Fprintf(b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s).Gap)
 		case s.Partial && s.Coverage.Detail != "":
-			fmt.Fprintf(&b, "  %s not assessed: %s\n", s.Name, clean(s.Coverage.Detail))
+			fmt.Fprintf(b, "  %s not assessed: %s\n", s.Name, clean(s.Coverage.Detail))
 		}
 		if s.Coverage.Scope != "" {
-			fmt.Fprintf(&b, "  %s reads: %s\n", s.Name, clean(s.Coverage.Scope))
+			fmt.Fprintf(b, "  %s reads: %s\n", s.Name, clean(s.Coverage.Scope))
 		}
 	}
-	writeUsage(&b, m)
+}
 
+func rosterLiveness(m Model) map[[2]string]string {
 	live := map[[2]string]string{}
 	for _, rs := range m.Roster {
 		for _, a := range append(append([]RosterAgent{}, rs.Agents...), rs.Quiet...) {
 			live[[2]string{a.Session, a.Handle}] = a.Liveness
 		}
 	}
+	return live
+}
 
-	writeInbox(&b, m.Inbox, now)
-
+func writeNext(b *strings.Builder, m Model) {
 	// The Next block stays in text: lead agents read the terminal face,
 	// though the page no longer carries a Next view.
 	if len(m.Next) > 0 {
@@ -289,13 +292,26 @@ func WriteText(w io.Writer, m Model) error {
 			if i == 5 {
 				break
 			}
-			fmt.Fprintf(&b, "  %s: %s\n", clean(next.Reason), cleanTitle(byID[next.CardID].Title))
+			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(byID[next.CardID].Title))
 			if actions := byID[next.CardID].Actions; len(actions) > 0 {
-				fmt.Fprintf(&b, "    copy command: %s\n", actions[0].Command)
+				fmt.Fprintf(b, "    copy command: %s\n", actions[0].Command)
 			}
 		}
 	}
+}
 
+// WriteText renders the model for a terminal, in the page's order: header,
+// sources, Waiting on you, the other columns, roster, footer.
+func WriteText(w io.Writer, m Model) error {
+	var b strings.Builder
+	now := m.GeneratedAt
+	attention := needsYou(m)
+	writeHeader(&b, m, attention)
+	writeSources(&b, m)
+	writeUsage(&b, m)
+	live := rosterLiveness(m)
+	writeInbox(&b, m.Inbox, now)
+	writeNext(&b, m)
 	writeFlow(&b, m, now)
 	writeFloor(&b, m, now)
 
@@ -631,6 +647,11 @@ func newestCards(cards []Card) []Card {
 	return out[:min(len(out), viewLimit)]
 }
 
+// ShownRequests returns the requests displayed for one addressee.
+func (g RequestGroup) ShownRequests() []Request {
+	return g.Requests[:min(len(g.Requests), textRowsShown)]
+}
+
 // writeRequests prints the request headline, then Recent requests by
 // addressee, the newest five each on one line (title · from → to · age ·
 // the deadline words when a deadline exists), each addressee's count of the
@@ -644,9 +665,9 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
-	for _, g := range recentGroups(v) {
+	for _, g := range v.RecentGroups() {
 		fmt.Fprintf(b, "  %s (%d)\n", clean(g.Addressee), len(g.Requests))
-		shown := g.Requests[:min(len(g.Requests), textRowsShown)]
+		shown := g.ShownRequests()
 		for _, r := range shown {
 			fmt.Fprintf(b, "    %s\n", requestLine(r, now))
 		}
@@ -970,4 +991,50 @@ func Sentence(text string) string {
 		return cut[:i] + "…"
 	}
 	return cut + "…"
+}
+
+// WriteViewText uses the same section and coverage lines as the full board.
+func WriteViewText(w io.Writer, m Model, view string) error {
+	var b strings.Builder
+	writeHeader(&b, m, needsYou(m))
+	if view != "sources" && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
+		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
+		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
+	}) {
+		writeSourceLine(&b, m)
+	}
+	switch view {
+	case "inbox":
+		writeInbox(&b, m.Inbox, m.GeneratedAt)
+	case "flow":
+		writeFlow(&b, m, m.GeneratedAt)
+	case "floor":
+		writeFloor(&b, m, m.GeneratedAt)
+	case "cost":
+		writeUsage(&b, m)
+	case "requests":
+		writeRequests(&b, m, m.GeneratedAt)
+	case "sources":
+		writeSources(&b, m)
+	case "next":
+		writeNext(&b, m)
+	default:
+		return fmt.Errorf("unknown board view %q", view)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// WriteCardText prints the full text view's fact sheet for one task.
+func WriteCardText(w io.Writer, m Model, c Card, redirectedFrom string) error {
+	var b strings.Builder
+	if m.Stale {
+		b.WriteString(StalenessText(m) + "\n")
+	}
+	if redirectedFrom != "" {
+		fmt.Fprintf(&b, "Redirected %q to %q\n", redirectedFrom, c.ID)
+	}
+	writeCard(&b, c, m.GeneratedAt, rosterLiveness(m))
+	_, err := io.WriteString(w, b.String())
+	return err
 }

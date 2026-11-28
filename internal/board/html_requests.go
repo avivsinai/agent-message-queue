@@ -101,7 +101,7 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 		}
 		return out
 	}
-	for i, g := range recentGroups(v) {
+	for i, g := range v.RecentGroups() {
 		group := pageRequestGroup{ID: "requests-" + strconv.Itoa(i), Addressee: clean(g.Addressee), Count: pluralize(len(g.Requests), "request")}
 		all := rows(g.Requests, group.ID)
 		// Five rows stand open; the next 20 sit inside a closed disclosure
