@@ -488,6 +488,13 @@ func TestStationMayWaitWinsOverStatesThatReadNothing(t *testing.T) {
 	if st := newStation(&Model{}, quiet, false, now, cfg, now); st.State != StationDialogMay {
 		t.Errorf("quiet seat = %q (%s), want the may wait", st.State, st.StateWhy)
 	}
+	// Off, measured: no wake, usage past the window.
+	offSeat := base
+	offSeat.PresenceStatus = ""
+	offSeat.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+	if st := newStation(&Model{}, offSeat, false, now, cfg, now); st.State != StationDialogMay {
+		t.Errorf("off seat = %q (%s), want the may wait", st.State, st.StateWhy)
+	}
 	// Limit reached never loses to the may.
 	limited := base
 	limited.PresenceStatus = ""
@@ -508,5 +515,21 @@ func TestStationMayWaitWinsOverStatesThatReadNothing(t *testing.T) {
 	confirmed.Dialog = &RosterDialog{State: "open", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339), AgeSeconds: 3600, Harness: harness.Claude, What: "Bash"}
 	if st := newStation(&Model{}, confirmed, false, now, cfg, now); st.State != StationDialog || st.DialogMay != "" {
 		t.Errorf("confirmed seat = %q (%s), want the confirmed prompt state", st.State, st.StateWhy)
+	}
+	// The same seat with no dialog on record folds out as dormant, as it
+	// always did: the dialog is what makes it a station.
+	none := wake
+	none.Dialog = nil
+	if st := newStation(&Model{}, none, false, now, cfg, now); st.State != StationNotMeasured {
+		t.Errorf("seat with no dialog = %q (%s), want the not-measured state as before", st.State, st.StateWhy)
+	}
+	// And the may station is not dormant either: its dialog keeps it on
+	// the Floor, and check reports one prompt wait for it.
+	if st := newStation(&Model{}, wake, false, now, cfg, now); st.State == stationDormant {
+		t.Error("a seat with an unconfirmed marker must never fold out as dormant")
+	}
+	problems, err := Check(Model{PublishedAt: now, Stations: []Station{newStation(&Model{}, wake, false, now, cfg, now)}}, cfg, now)
+	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatWaitsOnDialog {
+		t.Errorf("problems = %+v, %v; want one %s for the may station", problems, err, ProblemSeatWaitsOnDialog)
 	}
 }
