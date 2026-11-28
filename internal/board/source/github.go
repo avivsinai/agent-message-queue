@@ -836,6 +836,12 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 			it.Evidence = append(it.Evidence, board.Evidence{Field: field, Value: value, At: updated})
 		}
 	}
+	if author != "" {
+		// The author's words travel as evidence so every face reads them
+		// without re-resolving the viewer: "your account" or "contributor",
+		// else the mapped display (bead agent-message-queue-sfci).
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "author", Value: authorOwner.Display, Text: author, At: updated})
+	}
 	fact("reviewDecision", decision)
 	fact("mergeable", pr.Mergeable)
 	if !created.IsZero() {

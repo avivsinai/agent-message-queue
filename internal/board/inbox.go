@@ -232,6 +232,18 @@ func forgeItem(c Card) OwnerItem {
 			if e.Field == "type" && e.Value == ForgePullRequest && e.Text != "" {
 				it.Title = "Review " + strings.TrimPrefix(e.Text, "PR ") + ": " + i.Title
 			}
+			// The author's words: the owner words are "you" only for the
+			// owner; "pushed from your account" names the viewer's own PR,
+			// "pushed by a contributor" an outside author (bead
+			// agent-message-queue-sfci, design row anatomy F1).
+			if e.Field == "author" && it.From == "" {
+				switch e.Value {
+				case "your account":
+					it.From = "pushed from your account"
+				default:
+					it.From = "pushed by " + e.Value
+				}
+			}
 			if e.Field == FieldSummary && it.Summary == "" {
 				it.Summary = Sentence(e.Text)
 			}
