@@ -166,7 +166,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err := b.markWindow(ctx, windowID, first.Handle); err != nil {
 		return CreateResult{}, err
 	}
-	if err := b.markPane(ctx, paneID, first.Handle, first.LaunchNonce); err != nil {
+	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
 	for _, agent := range req.Plan.Agents[1:] {
@@ -182,7 +182,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := b.markWindow(ctx, windowFields[0], agent.Handle); err != nil {
 			return CreateResult{}, err
 		}
-		if err := b.markPane(ctx, windowFields[1], agent.Handle, agent.LaunchNonce); err != nil {
+		if err := b.markPane(ctx, windowFields[1], agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
 	}

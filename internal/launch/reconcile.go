@@ -21,6 +21,8 @@ const LauncherAuto = "auto"
 type ConversationDisposition string
 
 const (
+	DispositionUnchanged       ConversationDisposition = "unchanged"
+	DispositionNotAttempted    ConversationDisposition = "not_attempted"
 	DispositionResumed         ConversationDisposition = "resumed"
 	DispositionFresh           ConversationDisposition = "fresh"
 	DispositionFreshAfterStale ConversationDisposition = "fresh_after_stale"
@@ -60,6 +62,7 @@ type ReconcileRequest struct {
 	Adapters             map[string]HarnessAdapter
 	TrustStore           *TrustStore
 	TrustAuthorityDigest string
+	CheckSeatRuntime     func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
 	ConfirmTrust         ConfirmTrustFunc
 	ConfirmRebind        ConfirmRebindFunc
 	Fresh                bool
@@ -104,6 +107,9 @@ type AuthorizedParticipantIdentity struct {
 }
 
 type AgentReconcileResult struct {
+	DebugDetail             string                  `json:"debug_detail,omitempty"`
+	RecoveredPane           string                  `json:"recovered_pane,omitempty"`
+	ResumedID               string                  `json:"resumed_id,omitempty"`
 	Handle                  string                  `json:"handle"`
 	Code                    int                     `json:"code"`
 	ConversationDisposition ConversationDisposition `json:"conversation_disposition"`
@@ -214,7 +220,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	}
 	plan := journal.Plan
 	if !hasJournal {
-		plan = Plan{Version: PlanVersion, Agents: make([]AgentPlan, 0, len(planned))}
+		plan = Plan{RecoverExitedSeats: request.Config.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0, len(planned))}
 		for _, agent := range planned {
 			plan.Agents = append(plan.Agents, agent.plan)
 		}
@@ -412,7 +418,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, binding, hasBinding, attachSafe, &result)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -420,7 +426,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 					result.AggregateCode, result.Reason = code, err.Error()
 					return result, nil
 				}
-				if result.Outcome == OutcomeAttached {
+				if result.Outcome == OutcomeActionRequired && result.AggregateCode == 6 {
+					return result, nil
+				}
+				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
 					result.AggregateCode = aggregateReconcileCode(result.Agents)
 					return result, nil
 				}
@@ -478,7 +487,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		}
 		createPlan := plan
 		if joinBinding != nil {
-			createPlan = Plan{Version: PlanVersion, Agents: make([]AgentPlan, 0)}
+			createPlan = Plan{RecoverExitedSeats: plan.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0)}
 			for _, agent := range planned {
 				if agent.write {
 					createPlan.Agents = append(createPlan.Agents, agent.plan)
@@ -871,6 +880,9 @@ func plannedAgentResults(results []AgentReconcileResult, planned []plannedAgent)
 }
 
 func writeExecutionTickets(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string) error {
+	return writeTicketsForAttempt(request, lease, planned, amqPath, backend, profile, nil)
+}
+func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []plannedAgent, amqPath, backend, profile string, attempt *TmuxSeatAttempt) error {
 	written := make([]plannedAgent, 0, len(planned))
 	for _, agent := range planned {
 		_, priorErr := LoadExecutionTicket(request.Root, agent.plan.Handle)
@@ -900,6 +912,8 @@ func writeExecutionTickets(request ReconcileRequest, lease *Lease, planned []pla
 		if err != nil {
 			return errors.Join(fmt.Errorf("build execution ticket for %s: %w", agent.plan.Handle, err), removeExecutionTickets(request.Root, lease, written))
 		}
+		ticket.RecoveryAttempt = attempt
+		ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
 		if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
 			return errors.Join(fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle), removeExecutionTickets(request.Root, lease, written))
 		}
@@ -1329,7 +1343,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, 
 	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: digest})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -1404,9 +1418,29 @@ func chooseReconcileBackend(request ReconcileRequest, binding BindingRecord, has
 	switch inspection.Status {
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
+		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected && tmux.hasRecoveryTarget(request, binding) {
+			recordSeatRefusal(result, errors.New(inspection.Evidence))
+			for pane, handle := range tmuxPersistedPaneHandles(binding) {
+				view, err := tmux.seatView(request.Context, pane)
+				if err != nil || view.handle != handle || view.layout != binding.LaunchNonce {
+					recordSeatRefusal(result, seatRefusal(handle, fmt.Sprintf("pane %s cannot be verified", pane), err))
+					break
+				}
+			}
+		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
+			if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats {
+				handled, err := tmux.recoverExitedSeat(request, lease, planned, binding, result)
+				if err != nil {
+					recordSeatRefusal(result, err)
+					return selected, backend, detect, false, nil
+				}
+				if handled {
+					return selected, backend, detect, false, nil
+				}
+			}
 			if !attachSafe {
 				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
 				return selected, backend, detect, false, nil

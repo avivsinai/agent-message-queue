@@ -27,11 +27,12 @@ func knownLaunchers() []string {
 }
 
 type ProjectConfig struct {
-	Schema         int                  `json:"schema"`
-	DefaultSession string               `json:"default_session"`
-	Named          *bool                `json:"named,omitempty"`
-	Agents         []ProjectAgentConfig `json:"agents"`
-	Layout         LayoutIntent         `json:"layout"`
+	RecoverExitedSeats bool                 `json:"recover_exited_seats,omitempty"`
+	Schema             int                  `json:"schema"`
+	DefaultSession     string               `json:"default_session"`
+	Named              *bool                `json:"named,omitempty"`
+	Agents             []ProjectAgentConfig `json:"agents"`
+	Layout             LayoutIntent         `json:"layout"`
 }
 
 type ProjectAgentConfig struct {
@@ -122,7 +123,7 @@ func ParseLocalConfig(path string, data []byte) (LocalConfig, error) {
 		return LocalConfig{}, fmt.Errorf("decode local launch config: %w", err)
 	}
 	for _, field := range []string{
-		"agents", "default_session", "layout", "resume_policy", "command",
+		"recover_exited_seats", "agents", "default_session", "layout", "resume_policy", "command",
 		"argv", "env", "cwd", "bypass_args", "trust", "root", "named",
 	} {
 		if _, ok := fields[field]; ok {

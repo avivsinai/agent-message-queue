@@ -61,6 +61,7 @@ const (
 	OutcomeUnsupported     Outcome = "unsupported"
 	OutcomeNoAction        Outcome = "no_action"
 	OutcomeAttached        Outcome = "attached"
+	OutcomeRecovered       Outcome = "recovered"
 	OutcomeClosed          Outcome = "closed"
 )
 

@@ -181,7 +181,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request := launch.ReconcileRequest{
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Launcher: strings.TrimSpace(*launcherFlag), Preferences: local.LauncherPreference,
-		Backends: launchBackends(), Adapters: adapters,
+		Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
 		TrustStore: trust, Fresh: *freshFlag, AllowFreshFallback: *allowFreshFlag,
 		ResumeOnly: options.resumeOnly, Rebind: *rebindFlag, HostIdentity: host,
 	}
@@ -279,6 +279,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 	for _, agent := range result.Agents {
 		if err := writeStdout("  %s: %s", agent.Handle, agent.ConversationDisposition); err != nil {
 			return err
+		}
+		if agent.RecoveredPane != "" {
+			if err := writeStdout(" pane %s, conversation %s", agent.RecoveredPane, agent.ResumedID); err != nil {
+				return err
+			}
 		}
 		if agent.Reason != "" {
 			if err := writeStdout(" (%s)", agent.Reason); err != nil {

@@ -132,7 +132,11 @@ func supportedTmuxLayout(layout string) bool {
 }
 
 func tmuxPaneID(pane string) bool {
-	if len(pane) < 2 || pane[0] != '%' {
+	return tmuxObjectID(pane, '%')
+}
+
+func tmuxObjectID(pane string, prefix byte) bool {
+	if len(pane) < 2 || pane[0] != prefix {
 		return false
 	}
 	for _, r := range pane[1:] {

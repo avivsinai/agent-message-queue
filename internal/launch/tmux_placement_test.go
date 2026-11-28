@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestPlacementOmittedMatchesV061TmuxWindows(t *testing.T) {
@@ -374,6 +375,7 @@ func tmuxArgsIsNewSession(args []string) bool {
 }
 
 func TestTmuxPlacementCrashRestartRecoversExactTarget(t *testing.T) {
+	testenv.LeaveCallerTmux(t)
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
 	}
