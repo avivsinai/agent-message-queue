@@ -278,28 +278,32 @@ func WriteText(w io.Writer, m Model) error {
 		}
 	}
 
-	b.WriteString("\n== Suggestions — AMQ quality not yet measured ==\n")
-	fmt.Fprintf(&b, "  %s: %s\n", clean(m.SuggestionDiagnostic.Status), clean(m.SuggestionDiagnostic.Detail))
-	for _, p := range m.Suggestions {
-		fmt.Fprintf(&b, "  %s: %s\n    exact quote: %s\n    selected IDs: %s\n", clean(p.ID), clean(p.Unit.MessageKey), clean(p.Unit.Quote), strings.Join(p.Selected, ", "))
-		for _, c := range p.Choices {
-			fmt.Fprintf(&b, "    %s: %s %s %s\n", clean(c.ID), clean(c.Kind), clean(c.TaskID), clean(c.Role))
+	if len(m.Suggestions) > 0 {
+		b.WriteString("\n== Suggestions — AMQ quality not yet measured ==\n")
+		fmt.Fprintf(&b, "  %s: %s\n", clean(m.SuggestionDiagnostic.Status), clean(m.SuggestionDiagnostic.Detail))
+		for _, p := range m.Suggestions[:min(len(m.Suggestions), textRowsShown)] {
+			fmt.Fprintf(&b, "  %s: %s\n    exact quote: %s\n    selected IDs: %s\n", clean(p.ID), clean(p.Unit.MessageKey), clean(p.Unit.Quote), strings.Join(p.Selected, ", "))
+			for _, c := range p.Choices {
+				fmt.Fprintf(&b, "    %s: %s %s %s\n", clean(c.ID), clean(c.Kind), clean(c.TaskID), clean(c.Role))
+			}
+			for _, a := range p.Commands {
+				fmt.Fprintf(&b, "    %s: %s\n", clean(a.Label), clean(a.Command))
+			}
 		}
-		for _, a := range p.Commands {
-			fmt.Fprintf(&b, "    %s: %s\n", clean(a.Label), clean(a.Command))
-		}
+		writeJSONHasEvery(&b, len(m.Suggestions)-min(len(m.Suggestions), textRowsShown), "suggestion")
 	}
 	fmt.Fprintf(&b, "\n== Historical tasks (%d, outside current work counts) ==\n", len(m.Historical))
 	historical := newestCards(m.Historical)
 	for _, card := range historical {
 		writeCard(&b, card, now, live)
 	}
-	writeOmitted(&b, len(m.Historical)-len(historical), "older historical task")
+	writeJSONHasEvery(&b, len(m.Historical)-len(historical), "older historical task")
 	writeRequests(&b, m, now)
 	b.WriteString("\n== Roster ==\n")
 	if m.RosterNote != "" {
 		fmt.Fprintf(&b, "  %s\n", clean(m.RosterNote))
 	}
+	rosterShown := 0
 	for _, rs := range m.Roster {
 		fmt.Fprintf(&b, "  %s:", rs.Session)
 		if len(rs.Agents) == 0 {
@@ -307,6 +311,10 @@ func WriteText(w io.Writer, m Model) error {
 		}
 		b.WriteString("\n")
 		for _, a := range rs.Agents {
+			if rosterShown >= textRowsShown {
+				continue
+			}
+			rosterShown++
 			fmt.Fprintf(&b, "    %s\n", clean(chip(a)))
 			if u := usageLine(a, now); u != "" {
 				fmt.Fprintf(&b, "      %s\n", u)
@@ -329,6 +337,11 @@ func WriteText(w io.Writer, m Model) error {
 			fmt.Fprintf(&b, "    %s\n", line)
 		}
 	}
+	rosterTotal := 0
+	for _, rs := range m.Roster {
+		rosterTotal += len(rs.Agents)
+	}
+	writeJSONHasEvery(&b, rosterTotal-rosterShown, "agent")
 
 	fmt.Fprintf(&b, "\nregenerate: amq-board · %s\n", m.Version)
 	_, err := io.WriteString(w, b.String())
@@ -502,6 +515,18 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	}
 }
 
+// textRowsShown bounds the long sections of the default text view
+// (History, Requests, Suggestions, Roster): a count plus the newest rows,
+// then one pointer to --json, so a terminal read stays a few screens.
+const textRowsShown = 5
+
+// writeJSONHasEvery prints the one pointer line after a bounded section.
+func writeJSONHasEvery(b *strings.Builder, hidden int, noun string) {
+	if hidden > 0 {
+		fmt.Fprintf(b, "  %s not shown; %s\n", pluralize(hidden, noun), "amq-board --json has every record")
+	}
+}
+
 // viewLimit bounds each growing group in the default text and HTML views.
 // The views show the group's count and its newest entries without message
 // bodies; --json and model.json remain the complete export.
@@ -528,9 +553,9 @@ func newestCards(cards []Card) []Card {
 }
 
 // writeRequests prints the request headline, then Recent requests by
-// addressee with their observations and attributed opinions, at most
-// viewLimit per addressee and no message bodies; then the Older and
-// Undated counts.
+// addressee, the newest textRowsShown rows each with their observations and
+// attributed opinions, and the Older and Undated counts; --json has every
+// record and message body.
 func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	v := m.Requests
 	fmt.Fprintf(b, "\n== Requests (outside task counts) ==\n")
@@ -540,16 +565,22 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
 	named := askTasks(m.Columns)
+	requestsShown := 0
 	for _, g := range recentGroups(v) {
 		fmt.Fprintf(b, "  %s (%d)\n", clean(g.Addressee), len(g.Requests))
-		shown := g.Requests[:min(len(g.Requests), viewLimit)]
+		shown := g.Requests[:min(len(g.Requests), textRowsShown)]
 		for _, r := range shown {
 			writeRequest(b, r, named, now)
+			requestsShown++
 		}
-		writeOmitted(b, len(g.Requests)-len(shown), "request")
 	}
+	requestTotal := 0
+	for _, g := range recentGroups(v) {
+		requestTotal += len(g.Requests)
+	}
+	writeJSONHasEvery(b, requestTotal-requestsShown, "request")
 	if n := len(v.Older) + len(v.Undated); n > 0 {
-		fmt.Fprintf(b, "  %s not listed; the page's Older requests view and %s\n", pluralize(n, "older or undated request"), jsonPointer)
+		fmt.Fprintf(b, "  %s not listed; %s\n", pluralize(n, "older or undated request"), jsonPointer)
 	}
 }
 

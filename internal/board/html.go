@@ -376,7 +376,7 @@ func buildPage(m Model, regenerate string) pageData {
 				other = strings.TrimPrefix(other+" · "+a.Detail, " · ")
 			}
 			p.Limits = append(p.Limits, pageLimit{
-				Account: accountName(a.Key), Limits: clean(limitsLine(a.Limits, now)),
+				Account: accountName(a.Key), Limits: clean(limitsLine(a.Limits, now, a.Harness)),
 				Other: clean(other), Reached: reachedLimit(a.Limits) != nil,
 			})
 		}

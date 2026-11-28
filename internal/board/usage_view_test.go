@@ -59,10 +59,11 @@ func TestFleetCountsTheTrailingWindows(t *testing.T) {
 
 // Observed on the live board 2026-11-02: the limits line read "7 d limit
 // reached, resets 05:00" and the chip "limit reached until 05:00" from a
-// rejection on Oct 30, after which the account spent ~3M fresh tokens.
+// rejection on Oct 30, after which the account spent ~3M fresh tokens. The
+// sentence names the report and the work since it (slice x36b.11 copy).
 func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	m, now := liveBoardUsage(t)
-	const want = "7 d limit reported 3d ago; the account was active since then"
+	const want = "A 7 d limit was reported 3d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), accountName(m.Usage.Accounts[0].Key)+": "+want) {
@@ -105,8 +106,8 @@ func TestCodexWindowsAlignToReportedReset(t *testing.T) {
 func TestLimitsLineReadsPastAppServerLimitAsPast(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	l := usage.Limit{Kind: "reached", Name: "seven_day", Source: appServer, Past: true, AsOf: now.Add(-3 * 24 * time.Hour)}
-	got := limitsLine([]usage.Limit{l}, now)
-	if !strings.Contains(got, "limit reported 3d ago; the account was active since then") {
+	got := limitsLine([]usage.Limit{l}, now, "codex")
+	if !strings.Contains(got, "A 7 d limit was reported 3d ago. The account has worked since.") {
 		t.Fatalf("limitsLine = %q, want the past form", got)
 	}
 }
@@ -272,7 +273,7 @@ func TestWindowPaceNamesALimitReachedBeforeItsReset(t *testing.T) {
 		want bool
 	}{{62, true}, {30, false}} {
 		l := usage.Limit{Kind: "window", Name: "5h", UsedPercent: &tc.used, WindowMinutes: 300, ResetsAt: &resets, AsOf: now}
-		if got := limitsLine([]usage.Limit{l}, now); strings.Contains(got, "on pace") != tc.want || tc.want && !strings.Contains(got, pace) {
+		if got := limitsLine([]usage.Limit{l}, now, "codex"); strings.Contains(got, "on pace") != tc.want || tc.want && !strings.Contains(got, pace) {
 			t.Errorf("used %v%%: limitsLine = %q, want pace sentence %v", tc.used, got, tc.want)
 		}
 	}
