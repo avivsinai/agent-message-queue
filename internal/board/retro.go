@@ -60,8 +60,8 @@ type retroSamples struct {
 }
 
 // Retro measures the requests opened at or after since. It is pure; now is
-// the snapshot's own time.
-func (s Snapshot) Retro(since, now time.Time) RetroView {
+// the caller's clock and cfg carries the resolved board settings.
+func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
 	view := RetroView{Since: since, Seats: []RetroSeat{}}
 	type seatKey struct{ session, handle string }
 	seats := map[seatKey]*retroSamples{}
@@ -96,7 +96,7 @@ func (s Snapshot) Retro(since, now time.Time) RetroView {
 		seat.DoneMedian, seat.DoneMax = medianMax(seat.completions)
 		view.Seats = append(view.Seats, seat.RetroSeat)
 	}
-	view.OwnerWait = s.ownerWait(since, now)
+	view.OwnerWait = s.ownerWait(since, now, cfg)
 	slices.SortFunc(view.Seats, func(a, b RetroSeat) int {
 		if a.Human != b.Human {
 			if a.Human {
@@ -158,12 +158,14 @@ func medianMax(samples []float64) (float64, float64) {
 // from the opener's time to the first of the closing message, the obligation
 // expiry (the Inbox's own cutoff, so a zero age disables expiry), or now,
 // clipped to the period. An opener still waiting counts to now; an opener
-// older than the period counts from since. An obligation with no readable
-// opener time never counts. Blocking reads the opener's recorded decision;
+// older than the period counts from since. An obligation closed without a
+// readable closing time has no known interval: it adds nothing, waits for
+// nothing, and marks the counts a lower bound. An obligation with no
+// readable opener time never counts. Blocking reads the opener's recorded decision;
 // WaitingNow names the intervals that reach now, and OldestNowSeconds the
 // oldest of their unclipped openers. A partial history makes every count a
 // lower bound; no history source in the snapshot measures nothing.
-func (s Snapshot) ownerWait(since, now time.Time) *RetroOwnerWait {
+func (s Snapshot) ownerWait(since, now time.Time, cfg Config) *RetroOwnerWait {
 	absent := true
 	for _, nr := range s.Input.Results {
 		if nr.Name == "amq-history" {
@@ -175,7 +177,7 @@ func (s Snapshot) ownerWait(since, now time.Time) *RetroOwnerWait {
 	}
 	var w RetroOwnerWait
 	w.LowerBound = !historyComplete(s)
-	maxAge := DefaultConfig().obligationMaxAge()
+	maxAge := cfg.obligationMaxAge()
 	for _, ns := range s.requestNamespaces() {
 		for _, ob := range ns.obligations(s, time.Time{}) {
 			if ob.Owner.Handle != thread.HumanHandle || ob.Opener.RawTime.IsZero() {
@@ -183,10 +185,20 @@ func (s Snapshot) ownerWait(since, now time.Time) *RetroOwnerWait {
 			}
 			start := ob.Opener.RawTime
 			end := now
-			if ob.Closed && ob.ClosedBy != nil && !ob.ClosedBy.RawTime.IsZero() {
+			closed := false
+			if ob.Closed {
+				// A closed obligation with no readable closing time has no
+				// known interval: nothing to add, nothing waiting, and the
+				// counts stay a lower bound.
+				if ob.ClosedBy == nil || ob.ClosedBy.RawTime.IsZero() {
+					w.LowerBound = true
+					continue
+				}
 				end = ob.ClosedBy.RawTime
+				closed = true
 			} else if maxAge != 0 && start.Add(maxAge).Before(end) {
 				end = start.Add(maxAge)
+				closed = true
 			}
 			if end.After(now) {
 				end = now
@@ -204,7 +216,7 @@ func (s Snapshot) ownerWait(since, now time.Time) *RetroOwnerWait {
 				w.BlockingItems++
 				w.BlockingSeconds += end.Sub(from).Seconds()
 			}
-			if end.Equal(now) {
+			if !closed && end.Equal(now) {
 				w.WaitingNow++
 				if oldest := now.Sub(start).Seconds(); oldest > w.OldestNowSeconds {
 					w.OldestNowSeconds = oldest
@@ -222,7 +234,13 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 	}
 	if view.Requests == 0 {
 		_, err := fmt.Fprintln(w, "No requests in this period.")
-		return err
+		if err != nil {
+			return err
+		}
+		if err := writeOwnerWait(w, s, view.OwnerWait); err != nil {
+			return err
+		}
+		return nil
 	}
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	if _, err := fmt.Fprintln(table, "seat\trequests\topen\tfirst reply (median / max)\tdone (median / max)\tfollow-ups\trework rounds (total / max)"); err != nil {
@@ -243,10 +261,8 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 	if err := table.Flush(); err != nil {
 		return err
 	}
-	if view.OwnerWait != nil {
-		if err := writeOwnerWait(w, s, *view.OwnerWait); err != nil {
-			return err
-		}
+	if err := writeOwnerWait(w, s, view.OwnerWait); err != nil {
+		return err
 	}
 	if !historyComplete(s) {
 		_, err := fmt.Fprintf(w, "history: %s\n", s.historyGapText())
@@ -257,13 +273,17 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 
 // writeOwnerWait renders the one owner-wait line. Durations go through the
 // one age helper; a lower-bound history reads "at least" and never "0".
-func writeOwnerWait(w io.Writer, s Snapshot, wait RetroOwnerWait) error {
-	if wait.Items == 0 && historyComplete(s) && wait.WaitingNow == 0 {
-		_, err := fmt.Fprintln(w, "Owner wait: none in this period.")
+func writeOwnerWait(w io.Writer, s Snapshot, wait *RetroOwnerWait) error {
+	if wait == nil {
+		_, err := fmt.Fprintln(w, "Owner wait: unknown (no request history in this snapshot).")
 		return err
 	}
 	if wait.Items == 0 && wait.WaitingNow == 0 {
-		_, err := fmt.Fprintln(w, "Owner wait: unknown (no request history in this snapshot).")
+		if historyComplete(s) {
+			_, err := fmt.Fprintln(w, "Owner wait: none in this period.")
+			return err
+		}
+		_, err := fmt.Fprintln(w, "Owner wait: unknown (the request history is partial).")
 		return err
 	}
 	line := "Owner wait: "
