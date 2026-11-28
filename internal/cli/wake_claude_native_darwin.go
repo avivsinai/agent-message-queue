@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -126,18 +125,6 @@ func newWakeClaudeNative(s *wakeStart, cfg *wakeConfig) (wakeNativeNotifier, err
 		return nil, err
 	}
 	return n, nil
-}
-
-func decodeClaudeNativeMetadata(raw []byte, value any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
-		return err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("native metadata has trailing content")
-	}
-	return nil
 }
 
 func (n *claudeNativeNotifier) readState(value *claudeNativeAttempt) (bool, error) {

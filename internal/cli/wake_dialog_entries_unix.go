@@ -536,3 +536,15 @@ func wakeDialogHostGone(raw []byte) (int, bool) {
 	state, _ := launch.InspectHolder(*marker.Host)
 	return marker.Host.PID, state == launch.LeaseStale
 }
+
+// wakeDialogLaunchGone is the wake's launch-gone close, read-only: a coop
+// exec Startup marker whose launched harness process is proven gone
+// (launch.RunsUnderProcess, the same proof the wake applies before it
+// removes the marker). A live or unprovable launch keeps the marker.
+func wakeDialogLaunchGone(raw []byte) (int, bool) {
+	var marker wakeDialogMarker
+	if json.Unmarshal(raw, &marker) != nil || marker.Launch == nil {
+		return 0, false
+	}
+	return marker.Launch.PID, !launch.RunsUnderProcess(*marker.Launch)
+}

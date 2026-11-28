@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // The board's prompt wait reads the per-agent dialog object of doctor
@@ -202,6 +203,39 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
+	t.Run("a Cursor seat: its Startup marker reads open, a guardless none reads not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", launch.CursorProvider)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no fact the guard is on", d, dialogStateNotAssessed)
+		}
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: the Cursor Startup marker is the trust prompt", d)
+		}
+		// A Cursor non-startup marker proves nothing: Cursor queues a
+		// prompt during an approval, so a tool-call marker says nothing
+		// about a dialog. With the guard off it is not a wait either.
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "preToolUse", Harness: "cursor", Tool: "Bash", OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want not_assessed: a Cursor tool-call marker proves no prompt and the guard is off", d)
+		}
+	})
+
+	t.Run("a Cursor startup marker whose launch is gone reads closed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", launch.CursorProvider)
+		old := now.Add(-time.Minute)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, Launch: &launch.HolderIdentity{PID: 999999999, ProcessStart: "1"}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: the launch is gone, no guard on, nothing measured", d, dialogStateNotAssessed)
+		}
+	})
+
 	t.Run("an agy working marker at any age reads none, no marker not_assessed", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "agy1", harness.Agy)
@@ -216,4 +250,63 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 			t.Fatalf("dialog = %+v, want %q: a working marker proves the relay is on, at any age", d, dialogStateNone)
 		}
 	})
+}
+
+// The Cursor seat a person started through coop exec: the Startup marker
+// holds the doorbell until Cursor's own sessionStart hook or a prompt
+// releases it. Its ready proof is the native acknowledgement file the
+// launched session's hook writes; a stale ready file matches nothing.
+func TestClaudeNativeReadyProof(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openExistingWakeAgentDir(root, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	holder := launch.HolderIdentity{PID: 4242, ProcessStart: "1"}
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Kind: claudeNativeStartupKind,
+		SessionID: "s1", Launch: &holder}
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claudeNativeReadyProof(dir, raw) {
+		t.Fatal("no ready file yet: the marker must keep waiting")
+	}
+	// The acknowledgement the launched session's own hook writes.
+	ready, err := json.Marshal(claudeNativeReady{Schema: 1, SessionID: "s1", Launch: holder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.withFD(func(fd int) error {
+		return writeWakeRepairMetadataAt(fd, dir, claudeNativeReadyName, "native startup acknowledgement", append(ready, '\n'), claudeNativeMetadataLimit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !claudeNativeReadyProof(dir, raw) {
+		t.Fatal("the matching ready file is the wake's own close proof")
+	}
+	// A ready file of another launch proves nothing.
+	other, err := json.Marshal(claudeNativeReady{Schema: 1, SessionID: "s1", Launch: launch.HolderIdentity{PID: 7, ProcessStart: "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.withFD(func(fd int) error {
+		return writeWakeRepairMetadataAt(fd, dir, claudeNativeReadyName, "native startup acknowledgement", append(other, '\n'), claudeNativeMetadataLimit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if claudeNativeReadyProof(dir, raw) {
+		t.Fatal("another launch's ready file must not close this marker")
+	}
+	// A non-native marker never reads through this proof.
+	if claudeNativeReadyProof(dir, []byte(`{}`)) {
+		t.Fatal("a marker of another kind has no ready proof")
+	}
 }

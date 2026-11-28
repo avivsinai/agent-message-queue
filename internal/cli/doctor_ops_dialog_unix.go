@@ -31,9 +31,8 @@ const (
 	// marker.
 	dialogStateNone = "none"
 	// dialogStateNotAssessed says nothing was measured: a harness with no
-	// prompt writer (grok, unknown), a Cursor seat (its marker opens on
-	// every tool call, so it proves nothing), or a Claude Code or Codex
-	// seat whose dialog guard is off or not installed.
+	// prompt writer (grok, unknown), or a Claude Code or Codex seat whose
+	// dialog guard is off or not installed.
 	dialogStateNotAssessed = "not_assessed"
 )
 
@@ -79,9 +78,12 @@ func opsAgentDialogFor(agent *opsAgent, root, handle string, now time.Time) *ops
 // must answer at that terminal: Claude Code PermissionRequest and the
 // PreToolUse of the AskUserQuestion and ExitPlanMode dialogs, Codex
 // PermissionRequest turn markers, pi ui_prompt and project_trust, agy
-// permission and auth, and the coop exec Startup markers (a trust, update
-// or hook-review screen before the first turn). Not a prompt: an agy
-// working marker (a busy turn, never a dialog) and every Cursor marker.
+// permission and auth, the coop exec Startup markers (a trust, update or
+// hook-review screen before the first turn) and a Cursor Startup marker
+// (Cursor's trust and sandbox prompts before the first turn, released only
+// by the Cursor dialog hook: Cursor queues a prompt during an approval, so
+// its other markers prove nothing). Not a prompt: an agy working marker (a
+// busy turn, never a dialog) and every other Cursor marker.
 func dialogPromptMarker(marker wakeDialogMarker) bool {
 	switch marker.Harness {
 	case "", launch.ClaudeProvider:
@@ -97,6 +99,8 @@ func dialogPromptMarker(marker wakeDialogMarker) bool {
 		return marker.Event == "ui_prompt" || marker.Event == "project_trust"
 	case harness.Agy:
 		return marker.Kind == "permission" || marker.Kind == "auth"
+	case launch.CursorProvider:
+		return marker.Event == wakeDialogStartupEvent
 	}
 	return false
 }
@@ -119,12 +123,12 @@ type opsAgentDialog struct {
 }
 
 // dialogAssessed says whether this harness's dialog state is measured at
-// all: the marker writers of Claude Code, Codex, pi and agy are. Cursor is
-// never assessed, and neither is any other or unknown harness (an empty
+// at all: the marker writers of Claude Code, Codex, pi, agy and Cursor
+// (Startup only) are. Neither is any other or unknown harness (an empty
 // identity harness is unknown).
 func dialogAssessed(name string) bool {
 	switch name {
-	case launch.ClaudeProvider, launch.CodexProvider, harness.Pi, harness.Agy:
+	case launch.ClaudeProvider, launch.CodexProvider, harness.Pi, harness.Agy, launch.CursorProvider:
 		return true
 	}
 	return false
@@ -191,6 +195,19 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		// write), so the marker stays on disk; the state still reads
 		// closed, which is the fact the board needs.
 		if _, gone := wakeDialogHostGone(entry.raw); gone {
+			continue
+		}
+		// The wake's launch-gone close, read-only: the same proof the wake
+		// applies before it removes a Codex or Cursor launch marker. The
+		// marker stays on disk and reads closed.
+		if _, gone := wakeDialogLaunchGone(entry.raw); gone {
+			continue
+		}
+		// The wake's native-ready close, read-only: the same ready file
+		// (acknowledgeClaudeNativeStartup's acknowledgement) the launched
+		// session's own SessionStart or prompt hook writes before the
+		// wake would remove the marker.
+		if claudeNativeReadyProof(agentDir, entry.raw) {
 			continue
 		}
 		// The wake's answered close, read-only: the same transcript proof
@@ -271,6 +288,14 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		// file. A working marker (seen above) proves the relay is on;
 		// no marker and no such fact reads not measured.
 		if !sourceOn {
+			return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
+		}
+		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
+	case identityHarness == launch.CursorProvider:
+		// Cursor's other markers open on every tool call, so a markerless
+		// Cursor seat reads none only with its dialog guard on: the same
+		// fact a Claude Code or Codex none needs.
+		if !guard {
 			return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 		}
 		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}

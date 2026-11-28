@@ -3,9 +3,11 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -164,4 +166,44 @@ func acknowledgeClaudeNativeHook(dirfd int, dir *wakeAgentDir, input wakeDialogH
 	}
 	marker := wakeDialogMarker{SessionID: binding.SessionID, Cwd: binding.Cwd, Launch: &binding.Launch}
 	_ = acknowledgeClaudeNativeStartup(dirfd, dir, marker, input)
+}
+
+func decodeClaudeNativeMetadata(raw []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("native metadata has trailing content")
+	}
+	return nil
+}
+
+// claudeNativeReadyProof is the wake's native-ready close, read-only: a
+// Claude native Startup marker whose ready file exists and matches its
+// binding (the acknowledgement the launched session's own SessionStart or
+// prompt hook wrote; acknowledgeClaudeNativeStartup). The wake removes the
+// marker on that acknowledgement; doctor cannot write, so it reads the same
+// proof. An unreadable file proves nothing and the marker keeps aging.
+func claudeNativeReadyProof(dir *wakeAgentDir, raw []byte) bool {
+	var marker wakeDialogMarker
+	if json.Unmarshal(raw, &marker) != nil || marker.Kind != claudeNativeStartupKind ||
+		marker.SessionID == "" || marker.Launch == nil {
+		return false
+	}
+	var proof bool
+	_ = dir.withFD(func(fd int) error {
+		data, _, exists, err := readWakeRepairMetadataAt(fd, claudeNativeReadyName, "native startup acknowledgement", filepath.Join(dir.path, claudeNativeReadyName), claudeNativeMetadataLimit)
+		if err != nil || !exists {
+			return nil
+		}
+		var ready claudeNativeReady
+		if decodeClaudeNativeMetadata(data, &ready) != nil {
+			return nil
+		}
+		proof = ready.Schema == 1 && ready.SessionID == marker.SessionID && ready.Launch == *marker.Launch
+		return nil
+	})
+	return proof
 }
