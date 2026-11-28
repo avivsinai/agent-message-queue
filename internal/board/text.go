@@ -39,9 +39,9 @@ func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) strin
 	suffix := prefix + clockWords(due)
 	if !now.IsZero() {
 		if due.Before(now) {
-			suffix += " (overdue " + durationWords(now.Sub(due)) + ")"
+			suffix += " (overdue " + age(now.Sub(due)) + ")"
 		} else {
-			suffix += " (in " + durationWords(due.Sub(now)) + ")"
+			suffix += " (in " + age(due.Sub(now)) + ")"
 		}
 	}
 	return suffix
@@ -849,20 +849,6 @@ func clean(s string) string {
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 func age(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "<1 min"
-	case d < time.Hour:
-		return strconv.Itoa(int(d/time.Minute)) + " min"
-	case d < 48*time.Hour:
-		return strconv.Itoa(int(d/time.Hour)) + " h"
-	}
-	return strconv.Itoa(int(d/(24*time.Hour))) + " d"
-}
-
-// durationWords writes a distance in minutes under an hour, then hours and
-// days: "11 min", "20 min", "7 d".
-func durationWords(d time.Duration) string {
 	switch {
 	case d < time.Minute:
 		return "<1 min"
