@@ -156,32 +156,54 @@ func (cursorNamedStoreReader) readName(candidate coopNamedStoreCandidate) (strin
 	return meta.Title, nil
 }
 
+// cursorCreatedChatLookup is what one poll of the store found for the id.
+type cursorCreatedChatLookup struct {
+	metaPath string
+	// ambiguous is true when two chat directories carry the id: the wait
+	// cannot pick one and nothing is typed.
+	ambiguous bool
+}
+
 // cursorWaitForCreatedChat waits for exactly <store>/*/<id>/meta.json — the
 // record the CLI itself writes when it opens the chat coop exec created —
 // polling every coopNamedTUIReadbackInterval for at most 30 s. One glob on
 // the id: no walk of other chats, and the record's cwd is not compared, the
 // id is the binding.
-func cursorWaitForCreatedChat(id string) (coopNamedStoreCandidate, bool) {
+func cursorWaitForCreatedChat(id string) (coopNamedStoreCandidate, cursorCreatedChatLookup, bool) {
 	root, err := cursorNamedStoreRoot()
 	if err != nil {
-		return coopNamedStoreCandidate{}, false
+		return coopNamedStoreCandidate{}, cursorCreatedChatLookup{}, false
 	}
 	for poll := 0; poll < cursorCreatedChatWaitPolls; poll++ {
-		metaPath, ok := cursorCreatedChatMetaPath(root, id)
-		if ok {
-			return coopNamedStoreCandidate{storePath: metaPath}, true
+		lookup := cursorCreatedChatLookupPath(root, id)
+		if lookup.ambiguous {
+			return coopNamedStoreCandidate{}, lookup, false
+		}
+		if lookup.metaPath != "" {
+			return coopNamedStoreCandidate{storePath: lookup.metaPath}, lookup, true
 		}
 		coopNamedReadbackSleep(coopNamedTUIReadbackInterval)
 	}
-	return coopNamedStoreCandidate{}, false
+	return coopNamedStoreCandidate{}, cursorCreatedChatLookup{}, false
 }
 
-func cursorCreatedChatMetaPath(root, id string) (string, bool) {
+// cursorCreatedChatLookupPath globs the id once. One match is the record;
+// two or more are two Cursor chat records carrying the same id; none is a
+// miss.
+func cursorCreatedChatLookupPath(root, id string) cursorCreatedChatLookup {
 	matches, err := filepath.Glob(filepath.Join(root, "*", id, "meta.json"))
-	if err != nil || len(matches) != 1 {
-		return "", false
+	if err != nil {
+		return cursorCreatedChatLookup{}
 	}
-	return matches[0], true
+	switch len(matches) {
+	case 1:
+		return cursorCreatedChatLookup{metaPath: matches[0]}
+	default:
+		if len(matches) > 1 {
+			return cursorCreatedChatLookup{ambiguous: true}
+		}
+		return cursorCreatedChatLookup{}
+	}
 }
 
 func cursorChatCreationTime(metaPath string, meta cursorChatMeta) (time.Time, bool, error) {

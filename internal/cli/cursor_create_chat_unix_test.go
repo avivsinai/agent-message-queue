@@ -4,9 +4,14 @@ package cli
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // (c) cursorArgsSelectChat: one row per rule, plus a passthrough row.
@@ -37,49 +42,199 @@ func TestCursorArgsSelectChat(t *testing.T) {
 	}
 }
 
-// (b) a failed create-chat leaves the command line unchanged and the
-// sidecar on today's scan path.
-func TestCoopExecCursorCreateChatFailureFallsBackToTodaysPath(t *testing.T) {
+// Regression (review of the first umee round, 2026-11-28, run.sh log): with
+// naming off the chat was still created and a --resume added. At the exec
+// boundary: a failed create-chat attempt leaves the exec'd command line
+// byte-equal to the caller's and the sidecar on today's scan path.
+func TestCoopExecCursorCreateChatFailureLeavesTheCallerArgv(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	putBareCommandOnPATH(t, "cursor-agent")
+
+	sentinel := errors.New("exec sentinel")
+	var gotArgv []string
+	oldExec := coopExecProcess
+	coopExecProcess = func(_ string, argv []string, _ []string) error {
+		gotArgv = append([]string{}, argv...)
+		return sentinel
+	}
+	t.Cleanup(func() { coopExecProcess = oldExec })
+
+	var createChatCalls int
 	oldRun := cursorCreateChatRun
 	t.Cleanup(func() { cursorCreateChatRun = oldRun })
 	cursorCreateChatRun = func(string, []string, string, time.Duration) (string, error) {
+		createChatCalls++
 		return "", errors.New("exit status 1")
 	}
-	id, created, reason := cursorCreateChatForNaming("cursor-agent", nil, "/tmp/project", []string{})
-	if created || id != "" || !strings.Contains(reason, "exit status 1") {
-		t.Fatalf("create failure: id=%q created=%v reason=%q", id, created, reason)
+	var injectCalls int
+	oldInjector := startCoopNamedTUIInjector
+	t.Cleanup(func() { startCoopNamedTUIInjector = oldInjector })
+	startCoopNamedTUIInjector = func(string, string, string, string, time.Time, string) error {
+		injectCalls++
+		return nil
 	}
-	if line := cursorCreatedChatFallbackLine(reason); !strings.Contains(line, "naming falls back to the chat store scan") {
-		t.Fatalf("fallback line = %q", line)
+
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runCoopExec([]string{
+			"--root", root,
+			"--me", "cursor1",
+			"--no-wake",
+			"cursor-agent",
+		})
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("coop exec error = %v, want sentinel", err)
+	}
+	_ = stdout
+	if len(gotArgv) != 1 || gotArgv[0] != "cursor-agent" {
+		t.Fatalf("exec'd argv = %#v, want byte-equal [cursor-agent]", gotArgv)
+	}
+	if createChatCalls != 1 {
+		t.Fatalf("create-chat calls = %d, want 1 attempt", createChatCalls)
+	}
+	if injectCalls != 1 {
+		t.Fatalf("sidecar starts = %d, want 1 on the scan path", injectCalls)
 	}
 }
 
-// Regression (live coop exec run, 2026-11-28): prepending the created chat's
-// --resume before the naming decision made agentArgsPreventAutoNameFor see
-// the launch's own resume flag, so the named-inject sidecar never spawned
-// and the seat stayed unnamed. The naming decision must read the caller's
-// arguments; the id is prepended after it.
-func TestCoopExecCreatedChatNamesOnTheCallerArgs(t *testing.T) {
+// The GO path at the exec boundary: the created id reaches the sidecar and
+// the exec'd command line opens that chat first.
+func TestCoopExecCreatedChatNamesThroughTheSidecar(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	putBareCommandOnPATH(t, "cursor-agent")
+
+	sentinel := errors.New("exec sentinel")
+	var gotArgv []string
+	oldExec := coopExecProcess
+	coopExecProcess = func(_ string, argv []string, _ []string) error {
+		gotArgv = append([]string{}, argv...)
+		return sentinel
+	}
+	t.Cleanup(func() { coopExecProcess = oldExec })
+
+	const createdID = "6c1e8a58-2b3d-4f5a-9c1e-7d0b4a2f8e61"
 	oldRun := cursorCreateChatRun
 	t.Cleanup(func() { cursorCreateChatRun = oldRun })
 	cursorCreateChatRun = func(string, []string, string, time.Duration) (string, error) {
+		return createdID, nil
+	}
+	var injectCalls int
+	var gotCreatedChatID string
+	oldInjector := startCoopNamedTUIInjector
+	t.Cleanup(func() { startCoopNamedTUIInjector = oldInjector })
+	startCoopNamedTUIInjector = func(_, _, _, _ string, _ time.Time, createdChatID string) error {
+		injectCalls++
+		gotCreatedChatID = createdChatID
+		return nil
+	}
+
+	_, _, err := captureEnvOutput(t, func() error {
+		return runCoopExec([]string{
+			"--root", root,
+			"--me", "cursor1",
+			"--no-wake",
+			"cursor-agent",
+			"--model", "gpt-5",
+		})
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("coop exec error = %v, want sentinel", err)
+	}
+	wantArgv := []string{"cursor-agent", "--resume", createdID, "--model", "gpt-5"}
+	if !reflect.DeepEqual(gotArgv, wantArgv) {
+		t.Fatalf("exec'd argv = %#v, want %#v", gotArgv, wantArgv)
+	}
+	if injectCalls != 1 || gotCreatedChatID != createdID {
+		t.Fatalf("sidecar starts = %d with createdChatID %q, want 1 with %q", injectCalls, gotCreatedChatID, createdID)
+	}
+}
+
+// Regression (review of the first umee round, 2026-11-28, run.sh log): with
+// naming off the chat was still created and a --resume added; at the exec
+// boundary, with naming off, nothing is created and the command line the
+// exec receives is byte-equal to the caller's.
+func TestCoopExecNamingOffCreatesNoCursorChat(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	putBareCommandOnPATH(t, "cursor-agent")
+
+	sentinel := errors.New("exec sentinel")
+	var gotArgv []string
+	oldExec := coopExecProcess
+	coopExecProcess = func(_ string, argv []string, _ []string) error {
+		gotArgv = append([]string{}, argv...)
+		return sentinel
+	}
+	t.Cleanup(func() { coopExecProcess = oldExec })
+
+	var createChatCalls int
+	oldRun := cursorCreateChatRun
+	t.Cleanup(func() { cursorCreateChatRun = oldRun })
+	cursorCreateChatRun = func(string, []string, string, time.Duration) (string, error) {
+		createChatCalls++
 		return "6c1e8a58-2b3d-4f5a-9c1e-7d0b4a2f8e61", nil
 	}
-	// The caller passed no chat-selecting argument; a --resume here would
-	// be the launch's own.
-	createdChatID, fallback := cursorCreatedChatIDForNaming("cursor-agent", nil, "/tmp/project", []string{"--model", "gpt-5"})
-	if createdChatID == "" || fallback != "" {
-		t.Fatalf("created id=%q fallback=%q", createdChatID, fallback)
+	var injectCalls int
+	oldInjector := startCoopNamedTUIInjector
+	t.Cleanup(func() { startCoopNamedTUIInjector = oldInjector })
+	startCoopNamedTUIInjector = func(string, string, string, string, time.Time, string) error {
+		injectCalls++
+		return nil
 	}
-	if cursorArgsSelectChat([]string{"--model", "gpt-5"}) {
-		t.Fatal("the caller's args must stay chat-free for the naming decision")
+
+	_, _, err := captureEnvOutput(t, func() error {
+		return runCoopExec([]string{
+			"--root", root,
+			"--me", "cursor1",
+			"--no-wake",
+			"--named=false",
+			"cursor-agent",
+		})
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("coop exec error = %v, want sentinel", err)
 	}
-	got := cursorPrependCreatedChatID([]string{"--model", "gpt-5"}, createdChatID)
-	want := []string{"--resume", "6c1e8a58-2b3d-4f5a-9c1e-7d0b4a2f8e61", "--model", "gpt-5"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
-		t.Fatalf("prepended args = %q, want %q", got, want)
+	if len(gotArgv) != 1 || gotArgv[0] != "cursor-agent" {
+		t.Fatalf("exec'd argv = %#v, want byte-equal [cursor-agent]", gotArgv)
 	}
-	if args := cursorPrependCreatedChatID([]string{"--model", "gpt-5"}, ""); len(args) != 2 || args[0] != "--model" || args[1] != "gpt-5" {
-		t.Fatalf("no-id args = %q, want unchanged", args)
+	if createChatCalls != 0 {
+		t.Fatalf("create-chat calls = %d, want 0 with naming off", createChatCalls)
+	}
+	if injectCalls != 0 {
+		t.Fatalf("sidecar starts = %d, want 0 with naming off", injectCalls)
+	}
+}
+
+// Regression (review of the first umee round, 2026-11-28, run.sh log): a
+// create-chat child that forked a grandchild holding stdout stretched the
+// 5 s bound to 14 s. The child runs in its own process group and the pipes
+// close at the bound, so the run ends at the bound.
+func TestCursorCreateChatBoundEndsAHoldingGrandchild(t *testing.T) {
+	dir := t.TempDir()
+	binaryPath := filepath.Join(dir, "cursor-agent")
+	script := "#!/bin/sh\nsleep 30 &\nsleep 30\n"
+	if err := os.WriteFile(binaryPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldWaitDelay := cursorCreateChatWaitDelay
+	t.Cleanup(func() { cursorCreateChatWaitDelay = oldWaitDelay })
+	cursorCreateChatWaitDelay = 100 * time.Millisecond
+
+	start := time.Now()
+	_, err := cursorCreateChatRun(binaryPath, nil, dir, 200*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v, want timeout", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("create-chat took %s, want the 200 ms bound", elapsed)
 	}
 }

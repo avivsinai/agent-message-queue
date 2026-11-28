@@ -948,19 +948,23 @@ func (c *coopExecRun) execAgent() error {
 	}
 	codexMarker, codexHold, codexDecided, embeddedOnly := launchDecision.marker, launchDecision.hold, launchDecision.decided, launchDecision.embeddedOnly
 	named.daemonless = embeddedOnly
-	var startNamer func(root, handle string)
-	createdChatID, cursorChatFallback := cursorCreatedChatIDForNaming(c.binaryPath, env, wd, c.agentArgs)
-	if cursorChatFallback != "" {
-		_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(cursorChatFallback))
-	}
-	// Naming reads the caller's own arguments: the --resume this launch
-	// created for the seat must not read as a chat selection the caller
-	// made, so the id is prepended only after the naming decision.
-	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.agentArgs, namedLabel, execStart, recordIdentity, createdChatID)
+	var startNamer func(root, handle, createdChatID string)
+	// Naming reads the caller's own arguments and decides first: the chat
+	// is created only when this launch will be named through the terminal
+	// sidecar. In every other case nothing is created and the command line
+	// stays the caller's.
+	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.agentArgs, namedLabel, execStart, recordIdentity)
 	if err != nil {
 		return err
 	}
-	c.agentArgs = cursorPrependCreatedChatID(c.agentArgs, createdChatID)
+	var createdChatID, cursorChatFallback string
+	if startNamer != nil {
+		createdChatID, cursorChatFallback = cursorCreatedChatIDForNaming(c.binaryPath, env, wd, c.agentArgs)
+		if cursorChatFallback != "" {
+			_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(cursorChatFallback))
+		}
+		c.agentArgs = cursorPrependCreatedChatID(c.agentArgs, createdChatID)
+	}
 	// The thread is recorded only after the Startup marker exists: a
 	// recorded thread lets amq-remote admit turns on it, and its guard
 	// reads that marker. recordResumedCodexThread records exactly the
@@ -1038,7 +1042,7 @@ func (c *coopExecRun) execAgent() error {
 		}
 	}
 	if startNamer != nil {
-		startNamer(c.root, c.agentHandle)
+		startNamer(c.root, c.agentHandle, createdChatID)
 	}
 	if c.wakeStartupHold != nil {
 		if err := c.wakeStartupHold.Close(); err != nil {

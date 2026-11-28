@@ -350,3 +350,69 @@ func TestRunCoopNamedTUIWithCreatedChatIDWarnsWhenTheRecordNeverAppears(t *testi
 		t.Fatalf("never-appears: err=%v stderr=%q", err, stderr)
 	}
 }
+
+// Regression (review of the first umee round, 2026-11-28): two directories
+// carrying the same chat id ended the wait with the trust-prompt warning,
+// the wrong reason. Nothing is typed and the warning names the ambiguity.
+func TestRunCoopNamedTUIWithCreatedChatIDNamesTwoRecordsCarryingTheID(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CURSOR_CONFIG_DIR", config)
+	id := "c3d4e5f6-a7b8-4c2d-9e1f-0a1b2c3d4e5f"
+	for _, hash := range []string{"hash-one", "hash-two"} {
+		path := filepath.Join(config, "chats", hash, id, "meta.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"schemaVersion":1,"hasConversation":false}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldInject, oldSleep, oldPolls := coopNamedTTYInject, coopNamedReadbackSleep, cursorCreatedChatWaitPolls
+	t.Cleanup(func() {
+		coopNamedTTYInject, coopNamedReadbackSleep, cursorCreatedChatWaitPolls = oldInject, oldSleep, oldPolls
+	})
+	coopNamedReadbackSleep = func(time.Duration) {}
+	cursorCreatedChatWaitPolls = 2
+	coopNamedTTYInject = func(string, string, func() bool) error {
+		t.Fatal("typed although two chat records carry the id")
+		return nil
+	}
+
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return runCoopNamedTUI(&fakeCoopNamedStoreReader{}, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+	})
+	if err != nil || !strings.Contains(stderr, "two Cursor chat records carry id "+id) {
+		t.Fatalf("ambiguous id: err=%v stderr=%q", err, stderr)
+	}
+}
+
+// The id path keeps the scan path's rule: a record that already carries a
+// title is not typed over.
+func TestRunCoopNamedTUIWithCreatedChatIDKeepsAnAlreadyTitledChat(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CURSOR_CONFIG_DIR", config)
+	id := "d4e5f6a7-b8c9-4d2e-8f1a-2b3c4d5e6f70"
+	path := filepath.Join(config, "chats", "workspace", id, "meta.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"schemaVersion":1,"hasConversation":false,"title":"my own title"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldInject, oldSleep := coopNamedTTYInject, coopNamedReadbackSleep
+	t.Cleanup(func() { coopNamedTTYInject, coopNamedReadbackSleep = oldInject, oldSleep })
+	coopNamedReadbackSleep = func(time.Duration) {}
+	coopNamedTTYInject = func(string, string, func() bool) error {
+		t.Fatal("typed although the chat record already has a title")
+		return nil
+	}
+
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+	})
+	if err != nil || stderr != "" {
+		t.Fatalf("already-titled: err=%v stderr=%q; want a quiet return", err, stderr)
+	}
+}

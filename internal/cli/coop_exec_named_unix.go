@@ -260,12 +260,22 @@ func validateCoopNamedSessionLabel(name string) error {
 func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, cwd string, execStart time.Time, inputFree func() bool, createdChatID string) error {
 	var candidate coopNamedStoreCandidate
 	if createdChatID != "" {
-		found, ok := cursorWaitForCreatedChat(createdChatID)
+		found, lookup, ok := cursorWaitForCreatedChat(createdChatID)
+		if lookup.ambiguous {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatAmbiguousWarning(createdChatID)))
+			return nil
+		}
 		if !ok {
 			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatNotFoundWarning(createdChatID)))
 			return nil
 		}
 		candidate = found
+		// The scan path returns early for a named candidate; the id path
+		// keeps that rule: a record that already carries a title is not
+		// typed over.
+		if title, err := reader.readName(candidate); err == nil && strings.TrimSpace(title) != "" {
+			candidate.name = title
+		}
 	} else {
 		found, err := reader.locate(cwd, execStart)
 		if err != nil {

@@ -16,6 +16,10 @@ import (
 
 const cursorCreateChatTimeout = 5 * time.Second
 
+// cursorCreateChatWaitDelay bounds how long a descendant that outlived the
+// child may hold the output pipe after the child was reaped.
+var cursorCreateChatWaitDelay = 500 * time.Millisecond
+
 // cursorArgsSelectChat reports whether the user's own arguments select a
 // chat or a non-interactive mode, so coop exec must not create a chat for
 // them.
@@ -60,6 +64,11 @@ var cursorCreateChatRun = func(binaryPath string, env []string, dir string, time
 	cmd.Env = env
 	cmd.Dir = dir
 	cmd.Stdin = nil
+	// The bound is real: the child runs in its own process group and a
+	// grandchild that holds stdout cannot stretch it. Cancellation kills the
+	// group, and WaitDelay closes the pipes after the child is reaped.
+	cursorOwnProcessGroup(cmd)
+	cmd.WaitDelay = cursorCreateChatWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
 		reason := errString(err)
@@ -90,14 +99,17 @@ func cursorCreateChat(binaryPath string, env []string, dir string) (string, erro
 }
 
 // cursorCreateChatForNaming prepares a created-chat launch for the Cursor
-// CLI: a chat id the CLI will open with --resume. It reports false when the
-// launch must run unchanged and the sidecar takes the chat-store-scan path.
+// CLI: a chat id the CLI will open with --resume. It reports created=false
+// and an empty reason when the launch must run unchanged with no message:
+// not a Cursor launch, or the caller's own arguments select a chat or a
+// mode so no chat was attempted. A non-empty reason is a failed attempt
+// the person is told about.
 func cursorCreateChatForNaming(binaryPath string, env []string, dir string, agentArgs []string) (string, bool, string) {
 	if launch.ProviderForExecutable(binaryPath) != launch.CursorProvider {
 		return "", false, ""
 	}
 	if cursorArgsSelectChat(agentArgs) {
-		return "", false, "your own arguments select a chat or a mode"
+		return "", false, ""
 	}
 	id, err := cursorCreateChat(binaryPath, env, dir)
 	if err != nil {
@@ -134,4 +146,8 @@ func cursorPrependCreatedChatID(agentArgs []string, createdChatID string) []stri
 
 func cursorCreatedChatNotFoundWarning(id string) string {
 	return fmt.Sprintf("Cursor did not open chat %s (is a workspace trust prompt open?)", id)
+}
+
+func cursorCreatedChatAmbiguousWarning(id string) string {
+	return fmt.Sprintf("two Cursor chat records carry id %s", id)
 }
