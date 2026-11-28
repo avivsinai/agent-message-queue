@@ -527,6 +527,11 @@ func whyNotMeasured(st Station, a RosterAgent, now time.Time, cfg Config, state 
 			known = "Sent mail " + age(now.Sub(at)) + " ago."
 		}
 	}
+	if why == "" {
+		// The snapshot proves no reason for this seat; say only what the
+		// mail facts say.
+		return known
+	}
 	return why + " " + known
 }
 
