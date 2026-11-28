@@ -155,8 +155,11 @@ type Message struct {
 	ReplyProject string         `json:"reply_project,omitempty"`
 	FromProject  string         `json:"from_project,omitempty"`
 	Context      map[string]any `json:"context,omitempty"`
-	Created      string         `json:"created"`
-	EvidenceHash string         `json:"evidence_hash"`
+	// ContextError records the first repeated context key the message's raw
+	// frontmatter held, empty when none; see thread.Entry.ContextError.
+	ContextError string `json:"context_error,omitempty"`
+	Created      string `json:"created"`
+	EvidenceHash string `json:"evidence_hash"`
 }
 
 // Acquisition is fetched without a store lock. Commit reloads the current
@@ -1609,7 +1612,7 @@ func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessio
 // MessageFromEntry preserves the complete exported source facts. Root/session
 // scope belongs to acquisition; the content itself remains immutable.
 func MessageFromEntry(base, root, session string, entry thread.Entry, hash string) Message {
-	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, EvidenceHash: hash}
+	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
 }
 
 func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {

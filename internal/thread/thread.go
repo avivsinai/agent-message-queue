@@ -30,7 +30,11 @@ type Entry struct {
 	ReplyBy      string         `json:"reply_by,omitempty"`
 	NewsBy       string         `json:"news_by,omitempty"`
 	Context      map[string]any `json:"context,omitempty"`
-	RawTime      time.Time      `json:"-"`
+	// ContextError records the first repeated context key the message's raw
+	// frontmatter held, empty when none; the read that decoded the header
+	// from file bytes recorded it. Additive JSON: older readers ignore it.
+	ContextError string    `json:"context_error,omitempty"`
+	RawTime      time.Time `json:"-"`
 	// Occurrences lists every copy of the message that a scan saw. Only
 	// CollectAll fills it.
 	Occurrences []Occurrence `json:"-"`
@@ -77,6 +81,7 @@ func EntryFromHeader(header format.Header) Entry {
 		ReplyProject: header.ReplyProject,
 		FromProject:  header.FromProject,
 		Context:      header.Context,
+		ContextError: header.ContextError,
 		ReplyBy:      header.ReplyBy,
 		NewsBy:       header.NewsBy,
 	}

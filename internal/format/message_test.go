@@ -263,6 +263,34 @@ func TestReadHeader_Streaming(t *testing.T) {
 	}
 }
 
+// A stored message whose raw context repeats a key is refused on write by
+// ParseContextStrict, but the read decodes a map, so the repeat would fold
+// silently and two readers could see two decisions. The one place that
+// decodes a header from file bytes records the first repeated key path.
+func TestReadHeaderRecordsFirstDuplicateContextKey(t *testing.T) {
+	const front = "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z",`
+	const repeat = `"context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","decided":"B"}}}`
+	const tail = "\n---\nbody\n"
+	for _, tc := range []struct{ name, raw, want string }{
+		{"clean", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}` + "\n---\nbody\n", ""},
+		{"repeated decided", front + repeat + tail, "context.decision.decided"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "msg.md")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			header, err := ReadHeaderFile(path)
+			if err != nil {
+				t.Fatalf("ReadHeaderFile: %v", err)
+			}
+			if header.ContextError != tc.want {
+				t.Fatalf("ContextError = %q, want %q", header.ContextError, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadHeaderFile(t *testing.T) {
 	msg := Message{
 		Header: Header{

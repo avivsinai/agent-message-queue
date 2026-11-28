@@ -106,6 +106,14 @@ type Header struct {
 	// this request, RFC 3339 UTC; advisory, set only by a send that arms a
 	// news clock.
 	NewsBy string `json:"news_by,omitempty"`
+
+	// ContextError records the first repeated context key the raw frontmatter
+	// held, found by the same walk the write path uses on --context. It is
+	// never serialized into the message file: a map decode has already folded
+	// the repeat, so only the raw bytes hold it. Empty when the context is
+	// clean. A reader treats a message with the fact set as one whose
+	// decision block is not valid, never as one without a decision.
+	ContextError string `json:"-"`
 }
 
 // Message is the in-memory representation of a message file.
@@ -288,9 +296,13 @@ func ReadHeader(r io.Reader) (Header, error) {
 		return Header{}, ErrMissingFrontmatterEnd
 	}
 
-	dec := json.NewDecoder(br)
+	rawFrontmatter := &bytes.Buffer{}
+	tee := io.TeeReader(br, rawFrontmatter)
+	dec := json.NewDecoder(tee)
 	var header Header
 	decodeErr := dec.Decode(&header)
+	frontmatterBytes := rawFrontmatter.Bytes()
+	rawFrontmatter.Reset()
 	if decodeErr != nil {
 		var fieldErr *json.UnmarshalTypeError
 		if !errors.As(decodeErr, &fieldErr) || fieldErr.Field != "notify" {
@@ -301,6 +313,11 @@ func ReadHeader(r io.Reader) (Header, error) {
 	if err := consumeFrontmatterEnd(bufio.NewReader(rest)); err != nil {
 		return Header{}, err
 	}
+	// The raw frontmatter is the only place a repeated key still exists; a
+	// map decode keeps the last one silently. Record the first repeat the
+	// same walk the write path refuses, and leave the header readable: the
+	// consumer decides what the fact costs, this parse does not.
+	header.ContextError = FirstDuplicateContextKey(frontmatterBytes)
 	if decodeErr != nil {
 		// Hooks can still announce the identified message. Consumers must
 		// treat the error as malformed frontmatter and keep their DLQ path.

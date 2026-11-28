@@ -251,6 +251,101 @@ func ParseContextStrict(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// FirstDuplicateContextKey walks raw context JSON and names the first
+// repeated key's path, empty when none. The read path records the fact on
+// the header it decodes; the write path refuses outright.
+func FirstDuplicateContextKey(data []byte) string {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return ""
+	}
+	return firstDuplicatePath(dec, "")
+}
+
+func firstDuplicatePath(dec *json.Decoder, prefix string) string {
+	seen := map[string]bool{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		key, _ := keyTok.(string)
+		if seen[key] {
+			return pathJoin(prefix, key)
+		}
+		seen[key] = true
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			continue
+		}
+		switch delim {
+		case '{':
+			if hit := firstDuplicatePath(dec, pathJoin(prefix, key)); hit != "" {
+				return hit
+			}
+			if _, err := dec.Token(); err != nil {
+				return ""
+			}
+		case '[':
+			if hit := firstDuplicateInArray(dec, pathJoin(prefix, key)); hit != "" {
+				return hit
+			}
+			if _, err := dec.Token(); err != nil {
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+func firstDuplicateInArray(dec *json.Decoder, prefix string) string {
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			continue
+		}
+		switch delim {
+		case '{':
+			if hit := firstDuplicatePath(dec, prefix); hit != "" {
+				return hit
+			}
+			if _, err := dec.Token(); err != nil {
+				return ""
+			}
+		case '[':
+			if hit := firstDuplicateInArray(dec, prefix); hit != "" {
+				return hit
+			}
+			if _, err := dec.Token(); err != nil {
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+func pathJoin(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
+}
+
 // findDuplicateKeys walks raw JSON and refuses any object that spells one
 // key twice. JSON permits duplicates; this contract does not.
 func findDuplicateKeys(data []byte) error {

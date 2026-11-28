@@ -1,10 +1,12 @@
 package thread
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -326,5 +328,19 @@ func TestCollectScansNewCurAndOutboxDedupesAndReportsCallbackPath(t *testing.T) 
 				t.Fatalf("ids = %v, want %v (duplicate from-new skipped)", gotIDs, want)
 			}
 		})
+	}
+}
+
+func TestEntryFromHeaderCarriesContextError(t *testing.T) {
+	entry := EntryFromHeader(format.Header{ID: "m1", ContextError: "context.decided"})
+	if entry.ContextError != "context.decided" {
+		t.Fatalf("ContextError = %q, want context.decided", entry.ContextError)
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"context_error":"context.decided"`) {
+		t.Fatalf("entry JSON lost the fact: %s", raw)
 	}
 }
