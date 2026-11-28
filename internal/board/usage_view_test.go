@@ -416,4 +416,17 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	if len(p.Turns) != 0 || p.TurnsNote != "" {
 		t.Fatalf("a view with no prompt records built a turns table: %+v", p)
 	}
+
+	// A seat with turns and another session that read no prompt rows keeps
+	// its row: its figures cover the sessions with prompts, and the note
+	// names what is out.
+	view.SeatTurns = []SeatTurns{{
+		Session: "amit-pi5", Handle: "amit-pi5",
+		DoorbellTurns: 12, DoorbellCost: cost(0.2), PromptsSince: since,
+	}}
+	view.TurnCoverage = []string{usage.Claude}
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "Claude Code") {
+		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
+	}
 }

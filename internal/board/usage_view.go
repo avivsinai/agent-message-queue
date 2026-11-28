@@ -65,9 +65,9 @@ type UsageView struct {
 // a mail alert started and their cost, the turns the person started and
 // their cost, and the median cost of one alert turn. PromptsSince is the
 // oldest prompt the reader has for the seat inside the window, so a face
-// can say what the figures cover. A seat with usage rows and no prompt
-// events (an old session record, a harness whose reader reads no prompts)
-// has no SeatTurns object; the coverage note names why, once.
+// can say what the figures cover. A seat's figures cover only the sessions
+// whose records hold prompt rows; when another session of the seat spent
+// without prompt rows, TurnCoverage names its harness once.
 type SeatTurns struct {
 	Session string `json:"session"`
 	Handle  string `json:"handle"`
@@ -555,11 +555,6 @@ func mergeTurns(into, from *usage.Turns) {
 func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[usage.RosterKey]bool) []SeatTurns {
 	var out []SeatTurns
 	for key, t := range seatTurns {
-		if unmeasured[key] {
-			// A seat with a session that has no prompt rows: its turn
-			// figures would read complete and are not. It stays out.
-			continue
-		}
 		st := SeatTurns{
 			Session:       key.Session,
 			Handle:        key.Handle,
