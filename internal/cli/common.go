@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -948,9 +949,10 @@ func validateDecisionContext(context map[string]any) error {
 
 // applyDecisionRecord forces the envelope of a decision record: kind
 // decision, low priority, and passive delivery, so a record asks for
-// nothing and starts no turn. An explicit --notify wake on a record is a
-// usage error, not a silent downgrade.
-func applyDecisionRecord(context map[string]any, kind, priority, notify *string) error {
+// nothing and starts no turn. An explicit --notify wake, an explicit
+// priority above low, or a follow-up or news clock on a record is a usage
+// error, not a silent downgrade.
+func applyDecisionRecord(context map[string]any, kind, priority, notify *string, followUp, newsWithin time.Duration) error {
 	if !format.IsDecisionRecord(context) {
 		return nil
 	}
@@ -960,10 +962,17 @@ func applyDecisionRecord(context map[string]any, kind, priority, notify *string)
 	if *notify == format.NotifyWake {
 		return UsageError("--notify wake: a decision record starts no turn; drop --notify or set passive")
 	}
-	*kind = format.KindDecision
-	if *priority == "" {
-		*priority = format.PriorityLow
+	if *priority != "" && *priority != format.PriorityLow {
+		return UsageError("--priority %s: a decision record starts no turn; drop --priority or set low", *priority)
 	}
+	if followUp > 0 {
+		return UsageError("--follow-up: a decision record starts no turn and arms no timer")
+	}
+	if newsWithin > 0 {
+		return UsageError("--news-within: a decision record starts no turn and arms no clock")
+	}
+	*kind = format.KindDecision
+	*priority = format.PriorityLow
 	if *notify == "" {
 		*notify = format.NotifyPassive
 	}

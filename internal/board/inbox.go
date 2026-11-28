@@ -150,8 +150,10 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 // decidedRecords collects the decision records inside the window, newest
 // first. A record is a message of kind decision whose context.decision
 // carries the option taken; an agent cannot decide a one-way door, so every
-// record here names a two-way door or no door at all. The overrule command
-// replies with kind todo: the answer opens an obligation the decider owes.
+// record here names a two-way door or no door at all. The owner's own
+// records and records between agents are not listed: only what an agent
+// decided for the owner waits here. The overrule command replies with kind
+// todo: the answer opens an obligation the decider owes.
 func decidedRecords(messages map[string]Message, now time.Time, window time.Duration, peers map[string]bool) []DecidedRecord {
 	if window <= 0 {
 		return nil
@@ -160,6 +162,9 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 	var out []DecidedRecord
 	for key, m := range messages {
 		if m.Kind != format.KindDecision {
+			continue
+		}
+		if m.From == reservedHuman || !slices.Contains(m.To, reservedHuman) {
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, m.Created)
@@ -259,7 +264,8 @@ func obligationAnswer(ob *thread.Obligation) *ObligationFacts {
 }
 
 // decidedWindow is the board's decided_window, with the default when the
-// configuration names none.
+// configuration names none or names a non-positive duration (which parse
+// refuses with a warning, leaving the default in place).
 func decidedWindow(cfg Config) time.Duration {
 	if cfg.DecidedWindow > 0 {
 		return cfg.DecidedWindow
@@ -267,12 +273,12 @@ func decidedWindow(cfg Config) time.Duration {
 	return DefaultConfig().DecidedWindow
 }
 
-// decidedWindowFor reads the window the list was built with: the difference
-// between the newest record's age and the window end is not stored, so the
-// header prints the configuration default or value as configured.
+// decidedWindowFor reads the window the list was built with, formatted for
+// people; the model stores the duration the list was built with.
 func decidedWindowFor(inbox Inbox) string {
-	if inbox.DecidedWindow <= 0 {
-		return (24 * time.Hour).String()
+	w := inbox.DecidedWindow
+	if w <= 0 {
+		w = DefaultConfig().DecidedWindow
 	}
-	return inbox.DecidedWindow.String()
+	return windowForPeople(w)
 }

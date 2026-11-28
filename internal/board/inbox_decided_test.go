@@ -52,8 +52,9 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	}
 }
 
-// A decided window of zero (or a config that names none) hides the list: the
-// owner has said no record should wait there.
+// A decided window that the configuration does not name (or names as zero)
+// falls back to the default 24 h with a warning; the fallback is what the
+// code does, and the test pins it.
 func TestDecidedWindowConfigurable(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DecidedWindow = time.Hour
@@ -84,5 +85,25 @@ func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("page lacks %q", want)
 		}
+	}
+}
+
+// Only what an agent decided for the owner is listed: the owner's own
+// records and records between agents are not (finding 4, round two).
+func TestInboxDecidedOnlyListsRecordsForTheOwner(t *testing.T) {
+	mk := func(id, from string, to []string) Message {
+		m := requestMessage(id, "decision", "p2p/lead__user", from, to, "s1", requestNow.Add(-2*time.Hour))
+		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}`), &m.Context); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	own := mk("own", reservedHuman, []string{"lead"})
+	agentToAgent := mk("a2a", "lead", []string{"codex"})
+	forUser := mk("for-user", "lead", []string{reservedHuman})
+	s := requestSnapshot(own, agentToAgent, forUser)
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Decided) != 1 || m.Inbox.Decided[0].ID != "/base#for-user" {
+		t.Fatalf("decided = %+v, want only the record addressed to the owner", m.Inbox.Decided)
 	}
 }

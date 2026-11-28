@@ -26,7 +26,7 @@ func TestSendRefusesOneWayDoorRulesAndShapesRecords(t *testing.T) {
 		{"valid one-way question", oneway, "question", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"--root", root, "--me", "lead", "--to", "user", "--subject", "guard", "--body", "The options.", "--priority", "normal", "--context", tc.context, "--kind", tc.kind}
+			args := []string{"--root", root, "--me", "lead", "--to", "user", "--subject", "guard", "--body", "The options.", "--context", tc.context, "--kind", tc.kind}
 			if tc.notify != "" {
 				args = append(args, "--notify", tc.notify)
 			}
@@ -37,6 +37,30 @@ func TestSendRefusesOneWayDoorRulesAndShapesRecords(t *testing.T) {
 				}
 				return
 			}
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v (exit %d), want a usage error naming %q", err, GetExitCode(err), tc.want)
+			}
+		})
+	}
+}
+
+// A record never starts a turn: an explicit priority above low is refused,
+// not downgraded, and a record arms no timer and no news clock (findings 2
+// and 5, round two of x36b.2).
+func TestSendRefusesTurnStartingEnvelopeOnRecord(t *testing.T) {
+	root := t.TempDir()
+	configureSendTestRoot(t, root, "lead", "user")
+	const record = `{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}`
+	for _, tc := range []struct{ name, extra, want string }{
+		{"urgent priority", "--priority urgent", "--priority"},
+		{"normal priority", "--priority normal", "--priority"},
+		{"follow-up timer", "--follow-up 24h", "--follow-up"},
+		{"news clock", "--news-within 20m", "--news-within"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"--root", root, "--me", "lead", "--to", "user", "--subject", "R: pick", "--body", "The options.", "--context", record, "--kind", "decision"}
+			args = append(args, strings.Fields(tc.extra)...)
+			err := runSend(args)
 			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v (exit %d), want a usage error naming %q", err, GetExitCode(err), tc.want)
 			}

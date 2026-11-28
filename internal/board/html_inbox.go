@@ -3,6 +3,7 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ type pageInbox struct {
 	Count          int
 	Items          []pageInboxItem
 	Decided        []pageDecided
+	DecidedWindow  string
 	DecidedMore    string
 	Mail           []pageMail
 	// shown holds the anchors of the rendered items.
@@ -94,6 +96,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	// The decided rows are the newest 10; the rest stay one line away in
 	// History, so the group never grows with it.
+	p.DecidedWindow = decidedWindowFor(inbox)
 	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
 	for _, rec := range shownDecided {
 		pd := pageDecided{ID: inboxAnchor("decided/" + rec.ID), Title: cleanTitle(rec.Title), Summary: clean(rec.Summary), From: clean(rec.From), Chose: clean(rec.Decided), IfLater: clean(rec.IfLater)}
@@ -118,7 +121,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.Decided = append(p.Decided, pd)
 	}
 	if n := len(inbox.Decided) - len(shownDecided); n > 0 {
-		p.DecidedMore = pluralize(n, "more record") + " inside the window: amq-board --json"
+		p.DecidedMore = fmt.Sprintf("Show %d more", n)
 	}
 	if n := len(inbox.Items); n > 0 {
 		p.Headline = pluralize(n, "item") + map[bool]string{true: " waits", false: " wait"}[n == 1] + " on you"

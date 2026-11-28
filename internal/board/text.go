@@ -168,7 +168,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
 	if len(inbox.Decided) > 0 {
 		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
-		shownDecided := inbox.Decided[:min(len(inbox.Decided), viewLimit)]
+		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
 		for _, rec := range shownDecided {
 			line := cleanTitle(rec.Title)
 			if rec.From != "" {
@@ -198,7 +198,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 				fmt.Fprintf(b, "    read: %s\n", rec.Read.Command)
 			}
 		}
-		writeOmitted(b, len(inbox.Decided)-len(shownDecided), "record")
+		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
+			fmt.Fprintf(b, "  %d more: amq-board --json\n", n)
+		}
 	}
 	for _, mail := range inbox.Mail {
 		line := fmt.Sprintf("mail: %s %d unread, oldest %s", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
@@ -907,4 +909,19 @@ func Sentence(text string) string {
 		return cut[:i] + "…"
 	}
 	return cut + "…"
+}
+
+// windowForPeople formats a window the way the faces name it: 24 h, 3 h,
+// 90 min. One helper, so the text header and the page note say the same.
+func windowForPeople(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return ""
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + " min"
+	case d%time.Hour == 0:
+		return strconv.Itoa(int(d/time.Hour)) + " h"
+	default:
+		return strconv.Itoa(int(d/time.Hour)) + " h " + strconv.Itoa(int((d%time.Hour)/time.Minute)) + " min"
+	}
 }

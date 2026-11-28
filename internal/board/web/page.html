@@ -65,7 +65,7 @@
   {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
   {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
     <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
-    <p class="request-note">Agents recorded these inside the last day. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
+    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
     <div class="work-list">{{range .Decided}}
     <article class="strip decided-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
       <div class="item-main">
@@ -74,7 +74,7 @@
         <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
         {{if .IfLater}}<p class="if-later">To undo: {{.IfLater}}</p>{{end}}
       </div>
-      {{if .Buttons}}<div class="owner-actions">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div>{{end}}
+      {{if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
       {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
     </article>{{end}}
     </div>

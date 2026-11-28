@@ -1606,7 +1606,7 @@ func OverruleActions(m Message, notTaken []string) []Action {
 	out := make([]Action, 0, len(notTaken))
 	for _, label := range notTaken {
 		argv := []string{"amq", "reply", "--id", m.ID, "--me", reservedHuman, "--kind", format.KindTodo, "--body", "Overrule: choose " + label}
-		out = append(out, newOwnerAction("Overrule: choose "+label, argv...))
+		out = append(out, newOwnerAction("Copy overrule: "+label, argv...))
 	}
 	return out
 }

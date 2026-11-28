@@ -116,7 +116,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}
-	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag); err != nil {
+	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
 
