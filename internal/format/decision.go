@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -177,7 +178,15 @@ func checkDecisionObject(object map[string]any) error {
 // key must be in the contract spelled exactly in lower case, its value must
 // have the contract's JSON type, and no value is null.
 func checkContractObject(path string, contract map[string]string, object map[string]any) error {
-	for key, want := range contract {
+	// Both walks name the first offending key in sorted order: a refusal
+	// that names a different key on each run reads as chance, not rule.
+	keys := make([]string, 0, len(contract))
+	for key := range contract {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		want := contract[key]
 		value, present := object[key]
 		if !present {
 			continue
@@ -188,10 +197,15 @@ func checkContractObject(path string, contract map[string]string, object map[str
 		}
 		return fmt.Errorf("%s.%s: want %s, got %s", path, key, decisionWantWord(want), got)
 	}
+	unknown := make([]string, 0, len(object))
 	for key := range object {
 		if _, known := contract[key]; !known {
-			return fmt.Errorf("%s.%s: unknown field", path, key)
+			unknown = append(unknown, key)
 		}
+	}
+	sort.Strings(unknown)
+	for _, key := range unknown {
+		return fmt.Errorf("%s.%s: unknown field", path, key)
 	}
 	return nil
 }

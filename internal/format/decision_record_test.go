@@ -248,3 +248,33 @@ func TestCheckEnvelope(t *testing.T) {
 		})
 	}
 }
+
+// Two bad keys: the refusal names the first in sorted order, every run,
+// not whichever one the map walk lands on.
+func TestCheckContractObjectNamesKeysInSortedOrder(t *testing.T) {
+	object := map[string]any{}
+	contract := map[string]string{}
+	for _, k := range []string{"aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh"} {
+		object[k] = "x"
+		contract[k] = "text"
+	}
+	// Every contract check passes; two unknown keys leave only the unknown
+	// walk, which names whichever key its iteration order lands on.
+	object["zz"] = "x"
+	object["mm"] = "x"
+	first := ""
+	for i := 0; i < 60; i++ {
+		err := checkContractObject("context.decision", contract, object)
+		if err == nil {
+			t.Fatal("want a refusal for the unknown fields")
+		}
+		if first == "" {
+			first = err.Error()
+		} else if err.Error() != first {
+			t.Fatalf("order drifted: %q then %q", first, err.Error())
+		}
+	}
+	if !strings.Contains(first, "context.decision.mm") {
+		t.Fatalf("first refusal = %q, want the first key in sorted order (mm)", first)
+	}
+}
