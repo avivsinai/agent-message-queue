@@ -37,6 +37,22 @@ const (
 	dialogStateNotAssessed = "not_assessed"
 )
 
+// dialogHarnessName maps a name to its one stable harness name through the
+// product's own tables: a launch provider spelling (launch.HarnessForProvider,
+// what launch.json and older records store) or a stable harness name
+// (harness.Lookup, what coop exec records and the dialog hooks write). No
+// second list of spellings lives here: both readings land on the same name,
+// so "cursor-agent" and "cursor" are one harness everywhere below.
+func dialogHarnessName(name string) string {
+	if h := launch.HarnessForProvider(name); h != harness.Other {
+		return h
+	}
+	if facts := harness.Lookup(name); facts.Name != harness.Other {
+		return facts.Name
+	}
+	return name
+}
+
 // dialogWhat is the what field: the tool name of a prompt marker (Claude
 // Code AskUserQuestion, ExitPlanMode or a permission; Codex
 // PermissionRequest), the prompt kind of a pi marker, the kind of an agy
@@ -45,11 +61,11 @@ const (
 // (not cut, not escaped) so the row says "a prompt" with no bracket and no
 // marker text reaches the JSON or the text row.
 func dialogWhat(marker wakeDialogMarker) string {
-	switch marker.Harness {
-	case "", launch.ClaudeProvider:
+	switch dialogHarnessName(marker.Harness) {
+	case "", harness.Claude:
 		// Claude Code dialog hooks write no harness.
 		return dialogName(marker.Tool)
-	case launch.CodexProvider:
+	case harness.Codex:
 		return dialogName(marker.Tool)
 	case harness.Pi, harness.Agy:
 		return dialogName(marker.Kind)
@@ -86,21 +102,21 @@ func opsAgentDialogFor(agent *opsAgent, root, handle string, now time.Time) *ops
 // its other markers prove nothing). Not a prompt: an agy working marker (a
 // busy turn, never a dialog) and every other Cursor marker.
 func dialogPromptMarker(marker wakeDialogMarker) bool {
-	switch marker.Harness {
-	case "", launch.ClaudeProvider:
+	switch dialogHarnessName(marker.Harness) {
+	case "", harness.Claude:
 		// Claude Code dialog hooks write no harness.
 		switch marker.Event {
 		case wakeDialogStartupEvent, "PermissionRequest", "PreToolUse":
 			return true
 		}
 		return false
-	case launch.CodexProvider:
+	case harness.Codex:
 		return marker.Event == wakeDialogStartupEvent || marker.Event == "PermissionRequest"
 	case harness.Pi:
 		return marker.Event == "ui_prompt" || marker.Event == "project_trust"
 	case harness.Agy:
 		return marker.Kind == "permission" || marker.Kind == "auth"
-	case launch.CursorProvider:
+	case harness.Cursor:
 		return marker.Event == wakeDialogStartupEvent
 	}
 	return false
@@ -128,8 +144,8 @@ type opsAgentDialog struct {
 // (Startup only) are. Any other or unknown harness (an empty identity
 // harness is unknown) is not.
 func dialogAssessed(name string) bool {
-	switch name {
-	case launch.ClaudeProvider, launch.CodexProvider, harness.Pi, harness.Agy, launch.CursorProvider:
+	switch dialogHarnessName(name) {
+	case harness.Claude, harness.Codex, harness.Pi, harness.Agy, harness.Cursor:
 		return true
 	}
 	return false
@@ -157,6 +173,10 @@ func dialogAssessed(name string) bool {
 // that proves a prompt (Codex with the guard off, pi, agy) still reads what
 // it proves.
 func agentDialogState(root, handle, identityHarness string, now time.Time) opsAgentDialog {
+	// One name for the whole read: the identity record may carry a launch
+	// provider spelling, the markers a stable harness name, and both are
+	// the same harness.
+	identityHarness = dialogHarnessName(identityHarness)
 	if !dialogAssessed(identityHarness) {
 		return opsAgentDialog{State: dialogStateNotAssessed}
 	}
@@ -274,7 +294,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	// A marker that proves a prompt wins over a missing guard: the
 	// marker is the proof the prompt showed, the guard only gates the
 	// markers that prove nothing.
-	case (identityHarness == launch.ClaudeProvider || identityHarness == launch.CodexProvider) && !guard && !sourceOn:
+	case (identityHarness == harness.Claude || identityHarness == harness.Codex) && !guard && !sourceOn:
 		return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 	case identityHarness == harness.Pi:
 		// none needs the seat's dialog source ON: the wake's own read of
@@ -294,7 +314,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 			return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 		}
 		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
-	case identityHarness == launch.CursorProvider:
+	case identityHarness == harness.Cursor:
 		// Cursor's other markers open on every tool call, so a markerless
 		// Cursor seat reads none only with its dialog guard on: the same
 		// fact a Claude Code or Codex none needs.

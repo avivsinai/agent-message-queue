@@ -487,3 +487,30 @@ func TestInboxUnconfirmedPromptMetaSaysNotConfirmed(t *testing.T) {
 		t.Error("a confirmed prompt item says not confirmed")
 	}
 }
+
+// The unconfirmed prompt item leaves the Inbox at obligation_max_age, the
+// one mail-expiry window: an item a day inside the window stays, one past
+// it is gone. A wrong change here (dropping the condition) fails the
+// second half.
+func TestInboxUnconfirmedPromptLeavesAtObligationMaxAge(t *testing.T) {
+	s := requestSnapshot()
+	s.Input.Results[0].Result.AMQ = &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/q/s1"}}}
+	s.Input.Results[0].Result.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: requestNow.Add(-13 * 24 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	cfg := DefaultConfig()
+	if m := s.Project(cfg, requestNow, "test"); len(m.Inbox.Items) != 1 {
+		t.Fatalf("items = %+v, want the 13-day unconfirmed item inside the %s window", m.Inbox.Items, cfg.obligationMaxAge())
+	}
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+	if m := s.Project(cfg, requestNow, "test"); len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none past the obligation window", m.Inbox.Items)
+	}
+	// A confirmed prompt is not on the mail-expiry clock: its wait is a
+	// fact, and it blocks until someone answers it.
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "open", OpenedAt: requestNow.Add(-15 * 24 * time.Hour).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	if m := s.Project(cfg, requestNow, "test"); len(m.Inbox.Items) != 1 || !m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want the confirmed prompt still blocking", m.Inbox.Items)
+	}
+}

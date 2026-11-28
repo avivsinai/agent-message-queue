@@ -205,12 +205,16 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 
 	t.Run("a Cursor seat: its Startup marker reads open, a guardless none reads not_assessed", func(t *testing.T) {
 		root := seed(t)
-		seat(t, root, "alice", launch.CursorProvider)
+		// The product's own spellings: coop exec records the identity
+		// harness from harness.ResolveInvocation (Cursor's CLI is "agent",
+		// with "cursor-agent" as its legacy executable) and coop_exec_trust
+		// writes the marker's harness as the stable name the hooks send.
+		seat(t, root, "alice", harness.Cursor)
 		d := dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateNotAssessed {
 			t.Fatalf("dialog = %+v, want %q: no marker and no fact the guard is on", d, dialogStateNotAssessed)
 		}
-		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
 		d = dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateOpen {
 			t.Fatalf("dialog = %+v, want open: the Cursor Startup marker is the trust prompt", d)
@@ -218,10 +222,15 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		// A Cursor non-startup marker proves nothing: Cursor queues a
 		// prompt during an approval, so a tool-call marker says nothing
 		// about a dialog. With the guard off it is not a wait either.
-		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "preToolUse", Harness: "cursor", Tool: "Bash", OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "preToolUse", Harness: harness.Cursor, Tool: "Bash", OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
 		d = dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateNotAssessed {
 			t.Fatalf("dialog = %+v, want not_assessed: a Cursor tool-call marker proves no prompt and the guard is off", d)
+		}
+		// Both recorded spellings name the same harness: the provider name
+		// launch.json stores and the stable name the hooks write.
+		if a, b := dialogHarnessName(launch.CursorProvider), dialogHarnessName(harness.Cursor); a != b || a != harness.Cursor {
+			t.Fatalf("dialogHarnessName(%q) = %q, dialogHarnessName(%q) = %q; one Cursor, one name", launch.CursorProvider, a, harness.Cursor, b)
 		}
 	})
 
@@ -229,30 +238,60 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 	// from the running process, so InspectHolder proves it live.
 	t.Run("a Startup marker whose launch is a live process reads its age, never closed", func(t *testing.T) {
 		root := seed(t)
-		seat(t, root, "alice", launch.CursorProvider)
+		seat(t, root, "alice", harness.Cursor)
 		self, err := launch.HolderOf(os.Getpid())
 		if err != nil {
 			t.Fatal(err)
 		}
 		fresh := now.Add(-time.Minute)
-		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, Launch: &self, OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &self, OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
 		d := dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateOpen {
 			t.Fatalf("dialog = %+v, want open: the launch runs, the marker is fresh", d)
 		}
 		old := now.Add(-3 * time.Hour)
-		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, Launch: &self, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &self, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
 		d = dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateUnconfirmed {
 			t.Fatalf("dialog = %+v, want unconfirmed: the launch still runs, the marker only ages", d)
 		}
 	})
 
+	// A launch doctor cannot verify (unverified: a live pid with a start
+	// token the process state cannot confirm, an empty start token, a
+	// pid from another pid namespace) proves nothing, so it closes
+	// nothing: the marker keeps reading at its age, like a marker with
+	// no launch at all. Only a proven-dead launch (LeaseStale) reads
+	// closed.
+	t.Run("a startup marker whose launch is unverified keeps its state", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Codex)
+		old := now.Add(-time.Minute)
+		// A pid that runs, recorded with an empty start token:
+		// classifyHolder cannot confirm the identity.
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Codex, Launch: &launch.HolderIdentity{PID: os.Getpid()}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: an unverified launch is not a gone proof", d)
+		}
+		// A recorded start token that matches nothing readable: without
+		// a boot id the mismatch reads unverified (the recorded token
+		// alone cannot prove a pid swap on this platform).
+		if state, why := launch.InspectHolder(launch.HolderIdentity{PID: os.Getpid(), ProcessStart: "amq-test-never-matches"}); state != launch.LeaseUnverified {
+			t.Fatalf("InspectHolder = %s (%s), fixture must be unverified, not %s", state, why, state)
+		}
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Codex, Launch: &launch.HolderIdentity{PID: os.Getpid(), ProcessStart: "amq-test-never-matches"}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: an unprovable launch keeps the marker", d)
+		}
+	})
+
 	t.Run("a Cursor startup marker whose launch is gone reads closed", func(t *testing.T) {
 		root := seed(t)
-		seat(t, root, "alice", launch.CursorProvider)
+		seat(t, root, "alice", harness.Cursor)
 		old := now.Add(-time.Minute)
-		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, Launch: &launch.HolderIdentity{PID: 999999999, ProcessStart: "1"}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &launch.HolderIdentity{PID: 999999999, ProcessStart: "1"}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
 		d := dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateNotAssessed {
 			t.Fatalf("dialog = %+v, want %q: the launch is gone, no guard on, nothing measured", d, dialogStateNotAssessed)
