@@ -375,3 +375,45 @@ func TestCostSaysItsUncertaintyOnce(t *testing.T) {
 		}
 	}
 }
+
+// The Cost view's turns table: one row per measured seat with its share of
+// the seat's cost, the note naming what is not measured, and no table when
+// no seat has prompt records.
+func TestCostPageShowsTheTurnsTable(t *testing.T) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	cost := func(f float64) *float64 { return &f }
+	since := time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC)
+	view := &UsageView{
+		Fleet: []Usage{{Window: usage.Window7d, CostUSD: cost(1.0)}},
+		Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Workers: []WorkerUsage{{
+			Session: "amit-pi5", Handle: "amit-pi5",
+			Usage: []Usage{{Window: usage.Window7d, CostUSD: cost(0.8)}},
+		}}}},
+		SeatTurns: []SeatTurns{{
+			Session: "amit-pi5", Handle: "amit-pi5",
+			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellMedian: cost(0.015),
+			OwnerTurns: 4, OwnerCost: cost(0.6), PromptsSince: since,
+		}},
+		TurnCoverage: []string{usage.Pi},
+	}
+	p := buildCostPage(view, now)
+	if len(p.Turns) != 1 {
+		t.Fatalf("turn rows = %d, want 1", len(p.Turns))
+	}
+	row := p.Turns[0]
+	if row.Name != "amit-pi5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
+		t.Fatalf("turn row = %+v", row)
+	}
+	if row.Share != "25.0%" {
+		t.Fatalf("share = %q, want 25.0%% (0.2 of the seat's 0.8)", row.Share)
+	}
+	if !strings.Contains(p.TurnsNote, "pi") || !strings.Contains(p.TurnsNote, "no prompt rows") {
+		t.Fatalf("note = %q, want pi named as not measured", p.TurnsNote)
+	}
+
+	view.SeatTurns, view.TurnCoverage = nil, nil
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 0 || p.TurnsNote != "" {
+		t.Fatalf("a view with no prompt records built a turns table: %+v", p)
+	}
+}
