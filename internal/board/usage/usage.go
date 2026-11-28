@@ -574,6 +574,9 @@ func displayHome(home string) string {
 // Counted reports whether any record of the session was counted.
 func (s Session) Counted() bool { return len(s.events) > 0 }
 
+// HasPrompts reports whether the session's records held any typed prompt.
+func (s Session) HasPrompts() bool { return len(s.prompts) > 0 }
+
 // Totals sums events at or after from.
 func (s Session) Totals(from time.Time) (Counts, time.Time) {
 	var c Counts
