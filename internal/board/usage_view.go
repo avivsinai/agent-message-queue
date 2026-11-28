@@ -52,6 +52,11 @@ type UsageView struct {
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// ListedIDs holds, per harness, the native session ids of the session
+	// files the read listed in its homes, whether or not any rows came
+	// back from them. Reason (a) compares a seat's ready record against
+	// this list; nil means the read ran but listed nothing.
+	ListedIDs map[string][]string `json:"listed_ids,omitempty"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -77,6 +82,10 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// ListedIDs holds the native session ids of the session files the read
+	// listed in this account's homes, whether or not rows came back from
+	// them; the Floor's not-measured reason (a) reads it.
+	ListedIDs []string `json:"listed_ids,omitempty"`
 }
 
 // WorkerUsage is one worker's spend on one account and the harness session
@@ -202,6 +211,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			au.Other = append(au.Other, makeUsage(win, other[i], otherAsOf[i], au.Partial, otherSpend.unknown()))
 		}
 		au.Models = models.view(windows)
+		au.ListedIDs = a.ListedIDs
 		fleetPartial = fleetPartial || au.Partial
 		view.Accounts = append(view.Accounts, au)
 	}

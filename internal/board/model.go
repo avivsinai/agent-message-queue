@@ -82,6 +82,11 @@ type Model struct {
 	Roster      []RosterSession `json:"roster"`
 	RosterNote  string          `json:"roster_note,omitempty"`
 	Usage       *UsageView      `json:"usage,omitempty"`
+	// UsageState is what the last usage read proved: "ok", "off" or
+	// "unverified"; see Snapshot.UsageState.
+	// UsageState is what the last usage read proved: "ok", "off" or
+	// "unverified"; see Snapshot.UsageState.
+	UsageState string `json:"usage_state,omitempty"`
 	// Flow is the lifecycle view: every current card in one stage. Its
 	// card IDs name cards in Columns, Historical (recently shipped), or
 	// Forge.
@@ -99,6 +104,15 @@ type Model struct {
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`
 }
+
+// What a usage read proved. UsageOff is the board configuration turning
+// usage off; UsageUnverified is a read that could not prove it read every
+// eligible session file, so its spend figures are not a measurement.
+const (
+	UsageOK         = "ok"
+	UsageOff        = "off"
+	UsageUnverified = "unverified"
+)
 
 // SourceView is one token of the sources strip.
 type SourceView struct {
@@ -189,8 +203,14 @@ type RosterAgent struct {
 	// HasReadyRecord is set when an AMQ record in the ready or revoked
 	// state ties a native session id to this seat. The usage mapping comes
 	// from exactly these records, so a seat with one and no usage row has
-	// its session file outside every folder the board reads.
+	// its session file outside every folder the board reads - unless the
+	// read listed the id, which is reason (a) with no rows yet.
 	HasReadyRecord bool `json:"-"`
+	// ReadyProvider and ReadySessionID are the ready record's provider and
+	// native session id: the evidence reason (a) reads, whatever the
+	// roster's harness name says. Empty without HasReadyRecord.
+	ReadyProvider  string `json:"-"`
+	ReadySessionID string `json:"-"`
 }
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
@@ -526,10 +546,10 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 	if ctx == nil {
 		return out
 	}
-	readyRecords := map[[2]string]bool{}
+	readyRecords := map[[2]string]Conversation{}
 	for _, c := range ctx.Conversations {
 		if (c.State == "ready" || c.State == "revoked") && c.ID != "" {
-			readyRecords[[2]string{c.Session, c.Handle}] = true
+			readyRecords[[2]string{c.Session, c.Handle}] = c
 		}
 	}
 	owes := map[[2]string]int{}
@@ -545,7 +565,10 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 				continue
 			}
 			key := [2]string{e.Session, e.Handle}
-			a := RosterAgent{RosterEntry: e, Obligations: owes[key], HasReadyRecord: readyRecords[key]}
+			a := RosterAgent{RosterEntry: e, Obligations: owes[key]}
+			if c, ok := readyRecords[key]; ok {
+				a.HasReadyRecord, a.ReadyProvider, a.ReadySessionID = true, c.Provider, c.ID
+			}
 			notifierLive, recentPresence := false, false
 			if !e.Human {
 				notifierLive = e.PresenceSource == "notifier_live"

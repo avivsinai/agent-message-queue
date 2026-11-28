@@ -89,6 +89,11 @@ type Snapshot struct {
 	PublishedAt       time.Time                     `json:"published_at"`
 	Input             Input                         `json:"input"`
 	Usage             *UsageView                    `json:"usage,omitempty"`
+	// UsageState records what the last usage read proved: "ok" a full
+	// read, "off" usage disabled, "unverified" a read that could not
+	// prove coverage. Empty means the state was never recorded, which
+	// reads as unverified.
+	UsageState string `json:"usage_state,omitempty"`
 	Tasks             map[string]Task               `json:"tasks"`
 	Anchors           map[string]string             `json:"admission_anchors"`
 	Aliases           map[string]string             `json:"aliases"`
@@ -173,6 +178,9 @@ type Acquisition struct {
 	NotifierHandle string
 	Input          Input
 	Usage          *UsageView
+	// UsageState is what this acquisition's usage read proved; see
+	// Snapshot.UsageState.
+	UsageState string
 	Messages       []Message
 	Evidence       [][]byte
 }
@@ -1005,6 +1013,7 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 		a.Input.Known = known
 		state.Input = a.Input
 		state.Usage = a.Usage
+		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
 		var skipped []string
@@ -1330,6 +1339,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	}
 	m := Build(input)
 	m.Usage = s.Usage
+	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
 	m.PublishedAt = s.PublishedAt

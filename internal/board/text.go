@@ -412,6 +412,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		if f.Says != "" {
 			parts = append(parts, "says “"+f.Says+"”")
 		}
+		if f.Status != "" {
+			parts = append(parts, "status “"+f.Status+"”")
+		}
 		if f.Older != "" {
 			parts = append(parts, "older notes: "+f.Older)
 		}

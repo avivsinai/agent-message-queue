@@ -296,8 +296,33 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 		limits = ch
 	}
 	input := board.Acquire(ctx, env, sources, cfg.Board, version)
-	model := withUsage(ctx, board.Build(input), env, cfg.Usage, limits)
-	return board.Acquisition{Input: input, Usage: model.Usage}
+	m := board.Build(input)
+	state := board.UsageUnverified
+	if !cfg.Usage.Enabled {
+		state = board.UsageOff
+	} else {
+		m = withUsage(ctx, m, env, cfg.Usage, limits)
+		if m.Usage != nil && !usageUnverified(m.Usage) {
+			state = board.UsageOK
+		}
+	}
+	return board.Acquisition{Input: input, Usage: m.Usage, UsageState: state}
+}
+
+// usageUnverified says whether the view shows a read that could not prove
+// it covered every eligible session file: an account read only in part,
+// one whose detail names the limit, or one that reported no account at all
+// though homes were configured.
+func usageUnverified(v *board.UsageView) bool {
+	if len(v.Accounts) == 0 {
+		return true
+	}
+	for _, a := range v.Accounts {
+		if a.Partial || a.Detail != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // writePage writes the static page to stdout, or to out through a temporary

@@ -329,7 +329,7 @@ func TestCheckNotMeasuredSeatNeverNeglectsReadyWork(t *testing.T) {
 		Session: "session1", Handle: "amit-pi3", ValidHandle: true, Counted: true, Harness: "pi",
 		PresenceStatus: "active", PresenceSource: "notifier_live", PresenceAgeSeconds: (2 * time.Minute).Seconds(),
 	}}
-	st := newStation(pi, true, now, cfg, now)
+	st := newStation(&Model{}, pi, true, now, cfg, now)
 	if st.WorkMeasured || st.State != StationNotMeasured {
 		t.Fatalf("newly sent seat: measured=%v state=%q (%s)", st.WorkMeasured, st.State, st.StateWhy)
 	}

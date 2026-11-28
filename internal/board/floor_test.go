@@ -97,7 +97,7 @@ func TestStationStates(t *testing.T) {
 		{"off, measured, no wake", quietNoWake, true, StationOff, 0},
 		{"dormant", seat(40*24*time.Hour, 2, 3*time.Hour), false, stationDormant, 0},
 	} {
-		st := newStation(tc.seat, tc.owns, now.Add(-tc.read), cfg, now)
+		st := newStation(&Model{}, tc.seat, tc.owns, now.Add(-tc.read), cfg, now)
 		if st.State != tc.state {
 			t.Errorf("%s: state %q (%s), want %q", tc.name, st.State, st.StateWhy, tc.state)
 		}
@@ -112,7 +112,7 @@ func TestStationStates(t *testing.T) {
 	if s := summarizeStation(Station{Harness: harness.Other}, nil, DefaultConfig(), now); s.Harness != "" {
 		t.Errorf("unknown harness label = %q, want none", s.Harness)
 	}
-	if st := newStation(working, false, now, cfg, now); st.LimitNote == "" || st.Limit == nil {
+	if st := newStation(&Model{}, working, false, now, cfg, now); st.LimitNote == "" || st.Limit == nil {
 		t.Errorf("a seat active after its limit was read keeps the limit as a note: %+v", st)
 	}
 }
@@ -187,12 +187,12 @@ func TestStationNoteUsesItsOwnTimestamp(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", PresenceStatus: "active", Note: "waiting", NoteAt: row.at}}
-			st := newStation(a, false, now.Add(-time.Hour), DefaultConfig(), now)
+			st := newStation(&Model{}, a, false, now.Add(-time.Hour), DefaultConfig(), now)
 			if got := st.Says; got != row.want {
 				t.Fatalf("note=%q want %q", got, row.want)
 			}
-			if row.name == "legacy record" && st.OlderSays != "waiting (set at an unknown time)" {
-				t.Fatalf("older says=%q, want the legacy note with its unknown time", st.OlderSays)
+			if row.name == "legacy record" && st.olderSays != "waiting (set at an unknown time)" {
+				t.Fatalf("older says=%q, want the legacy note with its unknown time", st.olderSays)
 			}
 		})
 	}
