@@ -29,15 +29,10 @@
   <a href="#view-floor" data-view-link="floor">Floor</a>
   <a href="#view-cost" data-view-link="cost">Cost</a>
   <details class="secondary-nav"><summary>More</summary><div>
-    <a href="#view-next" data-view-link="next">Next</a>
-    <a href="#view-work" data-view-link="work">Work</a>
-    <a href="#view-backlog" data-view-link="backlog">Backlog</a>
     <a href="#view-requests" data-view-link="requests">Requests</a>
-    <a href="#view-older-requests" data-view-link="older-requests">Older requests</a>
-    <a href="#view-suggestions" data-view-link="suggestions">Suggestions</a>
     <a href="#view-history" data-view-link="history">History</a>
     <a href="#view-sources" data-view-link="sources">Sources</a>
-    <a href="#view-agents" data-view-link="agents">Agents</a>
+    {{if .Suggestions}}<a href="#view-suggestions" data-view-link="suggestions">Suggestions</a>{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </div></details>
 </nav>
@@ -170,7 +165,13 @@
     </ol>
     <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
   </div></details>
-  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. Each still appears under <a href="#view-agents">Agents</a>.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
+  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
+  {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
+  {{if .Roster}}<details class="context-block" id="floor-agents"><summary>Wake and presence observations</summary>{{range .Roster}}{{template "crew" .}}{{end}}
+  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
+  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
+  </details>{{end}}
+  {{if .QuietRoster}}<details class="context-block quiet-sessions"><summary>{{.QuietTitle}}</summary>{{range .QuietRoster}}{{template "crew" .}}{{end}}</details>{{end}}
   </div>
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
   <section class="floor-session" aria-labelledby="floor-{{.Name}}">
@@ -205,7 +206,7 @@
     </li>{{end}}
     </ul>
   </section>
-  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant. <a href="#view-agents">Agents</a> lists them.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
+  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant. The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}
@@ -216,15 +217,15 @@
   <div class="cost-table">{{if .Models}}<table role="table">
     <caption>By model, {{.Window}}</caption>
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
-    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost">{{.Cost}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
+    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
-    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost">{{.Cost}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
+    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
   <section class="cost-limits" aria-labelledby="cost-limits"><h2 class="cost-caption" id="cost-limits">Limits</h2>
-    <ul class="work-list limit-list">{{range .Limits}}<li><h3 class="limit-account">{{.Account}}</h3>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>{{end}}</li>{{else}}<li class="muted">No account limits were read.</li>{{end}}</ul>
+    <ul class="work-list limit-list">{{range .Limits}}<li><h3 class="limit-account">{{.Account}}</h3>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>{{end}}{{if .Detail}}<details class="limit-detail"><summary>Details</summary><p class="token">{{.Detail}}</p></details>{{end}}</li>{{else}}<li class="muted">No account limits were read.</li>{{end}}</ul>
   </section>
   {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads. <a href="#view-sources">Sources</a> says what this snapshot read.</p></div></div>{{end}}
 </section>
@@ -236,11 +237,10 @@
   {{template "coverage" .Coverage}}
   <div class="work-list">
     {{$view := .ID}}{{range $i, $s := .Strips}}{{template "strip" (stripArgs $view $s)}}{{else}}
-    <div class="empty"><h2>{{.Empty}}</h2>{{if eq .ID "next"}}<p><a href="#view-backlog">Explore backlog</a> or <a href="#view-requests">check requests</a>.</p>{{end}}</div>
+    <div class="empty"><h2>{{.Empty}}</h2></div>
     {{end}}
   </div>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
-  {{if eq .ID "next"}}<button type="button" class="show-all" hidden>Show all known next actions</button>{{end}}
 </section>
 {{end}}
 {{with .Requests}}
@@ -250,7 +250,8 @@
   {{template "coverage" .Coverage}}
   <div class="request-summary">
     <p class="request-headline">{{.Headline}}</p>
-    <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.{{if .OlderCount}} <a href="#view-older-requests">Search older requests</a>{{end}}</p>
+    <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.</p>
+    <label class="older-toggle"><input type="checkbox" id="include-older"{{if .IncludeOlder}} checked{{end}}> Include older than 14 days</label>
     <details class="request-counting"><summary>How this is counted</summary><div class="detail-content">
       {{range .Notes}}<p class="request-note">{{.}}</p>{{end}}
       <p class="request-note">{{.Partition}}</p>
@@ -260,22 +261,22 @@
   <section class="request-group" aria-labelledby="{{.ID}}">
     <h2 class="request-group-head" id="{{.ID}}">{{.Addressee}} <span class="stage-count">{{.Count}}</span></h2>
     <div class="work-list">{{range .Rows}}{{template "request" .}}{{end}}</div>
-    {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
+    {{if .MoreRows}}<details class="request-more" id="{{.ID}}-more"><summary>Show {{len .MoreRows}} more</summary><div class="detail-content"><div class="work-list">{{range .MoreRows}}{{template "request" .}}{{end}}</div></div></details>{{end}}
+    {{if .More}}<p class="request-note muted-more">{{.More}}</p>{{end}}
   </section>
-  {{else}}<div class="work-list"><div class="empty"><h2>No requests recorded in the last 14 days.</h2>{{if .OlderCount}}<p><a href="#view-older-requests">Search older requests</a></p>{{end}}</div></div>{{end}}
+  {{else}}<div class="work-list"><div class="empty"><h2>No requests recorded in the last 14 days.</h2>{{if .OlderCount}}<p>Older requests are behind Include older than 14 days, above.</p>{{end}}</div></div>{{end}}
   {{if .Undated}}<section class="request-group" aria-labelledby="requests-undated">
     <h2 class="request-group-head" id="requests-undated">Undated <span class="stage-count">{{len .Undated}}</span></h2>
     <p class="request-note">The recorded time is missing, unreadable, or in the future, so these are neither recent nor older.</p>
     <div class="work-list">{{range .Undated}}{{template "request" .}}{{end}}</div>
     {{if .UndatedMore}}<p class="request-note">{{.UndatedMore}}</p>{{end}}
   </section>{{end}}
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
-</section>
-<section class="view" id="view-older-requests" data-view="older-requests" aria-labelledby="heading-older-requests">
-  <div class="view-heading"><div><h1 id="heading-older-requests">Older requests</h1><p class="view-description">Requests recorded more than 14 days ago, newest 200 first. Age does not finish a request; the board closed none of these. Message bodies and thread commands are in <code>amq-board --json</code>.</p></div>
-  <label class="search">Search older requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
-  <div class="work-list">{{range .Older}}{{template "older" .}}{{else}}<div class="empty"><h2>No older requests recorded.</h2></div>{{end}}</div>
-  {{if .OlderMore}}<p class="request-note">{{.OlderMore}}</p>{{end}}
+  {{if .Older}}<section class="request-group request-older-group" aria-labelledby="requests-older" hidden>
+    <h2 class="request-group-head" id="requests-older">Older than 14 days <span class="stage-count">{{.OlderCount}}</span></h2>
+    <p class="request-note">Age does not finish a request; the board closed none of these. Message bodies and thread commands are in <code>amq-board --json</code>.</p>
+    <div class="work-list">{{range .Older}}{{template "older" .}}{{end}}</div>
+    {{if .OlderMore}}<p class="request-note">{{.OlderMore}}</p>{{end}}
+  </section>{{end}}
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}
@@ -304,14 +305,6 @@
   {{end}}</div>
   {{if .Waiting.Gates}}<details class="context-block"><summary>Unread messages addressed to the owner</summary><p>Unread counts are mailbox facts, not task counts.</p><ul>{{range .Waiting.Gates}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
   <details class="context-block"><summary>Snapshot details</summary><dl><dt>Generated</dt><dd><time datetime="{{.Generated}}">{{.Generated}}</time></dd><dt>Scope</dt><dd>{{.Dir}}</dd><dt>Sessions</dt><dd>{{.Sessions}}</dd><dt>Version</dt><dd>{{.Version}}</dd></dl>{{if .Regenerate}}<p>Regenerate in the terminal:</p><code>{{.Regenerate}}</code>{{end}}</details>
-</section>
-<section class="view" id="view-agents" data-view="agents" aria-labelledby="heading-agents">
-  <div class="view-heading"><div><h1 id="heading-agents">Agents</h1><p class="view-description">Wake and presence observations. These do not prove that a task is running.</p></div></div>
-  {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
-  {{if .Roster}}<div class="source-list">{{range .Roster}}{{template "crew" .}}{{end}}</div>{{end}}
-  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
-  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
-  {{if .QuietRoster}}<details class="context-block quiet-sessions"><summary>{{.QuietTitle}}</summary>{{range .QuietRoster}}{{template "crew" .}}{{end}}</details>{{end}}
 </section>
 </main>
 </div>
@@ -360,6 +353,8 @@
   <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
     <div class="sheet-head"><h2 id="{{.ID}}-title">{{template "title" .S}}</h2><button type="button" class="sheet-close">Close</button></div>
     <p class="sheet-stage stage-{{.S.StageID}}"><span class="stage-mark" aria-hidden="true"></span><strong>{{.S.Stage}}</strong> <span>{{if eq .S.StageAge "age unknown"}}time in stage unknown{{else}}{{.S.StageAge}} in stage{{end}}</span></p>
+    {{if .S.Summary}}<p class="item-summary">{{.S.Summary}}</p>{{end}}
+    {{if .S.Why}}<p class="item-reason{{if .S.Summary}} is-secondary{{end}}">{{.S.Why}}</p>{{end}}
     <div class="item-meta"><span class="c-owner">{{.S.Owner}}</span>{{if .S.Priority}}<span>{{.S.Priority}}</span>{{end}}{{if .S.PR}}<span>{{.S.PR}} {{.S.CIText}}</span>{{end}}{{if .S.Opened}}<span>{{.S.Opened}}</span>{{end}}{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}</div>
     {{with .Shown}}{{range .}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{end}}
     {{template "detail" .}}
@@ -374,7 +369,7 @@
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
     {{range .Opinions}}<div class="opinion" role="group" aria-label="Opinion of {{.Classifier}}"><p class="opinion-head"><span class="opinion-value">{{.Value}}</span> · {{.Classifier}}</p>{{if .Quote}}<blockquote>{{.Quote}}</blockquote>{{if .Source}}<p class="opinion-source">Quoted {{.Source}}</p>{{end}}{{end}}</div>{{end}}
-    <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span></div>
+    <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>reply by <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
   </div>
   {{if .Full}}<div class="item-action">{{with .Read}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy thread command</button>{{end}}</div>

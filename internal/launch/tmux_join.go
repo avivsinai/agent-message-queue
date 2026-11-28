@@ -63,7 +63,7 @@ func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult
 		if err := b.validateJoinSession(ctx, *req.JoinBinding, sessionID, name); err != nil {
 			return CreateResult{}, &DefinitePreCreateError{Err: err}
 		}
-		if err := b.markPane(ctx, windowFields[1], agent.Handle, nonce); err != nil {
+		if err := b.markPane(ctx, windowFields[1], agent, nonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
 		delta := JoinDelta{Handle: agent.Handle, SessionID: sessionID, SessionName: name, SessionNonce: nonce,

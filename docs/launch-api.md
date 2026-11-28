@@ -303,6 +303,11 @@ The registered launcher backends are `commands`, `tmux`, `cmux`, and
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 
+In the project declaration (`.amq/launch.json`), the optional top-level boolean
+`recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
+in declaration order and focuses the layout as usual when all seats are live
+and no recovery is pending. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+
 ## After upgrading a Claude launch plan
 
 After upgrade, each saved Claude launch plan needs confirmation once more, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until someone confirms it.

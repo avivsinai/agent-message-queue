@@ -47,7 +47,7 @@ func retroPublished(state board.Snapshot, cfg board.FileConfig, since string, as
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
-	view := state.Retro(now.Add(-period))
+	view := state.Retro(now.Add(-period), now, cfg.Board)
 	var err error
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
