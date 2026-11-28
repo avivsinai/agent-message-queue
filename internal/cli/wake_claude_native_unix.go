@@ -180,18 +180,14 @@ func decodeClaudeNativeMetadata(raw []byte, value any) error {
 	return nil
 }
 
-// claudeNativeReadyProof is the wake's native-ready close, read-only: a
-// Claude native Startup marker whose ready file exists and matches its
-// binding (the acknowledgement the launched session's own SessionStart or
-// prompt hook wrote; acknowledgeClaudeNativeStartup). The wake removes the
-// marker on that acknowledgement; doctor cannot write, so it reads the same
-// proof. An unreadable file proves nothing and the marker keeps aging.
-func claudeNativeReadyProof(dir *wakeAgentDir, raw []byte) bool {
-	var marker wakeDialogMarker
-	if json.Unmarshal(raw, &marker) != nil || marker.Kind != claudeNativeStartupKind ||
-		marker.SessionID == "" || marker.Launch == nil {
-		return false
-	}
+// claudeNativeReadyCloses reports whether the ready file (the native
+// startup acknowledgement acknowledgeClaudeNativeStartup wrote for this
+// session and launch) matches session and launch. One proof, two callers:
+// the wake's notifier (claudeNativeNotifier.ready) treats a non-matching
+// ready file as unavailable and keeps its hold; doctor reads a match as the
+// marker's close, read-only. A file that cannot be read or decoded proves
+// nothing.
+func claudeNativeReadyCloses(dir *wakeAgentDir, session string, launchHolder launch.HolderIdentity) bool {
 	var proof bool
 	_ = dir.withFD(func(fd int) error {
 		data, _, exists, err := readWakeRepairMetadataAt(fd, claudeNativeReadyName, "native startup acknowledgement", filepath.Join(dir.path, claudeNativeReadyName), claudeNativeMetadataLimit)
@@ -202,7 +198,7 @@ func claudeNativeReadyProof(dir *wakeAgentDir, raw []byte) bool {
 		if decodeClaudeNativeMetadata(data, &ready) != nil {
 			return nil
 		}
-		proof = ready.Schema == 1 && ready.SessionID == marker.SessionID && ready.Launch == *marker.Launch
+		proof = ready.Schema == 1 && ready.SessionID == session && ready.Launch == launchHolder
 		return nil
 	})
 	return proof

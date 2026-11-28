@@ -270,14 +270,8 @@ func TestClaudeNativeReadyProof(t *testing.T) {
 	}
 	defer func() { _ = dir.Close() }()
 	holder := launch.HolderIdentity{PID: 4242, ProcessStart: "1"}
-	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Kind: claudeNativeStartupKind,
-		SessionID: "s1", Launch: &holder}
-	raw, err := json.Marshal(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claudeNativeReadyProof(dir, raw) {
-		t.Fatal("no ready file yet: the marker must keep waiting")
+	if claudeNativeReadyCloses(dir, "s1", holder) {
+		t.Fatal("no ready file yet: the acknowledgement is unavailable")
 	}
 	// The acknowledgement the launched session's own hook writes.
 	ready, err := json.Marshal(claudeNativeReady{Schema: 1, SessionID: "s1", Launch: holder})
@@ -289,7 +283,7 @@ func TestClaudeNativeReadyProof(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !claudeNativeReadyProof(dir, raw) {
+	if !claudeNativeReadyCloses(dir, "s1", holder) {
 		t.Fatal("the matching ready file is the wake's own close proof")
 	}
 	// A ready file of another launch proves nothing.
@@ -302,11 +296,10 @@ func TestClaudeNativeReadyProof(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if claudeNativeReadyProof(dir, raw) {
-		t.Fatal("another launch's ready file must not close this marker")
-	}
-	// A non-native marker never reads through this proof.
-	if claudeNativeReadyProof(dir, []byte(`{}`)) {
-		t.Fatal("a marker of another kind has no ready proof")
+	// The marker's holder (4242) reads no close out of a file that names
+	// another launch, and the other launch reads no close either until its
+	// own marker asks.
+	if claudeNativeReadyCloses(dir, "s1", holder) {
+		t.Fatal("another launch's ready file must not close this marker's holder")
 	}
 }

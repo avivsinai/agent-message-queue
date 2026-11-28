@@ -203,11 +203,13 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		if _, gone := wakeDialogLaunchGone(entry.raw); gone {
 			continue
 		}
-		// The wake's native-ready close, read-only: the same ready file
-		// (acknowledgeClaudeNativeStartup's acknowledgement) the launched
-		// session's own SessionStart or prompt hook writes before the
-		// wake would remove the marker.
-		if claudeNativeReadyProof(agentDir, entry.raw) {
+		// The wake's native-ready close, read-only: the same proof
+		// (claudeNativeReadyCloses) the wake's notifier reads before it
+		// would deliver. A matching acknowledgement the launched session's
+		// own SessionStart or prompt hook wrote closes the marker; doctor
+		// removes nothing.
+		if marker.Kind == claudeNativeStartupKind && marker.SessionID != "" && marker.Launch != nil &&
+			claudeNativeReadyCloses(agentDir, marker.SessionID, *marker.Launch) {
 			continue
 		}
 		// The wake's answered close, read-only: the same transcript proof

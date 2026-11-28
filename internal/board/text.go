@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"unicode/utf8"
 )
 
@@ -473,9 +471,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		if f.Harness != "" {
 			parts = append(parts, f.Harness)
 		}
-		if why := clean(st.StateWhy); why != "" {
-			parts = append(parts, why)
-		}
+		parts = append(parts, clean(st.StateWhy))
 		work := "now: " + f.Now
 		if f.NowStage != "" {
 			work += " (" + f.NowStage + ")"
@@ -495,9 +491,6 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		}
 		if f.Limit != "" {
 			parts = append(parts, f.Limit)
-		}
-		if st.DialogMay != "" {
-			parts = append(parts, clean(st.DialogMay))
 		}
 		fmt.Fprintf(b, "    %s\n", strings.Join(parts, " · "))
 	}
@@ -852,9 +845,17 @@ func clean(s string) string {
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
-// age renders one duration as short words through the marker owner's
-// shared helper, so no Go duration string reaches the owner on any face.
-func age(d time.Duration) string { return dialogguard.DurationWords(d) }
+func age(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "<1m"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	case d < 48*time.Hour:
+		return strconv.Itoa(int(d/time.Hour)) + "h"
+	}
+	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+}
 
 // durationWords writes a distance in minutes under an hour, then hours and
 // days: "11 min", "20 min", "7 d".
