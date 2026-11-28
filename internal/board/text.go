@@ -194,8 +194,17 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			if rec.Undo != "" {
 				fmt.Fprintf(b, "    To undo: %s\n", clean(rec.Undo))
 			}
+			if rec.TaskRef != "" {
+				fmt.Fprintf(b, "    Task: %s\n", clean(rec.TaskRef))
+			}
+			if rec.Replied != "" {
+				fmt.Fprintf(b, "    You replied%s: %s\n", repliedAge(rec.RepliedAge), clean(rec.Replied))
+			}
 			for _, a := range rec.Overrule {
 				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+			}
+			if rec.Replied == "" && rec.NoOverrule != "" {
+				fmt.Fprintf(b, "    no overrule command: %s\n", clean(rec.NoOverrule))
 			}
 			if rec.Read != nil {
 				fmt.Fprintf(b, "    read: %s\n", rec.Read.Command)
@@ -204,6 +213,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
 			fmt.Fprintf(b, "  %d more: amq-board --json\n", n)
 		}
+	}
+	if len(inbox.Decided) > 0 && len(inbox.Mail) > 0 {
+		fmt.Fprintln(b)
 	}
 	for _, mail := range inbox.Mail {
 		line := fmt.Sprintf("mail: %s %d unread, oldest %s", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
@@ -916,15 +928,31 @@ func Sentence(text string) string {
 
 // windowForPeople formats a window the way the faces name it: 24 h, 3 h,
 // 90 min. One helper, so the text header and the page note say the same.
+func repliedAge(age string) string {
+	if age == "" {
+		return ""
+	}
+	return " " + age + " ago"
+}
+
+// windowForPeople writes a configured window the way a person reads it:
+// under an hour in minutes, whole hours in hours, and two days and more in
+// exact days, else hours. The config check refuses a window under one
+// minute with the other non-positive values.
 func windowForPeople(d time.Duration) string {
 	switch {
 	case d <= 0:
 		return ""
 	case d < time.Hour:
 		return strconv.Itoa(int(d/time.Minute)) + " min"
-	case d%time.Hour == 0:
-		return strconv.Itoa(int(d/time.Hour)) + " h"
-	default:
+	case d < 48*time.Hour:
+		if d%time.Hour == 0 {
+			return strconv.Itoa(int(d/time.Hour)) + " h"
+		}
 		return strconv.Itoa(int(d/time.Hour)) + " h " + strconv.Itoa(int((d%time.Hour)/time.Minute)) + " min"
+	case d%(24*time.Hour) == 0:
+		return strconv.Itoa(int(d/(24*time.Hour))) + " d"
+	default:
+		return strconv.Itoa(int(d/time.Hour)) + " h"
 	}
 }

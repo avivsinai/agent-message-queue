@@ -275,8 +275,8 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		}
 	}
 	if v := raw.DecidedWindow; v != nil {
-		if d, err := ParseDuration(*v); err != nil || d <= 0 {
-			warn("%s: decided_window %q is not a positive duration; ignored", path, *v)
+		if d, err := ParseDuration(*v); err != nil || d < time.Minute {
+			warn("%s: decided_window %q is not a duration of one minute or more; ignored", path, *v)
 		} else {
 			cfg.Board.DecidedWindow = d
 		}

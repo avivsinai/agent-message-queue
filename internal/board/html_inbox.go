@@ -3,7 +3,6 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +18,7 @@ type pageInbox struct {
 	Items          []pageInboxItem
 	Decided        []pageDecided
 	DecidedWindow  string
-	DecidedMore    string
+	DecidedMore    []pageDecided
 	Mail           []pageMail
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
@@ -31,7 +30,9 @@ type pageDecided struct {
 	ID, Title, Summary, From string
 	Chose, NotChosen         string
 	Age, AgeAt               string
-	Undo                     string
+	Undo, TaskRef            string
+	Replied, RepliedAge      string
+	NoOverrule               string
 	Buttons                  []pageButton
 	Commands                 []Action
 }
@@ -80,6 +81,29 @@ func inboxAnchor(id string) string {
 // then one line for the rest.
 const decidedViewLimit = 10
 
+func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
+	pd := pageDecided{ID: inboxAnchor("decided/" + rec.ID), Title: cleanTitle(rec.Title), Summary: clean(rec.Summary), From: clean(rec.From), Chose: clean(rec.Decided), Undo: clean(rec.Undo), TaskRef: clean(rec.TaskRef), Replied: clean(rec.Replied), RepliedAge: clean(rec.RepliedAge), NoOverrule: clean(rec.NoOverrule)}
+	if pd.Title == "" {
+		pd.Title = pd.From + " decided"
+	}
+	if !rec.Since.IsZero() {
+		pd.Age, pd.AgeAt = age(now.Sub(rec.Since))+" ago", rec.Since.Format(time.RFC3339)
+	}
+	var notChosen []string
+	for _, label := range rec.NotTaken {
+		notChosen = append(notChosen, "\""+clean(label)+"\"")
+	}
+	pd.NotChosen = strings.Join(notChosen, ", ")
+	for _, a := range rec.Overrule {
+		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
+		pd.Commands = append(pd.Commands, a)
+	}
+	if rec.Read != nil {
+		pd.Commands = append(pd.Commands, *rec.Read)
+	}
+	return pd
+}
+
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
 	blocking := 0
@@ -96,34 +120,15 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	if n := len(inbox.Items) - len(p.Items); n > 0 {
 		p.More = omittedLine(n, "item")
 	}
-	// The decided rows are the newest 10; the rest stay one line away in
-	// History, so the group never grows with it.
+	// The newest rows are open; the rest of the window sit in one closed
+	// disclosure, so the page holds every row of the window and stays short.
 	p.DecidedWindow = decidedWindowFor(inbox)
 	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
 	for _, rec := range shownDecided {
-		pd := pageDecided{ID: inboxAnchor("decided/" + rec.ID), Title: cleanTitle(rec.Title), Summary: clean(rec.Summary), From: clean(rec.From), Chose: clean(rec.Decided), Undo: clean(rec.Undo)}
-		if pd.Title == "" {
-			pd.Title = pd.From + " decided"
-		}
-		if !rec.Since.IsZero() {
-			pd.Age, pd.AgeAt = age(now.Sub(rec.Since))+" ago", rec.Since.Format(time.RFC3339)
-		}
-		var notChosen []string
-		for _, label := range rec.NotTaken {
-			notChosen = append(notChosen, "\""+clean(label)+"\"")
-		}
-		pd.NotChosen = strings.Join(notChosen, ", ")
-		for _, a := range rec.Overrule {
-			pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
-			pd.Commands = append(pd.Commands, a)
-		}
-		if rec.Read != nil {
-			pd.Commands = append(pd.Commands, *rec.Read)
-		}
-		p.Decided = append(p.Decided, pd)
+		p.Decided = append(p.Decided, buildDecidedPage(rec, now))
 	}
-	if n := len(inbox.Decided) - len(shownDecided); n > 0 {
-		p.DecidedMore = fmt.Sprintf("Show %d more", n)
+	for _, rec := range inbox.Decided[len(p.Decided):] {
+		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
 	if n := len(inbox.Items); n > 0 {
 		p.Headline = pluralize(n, "item") + map[bool]string{true: " waits", false: " wait"}[n == 1] + " on you"

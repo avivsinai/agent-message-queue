@@ -30,7 +30,9 @@ func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
 			t.Fatalf("overrule = %q, want it to carry %q", cmd, want)
 		}
 	}
-	out, err := exec.Command("/bin/sh", "-c", cmd).CombinedOutput()
+	c := exec.Command("/bin/sh", "-c", cmd)
+	c.Dir = f.projectDir
+	out, err := c.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run overrule command: %v\n%s", err, out)
 	}

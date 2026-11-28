@@ -74,12 +74,29 @@
         {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
         <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
         {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
       </div>
-      {{if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
       {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
     </article>{{end}}
     </div>
-    {{if .DecidedMore}}<p class="request-note">{{.DecidedMore}}</p>{{end}}
+    {{if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content work-list">{{range .DecidedMore}}
+    <article class="strip decided-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div></details>{{end}}
   </section>{{end}}
   {{if .Mail}}<section class="inbox-mail" aria-labelledby="inbox-mail">
     <h2 class="request-group-head" id="inbox-mail">Mail for you</h2>

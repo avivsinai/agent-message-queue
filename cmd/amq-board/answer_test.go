@@ -27,7 +27,11 @@ type answerFixture struct {
 	model       board.Model
 	log         bytes.Buffer
 	key, opener string
-	run         func(...string) []byte
+	// projectDir is the scratch project directory the fixture runs its amq
+	// commands in; tests exec printed commands there instead of the
+	// package directory, which sits below a checkout with an .amqrc.
+	projectDir string
+	run        func(...string) []byte
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -40,6 +44,10 @@ func buildAnswerCLI(t *testing.T) string {
 }
 
 func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture {
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false)
+}
+
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -76,17 +84,18 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	f.run("session", "create", "owner")
 	f.run("session", "create", "source")
 	var sent struct{ ID string }
-	openerArgs := []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--thread", "publish", "--json"}
-	if os.Getenv("AMQ_BOARD_TEST_DECISION") != "" {
-		openerArgs = append(openerArgs, "--kind", "decision", "--body", "Went with Later", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","if_later":"move the date back"}}`)
+	var openerArgs []string
+	if decision {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
 	} else {
-		openerArgs = append(openerArgs, "--kind", "question", "--body", "When?", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`)
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
 	}
 	raw := f.run(openerArgs...)
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		t.Fatal(err)
 	}
 	f.opener = sent.ID
+	f.projectDir = dir
 	f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
@@ -127,8 +136,7 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 // decision record addressed to the owner.
 func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
 	t.Helper()
-	t.Setenv("AMQ_BOARD_TEST_DECISION", "1")
-	return newAnswerFixture(t, exe, "")
+	return newAnswerFixtureMode(t, exe, "", true)
 }
 
 func (f *answerFixture) request(body string) *http.Request {

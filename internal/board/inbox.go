@@ -3,6 +3,7 @@ package board
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -57,6 +58,17 @@ type DecidedRecord struct {
 	Decided  string   `json:"decided,omitempty"`
 	NotTaken []string `json:"not_taken,omitempty"`
 	Undo     string   `json:"undo,omitempty"`
+	// TaskRef is the context.task_ref of the record, when it names one: the
+	// task the decision is about, matched by exact equality.
+	TaskRef string `json:"task_ref,omitempty"`
+	// Replied marks a record the owner already answered: an owner reply whose
+	// refs name the record. It shows the reply in place of the overrule
+	// control, because the decision is no longer open.
+	Replied    string `json:"replied,omitempty"`
+	RepliedAge string `json:"replied_age,omitempty"`
+	// NoOverrule says why the row has no overrule command, in the same words
+	// a question without an answer command gives its reason.
+	NoOverrule string `json:"no_overrule,omitempty"`
 	// Overrule is one reply per option not taken that reverses the decision;
 	// it opens a todo the decider owes. Keeping the decision needs no action.
 	Overrule []Action `json:"overrule,omitempty"`
@@ -193,6 +205,9 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 			ID: key, Title: m.Subject, Summary: Sentence(m.Body), Since: created,
 			Decided: d.Decided, Undo: d.Undo,
 		}
+		if ref, ok, _ := format.ParseTaskRef(m.Context); ok {
+			rec.TaskRef = ref
+		}
 		if rec.Title == "" {
 			rec.Title = "decision by " + m.From
 		}
@@ -205,7 +220,13 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 				rec.NotTaken = append(rec.NotTaken, o.Label)
 			}
 		}
-		rec.Overrule = OverruleActions(m, rec.NotTaken, peers, sessionPaths)
+		if reply, ok := ownerReply(messages, m.ID, now); ok {
+			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
+		} else {
+			var reason string
+			rec.Overrule, reason = overruleActionsReasoned(m, rec.NotTaken, peers, sessionPaths)
+			rec.NoOverrule = reason
+		}
 		for _, a := range messageActions(m) {
 			read := a
 			rec.Read = &read
@@ -216,6 +237,75 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 		return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.ID, b.ID))
 	})
 	return out
+}
+
+// ownerReply finds the owner's answer to a record: a message from the owner
+// handle whose refs name the record. The evidence is that message, nothing
+// else; a later agent message never hides it.
+func ownerReply(messages map[string]Message, recordID string, now time.Time) (Message, bool) {
+	var best Message
+	found := false
+	for _, m := range messages {
+		if m.From != reservedHuman || !slices.Contains(m.Refs, recordID) {
+			continue
+		}
+		if !found || m.Created > best.Created {
+			best, found = m, true
+		}
+	}
+	return best, found
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	const max = 80
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max-1]) + "…"
+	}
+	return s
+}
+
+func mustTime(created string, now time.Time) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return now
+	}
+	return at
+}
+
+// overruleActionsReasoned is OverruleActions with the refusal reason: a row
+// without a command says why, the way a question without an answer command
+// does.
+func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, string) {
+	if len(notTaken) == 0 {
+		return nil, ""
+	}
+	if m.From == "" || m.Session == "" {
+		return nil, "the record's sender or session is unknown"
+	}
+	root := sessionPaths[m.Session]
+	if root == "" {
+		for _, c := range m.Copies {
+			if c.Session == m.Session && slices.Contains(c.Agents, reservedHuman) {
+				root = c.Root
+				break
+			}
+		}
+	}
+	d := Destination{Handle: m.From, Session: m.Session, Project: m.FromProject}
+	o := ObligationFacts{OpenerID: m.ID, Thread: m.Thread, OwnerSession: m.Session, Destination: &d}
+	plan, reason := questionPlan(&o, peers, root)
+	if reason != "" {
+		return nil, reason
+	}
+	out := make([]Action, 0, len(notTaken))
+	for _, label := range notTaken {
+		out = append(out, plan.copy("Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
+	}
+	return out, ""
 }
 
 // cardItem is a Needs you card as an owner item: a bead shows its show-bead

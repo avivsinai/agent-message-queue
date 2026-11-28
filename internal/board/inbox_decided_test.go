@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,113 @@ func TestInboxDecidedOnlyListsRecordsForTheOwner(t *testing.T) {
 	m := s.Project(DefaultConfig(), requestNow, "test")
 	if len(m.Inbox.Decided) != 1 || m.Inbox.Decided[0].ID != "/base#for-user" {
 		t.Fatalf("decided = %+v, want only the record addressed to the owner", m.Inbox.Decided)
+	}
+}
+
+// After the owner replies to a record, the row shows the reply in place of
+// the overrule control: the evidence is the reply message (from the owner,
+// refs the record), nothing else. A later agent message never hides it.
+func TestInboxDecidedRowShowsOwnerReplyInsteadOfOverrule(t *testing.T) {
+	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
+		t.Fatal(err)
+	}
+	reply := requestMessage("rep", "todo", "p2p/lead__user", reservedHuman, []string{"lead"}, "s1", requestNow.Add(-time.Hour), "rec")
+	reply.Body = "Go back to B please\nand mind the cache"
+	later := requestMessage("late", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-30*time.Minute), "rec")
+	m := requestSnapshot(record, reply, later).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Decided) != 1 {
+		t.Fatalf("decided records = %d, want 1", len(m.Inbox.Decided))
+	}
+	rec := m.Inbox.Decided[0]
+	if rec.Replied == "" {
+		t.Fatalf("record without the owner reply: %+v", rec)
+	}
+	if rec.Replied != "Go back to B please" || rec.RepliedAge == "" {
+		t.Fatalf("replied = %q age = %q, want the first line shortened and its age", rec.Replied, rec.RepliedAge)
+	}
+	if len(rec.Overrule) != 0 {
+		t.Fatalf("a replied record still offers overrule: %+v", rec.Overrule)
+	}
+	var text strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	out := text.String()
+	if !strings.Contains(out, "You replied") || !strings.Contains(out, "Go back to B please") {
+		t.Errorf("text lacks the replied line:\n%s", out)
+	}
+	if strings.Contains(out, "Copy overrule:") {
+		t.Errorf("text still offers an overrule:\n%s", out)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if !strings.Contains(html, "You replied") || strings.Contains(html, "Copy overrule:") {
+		t.Errorf("page reply handling wrong")
+	}
+}
+
+// A record with no overrule route says why, the way a question without an
+// answer command does: here the sender's project is not a configured peer.
+func TestInboxDecidedRowNamesWhyNoOverrule(t *testing.T) {
+	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	record.FromProject = "other-project"
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(record).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Decided) != 1 {
+		t.Fatalf("decided records = %d, want 1", len(m.Inbox.Decided))
+	}
+	rec := m.Inbox.Decided[0]
+	if rec.NoOverrule == "" {
+		t.Fatalf("no_overrule = %q, want the route's reason", rec.NoOverrule)
+	}
+	var text strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "no overrule command: "+rec.NoOverrule) {
+		t.Errorf("text lacks the reason:\n%s", text.String())
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), "No overrule command: "+strings.ReplaceAll(rec.NoOverrule, "'", "&#39;")) {
+		t.Errorf("page lacks the reason")
+	}
+}
+
+// The page holds every row of the window: the newest ten are open, the rest
+// sit in one closed disclosure, and a template render executes all of them.
+func TestHTMLInboxDecidedDisclosureHoldsRemainingRows(t *testing.T) {
+	var messages []Message
+	for i := 0; i < 13; i++ {
+		rec := requestMessage(fmt.Sprintf("rec%d", i), "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Duration(2+i)*time.Hour))
+		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &rec.Context); err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, rec)
+	}
+	m := requestSnapshot(messages...).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Decided) != 13 {
+		t.Fatalf("decided records = %d, want 13", len(m.Inbox.Decided))
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if !strings.Contains(html, "Show 3 more") {
+		t.Error("page lacks the Show 3 more disclosure")
+	}
+	for i := 0; i < 13; i++ {
+		if !strings.Contains(html, fmt.Sprintf("subject rec%d", i)) {
+			t.Errorf("page lacks row rec%d", i)
+		}
 	}
 }

@@ -12,13 +12,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -1603,29 +1601,8 @@ func messageActions(message Message) []Action {
 // the record's thread, referencing the record; kind todo makes the decider
 // owe the reversal. Keeping the decision needs no action.
 func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) []Action {
-	if len(notTaken) == 0 || m.From == "" || m.Session == "" {
-		return nil
-	}
-	root := sessionPaths[m.Session]
-	if root == "" {
-		for _, c := range m.Copies {
-			if c.Session == m.Session && slices.Contains(c.Agents, reservedHuman) {
-				root = c.Root
-				break
-			}
-		}
-	}
-	d := Destination{Handle: m.From, Session: m.Session, Project: m.FromProject}
-	o := ObligationFacts{OpenerID: m.ID, Thread: m.Thread, OwnerSession: m.Session, Destination: &d}
-	plan, reason := questionPlan(&o, peers, root)
-	if reason != "" {
-		return nil
-	}
-	out := make([]Action, 0, len(notTaken))
-	for _, label := range notTaken {
-		out = append(out, plan.copy("Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
-	}
-	return out
+	actions, _ := overruleActionsReasoned(m, notTaken, peers, sessionPaths)
+	return actions
 }
 
 // MessageFromEntry preserves the complete exported source facts. Root/session

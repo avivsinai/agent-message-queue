@@ -926,11 +926,7 @@ func parseContext(raw string) (map[string]any, error) {
 		data = []byte(raw)
 	}
 
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("parse context JSON: %w", err)
-	}
-	return result, nil
+	return format.ParseContextStrict(data)
 }
 
 // validateDecisionContext checks context.decision and context.task_ref by
