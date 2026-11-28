@@ -143,12 +143,17 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 }
 
 type pageFloor struct {
-	Counts           []pageCount
-	Summary, Dormant string
-	Problems         []pageProblem
-	Coverage         pageGaps
-	DormantBy        []string
-	Sessions         []pageFloorSession
+	Counts   []pageCount
+	Summary  string
+	Dormant  string
+	Problems []pageProblem
+	// ProblemsNote carries the not-known line when the problems cannot be
+	// read off this model (a stale snapshot, a refused check); empty when
+	// the rows above are the whole truth.
+	ProblemsNote string
+	Coverage     pageGaps
+	DormantBy    []string
+	Sessions     []pageFloorSession
 	// Agents folds the old Agents view in: the sessions with wake and
 	// presence observations, then the quiet ones under one disclosure.
 	Roster      []pageSession
@@ -203,7 +208,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for _, d := range m.Dormant {
 		f.DormantBy = append(f.DormantBy, clean(d.Session)+": "+strconv.Itoa(d.Count))
 	}
-	for _, p := range floorProblems(m, now) {
+	for _, p := range floorProblems(m, now, &f.ProblemsNote) {
 		f.Problems = append(f.Problems, pageProblem{
 			Kind: string(p.Kind), KindLabel: problemLabel(p.Kind), Text: clean(p.Text),
 			SeatID: seatPlateID(m, p),

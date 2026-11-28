@@ -163,15 +163,6 @@ type pageTask struct {
 	Historical bool   `json:"historical"`
 }
 
-// healthLine words the masthead's fleet-health field. A stale snapshot
-// claims no health; the stale alert says why.
-func healthLine(m Model, now time.Time) string {
-	if m.Stale {
-		return ""
-	}
-	return HealthLine(m, now)
-}
-
 func staleText(m Model) string {
 	if !m.Stale {
 		return ""
@@ -369,7 +360,7 @@ func buildPage(m Model, regenerate string) pageData {
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
 		Project:         clean(project),
-		Health:          healthLine(m, now),
+		Health:          HealthLine(m, now),
 		Generated:       published.Format(time.RFC3339),
 		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
 		Sessions:        pluralize(len(m.Sessions), "session"),

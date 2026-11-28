@@ -455,6 +455,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 // harness, why, current work, inbox, self-report, and limit; then the
 // dormant mailboxes.
 func writeFloor(b *strings.Builder, m Model, now time.Time) {
+	var problemsNote string
 	if m.Stations == nil {
 		return
 	}
@@ -463,11 +464,13 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
-	if problems := floorProblems(m, now); len(problems) > 0 {
+	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
 		b.WriteString("  problems:\n")
 		for _, p := range problems {
 			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
 		}
+	} else if problemsNote != "" {
+		b.WriteString("  " + problemsNote + "\n")
 	}
 	cards := m.FlowCards()
 	session := ""

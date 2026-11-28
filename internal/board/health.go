@@ -2,24 +2,24 @@ package board
 
 import (
 	"strconv"
+	"strings"
 	"time"
 )
 
 // One function gives the problem rows to amq-board check, the Floor's
 // problem list and the health line's count. No face words the problems a
-// second time. A stale snapshot claims no health; the stale alert says why.
+// second time. A stale snapshot, or any model Check refuses, leaves the
+// problems NOT KNOWN: the caller says so instead of claiming health.
 func healthProblems(m Model, now time.Time) ([]Problem, error) {
 	if m.Stale {
-		return nil, nil
+		return nil, CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt)
 	}
 	return Check(m, m.Config, now)
 }
 
-// HealthLine words the masthead's health field.
+// HealthLine words the masthead's health field. Empty when the problems
+// are not known: a stale snapshot or a refused check claims no health.
 func HealthLine(m Model, now time.Time) string {
-	if m.Stale {
-		return ""
-	}
 	problems, err := healthProblems(m, now)
 	if err != nil {
 		return ""
@@ -32,6 +32,30 @@ func HealthLine(m Model, now time.Time) string {
 	default:
 		return "Fleet: " + strconv.Itoa(len(problems)) + " problems"
 	}
+}
+
+// floorProblems lists the problems for the Floor's rows through the one
+// function. When the problems are not known (a stale snapshot, a refused
+// check) it returns no rows and writes one muted note into note, so the
+// Floor never claims "No problems." from data it cannot read.
+func floorProblems(m Model, now time.Time, note *string) []Problem {
+	problems, err := healthProblems(m, now)
+	if err != nil {
+		if note != nil {
+			*note = "Problems are not known: " + shortCheckReason(err) + "."
+		}
+		return nil
+	}
+	return problems
+}
+
+// shortCheckReason reduces a check refusal to one clause for the Floor line.
+func shortCheckReason(err error) string {
+	msg := strings.TrimSuffix(err.Error(), ".")
+	if msg == "" {
+		return "the check refused this snapshot"
+	}
+	return msg
 }
 
 // problemLabel names a kind in two words or fewer.
@@ -59,13 +83,6 @@ func problemLabel(k ProblemKind) string {
 		return "Missing options"
 	}
 	return string(k)
-}
-
-// floorProblems lists the problems for the Floor's rows and the health
-// line, through the one function.
-func floorProblems(m Model, now time.Time) []Problem {
-	problems, _ := healthProblems(m, now)
-	return problems
 }
 
 // seatPlateID returns the DOM id of a problem seat's plate, "" when the
