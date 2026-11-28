@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -175,7 +174,7 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 				labels = append(labels, o.Label)
 			}
 		} else if why != "" {
-			it.NoAnswer = "its decision block is not valid: " + why + ". Answer in the thread."
+			it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
 		}
 		notValid := it.NoAnswer != ""
 		if a.answer != nil {
@@ -291,20 +290,9 @@ func readDecision(m Message) (d format.Decision, ok bool, why string) {
 		Timers:   m.ReplyBy != "" || m.NewsBy != "",
 	}
 	if err := d.CheckEnvelope(envelope); err != nil {
-		return format.Decision{}, false, sentenceFromError(err.Error())
+		return format.Decision{}, false, err.Error()
 	}
 	return d, true, ""
-}
-
-// sentenceFromError lower-cases the leading code letter of a refusal so it
-// reads as one sentence after "Its decision block is not valid: ".
-func sentenceFromError(s string) string {
-	if s == "" {
-		return s
-	}
-	r := []rune(s)
-	r[0] = unicode.ToLower(r[0])
-	return string(r)
 }
 
 // decidedRecords collects the decision records inside the window, newest

@@ -202,7 +202,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			answered = true
 		}
 		if it.NoAnswer != "" {
-			fmt.Fprintf(b, "    no answer command: %s\n", clean(it.NoAnswer))
+			fmt.Fprintf(b, "    %s\n", clean(it.NoAnswer))
 		}
 		if !answered && it.Read != nil {
 			fmt.Fprintf(b, "    read: %s\n", it.Read.Command)

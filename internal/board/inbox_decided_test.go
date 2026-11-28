@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // A decision record (a message of kind decision whose context.decision
@@ -282,5 +284,33 @@ func TestInboxNotValidDecisionKeepsItemWithoutOptions(t *testing.T) {
 	}
 	if !strings.Contains(text.String(), "not valid") || !strings.Contains(text.String(), "Answer in the thread") {
 		t.Errorf("text lacks the not-valid line:\n%s", text.String())
+	}
+}
+
+// The not-valid sentence is one builder's words on every face: the text
+// view prints it with no prefix, the page prints it as it is.
+func TestNotValidSentenceIsOneLineOnBothFaces(t *testing.T) {
+	ask := requestMessage("ask-nv", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A","summary":5}],"blocking":true}}`), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %d, want 1", len(m.Inbox.Items))
+	}
+	it := m.Inbox.Items[0]
+	want := format.DecisionNotValidSentence("decision", "context.decision.options[0].summary: want text, got another type")
+	if it.NoAnswer != want {
+		t.Fatalf("no answer = %q, want the one sentence %q", it.NoAnswer, want)
+	}
+	var text strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), want) {
+		t.Errorf("text lacks the one sentence:\n%s", text.String())
+	}
+	if strings.Contains(text.String(), "no answer command:") {
+		t.Errorf("text still prefixes the sentence:\n%s", text.String())
 	}
 }

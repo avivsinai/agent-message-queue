@@ -377,8 +377,18 @@ func firstDuplicateInArray(dec *json.Decoder, prefix string) string {
 	return ""
 }
 
+// DecisionNotValidSentence is the one sentence every face prints for a
+// request whose decision block breaks the contract: the path, the reason,
+// and where the owner answers. The board's text view and page print it
+// with no prefix, so both faces carry the same words by construction.
+func DecisionNotValidSentence(path, reason string) string {
+	return "Its decision block is not valid (" + path + ": " + reason + "). Answer in the thread."
+}
+
 // ContextKeyRepeatsSentence is the one sentence every face prints for a
 // message whose raw context repeated a key. The CLI's read, drain and
+// thread call it, and the board's ask pages call ContextKeyRepeats, so
+// both faces carry the same words by construction. The CLI's read, drain and
 // thread call it, and the board's ask pages call ContextKeyRepeats, so
 // both faces carry the same words by construction.
 func ContextKeyRepeatsSentence(path string) string {
