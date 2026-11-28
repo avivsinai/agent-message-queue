@@ -299,8 +299,3 @@ func withBeadStatus(t *testing.T, id, status string) string {
 	return string(out)
 }
 
-func trailerBoardEdit(t *testing.T, r fakeRunner) map[string]board.Card {
-	t.Helper()
-	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
-	return cardsByRef(m)
-}
