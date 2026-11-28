@@ -949,7 +949,17 @@ func (c *coopExecRun) execAgent() error {
 	codexMarker, codexHold, codexDecided, embeddedOnly := launchDecision.marker, launchDecision.hold, launchDecision.decided, launchDecision.embeddedOnly
 	named.daemonless = embeddedOnly
 	var startNamer func(root, handle string)
-	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.agentArgs, namedLabel, execStart, recordIdentity)
+	createdChatID := ""
+	if launch.ProviderForExecutable(c.binaryPath) == launch.CursorProvider && !cursorArgsSelectChat(c.agentArgs) {
+		id, created, reason := cursorCreateChatForNaming(c.binaryPath, env, wd, c.agentArgs)
+		if created {
+			createdChatID = id
+			c.agentArgs = append([]string{"--resume", id}, c.agentArgs...)
+		} else if reason != "" {
+			_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(reason))
+		}
+	}
+	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.agentArgs, namedLabel, execStart, recordIdentity, createdChatID)
 	if err != nil {
 		return err
 	}

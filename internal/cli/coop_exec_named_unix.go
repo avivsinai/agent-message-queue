@@ -34,11 +34,11 @@ func openCoopNamedTTY() (*os.File, error) {
 
 func coopNamedStartupSleep(delay time.Duration) { time.Sleep(delay) }
 
-var startCoopNamedTUIInjector = func(name, cmdName, root, handle string, execStart time.Time) error {
-	return startCoopNamedTUIInjectorProcess(name, cmdName, root, handle, execStart)
+var startCoopNamedTUIInjector = func(name, cmdName, root, handle string, execStart time.Time, createdChatID string) error {
+	return startCoopNamedTUIInjectorProcess(name, cmdName, root, handle, execStart, createdChatID)
 }
 
-func startCoopNamedTUIInjectorProcess(name, cmdName, root, handle string, execStart time.Time) error {
+func startCoopNamedTUIInjectorProcess(name, cmdName, root, handle string, execStart time.Time, createdChatID string) error {
 	amqExecutable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve amq executable for coop named inject: %w", err)
@@ -57,6 +57,9 @@ func startCoopNamedTUIInjectorProcess(name, cmdName, root, handle string, execSt
 		"--exec-start-ns", strconv.FormatInt(execStart.UnixNano(), 10),
 		"--root", root,
 		"--me", handle,
+	}
+	if createdChatID != "" {
+		args = append(args, "--created-chat-id", createdChatID)
 	}
 	if launch.ProviderForExecutable(cmdName) == launch.CodexProvider {
 		target, err := captureCodexNamingTarget(cmdName)
@@ -106,6 +109,7 @@ func runCoopNamedInject(args []string) error {
 	meFlag := fs.String("me", "", "Agent handle whose dialog marker holds the typed command")
 	rootFlag := fs.String("root", "", "Queue root of that agent")
 	binaryFlag := fs.String("binary", "", "Spawned CLI binary basename")
+	createdChatIDFlag := fs.String("created-chat-id", "", "Internal chat id coop exec created for this launch")
 	delayFlag := fs.Duration("startup-delay", coopNamedTUIStartupDelay, "Delay before terminal injection")
 	execStartFlag := fs.Int64("exec-start-ns", 0, "Internal coop exec start timestamp")
 	parentPIDFlag := fs.Int("parent-pid", os.Getppid(), "Internal spawned CLI PID")
@@ -178,6 +182,13 @@ func runCoopNamedInject(args []string) error {
 		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, "unsupported store"))
 		return nil
 	}
+	var createdChatID string
+	if id := strings.TrimSpace(*createdChatIDFlag); id != "" {
+		if binaryBase != launch.CursorProvider {
+			return UsageError("--created-chat-id is a Cursor launch argument")
+		}
+		createdChatID = id
+	}
 	// The typed command and its Enter would answer an open dialog, so it
 	// waits for the dialog marker exactly as the doorbell does.
 	root, handle := strings.TrimSpace(*rootFlag), strings.TrimSpace(*meFlag)
@@ -196,7 +207,7 @@ func runCoopNamedInject(args []string) error {
 		}
 		return waitCoopNamedInputFree(root, handle, facts.Name, 0, 0)
 	}
-	if err := runCoopNamedTUI(reader, name, binaryBase, cwd, execStart, inputFree); err != nil {
+	if err := runCoopNamedTUI(reader, name, binaryBase, cwd, execStart, inputFree, createdChatID); err != nil {
 		_ = writeStderr("warning: coop named inject: %v\n", err)
 	}
 	return nil
@@ -246,11 +257,22 @@ func validateCoopNamedSessionLabel(name string) error {
 	}
 }
 
-func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, cwd string, execStart time.Time, inputFree func() bool) error {
-	candidate, err := reader.locate(cwd, execStart)
-	if err != nil {
-		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
-		return nil
+func runCoopNamedTUI(reader coopNamedStoreReader, name, binaryBase, cwd string, execStart time.Time, inputFree func() bool, createdChatID string) error {
+	var candidate coopNamedStoreCandidate
+	if createdChatID != "" {
+		found, ok := cursorWaitForCreatedChat(createdChatID)
+		if !ok {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, cursorCreatedChatNotFoundWarning(createdChatID)))
+			return nil
+		}
+		candidate = found
+	} else {
+		found, err := reader.locate(cwd, execStart)
+		if err != nil {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binaryBase, err.Error()))
+			return nil
+		}
+		candidate = found
 	}
 	if strings.TrimSpace(candidate.name) != "" {
 		return nil

@@ -21,11 +21,14 @@ import (
 const (
 	coopNamedStoreClockSlack     = 2 * time.Second
 	coopNamedTUIReadbackInterval = 500 * time.Millisecond
+	cursorCreatedChatWaitTimeout = 30 * time.Second
 )
 
 var (
 	coopNamedTUIReadbackTimeout = 5 * time.Second
 	coopNamedReadbackSleep      = time.Sleep
+	// Injectable so no test waits in real time.
+	cursorCreatedChatWaitPolls = 60
 )
 
 type coopNamedStoreCandidate struct {
@@ -151,6 +154,34 @@ func (cursorNamedStoreReader) readName(candidate coopNamedStoreCandidate) (strin
 		return "", fmt.Errorf("decode Cursor metadata %q: %w", candidate.storePath, err)
 	}
 	return meta.Title, nil
+}
+
+// cursorWaitForCreatedChat waits for exactly <store>/*/<id>/meta.json — the
+// record the CLI itself writes when it opens the chat coop exec created —
+// polling every coopNamedTUIReadbackInterval for at most 30 s. One glob on
+// the id: no walk of other chats, and the record's cwd is not compared, the
+// id is the binding.
+func cursorWaitForCreatedChat(id string) (coopNamedStoreCandidate, bool) {
+	root, err := cursorNamedStoreRoot()
+	if err != nil {
+		return coopNamedStoreCandidate{}, false
+	}
+	for poll := 0; poll < cursorCreatedChatWaitPolls; poll++ {
+		metaPath, ok := cursorCreatedChatMetaPath(root, id)
+		if ok {
+			return coopNamedStoreCandidate{storePath: metaPath}, true
+		}
+		coopNamedReadbackSleep(coopNamedTUIReadbackInterval)
+	}
+	return coopNamedStoreCandidate{}, false
+}
+
+func cursorCreatedChatMetaPath(root, id string) (string, bool) {
+	matches, err := filepath.Glob(filepath.Join(root, "*", id, "meta.json"))
+	if err != nil || len(matches) != 1 {
+		return "", false
+	}
+	return matches[0], true
 }
 
 func cursorChatCreationTime(metaPath string, meta cursorChatMeta) (time.Time, bool, error) {

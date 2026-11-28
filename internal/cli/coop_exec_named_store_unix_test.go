@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -97,7 +98,7 @@ func TestRunCoopNamedTUISkipsNamedStoreAndConfirmsReadback(t *testing.T) {
 		return nil
 	}
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "feature/codex", "codex", "/tmp/project", time.Now(), nil)
+		return runCoopNamedTUI(reader, "feature/codex", "codex", "/tmp/project", time.Now(), nil, "")
 	})
 	if err != nil || injections != 0 || stderr != "" {
 		t.Fatalf("named store skip: err=%v injections=%d stderr=%q", err, injections, stderr)
@@ -107,7 +108,7 @@ func TestRunCoopNamedTUISkipsNamedStoreAndConfirmsReadback(t *testing.T) {
 	coopNamedTUIReadbackTimeout = time.Second
 	coopNamedReadbackSleep = func(time.Duration) {}
 	_, stderr, err = captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "feature/codex", "codex", "/tmp/project", time.Now(), nil)
+		return runCoopNamedTUI(reader, "feature/codex", "codex", "/tmp/project", time.Now(), nil, "")
 	})
 	if err != nil || injections != 1 || !strings.Contains(stderr, "named feature/codex") {
 		t.Fatalf("readback success: err=%v injections=%d stderr=%q", err, injections, stderr)
@@ -251,7 +252,7 @@ func TestRunCoopNamedTUIDoesNotAdoptLateConcurrentCursorChat(t *testing.T) {
 		return nil
 	}
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", cwd, start, nil)
+		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", cwd, start, nil, "")
 	})
 	if err != nil || reader.lookups != 1 || !strings.Contains(stderr, "no new Cursor chat store candidate") {
 		t.Fatalf("named lookup: err=%v lookups=%d stderr=%q; want one scan and a manual reminder", err, reader.lookups, stderr)
@@ -271,9 +272,81 @@ func TestRunCoopNamedTUIRefusesConcurrentCursorChatsInConfiguredStore(t *testing
 		return nil
 	}
 	_, stderr, err := captureEnvOutput(t, func() error {
-		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", cwd, start, nil)
+		return runCoopNamedTUI(cursorNamedStoreReader{}, "session1/cursor", "cursor-agent", cwd, start, nil, "")
 	})
 	if err != nil || !strings.Contains(stderr, "2 new Cursor chat store candidates are ambiguous") {
 		t.Fatalf("named lookup: err=%v stderr=%q; want ambiguity and a manual reminder", err, stderr)
+	}
+}
+
+// The observed defect (umee): a Cursor chat record can appear after the
+// sidecar's single scan, so a seat launched with no candidate was never
+// named. When coop exec created the chat itself, the CLI's own --resume
+// writes the record for that exact id on a later poll, and the name is
+// typed onto that file.
+func TestRunCoopNamedTUIWithCreatedChatIDWaitsForTheRecordToAppear(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CURSOR_CONFIG_DIR", config)
+	id := "b1dec7c2-b20d-47e7-81ee-5ae3142b62ee"
+	path := filepath.Join(config, "chats", "workspace", id, "meta.json")
+
+	oldInject, oldSleep, oldPolls, oldTimeout := coopNamedTTYInject, coopNamedReadbackSleep, cursorCreatedChatWaitPolls, coopNamedTUIReadbackTimeout
+	t.Cleanup(func() {
+		coopNamedTTYInject, coopNamedReadbackSleep, cursorCreatedChatWaitPolls, coopNamedTUIReadbackTimeout = oldInject, oldSleep, oldPolls, oldTimeout
+	})
+	coopNamedReadbackSleep = func(time.Duration) {}
+	coopNamedTUIReadbackTimeout = time.Second
+	cursorCreatedChatWaitPolls = 10
+	injected := false
+	coopNamedTTYInject = func(string, string, func() bool) error {
+		injected = true
+		return nil
+	}
+	// The record appears on the third poll, as the CLI's own startup writes it.
+	polls := 0
+	coopNamedReadbackSleep = func(time.Duration) {
+		polls++
+		if polls == 2 {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := os.WriteFile(path, []byte(`{"schemaVersion":1,"hasConversation":false,"title":"session1/cursor"}`), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	reader := &fakeCoopNamedStoreReader{names: []string{"", "session1/cursor"}}
+	reader.locateErr = errors.New("the scan path must not run when an id is held")
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return runCoopNamedTUI(reader, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+	})
+	if err != nil || !injected || !strings.Contains(stderr, "named session1/cursor") {
+		t.Fatalf("created-chat wait: err=%v injected=%v stderr=%q", err, injected, stderr)
+	}
+}
+
+func TestRunCoopNamedTUIWithCreatedChatIDWarnsWhenTheRecordNeverAppears(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CURSOR_CONFIG_DIR", config)
+	id := "ea097e7b-a45a-4cc1-b6f6-3c6417234b7a"
+
+	oldInject, oldSleep, oldPolls := coopNamedTTYInject, coopNamedReadbackSleep, cursorCreatedChatWaitPolls
+	t.Cleanup(func() {
+		coopNamedTTYInject, coopNamedReadbackSleep, cursorCreatedChatWaitPolls = oldInject, oldSleep, oldPolls
+	})
+	coopNamedReadbackSleep = func(time.Duration) {}
+	cursorCreatedChatWaitPolls = 3
+	coopNamedTTYInject = func(string, string, func() bool) error {
+		t.Fatal("typed although the chat record never appeared")
+		return nil
+	}
+
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return runCoopNamedTUI(&fakeCoopNamedStoreReader{}, "session1/cursor", "cursor-agent", "/tmp/project", time.Now(), nil, id)
+	})
+	if err != nil || !strings.Contains(stderr, "Cursor did not open chat "+id+" (is a workspace trust prompt open?)") {
+		t.Fatalf("never-appears: err=%v stderr=%q", err, stderr)
 	}
 }
