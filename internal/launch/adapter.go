@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -29,7 +30,7 @@ const (
 )
 
 // mintSessionID derives a provider-scoped session ID from the launch nonce and its
-// handle as an RFC 9562 version 8 UUID. It is stable for one launch
+// validated lowercase handle as an RFC 9562 version 8 UUID. It is stable for one launch
 // generation, so a recovered launch plans the same ID.
 func mintSessionID(provider, nonce, handle string) string {
 	sum := sha256.Sum256([]byte("amq-" + provider + "-session\x00" + nonce + "\x00" + handle))
@@ -451,6 +452,9 @@ func ValidateAdapterCapabilities(adapter HarnessAdapter, capabilities AdapterCap
 }
 
 func validatePlanRequest(request PlanRequest, executable, provider string, envRules map[string]valueRule, argRules map[string]argumentRule, bypassAllowed map[string]struct{}) (string, error) {
+	if err := fsq.ValidateHandle(request.Handle); err != nil {
+		return "", err
+	}
 	if !validUUID(request.LaunchNonce) {
 		return "", fmt.Errorf("launch nonce must be a UUID")
 	}

@@ -146,7 +146,7 @@ func checkLegacyClaudeConversation(root *fsq.DeliveryRoot, record ConversationRe
 			return fmt.Errorf("verify legacy Claude conversation ownership: %w", err)
 		}
 		if other.State == CaptureReady && other.Identity == record.Identity {
-			return exitcode.ActionRequiredError("Claude seats %s and %s share conversation %s; resolve the saved identities before launch", record.Handle, handle, record.Identity.ID)
+			return exitcode.ActionRequiredError("Claude seats %s and %s share conversation %s; run amq launch --fresh to start new conversations", record.Handle, handle, record.Identity.ID)
 		}
 	}
 	return nil

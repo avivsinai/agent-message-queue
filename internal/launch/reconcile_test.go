@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -613,8 +614,8 @@ func TestReconcileMintStaysPendingUntilAcknowledgedThenResumesExactIdentity(t *t
 	}
 }
 
-// Two Claude seats used the shared launch nonce as their session ID (agent-message-queue-3x9b).
-func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
+func twoClaudeSeats(t *testing.T) ReconcileRequest {
+	t.Helper()
 	req := reconcileFixture(t, &reconcileBackend{name: "managed", inspect: InspectAbsent})
 	_, exe := testExecutable(t, "claude")
 	adapter := NewClaudeAdapter(exe)
@@ -626,6 +627,12 @@ func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
 	for _, handle := range []string{"lead", "ops"} {
 		req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: handle, Adapter: exe, Command: []string{exe}, ResumePolicy: ResumeEnabled})
 	}
+	return req
+}
+
+// Two Claude seats used the shared launch nonce as their session ID (agent-message-queue-3x9b).
+func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
+	req := twoClaudeSeats(t)
 	result, err := Reconcile(req)
 	if err != nil || result.Plan == nil || len(result.Plan.Agents) != 2 {
 		t.Fatalf("fresh plan: %+v, %v", result, err)
@@ -658,6 +665,45 @@ func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
 		if err != nil || record.Identity.ID != id || record.State != CaptureReady {
 			t.Fatalf("conversation for %s: %+v, %v", seat.Handle, record, err)
 		}
+	}
+}
+
+// A shared legacy Claude ID also blocked an explicit fresh start (3x9b review).
+func TestReconcileFreshReplacesSharedClaudeConversations(t *testing.T) {
+	req := twoClaudeSeats(t)
+	for _, cfg := range req.Config.Agents {
+		rec := ConversationRecord{
+			Version: ConversationVersion, Handle: cfg.Handle, State: CaptureReady, LaunchNonce: testLaunchNonce,
+			Identity: ConversationIdentity{Provider: ClaudeProvider, ID: testLaunchNonce},
+			ExecutionEvidence: &ConversationExecutionEvidence{Backend: "managed", Profile: "managed/test/v1",
+				Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: testLaunchNonce},
+		}
+		writeReconcileConversation(t, req, rec)
+		// Keep the old inode accessible after the active record is atomically replaced.
+		path := filepath.Join(req.Root.Base(), conversationDir, cfg.Handle+".json")
+		link := filepath.Join(t.TempDir(), "old.json")
+		if err := os.Link(path, link); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			after, err := os.ReadFile(link)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Errorf("old record for %s changed: %v", cfg.Handle, err)
+			}
+		})
+	}
+	req.Fresh = true
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 0 || result.Plan == nil || len(result.Plan.Agents) != 2 {
+		t.Fatalf("fresh launch with shared saved ID: agents=%+v err=%v", result.Agents, err)
+	}
+	first, second := result.Plan.Agents[0], result.Plan.Agents[1]
+	if first.ConversationID == testLaunchNonce || second.ConversationID == testLaunchNonce || first.ConversationID == second.ConversationID {
+		t.Fatalf("fresh IDs = %s, %s", first.ConversationID, second.ConversationID)
 	}
 }
 

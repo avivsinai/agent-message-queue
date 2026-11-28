@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 type ClaudeAdapter struct {
@@ -298,7 +300,7 @@ func (ticket *ExecutionTicket) IsFreshClaudeLaunch() bool {
 		case DynamicArgLaunchNonce:
 			return ticket.ConversationID == ticket.LaunchNonce
 		case DynamicArgConversationID:
-			return ticket.Handle != "" && ticket.ConversationID == mintSessionID(ClaudeProvider, ticket.LaunchNonce, ticket.Handle)
+			return fsq.ValidateHandle(ticket.Handle) == nil && ticket.ConversationID == mintSessionID(ClaudeProvider, ticket.LaunchNonce, ticket.Handle)
 		}
 	}
 	return false

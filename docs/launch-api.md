@@ -303,6 +303,11 @@ The registered launcher backends are `commands`, `tmux`, `cmux`, and
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 
+## After upgrading a Claude launch plan
+
+After upgrade, each saved Claude launch plan needs confirmation once more, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until someone confirms it.
+Prepare an older plan again before applying it because the `--prepare --json` placeholder for a fresh Claude seat’s `--session-id` is now `${conversation_id}`.
+
 ## Prepare and Apply
 
 Prepare is read-only. It returns the exact subject schema, subject, plan, and
