@@ -968,3 +968,89 @@ func TestWakeStartupHoldNamesCursorRelease(t *testing.T) {
 		t.Fatalf("cursor startup hold = %#v", hold)
 	}
 }
+
+// The startup-hold review found the sender was told to drain another seat,
+// and the reported opening time could disagree with the wake's clock.
+func TestLocalSenderSeesHeldStartup(t *testing.T) {
+	root := initFollowUpRootForTest(t)
+	t.Setenv("HOME", t.TempDir())
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installCursorDialogHook(bin, false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	start := now.Add(-12 * time.Minute).UTC().Truncate(time.Second)
+	wantWarning := "bob has not reported that it started (12 min); no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me bob"
+	path := filepath.Join(fsq.AgentBase(root, "bob"), wakeDialogFileName)
+	if err := os.WriteFile(path, []byte(`{"schema":1,"event":"Startup","harness":"cursor","cwd":"/work","opened_at":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, start, start); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("wake check", func(t *testing.T) {
+		line, err := captureStdout(t, func() error {
+			return runWakeCheck([]string{"--root", root, "--me", "bob", "--json"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result wakeCheckResult
+		if err := json.Unmarshal([]byte(line), &result); err != nil {
+			t.Fatal(err)
+		}
+		hold := result.StartupHold
+		if hold == nil || hold.OpenedAt != start.Format(time.RFC3339) ||
+			!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness cursor") ||
+			!strings.Contains(hold.Remedy, "amq drain --me bob --for-turn") {
+			t.Fatalf("owner startup diagnostic = %+v", hold)
+		}
+	})
+	// A Claude hook can promote the single-file Startup marker to legacy.json
+	// while it adds a separate permission entry. Its age and meaning survive.
+	if err := runWakeDialog([]string{"--root", root, "--me", "bob", "open"}, strings.NewReader(`{"hook_event_name":"PermissionRequest","session_id":"abc","tool_name":"Read"}`)); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("promoted marker", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(path, wakeDialogLegacyEntry)); err != nil {
+			t.Fatal(err)
+		}
+		out, err := captureStdout(t, func() error {
+			return runWakeCheck([]string{"--root", root, "--me", "bob"})
+		})
+		if err != nil || !strings.Contains(out, "bob has not reported that it started (12 min)") {
+			t.Fatalf("missing promoted Startup remedy: %v, %s", err, out)
+		}
+	})
+	t.Run("send", func(t *testing.T) {
+		out, err := captureStdout(t, func() error {
+			return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--body", "Please review", "--json"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent struct {
+			Held []string `json:"held"`
+		}
+		if err := json.Unmarshal([]byte(out), &sent); err != nil || len(sent.Held) != 1 || sent.Held[0] != wantWarning {
+			t.Fatalf("missing Startup warning: %s", out)
+		}
+		if msg := soleDeliveredMessage(t, root, "bob"); msg.Body != "Please review\n" {
+			t.Fatalf("delivered body = %q", msg.Body)
+		}
+	})
+	t.Run("follow-up", func(t *testing.T) {
+		timer := armFollowUpForTest(t, root, "alice", "bob", start, time.Minute)
+		if err := promoteFollowUpsAtPath(root, "alice", now); err != nil {
+			t.Fatal(err)
+		}
+		notice := soleDeliveredMessage(t, root, "alice")
+		if notice.Header.ID != timer.NoticeID || !strings.Contains(notice.Header.Subject, "bob has not reported that it started") ||
+			!strings.Contains(notice.Body, wantWarning) || strings.Contains(notice.Body, "amq drain --me bob") {
+			t.Fatalf("follow-up warning: %q, %q", notice.Header.Subject, notice.Body)
+		}
+	})
+}
