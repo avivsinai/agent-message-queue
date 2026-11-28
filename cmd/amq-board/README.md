@@ -18,6 +18,22 @@ amq-board classify --classifier NAME --next 8 --json  # export requests to label
 amq-board classify --file labels.json                 # import labels
 ```
 
+Use `--view NAME` or `--task ID` to read one part of the publication. Both
+accept `--json` and otherwise print text. Selectors are exclusive with each
+other, `--pane-json` and `--html`. Each JSON answer includes the publication
+time, freshness and project context of the full model.
+
+| Selector | Answer |
+| --- | --- |
+| `--view inbox` | Items that wait on the owner. |
+| `--view flow` | Stages and the cards each stage names. |
+| `--view floor` | Seats, their observed state, and dormant mailbox counts. |
+| `--view cost` | Fleet, model and seat usage at list prices. |
+| `--view requests` | Counts and coverage, with up to five recent requests per addressee. Unreplied requests come first, then newer requests. JSON rows include the message ID, subject, sender, recipients and dates. |
+| `--view sources` | Source status, observation times and coverage. |
+| `--view next` | Ranked actions and the cards they name. |
+| `--task ID` | The full card for an exact task ID or alias in current work or history. A consolidated ID reports its destination and appears in JSON as `redirected_from`. A missing task exits 3. |
+
 Views keep old publications readable as history. A publication past
 `liveness_window` or with no publication time starts text and HTML with the
 STALE sentence `Every number below is from then.` The specific publication age
