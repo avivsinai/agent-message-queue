@@ -278,3 +278,56 @@ func TestWindowPaceNamesALimitReachedBeforeItsReset(t *testing.T) {
 		}
 	}
 }
+
+// A partial snapshot said "at least" in the headline, every table cell and
+// every text row of the Cost view, and never explained itself. The
+// uncertainty is said once: "at least" in the headline sentence (text: the
+// fleet line), an "or more" mark per partial row, and one note naming the
+// lower bounds. F13 in the board design pass.
+func TestCostSaysItsUncertaintyOnce(t *testing.T) {
+	cost := 1.25
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	fleet := []Usage{
+		{Window: usage.Window5h, Fresh: 10, CostUSD: &cost, CostKind: usage.ListPrice, Partial: true},
+		{Window: usage.Window7d, Fresh: 20, CostUSD: &cost, CostKind: usage.ListPrice, Partial: true},
+	}
+	u := &UsageView{Fleet: fleet, FleetModels: []ModelUsage{{Model: "m", Harness: usage.Claude, Usage: fleet}}, Accounts: []AccountUsage{{
+		Key: "claude:~/.claude", Harness: usage.Claude, Partial: true,
+		Workers: []WorkerUsage{{Session: "s1", Handle: "w", Usage: fleet}},
+	}}}
+
+	page := buildCostPage(u, now)
+	if !strings.HasPrefix(page.Headline, "List-price equivalent: at least ") {
+		t.Fatalf("headline = %q, want it to say at least once", page.Headline)
+	}
+	if got := strings.Count(page.Headline, "at least"); got != 1 {
+		t.Fatalf("headline says at least %d times, want once: %q", got, page.Headline)
+	}
+	var lowerNote string
+	for _, n := range page.Notes {
+		if strings.Contains(n, "Lower bounds") {
+			lowerNote = n
+		}
+	}
+	if lowerNote == "" {
+		t.Fatalf("notes %v lack the one lower-bounds note", page.Notes)
+	}
+	for _, row := range append(append([]pageCostRow{}, page.Models...), page.Seats...) {
+		if !row.OrMore {
+			t.Fatalf("row %q is partial but has no or-more mark", row.Name)
+		}
+		if strings.Contains(row.Cost, "at least") {
+			t.Fatalf("cell %q says at least; the headline said it", row.Cost)
+		}
+	}
+
+	var b strings.Builder
+	writeCost(&b, u)
+	line := b.String()
+	if got := strings.Count(line, "at least"); got != 1 {
+		t.Fatalf("text cost block says at least %d times, want once:\n%s", got, line)
+	}
+	if !strings.Contains(line, "or more") {
+		t.Fatalf("text cost block lacks the row's or-more mark:\n%s", line)
+	}
+}
