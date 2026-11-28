@@ -193,6 +193,56 @@ func evidenceValue(it Item, field string) string {
 }
 
 // ciOf reads a pull request's checks rollup.
+// cardFacts names each forge member of a one-card group in Link order
+// (bead agent-message-queue-sfci ruling 2): a merged pull request is
+// "PR #1664 ● CI green", an open one carries its review or check words,
+// an issue is "Issue #1660". The tracker item is the card itself and
+// speaks in the title, so it never gets a fact line.
+func cardFacts(items []Item) []string {
+	facts := []string{}
+	for _, it := range items {
+		if it.Ref.Kind != RefForge {
+			continue
+		}
+		switch ForgeType(it) {
+		case ForgePullRequest:
+			facts = append(facts, factLine(it, "PR"))
+		case ForgeIssue:
+			facts = append(facts, factLine(it, "Issue"))
+		}
+	}
+	return facts
+}
+
+// factLine renders one forge member: the kind word, the number, and the
+// state words the item already carries.
+func factLine(it Item, kind string) string {
+	_, n, ok := strings.Cut(it.Ref.ID, "#")
+	if !ok {
+		return kind
+	}
+	line := kind + " #" + n
+	switch {
+	case it.State == StateDone:
+		line += " ● merged"
+	case evidenceValue(it, "reviewDecision") == "APPROVED":
+		line += " ● approved"
+	case evidenceValue(it, "reviewDecision") == "CHANGES_REQUESTED":
+		line += " ● changes requested"
+	case evidenceValue(it, "reviewDecision") == "REVIEW_REQUIRED":
+		line += " ● review requested"
+	}
+	switch evidenceValue(it, "checks") {
+	case "SUCCESS":
+		line += " ● CI green"
+	case "FAILURE", "ERROR":
+		line += " ● CI red"
+	case "PENDING", "EXPECTED":
+		line += " ● CI running"
+	}
+	return line
+}
+
 func ciOf(pr Item) CI {
 	switch evidenceValue(pr, "checks") {
 	case "SUCCESS":
@@ -250,6 +300,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 				}
 			}
 		}
+		c.Facts = cardFacts(c.Items[1:])
 		c.Stage, c.StageSince = stage, since
 		c.OpenedAt = openedAt(c.Items)
 		if c.Summary == "" {

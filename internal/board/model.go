@@ -160,7 +160,12 @@ type Card struct {
 	OpenedAt time.Time `json:"opened_at,omitzero"`
 	Flags    []Flag    `json:"flags,omitempty"`
 	CI       CI        `json:"ci,omitempty"`
-	stale    bool
+	// Facts are the card's per-member fact lines, one per forge member in
+	// Link order (bead agent-message-queue-sfci ruling 2): "PR #1664 ● CI
+	// green", "Issue #1660". The tracker item IS the card and speaks in
+	// its own title; only its forge members speak here.
+	Facts []string `json:"facts,omitempty"`
+	stale bool
 	// current is set for a task that is not cancelled and still reported,
 	// so recent finished work can reach Flow from History.
 	current bool
