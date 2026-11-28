@@ -58,7 +58,7 @@ type Inbox struct {
 // cards in Needs you and the open obligations owed by the owner handle. A
 // question's options come from its opener's context.decision, parsed by the
 // rule send applies; an invalid or absent decision gives a plain item.
-func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]string, peers map[string]bool) {
+func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]string, peers map[string]bool, now time.Time) {
 	inbox := Inbox{Items: []OwnerItem{}}
 	for _, col := range m.Columns {
 		if col.ID != ColumnWaiting {
@@ -113,7 +113,56 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		inbox.Mail = append(inbox.Mail, mail)
 	}
+	for _, rs := range m.Roster {
+		for _, a := range rs.Agents {
+			if d := dialogOwnerItem(a, now); d != nil {
+				inbox.Items = append(inbox.Items, *d)
+			}
+		}
+	}
 	m.Inbox = inbox
+}
+
+// dialogOwnerItem is one seat's waiting prompt as an owner item, blocking
+// when the prompt is open past DialogWaitDefault: only a person at that
+// terminal can answer it, so no answer command exists. An unconfirmed marker
+// (older than the wake's quiet hold) reads "may still wait" and never
+// blocks: the marker's age is not proof the prompt closed. A seat with no
+// dialog object (an older amq binary) or with state none or not_assessed
+// gives no item.
+func dialogOwnerItem(a RosterAgent, now time.Time) *OwnerItem {
+	d := a.Dialog
+	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
+		return nil
+	}
+	since := time.Time{}
+	if t, err := time.Parse(time.RFC3339, d.OpenedAt); err == nil {
+		since = t
+	}
+	blocking := d.State == "open" && !since.IsZero() && now.Sub(since) > DialogWaitDefault
+	if d.State == "open" && !blocking {
+		return nil
+	}
+	what := ""
+	if d.What != "" {
+		what = " (" + d.What + ")"
+	}
+	it := OwnerItem{
+		ID:       "dialog/" + a.Session + "/" + a.Handle,
+		Kind:     "prompt",
+		Title:    a.Handle + " waits on a prompt",
+		Summary:  "Its terminal shows a permission prompt" + what + ". Only someone at that terminal can answer it.",
+		From:     a.Session,
+		Since:    since,
+		Blocking: blocking,
+	}
+	if d.State == "unconfirmed" {
+		it.Summary = "Its terminal may still show a prompt" + what + ". Only someone at that terminal can answer it; the marker's age is not proof it closed."
+	}
+	if check, ok := WakeCheck(a.Session, a.Handle); ok {
+		it.Read = &check
+	}
+	return &it
 }
 
 // cardItem is a Needs you card as an owner item: a bead shows its show-bead

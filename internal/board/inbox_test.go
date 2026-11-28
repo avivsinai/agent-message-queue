@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // A question to the owner that carries context.decision is one Inbox item
@@ -68,5 +70,55 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The field defect (2026-11-06): a session sat 8 hours on an unanswered
+// prompt and the board showed nothing. A seat whose doctor dialog object
+// waits past dialog_wait is one blocking Inbox item with no answer command
+// and the wake check as Details; a marker older than the wake's quiet hold
+// reads may still wait and never blocks, because its age is not proof the
+// prompt closed. A seat with no dialog object gives no item.
+func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
+	s := requestSnapshot()
+	s.Input.Results[0].Result.AMQ = &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/q/s1"}}}
+	s.Input.Results[0].Result.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "open", OpenedAt: requestNow.Add(-5 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"},
+	}}
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
+	}
+	it := m.Inbox.Items[0]
+	if !it.Blocking || it.Title != "worker waits on a prompt" || it.Kind != "prompt" || it.Since.IsZero() {
+		t.Fatalf("item = %+v, want blocking worker waits on a prompt with the marker's age", it)
+	}
+	if !strings.Contains(it.Summary, "permission prompt (Bash)") || !strings.Contains(it.Summary, "Only someone at that terminal") {
+		t.Fatalf("summary = %q", it.Summary)
+	}
+	if len(it.Answer) != 0 || it.NoAnswer != "" {
+		t.Fatalf("answers = %+v, no_answer %q; a prompt has no answer command", it.Answer, it.NoAnswer)
+	}
+	if it.Read == nil || it.Read.Command != "amq wake check --me worker --session s1 --json" {
+		t.Fatalf("read = %+v, want the wake check command", it.Read)
+	}
+
+	// A marker older than the wake's quiet hold is unconfirmed: the item
+	// stays, non-blocking, and says the wait is not confirmed.
+	s.Input.Results[0].Result.Roster[0].Dialog.State = "unconfirmed"
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-3 * time.Hour).Format(time.RFC3339)
+	m = s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one unconfirmed item that does not block", m.Inbox.Items)
+	}
+	if !strings.Contains(m.Inbox.Items[0].Summary, "may still show a prompt") {
+		t.Fatalf("summary = %q, want may still wait", m.Inbox.Items[0].Summary)
+	}
+
+	// No dialog object (an older amq binary) or a measured none: no item.
+	s.Input.Results[0].Result.Roster[0].Dialog = nil
+	if m := s.Project(DefaultConfig(), requestNow, "test"); len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none without a dialog object", m.Inbox.Items)
 	}
 }

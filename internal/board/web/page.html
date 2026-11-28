@@ -121,6 +121,7 @@
   <details class="stage-rules"><summary>How states are decided</summary><div class="detail-content">
     <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
     <ol class="state-rules">
+      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there. An open prompt past dialog_wait reads this way; an older marker that was never proven closed reads "may still wait" and does not block.</li>
       <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
       <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
       <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record, a sent message, or read mail shows activity inside the liveness window; presence counts only when no wake is live, because a live wake refreshes presence itself.</li>
@@ -128,6 +129,7 @@
       <li class="station-off"><span class="station-word"><span class="station-glyph" aria-hidden="true">–</span> Off</span>: no wake and no recent activity; the inbox is counted.</li>
       <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
     </ol>
+    <p>A seat whose harness writes no prompt marker, and a Claude Code or Codex seat with the dialog guard off, is never reported as clear: the board does not claim what it did not measure.</p>
     <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
   </div></details>
   {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. Each still appears under <a href="#view-agents">Agents</a>.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}

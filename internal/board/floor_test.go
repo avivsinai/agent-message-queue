@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,20 @@ func TestStationStates(t *testing.T) {
 	sentBeforeMail.LastSentAt = now.Add(-9 * time.Hour)
 	sentAfterMail := live(seat(time.Minute, 27, 8*time.Hour))
 	sentAfterMail.LastSentAt = now.Add(-time.Hour)
+	// The dialog facts come from doctor --ops dated at its read; the wait
+	// grows with the render time, so a 4-minute-old prompt at the read is
+	// past dialog_wait by the render.
+	promptOpen := live(seat(time.Minute, 0, 0))
+	promptOpen.Dialog = &RosterDialog{State: "open", OpenedAt: now.Add(-4 * time.Minute).Format(time.RFC3339), AgeSeconds: 240, Harness: harness.Claude, What: "Bash"}
+	// Field, 2026-11-06: a session sat 8 hours on an unanswered prompt. The
+	// marker is past the wake's quiet hold, so it is unconfirmed, not gone:
+	// the seat reads may-still-wait instead of folding into Idle.
+	promptStale := live(seat(3*time.Hour, 0, 0))
+	promptStale.Dialog = &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour).Format(time.RFC3339), AgeSeconds: 3 * 3600, Harness: harness.Pi, What: "ui_prompt"}
+	// A Cursor marker opens on every tool call, so it proves nothing: the
+	// doctor reports not_assessed and the seat keeps its mail state.
+	promptCursor := seat(9*time.Hour, 3, 5*time.Hour)
+	promptCursor.Dialog = &RosterDialog{State: "not_assessed", Harness: harness.Cursor}
 
 	for _, tc := range []struct {
 		name  string
@@ -62,6 +77,9 @@ func TestStationStates(t *testing.T) {
 		// and no usage record read Unknown, and check reported nothing.
 		{"stalled from its own mail activity", sentBeforeMail, false, StationStalled, 0},
 		{"idle when it sent after the mail arrived", sentAfterMail, false, StationIdle, 0},
+		{"open prompt outranks the mail rules", promptOpen, false, StationDialog, 0},
+		{"an old unconfirmed marker may still wait", promptStale, false, StationDialog, 0},
+		{"a cursor seat's dialog is never assessed", promptCursor, false, StationStalled, 0},
 		{"limit", limited, false, StationLimit, 0},
 		{"off", seat(72*time.Hour, 0, 0), true, StationOff, 0},
 		{"unknown", uncounted, false, StationUnknown, 0},
@@ -84,6 +102,14 @@ func TestStationStates(t *testing.T) {
 	}
 	if st := newStation(working, false, now, cfg, now); st.LimitNote == "" || st.Limit == nil {
 		t.Errorf("a seat active after its limit was read keeps the limit as a note: %+v", st)
+	}
+	// The state table must put the prompt wait before every state the mail
+	// rules would give the same seat.
+	if s := newStation(promptOpen, false, now, cfg, now); s.State != StationDialog || s.StateWhy == "" {
+		t.Errorf("open prompt state = %q (%s), want waits_on_prompt with a why", s.State, s.StateWhy)
+	}
+	if s := newStation(promptStale, false, now, cfg, now); s.State != StationDialog || !strings.Contains(s.StateWhy, "not confirmed") {
+		t.Errorf("stale marker state = %q (%s), want may still wait, not confirmed", s.State, s.StateWhy)
 	}
 }
 

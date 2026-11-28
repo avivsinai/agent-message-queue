@@ -1479,7 +1479,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		}
 	}
 	sessionPaths, peers := amqRoutes(amqCtx)
-	buildInbox(&m, s.Messages, sessionPaths, peers)
+	buildInbox(&m, s.Messages, sessionPaths, peers, now)
 	buildFlow(&m, forge, input, observed)
 	buildFloor(&m, observed["amq"], cfg, now)
 	return m

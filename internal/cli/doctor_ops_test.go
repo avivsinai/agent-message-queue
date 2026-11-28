@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -594,5 +597,60 @@ func TestRunOpsChecksSplitsUnreadIntoEligibleAndPassive(t *testing.T) {
 	}
 	if carol.UnreadCount != 6 || carol.EligibleCount != 3 || carol.PassiveCount != 3 {
 		t.Fatalf("carol unread=%d eligible=%d passive=%d, want 6/3/3", carol.UnreadCount, carol.EligibleCount, carol.PassiveCount)
+	}
+}
+
+// The board's prompt wait reads the per-agent dialog object of doctor
+// --ops: an open Claude Code permission marker reports state open with its
+// opened_at and tool, and a seat with no marker under a guardless harness
+// never reads none when nothing was measured.
+func TestRunOpsChecksReportsDialogState(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"alice"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	// The seat's identity names Claude Code, so its dialog state is measured.
+	rec := agentidentity.New("alice", harness.Claude, "", time.Now())
+	if err := os.WriteFile(agentidentity.Path(root, "alice"), func() []byte {
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An open permission marker, fresh by the wake's classification.
+	opened := time.Now().Add(-2 * time.Minute)
+	raw, err := json.Marshal(wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", SessionID: "s1", OpenedAt: opened.UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentBase(root, "alice"), wakeDialogFileName), append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(fsq.AgentBase(root, "alice"), wakeDialogFileName), opened, opened); err != nil {
+		t.Fatal(err)
+	}
+
+	result := runOpsChecks(root, "test_source", false)
+	if len(result.Agents) != 1 {
+		t.Fatalf("agents = %+v, want alice only", result.Agents)
+	}
+	d := result.Agents[0].Dialog
+	if d == nil {
+		t.Fatal("alice has no dialog object")
+	}
+	if d.State != "open" || d.What != "Bash" || d.Harness != harness.Claude {
+		t.Fatalf("dialog = %+v, want open with what Bash and harness claude", d)
+	}
+	if d.OpenedAt == "" || d.AgeSeconds == nil || *d.AgeSeconds < 0 {
+		t.Fatalf("dialog = %+v, want opened_at and a non-negative age", d)
 	}
 }

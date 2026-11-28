@@ -25,9 +25,14 @@ type Config struct {
 	DialogWait time.Duration
 }
 
+// DialogWaitDefault is how long an open prompt marker must wait before the
+// floor problem and the blocking Inbox row appear; Config.DialogWait
+// overrides it and floor.go reads the config value.
+const DialogWaitDefault = 3 * time.Minute
+
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ShippedWindow: 7 * 24 * time.Hour, DialogWait: 3 * time.Minute}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault}
 }
 
 // NamedResult is one source's read, in source order.
@@ -294,7 +299,7 @@ func Build(in Input) Model {
 
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
-	buildInbox(&m, nil, sessionPaths, peers)
+	buildInbox(&m, nil, sessionPaths, peers, in.Now)
 	return m
 }
 
@@ -549,7 +554,7 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 					}
 				}
 			}
-			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle {
+			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle || (e.Dialog != nil && (e.Dialog.State == "open" || e.Dialog.State == "unconfirmed")) {
 				rs.Agents = append(rs.Agents, a)
 			} else {
 				rs.Quiet = append(rs.Quiet, a)
