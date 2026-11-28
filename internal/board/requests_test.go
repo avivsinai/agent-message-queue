@@ -355,9 +355,9 @@ func TestDigestCoversReplySenderScope(t *testing.T) {
 }
 
 // The text Requests row carries the same deadline words as the page: a
-// future due reads "(in 7d)", a past due "(overdue 20m)", and a plain todo
-// has no distance. The old text printed only the clock with ", overdue", so
-// this row shape is new.
+// future due reads "(in 7 d)", a past due "(overdue 20 min)", and a plain
+// todo has no distance. The old text printed only the clock with
+// ", overdue", so this row shape is new.
 func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	future := requestMessage("ask-future", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
 	future.ReplyBy = requestNow.Add(7 * 24 * time.Hour).Format(time.RFC3339)
@@ -366,11 +366,11 @@ func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	past.ReplyBy = pastDue.Format(time.RFC3339)
 	plain := requestMessage("ask-plain", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
 	m := requestSnapshot(future, past, plain).Project(DefaultConfig(), requestNow, "test")
-	text, _ := renderFaces(t, m)
+	text, page := renderFaces(t, m)
 	due, _ := time.Parse(time.RFC3339, future.ReplyBy)
 	for _, want := range []string{
-		"todo · subject ask-future · from lead in s1 → worker in s1 · 1h ago · reply by " + due.Local().Format("15:04") + " (in " + age(due.Sub(requestNow)) + ")",
-		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1h ago · reply by " + pastDue.Local().Format("15:04") + " (overdue 20m)",
+		"todo · subject ask-future · from lead in s1 → worker in s1 · 1h ago · reply by " + clockWords(due) + " (in 7 d)",
+		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1h ago · reply by " + clockWords(pastDue) + " (overdue 20 min)",
 		"todo · subject ask-plain · from lead in s1 → worker in s1 · 2h ago\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -379,6 +379,16 @@ func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	}
 	if strings.Contains(text, ", overdue") {
 		t.Error("the text row kept the old overdue wording")
+	}
+	// The page repeats the words with warning ink on the past row, and the
+	// clock carries its zone word from the one server-side formatter.
+	for _, want := range []string{clockWords(due), "(in 7 d)", clockWords(pastDue), "(overdue 20 min)"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page Requests lacks %q", want)
+		}
+	}
+	if strings.Contains(page, ">15:04<") || strings.Contains(page, "(overdue 20m)") {
+		t.Error("the page kept the bare clock or the m-unit distance")
 	}
 }
 

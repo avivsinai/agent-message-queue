@@ -246,6 +246,12 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .limit-detail summary { color: var(--muted); cursor: pointer; }
 .limit-detail p { margin: .375rem 0 0; }
 .older-toggle { display: flex; gap: .5rem; align-items: center; margin-block: .5rem; color: var(--ink); cursor: pointer; }
+/* The label is the hit target at 390, so it carries the 44 px touch
+   height; the checkbox keeps its own size. */
+.older-toggle { min-height: 2.75rem; }
+.older-toggle input { width: 1.0625rem; height: 1.0625rem; margin: 0; }
+.request-more > summary { font-size: .875rem; }
+.muted-more { color: var(--muted); }
 .cost-table thead th { border-top: 0; color: var(--muted); font-size: .875rem; font-weight: 600; line-height: 1.4286; }
 .cost-table tbody th { font-weight: 600; }
 .cost-table .num { text-align: right; white-space: nowrap; }

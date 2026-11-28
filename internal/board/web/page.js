@@ -1,5 +1,9 @@
 (function () {
   "use strict";
+  // The page decides its own scroll: a view opens at the top, a record
+  // fragment scrolls to its record. The browser's own restoration would
+  // scroll a record fragment with the bar off screen.
+  if ("scrollRestoration" in history) { history.scrollRestoration = "manual"; }
   var root = document.documentElement;
   var live = root.hasAttribute("data-live");
   var announce = document.getElementById("announce");
@@ -24,7 +28,7 @@
     var focused = document.activeElement;
     var open = Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).map(function (node) { return node.id; });
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
-    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, allNext:allNext, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, allNext:allNext, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
   }
   var olderToggle = document.getElementById("include-older");
   var olderGroup = document.querySelector(".request-older-group");
@@ -45,6 +49,12 @@
     Array.prototype.slice.call(view.querySelectorAll(".request-group")).forEach(function (group) {
       if (group === olderGroup && !query) { group.hidden = !(olderToggle && olderToggle.checked); return; }
       group.hidden = !!query && !group.querySelector(".strip:not([hidden])");
+    });
+    // A disclosure holds the addressee's next rows in the page, so search
+    // reads them like any other row and opens the disclosure that holds a
+    // match; with no query each disclosure keeps the state the reader left.
+    Array.prototype.slice.call(view.querySelectorAll(".request-more")).forEach(function (disclosure) {
+      if (query) { disclosure.open = !!disclosure.querySelector(".strip:not([hidden])"); }
     });
     var note = view.querySelector(".filter-result");
     if (note) { note.hidden = !query || matched !== 0; }
@@ -68,7 +78,7 @@
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
     var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested; });
-    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === (saved.view || "flow"); }) || views[0]; }
+    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }) || views[0]; }
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
@@ -107,6 +117,7 @@
     if (more) { more.addEventListener("click", function () { allNext = true; filter(view); save(); }); }
   });
   (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
+  if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
   root.classList.add("enhanced");
   selectView(false);
   // A click on a view link opens the view itself and keeps the page at the

@@ -35,11 +35,18 @@ type pageRequests struct {
 const (
 	olderShown    = 200
 	requestsShown = 5
+	// requestsDisclosed bounds the rows the closed disclosure holds, so one
+	// addressee's section stays bounded even when history runs long.
+	requestsDisclosed = 20
 )
 
 type pageRequestGroup struct {
 	ID, Addressee, Count, More string
 	Rows                       []pageRequest
+	// MoreRows are the next 20 rows after Rows, inside a closed
+	// disclosure on the page; search reads them because they stay in the
+	// document, and a matching row opens its disclosure.
+	MoreRows []pageRequest
 }
 
 // pageRequest is one request row. Facts are observations; Opinions are
@@ -97,10 +104,15 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 	for i, g := range recentGroups(v) {
 		group := pageRequestGroup{ID: "requests-" + strconv.Itoa(i), Addressee: clean(g.Addressee), Count: pluralize(len(g.Requests), "request")}
 		all := rows(g.Requests, group.ID)
-		// A group shows five rows before its Show-more note, so the page
-		// does not grow with answered history; --json keeps every one.
-		if len(all) > requestsShown {
-			group.More = "Show " + strconv.Itoa(len(all)-requestsShown) + " more: amq-board --json"
+		// Five rows stand open; the next 20 sit inside a closed disclosure
+		// so the page stays short while search still reads them, and
+		// --json keeps every request.
+		if len(all) > requestsShown+requestsDisclosed {
+			group.MoreRows = all[requestsShown : requestsShown+requestsDisclosed]
+			group.More = strconv.Itoa(len(all)-requestsShown-requestsDisclosed) + " more: amq-board --json has every record"
+			all = all[:requestsShown]
+		} else if len(all) > requestsShown {
+			group.MoreRows = all[requestsShown:]
 			all = all[:requestsShown]
 		}
 		group.Rows = all
@@ -130,9 +142,8 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 	for _, rec := range r.Recipients {
 		row.Full = row.Full || !rec.Scoped
 	}
-	if row.Deadline != "" {
-		row.Facts = append(row.Facts, requestFact{State: "default", Text: row.Deadline})
-	}
+	// The deadline words are said once, on the meta line; the fact list
+	// holds the observations only.
 	for _, f := range requestFacts(r) {
 		row.Facts = append(row.Facts, requestFact{f.State, clean(f.Text)})
 	}
@@ -192,15 +203,16 @@ func olderRow(r Request, now time.Time) pageRequest {
 	}
 	row.Deadline = strings.TrimPrefix(requestDeadline(r), " · ")
 	if !r.ReplyBy.IsZero() {
-		// The page reads the clock in the viewer's local time with the
-		// distance named once; a past due says overdue in warning ink.
-		local := r.ReplyBy.Local()
-		row.ReplyBy, row.ReplyByAt = local.Format("15:04"), r.ReplyBy.Format(time.RFC3339)
+		// The clock comes from the same server-side formatter as the
+		// header's snapshot time, zone word included, so a page opened on
+		// another machine cannot be misread; the distance is named once
+		// beside it and a past due says overdue in warning ink.
+		row.ReplyBy, row.ReplyByAt = clockWords(r.ReplyBy), r.ReplyBy.Format(time.RFC3339)
 		row.Overdue = r.ReplyBy.Before(now)
 		if r.ReplyBy.Before(now) {
-			row.ReplyIn = "overdue " + age(now.Sub(r.ReplyBy))
+			row.ReplyIn = "overdue " + durationWords(now.Sub(r.ReplyBy))
 		} else {
-			row.ReplyIn = "in " + age(r.ReplyBy.Sub(now))
+			row.ReplyIn = "in " + durationWords(r.ReplyBy.Sub(now))
 		}
 	}
 	if actions := messageActions(msg); len(actions) > 0 {

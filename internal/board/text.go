@@ -36,15 +36,22 @@ func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) strin
 	if takesDefault {
 		prefix = " · default at "
 	}
-	suffix := prefix + due.Local().Format("15:04")
+	suffix := prefix + clockWords(due)
 	if !now.IsZero() {
 		if due.Before(now) {
-			suffix += " (overdue " + age(now.Sub(due)) + ")"
+			suffix += " (overdue " + durationWords(now.Sub(due)) + ")"
 		} else {
-			suffix += " (in " + age(due.Sub(now)) + ")"
+			suffix += " (in " + durationWords(due.Sub(now)) + ")"
 		}
 	}
 	return suffix
+}
+
+// clockWords is the one server-side formatter for a deadline clock on the
+// page: the header's snapshot-time format, so a page opened on another
+// machine reads the same zone word and cannot misread the due time.
+func clockWords(t time.Time) string {
+	return t.Local().Format("Jan 2, 15:04 MST")
 }
 
 func requestDeadline(r Request) string {
@@ -848,6 +855,21 @@ func age(d time.Duration) string {
 		return strconv.Itoa(int(d/time.Hour)) + "h"
 	}
 	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+}
+
+// durationWords writes a distance the way the deadline rulings read it:
+// minutes under an hour ("11 min", "20 min"), then hours and days. The
+// reply-by words on both faces and the seat's context age share it.
+func durationWords(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "<1 min"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + " min"
+	case d < 48*time.Hour:
+		return strconv.Itoa(int(d/time.Hour)) + " h"
+	}
+	return strconv.Itoa(int(d/(24*time.Hour))) + " d"
 }
 
 // SentenceLimit bounds a one-sentence summary in runes.
