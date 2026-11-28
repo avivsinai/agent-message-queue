@@ -93,7 +93,7 @@ amq-board check --json
 
 ### Retro
 
-`amq-board retro --since 14d` measures requests opened during the last 14 days, the default period. Add `--json` for durations in seconds. The numbers measure recorded messages and cannot tell you how well an agent worked.
+`amq-board retro --since 14d` measures requests opened during the last 14 days, the default period. Add `--json` for durations in seconds. The numbers measure recorded messages and cannot tell you how well an agent worked. The owner-wait line reports how long your own requests waited on you in the period, blocking ones apart, and what still waits now.
 
 - **Seat** identifies the recipient by session and handle. Your seat appears as `you`.
 - **Requests** counts one request for each recipient of a question, review request, or todo that opens an obligation.
