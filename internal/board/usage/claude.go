@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // claudeLine is the part of a Claude Code transcript line the reader keeps.
@@ -44,6 +47,23 @@ type claudeLine struct {
 
 var claudeUsageKeys = [][]byte{[]byte(`"usage"`), []byte(`"quotaLimits"`)}
 
+// claudePromptLine is the part of a transcript's user row the prompt
+// reader keeps. A person's (or AMQ's) typed prompt arrives as a string
+// content or a text block; tool results, hook attachments, sidechain rows
+// and system notes are not prompts, and their fields mark them.
+type claudePromptLine struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	SessionID string    `json:"sessionId"`
+	IsMeta    bool      `json:"isMeta"`
+	// IsSidechain marks subagent transcripts, whose prompts are the
+	// subagent's tasking, not the seat's.
+	IsSidechain bool `json:"isSidechain"`
+	Message     struct {
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
 // claudeCwd extracts a transcript line's working directory.
 func claudeCwd(line []byte) (string, bool) {
 	if !bytes.Contains(line, []byte(`"cwd"`)) {
@@ -61,6 +81,89 @@ func claudeCwd(line []byte) (string, bool) {
 // claudeRelayOff is what the account shows without a plan figure: Claude
 // Code writes plan usage only to its status line.
 const claudeRelayOff = "limit unknown (status line relay off)"
+
+// claudeUserKey gates the prompt pass: a transcript's user rows carry it,
+// and so do a few assistant rows through quoted words, which the parse
+// then drops.
+var claudeUserKey = []byte(`"type":"user"`)
+
+var claudeKeys = append(append([][]byte{}, claudeUsageKeys...), claudeUserKey)
+
+// noteClaudePrompt reads one user row: a typed prompt of the session, or
+// one of the rows Claude Code writes itself, which are not prompts. The
+// row's text is inspected here and never kept: only the class and the time
+// are recorded. An unverified version reads no prompts, as it counts no
+// tokens.
+func noteClaudePrompt(raw []byte, since time.Time, session func(string) *Session, verified *bool, unknown *string) {
+	var l claudePromptLine
+	if json.Unmarshal(raw, &l) != nil || l.Type != "user" || l.SessionID == "" || l.IsMeta || l.IsSidechain || l.Timestamp.Before(since) {
+		return
+	}
+	if !claudeVersions.has(claudeRowVersion(raw)) {
+		*verified = false
+		s := session(l.SessionID)
+		if s.Unknown == "" {
+			s.Unknown = unsupported("Claude Code", claudeRowVersion(raw))
+		}
+		if *unknown == "" {
+			*unknown = s.Unknown
+		}
+		return
+	}
+	class, ok := claudePromptClass(l.Message.Content)
+	if !ok {
+		return
+	}
+	s := session(l.SessionID)
+	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
+}
+
+// claudeRowVersion reads a row's version without a second parse of the
+// whole line.
+func claudeRowVersion(raw []byte) string {
+	var l struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &l) != nil {
+		return ""
+	}
+	return l.Version
+}
+
+// claudePromptClass classes a user row's content: a string or a text block
+// is a typed prompt, classed owner or doorbell by the wake matcher; tool
+// results, tool-invocation arrays and anything Claude Code wrote itself
+// are not prompts. A row whose text opens with "<" is a system note
+// (command caveats, task notifications, reminders) and is not typed.
+func claudePromptClass(content json.RawMessage) (promptClass, bool) {
+	var text string
+	var str string
+	if json.Unmarshal(content, &str) == nil {
+		text = str
+	} else {
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(content, &blocks) != nil {
+			return "", false
+		}
+		for _, b := range blocks {
+			if b.Type != "text" {
+				return "", false
+			}
+			text += b.Text
+		}
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || strings.HasPrefix(text, "<") || strings.HasPrefix(text, "Caveat:") {
+		return "", false
+	}
+	if harness.IsWakePrompt(text) {
+		return promptDoorbell, true
+	}
+	return promptOwner, true
+}
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
 	sessions := map[string]*Session{}
@@ -105,7 +208,11 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			continue
 		}
 		verified := true
-		done := scan(f, seekWindow(f, info.Size(), since, b), claudeUsageKeys, b, &acct.Skipped, func(raw []byte) bool {
+		done := scan(f, seekWindow(f, info.Size(), since, b), claudeKeys, b, &acct.Skipped, func(raw []byte) bool {
+			if bytes.Contains(raw, claudeUserKey) {
+				noteClaudePrompt(raw, since, session, &verified, &unknown)
+				return true
+			}
 			var l claudeLine
 			if json.Unmarshal(raw, &l) != nil {
 				return true

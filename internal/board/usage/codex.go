@@ -7,7 +7,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // codexMeta is the rollout's session_meta: the thread id, its working
@@ -72,6 +75,60 @@ type codexTurn struct {
 }
 
 var codexKeys = [][]byte{[]byte(`"token_count"`), []byte(`"turn_context"`)}
+
+// codexUserKey gates the prompt pass: a rollout's user messages carry it.
+var codexUserKey = []byte(`"role":"user"`)
+
+var codexScanKeys = append(append([][]byte{}, codexKeys...), codexUserKey)
+
+// codexPromptLine is a rollout's user message: the person's or AMQ's typed
+// prompt, or one of the environment rows the CLI injects at the thread's
+// start, which are not prompts.
+type codexPromptLine struct {
+	Timestamp time.Time `json:"timestamp"`
+	Payload   struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	} `json:"payload"`
+}
+
+// noteCodexPrompt reads one user message row of the thread. The row's text
+// is inspected here and never kept: only the class and the time are
+// recorded. The environment context rows the CLI writes (they open with
+// "# AGENTS.md instructions" or a "<" tag) are not prompts.
+func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[string]*Session) {
+	var l codexPromptLine
+	if json.Unmarshal(raw, &l) != nil || l.Payload.Type != "message" || l.Payload.Message.Role != "user" || l.Timestamp.Before(since) {
+		return
+	}
+	var text string
+	for _, c := range l.Payload.Message.Content {
+		if c.Type != "input_text" {
+			return
+		}
+		text += c.Text
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || strings.HasPrefix(text, "<") || strings.HasPrefix(text, "#") {
+		return
+	}
+	class := promptClass(promptOwner)
+	if harness.IsWakePrompt(text) {
+		class = promptDoorbell
+	}
+	s := threads[thread]
+	if s == nil {
+		s = &Session{Harness: Codex, ID: thread}
+		threads[thread] = s
+	}
+	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
+}
 
 // metaLines bounds how far into a rollout the reader looks for its
 // session_meta. A rollout without one has no working directory and is never
@@ -213,7 +270,11 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skip
 		// model is the newest turn_context's model read so far: a
 		// token_count before any in the read range has none.
 		model := ""
-		done := scan(f, off, codexKeys, b, skipped, func(raw []byte) bool {
+		done := scan(f, off, codexScanKeys, b, skipped, func(raw []byte) bool {
+			if bytes.Contains(raw, codexUserKey) {
+				noteCodexPrompt(raw, since, id, threads)
+				return true
+			}
 			var turn codexTurn
 			if bytes.Contains(raw, codexKeys[1]) && json.Unmarshal(raw, &turn) == nil && turn.Type == "turn_context" {
 				if turn.Payload.Model != "" {
