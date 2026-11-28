@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // piHeader is a pi session file's first line. A fork records the path of
@@ -80,8 +79,8 @@ func notePiPrompt(raw []byte, since time.Time, sessionID string, sessions map[st
 }
 
 // piPromptClass classes a user entry's content: text blocks are a typed
-// prompt, classed owner or doorbell by the wake matcher; anything else
-// (images, tool output) is not.
+// row, classed by the wake matcher; anything else (images, tool output)
+// is not a turn-starting row.
 func piPromptClass(content json.RawMessage) (promptClass, bool) {
 	var blocks []struct {
 		Type string `json:"type"`
@@ -97,14 +96,7 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 		}
 		text += b.Text
 	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return "", false
-	}
-	if harness.IsWakePrompt(text) {
-		return promptDoorbell, true
-	}
-	return promptOwner, true
+	return harnessClass(text)
 }
 
 const piNoLimits = "limit unknown (pi records no plan limits)"

@@ -21,6 +21,10 @@ const (
 	Grok   = "grok"
 	Pi     = "pi"
 	Agy    = "agy"
+	// Owner is a turn-opening prompt a person typed. Every turn-starting
+	// row that is neither a wake's line nor a row the harness wrote
+	// itself is one, slash commands included.
+	Owner = "owner"
 	// Other is any program not in the table. It gets generic behavior,
 	// never a guess from the handle or from argument text.
 	Other = "other"
@@ -34,6 +38,12 @@ const Doorbell = ": AMQ doorbell run amq drain --for-turn then act on actionable
 // LegacyDoorbell is the doorbell an older wake, hook or pi bridge types.
 // Transcripts and queued prompts can still hold it.
 const LegacyDoorbell = ": AMQ doorbell run amq drain --include-body then act on it"
+
+// fallbackDoorbell is the notice an older wake loop types when it cannot
+// inject (internal/cli's emitScanFallback). The text lives there; it is
+// matched here by its stable wording, where the transcript readers already
+// import this package.
+const fallbackDoorbell = "AMQ messages may be pending; run amq drain --include-body"
 
 // IsDoorbell reports whether text, without surrounding space, is a doorbell.
 func IsDoorbell(text string) bool {
@@ -49,18 +59,146 @@ func StartsWithDoorbell(text string) bool {
 }
 
 // IsWakePrompt reports whether text is a line the wake types: a doorbell,
-// or the scan-fallback notice an older loop emits when it cannot inject
-// ("AMQ messages may be pending; run amq drain --include-body"). Both start
-// a turn the mail alert started, so the usage reader classes both as
-// doorbell prompts. The fallback text lives in internal/cli; it is matched
-// by its stable wording here, where the transcript readers already import
-// this package.
+// or the scan-fallback notice an older loop emits when it cannot inject.
+// Both start a turn the mail alert started, so the usage reader classes
+// both as doorbell prompts.
 func IsWakePrompt(text string) bool {
 	if IsDoorbell(text) {
 		return true
 	}
-	t := strings.TrimSpace(text)
-	return t == "AMQ messages may be pending; run amq drain --include-body"
+	return strings.TrimSpace(text) == fallbackDoorbell
+}
+
+// wakePrefixes are the lines a wake types, longest first. A prompt starts
+// a doorbell turn when, after wrappers come off, its text opens with one
+// of these; text after it is a queued prompt the wake was joined with, and
+// the turn is still the wake's.
+var wakePrefixes = []string{
+	Doorbell,
+	LegacyDoorbell,
+	": " + fallbackDoorbell,
+	fallbackDoorbell,
+}
+
+// wrapperTags are the envelope tags a delivery record wraps a typed line
+// (or a notice) in. A row fully wrapped in one of them strips to its
+// content, outermost first.
+var wrapperTags = []string{
+	"<cross-session-message",
+	"<task-notification>",
+	"<system-reminder>",
+}
+
+func wrapperClose(open string) string {
+	i := strings.IndexByte(open, ' ')
+	if i < 0 {
+		i = len(open)
+	}
+	return "</" + open[1:i] + ">"
+}
+
+// unwrapDelivery strips full-wrap envelope tags, outermost first, as far
+// as they go: a peer-delivered line rides in a cross-session-message
+// envelope, a hook-attached one in a task-notification or system-reminder
+// row. Text between wrappers is harness prose. A row that opens with an
+// unmatched wrapper of this kind is a note the harness wrote and unwraps
+// to itself; the caller classes it other.
+func unwrapDelivery(text string) string {
+	for range 16 {
+		t := strings.TrimSpace(text)
+		stripped := false
+		for _, open := range wrapperTags {
+			if !strings.HasPrefix(t, open) {
+				continue
+			}
+			close := wrapperClose(open)
+			if !strings.HasSuffix(t, close) {
+				break
+			}
+			inner := t[len(open) : len(t)-len(close)]
+			if open == "<cross-session-message" {
+				// The envelope's open tag carries attributes and ends at
+				// its first '>', followed by one newline.
+				i := strings.IndexByte(inner, '>')
+				if i < 0 {
+					return t
+				}
+				inner = strings.TrimPrefix(inner[i+1:], "\n")
+			}
+			text = strings.TrimSuffix(strings.TrimPrefix(inner, "\n"), "\n")
+			stripped = true
+			break
+		}
+		if !stripped {
+			return t
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
+// startsWakeLine reports whether s opens with a line the wake delivers.
+func startsWakeLine(s string) bool {
+	for _, p := range wakePrefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// WakeTurnClass classes the text of a turn-starting row: doorbell when the
+// wake's line opens it, after the known wrappers come off — a wake line as
+// the text's opening, on a line of its own, or right after a quoted key's
+// colon, which is how a Stop-hook delivery records it; other when no
+// person typed the row and the wake did not send it (a background task's
+// notice, a hook or harness row, an unmatched system tag); owner
+// otherwise — every typed row that is not the wake's, slash commands
+// ("<command-name>") included. One reader of any harness transcript hands
+// every turn-starting row's text here; the class it returns is the row's,
+// and no reader keeps the text.
+func WakeTurnClass(text string) string {
+	t := unwrapDelivery(text)
+	if t == "" {
+		return Other
+	}
+	if startsWakeLine(t) {
+		return Doorbell
+	}
+	for _, line := range strings.Split(t, "\n") {
+		if startsWakeLine(strings.TrimSpace(line)) {
+			return Doorbell
+		}
+	}
+	// A Stop-hook delivery keeps the wake's line after a quoted key's
+	// colon ("<key>": : AMQ doorbell ...): the hook's prose opens the
+	// line, the wake's line follows it.
+	for _, p := range wakePrefixes {
+		if strings.Contains(t, `": `+p) {
+			return Doorbell
+		}
+	}
+	if strings.HasPrefix(t, "<") {
+		if strings.HasPrefix(t, "<command-name>") {
+			// A slash command a person typed.
+			return Owner
+		}
+		// A system note the harness wrote: a notice, a caveat, a "#" or
+		// "<" environment row, an unmatched wrapper that held no wake
+		// line.
+		return Other
+	}
+	if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "Caveat:") {
+		// Codex's environment context rows open with "#"; Claude Code's
+		// command caveats with "Caveat:". The harness wrote both.
+		return Other
+	}
+	return Owner
+}
+
+// WakeDoorbell reports whether text starts a turn the mail alert started.
+// It is WakeTurnClass's doorbell answer, for callers that ask only that.
+func WakeDoorbell(text string) bool {
+	return WakeTurnClass(text) == Doorbell
 }
 
 // ClaudeRewakeRingExit is the wait hook's ring result. The installed hook

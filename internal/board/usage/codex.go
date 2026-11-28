@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -99,7 +98,8 @@ type codexPromptLine struct {
 // noteCodexPrompt reads one user message row of the thread. The row's text
 // is inspected here and never kept: only the class and the time are
 // recorded. The environment context rows the CLI writes (they open with
-// "# AGENTS.md instructions" or a "<" tag) are not prompts.
+// "# AGENTS.md instructions" or a "<" tag) class other through the wake
+// matcher, and no column counts them.
 func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[string]*Session) {
 	var l codexPromptLine
 	if json.Unmarshal(raw, &l) != nil || l.Payload.Type != "message" || l.Payload.Role != "user" || l.Timestamp.Before(since) {
@@ -112,13 +112,9 @@ func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[str
 		}
 		text += c.Text
 	}
-	text = strings.TrimSpace(text)
-	if text == "" || strings.HasPrefix(text, "<") || strings.HasPrefix(text, "#") {
+	class := promptClass(harness.WakeTurnClass(text))
+	if class == promptOther && text == "" {
 		return
-	}
-	class := promptClass(promptOwner)
-	if harness.IsWakePrompt(text) {
-		class = promptDoorbell
 	}
 	s := threads[thread]
 	if s == nil {

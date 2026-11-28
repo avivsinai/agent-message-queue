@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -130,11 +129,11 @@ func claudeRowVersion(raw []byte) string {
 	return l.Version
 }
 
-// claudePromptClass classes a user row's content: a string or a text block
-// is a typed prompt, classed owner or doorbell by the wake matcher; tool
-// results, tool-invocation arrays and anything Claude Code wrote itself
-// are not prompts. A row whose text opens with "<" is a system note
-// (command caveats, task notifications, reminders) and is not typed.
+// claudePromptClass classes a user row's content: the text a person or
+// the wake typed starts a turn, string or text block, classed by the wake
+// matcher; a text block beside any other block (an image) is a typed row
+// too. Tool results, tool-invocation arrays and anything Claude Code wrote
+// itself are not turn-starting rows.
 func claudePromptClass(content json.RawMessage) (promptClass, bool) {
 	var text string
 	var str string
@@ -149,18 +148,29 @@ func claudePromptClass(content json.RawMessage) (promptClass, bool) {
 			return "", false
 		}
 		for _, b := range blocks {
-			if b.Type != "text" {
+			if b.Type == "text" {
+				text += b.Text
+				continue
+			}
+			// A tool result, or a typed row that carries an image beside
+			// its text. A row with text and no tool_result answers no
+			// tool call, so it opened a turn.
+			if b.Type == "tool_result" || text == "" {
 				return "", false
 			}
-			text += b.Text
 		}
 	}
-	text = strings.TrimSpace(text)
-	if text == "" || strings.HasPrefix(text, "<") || strings.HasPrefix(text, "Caveat:") {
-		return "", false
-	}
-	if harness.IsWakePrompt(text) {
+	return harnessClass(text)
+}
+
+// harnessClass classes one turn-starting row's text through the wake
+// matcher, which owns wrapper unwrapping and the wake's line shapes.
+func harnessClass(text string) (promptClass, bool) {
+	switch harness.WakeTurnClass(text) {
+	case harness.Doorbell:
 		return promptDoorbell, true
+	case harness.Other:
+		return promptOther, true
 	}
 	return promptOwner, true
 }

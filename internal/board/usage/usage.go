@@ -107,15 +107,19 @@ type event struct {
 }
 
 // promptClass says who typed a turn's opening prompt. Empty is not a
-// prompt event.
+// prompt event. doorbell and owner carry the two TurnClass columns; other
+// is a turn-starting row no person typed and the wake did not send, which
+// no column counts.
 type promptClass string
 
 const (
-	promptOwner    promptClass = "owner"
-	promptDoorbell promptClass = "doorbell"
+	promptOwner    promptClass = promptClass(harness.Owner)
+	promptDoorbell promptClass = promptClass(harness.Doorbell)
+	promptOther    promptClass = promptClass(harness.Other)
 )
 
-// prompt is one typed prompt of a session: its time and who typed it.
+// prompt is one turn-starting row of a session: its time, who typed it,
+// and — for an other row — how many typed rows of the same turn it began.
 // The text is never kept: the class is decided inside the reader, from the
 // line the harness already holds in memory.
 type prompt struct {
@@ -675,7 +679,10 @@ func (s Session) Turns(from time.Time) *Turns {
 		if p.at.Before(from) {
 			continue
 		}
-		if oldest.IsZero() {
+		// From names what the two counted columns cover: an other row
+		// bounds turns but starts no figure, so it moves From no more
+		// than an uncounted response would.
+		if p.class != promptOther && oldest.IsZero() {
 			oldest = p.at
 		}
 		end := time.Time{}
@@ -700,6 +707,8 @@ func (s Session) Turns(from time.Time) *Turns {
 			out.Doorbell.Turns++
 			out.Doorbell.add(turn)
 			out.DoorbellTurns = append(out.DoorbellTurns, turn)
+		case promptOther:
+			out.OtherTurns++
 		default:
 			out.Owner.Turns++
 			out.Owner.add(turn)
@@ -721,13 +730,18 @@ type Turn struct {
 
 // Turns reports what a session's turns spent per class, over one window.
 // Doorbell turns are turns an AMQ wake line opened; owner turns are the
-// rest. Total holds the class's counts and cost. DoorbellMedian is the
-// median cost of one doorbell turn, over the turns that have a price, and
-// DoorbellPriced how many of them did. From is the oldest prompt read in
-// the window: the figures cover nothing before it.
+// rest a person typed. OtherTurns counts turn-starting rows the harness
+// wrote itself (task notices, hook rows): they open turns whose spend
+// stays in Total, and neither column counts them. Total holds the class's
+// counts and cost. DoorbellMedian is the median cost of one doorbell turn,
+// over the turns that have a price, and DoorbellPriced how many of them
+// did. From is the oldest prompt read in the window: the figures cover
+// nothing before it.
 type Turns struct {
 	Doorbell TurnClass
 	Owner    TurnClass
+	// OtherTurns is the count of other turn-starting rows in the window.
+	OtherTurns int
 	// DoorbellTurns and OwnerTurns hold one entry per turn, its cost or
 	// nil where no response in the turn had a price, for the medians.
 	DoorbellTurns []Turn
