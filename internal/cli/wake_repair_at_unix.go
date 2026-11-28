@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -563,63 +564,5 @@ func readWakeRepairMetadataAt(
 	path string,
 	maxBytes int,
 ) ([]byte, os.FileInfo, bool, error) {
-	return readOwnedMetadataAt(dirfd, name, label, path, maxBytes, 0o600)
-}
-
-// readOwnedMetadataAt reads the same owned regular file throughout. A zero
-// requiredMode allows any mode the ownership check accepts.
-func readOwnedMetadataAt(dirfd int, name, label, path string, maxBytes int, requiredMode os.FileMode) ([]byte, os.FileInfo, bool, error) {
-	open := func() (*os.File, error) {
-		fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			return nil, err
-		}
-		return os.NewFile(uintptr(fd), path), nil
-	}
-	file, err := open()
-	if err != nil {
-		if err == unix.ENOENT {
-			return nil, nil, false, nil
-		}
-		if err == unix.ELOOP {
-			return nil, nil, true, fmt.Errorf("%s %s must not be a symlink", label, path)
-		}
-		return nil, nil, true, fmt.Errorf("open %s: %w", label, err)
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, nil, true, fmt.Errorf("stat %s: %w", label, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, true, fmt.Errorf("%s %s must be a regular file", label, path)
-	}
-	if got := info.Mode().Perm(); requiredMode != 0 && got != requiredMode {
-		return nil, nil, true, fmt.Errorf("%s %s mode is %o, want %04o", label, path, got, requiredMode)
-	}
-	if err := validateWakeTargetPathOwnership(label, path, info); err != nil {
-		return nil, nil, true, err
-	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
-	if err != nil {
-		return nil, nil, true, fmt.Errorf("read %s: %w", label, err)
-	}
-	if len(data) > maxBytes {
-		return nil, nil, true, fmt.Errorf("%s %s is too large", label, path)
-	}
-	pathFile, err := open()
-	if err != nil {
-		return nil, nil, true, fmt.Errorf("re-open %s: %w", label, err)
-	}
-	pathInfo, statErr := pathFile.Stat()
-	_ = pathFile.Close()
-	if statErr != nil {
-		return nil, nil, true, fmt.Errorf("re-stat %s: %w", label, statErr)
-	}
-	if !sameWakeFileIdentity(info, pathInfo) {
-		return nil, nil, true, newWakeSnapshotReadChangedError(
-			fmt.Errorf("%s changed while opening", label),
-		)
-	}
-	return data, info, true, nil
+	return ownedfile.ReadAt(dirfd, name, label, path, maxBytes, 0o600)
 }

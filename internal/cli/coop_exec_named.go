@@ -38,6 +38,7 @@ func managedInvocation(ticket launch.ExecutionTicket) harness.Invocation {
 		inv.Wrapper = harness.WrapperName(ticket.Wrapper.Executable)
 		providerIndex = len(ticket.Wrapper.Args) + 1
 	}
+	inv.UserAlias = ticket.PiAlias()
 	if inv.Harness == harness.Other && providerIndex < len(ticket.TargetArgv) {
 		facts, _ := harness.ForExecutable(ticket.TargetArgv[providerIndex])
 		inv.Harness = facts.Name
@@ -557,7 +558,7 @@ func applyCoopNamedBeforeExecAt(
 	name string,
 	execStart time.Time,
 	record func(thread string) error,
-) ([]string, func(root, handle string), error) {
+) ([]string, func(root, handle, createdChatID string), error) {
 	if !named.enabled {
 		return agentArgs, nil, nil
 	}
@@ -573,8 +574,8 @@ func applyCoopNamedBeforeExecAt(
 				return args, nil, nil
 			}
 		}
-		return agentArgs, func(root, handle string) {
-			if err := startCoopNamedTUIInjector(name, cmdName, facts.Name, root, handle, execStart); err != nil {
+		return agentArgs, func(root, handle, createdChatID string) {
+			if err := startCoopNamedTUIInjector(name, cmdName, facts.Name, root, handle, execStart, createdChatID); err != nil {
 				_ = writeStderr("warning: coop named inject: %v\n", err)
 			}
 		}, nil

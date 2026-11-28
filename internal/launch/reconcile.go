@@ -970,7 +970,7 @@ func keepPromotedCapture(root *fsq.DeliveryRoot, pending ConversationRecord) (Co
 	if err != nil {
 		return pending, err
 	}
-	if stored.State == CaptureReady && stored.LaunchNonce == pending.LaunchNonce {
+	if (stored.State == CaptureReady || stored.PiSession != nil) && stored.LaunchNonce == pending.LaunchNonce {
 		return stored, nil
 	}
 	return pending, nil
@@ -1151,6 +1151,9 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonNoSavedConversation
 			result.Agents = append(result.Agents, item)
 			continue
+		} else if !forceFresh && hasConversation && conversation.PiSession != nil {
+			capabilityRefusal = conversation.piSessionRemedy("--fresh")
+			err = errors.New(capabilityRefusal)
 		} else if request.ResumeOnly {
 			if conversation.State == CaptureReady {
 				if !capabilities.Resume {

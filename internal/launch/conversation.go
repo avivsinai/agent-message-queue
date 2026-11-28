@@ -6,9 +6,11 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 const (
@@ -16,9 +18,17 @@ const (
 	conversationDir     = "meta/launch/conversations"
 )
 
+// PiSessionConfirmation retains what a dispatched seat requested and observed.
+type PiSessionConfirmation struct {
+	Requested    string    `json:"requested"`
+	Reported     string    `json:"reported,omitempty"`
+	DispatchedAt time.Time `json:"dispatched_at"`
+}
+
 // ConversationRecord is provider-qualified runtime state for one
 // (session, handle). It carries no execution authority.
 type ConversationRecord struct {
+	PiSession         *PiSessionConfirmation         `json:"pi_session,omitempty"`
 	Version           int                            `json:"version"`
 	Handle            string                         `json:"handle"`
 	State             CaptureState                   `json:"state"`
@@ -72,6 +82,13 @@ func (record ConversationRecord) Validate() error {
 			return fmt.Errorf("duplicate conversation evidence ref %q", id)
 		}
 		seenEvidence[id] = struct{}{}
+	}
+	if proof := record.PiSession; proof != nil {
+		if !validUUID(proof.Requested) || proof.DispatchedAt.IsZero() ||
+			(record.State != CapturePending && record.State != CaptureStale) ||
+			(proof.Reported != "" && (record.State != CaptureStale || !harness.ValidPiSessionID(proof.Reported))) {
+			return fmt.Errorf("invalid Pi session confirmation")
+		}
 	}
 	switch record.State {
 	case CapturePending:

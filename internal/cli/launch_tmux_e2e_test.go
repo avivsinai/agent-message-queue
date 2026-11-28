@@ -144,7 +144,7 @@ exec /bin/sleep 60
 	if err := json.Unmarshal(firstOutput, &first); err != nil || first.AggregateCode != 0 || first.Outcome != launch.OutcomeCreated {
 		t.Fatalf("fresh launch = %s, decode=%v", firstOutput, err)
 	}
-	waitForProviderLog(t, providerLog, "--session-id ")
+	waitForProviderLog(t, providerLog, socketDir, "--session-id ")
 	firstTicket, err := launch.LoadExecutionTicket(root, "claude")
 	if err != nil || firstTicket.State != launch.ExecutionAcknowledged {
 		t.Fatalf("fresh execution ticket = %#v, %v", firstTicket, err)
@@ -178,7 +178,7 @@ exec /bin/sleep 60
 		len(second.Agents) != 1 || second.Agents[0].ConversationDisposition != launch.DispositionResumed {
 		t.Fatalf("resume launch = %s, decode=%v", secondOutput, err)
 	}
-	waitForProviderLog(t, providerLog, "--resume "+record.Identity.ID)
+	waitForProviderLog(t, providerLog, socketDir, "--resume "+record.Identity.ID)
 	secondTicket, err := launch.LoadExecutionTicket(root, "claude")
 	if err != nil || secondTicket.State != launch.ExecutionAcknowledged {
 		t.Fatalf("resume execution ticket = %#v, %v", secondTicket, err)
@@ -221,13 +221,24 @@ func runRealAMQStreams(t *testing.T, binary, project string, env []string, args 
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
-func waitForProviderLog(t *testing.T, path, needle string) {
+// waitForProviderLog waits until the fake provider records its arguments.
+// The provider appends its argv only after tmux starts the pane, so the
+// wait is bounded by the hermetic server's life, not by a fixed duration:
+// under load the server start has taken longer than the earlier fixed 5 s
+// deadline and the test failed though the launch was still coming up
+// (agent-message-queue-qgb5). When the server dies the wait ends early, so
+// a real defect still fails fast.
+func waitForProviderLog(t *testing.T, path, socketDir, needle string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(path)
 		if err == nil && strings.Contains(string(data), needle) {
 			return
+		}
+		if _, found, _, err := hermeticTmuxProcesses(socketDir, "", ""); err == nil && !found {
+			data, _ = os.ReadFile(path)
+			t.Fatalf("hermetic tmux server gone and provider did not record %q: %q", needle, data)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
