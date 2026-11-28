@@ -223,6 +223,11 @@ func writeDrainItemText(item inboxItem, includeBody bool) error {
 			return err
 		}
 	}
+	if item.ContextError != "" {
+		if err := writeStdout("  Context is not valid: it repeats the key %s.\n", item.ContextError); err != nil {
+			return err
+		}
+	}
 	if includeBody && item.Body != "" {
 		if err := writeStdout("  Body:\n%s\n", item.Body); err != nil {
 			return err
