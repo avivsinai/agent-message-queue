@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -56,23 +57,11 @@ func dialogWhat(marker wakeDialogMarker) string {
 	return ""
 }
 
-// dialogName keeps a name-shaped value: [A-Za-z0-9_.:-], at most 64
-// characters. Anything else reads empty. Both outputs of doctor --ops (the
-// JSON object and the text row) take their what through this one check.
-func dialogName(value string) string {
-	if value == "" || len(value) > 64 {
-		return ""
-	}
-	for _, r := range value {
-		switch {
-		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9',
-			r == '_', r == '.', r == ':', r == '-':
-		default:
-			return ""
-		}
-	}
-	return value
-}
+// dialogName takes a marker value through the shared name rule of the
+// marker's owner (internal/dialogguard): the same check doctor, the wake
+// and the board apply, so a value that fails it shows as no bracket
+// everywhere.
+func dialogName(value string) string { return dialogguard.Name(value) }
 
 // opsAgentDialogFor fills one agent row's Dialog field from the seat's
 // dialog state read through the wake's own reader. A harness whose dialog

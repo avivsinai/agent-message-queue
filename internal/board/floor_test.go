@@ -78,7 +78,8 @@ func TestStationStates(t *testing.T) {
 		{"stalled from its own mail activity", sentBeforeMail, false, StationStalled, 0},
 		{"idle when it sent after the mail arrived", sentAfterMail, false, StationIdle, 0},
 		{"open prompt outranks the mail rules", promptOpen, false, StationDialog, 0},
-		{"an old unconfirmed marker may still wait", promptStale, false, StationDialog, 0},
+		{"an old unconfirmed marker may still wait", promptStale, false, StationDialogMay, 0},
+		{"measured work beats an unconfirmed marker", func() RosterAgent { a := promptStale; a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}; return a }(), false, StationWorking, 0},
 		{"a cursor seat's dialog is never assessed", promptCursor, false, StationStalled, 0},
 		{"limit", limited, false, StationLimit, 0},
 		{"off", seat(72*time.Hour, 0, 0), true, StationOff, 0},
@@ -108,8 +109,8 @@ func TestStationStates(t *testing.T) {
 	if s := newStation(promptOpen, false, now, cfg, now); s.State != StationDialog || s.StateWhy == "" {
 		t.Errorf("open prompt state = %q (%s), want waits_on_prompt with a why", s.State, s.StateWhy)
 	}
-	if s := newStation(promptStale, false, now, cfg, now); s.State != StationDialog || !strings.Contains(s.StateWhy, "not confirmed") {
-		t.Errorf("stale marker state = %q (%s), want may still wait, not confirmed", s.State, s.StateWhy)
+	if s := newStation(promptStale, false, now, cfg, now); s.State != StationDialogMay || !strings.Contains(s.StateWhy, "not confirmed") {
+		t.Errorf("stale marker state = %q (%s / %s), want may wait on a prompt, not confirmed", s.State, s.StateWhy, s.DialogMay)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -146,15 +147,6 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		inbox.Items = append(inbox.Items, it)
 	}
-	slices.SortStableFunc(inbox.Items, func(a, b OwnerItem) int {
-		if a.Blocking != b.Blocking {
-			if a.Blocking {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
-	})
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
@@ -196,22 +188,33 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 	}
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
-			if d := dialogOwnerItem(a, m.GeneratedAt); d != nil {
+			if d := dialogOwnerItem(a, m.GeneratedAt, cfg); d != nil {
 				inbox.Items = append(inbox.Items, *d)
 			}
 		}
 	}
+	// One order rule for every item kind: blocking first, then oldest.
+	slices.SortStableFunc(inbox.Items, func(a, b OwnerItem) int {
+		if a.Blocking != b.Blocking {
+			if a.Blocking {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
+	})
 	m.Inbox = inbox
 }
 
 // dialogOwnerItem is one seat's waiting prompt as an owner item, blocking
-// when the prompt is open past DialogWaitDefault: only a person at that
-// terminal can answer it, so no answer command exists. An unconfirmed marker
-// (older than the wake's quiet hold) reads "may still wait" and never
-// blocks: the marker's age is not proof the prompt closed. A seat with no
-// dialog object (an older amq binary) or with state none or not_assessed
-// gives no item.
-func dialogOwnerItem(a RosterAgent, now time.Time) *OwnerItem {
+// when the prompt is open past the dialog_wait setting (the one threshold
+// the floor check shares): only a person at that terminal can answer it, so
+// no answer command exists. An unconfirmed marker (older than the wake's
+// quiet hold) reads "may still wait" and never blocks: the marker's age is
+// not proof the prompt closed, and its item leaves at the same age at which
+// an unanswered obligation leaves. A seat with no dialog object (an older
+// amq binary) or with state none or not_assessed gives no item.
+func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 	d := a.Dialog
 	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
 		return nil
@@ -220,25 +223,31 @@ func dialogOwnerItem(a RosterAgent, now time.Time) *OwnerItem {
 	if t, err := time.Parse(time.RFC3339, d.OpenedAt); err == nil {
 		since = t
 	}
-	blocking := d.State == "open" && !since.IsZero() && now.Sub(since) > DialogWaitDefault
+	blocking := d.State == "open" && !since.IsZero() && now.Sub(since) > cfg.DialogWait
 	if d.State == "open" && !blocking {
 		return nil
 	}
-	what := ""
-	if d.What != "" {
-		what = " (" + d.What + ")"
+	what := dialogguard.Bracket(d.What)
+	unconfirmed := d.State == "unconfirmed"
+	// An unconfirmed item is a may: it leaves the Inbox at the same age at
+	// which an unanswered obligation leaves, and the Floor keeps the fact.
+	if unconfirmed && !since.IsZero() && now.Sub(since) > cfg.obligationMaxAge() {
+		return nil
+	}
+	title := a.Handle + " may still wait on a prompt"
+	summary := "Its terminal may still show a prompt" + what + ". Only someone at that terminal can answer it; the marker's age is not proof it closed."
+	if !unconfirmed {
+		title = a.Handle + " waits on a prompt"
+		summary = "Its terminal shows a permission prompt" + what + ". Only someone at that terminal can answer it."
 	}
 	it := OwnerItem{
 		ID:       "dialog/" + a.Session + "/" + a.Handle,
 		Kind:     "prompt",
-		Title:    a.Handle + " waits on a prompt",
-		Summary:  "Its terminal shows a permission prompt" + what + ". Only someone at that terminal can answer it.",
+		Title:    title,
+		Summary:  summary,
 		From:     a.Session,
 		Since:    since,
 		Blocking: blocking,
-	}
-	if d.State == "unconfirmed" {
-		it.Summary = "Its terminal may still show a prompt" + what + ". Only someone at that terminal can answer it; the marker's age is not proof it closed."
 	}
 	if check, ok := WakeCheck(a.Session, a.Handle); ok {
 		it.Read = &check

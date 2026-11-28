@@ -31,8 +31,8 @@ func TestCheck(t *testing.T) {
 		{name: "idle owner with activity has not moved card in two hours", state: StationIdle, stage: StageInProgress, want: ProblemNotWorked, card: "one"},
 		{name: "a seat with ready work and one in progress is not free", state: StationIdle},
 		{name: "working owner is clean", state: StationWorking, stage: StageInProgress, card: "one"},
-		// An open prompt marker past dialog_wait is a floor problem (x36b.3):
-		// only a person at that terminal can answer it.
+		// An open prompt marker past dialog_wait is a floor problem: only
+		// a person at that terminal can answer it.
 		{name: "a seat waiting on a prompt blocks", state: StationDialog, want: ProblemSeatWaitsOnDialog,
 			card: "2026-11-28T11:55:00Z", full: "s1/amit waits on a prompt, 5m"},
 		// Expired asks and timed owner todos do not raise overdue problems.

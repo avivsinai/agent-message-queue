@@ -122,7 +122,8 @@
   <details class="stage-rules"><summary>How states are decided</summary><div class="detail-content">
     <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
     <ol class="state-rules">
-      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there. An open prompt past dialog_wait reads this way; an older marker that was never proven closed reads "may still wait" and does not block.</li>
+      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; an open prompt past dialog_wait reads this way.</li>
+      <li class="station-may_wait_on_prompt"><span class="station-word"><span class="station-glyph" aria-hidden="true">◇</span> May wait on a prompt</span>: an older prompt marker was never proven closed. A may, not a fact: it does not block.</li>
       <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
       <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
       <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record, a sent message, or read mail shows activity inside the liveness window; presence counts only when no wake is live, because a live wake refreshes presence itself.</li>
@@ -149,6 +150,7 @@
           <span class="fact"><span class="fact-label">Now</span><span class="fact-value"><span class="clamp c-owner">{{.Now}}</span>{{if or .NowStage .Shared}}<span class="now-meta">{{.NowStage}}{{if .NowMore}} · {{.NowMore}}{{end}}{{if .Shared}}{{if .NowStage}} · {{end}}{{.Shared}}{{end}}</span>{{end}}</span></span>
           {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span>{{else if .Status}}<span class="fact"><span class="fact-label">Status</span><q class="fact-value clamp">{{.Status}}</q></span>{{end}}
           {{if .LimitNote}}<span class="fact fact-limit"><span class="fact-label">Limit</span><span class="fact-value">{{.LimitNote}}</span></span>{{end}}
+          {{if .May}}<span class="fact"><span class="fact-label">Prompt</span><span class="fact-value">{{.May}}</span></span>{{end}}
           <span class="fact"><span class="fact-label">Inbox</span><span class="fact-value">{{.Inbox}}</span></span>
         </span>
         <span class="station-foot">{{.Foot}}</span>

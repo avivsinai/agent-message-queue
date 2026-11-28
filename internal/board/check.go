@@ -24,7 +24,9 @@ const (
 	// notifier tells the lead once per task.
 	ProblemDecisionWithoutOptions ProblemKind = "decision_without_options"
 	// ProblemSeatWaitsOnDialog is a seat whose terminal shows a prompt a
-	// person must answer (x36b.3): only open dialogs, past DialogWait.
+	// person must answer: an open prompt past DialogWait, or an unconfirmed
+	// marker past it too - the marker still exists, so the seat may still
+	// wait.
 	ProblemSeatWaitsOnDialog ProblemKind = "seat_waits_on_dialog"
 )
 
@@ -42,8 +44,10 @@ func (p Problem) Incident() string {
 	case ProblemSourceFailed:
 		parts = append(parts, p.Source)
 	case ProblemSeatWaitsOnDialog:
-		// CardID is the marker's opened_at: one prompt notices once; a
-		// later prompt on the same seat notices again.
+		// CardID is the marker's own opened_at as parsed, never derived
+		// from a read time: one prompt notices once; a later prompt on
+		// the same seat notices again. A marker with no opened_at shares
+		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
@@ -138,10 +142,18 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if st.HandleSessions == 0 && st.Session != "" {
 			seat = st.Session + "/" + seat
 		}
-		if d := st.Dialog; d != nil && d.State == "open" && !d.OpenedAt.IsZero() {
-			if wait := now.Sub(d.OpenedAt); wait > cfg.DialogWait {
-				add(st, ProblemSeatWaitsOnDialog, d.OpenedAt.UTC().Format(time.RFC3339),
-					fmt.Sprintf("%s waits on a prompt, %s", seat, age(wait)))
+		if d := st.Dialog; d != nil && (d.State == "open" || d.State == "unconfirmed") {
+			if wait := now.Sub(d.OpenedAt); !d.OpenedAt.IsZero() && wait > cfg.DialogWait {
+				text := fmt.Sprintf("%s waits on a prompt, %s", seat, age(wait))
+				if d.State == "unconfirmed" {
+					text = fmt.Sprintf("%s may still wait on a prompt, opened %s ago, not confirmed", seat, age(wait))
+				}
+				add(st, ProblemSeatWaitsOnDialog, d.OpenedAt.UTC().Format(time.RFC3339), text)
+			} else if d.State == "unconfirmed" && d.OpenedAt.IsZero() {
+				// A marker with no opened_at (a corrupt one) shares one
+				// unknown key per seat, so it notices once, not again.
+				add(st, ProblemSeatWaitsOnDialog, "unknown",
+					fmt.Sprintf("%s may still wait on a prompt, opened at an unknown time, not confirmed", seat))
 			}
 		}
 		switch st.State {

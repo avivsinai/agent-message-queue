@@ -201,6 +201,7 @@ type pageStation struct {
 	Handle, Session, Harness                        string
 	Now, NowStage, NowMore, Shared                  string
 	Says, Status, Inbox, Activity, Wake, WakeReason string
+	May                                             string
 	Foot, ActivitySource                            string
 	WakePresence                                    bool
 	Limit, LimitNote, Spend                         string
@@ -242,7 +243,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(st.Session), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
-			Says: sum.Says, Status: sum.Status, Inbox: sum.Inbox, Activity: sum.Activity, Wake: sum.Wake,
+			Says: sum.Says, Status: sum.Status, Inbox: sum.Inbox, Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
 		}
 		ps.SharedN = st.HandleSessions
