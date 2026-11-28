@@ -227,3 +227,58 @@ func TestStationMayWaitLosesToWorking(t *testing.T) {
 		t.Error("may_wait_on_prompt must read after working in the state table")
 	}
 }
+
+// The may wait wins only over the states that read nothing: Idle, Off and
+// Unknown lose to it; a Limit reached, a Stalled or a Working seat never
+// reads as a prompt may, and a confirmed prompt was never a may at all.
+func TestStationMayWaitWinsOverIdleOffUnknown(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	base := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "dim", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour).Format(time.RFC3339), AgeSeconds: 3 * 3600, Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	// Off: no wake, no activity fact.
+	off := base
+	off.PresenceStatus = ""
+	off.PresenceSource = "notifier_live"
+	if st := newStation(off, false, now, cfg, now); st.State != StationDialogMay {
+		t.Errorf("off seat = %q (%s), want the may wait", st.State, st.StateWhy)
+	}
+	// Unknown: the inbox is not counted.
+	unknown := base
+	unknown.Counted = false
+	unknown.PresenceStatus = ""
+	unknown.PresenceSource = "notifier_live"
+	if st := newStation(unknown, false, now, cfg, now); st.State != StationDialogMay {
+		t.Errorf("unknown seat = %q (%s), want the may wait", st.State, st.StateWhy)
+	}
+	// Idle: a live wake, no unread.
+	idle := base
+	idle.PresenceStatus = "active"
+	idle.PresenceSource = "notifier_live"
+	if st := newStation(idle, false, now, cfg, now); st.State != StationDialogMay {
+		t.Errorf("idle seat = %q (%s), want the may wait", st.State, st.StateWhy)
+	}
+	// Limit reached never loses to the may.
+	limited := base
+	limited.PresenceStatus = ""
+	limited.PresenceSource = "notifier_live"
+	resets := now.Add(2 * time.Hour)
+	limited.LimitReached = &usage.Limit{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-time.Minute), Source: "transcript-rejection"}
+	if st := newStation(limited, false, now, cfg, now); st.State != StationLimit {
+		t.Errorf("limited seat = %q (%s), want limit reached over the may", st.State, st.StateWhy)
+	}
+	// Working never loses: the measured-work case is the earlier test's.
+	working := base
+	working.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
+	if st := newStation(working, false, now, cfg, now); st.State != StationWorking {
+		t.Errorf("working seat = %q (%s), want working over the may", st.State, st.StateWhy)
+	}
+	// A confirmed prompt was never a may.
+	confirmed := base
+	confirmed.Dialog = &RosterDialog{State: "open", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339), AgeSeconds: 3600, Harness: harness.Claude, What: "Bash"}
+	if st := newStation(confirmed, false, now, cfg, now); st.State != StationDialog || st.DialogMay != "" {
+		t.Errorf("confirmed seat = %q (%s), want the confirmed prompt state", st.State, st.StateWhy)
+	}
+}

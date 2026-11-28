@@ -444,3 +444,46 @@ func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
 		t.Fatalf("items = %+v, want none without a dialog object", m.Inbox.Items)
 	}
 }
+
+// The unconfirmed prompt item says "not confirmed" wherever its age shows:
+// the text row's meta and the page's item-meta line.
+func TestInboxUnconfirmedPromptMetaSaysNotConfirmed(t *testing.T) {
+	s := requestSnapshot()
+	s.Input.Results[0].Result.AMQ = &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/q/s1"}}}
+	s.Input.Results[0].Result.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: requestNow.Add(-3 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("items = %+v, want one", m.Inbox.Items)
+	}
+	// The text row.
+	var b strings.Builder
+	writeInbox(&b, m.Inbox, requestNow)
+	if line := b.String(); !strings.Contains(line, "may still wait on a prompt") ||
+		!strings.Contains(line, "3h · not confirmed") {
+		t.Fatalf("text row = %q, want the age and the not-confirmed note", line)
+	}
+	// The page item.
+	pi := buildInboxItem(m.Inbox.Items[0], requestNow)
+	if !pi.Unconfirmed || !strings.Contains(pi.Age, "ago") {
+		t.Fatalf("page item = %+v, want the unconfirmed mark beside its age", pi)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), "not confirmed") {
+		t.Error("the page's item-meta lacks the not-confirmed note")
+	}
+	// A confirmed prompt item does not carry the note.
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "open", OpenedAt: requestNow.Add(-10 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	m = s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || !m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one blocking", m.Inbox.Items)
+	}
+	if itemUnconfirmedNote(m.Inbox.Items[0]) != "" {
+		t.Error("a confirmed prompt item says not confirmed")
+	}
+}

@@ -13,6 +13,16 @@ import (
 	"unicode/utf8"
 )
 
+// itemUnconfirmedNote is an unconfirmed prompt item's meta note: the
+// marker's age is not proof the prompt closed, and the item says so
+// wherever its age shows.
+func itemUnconfirmedNote(it OwnerItem) string {
+	if it.Kind == "prompt" && !it.Blocking {
+		return " · not confirmed"
+	}
+	return ""
+}
+
 func kindWord(kind string, ruling bool) string {
 	if ruling {
 		return "ruling"
@@ -103,7 +113,7 @@ func needsYou(m Model) ownerAttention {
 
 		}
 		if !it.Since.IsZero() {
-			line += " · " + age(time.Since(it.Since))
+			line += " · " + age(time.Since(it.Since)) + itemUnconfirmedNote(it)
 		}
 		if it.ReplyBy != nil {
 			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
@@ -152,7 +162,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			line += " · from " + clean(it.From)
 		}
 		if !it.Since.IsZero() {
-			line += " · " + age(now.Sub(it.Since))
+			line += " · " + age(now.Sub(it.Since)) + itemUnconfirmedNote(it)
 		}
 		if it.ReplyBy != nil {
 			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)

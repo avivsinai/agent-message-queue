@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -123,9 +124,9 @@ type opsAgentDialog struct {
 }
 
 // dialogAssessed says whether this harness's dialog state is measured at
-// at all: the marker writers of Claude Code, Codex, pi, agy and Cursor
-// (Startup only) are. Neither is any other or unknown harness (an empty
-// identity harness is unknown).
+// all: the marker writers of Claude Code, Codex, pi, agy and Cursor
+// (Startup only) are. Any other or unknown harness (an empty identity
+// harness is unknown) is not.
 func dialogAssessed(name string) bool {
 	switch name {
 	case launch.ClaudeProvider, launch.CodexProvider, harness.Pi, harness.Agy, launch.CursorProvider:
@@ -138,23 +139,23 @@ func dialogAssessed(name string) bool {
 // reader and reduces them to the reported state, oldest waiting prompt
 // marker first. The wake's close proofs decide open, not the marker's age
 // alone: a Claude Code marker whose transcript proves its dialog answered
-// (claudeDialogAnswered, read-only) or whose recorded host process is
-// proven gone (launch.InspectHolder, read-only) reads closed exactly as
-// the wake's own source closes it; a marker that proves a prompt wins over
-// a missing guard. What doctor cannot call from the wake it also cannot
-// use: removeWakeDialogEntryVersion and removeWakeDialogEntryVersion's
-// unlink effects are writes, so a proven-gone marker stays on disk and the
-// state is read from the same proofs without removing anything. Fresh
-// proves open; past the quiet hold the marker still exists, so the state
-// is unconfirmed. A marker that cannot be read, and a non-prompt marker
-// that still holds the wake's input, also read unconfirmed: uncertain
-// state fails toward may still wait. none needs a positive fact that the
-// seat's dialog source is on: for Claude Code and Codex the guard's
-// installed check; for pi the bridge heartbeat the wake itself reads
-// (readWakePiBridgeLiveness, fresh within its bound); for agy the relay's
-// own liveness fact the wake has none of, so a markerless agy seat reads
-// not_assessed; a marker that proves a prompt (Codex with the guard off,
-// pi, agy) still reads what it proves.
+// (claudeDialogProof.answered, read-only), whose recorded host or launch
+// process is proven gone (launch.InspectHolder, read-only), or whose native
+// startup acknowledgement matches (claudeNativeReadyCloses, read-only)
+// reads closed exactly as the wake reads it. What the wake applies by
+// writing (removeWakeDialogEntryVersion) doctor cannot: a proven-gone
+// marker stays on disk and its state is read from the same proofs without
+// removing anything. Fresh proves open; past the quiet hold the marker
+// still exists, so the state is unconfirmed. A marker that cannot be read,
+// and a non-prompt marker that still holds the wake's input, also read
+// unconfirmed: uncertain state fails toward may still wait. none needs a
+// positive fact that the seat's dialog source is on: for Claude Code and
+// Codex the guard's installed check; for pi the bridge heartbeat the wake
+// itself reads (readWakePiBridgeLiveness, fresh within its bound); for agy
+// no liveness fact exists the wake keeps on disk, so a markerless agy seat
+// reads not_assessed unless a working marker proves the relay on; a marker
+// that proves a prompt (Codex with the guard off, pi, agy) still reads what
+// it proves.
 func agentDialogState(root, handle, identityHarness string, now time.Time) opsAgentDialog {
 	if !dialogAssessed(identityHarness) {
 		return opsAgentDialog{State: dialogStateNotAssessed}
@@ -353,10 +354,12 @@ func dialogRowNote(a opsAgent, now time.Time) string {
 	if a.Dialog.What != "" {
 		what = " (" + a.Dialog.What + ")"
 	}
+	// The same seconds form the presence row prints (doctor.go's
+	// "%.0fs ago"), the one age form doctor's rows share.
 	age := ""
 	if a.Dialog.OpenedAt != "" {
 		if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
-			age = ", opened " + now.Sub(t).Round(time.Second).String() + " ago"
+			age = fmt.Sprintf(", opened %.0fs ago", now.Sub(t).Seconds())
 		}
 	}
 	if a.Dialog.State == dialogStateUnconfirmed {

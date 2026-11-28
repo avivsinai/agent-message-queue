@@ -26,7 +26,7 @@ const (
 	// StationDialog is a seat whose terminal shows a prompt a person must
 	// answer: the owner acts, so it sorts with the alarms.
 	StationDialog StationState = "waits_on_dialog"
-	// StationMayWaitDialog is a seat whose terminal holds an older prompt
+	// StationDialogMay is a seat whose terminal holds an older prompt
 	// marker that was never proven closed: a may, not a fact, so it reads
 	// in the neutral tone and never blocks.
 	StationDialogMay StationState = "may_wait_on_prompt"
@@ -141,8 +141,9 @@ type SeatDialog struct {
 	// State is open or unconfirmed; nil Station.Dialog or any other value
 	// means the dialog was not measured.
 	State string `json:"state"`
-	// OpenedAt is the earliest waiting prompt marker, dated from when AMQ
-	// was read; zero when unknown.
+	// OpenedAt is the waiting prompt marker's own opened_at (the instant
+	// the prompt showed), parsed from the doctor object; zero when the
+	// marker names none.
 	OpenedAt time.Time `json:"opened_at,omitzero"`
 	// What names the tool or prompt kind; empty when the marker names
 	// none. No marker carries command text.
@@ -383,11 +384,15 @@ func newStation(a RosterAgent, ownsWork bool, observed time.Time, cfg Config, no
 	default:
 		st.State, st.StateWhy = StationOff, "no wake; activity not observed"
 	}
-	// A may wait is the last rule that can win: it applies only when no
-	// other state read the seat, and its note keeps the facts.
-	if st.State == StationIdle && st.DialogMay != "" {
-		st.State, st.StateWhy = StationDialogMay, st.DialogMay
-		st.DialogMay = ""
+	// A may wait is the last rule that can win: only Idle, Off and
+	// Unknown lose to it — never a Limit reached, a Stalled, a Working
+	// seat or a confirmed prompt, and its note keeps the facts.
+	switch st.State {
+	case StationIdle, StationOff, StationUnknown:
+		if st.DialogMay != "" {
+			st.State, st.StateWhy = StationDialogMay, st.DialogMay
+			st.DialogMay = ""
+		}
 	}
 	return st
 }

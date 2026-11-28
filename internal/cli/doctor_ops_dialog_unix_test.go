@@ -225,6 +225,29 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
+	// The launch a real child of the test: its holder identity is read
+	// from the running process, so InspectHolder proves it live.
+	t.Run("a Startup marker whose launch is a live process reads its age, never closed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", launch.CursorProvider)
+		self, err := launch.HolderOf(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := now.Add(-time.Minute)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, Launch: &self, OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: the launch runs, the marker is fresh", d)
+		}
+		old := now.Add(-3 * time.Hour)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CursorProvider, Launch: &self, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateUnconfirmed {
+			t.Fatalf("dialog = %+v, want unconfirmed: the launch still runs, the marker only ages", d)
+		}
+	})
+
 	t.Run("a Cursor startup marker whose launch is gone reads closed", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", launch.CursorProvider)
