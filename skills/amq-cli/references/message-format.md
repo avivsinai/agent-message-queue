@@ -70,7 +70,7 @@ Notes:
 | `review_response` | - | normal | Return review findings. |
 | `question` | `answer` | normal | Ask for a decision or fact. |
 | `answer` | - | normal | Answer a question. |
-| `decision` | - | normal | Record a decision. A message whose `context.decision` carries `decided` is a record: send and reply force kind `decision`, priority `low` and passive delivery, and refuse `--kind`, `--priority`, `--notify wake`, `--follow-up` and `--news-within` that would make it ask. |
+| `decision` | - | normal | Record a decision. A message whose `context.decision` carries `decided` is a record: on the wire it states kind `decision`, priority `low` and `notify: "passive"` exactly, with an explicit `door: "two-way"`, no blocking and no timers — a foreign writer puts those values in the file, an omitted priority or notify is refused, while send and reply fill the flags for you and refuse `--kind`, `--priority`, `--notify wake`, `--follow-up` and `--news-within` that would make it ask. |
 | `brainstorm` | - | normal | Explore options. |
 | `status` | - | low | Report progress or state. |
 | `todo` | `status` | normal | Assign work. |
@@ -102,7 +102,9 @@ command per option:
 
 Send it with `amq send --to user --kind question --subject "..." --body @file
 --context @decision.json`. `send` and `reply` refuse, as a usage error that
-names the field, a decision that is not an object with 2 to 6 options; a
+names the field, a decision that is not an object with 2 to 6 options, an option that is
+not an object, or an option or decision field whose value does not have
+the contract's JSON type (including `null`); a
 label that is empty, longer than 40 characters, starts or ends with white
 space, starts with `-` or `@`, repeats another label exactly, or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
@@ -115,8 +117,9 @@ null; a `door: "one-way"` with
 `blocking: false`; a `decided` that is not one of the labels, sits on a
 one-way door, or is an empty string or null; an `undo` that is blank,
 longer than 200 characters, holds a control character, or sits on a
-message with no `decided`; a label that holds a Unicode bidi control
-(U+202A–U+202E, U+2066–U+2069); a key spelled twice, a case variant of a
+message with no `decided`; a label that holds a Unicode
+Bidi_Control character (the marks, overrides, embeddings and isolates:
+U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069); a key spelled twice, a case variant of a
 contract key (`door` and `Door`), or an unknown field. Every length limit
 counts Unicode code points, not bytes. A message with no `decision` key is
 not checked. The board reads the decision by the same rule and shows a

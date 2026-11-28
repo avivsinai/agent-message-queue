@@ -45,6 +45,12 @@ func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 		{"option pros element null", "context.decision.options[0].pros", `"options":[{"label":"On","pros":[null]},{"label":"Off"}],"blocking":true`},
 		{"option pros not a list", "context.decision.options[0].pros", `"options":[{"label":"On","pros":"cheap"},{"label":"Off"}],"blocking":true`},
 		{"option label null", "context.decision.options[0].label", `"options":[{"label":null},{"label":"Off"}],"blocking":true`},
+		{"options a number", "context.decision.options", `"options":5`},
+		{"options an object", "context.decision.options", `"options":{}`},
+		{"options null", "context.decision.options", `"options":null`},
+		{"recommended a list", "context.decision.recommended", `"recommended":["On"]`},
+		{"recommended a number", "context.decision.recommended", `"recommended":5`},
+		{"blocking a list", "context.decision.blocking", `"blocking":["x"]`},
 		{"label with bidi strong isolate", "context.decision.options[0].label", `"options":[{"label":"On\u2066"},{"label":"Off"}],"blocking":true`},
 		{"label with bidi pop direction", "context.decision.options[0].label", `"options":[{"label":"On\u200f"},{"label":"Off"}],"blocking":true`},
 	} {

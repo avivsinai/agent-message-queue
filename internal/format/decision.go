@@ -204,8 +204,10 @@ func jsonTypeName(got string) string {
 		return "text"
 	case "true or false":
 		return "bool"
-	default:
+	case "a list":
 		return "list"
+	default:
+		return ""
 	}
 }
 
