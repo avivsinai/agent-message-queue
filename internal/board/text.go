@@ -274,9 +274,9 @@ func WriteText(w io.Writer, m Model) error {
 		count := attention.columnCount(c)
 		fmt.Fprintf(&b, "\n== %s (%d) ==\n", c.Title, count)
 		if c.ID == ColumnWaiting {
-			for _, g := range m.Gates {
-				fmt.Fprintf(&b, "  %s: %d unread for user (oldest %s)\n", g.Session, g.OpenCount, age(seconds(g.OldestAgeSeconds)))
-			}
+			// Mail is said once: newer mail per session in the Inbox
+			// section, old mail as the folded line there. Nothing about
+			// mail here.
 			for _, line := range attention.rows {
 				fmt.Fprintf(&b, "    %s\n", line)
 			}

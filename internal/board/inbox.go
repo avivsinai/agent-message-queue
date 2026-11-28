@@ -164,13 +164,12 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		inbox.Mail = append(inbox.Mail, mail)
 	}
 	if len(inbox.Mail) > 0 {
-		maxSeconds := obligationMaxAgeSeconds(cfg)
+		// The same boundary as the ask cutoff: mail whose oldest message is
+		// past the obligation age folds (a zero age folds nothing).
+		maxSeconds := cfg.obligationMaxAge().Seconds()
 		var old []OwnerMail
 		kept := inbox.Mail[:0]
 		for _, mail := range inbox.Mail {
-			// The same boundary as the ask cutoff: mail whose oldest
-			// message is past the obligation age folds (a zero cutoff
-			// folds nothing).
 			if maxSeconds > 0 && mail.OldestAgeSeconds > maxSeconds {
 				old = append(old, mail)
 			} else {
@@ -198,24 +197,12 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 	m.Inbox = inbox
 }
 
-// obligationMaxAgeSeconds is the mail split age in seconds: the same
-// obligation rule the ask cutoff applies, so the two rules cannot differ in
-// unit, boundary or meaning. A zero or unparsable value means expiry is
-// disabled and nothing folds.
-func obligationMaxAgeSeconds(cfg Config) float64 {
-	maxAge := thread.DefaultObligationMaxAge
-	if cfg.ObligationMaxAge != "" {
-		if age, err := ParseDuration(cfg.ObligationMaxAge); err == nil {
-			maxAge = age
-		}
-	}
-	return maxAge.Seconds()
-}
-
 // obligationMaxAgeString is the mail split age as a duration string, for the
-// JSON model and the page note; empty when expiry is disabled.
+// JSON model and the page note; empty when expiry is disabled. It reads the
+// one parser the ask cutoff uses (asks.go), so the two rules cannot differ.
 func obligationMaxAgeString(cfg Config) string {
-	if d := time.Duration(obligationMaxAgeSeconds(cfg) * float64(time.Second)); d > 0 {
+	d := cfg.obligationMaxAge()
+	if d > 0 {
 		return d.String()
 	}
 	return ""

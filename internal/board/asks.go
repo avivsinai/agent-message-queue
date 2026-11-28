@@ -30,13 +30,22 @@ type Ask struct {
 	question *Message
 }
 
-func (cfg Config) obligationCutoff(now time.Time) time.Time {
+// obligationMaxAge is the one parse of the mail-expiry setting: the ask
+// cutoff and the Inbox mail split both read it, so the two rules cannot
+// differ in unit, boundary or meaning. A zero or unparsable value means
+// expiry is disabled.
+func (cfg Config) obligationMaxAge() time.Duration {
 	maxAge := thread.DefaultObligationMaxAge
 	if cfg.ObligationMaxAge != "" {
 		if age, err := ParseDuration(cfg.ObligationMaxAge); err == nil {
 			maxAge = age
 		}
 	}
+	return maxAge
+}
+
+func (cfg Config) obligationCutoff(now time.Time) time.Time {
+	maxAge := cfg.obligationMaxAge()
 	if maxAge == 0 {
 		return time.Time{}
 	}
