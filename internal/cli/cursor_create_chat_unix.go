@@ -110,6 +110,28 @@ func cursorCreatedChatFallbackLine(reason string) string {
 	return fmt.Sprintf("cursor chat was not created for naming (%s); naming falls back to the chat store scan", reason)
 }
 
+// cursorCreatedChatIDForNaming decides chat creation for one coop exec of the
+// Cursor CLI: it returns the created chat id, or a fallback reason when the
+// launch must run unchanged. The caller's arguments stay untouched: naming
+// decides on them before the created id is prepended, so the launch's own
+// --resume never reads as a chat selection the caller made.
+func cursorCreatedChatIDForNaming(binaryPath string, env []string, dir string, agentArgs []string) (string, string) {
+	id, created, reason := cursorCreateChatForNaming(binaryPath, env, dir, agentArgs)
+	if created {
+		return id, ""
+	}
+	return "", reason
+}
+
+// cursorPrependCreatedChatID places the created chat's --resume before the
+// caller's arguments. It is applied after the naming decision.
+func cursorPrependCreatedChatID(agentArgs []string, createdChatID string) []string {
+	if createdChatID == "" {
+		return agentArgs
+	}
+	return append([]string{"--resume", createdChatID}, agentArgs...)
+}
+
 func cursorCreatedChatNotFoundWarning(id string) string {
 	return fmt.Sprintf("Cursor did not open chat %s (is a workspace trust prompt open?)", id)
 }

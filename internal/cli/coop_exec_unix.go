@@ -949,20 +949,18 @@ func (c *coopExecRun) execAgent() error {
 	codexMarker, codexHold, codexDecided, embeddedOnly := launchDecision.marker, launchDecision.hold, launchDecision.decided, launchDecision.embeddedOnly
 	named.daemonless = embeddedOnly
 	var startNamer func(root, handle string)
-	createdChatID := ""
-	if launch.ProviderForExecutable(c.binaryPath) == launch.CursorProvider && !cursorArgsSelectChat(c.agentArgs) {
-		id, created, reason := cursorCreateChatForNaming(c.binaryPath, env, wd, c.agentArgs)
-		if created {
-			createdChatID = id
-			c.agentArgs = append([]string{"--resume", id}, c.agentArgs...)
-		} else if reason != "" {
-			_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(reason))
-		}
+	createdChatID, cursorChatFallback := cursorCreatedChatIDForNaming(c.binaryPath, env, wd, c.agentArgs)
+	if cursorChatFallback != "" {
+		_ = writeStderr("%s\n", cursorCreatedChatFallbackLine(cursorChatFallback))
 	}
+	// Naming reads the caller's own arguments: the --resume this launch
+	// created for the seat must not read as a chat selection the caller
+	// made, so the id is prepended only after the naming decision.
 	c.agentArgs, startNamer, err = applyCoopNamedBeforeExecAt(named, c.binaryPath, c.agentArgs, namedLabel, execStart, recordIdentity, createdChatID)
 	if err != nil {
 		return err
 	}
+	c.agentArgs = cursorPrependCreatedChatID(c.agentArgs, createdChatID)
 	// The thread is recorded only after the Startup marker exists: a
 	// recorded thread lets amq-remote admit turns on it, and its guard
 	// reads that marker. recordResumedCodexThread records exactly the
