@@ -26,6 +26,8 @@
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
     try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, allNext:allNext, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
   }
+  var olderToggle = document.getElementById("include-older");
+  var olderGroup = document.querySelector(".request-older-group");
   function filter(view) {
     var input = view.querySelector(".view-search");
     if (!input) { return; }
@@ -41,6 +43,7 @@
       row.hidden = !match || view.dataset.view === "next" && !query && !allNext && matched > 5;
     });
     Array.prototype.slice.call(view.querySelectorAll(".request-group")).forEach(function (group) {
+      if (group === olderGroup && !query) { group.hidden = !(olderToggle && olderToggle.checked); return; }
       group.hidden = !!query && !group.querySelector(".strip:not([hidden])");
     });
     var note = view.querySelector(".filter-result");
@@ -135,8 +138,6 @@
 
   // Include older than 14 days folds the old Older-requests view into
   // Requests: one checkbox shows or hides its group.
-  var olderToggle = document.getElementById("include-older");
-  var olderGroup = document.querySelector(".request-older-group");
   if (olderToggle && olderGroup) {
     olderToggle.addEventListener("change", function () {
       olderGroup.hidden = !olderToggle.checked;
