@@ -227,6 +227,22 @@ aged marker at the next recheck. A hook installed after launch holds at
 once, because it writes the markers; startup protection waits for the next
 launch.
 
+For a live typed doorbell, `amq wake check --me SEAT` names the oldest
+dialog hold, its cause, age, source (main session or child), what releases
+it, and how the owner can read mail immediately. Both JSON schemas expose
+`delivery_hold`. Its `certainty` is `unconfirmed` when the guard still
+holds input but the evidence is uncertain. An unknown age omits
+`opened_at` and `age_seconds`. The notification loop has its own health
+status. A seat with the hook doorbell can report a held typed fallback
+while the hook channel remains enabled. Startup also retains its `startup_hold` object. The pre-marker
+launch pipe synchronizes one launch until it publishes its decision or
+exits and is outside the dialog inspection.
+
+Local send and reply report a hold after ten minutes, and follow-up and
+news notices include the cause observed for a recipient in the same queue.
+A sender can direct the owner to `amq wake check --me SEAT`. The held
+desktop notice names the cause and age on its existing attention cadence.
+
 The guard does not change hold by priority, urgent and interrupt delivery,
 the bounded wait while the person types (at most 15 seconds, then attention
 only and a retry), or the opt-in `claude-native` injector.
@@ -656,13 +672,6 @@ supports it.
   `amq wake check --me SEAT --json` and follow its `next_action` for that claim.
   To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
   Pi and agy use their own prompt events and do not create this Startup hold.
-
-  Local sends and replies still deliver the message. After the bound their
-  text output warns about each held recipient, and JSON includes a `held`
-  array of those warnings. A follow-up or news notice for a local recipient
-  reports a hold present when the sender publishes the notice. Once the bound
-  is reached, each warning directs the recipient's owner to
-  `amq wake check --me SEAT` for the recovery procedure.
 
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker releases only through the dialog hook's first-turn close.

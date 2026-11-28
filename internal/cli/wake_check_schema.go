@@ -203,7 +203,8 @@ type wakeCheckResultV2 struct {
 	RestartCapability string                 `json:"restart_capability"`
 	Action            wakeCheckActionV2      `json:"action"`
 	// StartupHold describes a Startup marker that currently holds wake input.
-	StartupHold *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	StartupHold  *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	DeliveryHold *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
 }
 
 type wakeCheckPlatformV2 struct {

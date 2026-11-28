@@ -5,7 +5,7 @@ import "fmt"
 const (
 	wakeDesktopNoticeTitle = "AMQ"
 
-	wakeDialogGenericHoldReason = "a harness dialog may be open; answer it in that terminal to release"
+	wakeDialogGenericHoldReason = "Mail waits behind an unconfirmed harness dialog (age unknown)."
 )
 
 // wakeHeldNoticeBody names the agent, the waiting messages, and why input is

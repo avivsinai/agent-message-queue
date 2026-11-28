@@ -91,7 +91,7 @@ type wakeConfig struct {
 	dialogHold                    wakeDialogState                                  // the state last held for, so each change logs once
 	dialogHoldBusy                bool                                             // the last hold was a busy harness turn, so a change of cause logs once
 	dialogHoldGeneration          string                                           // the marker version the held notice ladder belongs to
-	dialogHoldReason              func() wakeDialogHoldCause                       // why the marker holds input; nil = a generic dialog
+	dialogHoldReason              func(time.Time) wakeDialogHoldCause              // why the marker holds input; nil = a generic dialog
 	dialogHoldDetail              func(now time.Time) string                       // the marker's event, kind, harness, tool and age for the wake log; nil = none
 	desktopNotify                 func(title, body string) error                   // the held-doorbell desktop notice; nil = none (direct loop tests)
 	startupTrustRelease           func() bool                                      // a Startup marker closed only by the harness's trust record; nil = never
