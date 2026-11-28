@@ -14,11 +14,11 @@ import (
 // never counts as waiting: Needs you does not count it, and a one-way door
 // or a message outside the window is not a record row.
 func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
-	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
 	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","undo":"change the setting back","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
-	outside := requestMessage("old", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-25*time.Hour))
+	outside := recordEnvelope(requestMessage("old", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-25*time.Hour)))
 	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &outside.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 func TestDecidedWindowConfigurable(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DecidedWindow = time.Hour
-	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
 	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestDecidedWindowConfigurable(t *testing.T) {
 // The page shows the decided rows with their overrule buttons between the
 // waiting items and the mail lines.
 func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
-	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
 	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"decided":"Three retries","undo":"change the setting back","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 // records and records between agents are not (finding 4, round two).
 func TestInboxDecidedOnlyListsRecordsForTheOwner(t *testing.T) {
 	mk := func(id, from string, to []string) Message {
-		m := requestMessage(id, "decision", "p2p/lead__user", from, to, "s1", requestNow.Add(-2*time.Hour))
+		m := recordEnvelope(requestMessage(id, "decision", "p2p/lead__user", from, to, "s1", requestNow.Add(-2*time.Hour)))
 		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &m.Context); err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +122,7 @@ func TestInboxDecidedOnlyListsRecordsForTheOwner(t *testing.T) {
 // the overrule control: the evidence is the reply message (from the owner,
 // refs the record), nothing else. A later agent message never hides it.
 func TestInboxDecidedRowShowsOwnerReplyInsteadOfOverrule(t *testing.T) {
-	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
 	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestInboxDecidedRowShowsOwnerReplyInsteadOfOverrule(t *testing.T) {
 // A record with no overrule route says why, the way a question without an
 // answer command does: here the sender's project is not a configured peer.
 func TestInboxDecidedRowNamesWhyNoOverrule(t *testing.T) {
-	record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
 	record.FromProject = "other-project"
 	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestInboxDecidedRowNamesWhyNoOverrule(t *testing.T) {
 func TestHTMLInboxDecidedDisclosureHoldsRemainingRows(t *testing.T) {
 	var messages []Message
 	for i := 0; i < 13; i++ {
-		rec := requestMessage(fmt.Sprintf("rec%d", i), "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Duration(2+i)*time.Hour))
+		rec := recordEnvelope(requestMessage(fmt.Sprintf("rec%d", i), "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Duration(2+i)*time.Hour)))
 		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &rec.Context); err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +237,7 @@ func TestDecidedRecordsRefuseEnvelopeDisagreement(t *testing.T) {
 		{"repeated context key", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour))
+			record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
 			raw := `{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`
 			if tc.patch != "" {
 				if err := json.Unmarshal([]byte(tc.patch), &record); err != nil {

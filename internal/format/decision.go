@@ -620,9 +620,13 @@ type DecisionEnvelope struct {
 // CheckEnvelope states the one agreement between a decision and its
 // message's envelope. A record (decided set) needs an explicit two-way
 // door, asks for nothing — never blocking, kind decision, low priority,
-// passive delivery, no timers. A one-way door is a question the owner
-// answers: the message must open an obligation and always block. A
-// two-way question carries no extra rule.
+// passive delivery, no timers — and states each of those exactly: an
+// empty priority or notify is a refusal, because on the wire an omitted
+// value is wake-eligible or defaults up, and a foreign writer must put
+// the record's values in the file. The CLI fills the flags before the
+// check runs, so its user may omit them. A one-way door is a question
+// the owner answers: the message must open an obligation and always
+// block. A two-way question carries no extra rule.
 func (d Decision) CheckEnvelope(e DecisionEnvelope) error {
 	if d.Decided != "" {
 		if d.Door != DoorTwoWay {
@@ -634,11 +638,11 @@ func (d Decision) CheckEnvelope(e DecisionEnvelope) error {
 		if e.Kind != KindDecision {
 			return fmt.Errorf("--kind %s: a message with context.decision.decided is a record; send it as --kind %s", e.Kind, KindDecision)
 		}
-		if e.Priority != "" && e.Priority != PriorityLow {
-			return fmt.Errorf("--priority %s: a decision record starts no turn; drop --priority or set low", e.Priority)
+		if e.Priority != PriorityLow {
+			return fmt.Errorf("--priority %s: a decision record is priority %s exactly; set it (an omitted priority is not low)", e.Priority, PriorityLow)
 		}
-		if e.Notify == NotifyWake {
-			return fmt.Errorf("--notify wake: a decision record starts no turn; drop --notify or set passive")
+		if e.Notify != NotifyPassive {
+			return fmt.Errorf("--notify %s: a decision record is %s delivery exactly; set it (an omitted notify is wake-eligible)", e.Notify, NotifyPassive)
 		}
 		if e.Timers {
 			return fmt.Errorf("--follow-up or --news-within: a decision record starts no turn and arms no timer")
