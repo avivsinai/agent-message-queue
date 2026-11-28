@@ -969,8 +969,8 @@ func TestWakeStartupHoldNamesCursorRelease(t *testing.T) {
 	}
 }
 
-// A no-hook startup incident left the sender with only an unexplained
-// follow-up even after the wake had switched to attention-only reminders.
+// The startup-hold review found the sender was told to drain another seat,
+// and the reported opening time could disagree with the wake's clock.
 func TestLocalSenderSeesHeldStartup(t *testing.T) {
 	root := initFollowUpRootForTest(t)
 	t.Setenv("HOME", t.TempDir())
@@ -982,9 +982,10 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	start := now.Add(-12 * time.Minute)
+	start := now.Add(-12 * time.Minute).UTC().Truncate(time.Second)
+	wantWarning := "bob has not reported that it started (12 min); no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me bob"
 	path := filepath.Join(fsq.AgentBase(root, "bob"), wakeDialogFileName)
-	if err := os.WriteFile(path, []byte(`{"schema":1,"event":"Startup","harness":"cursor","cwd":"/work"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"schema":1,"event":"Startup","harness":"cursor","cwd":"/work","opened_at":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(path, start, start); err != nil {
@@ -994,8 +995,18 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		line, err := captureStdout(t, func() error {
 			return runWakeCheck([]string{"--root", root, "--me", "bob", "--json"})
 		})
-		if err != nil || !strings.Contains(line, "amq wake install-dialog-hook --harness cursor") || !strings.Contains(line, "amq drain --me bob --for-turn") {
-			t.Fatalf("missing recovery procedure: %v, %s", err, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result wakeCheckResult
+		if err := json.Unmarshal([]byte(line), &result); err != nil {
+			t.Fatal(err)
+		}
+		hold := result.StartupHold
+		if hold == nil || hold.OpenedAt != start.Format(time.RFC3339) ||
+			!strings.Contains(hold.Remedy, "amq wake install-dialog-hook --harness cursor") ||
+			!strings.Contains(hold.Remedy, "amq drain --me bob --for-turn") {
+			t.Fatalf("owner startup diagnostic = %+v", hold)
 		}
 	})
 	// A Claude hook can promote the single-file Startup marker to legacy.json
@@ -1024,7 +1035,7 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 		var sent struct {
 			Held []string `json:"held"`
 		}
-		if err := json.Unmarshal([]byte(out), &sent); err != nil || len(sent.Held) != 1 || !strings.Contains(sent.Held[0], "bob has not reported that it started") {
+		if err := json.Unmarshal([]byte(out), &sent); err != nil || len(sent.Held) != 1 || sent.Held[0] != wantWarning {
 			t.Fatalf("missing Startup warning: %s", out)
 		}
 		if msg := soleDeliveredMessage(t, root, "bob"); msg.Body != "Please review\n" {
@@ -1037,8 +1048,9 @@ func TestLocalSenderSeesHeldStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 		notice := soleDeliveredMessage(t, root, "alice")
-		if notice.Header.ID != timer.NoticeID || !strings.Contains(notice.Header.Subject, "bob has not reported that it started") {
-			t.Fatalf("follow-up omitted the reason: %q", notice.Header.Subject)
+		if notice.Header.ID != timer.NoticeID || !strings.Contains(notice.Header.Subject, "bob has not reported that it started") ||
+			!strings.Contains(notice.Body, wantWarning) || strings.Contains(notice.Body, "amq drain --me bob") {
+			t.Fatalf("follow-up warning: %q, %q", notice.Header.Subject, notice.Body)
 		}
 	})
 }

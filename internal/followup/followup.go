@@ -239,7 +239,7 @@ func Notice(t Timer, me string) format.Message {
 // never fires before its due time. A timer file that does not parse is
 // renamed with QuarantineSuffix and reported in the returned error; it never
 // fires.
-func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, remedy string)) error {
+func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string)) error {
 	timers, broken, err := scan(root, me)
 	if err != nil || (broken == 0 && !anyDue(timers, now)) {
 		return err
@@ -291,16 +291,16 @@ func anyDue(timers []Timer, now time.Time) bool {
 	return slices.ContainsFunc(timers, func(t Timer) bool { return !t.Due.After(now) })
 }
 
-func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipientStatus func(Timer) (summary, remedy string)) error {
+func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipientStatus func(Timer) (summary, detail string)) error {
 	if !box.settles(t) && !box.noticeIDs[t.NoticeID] {
 		notice := Notice(t, me)
 		if recipientStatus != nil {
-			summary, remedy := recipientStatus(t)
+			summary, detail := recipientStatus(t)
 			if summary != "" {
 				notice.Header.Subject += " · held: " + summary
 			}
-			if remedy != "" {
-				notice.Body += "\n" + remedy + "\n"
+			if detail != "" {
+				notice.Body += "\n" + detail + "\n"
 			}
 		}
 		data, err := notice.Marshal()

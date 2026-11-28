@@ -131,10 +131,8 @@ settlement scans the default 14-day obligation window. Use
 `amq thread open --max-age 0` to inspect older requests explicitly.
 
 A local send or reply can report `held` after delivery. The recipient has
-not reported startup readiness for ten minutes. Follow the procedure in
-`amq wake check --me <seat>` from the same session. The owner can inspect
-the terminal, restore the harness's dialog hooks, and resume the seat.
-`amq drain --me <seat> --for-turn` reads its waiting mail immediately.
+not reported startup readiness for ten minutes. The recipient's owner can
+run `amq wake check --me <seat>` in that session for recovery instructions.
 
 `amq send --follow-up 30m` arms one notice in the sender's inbox.
 `amq reply` takes `--follow-up` too. A follow-up needs one recipient. For a todo,

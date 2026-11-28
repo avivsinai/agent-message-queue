@@ -930,15 +930,14 @@ func inspectWakeStartupHold(root, handle string, now time.Time) *wakeStartupHold
 		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s",
 			marker.Harness, held)
 	}
-	openedAt, err := time.Parse(time.RFC3339Nano, marker.OpenedAt)
-	if err != nil {
-		openedAt = modTime
-	}
+	// The wake measures the hold from the marker file's mtime. Use that same
+	// instant for both the opening timestamp and the elapsed time.
 	hold := &wakeStartupHoldStatus{
-		Harness: marker.Harness, Dir: marker.Cwd, OpenedAt: openedAt.UTC().Format(time.RFC3339Nano),
+		Harness: marker.Harness, Dir: marker.Cwd, OpenedAt: modTime.UTC().Format(time.RFC3339Nano),
 		AgeSeconds: int64(now.Sub(modTime).Seconds()), Release: release,
 	}
 	if now.Sub(modTime) >= wakeDialogQuietHold {
+		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
 		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
 		switch marker.Harness {
 		case harness.Claude, harness.Codex, harness.Cursor:
