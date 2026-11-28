@@ -108,16 +108,29 @@ space, starts with `-` or `@`, repeats another label (ignoring case), or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
 separators U+2028 and U+2029); a summary longer than 200 characters; more than 5 pros or 5 cons,
 or one longer than 120 characters; a `recommended` that is not one of the
-labels; a `why` that is empty, longer than 300 characters, holds a control
-character, or is given without a `recommended`; a `blocking` that is present and not `true` or `false`; an `if_later` longer than 200
+labels; a `why` that is empty, blank, longer than 300 characters, holds a
+control character, or is given without a `recommended`; a `blocking` that is present and not `true` or `false`; an `if_later` longer than 200
 characters; a `door` that is not `two-way` or `one-way`, an empty string, or
 null; a `door: "one-way"` with
 `blocking: false`; a `decided` that is not one of the labels, sits on a
-one-way door, or is an empty string; or an unknown field. A message with no `decision` key is not
-checked. A reader released before these fields shipped (0.173.0 and
-0.174.0 refuse `door`, `decided`, and `why` as unknown fields) shows the
-question without them. The board reads the decision by the
-same rule and shows a message whose decision breaks it as a plain question.
+one-way door, or is an empty string or null; an `undo` that is blank,
+longer than 200 characters, holds a control character, or sits on a
+message with no `decided`; a label that holds a Unicode bidi control
+(U+202A–U+202E, U+2066–U+2069); a key spelled twice, a case variant of a
+contract key (`door` and `Door`), or an unknown field. Every length limit
+counts Unicode code points, not bytes. A message with no `decision` key is
+not checked. The board reads the decision by the same rule and shows a
+message whose decision breaks it as a plain question.
+
+A record (a message with `decided`) may carry `undo`: one line saying how
+the decision is reversed, which the board prints as `To undo: <undo>`. A
+question may not carry `undo`, and a record may not carry `if_later`.
+
+A reader released before these fields shipped behaves differently, and
+this is what it does: 0.173.0 and 0.174.0 refuse the whole decision
+object when it holds a field they do not know, so they show a plain
+question with no options and it is not marked blocking; they keep working
+for a message that only has a top-level `task_ref`.
 
 ### Door, record, and the task the message is about
 
@@ -133,12 +146,15 @@ for nothing and starts no turn. Decide two-way doors yourself and record
 them; ask one-way doors and wait; never batch several decisions in one
 record.
 
-`bead` sits at the top level of `--context`, beside `decision` (for example
-`--context '{"decision":{...},"bead":"agent-message-queue-x36b.2"}'`). It
-names the task the question or record is about. It is validated by shape
-only: a lowercase project prefix, a hyphen, and the task's own token, with
-optional dot-separated numbers, at most 64 characters; a wrong shape is
-refused as `context.bead`.
+`task_ref` sits at the top level of `--context`, beside `decision` (for
+example `--context '{"decision":{...},"task_ref":"agent-message-queue-x36b.2"}'`).
+It names the task the question or record is about. It is opaque data: a
+case-sensitive string of 1 to 64 Unicode code points with no white space,
+no control characters and no bidi format characters — ids such as
+`agent-message-queue-x36b.2`, `PROJ-42`, `#123` and `42` are all legal.
+The shape never proves the task exists: a reader matches the value by
+exact equality against the ids of the tasks it actually has. A wrong
+value is refused as `context.task_ref`.
 
 ## Verified Buzz event
 
