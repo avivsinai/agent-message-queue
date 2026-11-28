@@ -312,7 +312,7 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	}
 	keys := make([]keyed, len(files))
 	for i, f := range files {
-		keys[i] = keyed{f: f, mapped: mappedPath(f.path, mapping), first: first(f.path)}
+		keys[i] = keyed{f: f, mapped: mappedPath(harness, f.path, mapping), first: first(f.path)}
 	}
 	sort.SliceStable(keys, func(i, j int) bool {
 		if keys[i].mapped != keys[j].mapped {
@@ -339,24 +339,78 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	return acct
 }
 
-// fileIDs names the native session id of each listed session file: the
-// stem of its file name (the readers name Claude and pi files after the
-// session id; a Codex rollout names its thread in its meta), so the Floor
-// can tell "the file left the read homes" from "the session has no rows".
-func fileID(harness, path string) string {
-	base := filepath.Base(path)
-	if harness == Codex {
-		// rollout-<id>.jsonl
-		base = strings.TrimPrefix(base, "rollout-")
+// sessionFileID turns a session file path into the native session id of its
+// harness: Claude Code files carry the session id directly (and a subagent
+// file sits under <session-id>/subagents/), while Codex and pi put a time
+// prefix before the id. Both listed ids and read-priority mapping use it.
+func sessionFileID(harness, path string) string {
+	if harness == Claude {
+		if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
+			return filepath.Base(filepath.Dir(dir))
+		}
+		return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
-	return strings.TrimSuffix(base, filepath.Ext(base))
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	switch harness {
+	case Codex:
+		return stripCodexTimePrefix(strings.TrimPrefix(stem, "rollout-"))
+	case Pi:
+		return stripPiTimePrefix(stem)
+	}
+	return stem
 }
 
-// fileIDs lists the distinct session ids of the files, in listing order.
+// stripCodexTimePrefix strips "YYYY-MM-DDTHH-MM-SS-" from a Codex rollout stem.
+func stripCodexTimePrefix(s string) string {
+	if len(s) > 20 && isStampDateTime(s[:19]) && s[19] == '-' {
+		return s[20:]
+	}
+	return s
+}
+
+// stripPiTimePrefix strips "YYYY-MM-DDTHH-MM-SS[-mmm]Z_" from a pi session stem.
+func stripPiTimePrefix(s string) string {
+	prefix, rest, ok := strings.Cut(s, "_")
+	if !ok || rest == "" || len(prefix) < 20 || prefix[len(prefix)-1] != 'Z' || !isStampDateTime(prefix[:19]) {
+		return s
+	}
+	frac := prefix[19 : len(prefix)-1]
+	if frac != "" && (frac[0] != '-' || len(frac) < 2 || !isASCIIAllDigits(frac[1:])) {
+		return s
+	}
+	return rest
+}
+
+func isStampDateTime(s string) bool {
+	return len(s) == 19 &&
+		isASCIIAllDigits(s[0:4]) && s[4] == '-' &&
+		isASCIIAllDigits(s[5:7]) && s[7] == '-' &&
+		isASCIIAllDigits(s[8:10]) && s[10] == 'T' &&
+		isASCIIAllDigits(s[11:13]) && s[13] == '-' &&
+		isASCIIAllDigits(s[14:16]) && s[16] == '-' &&
+		isASCIIAllDigits(s[17:19])
+}
+
+func isASCIIAllDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// fileIDs lists the distinct native session ids of files, in listing order.
 func fileIDs(harness string, files []file) []string {
 	out := make([]string, 0, len(files))
+	seen := make(map[string]bool, len(files))
 	for _, f := range files {
-		out = append(out, fileID(harness, f.path))
+		id := sessionFileID(harness, f.path)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
 	}
 	return out
 }
@@ -551,23 +605,19 @@ func spanFile(p string, since time.Time) (file, bool, error) {
 	return file{path: p, mtime: info.ModTime()}, true, nil
 }
 
-// mappedPath reports whether a file name, or for a Claude subagent file the
-// name of its session's directory, carries a mapped session id, so mapped
-// workers' files and their subagents' are read first. A miss only changes
-// the order.
-func mappedPath(path string, mapping Mapping) bool {
-	names := []string{filepath.Base(path)}
-	if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
-		names = append(names, filepath.Base(filepath.Dir(dir)))
+// mappedPath reports whether a session file belongs to a mapped worker, so
+// mapped workers' files and their subagents' are read first. A miss only
+// changes the order.
+func mappedPath(harness, path string, mapping Mapping) bool {
+	if len(mapping) == 0 {
+		return false
 	}
-	for ref := range mapping {
-		for _, n := range names {
-			if ref.ID != "" && strings.Contains(n, ref.ID) {
-				return true
-			}
-		}
+	id := sessionFileID(harness, path)
+	if id == "" {
+		return false
 	}
-	return false
+	_, ok := mapping[SessionRef{Harness: harness, ID: id}]
+	return ok
 }
 
 // displayHome writes a home under the user's home as ~/...

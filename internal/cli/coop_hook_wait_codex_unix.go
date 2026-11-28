@@ -88,9 +88,15 @@ func runCoopPromptCodex(stdin io.Reader, w io.Writer) error {
 	if json.NewDecoder(io.LimitReader(stdin, coopPromptInputLimit)).Decode(&in) != nil {
 		return nil
 	}
+	_, ownRoot := os.LookupEnv(envRoot)
+	_, ownMe := os.LookupEnv(envMe)
+	ownIdentity := ownRoot && ownMe
 	root, me, session, err := coopHookIdentity(in.SessionID)
 	if err != nil {
 		return nil
+	}
+	if ownIdentity {
+		publishCodexLaunchThread(in.SessionID, nil)
 	}
 	writeCoopPromptFor(w, in.Prompt, root, me, session)
 	return nil

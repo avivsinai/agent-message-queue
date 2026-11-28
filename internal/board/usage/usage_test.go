@@ -541,3 +541,66 @@ func TestUserPricesOverrideTheShippedTable(t *testing.T) {
 		})
 	}
 }
+
+// x36b.14: Codex and pi session files put a time prefix before the native
+// session id while Claude Code does not. Both ListedIDs and read-priority
+// mapping must extract the same native id from each real filename form.
+func TestSessionFileIDMatchesListedIDsAndMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		harness string
+		relPath string
+		wantID  string
+	}{
+		{
+			name:    "claude session",
+			harness: Claude,
+			relPath: "projects/-work-demo/ed079f80-c4bc.jsonl",
+			wantID:  "ed079f80-c4bc",
+		},
+		{
+			name:    "claude subagent maps to owning session",
+			harness: Claude,
+			relPath: "projects/-work-demo/ed079f80-c4bc/subagents/agent-a1b2.jsonl",
+			wantID:  "ed079f80-c4bc",
+		},
+		{
+			name:    "codex timestamped rollout",
+			harness: Codex,
+			relPath: "sessions/2026/11/28/rollout-2026-11-28T14-51-08-01a22235-9c37.jsonl",
+			wantID:  "01a22235-9c37",
+		},
+		{
+			name:    "codex untimestamped rollout",
+			harness: Codex,
+			relPath: "sessions/2026/11/28/rollout-thread-1.jsonl",
+			wantID:  "thread-1",
+		},
+		{
+			name:    "pi timestamped session",
+			harness: Pi,
+			relPath: "agent/sessions/--work-demo--/2026-09-19T19-06-21-253Z_01a0bb0f-e4c5.jsonl",
+			wantID:  "01a0bb0f-e4c5",
+		},
+		{
+			name:    "pi untimestamped session",
+			harness: Pi,
+			relPath: "agent/sessions/--work-demo--/pi-abc.jsonl",
+			wantID:  "pi-abc",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			full := filepath.Join(home, filepath.FromSlash(tc.relPath))
+			writeFile(t, full, "{}")
+			mapping := Mapping{{Harness: tc.harness, ID: tc.wantID}: {Session: "s1", Handle: "w"}}
+			if !mappedPath(tc.harness, full, mapping) {
+				t.Errorf("mappedPath(%q, %q) = false, want true for %q", tc.harness, tc.relPath, tc.wantID)
+			}
+			rep := Read(Config{Homes: map[string][]string{tc.harness: {home}}}, testNow, demoRoots, mapping)
+			if len(rep.Accounts) != 1 || len(rep.Accounts[0].ListedIDs) != 1 || rep.Accounts[0].ListedIDs[0] != tc.wantID {
+				t.Fatalf("ListedIDs = %v, want [%q]", rep.Accounts[0].ListedIDs, tc.wantID)
+			}
+		})
+	}
+}

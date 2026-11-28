@@ -18,6 +18,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/pelletier/go-toml/v2"
@@ -155,19 +157,90 @@ func clearTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookI
 		return nil
 	}
 	in.ToolUseID = ""
-	return removeWakeDialogMarkerIf(dirfd, agentDir, func(raw []byte) bool {
+	var startupLaunch *launch.HolderIdentity
+	err := removeWakeDialogMarkerIf(dirfd, agentDir, func(raw []byte) bool {
 		var marker wakeDialogMarker
 		if json.Unmarshal(raw, &marker) != nil {
 			return true
 		}
 		switch {
 		case marker.Event == wakeDialogStartupEvent && marker.Harness == launch.CodexProvider:
-			return startupPromptOfLaunch(marker, in)
+			if startupPromptOfLaunch(marker, in) {
+				holder := *marker.Launch
+				startupLaunch = &holder
+				return true
+			}
+			return false
 		case marker.Harness == "cursor":
 			return cursorDialogCloseMatches(marker, in)
 		}
 		return true
 	})
+	if err == nil && startupLaunch != nil {
+		publishCodexLaunchThread(in.SessionID, startupLaunch)
+	}
+	return err
+}
+
+// publishCodexLaunchThread publishes thread as the seat's live Codex thread
+// once per launch. Callers must only pass a thread from a hook whose process
+// carried its own authenticated AM_* identity (never an adopted thread record).
+// When proof is non-nil (Startup release), it proves the hook runs under that
+// launch; otherwise (coop hook codex-prompt), it proves the hook runs under
+// the seat's current recorded Codex exec launch.
+func publishCodexLaunchThread(thread string, proof *launch.HolderIdentity) {
+	if !codexidentity.ValidThread(thread) {
+		return
+	}
+	id, err := validateRecordedIdentity(launch.IdentityFromEnv(os.Environ()), "this Codex seat's")
+	if err != nil {
+		return
+	}
+	if !codexThreadMayBe(thread, id.Root, id.Me) {
+		return
+	}
+	cur, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me)
+	if err != nil || (ok && cur == thread) {
+		return
+	}
+	if proof != nil {
+		if !launch.RunsUnderProcess(*proof) {
+			return
+		}
+	} else if !runsUnderRecordedCodexExec(id) {
+		return
+	}
+	codexHome, err := codexHomeDir()
+	if err != nil {
+		return
+	}
+	_ = codexidentity.Publish(codexidentity.Record{
+		Thread:     thread,
+		CodexHome:  absPath(filepath.Clean(codexHome)),
+		Root:       id.Root,
+		BaseRoot:   id.BaseRoot,
+		Session:    id.Session,
+		Me:         id.Me,
+		RootID:     id.RootID,
+		BaseRootID: id.BaseRootID,
+	})
+}
+
+func runsUnderRecordedCodexExec(id launch.Identity) bool {
+	entries, err := execidentity.List()
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.Current || entry.Record.Harness != launch.CodexProvider ||
+			entry.Record.Me != id.Me || !fsq.SamePersistedTreeIdentity(entry.Record.RootID, id.RootID) {
+			continue
+		}
+		if launch.RunsUnderProcess(entry.Record.Holder) {
+			return true
+		}
+	}
+	return false
 }
 
 // startupPromptOfLaunch reports a UserPromptSubmit typed in the launch a

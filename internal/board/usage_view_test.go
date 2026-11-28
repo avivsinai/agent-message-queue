@@ -297,6 +297,42 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 	}
 }
 
+// x36b.14: a seat whose model has no price reads "not priced" with its
+// tokens in Cost (text and HTML), never $0.00 as if free.
+func TestUnpricedSeatReadsNotPricedWithTokens(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	const sid = "01a0bb0f-e4c5-7252-9ab1-9528fe62bdf1"
+	home := t.TempDir()
+	path := filepath.Join(home, "agent", "sessions", "--work-demo--", "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"custom-unpriced-model","usage":{"input":100000,"output":50000,"cacheRead":850000,"cacheWrite":0,"cost":{"total":0,"totalFromProvider":false}}}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mapping := usage.Mapping{{Harness: usage.Pi, ID: sid}: {Session: "s1", Handle: "amit"}}
+	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Pi: {home}}}, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt: now,
+		Roster:      []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "amit", ValidHandle: true}}}}},
+	}, rep, mapping)
+
+	var txt strings.Builder
+	writeUsage(&txt, m)
+	if !strings.Contains(txt.String(), "  by seat, 7 d: amit not priced (1.0M tokens)\n") {
+		t.Errorf("text cost block missing unpriced seat with tokens:\n%s", txt.String())
+	}
+	if strings.Contains(txt.String(), "amit $0.00") {
+		t.Errorf("text cost block priced unpriced seat at $0.00:\n%s", txt.String())
+	}
+	page := buildCostPage(m.Usage, now)
+	if len(page.Seats) != 1 || page.Seats[0].Cost != "not priced (1.0M tokens)" || page.Seats[0].Cost5h != "not priced (1.0M tokens)" {
+		t.Errorf("HTML cost seat row = %+v, want not priced (1.0M tokens)", page.Seats)
+	}
+}
+
 // A plan window used faster than its clock says it is on pace to reach the
 // limit before the reset; a window used slower says nothing more (field,
 // 2026-11-26: the board had no burn rate for a known limit).
