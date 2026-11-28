@@ -22,6 +22,7 @@ type OwnerItem struct {
 	Blocking    bool          `json:"blocking"`
 	Options     []OwnerOption `json:"options,omitempty"`
 	Recommended string        `json:"recommended,omitempty"`
+	Why         string        `json:"why,omitempty"`
 	IfLater     string        `json:"if_later,omitempty"`
 	// Answer is one command per option (the option label is the body), then
 	// the free-text answer and the acknowledgement.
@@ -112,7 +113,7 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		var labels []string
 		if d, ok, err := format.ParseDecision(message.Context); ok && err == nil {
-			it.Blocking, it.Recommended, it.IfLater = d.Blocking, d.Recommended, d.IfLater
+			it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
 			for _, o := range d.Options {
 				it.Options = append(it.Options, OwnerOption(o))
 				labels = append(labels, o.Label)

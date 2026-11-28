@@ -57,6 +57,7 @@ type pageInboxItem struct {
 type pageOption struct {
 	Label, Summary string
 	Recommended    bool
+	Why            string
 	Pros, Cons     []string
 }
 
@@ -187,6 +188,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	for _, o := range it.Options {
 		po := pageOption{Label: clean(o.Label), Summary: clean(o.Summary), Recommended: o.Label == it.Recommended}
+		if po.Recommended {
+			po.Why = clean(it.Why)
+		}
 		for _, s := range o.Pros {
 			po.Pros = append(po.Pros, clean(s))
 		}

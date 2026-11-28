@@ -24,6 +24,7 @@ const (
 	decisionPointsMax   = 5
 	decisionPointMax    = 120
 	decisionIfLaterMax  = 200
+	decisionWhyMax      = 300
 	decisionBeadMax     = 64
 	decisionContextPath = "context." + DecisionKey
 )
@@ -50,6 +51,9 @@ type Decision struct {
 	IfLater     string           `json:"if_later,omitempty"`
 	Door        string           `json:"door,omitempty"`
 	Decided     string           `json:"decided,omitempty"`
+	// Why is the reason the recommendation is what it is; a question to the
+	// owner gives it. It is refused when Recommended is absent or empty.
+	Why string `json:"why,omitempty"`
 }
 
 // IsOneWayDoor reports whether the decision names a one-way door.
@@ -118,6 +122,13 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 		}
 		return Decision{}, true, fmt.Errorf("%s: %s", decisionContextPath, strings.TrimPrefix(err.Error(), "json: "))
 	}
+	// One spelling of "not stated": an empty why is refused, not ignored.
+	if why, present := object["why"]; present {
+		s, isString := why.(string)
+		if !isString || s == "" {
+			return Decision{}, true, fmt.Errorf("%s.why: want a non-empty string or an absent key", decisionContextPath)
+		}
+	}
 	if err := d.validate(); err != nil {
 		return Decision{}, true, err
 	}
@@ -177,6 +188,15 @@ func (d Decision) validate() error {
 	}
 	if utf8.RuneCountInString(d.IfLater) > decisionIfLaterMax {
 		return fmt.Errorf("%s.if_later: longer than %d characters", decisionContextPath, decisionIfLaterMax)
+	}
+	if d.Why != "" && d.Recommended == "" {
+		return fmt.Errorf("%s.why: a reason needs a recommended option; add recommended or drop why", decisionContextPath)
+	}
+	if utf8.RuneCountInString(d.Why) > decisionWhyMax {
+		return fmt.Errorf("%s.why: longer than %d characters", decisionContextPath, decisionWhyMax)
+	}
+	if strings.ContainsFunc(d.Why, IsControl) {
+		return fmt.Errorf("%s.why: holds a control character", decisionContextPath)
 	}
 	switch d.Door {
 	case "":

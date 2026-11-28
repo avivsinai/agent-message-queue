@@ -493,3 +493,4 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .inbox-decided { margin-top: 2rem; }
 .inbox-decided > .request-note { margin: -.5rem 0 .75rem; }
 .decided-line { margin: .25rem 0 0; }
+.why-recommended { color: var(--ink-muted); margin: .25rem 0 0; }

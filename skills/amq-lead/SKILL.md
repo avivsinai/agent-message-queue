@@ -91,7 +91,7 @@ Inbox and under Needs you until it is closed or 14 days old. The exact
 commands are in the amq-cli skill, "Ask the owner without stopping".
 
 - **A question** is one decision: the options with the cost of each, the one
-  you recommend, whether work waits on it, what happens if the answer comes
+  you recommend and why (`context.decision.why`), whether work waits on it, what happens if the answer comes
   late, and the default. Send it as `--kind question` to `user` with the
   options in `--context @decision.json` (the `context.decision` shape in the
   amq-cli message format), so the Inbox shows one card with one answer

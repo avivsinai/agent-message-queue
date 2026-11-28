@@ -94,6 +94,7 @@ command per option:
     {"label": "On by default", "summary": "On for every wake.", "pros": ["protects everyone"], "cons": ["changes behaviour for current users"]}
   ],
   "recommended": "Opt-in",
+  "why": "The opt-in lane keeps the user in control and still covers every wake.",
   "blocking": false,
   "if_later": "The guard stays opt-in; nothing waits."
 }}
@@ -107,12 +108,15 @@ space, starts with `-` or `@`, repeats another label (ignoring case), or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
 separators U+2028 and U+2029); a summary longer than 200 characters; more than 5 pros or 5 cons,
 or one longer than 120 characters; a `recommended` that is not one of the
-labels; a `blocking` that is present and not `true` or `false`; an `if_later` longer than 200
+labels; a `why` that is empty, longer than 300 characters, holds a control
+character, or is given without a `recommended`; a `blocking` that is present and not `true` or `false`; an `if_later` longer than 200
 characters; a `door` that is not `two-way` or `one-way`, an empty string, or
 null; a `door: "one-way"` with
 `blocking: false`; a `decided` that is not one of the labels, sits on a
 one-way door, or is an empty string; or an unknown field. A message with no `decision` key is not
-checked. The board reads the decision by the
+checked. A reader released before these fields shipped (0.173.0 and
+0.174.0 refuse `door`, `decided`, and `why` as unknown fields) shows the
+question without them. The board reads the decision by the
 same rule and shows a message whose decision breaks it as a plain question.
 
 ### Door, record, and the task the message is about

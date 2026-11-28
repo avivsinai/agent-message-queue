@@ -140,6 +140,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 				text += ": " + clean(o.Summary)
 			}
 			fmt.Fprintf(b, "    %s\n", text)
+			if o.Label == it.Recommended && it.Why != "" {
+				fmt.Fprintf(b, "    Why recommended: %s\n", clean(it.Why))
+			}
 		}
 		if it.IfLater != "" {
 			fmt.Fprintf(b, "    if later: %s\n", clean(it.IfLater))

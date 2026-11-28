@@ -21,6 +21,11 @@ func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 		{"one-way door not blocking", "context.decision.blocking", `"door":"one-way","blocking":false`},
 		{"decided not among the labels", "context.decision.decided", `"decided":"Maybe"`},
 		{"decided not a string", "context.decision.decided", `"decided":true`},
+		{"why with a recommendation", "", `"recommended":"On","why":"cheap and quick"`},
+		{"why without recommended", "context.decision.why", `"why":"cheap and quick"`},
+		{"why empty", "context.decision.why", `"recommended":"On","why":""`},
+		{"why over 300 characters", "context.decision.why", `"recommended":"On","why":"` + strings.Repeat("x", 301) + `"`},
+		{"why with a control character", "context.decision.why", `"recommended":"On","why":"ok\u2028fine"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := `{"decision":{` + base + `,` + tc.patch + `}}`
