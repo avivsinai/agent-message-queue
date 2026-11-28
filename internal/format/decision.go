@@ -508,7 +508,13 @@ func (d Decision) validate() error {
 	if n := len(d.Options); n < decisionMinOptions || n > decisionMaxOptions {
 		return fmt.Errorf("%s.options: want %d to %d options, got %d", decisionContextPath, decisionMinOptions, decisionMaxOptions, n)
 	}
+	// Labels are unique by their simple lower-case keys, no normalization:
+	// released readers refuse "Stay" beside "stay", so a message this build
+	// accepted would read as not valid on every one of them. Matching
+	// recommended, decided or a submitted option against a stored label
+	// stays byte for byte; this is not case folding: σ and ς keys differ.
 	labels := map[string]bool{}
+	folded := map[string]bool{}
 	for i, o := range d.Options {
 		field := fmt.Sprintf("%s.options[%d]", decisionContextPath, i)
 		switch {
@@ -528,10 +534,13 @@ func (d Decision) validate() error {
 			return fmt.Errorf("%s.label: starts with - or @", field)
 		case labels[o.Label]:
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
+		case folded[strings.ToLower(o.Label)]:
+			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
 		case utf8.RuneCountInString(o.Summary) > decisionSummaryMax:
 			return fmt.Errorf("%s.summary: longer than %d code points", field, decisionSummaryMax)
 		}
 		labels[o.Label] = true
+		folded[strings.ToLower(o.Label)] = true
 		for _, list := range []struct {
 			name   string
 			points []string

@@ -79,6 +79,7 @@ func TestSendValidatesContextDecision(t *testing.T) {
 		{"label that starts with @", strings.Replace(valid, `"Opt-in"},`, `"@opt-in"},`, 1), "context.decision.options[0].label"},
 		{"label with trailing space", strings.Replace(valid, `"Opt-in"},`, `"Opt-in "},`, 1), "context.decision.options[0].label"},
 		{"duplicate label", strings.Replace(valid, `"On by default"`, `"Opt-in"`, 1), "context.decision.options[1].label"},
+		{"labels equal but for case", strings.Replace(valid, `"On by default"`, `"opt-in"`, 1), "context.decision.options[1].label"},
 		{"blocking null", strings.Replace(valid, `"blocking":false`, `"blocking":null`, 1), "context.decision.blocking"},
 		{"valid", valid, ""},
 	} {

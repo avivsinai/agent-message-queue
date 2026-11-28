@@ -106,7 +106,8 @@ names the field, a decision that is not an object with 2 to 6 options, an option
 not an object, or an option or decision field whose value does not have
 the contract's JSON type (including `null`); a
 label that is empty, longer than 40 characters, starts or ends with white
-space, starts with `-` or `@`, repeats another label exactly, or holds
+space, starts with `-` or `@`, repeats another label by its simple lower-case key
+(no normalization: this is not case folding, σ and ς keys differ), or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
 separators U+2028 and U+2029); a summary longer than 200 characters; more than 5 pros or 5 cons,
 or one longer than 120 characters; a `recommended` that is not one of the
