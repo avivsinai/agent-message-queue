@@ -79,13 +79,8 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 	switch launch.ProviderForExecutable(binaryPath) {
 	case launch.ClaudeProvider:
 		// Print mode runs no interactive session and asks nothing.
-		for _, arg := range args {
-			if arg == "--" {
-				break
-			}
-			if arg == "-p" || arg == "--print" {
-				return "", "", startupTrustUnknown
-			}
+		if printMode(args) {
+			return "", "", startupTrustUnknown
 		}
 		harness, dir = launch.ClaudeProvider, wd
 	case launch.CodexProvider:
@@ -108,13 +103,8 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		}
 		harness, dir = launch.CodexProvider, codexLaunchDir(args, wd)
 	case launch.CursorProvider:
-		for _, arg := range args {
-			if arg == "--" {
-				break
-			}
-			if arg == "-p" || arg == "--print" {
-				return "", "", startupTrustUnknown
-			}
+		if printMode(args) {
+			return "", "", startupTrustUnknown
 		}
 		// Trust can be followed by MCP or sandbox prompts. Only the
 		// session-ready hook or a human submission releases this hold.
@@ -123,6 +113,19 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		return "", "", startupTrustUnknown
 	}
 	return harness, dir, readStartupTrust(harness, dir)
+}
+
+// Claude and Cursor both use -p or --print for noninteractive output.
+func printMode(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return false
+		case "-p", "--print":
+			return true
+		}
+	}
+	return false
 }
 
 func readStartupTrust(harness, dir string) startupTrust {
@@ -229,6 +232,21 @@ func syncStartupDialogMarker(root, handle, binaryPath string, args []string, rec
 	return publishStartupDialogMarker(root, handle, marker, hold, guard)
 }
 
+// A guarded alias may keep trust and update state in a different home.
+// Only its readiness hook can release this launch's startup hold.
+func syncAliasStartupDialog(root, handle, name string, args []string) error {
+	if !dialogGuardEnabled(name) {
+		return publishStartupDialogMarker(root, handle, wakeDialogMarker{}, false, "")
+	}
+	interactive := !printMode(args)
+	if name == harness.Codex {
+		interactive = !codexArgsNonInteractive(args)
+	}
+	marker := wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: name}
+	bindStartupDialogLaunch(&marker)
+	return publishStartupDialogMarker(root, handle, marker, interactive, name)
+}
+
 // removeHarnessDialogMarker removes the agent's marker when the harness
 // name wrote it, under the marker lock.
 func removeHarnessDialogMarker(root, handle, name string) error {
@@ -319,14 +337,20 @@ func decideStartupDialogMarker(binaryPath string, args []string, recorded, guard
 		return wakeDialogMarker{}, false, err
 	}
 	marker, hold := startupDialogMarkerFor(binaryPath, args, wd, recorded)
-	if hold && marker.Harness == launch.CodexProvider {
+	if hold {
+		bindStartupDialogLaunch(&marker)
+	}
+	return marker, hold, nil
+}
+
+func bindStartupDialogLaunch(marker *wakeDialogMarker) {
+	if marker.Harness == launch.CodexProvider {
 		// coop exec execs Codex in this process, so its pid and start time
 		// name the launch whose prompt hook may release the marker.
 		if holder, err := launch.HolderOf(os.Getpid()); err == nil {
 			marker.Launch = &holder
 		}
 	}
-	return marker, hold, nil
 }
 
 // publishStartupDialogMarker publishes a decided Startup marker and says on

@@ -1060,6 +1060,8 @@ func (c *coopExecRun) execAgent() error {
 				// -C pins its directory, and its own -c turns the update
 				// prompt off. Clear any marker an earlier launch left.
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, launchDialogGuard(c.binaryPath))
+			case c.invocation.UserAlias != "" && c.invocation.Wrapper == "":
+				return syncAliasStartupDialog(c.root, c.agentHandle, c.terminalFacts.Name, c.agentArgs)
 			case agyRelay:
 				return publishStartupDialogMarker(c.root, c.agentHandle, wakeDialogMarker{}, false, harness.Agy)
 			}
@@ -1081,7 +1083,11 @@ func (c *coopExecRun) execAgent() error {
 		}
 	}
 	if startNamer != nil {
-		startNamer(c.root, c.agentHandle)
+		if !c.wakeOwned && c.invocation.UserAlias != "" && c.terminalFacts.Name == harness.Cursor && dialogGuardEnabled(harness.Cursor) {
+			_ = writeStderr("%s\n", coopNamedTUIManualReminder(namedLabel, c.binaryPath, "this launch owns no wake to guard startup input"))
+		} else {
+			startNamer(c.root, c.agentHandle)
+		}
 	}
 	if c.wakeStartupHold != nil {
 		if err := c.wakeStartupHold.Close(); err != nil {

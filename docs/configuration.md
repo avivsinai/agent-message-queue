@@ -35,7 +35,11 @@ Each new unmanaged launch reads this user file. The choice is restart-only
 for that seat. It supplies the harness for mailbox identity, session naming,
 resume-argument detection, and terminal behavior. When `amq-acp host` wraps
 a renamed executable, the inner program supplies identity and the wrapper
-owns the terminal. Managed launches derive identity from the launch ticket.
+owns the terminal. An installed startup dialog guard waits for the renamed
+harness’s own ready hook. Codex aliases use automatic naming only when the
+launch selects an embedded TUI. Other Codex launches through an alias print
+a manual naming reminder when naming is enabled and applicable.
+Managed launches derive identity from the launch ticket.
 To include sessions in a second data home on the board, configure the
 existing `usage.homes` entry separately.
 

@@ -349,7 +349,14 @@ func codexLaunchDir(args []string, wd string) string {
 // user's unchanged.
 func startCodexOnNamedDaemonThread(cmdName string, agentArgs []string, name string, record func(thread string) error) (args []string, done bool) {
 	if launch.ProviderForExecutable(cmdName) != launch.CodexProvider {
-		return nil, false
+		// An alias can use the process-bound namer when the launch itself
+		// selects an embedded TUI. Its daemon and home have no AMQ binding.
+		embedded, unknown, tui := codexLaunchArgs(agentArgs)
+		if tui && !unknown && (embedded || codexlaunch.EmbeddedEnvironment()) {
+			return nil, false
+		}
+		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, cmdName, "the alias has no verified embedded naming target"))
+		return agentArgs, true
 	}
 	wd, err := os.Getwd()
 	if err != nil {
@@ -555,7 +562,7 @@ func applyCoopNamedBeforeExecAt(
 	case harness.NamingArgv:
 		return append([]string{"--name", name}, agentArgs...), nil, nil
 	case harness.NamingTUI:
-		if !named.daemonless {
+		if facts.Name == harness.Codex && !named.daemonless {
 			if args, done := startCodexOnNamedDaemonThread(cmdName, agentArgs, name, record); done {
 				return args, nil, nil
 			}
