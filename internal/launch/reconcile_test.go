@@ -613,6 +613,54 @@ func TestReconcileMintStaysPendingUntilAcknowledgedThenResumesExactIdentity(t *t
 	}
 }
 
+// Two Claude seats used the shared launch nonce as their session ID (agent-message-queue-3x9b).
+func TestReconcileClaudeSeatsKeepTheirOwnConversation(t *testing.T) {
+	req := reconcileFixture(t, &reconcileBackend{name: "managed", inspect: InspectAbsent})
+	_, exe := testExecutable(t, "claude")
+	adapter := NewClaudeAdapter(exe)
+	adapter.probe = fakeCommandProbe{path: exe, outputs: map[string]string{
+		"--version": "2.1.229 (Claude Code)", "--help": "--session-id <uuid> --resume [value]",
+	}}
+	req.Adapters = map[string]HarnessAdapter{exe: adapter}
+	req.Config.Agents = nil
+	for _, handle := range []string{"lead", "ops"} {
+		req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: handle, Adapter: exe, Command: []string{exe}, ResumePolicy: ResumeEnabled})
+	}
+	result, err := Reconcile(req)
+	if err != nil || result.Plan == nil || len(result.Plan.Agents) != 2 {
+		t.Fatalf("fresh plan: %+v, %v", result, err)
+	}
+	seats := result.Plan.Agents
+	if seats[0].ConversationID == seats[1].ConversationID {
+		t.Fatalf("lead and ops share Claude session ID %s", seats[0].ConversationID)
+	}
+	retry, err := buildReconcilePlan(req, seats[0].LaunchNonce, &ReconcileResult{})
+	if err != nil || len(retry) != len(seats) {
+		t.Fatalf("retry: %+v, %v", retry, err)
+	}
+	for i, seat := range seats {
+		id := seat.ConversationID
+		if !validUUID(id) || retry[i].plan.ConversationID != id || !slices.Equal(seat.Argv[len(seat.Argv)-2:], []string{"--session-id", id}) {
+			t.Fatalf("seat %s: argv=%q id=%q retry=%q", seat.Handle, seat.Argv, id, retry[i].plan.ConversationID)
+		}
+		ticket, err := LoadExecutionTicket(req.Root, seat.Handle)
+		if err != nil || ticket.ConversationID != id || !ticket.IsFreshClaudeLaunch() {
+			t.Fatalf("ticket for %s: %+v, %v", seat.Handle, ticket, err)
+		}
+		_, err = PrepareExecution(req.Root, seat.Handle, ticket.LaunchNonce, ExecutionEnvelope{
+			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
+			ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := LoadConversation(req.Root, seat.Handle)
+		if err != nil || record.Identity.ID != id || record.State != CaptureReady {
+			t.Fatalf("conversation for %s: %+v, %v", seat.Handle, record, err)
+		}
+	}
+}
+
 func TestReconcileConcurrentLaunchCreatesOnce(t *testing.T) {
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent, createGate: make(chan struct{}), createStart: make(chan struct{}, 1)}
 	req := reconcileFixture(t, backend)

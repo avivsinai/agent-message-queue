@@ -1168,6 +1168,9 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	if !participant.Runnable {
 		return prepared, observation, nil, nil, nil
 	}
+	if err := checkLegacyClaudeConversation(state.sessionRoot, conversation); err != nil {
+		return prepared, observation, nil, nil, err
+	}
 	if subjectSchema == SubjectSchemaV2 && strings.TrimSpace(participant.Executable) != "" {
 		consulted, execErr := ResolveConsultedExecutable(participant.Executable)
 		if execErr != nil {

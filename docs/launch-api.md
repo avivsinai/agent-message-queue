@@ -243,7 +243,8 @@ keeps one written by hand. A public intent cannot select `acp`.
 
 Each provider owns its conversation identity:
 
-- Claude Code and Grok Build mint session IDs from the launch nonce.
+- Claude Code mints a session ID per launch and handle. A retry uses the same ID.
+  Grok Build uses the launch nonce.
 - pi mints a session ID per seat, a UUID derived from the launch nonce and
   the handle, passed as `--session-id <id>`, and resumes with `--session-id <id>` in the same cwd. pi treats that flag as
   an exact session ID: it reopens the session when it exists and creates it

@@ -1118,6 +1118,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
+		if err := checkLegacyClaudeConversation(request.Root, conversation); err != nil {
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, err.Error()
+			result.Agents = append(result.Agents, item)
+			continue
+		}
 		forceFresh := request.Fresh || policy == ResumeFresh || policy == ResumeDisabled
 		freshAllowed := capabilities.Fresh && (adapter.Mode() != AdapterModeCapture || capabilities.Capture)
 		freshReason := capabilities.Reason
