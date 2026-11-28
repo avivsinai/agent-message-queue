@@ -523,19 +523,24 @@ dormant count per session, and so does a mailbox whose fresh mail arrived after
 more than `stale_after` without activity. The state is the first that matches:
 Limit reached (the account reports a reached limit whose reset is ahead, and
 neither the seat nor any session of that account was active after the limit
-was read: a limit is account-wide), Stalled (mail older than
-`liveness_window` waits and the last activity is older than that mail; unread
-ages date from the AMQ read),
-Working (measured activity inside `liveness_window`: a usage record, or fresh
-mail when the seat's work is measured), Not measured (the board has no
-work-evidence source for the seat — its harness has no usage reader, or no
-record maps a read home's sessions to it; the reason line gives the mail
-facts and the fix is to add the harness home under `usage.homes`; a seat
+was read: a limit is account-wide),
+Unknown (the inbox was not counted, or mail waits and no activity was
+observed), Off (no wake is live and no fact of any kind — a usage record,
+sent or read mail, or a fixed start time — is inside `liveness_window`; the
+reason names the newest fact it saw and its age), Not measured (the board has
+no usage record for the seat, and the reason names why from evidence: the
+usage read is off or failed, the read ran and proved itself but no session in
+the read homes carries the seat's id — with the `usage.homes.<provider>`
+folder to add when one is known — or the harness has no usage reader; a seat
 whose only fact is that it was started reads "Started N min ago, no work seen
-yet."), Quiet (the wake is live, work is measured, and nothing was seen
-inside `liveness_window`), Off (no wake and no recent activity; the inbox is
-counted), and Unknown (the inbox was not counted, or mail waits and no
-activity was observed). Activity is the newest
+yet."), Quiet (the seat is measured, and its newest usage record is older
+than `liveness_window`), Working (measured activity inside `liveness_window`:
+a usage record, or fresh mail when the seat's work is measured), and Stalled
+(mail older than `liveness_window` waits and the last activity is older than
+that mail; unread ages date from the AMQ read). The first matching state wins: Limit, then Stalled, then
+Working, then Unknown, then Off, then Not measured, then Quiet. A seat's
+fixed start time comes from its identity record, so a seat started 2 minutes
+ago with 5-hour-old usage and no wake reads Quiet, not Off. Activity is the newest
 of the seat's last sent message and its last read of mail (both from
 `amq doctor --ops`, the same for every harness), the worker's newest usage
 record, and presence last seen when no wake is live: a live wake refreshes
