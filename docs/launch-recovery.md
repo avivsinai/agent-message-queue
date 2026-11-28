@@ -187,6 +187,29 @@ Prepare authorizes the selected native or embedded identity contract. A daemon
 or sign-in change that changes that selection before Apply requires a new
 Prepare; Apply does not execute a different plan under the earlier authorization.
 
+## Recover an exited tmux seat
+
+Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
+new managed tmux panes after their foreground job exits. The default is false.
+Each participating pane records its launch generation and its managed process.
+Existing layouts need this evidence before they can be recovered.
+
+On explicit `amq launch`, AMQ can resume one retained dead pane when the layout,
+saved ID, former process, and wake ownership agree. Pi supplies its running ID
+through the Pi bridge. Claude Code supplies it through its process session
+record. Each live neighbor must still own its pane, conversation and wake.
+An unconfirmed wake, a live shell, or an adapter without running-session evidence
+returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
+its seat. Linux requires a live wake in the exec’s process tree or, for a dead
+seat, an absent wake lock.
+
+The seat’s execution ticket records the attempt before tmux receives it. The
+next launch retries an untouched dead generation or adopts a verified
+replacement. If tmux consumed the generation and the replacement cannot be
+identified, AMQ preserves the pane for inspection. Recovery prints the seat,
+pane and resumed ID after the replacement is live, and exposes them in the
+per-seat JSON result.
+
 ## Native resume settings
 
 A daemon seat's settings have two carriers. The Codex terminal takes `--model <value>` and `--no-alt-screen` in its arguments. It refuses permission settings on a daemon resume, so AMQ sets `--sandbox`, `--ask-for-approval`, `-c approvals_reviewer=...` and `-c model_reasoning_effort=...` on the thread, in the request that starts or resumes it, and refuses the seat when the daemon's answer does not hold them: `codex daemon thread <id> does not hold the seat's pins (<setting>: want <value>, daemon has <value>)`. The execution ticket keeps the settings in their order, followed by the thread ID and any initial prompt; the terminal is started without the ones the thread carries.
