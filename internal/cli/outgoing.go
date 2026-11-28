@@ -280,6 +280,15 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 // and returns the --wait-for and clock errors of its outcome.
 func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 	id := o.ID
+	var held []string
+	if m.targetProject == "" && m.sourceFS.Base() == m.deliveryFS.Base() {
+		now := time.Now()
+		for _, handle := range m.recipients {
+			if hold := inspectWakeStartupHold(m.deliveryFS.Base(), handle, now); hold != nil && hold.senderWarning != "" {
+				held = append(held, hold.senderWarning)
+			}
+		}
+	}
 	if m.json {
 		out := map[string]any{
 			"id":      id,
@@ -289,6 +298,9 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 			"session": m.displaySession,
 			"root":    m.deliveryRoot,
 			"outbox":  outboxResult(o.OutboxErr),
+		}
+		if len(held) > 0 {
+			out["held"] = held
 		}
 		for key, value := range m.jsonExtra {
 			out[key] = value
@@ -341,6 +353,11 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 		}
 	} else if err := writeStdout("%s %s to %s (session: %s, root: %s)\n", m.verb, id, strings.Join(m.recipients, ","), m.displaySession, m.deliveryRoot); err != nil {
 		return err
+	}
+	for _, reason := range held {
+		if err := writeStderr("held: %s\n", reason); err != nil {
+			return err
+		}
 	}
 	if err := printClockLines(m, o); err != nil {
 		return err

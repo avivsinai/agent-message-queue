@@ -69,6 +69,10 @@ type Store struct {
 }
 
 type Snapshot struct {
+	// NotifierHandle is the handle floor notices are sent from
+	// (`amq-board sync --watch --as <handle>`). It is not a seat: the
+	// notifier's own sent mail is alarm traffic, not work evidence.
+	NotifierHandle    string                        `json:"notifier_handle,omitempty"`
 	HistoryBaseline   time.Time                     `json:"history_baseline,omitzero"`
 	Observations      map[string]MessageObservation `json:"message_observations,omitempty"`
 	Suggestions       SuggestionState               `json:"suggestions"`
@@ -85,13 +89,17 @@ type Snapshot struct {
 	PublishedAt       time.Time                     `json:"published_at"`
 	Input             Input                         `json:"input"`
 	Usage             *UsageView                    `json:"usage,omitempty"`
-	Tasks             map[string]Task               `json:"tasks"`
-	Anchors           map[string]string             `json:"admission_anchors"`
-	Aliases           map[string]string             `json:"aliases"`
-	Messages          map[string]Message            `json:"messages"`
-	Dismissed         map[string]bool               `json:"dismissed"`
-	ActionCancelled   map[string]bool               `json:"action_cancelled"`
-	Withdrawals       map[string]string             `json:"withdrawal_adoptions"`
+	// UsageState is "off" when the board configuration turns the usage
+	// read off; it is the only stored word. The not-measured reasons read
+	// the usage view itself, per provider.
+	UsageState      string             `json:"usage_state,omitempty"`
+	Tasks           map[string]Task    `json:"tasks"`
+	Anchors         map[string]string  `json:"admission_anchors"`
+	Aliases         map[string]string  `json:"aliases"`
+	Messages        map[string]Message `json:"messages"`
+	Dismissed       map[string]bool    `json:"dismissed"`
+	ActionCancelled map[string]bool    `json:"action_cancelled"`
+	Withdrawals     map[string]string  `json:"withdrawal_adoptions"`
 	// RequestLabels are classifier opinions keyed by RequestLabelKey.
 	RequestLabels map[string]RequestLabel `json:"request_labels,omitempty"`
 	// PrunedIDs maps the id of each pruned message created at or after
@@ -163,10 +171,17 @@ type Message struct {
 // generation so an owner correction made during acquisition is retained.
 type Acquisition struct {
 	ProjectID string
-	Input     Input
-	Usage     *UsageView
-	Messages  []Message
-	Evidence  [][]byte
+	// NotifierHandle is the observer handle a watch sends floor notices
+	// from; empty when this run sends none. It is stored so projections
+	// keep the seat off the Floor.
+	NotifierHandle string
+	Input          Input
+	Usage          *UsageView
+	// UsageState is "off" when this acquisition's configuration turns the
+	// usage read off; see Snapshot.UsageState.
+	UsageState string
+	Messages   []Message
+	Evidence   [][]byte
 }
 
 func NewStore(base, identity, hostID string) (Store, error) {
@@ -852,6 +867,15 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
 		return ErrProjectChanged
 	}
+	if a.NotifierHandle != "" {
+		// The observer handle rides the snapshot, after the project-identity
+		// check: a commit refused for another project must not store it.
+		// Views fold it out of the seats on every projection, and the value
+		// may change across restarts of the same store.
+		if err := s.update(ctx, func(state *Snapshot) error { state.NotifierHandle = a.NotifierHandle; return nil }); err != nil {
+			return err
+		}
+	}
 	s.ProjectID = a.ProjectID
 	// A new base between staging and publication can remove the staged
 	// evidence; staging once more recovers it.
@@ -988,6 +1012,7 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 		a.Input.Known = known
 		state.Input = a.Input
 		state.Usage = a.Usage
+		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
 		var skipped []string
@@ -1313,6 +1338,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	}
 	m := Build(input)
 	m.Usage = s.Usage
+	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
 	m.PublishedAt = s.PublishedAt
@@ -1481,7 +1507,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	}
 	sessionPaths, peers := amqRoutes(amqCtx)
 	buildFlow(&m, forge, input, observed)
-	buildFloor(&m, observed["amq"], cfg, now)
+	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
 	buildInbox(&m, s.Messages, sessionPaths, peers, cfg)
 	return m
 }

@@ -52,8 +52,8 @@ const (
 )
 
 // Timer is one armed follow-up, written once by the sender and never
-// modified. Its notice is a pure function of the timer and the mailbox owner,
-// so every promotion of it builds the same bytes.
+// modified. Its notice ID stays fixed across retries. Promotion can append the
+// recipient status observed when the notice is first published.
 type Timer struct {
 	Schema int `json:"schema"`
 	// Kind is KindNews for a news timer; empty or KindCompletion is a
@@ -239,7 +239,7 @@ func Notice(t Timer, me string) format.Message {
 // never fires before its due time. A timer file that does not parse is
 // renamed with QuarantineSuffix and reported in the returned error; it never
 // fires.
-func Promote(root *fsq.DeliveryRoot, me string, now time.Time) error {
+func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string)) error {
 	timers, broken, err := scan(root, me)
 	if err != nil || (broken == 0 && !anyDue(timers, now)) {
 		return err
@@ -280,7 +280,7 @@ func Promote(root *fsq.DeliveryRoot, me string, now time.Time) error {
 		return errors.Join(append(errs, fmt.Errorf("follow-up: scan mailbox: %w", err))...)
 	}
 	for _, t := range due {
-		if err := promoteOne(root, me, t, box); err != nil {
+		if err := promoteOne(root, me, t, box, recipientStatus); err != nil {
 			errs = append(errs, fmt.Errorf("follow-up %s: %w", t.RequestID, err))
 		}
 	}
@@ -291,9 +291,19 @@ func anyDue(timers []Timer, now time.Time) bool {
 	return slices.ContainsFunc(timers, func(t Timer) bool { return !t.Due.After(now) })
 }
 
-func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox) error {
+func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipientStatus func(Timer) (summary, detail string)) error {
 	if !box.settles(t) && !box.noticeIDs[t.NoticeID] {
-		data, err := Notice(t, me).Marshal()
+		notice := Notice(t, me)
+		if recipientStatus != nil {
+			summary, detail := recipientStatus(t)
+			if summary != "" {
+				notice.Header.Subject += " · held: " + summary
+			}
+			if detail != "" {
+				notice.Body += "\n" + detail + "\n"
+			}
+		}
+		data, err := notice.Marshal()
 		if err != nil {
 			return err
 		}

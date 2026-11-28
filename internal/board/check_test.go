@@ -18,26 +18,47 @@ func TestCheck(t *testing.T) {
 		full         string
 		requestKey   string
 		replyOverdue bool
+		recentCard   bool
 	}{
 		{name: "a stalled seat has unread mail", state: StationStalled, want: ProblemSeatStalled},
 		{name: "seat at limit owns one card", state: StationLimit, want: ProblemSeatAtLimit, card: "one"},
-		{name: "idle seat holds ready work", state: StationIdle, stage: StageReady, want: ProblemReadyNotBegun, card: "one", full: "s1/amit is idle and has ready work that is not started: First card"},
-		{name: "idle owner with activity has not moved card in two hours", state: StationIdle, stage: StageInProgress, want: ProblemNotWorked, card: "one"},
+		// m0ef, 2026-11-28: the board reported a worker idle with ready work
+		// three minutes after its task was sent. Ready work alarms only
+		// after ready_grace with no activity of any kind.
+		{name: "quiet seat neglects ready work past the grace", state: StationQuiet, stage: StageReady, want: ProblemReadyNotBegun, card: "one", full: "s1/amit is Quiet and has ready work unstarted for 45 min with no activity in that time: First card"},
+		{name: "quiet seat within the grace does not alarm", state: StationQuiet, stage: StageReady, card: "one"},
+		// Observed 11:42 UTC: the reviewer seat had handed the card for
+		// review and still read idle with ready work. Its last activity is
+		// newer than the card's stage entry, so the seat is not neglecting.
+		{name: "ready card newer than the seat's last activity does not alarm", state: StationQuiet, stage: StageReady, card: "one", recentCard: true},
+		{name: "quiet owner with work evidence has not moved card in two hours", state: StationQuiet, stage: StageInProgress, want: ProblemNotWorked, card: "one"},
 		// A pi seat gave a live but absent LastActivity on 2026-11-18;
 		// it must not be reported as neglecting a card it still runs. Its
 		// sent and read mail show it attends its mailbox, not that it works.
-		{name: "idle seat without work evidence stays quiet", state: StationIdle, stage: StageInProgress, card: "one"},
+		{name: "seat without work evidence stays quiet", state: StationQuiet, stage: StageInProgress, card: "one"},
+		// A seat whose usage is not read has no work evidence: the three
+		// false alarms of 2026-11-28 were such seats. Missing evidence is
+		// never neglect, and the stall rule on its unread mail stands.
+		{name: "not measured seat never neglects ready work", state: StationNotMeasured, stage: StageReady, card: "one"},
+		{name: "not measured seat never neglects an in-progress card", state: StationNotMeasured, stage: StageInProgress, card: "one"},
 		{name: "working owner is clean", state: StationWorking, stage: StageInProgress, card: "one"},
-		{name: "idle owner with activity has not moved card in two hours", state: StationIdle, stage: StageInProgress, want: ProblemNotWorked, card: "one"},
-		{name: "a seat with ready work and one in progress is not free", state: StationIdle},
-		{name: "working owner is clean", state: StationWorking, stage: StageInProgress, card: "one"},
+		{name: "a seat with ready work and one in progress is not free", state: StationQuiet},
 		// Expired asks and timed owner todos do not raise overdue problems.
 		{name: "expired agent question and timed owner todo leave the check clear", replyOverdue: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			c := Card{ID: "one", Title: "First card", Stage: row.stage}
-			if row.stage == StageInProgress {
+			switch row.stage {
+			case StageInProgress:
 				c.StageSince = now.Add(-2 * time.Hour)
+			case StageReady:
+				c.StageSince = now.Add(-45 * time.Minute)
+			}
+			if row.recentCard {
+				// The tracker item's own update is the card's clock; a
+				// card-level UpdatedAt (checks running on a pull request)
+				// no longer resets the neglect clock.
+				c.Items = []Item{{Source: "beads", Ref: Ref{Kind: RefBead, ID: "check-r1"}, UpdatedAt: now.Add(-5 * time.Minute)}}
 			}
 			m := Model{PublishedAt: now.Add(-time.Minute),
 				Stations: []Station{{Session: "s1", Handle: "amit", State: row.state, StateWhy: "idle since 10:00", Now: []string{"one"}}},
@@ -47,22 +68,12 @@ func TestCheck(t *testing.T) {
 				m.Stations[0].Now = append(m.Stations[0].Now, "two")
 				m.Columns[0].Cards = append(m.Columns[0].Cards, Card{ID: "two", Title: "Next", Stage: StageReady})
 			}
-			if row.stage == StageInProgress && row.want == ProblemNotWorked {
+			if row.want == ProblemNotWorked || (row.stage == StageReady && row.want != "") {
+				// Work measured, and no activity of any kind since the card
+				// became ready with the seat.
 				m.Stations[0].LastActivity = now.Add(-2 * time.Hour)
 				m.Stations[0].WorkActivity = m.Stations[0].LastActivity
-			}
-			if row.name == "idle seat without work evidence stays quiet" {
-				pi := RosterAgent{RosterEntry: RosterEntry{
-					Session: "s1", Handle: "amit", ValidHandle: true, Counted: true, Harness: "pi",
-					PresenceStatus: "active", PresenceSource: "notifier_live",
-					LastSentAt: now.Add(-time.Hour), LastReadAt: now.Add(-time.Hour),
-				}}
-				st := newStation(pi, true, now, DefaultConfig(), now)
-				if st.State != StationIdle {
-					t.Fatalf("pi seat state = %q (%s), want idle", st.State, st.StateWhy)
-				}
-				st.Now = []string{"one"}
-				m.Stations[0] = st
+				m.Stations[0].WorkMeasured = true
 			}
 			if row.replyOverdue {
 				opened := now.Add(-RequestWindow - time.Hour)
@@ -304,3 +315,151 @@ func TestAccountNearCapIncidentKeysOnAccountAndReset(t *testing.T) {
 }
 
 func ptrFloat(f float64) *float64 { return &f }
+
+// m0ef, 2026-11-28: three seats read "idle with ready work" while each was
+// working. The ops seat's harness keeps its sessions in a home the board
+// does not read, so it had no usage record; missing evidence read as
+// neglect. A seat with no work source never raises ready_not_started.
+func TestCheckNotMeasuredSeatNeverNeglectsReadyWork(t *testing.T) {
+	now := time.Date(2026, 11, 28, 11, 45, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	// Sent three minutes ago, no reply, and a home the usage readers do
+	// not cover: the 11:21 alarm.
+	pi := RosterAgent{RosterEntry: RosterEntry{
+		Session: "session1", Handle: "amit-pi3", ValidHandle: true, Counted: true, Harness: "pi",
+		PresenceStatus: "active", PresenceSource: "notifier_live", PresenceAgeSeconds: (2 * time.Minute).Seconds(),
+	}}
+	st := newStation(&Model{}, pi, true, now, cfg, now)
+	if st.WorkMeasured || st.State != StationNotMeasured {
+		t.Fatalf("newly sent seat: measured=%v state=%q (%s)", st.WorkMeasured, st.State, st.StateWhy)
+	}
+	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-3 * time.Minute)}
+	m := Model{PublishedAt: now.Add(-time.Minute),
+		Stations: []Station{st},
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{card}}}}
+	m.Stations[0].Now = []string{"one"}
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems = %+v, want none: missing work evidence is not neglect", problems)
+	}
+}
+
+// m0ef, 2026-11-28: a measured seat with a ready card, past the grace and
+// silent the whole time, is the true alarm the grace must keep.
+func TestCheckMeasuredSilentSeatPastGraceRaisesReadyNotBegun(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	st := Station{Session: "s1", Handle: "amit", State: StationQuiet, StateWhy: "nothing seen inside 30m0s",
+		WorkMeasured: true, WorkActivity: now.Add(-time.Hour), LastActivity: now.Add(-time.Hour),
+		Now: []string{"one"}}
+	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-45 * time.Minute)}
+	m := Model{PublishedAt: now.Add(-time.Minute),
+		Stations: []Station{st},
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{card}}}}
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReadyNotBegun {
+		t.Fatalf("problems = %+v, want one %s", problems, ProblemReadyNotBegun)
+	}
+}
+
+// Review ruling 2026-11-28 (P1-2 regression shape): a measured seat idle
+// for 2 h with a card ready 3 h raises one alarm even though the seat
+// attended its mailbox 2 h ago - both windows end at now.
+func TestCheckReadyAlarmWhenIdleSeatPastGrace(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	st := Station{Session: "s1", Handle: "amit", State: StationQuiet, StateWhy: "Usage 2 h ago.",
+		WorkMeasured: true, WorkActivity: now.Add(-2 * time.Hour), LastActivity: now.Add(-2 * time.Hour),
+		EvidenceAt: now.Add(-2 * time.Hour), Now: []string{"one"}}
+	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-3 * time.Hour)}
+	m := Model{PublishedAt: now.Add(-time.Minute),
+		Stations: []Station{st},
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{card}}}}
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReadyNotBegun {
+		t.Fatalf("problems = %+v, want one %s", problems, ProblemReadyNotBegun)
+	}
+}
+
+// The second half of the shape: a pull-request item updated 3 min ago must
+// not hide the alarm; the tracker item updated 3 h ago is the card's clock.
+func TestCheckReadyAlarmIgnoresPullRequestItemUpdates(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	st := Station{Session: "s1", Handle: "amit", State: StationQuiet, StateWhy: "Usage 2 h ago.",
+		WorkMeasured: true, WorkActivity: now.Add(-2 * time.Hour), LastActivity: now.Add(-2 * time.Hour),
+		EvidenceAt: now.Add(-2 * time.Hour), Now: []string{"one"}}
+	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-3 * time.Hour),
+		UpdatedAt: now.Add(-3 * time.Minute),
+		Items: []Item{
+			{Source: "forge", Ref: Ref{Kind: RefForge, ID: "pr-1"}, UpdatedAt: now.Add(-3 * time.Minute)},
+			{Source: "beads", Ref: Ref{Kind: RefBead, ID: "check-r2"}, UpdatedAt: now.Add(-3 * time.Hour)},
+		}}
+	m := Model{PublishedAt: now.Add(-time.Minute),
+		Stations: []Station{st},
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{card}}}}
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReadyNotBegun {
+		t.Fatalf("problems = %+v, want one %s: a pull request with running checks resets Card.UpdatedAt, not the clock", problems, ProblemReadyNotBegun)
+	}
+}
+
+// P1-3 regression, 2026-11-28: `amq-board check --as worker` removed the
+// real agent worker from the Floor in every session, with its alarms. The
+// handle folds out only when it is no seat by evidence; the seat that
+// owns the card stays and its ready-work alarm still fires.
+func TestFloorKeepsNotifierHandleThatOwnsWork(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	s := Snapshot{Generation: 1, PublishedAt: now, Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	s.Input.Results = []NamedResult{{Name: "amq", Result: Result{
+		Status: StatusOK, ObservedAt: now,
+		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "session1", Path: "/q/session1"}, {Name: "session2", Path: "/q/session2"}}},
+		Roster: []RosterEntry{
+			// The real agent: live wake, usage two hours old - a seat.
+			{Session: "session1", Handle: "worker", ValidHandle: true, Counted: true, PresenceStatus: "active", PresenceSource: "notifier_live", PresenceAgeSeconds: (5 * time.Minute).Seconds()},
+			// The observer in another session: no wake, no usage - folds out.
+			{Session: "session2", Handle: "worker", ValidHandle: true, Counted: true, PresenceStatus: "active"},
+		},
+	}}}
+	// The tracker task: queued (Ready), owned by the real seat, its bead
+	// item last updated three hours ago - the neglect clock.
+	s.Tasks["one"] = Task{ID: "one", Title: "Task", Authority: "bead", ObservedAt: now,
+		Fact: Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "check-r3"}, Title: "Task",
+			State: StateQueued, Owner: Owner{Kind: OwnerAgent, Session: "session1", Handle: "worker"},
+			Reason: Reason{Since: now.Add(-3 * time.Hour)}, UpdatedAt: now.Add(-3 * time.Hour)}}
+	s.NotifierHandle = "worker"
+	// The usage reader covers the seat, two hours old: measured, Quiet.
+	s.Usage = &UsageView{Accounts: []AccountUsage{{
+		Key: "pi:~/.pi", Harness: "pi",
+		Workers: []WorkerUsage{{Session: "session1", Handle: "worker", Usage: []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}}},
+	}}}
+	m := s.Project(cfg, now, "test")
+	if len(m.Stations) != 1 || m.Stations[0].Session != "session1" {
+		t.Fatalf("stations = %+v, want only the session1 seat; the observer folds out", m.Stations)
+	}
+	if len(m.Stations[0].Now) != 1 {
+		t.Fatalf("station owns %+v, want the card", m.Stations[0].Now)
+	}
+	// The seat's usage is two hours old: measured, Quiet, past the grace
+	// with no fact since - the alarm fires from the seat --as kept.
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReadyNotBegun {
+		t.Fatalf("problems = %+v, want one %s", problems, ProblemReadyNotBegun)
+	}
+}
