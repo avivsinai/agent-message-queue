@@ -13,6 +13,7 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
+	question    *QuestionPlan
 	ID          string        `json:"id"`   // the card or request it links to
 	Kind        string        `json:"kind"` // question, review_request, todo, bead, task
 	Bead        string        `json:"bead,omitempty"`
@@ -90,7 +91,7 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 			continue
 		}
 		for _, c := range col.Cards {
-			it := cardItem(c, peers, seenQuestions)
+			it := cardItem(c, peers, sessionPaths, seenQuestions)
 			if it.Kind != "hidden" {
 				inbox.Items = append(inbox.Items, it)
 			}
@@ -122,9 +123,21 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 				labels = append(labels, o.Label)
 			}
 		}
-		it.Answer, it.NoAnswer = answerItem(a.answer, peers, labels)
 		if a.answer != nil {
-			if read, ok := ShowThread(sessionPaths[a.answer.OwnerSession], a.answer.Thread); ok {
+			root := sessionPaths[a.answer.OwnerSession]
+			if root == "" {
+				for _, c := range message.Copies {
+					if c.Session == a.Owner.Session && slices.Contains(c.Agents, reservedHuman) {
+						root = c.Root
+						break
+					}
+				}
+			}
+			it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
+			if a.Owner.Project != "" {
+				it.question = nil
+			}
+			if read, ok := ShowThread(root, a.answer.Thread); ok {
 				it.Read = &read
 			}
 		}
@@ -247,7 +260,7 @@ func forgeItem(c Card) OwnerItem {
 // cardItem is a Needs you card as an owner item: a decision task with no
 // question that names it says the options have not been sent; a bead shows
 // its show-bead command; an obligation card answers through AnswerActions.
-func cardItem(c Card, peers map[string]bool, seenQuestions map[string]bool) OwnerItem {
+func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, seenQuestions map[string]bool) OwnerItem {
 	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since}
 	if c.Requester != nil {
 		it.From = ownerLabel(*c.Requester, nil)
@@ -289,7 +302,7 @@ func cardItem(c Card, peers map[string]bool, seenQuestions map[string]bool) Owne
 				break
 			}
 		}
-		it.Answer, it.NoAnswer = answerItem(i.Obligation, peers, nil)
+		it.Answer, _, it.NoAnswer = AnswerActions(i.Obligation, peers, sessionPaths[i.Obligation.OwnerSession])
 		break
 	}
 	for _, a := range c.Actions {
@@ -303,6 +316,7 @@ func cardItem(c Card, peers map[string]bool, seenQuestions map[string]bool) Owne
 }
 
 // seenQuestionBeads collects the bead ids open questions name in
+// context.bead, the shared record of which decisions a question carries.
 // context.bead, the shared record of which decisions a question carries.
 func seenQuestionBeads(messages map[string]Message) map[string]bool {
 	seen := map[string]bool{}
@@ -372,18 +386,6 @@ func cardBead(c Card) string {
 		}
 	}
 	return ""
-}
-
-// answerItem is the answer commands of a request, or why it has none.
-func answerItem(o *ObligationFacts, peers map[string]bool, options []string) ([]Action, string) {
-	answer := AnswerActions(o, peers, options...)
-	if len(answer) > 0 {
-		return answer, ""
-	}
-	if _, blocked := answerRoute(o, peers); blocked != "" {
-		return nil, blocked
-	}
-	return nil, "the request's kind has no answer command"
 }
 
 // obligationAnswer is the answer route of an obligation the snapshot's

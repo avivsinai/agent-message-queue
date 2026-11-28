@@ -172,8 +172,9 @@ const acpHost = "amq-acp"
 // Invocation is what one argv runs: the harness that does the work and the
 // wrapper executable in front of it, if any.
 type Invocation struct {
-	Harness string
-	Wrapper string
+	UserAlias string
+	Harness   string
+	Wrapper   string
 }
 
 // ResolveInvocation names the harness behind executable and its arguments.
