@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -86,5 +87,42 @@ func TestUndrainedHeldHookIsNotTypedAfterTheHoldEnds(t *testing.T) {
 	h.scan(cfg)
 	if len(h.injected) == 0 {
 		t.Fatal("replacement inbox file did not get its own notification")
+	}
+}
+
+// In the terminal proof, an already running waiter wrote its ordinary ring
+// before seeing the held offer. The owner saw "no waiter" despite unread mail.
+func TestHeldPrimaryReportsItsUndrainedRing(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.send("primary", "urgent")
+	pending, err := coopStopPending(h.root, h.cfg.me)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %v, %v", pending, err)
+	}
+	mail := pending[0]
+	// A real announcement follows the inbox file's arrival.
+	when := time.Now().Add(-time.Second)
+	path := filepath.Join(fsq.AgentInboxNew(h.root, h.cfg.me), mail.File.Name())
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := captureWakeFileIdentity(info)
+	if !ok {
+		t.Fatal("no inbox identity")
+	}
+	dir := fsq.AgentBase(h.root, h.cfg.me)
+	r := heldHookRecord{Schema: 1, Generation: "primary", Session: "main", PrimaryInFlight: true, Offer: map[string]wakeFileIdentity{info.Name(): id}}
+	if err := writeCoopHookState(filepath.Join(dir, heldHookFile), r); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCoopHookState(filepath.Join(dir, coopWaitStateFile), coopWaitState{Schema: 1, ClaudeSession: "main", RangIDs: []string{mail.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if text := heldHookUncertainty(h.root, h.cfg.me); !strings.Contains(text, "may have announced") {
+		t.Fatalf("undrained ring was silent: %q", text)
 	}
 }

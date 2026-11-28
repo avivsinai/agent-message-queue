@@ -151,11 +151,11 @@ func (cfg *wakeConfig) offerHeldHook(cause wakeDialogHoldCause, pending map[stri
 }
 
 // A primary waiter may have read its ordinary channel just before the offer.
-func (r *heldHookRecord) reservePrimary(root, me string, recovering bool) error {
+func (r *heldHookRecord) reservePrimary(root, me string, includeInFlight bool) error {
 	if r.Submitted == nil {
 		r.Submitted = make(map[string]wakeFileIdentity)
 	}
-	if recovering || coopWaitRuns(root, me) {
+	if includeInFlight {
 		// An older primary waiter can still be between reading its ordinary
 		// channel and recording the ring. Its output cannot be ruled out.
 		maps.Copy(r.Submitted, r.Offer)
@@ -187,7 +187,7 @@ func (r *heldHookRecord) reservePrimary(root, me string, recovering bool) error 
 func (cfg *wakeConfig) finishHeldHook() error {
 	if err := withHeldHookRecord(cfg.root, cfg.me, cfg.terminalGeneration, func(r *heldHookRecord, _ *wakeAgentDir, _ wakeSettingsAppliedFile) (bool, error) {
 		if r.PrimaryInFlight {
-			if err := r.reservePrimary(cfg.root, cfg.me, cfg.heldHookSession == "" || r.Generation != cfg.terminalGeneration); err != nil {
+			if err := r.reservePrimary(cfg.root, cfg.me, cfg.heldHookSession == "" || r.Generation != cfg.terminalGeneration || coopWaitRuns(cfg.root, cfg.me)); err != nil {
 				return false, err
 			}
 		}
@@ -254,6 +254,11 @@ func heldHookUncertainty(root, me string) string {
 	state, err := readHeldHook(root, me)
 	if errors.Is(err, os.ErrNotExist) {
 		return ""
+	}
+	if err == nil && state.PrimaryInFlight {
+		// The primary waiter can publish its ordinary ring between the wake's
+		// offer and the publication of that offer in the applied status.
+		err = state.reservePrimary(root, me, false)
 	}
 	if err != nil {
 		return "Cannot establish the outcome of held hook delivery for " + me + "."
