@@ -54,6 +54,7 @@ type claudePromptLine struct {
 	Type      string    `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
 	SessionID string    `json:"sessionId"`
+	Version   string    `json:"version"`
 	IsMeta    bool      `json:"isMeta"`
 	// IsSidechain marks subagent transcripts, whose prompts are the
 	// subagent's tasking, not the seat's.
@@ -98,11 +99,11 @@ func noteClaudePrompt(raw []byte, since time.Time, session func(string) *Session
 	if json.Unmarshal(raw, &l) != nil || l.Type != "user" || l.SessionID == "" || l.IsMeta || l.IsSidechain || l.Timestamp.Before(since) {
 		return
 	}
-	if !claudeVersions.has(claudeRowVersion(raw)) {
+	if !claudeVersions.has(l.Version) {
 		*verified = false
 		s := session(l.SessionID)
 		if s.Unknown == "" {
-			s.Unknown = unsupported("Claude Code", claudeRowVersion(raw))
+			s.Unknown = unsupported("Claude Code", l.Version)
 		}
 		if *unknown == "" {
 			*unknown = s.Unknown
@@ -115,18 +116,6 @@ func noteClaudePrompt(raw []byte, since time.Time, session func(string) *Session
 	}
 	s := session(l.SessionID)
 	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
-}
-
-// claudeRowVersion reads a row's version without a second parse of the
-// whole line.
-func claudeRowVersion(raw []byte) string {
-	var l struct {
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(raw, &l) != nil {
-		return ""
-	}
-	return l.Version
 }
 
 // claudePromptClass classes a user row's content: the text a person or

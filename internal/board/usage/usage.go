@@ -675,6 +675,10 @@ func (s Session) Turns(from time.Time) *Turns {
 	out := &Turns{}
 	sort.SliceStable(s.prompts, func(i, j int) bool { return s.prompts[i].at.Before(s.prompts[j].at) })
 	oldest := time.Time{}
+	// Sort events once: they arrive in file order, which is timestamp
+	// order in practice, and the single walk needs it.
+	sort.SliceStable(s.events, func(i, j int) bool { return s.events[i].at.Before(s.events[j].at) })
+	ei := 0
 	for i, p := range s.prompts {
 		if p.at.Before(from) {
 			continue
@@ -690,7 +694,8 @@ func (s Session) Turns(from time.Time) *Turns {
 			end = s.prompts[i+1].at
 		}
 		var turn Turn
-		for _, e := range s.events {
+		for ; ei < len(s.events); ei++ {
+			e := s.events[ei]
 			if e.at.Before(p.at) {
 				continue
 			}
