@@ -284,8 +284,8 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 	if m.targetProject == "" && m.sourceFS.Base() == m.deliveryFS.Base() {
 		now := time.Now()
 		for _, handle := range m.recipients {
-			if hold := inspectWakeStartupHold(m.deliveryFS.Base(), handle, now); hold != nil && hold.senderWarning != "" {
-				held = append(held, hold.senderWarning)
+			if _, warning := inspectWakeHolds(m.deliveryFS.Base(), handle, now).senderText(handle); warning != "" {
+				held = append(held, warning)
 			}
 		}
 	}
