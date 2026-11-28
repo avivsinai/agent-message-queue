@@ -398,7 +398,7 @@ func TestInboxOneWayDoorMark(t *testing.T) {
 	if err := WriteText(&text, m); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text.String(), "[one-way door]") {
+	if !strings.Contains(text.String(), "[One-way door]") {
 		t.Errorf("text lacks the one-way mark:\n%s", text.String())
 	}
 	// A not-valid one-way block (blocking false here) leaves the item
