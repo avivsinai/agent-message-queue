@@ -21,6 +21,22 @@ type pageCost struct {
 	ModelsEmpty   string
 	SeatsEmpty    string
 	HasUsage      bool
+	// Turns is the table of turns a mail alert started, one row per
+	// measured seat, and its muted line of what is not in it.
+	Turns      []pageTurnRow
+	TurnsEmpty string
+	TurnsNote  string
+}
+
+// pageTurnRow is one seat's line of the turns table.
+type pageTurnRow struct {
+	Name, Meta string
+	Turns      string
+	Cost       string
+	Share      string
+	Median     string
+	Owner      string
+	OrMore     bool
 }
 
 // pageCostRow is one table row. Meta is a seat row's session and harness
@@ -177,6 +193,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	setShares(p.Seats, seatUsage)
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
+	buildTurnsTable(&p, u)
 	for _, a := range u.Accounts {
 		pl := pageCostLimit{Account: clean(limitAccountName(a.Key)), Detail: clean(a.Key)}
 		if len(a.Limits) == 0 {
@@ -259,4 +276,85 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// longestWindow names the longest window of the fleet, "7d" unless the
+// snapshot has none.
+func longestWindow(u *UsageView) string {
+	if len(u.Fleet) == 0 {
+		return usage.Window7d
+	}
+	return u.Fleet[len(u.Fleet)-1].Window
+}
+
+// buildTurnsTable writes the turns table: per seat, the turns a mail alert
+// started, their cost, their share of the seat's cost, the median cost of
+// one, and the turns the person started. A seat with usage rows and no
+// prompt events is named in the note, never shown as a zero.
+func buildTurnsTable(p *pageCost, u *UsageView) {
+	if len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
+		return
+	}
+	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+	// A seat's total cost for the share: the seat rows of the by-seat
+	// table, keyed the same way.
+	totals := map[string]float64{}
+	for _, a := range u.Accounts {
+		for _, wk := range a.Workers {
+			w, ok := windowOf(wk.Usage, longestWindow(u))
+			if !ok {
+				continue
+			}
+			k := wk.Session + "\x00" + wk.Handle
+			totals[k] += dollarsOf(w)
+		}
+	}
+	for _, st := range u.SeatTurns {
+		row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
+		row.Turns = strconv.Itoa(st.DoorbellTurns)
+		row.Cost = costOrNone(st.DoorbellCost)
+		row.OrMore = st.DoorbellTurns > 0 && st.DoorbellCost == nil
+		k := st.Session + "\x00" + st.Handle
+		if st.DoorbellCost != nil && totals[k] > 0 {
+			row.Share = shareWords(100 * *st.DoorbellCost / totals[k])
+		}
+		if st.DoorbellMedian != nil {
+			row.Median = dollars(*st.DoorbellMedian)
+		}
+		row.Owner = strconv.Itoa(st.OwnerTurns)
+		if st.OwnerCost != nil {
+			row.Owner += " · " + dollars(*st.OwnerCost)
+		}
+		p.Turns = append(p.Turns, row)
+	}
+	// One muted line under the table: what it does not include.
+	var note []string
+	note = append(note, "A mail alert delivered by a hook into a running turn starts no turn and is not counted.")
+	if len(u.TurnCoverage) > 0 {
+		var names []string
+		for _, h := range u.TurnCoverage {
+			names = append(names, harnessLabel(h))
+		}
+		note = append(note, "Not measured: sessions whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
+	}
+	if u.Fleet[len(u.Fleet)-1].Partial {
+		note = append(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.")
+	}
+	p.TurnsNote = strings.Join(note, " ")
+}
+
+// costOrNone prints a cost, or "none" for a class with no priced turn.
+func costOrNone(c *float64) string {
+	if c == nil {
+		return "none"
+	}
+	return dollars(*c)
+}
+
+// shareWords is a share of a seat's cost, one decimal.
+func shareWords(pct float64) string {
+	if pct >= 99.95 {
+		return "all"
+	}
+	return strconv.FormatFloat(pct, 'f', 1, 64) + "%"
 }
