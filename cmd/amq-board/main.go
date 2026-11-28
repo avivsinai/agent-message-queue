@@ -296,8 +296,14 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 		limits = ch
 	}
 	input := board.Acquire(ctx, env, sources, cfg.Board, version)
-	model := withUsage(ctx, board.Build(input), env, cfg.Usage, limits)
-	return board.Acquisition{Input: input, Usage: model.Usage}
+	m := board.Build(input)
+	var state string
+	if !cfg.Usage.Enabled {
+		state = board.UsageOff
+	} else {
+		m = withUsage(ctx, m, env, cfg.Usage, limits)
+	}
+	return board.Acquisition{Input: input, Usage: m.Usage, UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary

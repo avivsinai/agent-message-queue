@@ -171,6 +171,15 @@ type Account struct {
 	// listing of session files, so Files itself is a lower bound.
 	Unlisted bool
 	Detail   string
+	// ListedIDs holds the native session ids of the files the listing saw
+	// in this home, whether or not rows came back from them. Reason (a)
+	// of the Floor's not-measured read compares a seat's ready record
+	// against this list. Claude and pi take the id from the file's name,
+	// codex from the rollout meta every file already reads.
+	ListedIDs []string
+	// Listed records that the listing ran, even when it saw no files: an
+	// empty listing is a fact, not the absence of one.
+	Listed bool
 }
 
 // Partial reports whether the account's totals miss anything: a file, a
@@ -325,7 +334,31 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	case Pi:
 		readPi(&acct, files, now, eligible, b)
 	}
+	acct.ListedIDs = fileIDs(harness, files)
+	acct.Listed = true
 	return acct
+}
+
+// fileIDs names the native session id of each listed session file: the
+// stem of its file name (the readers name Claude and pi files after the
+// session id; a Codex rollout names its thread in its meta), so the Floor
+// can tell "the file left the read homes" from "the session has no rows".
+func fileID(harness, path string) string {
+	base := filepath.Base(path)
+	if harness == Codex {
+		// rollout-<id>.jsonl
+		base = strings.TrimPrefix(base, "rollout-")
+	}
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+// fileIDs lists the distinct session ids of the files, in listing order.
+func fileIDs(harness string, files []file) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, fileID(harness, f.path))
+	}
+	return out
 }
 
 // withDetail says what an account's totals miss.
