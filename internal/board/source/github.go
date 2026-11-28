@@ -962,13 +962,16 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	return it, true
 }
 
-// beadTrailer reads the pull request body's "Bead: <id>" lines: the whole
-// line, trimmed. It returns the first two distinct bead ids named, in body
+// beadTrailer reads the pull request body's "Bead: <id>" lines: the WHOLE
+// line at column 0; only a trailing CR or trailing spaces are ignored
+// (ruling C). A line with leading spaces does not join. A line inside a
+// fenced code block is read like any other line. It returns the first two distinct bead ids named, in body
 // order; ids that are not bead id shapes are not named.
 func beadTrailer(body string) (string, string) {
 	first, second := "", ""
 	for _, line := range strings.Split(body, "\n") {
-		named, ok := strings.CutPrefix(strings.TrimSpace(line), "Bead: ")
+		line = strings.TrimRight(line, " \t\r")
+		named, ok := strings.CutPrefix(line, "Bead: ")
 		if !ok {
 			continue
 		}

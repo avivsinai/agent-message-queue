@@ -105,7 +105,8 @@ func TestGitHubBeadTrailerLineShape(t *testing.T) {
 		want int // items on the demo-g1 card: 2 joined, 1 not
 	}{
 		{"Summary\n\nBead: demo-g1\n", 2},
-		{"\tBead: demo-g1  \n", 2},
+		{"Bead: demo-g1  \n", 2},   // trailing spaces join (ruling C)
+		{"\tBead: demo-g1\n", 1},  // a leading tab does not
 		{"Bead: demo-g1\nBead: demo-g1\n", 2},
 		{"Bead: demo-g1\nBead: demo-g2\n", 1},
 		{"see Bead: demo-g1 in the notes\n", 1},
