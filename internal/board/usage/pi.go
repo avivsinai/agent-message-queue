@@ -51,8 +51,6 @@ type piLine struct {
 	} `json:"message"`
 }
 
-var piKeys = [][]byte{[]byte(`"assistant"`)}
-
 // piUserKey gates the prompt pass: a pi session's user messages are
 // message entries with role user, written beside the assistant entries the
 // spend pass reads.
