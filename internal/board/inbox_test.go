@@ -119,6 +119,30 @@ func TestInboxCountsAFlaggedPullRequestTheSameAsTheHeadline(t *testing.T) {
 // options have not been sent, with no answer command; the notifier reports
 // it once as decision_without_options. A question whose context.task_ref names
 // the task folds the task into the question row.
+// inboxQuestionSnapshot builds a snapshot with one unassigned decision task
+// (bead demo-9) and zero or more questions naming it in context.task_ref.
+func inboxQuestionSnapshot(now time.Time, questionContext string, owner Owner) (Snapshot, []string) {
+	s := requestSnapshot()
+	ref, _ := Bead("demo-9")
+	alias := "beads:/work/.beads:demo-9"
+	fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "demo-9", State: StateNeedsHuman, Structural: true,
+		Owner:    owner,
+		Reason:   Reason{Field: "issue_type", Text: "decision waits on you", Since: now.Add(-time.Hour)},
+		Evidence: []Evidence{{Field: "issue_type", Value: "decision"}}}
+	s.Tasks["task-decision"] = Task{ID: "task-decision", Title: "demo-9", Authority: alias, Aliases: []string{alias}}
+	s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	var keys []string
+	if questionContext != "" {
+		ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now.Add(-time.Hour))
+		if err := json.Unmarshal([]byte(questionContext), &ask.Context); err != nil {
+			panic(err)
+		}
+		s.Messages[ask.Key] = ask
+		keys = append(keys, ask.Key)
+	}
+	return s, keys
+}
+
 func TestInboxDecisionWithoutOptionsAndQuestionFold(t *testing.T) {
 	const withBead = `{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"recommended":"Go","blocking":true},"task_ref":"demo-9"}`
 	for _, tc := range []struct {
@@ -181,6 +205,61 @@ func TestInboxDecisionWithoutOptionsAndQuestionFold(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A decision task folds only into a question that is itself an Inbox row: a
+// question past the obligation rule (expired under 14d) folds nothing and
+// the task keeps its row with "The options have not been sent yet." Seen in
+// review round two of agent-message-queue-x36b.10: a 30-day-old question
+// made the task vanish from the Inbox and the counts.
+func TestInboxExpiredQuestionFoldsNoTask(t *testing.T) {
+	now := requestNow
+	opt := `{"decision":{"options":[{"label":"Go"},{"label":"No"}]},"task_ref":"demo-9"}`
+	s, keys := inboxQuestionSnapshot(now, opt, Owner{Kind: OwnerNone})
+	_ = keys
+	for k, m := range s.Messages {
+		m.Created = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+		s.Messages[k] = m
+	}
+	m := s.Project(DefaultConfig(), now, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %+v, want 1: the task must keep its row", m.Inbox.Items)
+	}
+	it := m.Inbox.Items[0]
+	if it.Kind != "bead" || it.Summary != "The options have not been sent yet." {
+		t.Fatalf("row kind=%q summary=%q, want the unsent-options task row", it.Kind, it.Summary)
+	}
+}
+
+// The page executes with every new Inbox row kind present: old mail rows,
+// a flagged pull request row and a decision row with no options render in
+// one page. Seen in review round two of agent-message-queue-x36b.10: the
+// old-mail row template read a field the struct lacked and amq-board --html
+// exited 1 with no file written; no test executed the new markup.
+func TestPageRendersEveryInboxRowKind(t *testing.T) {
+	now := requestNow
+	s, _ := inboxQuestionSnapshot(now, "", Owner{Kind: OwnerNone})
+	ref, _ := GitHubRepoRef("acme/app", 1664)
+	pr := Item{Source: "github", Namespace: "acme/app", Ref: ref, Title: "fix the fold", State: StateNeedsHuman, Structural: true,
+		Reason:   Reason{Field: "review", Text: "waits on your review", Since: now.Add(-15 * time.Hour)},
+		Evidence: []Evidence{{Field: "type", Value: ForgePullRequest, Text: "PR #1664"}, {Field: FieldSummary, Text: "one-line fix"}, {Field: "url", URL: "https://github.com/acme/app/pull/1664"}}}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+	s.Input.Results[0].Result.AMQ.Gates = []Gate{
+		{Session: "s1", OpenCount: 2, OldestAgeSeconds: 100},
+		{Session: "s2", OpenCount: 3, OldestAgeSeconds: 127 * 24 * 3600},
+		{Session: "s3", OpenCount: 1, OldestAgeSeconds: 130 * 24 * 3600},
+	}
+	m := s.Project(DefaultConfig(), now, "test")
+	if m.Inbox.OldMail == nil {
+		t.Fatal("fixture has no old mail")
+	}
+	var b strings.Builder
+	if err := WriteHTML(&b, m, ""); err != nil {
+		t.Fatalf("WriteHTML: %v", err)
+	}
+	if !strings.Contains(b.String(), "older unread") {
+		t.Error("the old-mail disclosure is not on the page")
 	}
 }
 
