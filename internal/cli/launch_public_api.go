@@ -263,6 +263,11 @@ func readLaunchAPIDocument(source string) ([]byte, error) {
 }
 
 func publicPrepareReason(result launchapi.PrepareResultV1) string {
+	for _, action := range result.RequiredActions {
+		if action.Detail != "" {
+			return action.Detail
+		}
+	}
 	if result.Reason != "" {
 		return result.Reason
 	}

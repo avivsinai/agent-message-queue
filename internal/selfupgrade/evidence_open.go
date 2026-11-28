@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"runtime"
+
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
 var ErrImageChangedWhileHashing = errors.New("wake image changed while hashing")
@@ -40,7 +42,7 @@ func captureImageEvidenceFromOpenFile(
 	if before.Mode().Perm()&0o111 == 0 {
 		return ImageEvidence{}, fmt.Errorf("wake image is not executable")
 	}
-	if err := ValidatePathOwnership("wake image", executionPath, before); err != nil {
+	if err := ownedfile.ValidatePathOwnership("wake image", executionPath, before); err != nil {
 		return ImageEvidence{}, err
 	}
 	identity, ok := captureImageFileIdentity(before)

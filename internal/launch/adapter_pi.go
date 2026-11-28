@@ -38,20 +38,32 @@ func (adapter *PiAdapter) Capabilities(ctx context.Context) AdapterCapabilities 
 		result.Reason = "executable_not_found"
 		return result
 	}
-	version, err := adapter.probe.Output(ctx, executable, "--version")
-	if err != nil {
-		result.Reason = "version_probe_failed"
-		return result
-	}
-	result.ProviderVersion = strings.TrimSpace(string(version))
-	if !releaseAtLeast(result.ProviderVersion, piMinimumVersion) {
-		result.Reason = "provider_version_unsupported"
-		return result
-	}
-	help, err := adapter.probe.Output(ctx, executable, "--help")
-	if err != nil || !grokHelpHasFlag(string(help), "--session-id") {
-		result.Reason = "identity_flags_unsupported"
-		return result
+	if ProviderForExecutable(adapter.executable) != PiProvider {
+		provider, err := ManagedProvider(adapter.executable)
+		if err != nil {
+			result.Reason = err.Error()
+			return result
+		}
+		if provider != PiProvider {
+			result.Reason = "executable_not_declared_as_pi"
+			return result
+		}
+	} else {
+		version, err := adapter.probe.Output(ctx, executable, "--version")
+		if err != nil {
+			result.Reason = "version_probe_failed"
+			return result
+		}
+		result.ProviderVersion = strings.TrimSpace(string(version))
+		if !releaseAtLeast(result.ProviderVersion, piMinimumVersion) {
+			result.Reason = "provider_version_unsupported"
+			return result
+		}
+		help, err := adapter.probe.Output(ctx, executable, "--help")
+		if err != nil || !grokHelpHasFlag(string(help), "--session-id") {
+			result.Reason = "identity_flags_unsupported"
+			return result
+		}
 	}
 	result.Available = true
 	result.Executable = executable

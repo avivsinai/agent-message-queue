@@ -36,6 +36,12 @@ terminal behavior. Managed adapters, trust, attachment and native delivery
 require their own evidence. A renamed build may load hooks from a different
 home, so an alias alone never creates a Startup marker.
 
+For a managed Pi seat, use the declared basename as its command, for example
+`amq setup --agents builder=work-agent`. Launch validates the executable
+outside the project and asks for the usual project trust. The seat’s wake
+checks the Pi bridge for the requested session ID before AMQ can resume it.
+See [managed Pi session confirmation](launch-recovery.md#renamed-pi-executables).
+
 ## Settings precedence
 
 For a setting that has layers, the most specific layer that sets a key wins,

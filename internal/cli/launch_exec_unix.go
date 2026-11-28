@@ -80,6 +80,9 @@ func runLaunchExec(args []string) error {
 		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
 		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
 	}
+	if prepared.PiAlias() != "" {
+		_ = writeStderr("%s requested Pi session %s. Resuming this ID requires confirmation from the seat's wake and Pi bridge.\n", prepared.Handle, prepared.ConversationID)
+	}
 	if prepared.Provider == launch.CodexProvider {
 		if prepared.PreSpawnAcquire {
 			environment = codexDaemonSeatEnv(prepared.ProviderExecutable, environment, true)

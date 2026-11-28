@@ -150,34 +150,6 @@ type event struct {
 	At       string `json:"at,omitempty"`
 }
 
-// validInteractionID reports whether id is 1 to 128 of [A-Za-z0-9._-]
-// (protocol: bridge revision 4). An interaction line with another id is
-// ignored. Case is significant.
-func validInteractionID(id string) bool {
-	if id == "" || len(id) > 128 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		switch c := id[i]; {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// validSessionID reports whether id is a pi session id: 1 to 128 of
-// [A-Za-z0-9._-], starting and ending with a letter or digit (protocol:
-// bridge revision 4; pi's own session id grammar).
-func validSessionID(id string) bool {
-	if !validInteractionID(id) {
-		return false
-	}
-	alnum := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
-	return alnum(id[0]) && alnum(id[len(id)-1])
-}
-
 // cancelRecord is the cancels/<ref>.json contract (protocol: bridge
 // revision 5).
 type cancelRecord struct {
@@ -272,18 +244,19 @@ type bridgeDir struct {
 // livenessState is the classified heartbeat: live with the age, or dead with
 // a typed reason ("absent" | "stale" | "malformed" | "unreadable").
 type livenessState struct {
-	live      bool
-	age       time.Duration
-	reason    string
-	pid       int    // the live bridge process (set only when live)
-	gen       string // the live bridge's advisory generation ("" = not published)
-	revision  int    // the live bridge's bridge_revision (0 = not published)
-	sessionID string // the live bridge's pi session id ("" = not published)
-	upgrade   string // the live bridge's own remedy, bounded ("" = not published)
-	activity  int    // the live bridge's activity version (0 = not published)
-	surface   string // the live bridge's pi run mode ("" = not published)
-	gate      bool   // the live bridge gates a granted run's tool calls
-	doorbell  bool   // the live bridge serves the wake doorbell exchange
+	reportedAt string
+	live       bool
+	age        time.Duration
+	reason     string
+	pid        int    // the live bridge process (set only when live)
+	gen        string // the live bridge's advisory generation ("" = not published)
+	revision   int    // the live bridge's bridge_revision (0 = not published)
+	sessionID  string // the live bridge's pi session id ("" = not published)
+	upgrade    string // the live bridge's own remedy, bounded ("" = not published)
+	activity   int    // the live bridge's activity version (0 = not published)
+	surface    string // the live bridge's pi run mode ("" = not published)
+	gate       bool   // the live bridge gates a granted run's tool calls
+	doorbell   bool   // the live bridge serves the wake doorbell exchange
 }
 
 // publishRequest publishes one request with create-new semantics: an
@@ -437,7 +410,7 @@ func (b bridgeDir) liveness(now time.Time) livenessState {
 	if !rec.Live || rec.PID <= 0 {
 		return livenessState{age: age, reason: "malformed"}
 	}
-	return livenessState{live: true, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
+	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
 }
 
 // sessionAsks is whether the live bridge asks the person at the terminal

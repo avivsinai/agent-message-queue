@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // ActivityNote is one session activity record the bridge wrote to
@@ -156,7 +157,7 @@ func parseActivityLine(line []byte, protocol string) (ActivityNote, bool) {
 // ActivityFile is the activity file of pi session sessionID that the bridge
 // of handle under root writes, "" when handle or sessionID is not valid.
 func ActivityFile(root, handle, sessionID string) string {
-	if fsq.ValidateHandle(handle) != nil || !validSessionID(sessionID) {
+	if fsq.ValidateHandle(handle) != nil || !harness.ValidPiSessionID(sessionID) {
 		return ""
 	}
 	return filepath.Join(bridgePath(root, handle, piWire), "activity", sessionID+".jsonl")
