@@ -165,10 +165,21 @@ type Card struct {
 	// green", "Issue #1660". The tracker item IS the card and speaks in
 	// its own title; only its forge members speak here.
 	Facts []string `json:"facts,omitempty"`
+	// Epic is the card's parent epic when its bead carries one (bead
+	// agent-message-queue-sfci ruling 3): an epic is not a card; the child
+	// says "Part of: <title> (<d> of <t> done)".
+	Epic *EpicRef `json:"epic,omitempty"`
 	stale bool
 	// current is set for a task that is not cancelled and still reported,
 	// so recent finished work can reach Flow from History.
 	current bool
+}
+
+// EpicRef names one epic: its bead id, title, and how many of its child
+// beads in the snapshot are done.
+type EpicRef struct {
+	ID, Title string
+	Done, Of  int
 }
 
 // RosterSession is one session's agents. Quiet agents are folded.

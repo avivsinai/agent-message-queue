@@ -317,6 +317,7 @@
     {{if .S.Summary}}<span class="card-summary">{{.S.Summary}}</span>{{end}}
     <span class="card-meta"><span class="c-owner" title="{{.S.Owner}}">{{template "owners" .S.Owners}}</span><span class="card-age">{{.S.CardAge}}</span>{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}{{if .S.PR}}<span class="pr">{{.S.PR}} <span class="ci ci-{{.S.CI}}">{{.S.CIText}}</span></span>{{end}}{{if .S.NamesBead}}<span>{{.S.NamesBead}}</span>{{end}}</span>
     {{if .S.Facts}}<span class="card-facts">{{range .S.Facts}}<span class="card-fact">{{.}}</span>{{end}}</span>{{end}}
+    {{if .S.PartOf}}<span class="card-partof">{{.S.PartOf}}</span>{{end}}
     <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
   </summary>
   <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
@@ -324,6 +325,7 @@
     <p class="sheet-stage stage-{{.S.StageID}}"><span class="stage-mark" aria-hidden="true"></span><strong>{{.S.Stage}}</strong> <span>{{if eq .S.StageAge "age unknown"}}time in stage unknown{{else}}{{.S.StageAge}} in stage{{end}}</span></p>
     <div class="item-meta"><span class="c-owner">{{.S.Owner}}</span>{{if .S.Priority}}<span>{{.S.Priority}}</span>{{end}}{{if .S.PR}}<span>{{.S.PR}} {{.S.CIText}}</span>{{end}}{{if .S.Opened}}<span>{{.S.Opened}}</span>{{end}}{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}</div>
     {{if .S.Facts}}<ul class="card-facts">{{range .S.Facts}}<li>{{.}}</li>{{end}}</ul>{{end}}
+    {{if .S.PartOf}}<p class="card-partof">{{.S.PartOf}}</p>{{end}}
     {{with .Shown}}{{range .}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{end}}
     {{template "detail" .}}
   </div>

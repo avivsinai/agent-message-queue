@@ -46,3 +46,35 @@ func TestHTMLFlowCardShowsFactsLine(t *testing.T) {
 		}
 	}
 }
+
+// The epic line renders on the faces (bead agent-message-queue-sfci
+// ruling 3): a child card says "Part of: <title> (<d> of <t> done)".
+func TestHTMLChildCardShowsPartOfLine(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	parentRef := Ref{Kind: RefBead, ID: "x36b"}
+	add := func(task, id string, state State, relations ...Relation) {
+		alias := "beads:/work/.beads:" + id
+		fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: Ref{Kind: RefBead, ID: id},
+			Title: id, State: state, Structural: true,
+			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Relations: relations,
+			Reason: Reason{Field: "status", Since: now.Add(-time.Hour)}}
+		if state == StateDone {
+			fact.Evidence = []Evidence{{Field: "closed_at", At: now.Add(-time.Hour)}}
+		}
+		s.Tasks[task] = Task{ID: task, Title: id, Authority: alias, Aliases: []string{alias}}
+		s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	}
+	add("task-child-1", "x36b.10", StateActive, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
+	add("task-child-2", "x36b.11", StateDone, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
+	add("task-epic", "x36b", StateActive)
+
+	m := s.Project(DefaultConfig(), now, "test")
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), `Part of: x36b (1 of 2 done)`) {
+		t.Error("the child card does not say Part of with the epic's progress")
+	}
+}

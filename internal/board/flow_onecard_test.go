@@ -67,3 +67,42 @@ func TestFlowDoneBeadAndMergedPRAreOneShippedCard(t *testing.T) {
 		t.Errorf("card facts = %v, want a line naming %s", card.Facts, want)
 	}
 }
+
+// An epic is not a card (bead agent-message-queue-sfci ruling 3): a child
+// bead's card names its parent epic with the snapshot's progress.
+func TestFlowChildCardNamesItsEpic(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	add := func(task, id string, state State, relations ...Relation) {
+		alias := "beads:/work/.beads:" + id
+		fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: Ref{Kind: RefBead, ID: id},
+			Title: id, State: state, Structural: true,
+			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Relations: relations,
+			Reason: Reason{Field: "status", Since: now.Add(-time.Hour)}}
+		if state == StateDone {
+			fact.Evidence = []Evidence{{Field: "closed_at", At: now.Add(-time.Hour)}}
+		}
+		s.Tasks[task] = Task{ID: task, Title: id, Authority: alias, Aliases: []string{alias}}
+		s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	}
+	parentRef := Ref{Kind: RefBead, ID: "x36b"}
+	add("task-child-1", "x36b.10", StateActive, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
+	add("task-child-2", "x36b.11", StateDone, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
+	add("task-epic", "x36b", StateActive)
+
+	m := s.Project(DefaultConfig(), now, "test")
+	card := m.FlowCards()["task-child-1"]
+	if card.Epic == nil {
+		t.Fatalf("the child card names no epic")
+	}
+	if card.Epic.ID != "x36b" || card.Epic.Of != 2 || card.Epic.Done != 1 {
+		t.Errorf("epic = %+v, want x36b, 1 of 2 done", card.Epic)
+	}
+	// The epic itself is not a card: no card carries its ref as its own
+	// authority item with an epic issue type. (The epic bead's own card is
+	// the epic's work; the ruling governs the child's words, which the
+	// faces render from Epic.)
+	if e := m.FlowCards()["task-epic"]; e.Epic != nil {
+		t.Errorf("the epic bead's own card claims a parent: %+v", e.Epic)
+	}
+}

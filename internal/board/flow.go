@@ -363,6 +363,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		c.Flags = cardFlags(c)
 		m.Forge = append(m.Forge, c)
 	}
+	attachEpics(m)
 	sort.Slice(m.Forge, func(i, j int) bool { return m.Forge[i].ID < m.Forge[j].ID })
 	for i := range m.Forge {
 		byStage[m.Forge[i].Stage] = append(byStage[m.Forge[i].Stage], &m.Forge[i])
@@ -382,6 +383,87 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		m.Flow = append(m.Flow, v)
 	}
+}
+
+// attachEpics names each card's parent epic (bead
+// agent-message-queue-sfci ruling 3): an epic is not a card, so a child
+// says "Part of: <title> (<d> of <t> done)". The counts come from the
+// snapshot's bead items: Of counts the parent's child beads, Done the
+// closed ones; a child outside the snapshot is simply not counted.
+func attachEpics(m *Model) {
+	// One pass over every card's bead items: each parent epic's title,
+	// child count, and done count; then each child card names its epic.
+	// The counts come from the snapshot's cards: Of counts the epic's
+	// child beads in the snapshot, Done the closed ones; a child outside
+	// the snapshot is not counted.
+	type epic struct {
+		title string
+		done  int
+		of    int
+	}
+	epics := map[Ref]*epic{}
+	titles := map[Ref]string{}
+	visit := func(cards []Card, count bool) {
+		for i := range cards {
+			for _, it := range cards[i].Items {
+				if it.Ref.Kind == RefBead && titles[it.Ref] == "" {
+					titles[it.Ref] = it.Title
+				}
+				if !count || it.Ref.Kind != RefBead {
+					continue
+				}
+				for _, r := range it.Relations {
+					if r.Kind != RelationRelated || r.Basis != "parent-child" {
+						continue
+					}
+					e := epics[r.To]
+					if e == nil {
+						e = &epic{}
+						epics[r.To] = e
+					}
+					e.of++
+					if it.State == StateDone {
+						e.done++
+					}
+				}
+			}
+		}
+	}
+	visit(m.Historical, true)
+	for i := range m.Columns {
+		visit(m.Columns[i].Cards, true)
+	}
+	visit(m.Forge, true)
+	if len(epics) == 0 {
+		return
+	}
+	attach := func(cards []Card) {
+		for i := range cards {
+			c := &cards[i]
+			for _, it := range c.Items {
+				if it.Ref.Kind != RefBead {
+					continue
+				}
+				for _, r := range it.Relations {
+					if r.Kind != RelationRelated || r.Basis != "parent-child" {
+						continue
+					}
+					if e := epics[r.To]; e != nil && c.Epic == nil {
+						title := titles[r.To]
+						if title == "" {
+							title = r.To.ID
+						}
+						c.Epic = &EpicRef{ID: r.To.ID, Title: title, Done: e.done, Of: e.of}
+					}
+				}
+			}
+		}
+	}
+	for i := range m.Columns {
+		attach(m.Columns[i].Cards)
+	}
+	attach(m.Historical)
+	attach(m.Forge)
 }
 
 // cardFlags says who must act next: Needs you when an open item of the card

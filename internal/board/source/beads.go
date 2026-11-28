@@ -113,6 +113,7 @@ type beadRow struct {
 	StartedAt    string `json:"started_at"`
 	ClosedAt     string `json:"closed_at"`
 	ExternalRef  string `json:"external_ref"`
+	Parent       string `json:"parent"`
 	Description  string `json:"description"`
 	Notes        string `json:"notes"`
 	Dependencies []struct {
@@ -222,6 +223,15 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 				blockers = append(blockers, d.DependsOnID)
 				it.WaitsOn = append(it.WaitsOn, beadOwner(blocker.Assignee, humans))
 			}
+		}
+	}
+	// A bead's parent epic is not same work; it names the epic the bead is
+	// part of (bead agent-message-queue-sfci ruling 3: an epic is not a
+	// card, children say "Part of: <title> (<d> of <t> done)"). The board
+	// reads the relation only when the parent is in the snapshot.
+	if p, ok := board.Bead(r.Parent); ok && r.Parent != r.ID {
+		if _, known := byID[r.Parent]; known {
+			it.Relations = append(it.Relations, board.Relation{Kind: board.RelationRelated, To: p, Basis: "parent-child"})
 		}
 	}
 	if n, ok := strings.CutPrefix(r.ExternalRef, "gh-"); ok && b.GitHubRepo != "" {

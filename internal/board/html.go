@@ -296,6 +296,10 @@ type pageStrip struct {
 	// Facts is the card's facts line, one entry per forge member (bead
 	// agent-message-queue-sfci ruling 2): "PR #1664 ● CI green".
 	Facts []string
+	// PartOf is the child card's epic line (bead
+	// agent-message-queue-sfci ruling 3): "Part of: <title> (<d> of <t>
+	// done)". Empty when the card is no epic child.
+	PartOf string
 	// Opened is an open pull request's age ("open 30d"); CardAge is the age
 	// a card face shows: time in stage, else Opened.
 	Opened, CardAge string
