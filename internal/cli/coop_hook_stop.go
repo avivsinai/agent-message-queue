@@ -99,7 +99,8 @@ func writeCoopPromptFor(w io.Writer, prompt, root, me, session string) {
 // doorbell will announce. It writes its state only when the state changes.
 func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	var in struct {
-		StopHookActive bool `json:"stop_hook_active"`
+		StopHookActive bool   `json:"stop_hook_active"`
+		AgentID        string `json:"agent_id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&in); err != nil {
 		return nil
@@ -130,7 +131,17 @@ func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	// mail after its baseline.
 	attended := false
 	if len(pending) > 0 || len(old.NoticedIDs) > 0 {
-		attended = readSeatDoorbell(root, me).ringer == doorbellNone
+		seat := readSeatDoorbell(root, me)
+		if seat.heldHookPending {
+			pending = withoutSubmittedHeldMail(root, me, pending)
+		}
+		attended = seat.ringer == doorbellNone
+		if !attended && seat.heldSession != "" {
+			if in.AgentID == "" && !in.StopHookActive && claimMainStopMail(root, me, seat.heldSession, pending) {
+				return writeCoopHookJSON(w, map[string]string{"decision": "block", "reason": harness.Doorbell})
+			}
+			return nil
+		}
 	}
 	var baseline *time.Time
 	if len(pending) > 0 && !attended {
