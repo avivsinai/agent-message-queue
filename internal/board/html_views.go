@@ -206,9 +206,14 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	if len(states) > 0 {
 		f.Summary = "Agent seats with recent evidence, by session."
 	}
+	if m.Stale {
+		f.Summary = "Last-known seats, by session."
+	}
 	n := map[StationState]int{}
-	for _, st := range m.Stations {
-		n[st.State]++
+	if !m.Stale {
+		for _, st := range m.Stations {
+			n[st.State]++
+		}
 	}
 	for _, state := range StationStates {
 		if n[state] > 0 {

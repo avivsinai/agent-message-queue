@@ -353,6 +353,8 @@ type pageAgent struct {
 }
 
 func buildPage(m Model, regenerate string) pageData {
+	// The initial page and the client timer read the same publication-age rule.
+	m.Stale = m.Stale || CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt) != nil
 	now := m.GeneratedAt
 	published := m.PublishedAt
 	if published.IsZero() {
@@ -365,8 +367,8 @@ func buildPage(m Model, regenerate string) pageData {
 	p := pageData{
 		Model: buildPageModel(m),
 		Stale: m.Stale,
-		// The banner prints only when the model says stale; StalenessText
-		// formats the fields it is given.
+		// The one header prints the model's verdict or the same age verdict
+		// the page timer derives.
 		StaleText:       staleText(m),
 		FreshnessWindow: int64(FreshnessWindow(m.Config) / time.Second),
 		CSS:             template.CSS(pageCSS),
@@ -414,9 +416,22 @@ func buildPage(m Model, regenerate string) pageData {
 			}
 		}
 		if s.Partial {
-			ps.Gap = clean(s.Coverage.Detail)
+			ps.Detail = clean(s.Coverage.Detail)
+			unbound := 0
+			for _, part := range strings.Split(s.Coverage.Detail, "; ") {
+				if strings.HasPrefix(part, unboundClaudeListPrefix) {
+					unbound++
+				}
+			}
+			if unbound > 0 {
+				word := "task lists"
+				if unbound == 1 {
+					word = "task list"
+				}
+				ps.Gap = strconv.Itoa(unbound) + " unbound native " + word
+			}
 			if ps.Gap == "" {
-				ps.Gap = "not every record assessed"
+				ps.Gap = ps.Detail
 			}
 		}
 		p.Sources = append(p.Sources, ps)

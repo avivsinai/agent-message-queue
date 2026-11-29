@@ -67,8 +67,8 @@
     <article class="strip answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
       <div class="item-main">
         <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}</div>
-        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAt}}</time>: {{.Answer}}</p>
-        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} at <time datetime="{{.ReadAt}}">{{.ReadAt}}</time>{{end}}.</p>
+        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time>: {{.Answer}}</p>
+        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} <time datetime="{{.ReadAt}}">{{.ReadAge}}</time>{{end}}.</p>
       </div>
       {{with .Read}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
     </article>{{end}}
@@ -128,7 +128,7 @@
 <section class="view view-flow" id="view-flow" data-view="flow" aria-labelledby="heading-flow">
   <div class="view-heading"><h1 id="heading-flow">Flow</h1></div>
   <section class="attention" aria-labelledby="needs-you">
-    <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}thing waits{{else}}things wait{{end}} on you in the Inbox</span></a>{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}} <span class="attention-go" aria-hidden="true">→</span>{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
+    <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you in the Inbox</span></a>{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}} <span class="attention-go" aria-hidden="true">→</span>{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
   </section>
   {{template "coverage" .Coverage}}
   <div class="flow-tools">
@@ -165,11 +165,11 @@
   <section class="floor-session" aria-labelledby="floor-{{.Name}}">
     <h2 class="floor-session-head" id="floor-{{.Name}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
     <ul class="stations">{{range .Stations}}
-    <li class="station station-{{.State}}" data-item-id="{{.Key}}">
+    <li class="station station-{{.State}}{{if $.Stale}} is-stale{{end}}" data-item-id="{{.Key}}">
     <details class="card-sheet" id="{{.ID}}">
       <summary>
         <span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span>
-        <span class="station-name"><span class="title">{{.Handle}}</span>{{if .Harness}} <span class="station-harness">{{.Harness}}</span>{{end}}</span>
+        <span class="station-name"><span class="title">{{.Handle}}</span>{{if and .Harness (ne .Harness .Handle)}} <span class="station-harness">{{.Harness}}</span>{{end}}</span>
         <span class="station-why">{{if .Why}}{{.Why}}{{end}}</span>
         <span class="station-facts">
           <span class="fact"><span class="fact-label">Now</span><span class="fact-value"><span class="clamp c-owner">{{.Now}}</span>{{if or .NowStage .Shared}}<span class="now-meta">{{.NowStage}}{{if .NowMore}} · {{.NowMore}}{{end}}{{if .Shared}}{{if .NowStage}} · {{end}}{{.Shared}}{{end}}</span>{{end}}</span></span>
@@ -224,8 +224,6 @@
     <h3>Quiet mailboxes</h3>
     {{if .QuietRoster}}<p>{{.QuietTitle}}: no live wake and no recent presence was observed for these sessions.</p>{{range .QuietRoster}}{{template "crew" .}}{{end}}{{else}}<p>None.</p>{{end}}
   </div></details>
-  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
-  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
   </div>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
@@ -234,24 +232,25 @@
 <section class="view view-cost" id="view-cost" data-view="cost" aria-labelledby="heading-cost">
   <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><p class="view-headline">{{.Headline}}</p>{{range .Notes}}<p class="request-note">{{.}}</p>{{end}}</div></div>
   {{if .HasUsage}}
-  <div class="cost-table">{{if .Models}}<table role="table">
-    <caption>By model, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
-    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
     <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
-  <div class="cost-table">{{if .Turns}}<table role="table">
+  {{if or .Turns .TurnsEmpty .TurnsNote}}<div class="cost-table">{{if .Turns}}<table role="table">
     <caption>Turns a mail alert started, {{.Window}}</caption>
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Alert turns</th><th role="columnheader" scope="col" class="num">Their cost</th><th role="columnheader" scope="col" class="num">Share of the seat's cost</th><th role="columnheader" scope="col" class="num">Median cost of one</th><th role="columnheader" scope="col" class="num">Turns you started</th></tr></thead>
     <tbody role="rowgroup">{{range .Turns}}<tr role="row"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Alert turns">{{.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost">{{.Share}}</td><td role="cell" class="num" data-label="Median cost of one">{{.Median}}</td><td role="cell" class="num" data-label="Turns you started">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr role="row" class="is-total"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">All seats</span></th><td role="cell" class="num" data-label="Alert turns">{{.TurnsTotal.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.TurnsTotal.Cost}}</span>{{if .TurnsTotal.OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost"></td><td role="cell" class="num" data-label="Median cost of one"></td><td role="cell" class="num" data-label="Turns you started">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">Turns a mail alert started, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.TurnsEmpty}}</h2></div></div>{{end}}{{if .TurnsNote}}<p class="request-note">{{.TurnsNote}}</p>{{end}}</div>
+  {{end}}
   <section class="cost-limits" aria-labelledby="cost-limits"><h2 class="cost-caption" id="cost-limits">Limits</h2>
     <ul class="work-list limit-list">{{range .Limits}}<li><h3 class="limit-account">{{.Account}}</h3>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>{{end}}{{if .Detail}}<details class="limit-detail"><summary>Details</summary><p class="token">{{.Detail}}</p></details>{{end}}</li>{{else}}<li class="muted">No account limits were read.</li>{{end}}</ul>
   </section>
+  <div class="cost-table">{{if .Models}}<table role="table">
+    <caption>By model, {{.Window}}</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
+    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
+  </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>
   {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads. <a href="#view-sources">Sources</a> says what this snapshot read.</p></div></div>{{end}}
 </section>
 {{end}}
@@ -275,9 +274,9 @@
   {{template "coverage" .Coverage}}
   <div class="request-summary">
     <p class="request-headline">{{.Headline}}</p>
-    <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.</p>
     <label class="older-toggle"><input type="checkbox" id="include-older"{{if .IncludeOlder}} checked{{end}}> Include older than 14 days</label>
     <details class="request-counting"><summary>How this is counted</summary><div class="detail-content">
+      <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.</p>
       {{range .Notes}}<p class="request-note">{{.}}</p>{{end}}
       <p class="request-note">{{.Partition}}</p>
     </div></details>
@@ -375,18 +374,18 @@
     <span class="card-meta"><span class="c-owner" title="{{.S.Owner}}">{{template "owners" .S.Owners}}</span><span class="card-age">{{.S.CardAge}}</span>{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}{{if .S.Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .S.PR}}<span class="pr">{{.S.PR}} <span class="ci ci-{{.S.CI}}">{{.S.CIText}}</span></span>{{end}}{{if .S.NamesBead}}<span>{{.S.NamesBead}}</span>{{end}}</span>
     {{if .S.Facts}}<span class="card-facts">{{range .S.Facts}}<span class="card-fact">{{.}}</span>{{end}}</span>{{end}}
     {{if .S.PartOf}}<span class="card-partof">{{.S.PartOf}}</span>{{end}}
+    {{with .Shown}}{{range .}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{end}}
     <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
   </summary>
   <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
     <div class="sheet-head"><h2 id="{{.ID}}-title">{{template "title" .S}}</h2><button type="button" class="sheet-close">Close</button></div>
     <p class="sheet-stage stage-{{.S.StageID}}"><span class="stage-mark" aria-hidden="true"></span><strong>{{.S.Stage}}</strong> <span>{{if eq .S.StageAge "age unknown"}}time in stage unknown{{else}}{{.S.StageAge}} in stage{{end}}</span></p>
     {{if .S.Summary}}<p class="item-summary">{{.S.Summary}}</p>{{end}}
-    {{if .S.Why}}<p class="item-reason{{if .S.Summary}} is-secondary{{end}}">{{.S.Why}}</p>{{end}}
+    {{if and .S.Why (ne .S.Why .S.Reason)}}<p class="item-reason{{if .S.Summary}} is-secondary{{end}}">{{.S.Why}}</p>{{end}}
     <div class="item-meta"><span class="c-owner">{{.S.Owner}}</span>{{if .S.Priority}}<span>{{.S.Priority}}</span>{{end}}{{if .S.PR}}<span>{{.S.PR}} {{.S.CIText}}</span>{{end}}{{if .S.Opened}}<span>{{.S.Opened}}</span>{{end}}{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}{{if .S.Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}</div>
     {{if .S.MissingBeadFacts}}<p class="bead-minimum-note">Missing from the bead: {{range $i, $f := .S.MissingBeadFacts}}{{if $i}}; {{end}}{{$f}}{{end}}.</p>{{end}}
     {{if .S.Facts}}<ul class="card-facts">{{range .S.Facts}}<li>{{.}}</li>{{end}}</ul>{{end}}
     {{if .S.PartOf}}<p class="card-partof">{{.S.PartOf}}</p>{{end}}
-    {{with .Shown}}{{range .}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{end}}
     {{template "detail" .}}
   </div>
 </details>
