@@ -46,7 +46,7 @@ func buildAnswerCLI(t *testing.T) string {
 	return exe
 }
 
-func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, opts ...func(*answerFixture)) *answerFixture {
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -90,14 +90,36 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	var sent struct{ ID string }
 	var openerArgs []string
 	if decision {
-		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+		recipients := "user"
+		if scenario == "multi_recipient" {
+			recipients = "user,asker"
+		}
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
 	} else {
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
 	}
 	if baseMode {
 		openerArgs = append([]string{"send"}, openerArgs[5:]...)
 	}
-	raw := f.run(openerArgs...)
+	var raw []byte
+	if scenario == "named_session" {
+		// The owner sends to their own handle in the same named session;
+		// such a decision has no cross-session or cross-project route hints.
+		owner := filepath.Join(base, "owner")
+		r := runner
+		r.amqEnv = append(slices.DeleteFunc(slices.Clone(runner.amqEnv), func(s string) bool { return strings.HasPrefix(s, "AM_ROOT=") }), "AM_ROOT="+owner)
+		out, err := r.Run(ctx, dir, []string{"amq", "send", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = out
+	}
+	if scenario == "peer_project" {
+		raw = sendPeerDecisionForOwner(t, dir, base, runner)
+	}
+	if raw == nil {
+		raw = f.run(openerArgs...)
+	}
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		t.Fatal(err)
 	}
@@ -129,10 +151,17 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	store.ProjectID = state.ProjectID
 	f.store.ProjectID = state.ProjectID
 	history, messages, blobs, answerReceipts := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
+	amqResult := board.Result{Status: board.StatusOK}
+	if scenario == "peer_project" {
+		amqResult = (source.AMQ{}).Read(ctx, pinned)
+		if amqResult.Status != board.StatusOK || amqResult.AMQ == nil || !slices.Contains(amqResult.AMQ.Peers, "peer-probe") {
+			t.Fatalf("peer fixture AMQ acquisition: %+v", amqResult)
+		}
+	}
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
-	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
+	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: amqResult}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {
 		t.Fatal(err)
 	}
@@ -153,16 +182,33 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 
 // newDecisionRecordFixture is newAnswerFixture with the opener sent as a
 // decision record addressed to the owner.
-func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
+func withSiblingStatus(f *answerFixture) {
+	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+	f.run("send", "--root", ownerRoot, "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Status for a different session's asker")
+}
+
+func newDecisionRecordFixture(t *testing.T, exe string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, "", true, false)
+	return newAnswerFixtureMode(t, exe, "", true, false, "", opts...)
+}
+
+func newDecisionRecordScenario(t *testing.T, exe, scenario string) *answerFixture {
+	t.Helper()
+	opts := []func(*answerFixture){}
+	if scenario == "sibling_session" || scenario == "peer_project" {
+		opts = append(opts, withSiblingStatus)
+	}
+	if scenario == "base_root" {
+		return newAnswerFixtureMode(t, exe, "", true, true, "")
+	}
+	return newAnswerFixtureMode(t, exe, "", true, false, scenario, opts...)
 }
 
 // newAnswerFixture builds the fixture, letting a test edit the mailboxes
 // after the opener is sent and before the board first reads them.
 func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, replyStartedURL, false, false, opts...)
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false, false, "", opts...)
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -277,7 +323,7 @@ func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
 	exe := buildAnswerCLI(t)
 	for _, decision := range []bool{false, true} {
 		t.Run(map[bool]string{false: "answer", true: "overrule"}[decision], func(t *testing.T) {
-			f := newAnswerFixtureMode(t, exe, "", decision, true)
+			f := newAnswerFixtureMode(t, exe, "", decision, true, "")
 			action, option := "answer", "Later"
 			if decision {
 				action, option = "overrule", "Today"
@@ -316,6 +362,102 @@ func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
 				if w := f.serve(f.request(good)); w.Code != 409 {
 					t.Fatalf("second overrule HTTP %d", w.Code)
 				}
+			}
+		})
+	}
+}
+
+// A reciprocal peer decision has a different project root even when its
+// session and handle match a local mailbox.
+func sendPeerDecisionForOwner(t *testing.T, project, base string, runner execRunner) []byte {
+	t.Helper()
+	peer := filepath.Join(project, "peer")
+	peerBase := filepath.Join(peer, ".agent-mail")
+	if err := os.Mkdir(peer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", peer).CombinedOutput(); err != nil {
+		t.Fatalf("init peer: %v: %s", err, out)
+	}
+	conf := func(dir, name, peerName, peerRoot string) {
+		data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": name, "peers": map[string]string{peerName: peerRoot}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf(project, "local-probe", "peer-probe", peerBase)
+	conf(peer, "peer-probe", "local-probe", base)
+	envFor := func(root string) []string {
+		out := slices.DeleteFunc(slices.Clone(runner.amqEnv), func(s string) bool { return strings.HasPrefix(s, "AM_ROOT=") })
+		return append(out, "AM_ROOT="+root)
+	}
+	run := func(argv ...string) []byte {
+		t.Helper()
+		r := runner
+		r.amqEnv = envFor(peerBase)
+		out, err := r.Run(t.Context(), peer, append([]string{"amq"}, argv...))
+		if err != nil {
+			t.Fatalf("peer %v: %v", argv, err)
+		}
+		return out
+	}
+	run("init", "--root", peerBase, "--agents", "asker,user")
+	run("session", "create", "owner")
+	r := runner
+	r.amqEnv = envFor(filepath.Join(peerBase, "owner"))
+	out, err := r.Run(t.Context(), peer, []string{"amq", "send", "--project", "local-probe", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--thread", "publish", "--body", "Went with Later", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"})
+	if err != nil {
+		t.Fatalf("peer send: %v", err)
+	}
+	return out
+}
+
+// Acceptance of agent-message-queue-x36b.21, from the post-merge board audit
+// 1715_sibling_handle_in_same_thread: every route verifies and answers the
+// original decider, not a same-named handle that received other thread mail.
+func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		expectedRoot func(*answerFixture) string
+	}{
+		{"named_session", func(f *answerFixture) string { return filepath.Join(filepath.Dir(f.rootDir), "owner") }},
+		{"sibling_session", func(f *answerFixture) string { return f.rootDir }},
+		{"multi_recipient", func(f *answerFixture) string { return f.rootDir }},
+		{"base_root", func(f *answerFixture) string { return f.rootDir }},
+		{"peer_project", func(f *answerFixture) string { return filepath.Join(f.projectDir, "peer", ".agent-mail", "owner") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDecisionRecordScenario(t, buildAnswerCLI(t), tc.name)
+			expectedRoot := tc.expectedRoot(f)
+			wrongRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+			if wrongRoot == expectedRoot {
+				wrongRoot = f.rootDir
+			}
+			original := func(root string) bool {
+				if entries := auditEntries(t, f, root, "asker"); len(entries) == 0 {
+					return false
+				}
+				return slices.ContainsFunc(auditEntries(t, f, root, "asker"), func(e thread.Entry) bool { return e.ID == f.opener })
+			}
+			if tc.name == "named_session" || tc.name == "base_root" {
+				e := auditEntries(t, f, expectedRoot, "asker")
+				if len(e) != 1 || e[0].ReplyTo != "" || e[0].ReplyProject != "" {
+					t.Fatalf("local record unexpectedly names another route: %+v", e)
+				}
+			}
+			if !original(expectedRoot) {
+				t.Fatalf("the original decision is not in its decider mailbox %s: %+v", expectedRoot, auditEntries(t, f, expectedRoot, "asker"))
+			}
+			w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+			if w.Code != http.StatusOK || len(auditTodos(t, f, expectedRoot)) != 1 || len(auditTodos(t, f, wrongRoot)) != 0 {
+				t.Fatalf("decider route: HTTP %d, %d right todos, %d wrong todos: %s", w.Code, len(auditTodos(t, f, expectedRoot)), len(auditTodos(t, f, wrongRoot)), w.Body.String())
+			}
+			w = f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+			if w.Code != http.StatusConflict || len(auditTodos(t, f, expectedRoot)) != 1 || len(auditTodos(t, f, wrongRoot)) != 0 {
+				t.Fatalf("stale second click: HTTP %d, %d right todos, %d wrong todos: %s", w.Code, len(auditTodos(t, f, expectedRoot)), len(auditTodos(t, f, wrongRoot)), w.Body.String())
 			}
 		})
 	}
@@ -574,4 +716,20 @@ func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("refused answer still delivered %d replies", got)
 	}
+}
+
+func auditTodos(t *testing.T, f *answerFixture, root string) []thread.Entry {
+	t.Helper()
+	entries := auditEntries(t, f, root, "asker")
+	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "todo" || len(e.Refs) != 1 || e.Refs[0] != f.opener })
+}
+
+func auditEntries(t *testing.T, f *answerFixture, root, agents string) []thread.Entry {
+	t.Helper()
+	var entries []thread.Entry
+	raw := f.run("thread", "--root", root, "--id", "publish", "--agents", agents, "--json")
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
 }
