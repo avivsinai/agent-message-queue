@@ -96,6 +96,7 @@
     // the view is shown and again on the next turn for the retries.
     window.scrollTo(0, 0);
     if (target) {
+      if (target.matches(".card-sheet")) { target.open = true; }
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});
@@ -192,6 +193,9 @@
   document.addEventListener("click", function (event) {
     var close = event.target.closest(".sheet-close");
     if (close) { closeSheet(close.closest(".card-sheet"), true); }
+    if (!event.target.closest(".card-sheet")) {
+      sheets().forEach(function (sheet) { closeSheet(sheet, false); });
+    }
   });
 
   var appearance = document.getElementById("appearance");
@@ -281,13 +285,17 @@
   function tick() {
     if (!ageNode || isNaN(generated)) { return; }
     var seconds = Math.max(0, Date.now() - generated) / 1000;
-    var minutes = Math.floor(seconds / 60);
     var old = seconds > freshnessWindow;
     // The timer alone moves the banner of the shown snapshot: the header
     // time and the banner describe the cards the page SHOWS, never a pane
     // that is only available.
-    ageNode.textContent = minutes < 1 ? "(just now)" : "(" + minutes + " min ago)";
+    ageNode.textContent = old ? "" : " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")";
     ageNode.classList.toggle("is-stale", old);
+    document.querySelectorAll(".station.is-stale").forEach(function (plate) {
+      var age = plate.querySelector(".station-stale-age");
+      if (!age) { age = document.createElement("span"); age.className = "station-stale-age"; plate.querySelector("summary > .station-word").after(age); }
+      age.textContent = "as of " + ageText(seconds * 1000) + " ago";
+    });
     if (!staleNode) { return; }
     // The one timer advances or clears the one banner of the shown
     // snapshot; it does not render or dismiss a pending pane.
@@ -295,6 +303,15 @@
     staleNode.textContent = old ? "STALE: published " + ageText(seconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
     var health = document.querySelector(".fleet-health");
     if (health) { health.hidden = old; }
+    var floor = document.getElementById("view-floor");
+    if (floor) {
+      floor.querySelectorAll(".station").forEach(function (seat) { seat.classList.toggle("is-stale", old); });
+      floor.querySelectorAll(".floor-counts").forEach(function (counts) { counts.hidden = old; });
+      var floorSummary = floor.querySelector(".view-description");
+      if (floorSummary && old) { floorSummary.textContent = "Last-known seats, by session."; }
+      var floorNote = floor.querySelector(".floor-problems-note");
+      if (floorNote && old) { floorNote.textContent = "Problems are not known. See the staleness notice above."; }
+    }
   }
   tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
@@ -314,8 +331,8 @@
       var elapsed = Date.now() - generated;
       if (Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000) { return false; }
       disable(row, true);
-      var message = Number.isFinite(elapsed) ? "Update first: this view is " + ageText(elapsed) + " old." : "Update first: the age of this view is unknown.";
-      if (row.querySelector(".answer-result").textContent !== message) { result(row, message, "", false); }
+      row.querySelector(".answer-result").textContent = "";
+      row.querySelector(".answer-note").textContent = "";
       return true;
     }
     rows.forEach(function (row) {

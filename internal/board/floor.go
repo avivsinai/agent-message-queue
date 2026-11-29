@@ -568,7 +568,7 @@ func offWhy(st Station, a RosterAgent, now time.Time) string {
 	if a.StartedAt.Equal(at) {
 		name = "Started"
 	}
-	return "No wake. " + name + " " + age(now.Sub(at)) + " ago, nothing newer."
+	return "No wake. Last activity: " + name + " " + age(now.Sub(at)) + " ago."
 }
 
 // factName names the evidence the Off reason cites: usage, sent mail, or a

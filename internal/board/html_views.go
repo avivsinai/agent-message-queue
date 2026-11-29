@@ -185,7 +185,10 @@ type pageFloorSession struct {
 }
 
 type pageStation struct {
-	ID, Key, State, Word, Glyph, Why                string
+	ID, Key, State, Word, Glyph, Why string
+	// StaleAsOf qualifies last-known plate facts with the publication age.
+	// It is never a claim that the seat is currently in this state.
+	StaleAsOf                                       string
 	Handle, Session, Harness                        string
 	Now, NowStage, NowMore, Shared                  string
 	Says, Status, OlderNotes, Inbox, Activity, Wake string
@@ -206,9 +209,14 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	if len(states) > 0 {
 		f.Summary = "Agent seats with recent evidence, by session."
 	}
+	if m.Stale {
+		f.Summary = "Last-known seats, by session."
+	}
 	n := map[StationState]int{}
-	for _, st := range m.Stations {
-		n[st.State]++
+	if !m.Stale {
+		for _, st := range m.Stations {
+			n[st.State]++
+		}
 	}
 	for _, state := range StationStates {
 		if n[state] > 0 {
@@ -242,6 +250,9 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
+		}
+		if m.Stale {
+			ps.StaleAsOf = "as of " + age(now.Sub(m.PublishedAt)) + " ago"
 		}
 		ps.SharedN = st.HandleSessions
 		ps.ActivitySource = st.ActivitySource

@@ -33,9 +33,9 @@ type pageInbox struct {
 // exact drained-receipt evidence when it exists.
 type pageAnswered struct {
 	ID, Title, Answer, From string
-	AnsweredAt              string
+	AnsweredAt, AnsweredAge string
 	ReadStatus              string
-	ReadAt                  string
+	ReadAt, ReadAge         string
 	Read                    *Action
 }
 
@@ -173,11 +173,12 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.More = omittedLine(n, "item")
 	}
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), Read: it.Read}
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read}
 		pa.ReadStatus = "delivered, not read yet"
 		if it.ReadBy != "" {
 			pa.ReadStatus = "read by " + clean(it.ReadBy)
 			pa.ReadAt = it.ReadAt.Format(time.RFC3339)
+			pa.ReadAge = age(now.Sub(it.ReadAt)) + " ago"
 		}
 		p.Answered = append(p.Answered, pa)
 	}
@@ -215,6 +216,9 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.OldMail = om
 	}
 	p.MaxAge = inbox.MaxAge
+	if d, err := time.ParseDuration(inbox.MaxAge); err == nil {
+		p.MaxAge = age(d)
+	}
 	return p
 }
 

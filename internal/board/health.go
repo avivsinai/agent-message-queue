@@ -47,10 +47,14 @@ func HealthLine(m Model, now time.Time) string {
 // check) it returns no rows and writes one muted note into note, so the
 // Floor never claims "No problems." from data it cannot read.
 func floorProblems(m Model, now time.Time, note *string) []Problem {
+	stale := m.Stale || CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt) != nil
 	problems, err := healthProblems(m, now)
 	if err != nil {
 		if note != nil {
 			*note = "Problems are not known: " + shortCheckReason(err) + "."
+			if stale {
+				*note = "Problems are not known. See the staleness notice above."
+			}
 		}
 		return nil
 	}
@@ -71,6 +75,8 @@ func problemLabel(k ProblemKind) string {
 	switch k {
 	case ProblemSeatStalled:
 		return "Stalled seat"
+	case ProblemSeatWaitsOnDialog:
+		return "Waiting prompt"
 	case ProblemSeatAtLimit:
 		return "Seat at limit"
 	case ProblemAccountNearCap:
