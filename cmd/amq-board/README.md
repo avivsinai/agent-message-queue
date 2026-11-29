@@ -110,7 +110,10 @@ Flow places each current card in one stage, first match wins:
 
 Recorded `in_progress` is tracker state, not proof of execution. Source
 disappearance never completes a task; the card moves to History outside
-current work counts and Next.
+current work counts and Next. `--json` carries `flow` (stage, title, card
+IDs, omitted count) and `forge_cards`; each card carries `stage`,
+`stage_since`, `flags` and `ci` (`CI green`, `CI red`, `CI running`, or
+no CI). Pane task rows carry `stage`.
 
 ## Inbox
 
@@ -194,6 +197,13 @@ measured fact; the board sets no threshold.
 `(age unknown)`. The Floor alone hides notes older than
 `liveness_window`.
 
+A limit read before later activity shows as "limit reported N ago;
+active since" (or "the account was active since"); a limit with no
+reset time shows only when it was read. The board records harness,
+note and notifier mode, doorbell-parked and roster JSON keys from
+`amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
+`stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+
 ## Cost
 
 Spend is the list-price equivalent in US dollars: each token class
@@ -204,6 +214,23 @@ applied. The shipped price table is `internal/board/usage/prices.json`;
 each entry is a model id or prefix, longest match wins. Override or
 extend it under `{"usage":{"prices":{"models":[...]}}}` in
 `~/.amq/board.json`.
+
+Each counted response keeps its model: Claude `message.model`, the
+Codex `turn_context` model before the token count, and pi
+`message.model`. A Codex count read before the first `turn_context`
+of its rollout carries no model and counts as `unknown model` with
+no price.
+
+A request whose prompt is over an entry's `over_prompt_tokens` is
+priced whole at the entry's `over` rates (a Codex request's prompt
+is its `last_token_usage` input). Cache writes Claude Code records
+as 1-hour writes are priced at `cache_write_1h`; the rest at
+`cache_write`. A cost pi recorded keeps its own kind. The override
+accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
+"cache_write":0,"output":0}`; every class except `cache_write_1h`
+(default `cache_write`) needs a price from 0 to 1,000,000. A refused
+entry, or a later entry with a match already listed, logs a warning
+and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. Tokens of a model with no price are never priced at zero; the
@@ -246,8 +273,13 @@ An unclosed request older than `obligation_max_age` expires, as in
   arrived.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: a harness account's freshest cap reading shows
-  90 percent or more of a cap used. Codex reports pre-limit figures;
-  Claude Code and pi publish nothing before the limit.
+  90 percent or more of a cap used. A reading stays current until its
+  future reset time; without a reset time, its timestamp must sit
+  inside the 15-minute limit bound. The newest cap fact decides
+  before the threshold: an older 95-percent reading beside a newer
+  half-used one raises nothing. No mapped worker or card is needed.
+  Codex reports pre-limit figures; Claude Code and pi publish nothing
+  before the limit, so they give no line.
 - `ready_not_started`: a seat with nothing in progress is idle or off
   and has ready work assigned, past `ready_grace` (default 15 m).
 - `in_progress_not_worked`: a card has been in progress longer than
@@ -269,6 +301,10 @@ An unclosed request older than `obligation_max_age` expires, as in
 - `door_without_go`: a one-way-door task reached In review or Shipped
   with no answered question naming it (once per task).
 - `source_failed`: an applicable source's `read_failed` is true.
+
+Claude Code error turns (`isApiErrorMessage`, model `<synthetic>`) are
+neither spend nor activity, so they cannot settle an `in_progress_not_worked`
+or a `seat_stalled` finding.
 
 Exits: 0 clean, `6` at least one floor problem, `1` stale or unusable
 snapshot, `2` bad invocation. `--json` returns `amq/board-check/v1`.
@@ -375,7 +411,9 @@ Roster, usage, GitHub and configured provider coverage are secondary
 facts. Codex goals are read with `sqlite3` read-only, without writing
 to the Codex home; a live WAL database needs its `-wal` and `-shm`
 files. Active status records source progress, never observed
-execution.
+execution. Codex goal aliases combine the canonical `CODEX_HOME` and
+the native goal UUID; the thread UUID is container context, never
+identity. A replacement goal keeps a distinct permanent task.
 
 Claude filesystem tasks are read from any Claude Code version; a task file
 without the expected id, subject, description, status, blocks and blockedBy
@@ -439,6 +477,11 @@ server checks the obligation and runs `amq reply` in the owner
 mailbox. Concurrent board submissions serialize across tabs and
 servers on the same project; an ordinary CLI answer between the
 final check and send can produce a duplicate.
+
+Text and HTML withhold request bodies; `--json` and the served
+`model.json` carry the full published model, including request bodies.
+Inspect the original thread when you need the text of a reply
+referenced by key.
 
 `~/.amq/board/serve.json` (mode 0600) lets local clients find the
 view; shutdown removes its own record. The optional Claude Code panel
