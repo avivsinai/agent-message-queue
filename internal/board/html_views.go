@@ -117,9 +117,7 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	s.Stage, s.StageID, s.StageAge = c.Stage.Title(), string(c.Stage), clean(sum.Age)
 	s.PR, s.CI, s.CIText = clean(sum.PR), string(c.CI), sum.CI
 	s.Facts = c.Facts
-	if c.Epic != nil {
-		s.PartOf = "Part of: " + c.Epic.Title + " (" + strconv.Itoa(c.Epic.Done) + " of " + strconv.Itoa(c.Epic.Of) + " done)"
-	}
+	s.PartOf = partOfWords(c)
 	s.NamesBead = clean(sum.Names)
 	s.NeedsYou = sum.NeedsYou
 	s.Owner = clean(sum.Owner)

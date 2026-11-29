@@ -164,6 +164,9 @@ type Card struct {
 	Requester        *Owner            `json:"requester,omitempty"`
 	Marks            []string          `json:"marks"`
 	Related          []Token           `json:"related"`
+	// Contested names the same-work targets a second bead claims too: the
+	// join is refused and the card says so in words (design 4.3).
+	Contested        []Ref             `json:"contested,omitempty"`
 	Actions          []Action          `json:"actions"`
 	Items            []Item            `json:"items"`
 	UpdatedAt        time.Time         `json:"updated_at"`
@@ -378,6 +381,7 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 		WaitsOn:          placing.WaitsOn,
 		Items:            g.items,
 		Related:          g.tokens(in.Known, threadSize),
+		Contested:        g.contested,
 		Marks:            []string{},
 		Actions:          []Action{},
 	}
@@ -430,8 +434,11 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 	if len(c.Owners) > 1 {
 		c.Marks = append(c.Marks, "owners disagree")
 	}
+	// An unmapped pull-request author is not a defect: the words "your
+	// account" / "contributor" already name the push on every face, and
+	// only a tracker assignee the roster cannot resolve is worth a mark.
 	for _, it := range g.items {
-		if it.Owner.Kind == OwnerUnmapped {
+		if it.Owner.Kind == OwnerUnmapped && ForgeType(it) != ForgePullRequest {
 			c.Marks = append(c.Marks, "assignee not mapped: "+it.Owner.Display)
 		}
 	}

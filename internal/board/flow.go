@@ -2,6 +2,7 @@ package board
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -212,13 +213,24 @@ func evidenceValue(it Item, field string) string {
 	return ""
 }
 
+// evidenceAt returns a recorded fact's time; zero when the card does not
+// carry the field.
+func evidenceAt(it Item, field string) time.Time {
+	for _, e := range it.Evidence {
+		if e.Field == field {
+			return e.At
+		}
+	}
+	return time.Time{}
+}
+
 // ciOf reads a pull request's checks rollup.
 // cardFacts names each forge member of a one-card group in Link order:
 // a merged pull request is
 // "PR #1664 ● CI green", an open one carries its review or check words,
 // an issue is "Issue #1660". The tracker item is the card itself and
 // speaks in the title, so it never gets a fact line.
-func cardFacts(items []Item) []string {
+func cardFacts(items []Item, now time.Time) []string {
 	facts := []string{}
 	for _, it := range items {
 		if it.Ref.Kind != RefForge {
@@ -226,22 +238,28 @@ func cardFacts(items []Item) []string {
 		}
 		switch ForgeType(it) {
 		case ForgePullRequest:
-			facts = append(facts, factLine(it, "PR"))
+			facts = append(facts, factLine(it, "PR", now))
 		case ForgeIssue:
-			facts = append(facts, factLine(it, "Issue"))
+			facts = append(facts, factLine(it, "Issue", now))
 		}
 	}
 	return facts
 }
 
 // factLine renders one forge member: the kind word, the number, and the
-// state words the item already carries.
-func factLine(it Item, kind string) string {
+// state words the item already carries. An open issue carries its age by
+// the one duration helper; a pull request's age is the card's own line.
+func factLine(it Item, kind string, now time.Time) string {
 	_, n, ok := strings.Cut(it.Ref.ID, "#")
 	if !ok {
 		return kind
 	}
 	line := kind + " #" + n
+	if kind == "Issue" && it.State != StateDone {
+		if created := evidenceAt(it, "createdAt"); !created.IsZero() {
+			line += " · open " + age(now.Sub(created))
+		}
+	}
 	switch {
 	case it.State == StateDone:
 		line += " ● merged"
@@ -351,7 +369,10 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			}
 			c.Marks = marks
 		}
-		c.Facts = cardFacts(c.Items[1:])
+		c.Facts = cardFacts(c.Items[1:], in.Now)
+		if line := contestedWords(*c); line != "" {
+			c.Facts = append(c.Facts, line)
+		}
 		c.Stage, c.StageSince = stage, since
 		c.OpenedAt = openedAt(c.Items)
 		if c.Summary == "" {
@@ -412,6 +433,9 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			c.CI = ciOf(it)
 		}
 		c.Flags = cardFlags(c)
+		if line := contestedWords(c); line != "" {
+			c.Facts = append(c.Facts, line)
+		}
 		m.Forge = append(m.Forge, c)
 	}
 	attachEpics(m)
@@ -434,6 +458,28 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		m.Flow = append(m.Flow, v)
 	}
+}
+
+// contestedWords is the one contested-claim line for every face: a same-work
+// target a second bead claims joins neither, and the claiming card says so.
+func contestedWords(c Card) string {
+	if len(c.Contested) < 2 {
+		return ""
+	}
+	ids := make([]string, 0, len(c.Contested))
+	for _, r := range c.Contested {
+		ids = append(ids, r.ID)
+	}
+	return "Names two tasks: " + strings.Join(ids, ", ") + "; joined to neither."
+}
+
+// partOfWords is the one epic line for every face: the child card says
+// "Part of: <title> (<d> of <t> done)"; empty when the card is no child.
+func partOfWords(c Card) string {
+	if c.Epic == nil {
+		return ""
+	}
+	return "Part of: " + c.Epic.Title + " (" + strconv.Itoa(c.Epic.Done) + " of " + strconv.Itoa(c.Epic.Of) + " done)"
 }
 
 // attachEpics names each card's parent epic: an epic is not a card, so a

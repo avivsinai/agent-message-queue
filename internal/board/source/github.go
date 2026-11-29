@@ -343,7 +343,7 @@ func GitHubQueryArgv(repos []string) []string {
     issues(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
       totalCount
       pageInfo { hasNextPage }
-      nodes { number title body url updatedAt assignees(first: 5) { nodes { login } } }
+      nodes { number title body url createdAt updatedAt assignees(first: 5) { nodes { login } } }
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -503,6 +503,7 @@ type ghIssue struct {
 	Title     string `json:"title"`
 	Body      string `json:"body"`
 	URL       string `json:"url"`
+	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 	ClosedAt  string `json:"closedAt"`
 	// StateReason is COMPLETED or NOT_PLANNED on a closed issue.
@@ -1006,6 +1007,11 @@ func (m githubMapper) issue(slug string, is ghIssue) (board.Item, bool) {
 		UpdatedAt:  updated,
 		Structural: true,
 		Evidence:   []board.Evidence{{Field: "type", Value: board.ForgeIssue, Text: "issue #" + strconv.Itoa(is.Number), At: updated, URL: httpsGitHubURL(is.URL)}},
+	}
+	if is.CreatedAt != "" {
+		if created, err := time.Parse(time.RFC3339, is.CreatedAt); err == nil {
+			it.Evidence = append(it.Evidence, board.Evidence{Field: "createdAt", Value: is.CreatedAt, At: created})
+		}
 	}
 	if is.ClosedAt != "" {
 		closed, _ := time.Parse(time.RFC3339, is.ClosedAt)

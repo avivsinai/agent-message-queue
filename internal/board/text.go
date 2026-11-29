@@ -457,6 +457,9 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 			for _, line := range c.Facts {
 				fmt.Fprintf(b, "      %s\n", clean(line))
 			}
+			if line := partOfWords(c); line != "" {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}

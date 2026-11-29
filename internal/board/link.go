@@ -54,6 +54,9 @@ func ResolveMentions(items []Item, known map[string]string) []Item {
 type group struct {
 	items     []Item
 	ambiguous map[Ref]bool
+	// contested names the same-work refs this card's join refused in either
+	// direction: the card says in words "Names two tasks: ...".
+	contested []Ref
 }
 
 // Link builds cards as the connected components of same-work relations only.
@@ -87,16 +90,30 @@ func Link(items []Item) []group {
 		}
 		return i
 	}
-	// A forge item claimed by more than one bead is contested (design 4.3):
+	// A same-work target a second bead claims too is contested (design 4.3):
 	// every claim on it is refused, in both directions, and every claimant
-	// shows it as an ambiguous related reference.
+	// shows it as an ambiguous related reference. A forge item claimed by two
+	// beads is the common case; two beads claimed by one forge item refuse in
+	// the same way.
 	contested := map[Ref]bool{}
 	for ref, cs := range claimants {
 		if ts := byRef[ref]; len(ts) == 1 && len(cs) > 1 && items[ts[0]].Ref.Kind == RefForge {
 			contested[ref] = true
 		}
 	}
+	// A contested target's own group names the beads that claim it, so the
+	// forge card can say "Names two tasks: <id>, <id>; joined to neither."
+	claimantBeads := map[Ref][]Ref{}
+	for ref, cs := range claimants {
+		if !contested[ref] {
+			continue
+		}
+		for _, c := range cs {
+			claimantBeads[ref] = append(claimantBeads[ref], items[c].Ref)
+		}
+	}
 	ambiguous := map[int]map[Ref]bool{}
+	groupContested := map[int]map[Ref]bool{}
 	for ref, cs := range claimants {
 		targets := byRef[ref]
 		if contested[ref] || contested[items[cs[0]].Ref] {
@@ -105,6 +122,18 @@ func Link(items []Item) []group {
 					ambiguous[c] = map[Ref]bool{}
 				}
 				ambiguous[c][ref] = true
+				// Both directions say the refusal: the claimants name the
+				// contested target, and the contested target's own group
+				// names the claimant beads.
+				if groupContested[c] == nil {
+					groupContested[c] = map[Ref]bool{}
+				}
+				groupContested[c][ref] = true
+				owner := find(targets[0])
+				if groupContested[owner] == nil {
+					groupContested[owner] = map[Ref]bool{}
+				}
+				groupContested[owner][Ref{Kind: RefBead, ID: items[c].Ref.ID}] = true
 			}
 			continue
 		}
@@ -141,10 +170,15 @@ func Link(items []Item) []group {
 		for ref := range ambiguous[i] {
 			g.ambiguous[ref] = true
 		}
+		for ref := range groupContested[i] {
+			g.contested = append(g.contested, ref)
+		}
 	}
 	out := make([]group, 0, len(order))
 	for _, r := range order {
-		out = append(out, *roots[r])
+		g := *roots[r]
+		sort.Slice(g.contested, func(i, j int) bool { return g.contested[i].ID < g.contested[j].ID })
+		out = append(out, g)
 	}
 	return out
 }
