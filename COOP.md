@@ -402,7 +402,8 @@ request, and the assignment stays open. The reviewer answers the builder, and
 the builder sends the closing reply when the reviewed candidate is ready. If a
 leg fails, run the same command again: a leg already sent is not sent again.
 An assignment that asks only "send this for review" gets an ordinary closing
-reply instead.
+reply instead. How the reviewer works is covered by the lead skill's
+[How a review works](skills/amq-lead/SKILL.md#how-a-review-works) section.
 
 **Lead.** Drain the result. Run `amq-board sync --init` once to initialize
 this project's board. At each later check:
