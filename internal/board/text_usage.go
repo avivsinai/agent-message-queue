@@ -139,6 +139,40 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	if line != "" {
 		fmt.Fprintf(b, "  by seat, %s: %s\n", window, clean(line))
 	}
+	writeTurnsLine(b, u, window)
+}
+
+// writeTurnsLine is the text face of the turns a mail alert started: one
+// line under the cost block, or nothing when no seat has prompt records.
+func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
+	if len(u.SeatTurns) == 0 {
+		return
+	}
+	turns, cost, priced := 0, 0.0, false
+	for _, st := range u.SeatTurns {
+		turns += st.DoorbellTurns
+		if st.DoorbellCost != nil {
+			cost += *st.DoorbellCost
+			priced = true
+		}
+	}
+	if turns == 0 {
+		return
+	}
+	var fleet float64
+	for _, w := range u.Fleet {
+		if w.Window == usage.Window7d && w.CostUSD != nil {
+			fleet = *w.CostUSD
+		}
+	}
+	line := fmt.Sprintf("alert turns, %s: %d turns %s", window, turns, dollars(cost))
+	if !priced {
+		line += " or more"
+	}
+	if fleet > 0 && priced {
+		line += fmt.Sprintf(" (%.1f%% of fleet)", 100*cost/fleet)
+	}
+	b.WriteString("  " + clean(line) + "\n")
 }
 
 // costOrMore marks a partial figure's lower bound after its dollars, for

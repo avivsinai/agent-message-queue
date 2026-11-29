@@ -95,6 +95,7 @@ type pageData struct {
 	JS                   template.JS
 	CSP                  string
 	Project              string
+	Health               string
 	Generated            string
 	Clock                string
 	Sessions             string
@@ -365,6 +366,7 @@ func buildPage(m Model, regenerate string) pageData {
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
 		Project:         clean(project),
+		Health:          HealthLine(m, now),
 		Generated:       published.Format(time.RFC3339),
 		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
 		Sessions:        pluralize(len(m.Sessions), "session"),

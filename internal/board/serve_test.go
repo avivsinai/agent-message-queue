@@ -153,10 +153,16 @@ func TestLiveRoutesNeedTheToken(t *testing.T) {
 	for i := 0; i < 101; i++ {
 		model.Columns[0].Cards = append(model.Columns[0].Cards, Card{ID: "task-a", Title: strings.Repeat("title", 50), Reason: Reason{Text: strings.Repeat("reason", 50)}, Actions: []Action{{Purpose: ActionOwnerMutation, Command: "amq-board cancel --task task-a"}, {Purpose: ActionContext, Command: exact}}})
 	}
-	// The projection gives one Inbox item per Needs you card.
+	// The projection lists the Inbox up to its cap: one pane row per item,
+	// with the Inbox's read command and, when that fails, the first usable
+	// Answer action. The first card's Inbox item carries a command that
+	// fails validation, and that command must never reach the panel; the
+	// second carries a valid one.
 	model.Inbox.Items = make([]OwnerItem, len(model.Columns[0].Cards))
-	model.Columns[0].Cards[1].Actions = []Action{{Purpose: ActionContext, Command: "read\nmutate"}, {Purpose: ActionContext, Command: exact}}
-	model.Columns[0].Cards[2].Actions = []Action{{Purpose: ActionContext, Command: strings.Repeat("a", 4097)}}
+	model.Inbox.Items[0].Read = &Action{Purpose: ActionContext, Command: exact}
+	model.Inbox.Items[0].Answer = []Action{{Purpose: ActionContext, Command: "read\nmutate"}}
+	model.Inbox.Items[1].Read = &Action{Purpose: ActionContext, Command: "read\nmutate"}
+	model.Inbox.Items[2].Read = &Action{Purpose: ActionContext, Command: strings.Repeat("a", 4097)}
 	for i := 0; i < 34; i++ {
 		model.Sources = append(model.Sources, SourceView{Name: strings.Repeat("source", 20), Status: StatusOK})
 	}

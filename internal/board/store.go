@@ -92,14 +92,18 @@ type Snapshot struct {
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
-	UsageState      string             `json:"usage_state,omitempty"`
-	Tasks           map[string]Task    `json:"tasks"`
-	Anchors         map[string]string  `json:"admission_anchors"`
-	Aliases         map[string]string  `json:"aliases"`
-	Messages        map[string]Message `json:"messages"`
-	Dismissed       map[string]bool    `json:"dismissed"`
-	ActionCancelled map[string]bool    `json:"action_cancelled"`
-	Withdrawals     map[string]string  `json:"withdrawal_adoptions"`
+	UsageState string             `json:"usage_state,omitempty"`
+	Tasks      map[string]Task    `json:"tasks"`
+	Anchors    map[string]string  `json:"admission_anchors"`
+	Aliases    map[string]string  `json:"aliases"`
+	Messages   map[string]Message `json:"messages"`
+	// AnswerReceipts holds observed drained receipts of recent owner
+	// answers, keyed by the snapshot key of the original question. The
+	// receipt time is a fact; the display window is computed at projection.
+	AnswerReceipts  map[string]AnswerReceipt `json:"answer_receipts,omitempty"`
+	Dismissed       map[string]bool          `json:"dismissed"`
+	ActionCancelled map[string]bool          `json:"action_cancelled"`
+	Withdrawals     map[string]string        `json:"withdrawal_adoptions"`
 	// RequestLabels are classifier opinions keyed by RequestLabelKey.
 	RequestLabels map[string]RequestLabel `json:"request_labels,omitempty"`
 	// PrunedIDs maps the id of each pruned message created at or after
@@ -141,6 +145,12 @@ type MessageCopy struct {
 	Agents  []string `json:"agents"`
 }
 
+// AnswerReceipt is the asker's drained-receipt evidence for one owner answer.
+type AnswerReceipt struct {
+	Asker  string    `json:"asker"`
+	ReadAt time.Time `json:"read_at"`
+}
+
 type Message struct {
 	Namespace    string         `json:"namespace"`
 	Copies       []MessageCopy  `json:"observed_copies"`
@@ -163,8 +173,14 @@ type Message struct {
 	ReplyProject string         `json:"reply_project,omitempty"`
 	FromProject  string         `json:"from_project,omitempty"`
 	Context      map[string]any `json:"context,omitempty"`
-	Created      string         `json:"created"`
-	EvidenceHash string         `json:"evidence_hash"`
+	// Notify is the message's delivery intent, wake or passive; empty is
+	// the wake default.
+	Notify string `json:"notify,omitempty"`
+	// ContextError records the first repeated context key the message's raw
+	// frontmatter held, empty when none; see thread.Entry.ContextError.
+	ContextError string `json:"context_error,omitempty"`
+	Created      string `json:"created"`
+	EvidenceHash string `json:"evidence_hash"`
 }
 
 // Acquisition is fetched without a store lock. Commit reloads the current
@@ -179,9 +195,10 @@ type Acquisition struct {
 	Usage          *UsageView
 	// UsageState is "off" when this acquisition's configuration turns the
 	// usage read off; see Snapshot.UsageState.
-	UsageState string
-	Messages   []Message
-	Evidence   [][]byte
+	UsageState     string
+	Messages       []Message
+	AnswerReceipts map[string]AnswerReceipt
+	Evidence       [][]byte
 }
 
 func NewStore(base, identity, hostID string) (Store, error) {
@@ -1056,6 +1073,21 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 			}
 			state.Messages[m.Key] = m
 		}
+		// A degraded history read cannot prove receipts are gone. Preserve
+		// the last good evidence until one complete read replaces it.
+		historyFailed := false
+		for _, nr := range a.Input.Results {
+			if nr.Name == "amq-history" && (nr.Result.ReadFailed || nr.Result.Status != StatusOK) {
+				historyFailed = true
+			}
+		}
+		if historyFailed {
+			if state.AnswerReceipts == nil {
+				state.AnswerReceipts = a.AnswerReceipts
+			}
+		} else {
+			state.AnswerReceipts = a.AnswerReceipts
+		}
 		state.observeMessages(time.Now().UTC())
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
@@ -1506,9 +1538,16 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		}
 	}
 	sessionPaths, peers := amqRoutes(amqCtx)
+	gone := map[string]bool{}
+	if amqCtx != nil {
+		for _, p := range amqCtx.PeerRootsGone {
+			gone[p] = true
+		}
+	}
+	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, observed)
 	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
-	buildInbox(&m, s.Messages, sessionPaths, peers, cfg)
+	buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	return m
 }
 
@@ -1622,10 +1661,31 @@ func messageActions(message Message) []Action {
 	return []Action{newAction("Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json", "--root", message.Root)}
 }
 
+// OverruleActions builds the replies that reverse a recorded decision: one
+// routed reply per option not taken, through the one answer builder. The
+// route answers as the owner from the mailbox that received the record, in
+// the record's thread, referencing the record; kind todo makes the decider
+// owe the reversal. Keeping the decision needs no action.
+func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) []Action {
+	actions, _, _ := overruleActionsReasoned(m, notTaken, peers, sessionPaths)
+	return actions
+}
+
+// CheckDecisionUsable reports why the owner cannot answer or overrule m:
+// its decision block does not parse, disagrees with the message's envelope,
+// or carries a repeated context key. Empty when the block is usable.
+func CheckDecisionUsable(m Message) string {
+	_, ok, why := readDecision(m)
+	if ok {
+		return ""
+	}
+	return why
+}
+
 // MessageFromEntry preserves the complete exported source facts. Root/session
 // scope belongs to acquisition; the content itself remains immutable.
 func MessageFromEntry(base, root, session string, entry thread.Entry, hash string) Message {
-	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, EvidenceHash: hash}
+	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Notify: entry.Notify, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
 }
 
 func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
@@ -1671,6 +1731,10 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
 		// A snapshot written before the projection carried news_by has none.
 		if metadata.NewsBy == "" {
 			expectedMetadata.NewsBy = ""
+		}
+		// A snapshot written before the projection carried notify has none.
+		if metadata.Notify == "" {
+			expectedMetadata.Notify = ""
 		}
 		a, _ := json.Marshal(metadata)
 		b, _ := json.Marshal(expectedMetadata)

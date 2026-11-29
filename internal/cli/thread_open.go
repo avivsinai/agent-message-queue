@@ -52,12 +52,17 @@ type threadOpenObligation struct {
 	ReplyDestination      *threadOpenDestination `json:"reply_destination"`
 	ReplyDestinationError string                 `json:"reply_destination_error,omitempty"`
 	State                 string                 `json:"state"`
-	NewsBy                string                 `json:"news_by,omitempty"`
-	OwnerReplied          *bool                  `json:"owner_replied,omitempty"`
-	Completion            threadOpenRecipe       `json:"completion"`
-	Acknowledge           threadOpenRecipe       `json:"acknowledge"`
-	LastActivity          *threadOpenActivity    `json:"last_activity,omitempty"`
-	AgeSeconds            int64                  `json:"age_seconds"`
+	// RequesterUnreachable marks an ask whose requester project cannot be
+	// routed to from this project: the project is not a peer in .amqrc, or
+	// its configured base root directory is gone. The ask still lists; no
+	// one here can answer it.
+	RequesterUnreachable bool                `json:"requester_unreachable,omitempty"`
+	NewsBy               string              `json:"news_by,omitempty"`
+	OwnerReplied         *bool               `json:"owner_replied,omitempty"`
+	Completion           threadOpenRecipe    `json:"completion"`
+	Acknowledge          threadOpenRecipe    `json:"acknowledge"`
+	LastActivity         *threadOpenActivity `json:"last_activity,omitempty"`
+	AgeSeconds           int64               `json:"age_seconds"`
 }
 
 type threadOpenOpener struct {
@@ -277,8 +282,13 @@ func runThreadOpen(args []string) error {
 		result.Coverage.TruncatedByLimit.Omitted = len(open) - *limitFlag
 		open = open[:*limitFlag]
 	}
+	// Unreachable requesters, from this root's own facts: the .amqrc peers
+	// map and whether each configured peer's base root directory exists.
+	ownProject, peers, gone := threadOpenPeerFacts(baseRoot)
 	for _, ob := range open {
-		result.Obligations = append(result.Obligations, obligationJSON(ob, now))
+		row := obligationJSON(ob, now)
+		row.RequesterUnreachable = requesterUnreachable(ob, ownProject, peers, gone)
+		result.Obligations = append(result.Obligations, row)
 	}
 	if *followFlag {
 		result.Follow = followOpeners(scanRoots, scan.Entries, open, red.OutboundOpeners)
@@ -500,6 +510,36 @@ func obligationJSON(ob *thread.Obligation, now time.Time) threadOpenObligation {
 	return out
 }
 
+// threadOpenPeerFacts reads this root's own .amqrc: the project name, the
+// peer names, and the peer names whose configured base root directory does
+// not exist. All are local facts; no peer state is read.
+func threadOpenPeerFacts(baseRoot string) (project string, peers, gone map[string]bool) {
+	peers, gone = map[string]bool{}, map[string]bool{}
+	project, peerPaths := envProjectAndPeers(baseRoot)
+	for name, path := range peerPaths {
+		peers[name] = true
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			gone[name] = true
+		}
+	}
+	return project, peers, gone
+}
+
+// requesterUnreachable reports whether an obligation's requester project
+// cannot be routed to from this project: the project is absent from the
+// peers map, or is a peer whose base root directory is gone. This project's
+// own requests and requesters with no project are never unreachable.
+func requesterUnreachable(ob *thread.Obligation, project string, peers, gone map[string]bool) bool {
+	requester := strings.TrimSpace(ob.Requester.Project)
+	if requester == "" {
+		requester = strings.TrimSpace(ob.Opener.ReplyProject)
+	}
+	if requester == "" || requester == project {
+		return false
+	}
+	return !peers[requester] || gone[requester]
+}
+
 func writeThreadOpenText(result threadOpenResult) error {
 	if len(result.Obligations) == 0 {
 		if err := writeStdoutLine("No open obligations."); err != nil {
@@ -512,7 +552,11 @@ func writeThreadOpenText(result threadOpenResult) error {
 			subject = "(no subject)"
 		}
 		age := (time.Duration(ob.AgeSeconds) * time.Second).Round(time.Minute)
-		if err := writeStdout("%s  %s owes %s  %s  %s  %s\n", age, participantLabel(ob.OwedBy), participantLabel(ob.OwedTo), ob.Opener.Kind, ob.State, subject); err != nil {
+		line := fmt.Sprintf("%s  %s owes %s  %s  %s", age, participantLabel(ob.OwedBy), participantLabel(ob.OwedTo), ob.Opener.Kind, ob.State)
+		if ob.RequesterUnreachable {
+			line += "  (requester unreachable)"
+		}
+		if err := writeStdout("%s  %s\n", line, subject); err != nil {
 			return err
 		}
 	}

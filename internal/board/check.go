@@ -78,6 +78,8 @@ type Problem struct {
 	Account  string     `json:"account,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
+	// summary puts the reply deadline and subject ahead of routing detail.
+	summary string
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -102,6 +104,21 @@ func seenDecisionQuestions(m Model) map[string]bool {
 }
 
 // Check lists the floor problems of a projected model. It is pure.
+// requesterUnreachable reports whether the ask's requester project is one
+// the board has already recorded as unreachable, so its overdue rule stays
+// silent.
+func requesterUnreachable(ask Ask, unreachable []UnreachableRequester) bool {
+	if ask.From.Project == "" {
+		return false
+	}
+	for _, u := range unreachable {
+		if u.Project == ask.From.Project {
+			return true
+		}
+	}
+	return false
+}
+
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	if err := CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, cfg, now); err != nil {
 		return nil, err
@@ -202,6 +219,12 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if ask.ReplyBy.IsZero() || !ask.ReplyBy.Before(now) {
 			continue
 		}
+		// A requester this project cannot route to cannot be answered by
+		// anyone here; the fact shows once per project on the Requests view
+		// and the Floor, so it is never a check problem.
+		if requesterUnreachable(ask, m.UnreachableRequesters) {
+			continue
+		}
 		wait := age(now.Sub(ask.ReplyBy))
 		from := clean(participantLabel(ask.From))
 		subject := cleanTitle(ask.Subject)
@@ -214,10 +237,13 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 				owner = ask.Owner.Session + "/" + owner
 			}
 			problem.Text = fmt.Sprintf("%s owes a reply to %s for %s: %s", clean(owner), from, wait, subject)
+			problem.summary = fmt.Sprintf("%s · %s · %s · from %s", clean(owner), wait, subject, from)
 		case ask.Ruling:
-			problem.Text = fmt.Sprintf("a ruling passed its overrule time %s ago; %s reads the thread, then closes it: %s", wait, from, subject)
+			problem.Text = fmt.Sprintf("a ruling passed its overrule time %s ago; %s reads the thread, then takes the stated default: %s", wait, from, subject)
+			problem.summary = fmt.Sprintf("Owner ruling · %s · %s · from %s", wait, subject, from)
 		case ask.Kind == "question":
-			problem.Text = fmt.Sprintf("a question to the owner passed its default time %s ago; %s reads the thread, then takes the default: %s", wait, from, subject)
+			problem.Text = fmt.Sprintf("a question to the owner was due %s ago; %s reads the thread and follows up: %s", wait, from, subject)
+			problem.summary = fmt.Sprintf("Owner question · %s · %s · from %s", wait, subject, from)
 		default:
 			continue
 		}
@@ -251,8 +277,14 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
 			continue
 		}
+		// An unreachable requester is one fact, never an agent's news debt.
+		if requesterUnreachable(ask, m.UnreachableRequesters) {
+			continue
+		}
+		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy))
 		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
-			Text: fmt.Sprintf("no reply seen from %s about %s: %s", participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy)))}
+			Text:    fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
+			summary: fmt.Sprintf("%s · %s · %s", owner, wait, subject)}
 		if !ask.Human {
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
 		}

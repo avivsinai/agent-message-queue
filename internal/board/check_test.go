@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -472,6 +473,26 @@ func TestFloorKeepsNotifierHandleThatOwnsWork(t *testing.T) {
 	}
 }
 
+// The terminal board showed every overdue owner question as permission to take a default.
+func TestOverdueOwnerQuestionNamesTheSendersAction(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ruling bool
+		want   string
+	}{
+		{"plain question", false, "reads the thread and follows up"},
+		{"ruling", true, "takes the stated default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ask := Ask{Key: "q", Kind: "question", Ruling: tc.ruling, Human: true, ReplyBy: requestNow.Add(-time.Hour)}
+			problems, err := Check(Model{PublishedAt: requestNow, Asks: []Ask{ask}}, DefaultConfig(), requestNow)
+			if err != nil || len(problems) != 1 || problems[0].Kind != ProblemReplyOverdue || !strings.Contains(problems[0].Text, tc.want) {
+				t.Fatalf("overdue action = %+v, %v", problems, err)
+			}
+		})
+	}
+}
+
 // Review round two of the prompt-wait check: both marker states past
 // dialog_wait report, an unconfirmed one as a may; the incident key is the
 // marker's own opened_at, so one prompt syncs once across snapshots whose
@@ -529,5 +550,103 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	quiet, err := Check(station(&SeatDialog{State: "open", OpenedAt: now.Add(-time.Minute)}), cfg, now)
 	if err != nil || len(quiet) != 0 {
 		t.Fatalf("problems = %+v, %v; want none under dialog_wait", quiet, err)
+	}
+}
+
+// A request from a project this board cannot reach (not a peer, or a peer
+// whose queue root is gone) is nobody's overdue work: no check problem
+// names it, the fact shows once per project on the Requests view and the
+// Floor, and thread open marks it. Field report 2026-11-29: 11 officelab
+// requests aged as overdue for a project that could not route to them.
+func TestCheckRequesterUnreachableIsNeverOverdue(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	ask := requestMessage("ask", "question", "decision", "reviewer", []string{reservedHuman}, "s1", now.Add(-26*time.Hour))
+	ask.ReplyProject = "officelab"
+	ask.ReplyTo = "reviewer@s1"
+	ask.ReplyBy = now.Add(-time.Hour).Format(time.RFC3339)
+	// Review of PR 1709: the news clock follows the reply clock in both
+	// unreachable states, and both return when the peer returns.
+	ask.NewsBy = ask.ReplyBy
+	for _, name := range []string{"missing peer", "configured peer with no root"} {
+		t.Run(name, func(t *testing.T) {
+			s := requestSnapshot(ask)
+			s.PublishedAt = now
+			for i := range s.Input.Results {
+				if s.Input.Results[i].Name != "amq" {
+					continue
+				}
+				if s.Input.Results[i].Result.AMQ == nil {
+					s.Input.Results[i].Result.AMQ = &AMQContext{}
+				}
+				if name == "missing peer" {
+					break
+				}
+				s.Input.Results[i].Result.AMQ.Peers = []string{"officelab"}
+				s.Input.Results[i].Result.AMQ.PeerRootsGone = []string{"officelab"}
+			}
+			check := func() []Problem {
+				m := s.Project(DefaultConfig(), now, "proj")
+				m.PublishedAt = now
+				problems, err := Check(m, DefaultConfig(), now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []Problem
+				for _, p := range problems {
+					if p.Kind == ProblemReplyOverdue || p.Kind == ProblemNewsOverdue {
+						out = append(out, p)
+					}
+				}
+				return out
+			}
+			if got := check(); len(got) != 0 {
+				t.Fatalf("unreachable requester raised %+v", got)
+			}
+			for i := range s.Input.Results {
+				if s.Input.Results[i].Name == "amq" {
+					s.Input.Results[i].Result.AMQ.Peers = []string{"officelab"}
+					s.Input.Results[i].Result.AMQ.PeerRootsGone = nil
+				}
+			}
+			if got := check(); len(got) != 2 {
+				t.Fatalf("reachable peer's clocks = %+v, want both restored", got)
+			}
+		})
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), now, "proj")
+	if len(m.Asks) != 1 || m.Asks[0].From.Project != "officelab" {
+		t.Fatalf("asks = %+v, want one with requester project officelab", m.Asks)
+	}
+	m.PublishedAt = now
+	// The snapshot has no peers configured, so officelab is unreachable.
+	got, err := Check(m, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got {
+		if p.Kind == ProblemReplyOverdue || p.Kind == ProblemNewsOverdue {
+			t.Fatalf("unreachable requester raised %s: %+v", p.Kind, p)
+		}
+	}
+	// One fact per project, on the Requests view and the Floor.
+	want := "1 request from officelab cannot be answered: it is not a peer of this project."
+	if len(m.UnreachableRequesters) != 1 || m.UnreachableRequesters[0].Count != 1 || m.UnreachableRequesters[0].RootGone {
+		t.Fatalf("unreachable = %+v, want one officelab, count 1", m.UnreachableRequesters)
+	}
+	if s := unreachableRequesterSentence(m.UnreachableRequesters[0]); s != want {
+		t.Fatalf("sentence = %q, want %q", s, want)
+	}
+	text, page := renderFaces(t, m)
+	if !strings.Contains(text, "== Floor ==\n") || !strings.Contains(text, "\n  "+want+"\n") {
+		t.Errorf("the Floor and Requests text miss the fact:\n%s", text)
+	}
+	if !strings.Contains(page, want) {
+		t.Errorf("the page misses the fact")
+	}
+	// A configured peer whose root is gone gets the same treatment with
+	// the gone sentence, and a peer that is reachable never shows.
+	m.UnreachableRequesters = []UnreachableRequester{{Project: "goneproj", Count: 2, RootGone: true}}
+	if s := unreachableRequesterSentence(m.UnreachableRequesters[0]); s != "2 requests from goneproj cannot be answered: its queue root is gone." {
+		t.Fatalf("gone sentence = %q", s)
 	}
 }

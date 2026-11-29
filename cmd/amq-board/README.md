@@ -3,6 +3,8 @@
 `amq-board` shows published tasks for one AMQ project. It reads sources through
 an explicit sync command. A view refresh only reads the published snapshot.
 
+## Quick start
+
 ```sh
 amq-board sync --init              # first initialization and acquisition
 amq-board sync --watch             # acquire and publish once per minute
@@ -18,6 +20,8 @@ amq-board classify --classifier NAME --next 8 --json  # export requests to label
 amq-board classify --file labels.json                 # import labels
 ```
 
+## Views
+
 Use `--view NAME` or `--task ID` to read one part of the publication. Both
 accept `--json` and otherwise print text. Selectors are exclusive with each
 other, `--pane-json` and `--html`. Each JSON answer includes the publication
@@ -25,14 +29,20 @@ time, freshness and project context of the full model.
 
 | Selector | Answer |
 | --- | --- |
+| `amq-board` | First look at what needs the owner, fleet problems and seats, Flow stage counts and up to five additional Blocked, In review and Ready cards each, list-price cost, and sources that hide work. |
+| `--json` | All fields, including Suggestions, Historical tasks and the full Roster. |
 | `--view inbox` | Items that wait on the owner. |
-| `--view flow` | Stages and the cards each stage names. |
+| `--view flow` | Every stage of current work, including the former Needs you, Marked in progress, Blocked, Backlog and Requested columns. Shipped shows the newest twelve and counts the rest. |
 | `--view floor` | Seats, their observed state, and dormant mailbox counts. |
-| `--view cost` | Fleet, model and seat usage at list prices. |
+| `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage, with up to five recent requests per addressee. Unreplied requests come first, then newer requests. JSON rows include the message ID, subject, sender, recipients and dates. |
 | `--view sources` | Source status, observation times and coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | The full card from current work, history, or the forge. Exact card IDs take precedence over aliases, then references. Use a bead ID, a full forge reference, or a pull request or issue number (`#1664` or `1664`). An ambiguous selector exits 2 and lists the matching card IDs. A consolidated ID reports its destination and appears in JSON as `redirected_from`. A missing task exits 3. |
+
+The default view fits each row to the terminal width. It prints whole rows
+when redirected or piped. Use `--view inbox` or `--task ID` for full details
+and copyable commands.
 
 Views keep old publications readable as history. A publication past
 `liveness_window` or with no publication time starts text and HTML with the
@@ -67,6 +77,8 @@ The installed `amq` must support `amq thread list --all-sessions --json`.
 An unavailable command is reported as incomplete history. The board does not
 scan mailboxes itself or fall back to a different source.
 
+## Operations
+
 ### Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After `amq-board sync`:
@@ -83,7 +95,7 @@ scan mailboxes itself or fall back to a different source.
   the Codex permission requests, the pi prompts, the agy permission and
   auth screens, and the coop exec Startup markers of Claude Code, Codex and
   Cursor (the trust, update or hook-review screens before the first turn).
-- `reply_overdue` covers overdue agent replies, owner questions and owner rulings. For owner questions and rulings the sender reads the thread before taking the default or closing the ruling. Owner todos and review requests stay under Needs you.
+- `reply_overdue` covers overdue agent replies, owner questions and owner rulings. The sender reads the thread, follows up on an unanswered question, and takes the stated default for an unanswered ruling. Owner todos and review requests stay under Needs you.
 
 An unclosed request older than `obligation_max_age` (14 days by default) expires, as in `amq thread open`. It leaves Needs you and the overdue check. Set `obligation_max_age` to `0` to disable expiry.
 
@@ -276,7 +288,7 @@ The Inbox is what waits on the owner, by one rule:
    block, and leaves the Inbox at the same age at which an unanswered
    request expires.
 
-Nothing else is an item. Needs you in the text headline and section, the
+Nothing else is an item. Needs you in the text header, the
 Flow strip, the pane's `waiting_total`, and the Requests headline count these
 items. On the page, the Requests headline links to the Inbox view, and each
 tile of the Flow view's Needs you strip links to its item there. Items are
@@ -521,7 +533,7 @@ per seat over 7 d with each row's share, and each account's limit sentences.
 Every figure comes from the published usage view in the text view's words; a
 share is the row's part of its table's priced total.
 
-Flow is the default page view and a `== Flow ==` text section. It puts every
+The page opens on Inbox. Flow is a page view and a text section. It puts every
 current card in one stage, first match wins: In review (a linked pull request
 is open and not a draft), Blocked (the tracker records a blocker), In progress
 (the tracker says started, or the only open pull request is a draft), Shipped

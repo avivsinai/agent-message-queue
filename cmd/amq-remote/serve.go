@@ -76,12 +76,17 @@ func defineServeFlags(fs *flag.FlagSet, meDefault string) serveFlags {
 // serve runs the endpoint: store, attachments, IPC socket, AMQ import loop.
 func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	c := addCommon(fs)
 	sf := defineServeFlags(fs, amqio.DefaultHandle)
 	me, useFake, codexSocket, codexThread := sf.me, sf.useFake, sf.codexSocket, sf.codexThread
 	manifestPath, discover, poll := sf.manifestPath, sf.discover, sf.poll
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return 0, nil
+		}
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
 	}
 	if *poll <= 0 {

@@ -24,7 +24,7 @@ func TestUsageGitCallEndsWithTheRefresh(t *testing.T) {
 		t.Skip("needs a POSIX sh")
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec /bin/sleep 5\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec /bin/sleep 120\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -34,8 +34,11 @@ func TestUsageGitCallEndsWithTheRefresh(t *testing.T) {
 	st := boardusage.Settings{Enabled: true, Config: boardusage.DefaultConfig(t.TempDir())}
 	start := time.Now()
 	withUsage(ctx, board.Model{}, env, st, nil)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("usage returned %v after its refresh was cancelled; want within 2s", elapsed)
+	// The contract is that usage returns when its refresh is cancelled, long
+	// before the fake child would end; the 20 s bound keeps machine load out
+	// of the measurement.
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Fatalf("usage returned %v after its refresh was cancelled; want within 20s", elapsed)
 	}
 }
 

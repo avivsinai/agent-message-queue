@@ -21,6 +21,7 @@
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="page-age"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
+  {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
 </header>
 <div class="workspace">
 <nav class="navigation" aria-label="Board views">
@@ -43,11 +44,11 @@
   <div class="work-list">{{range .Items}}
   <article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
     <div class="item-main">
-      <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
-      <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .Unconfirmed}}<span>not confirmed</span>{{end}}{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>reply by <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .Overdue}} (overdue){{end}}</span>{{end}}</div>
+      <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
+      <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .Unconfirmed}}<span>not confirmed</span>{{end}}{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time> ({{.ReplyIn}})</span>{{end}}</div>
       {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
       {{if .Link}}<p class="owner-link"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">Open pull request</a></p>{{end}}
-      {{$actionable := and $.WriteToken .QuestionKey}}{{if .Options}}<dl class="options">{{range .Options}}<dt>{{.Label}}{{if .Recommended}} <span class="recommended">Recommended</span>{{end}}</dt><dd>{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{if .Pros}}<div class="tradeoff"><p class="tradeoff-head">For:</p><ul>{{range .Pros}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if .Cons}}<div class="tradeoff"><p class="tradeoff-head">Against:</p><ul>{{range .Cons}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if $actionable}}<button type="button" data-option="{{.Label}}"{{if .Recommended}} class="recommended-choice"{{end}} hidden>Choose {{.Label}}</button>{{end}}</dd>{{end}}</dl>{{end}}
+      {{$actionable := and $.WriteToken .QuestionKey}}{{if .Options}}<dl class="options">{{range .Options}}<dt>{{.Label}}{{if .Recommended}} <span class="recommended">Recommended</span>{{end}}</dt><dd>{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{if .Why}}<p class="why-recommended">Why recommended: {{.Why}}</p>{{end}}{{if .Pros}}<div class="tradeoff"><p class="tradeoff-head">For:</p><ul>{{range .Pros}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if .Cons}}<div class="tradeoff"><p class="tradeoff-head">Against:</p><ul>{{range .Cons}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if $actionable}}<button type="button" data-option="{{.Label}}"{{if .Recommended}} class="recommended-choice"{{end}} hidden>Choose {{.Label}}</button>{{end}}</dd>{{end}}</dl>{{end}}
       {{if .IfLater}}<p class="if-later">If you answer later: {{.IfLater}}</p>{{end}}
     </div>
     {{if $actionable}}<div class="answer-controls" hidden>
@@ -60,6 +61,53 @@
   <div class="empty"><h2>Nothing waits on you.</h2><p>Agents ask here when a decision is yours.</p></div>{{end}}
   </div>
   {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
+  {{if .Answered}}<details class="inbox-answered item-details">
+    <summary>Answered (last 12h) <span class="stage-count">{{len .Answered}}</span></summary>
+    <div class="detail-content work-list">{{range .Answered}}
+    <article class="strip answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}</div>
+        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAt}}</time>: {{.Answer}}</p>
+        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} at <time datetime="{{.ReadAt}}">{{.ReadAt}}</time>{{end}}.</p>
+      </div>
+      {{with .Read}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
+    </article>{{end}}
+    </div>
+  </details>{{end}}
+  {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
+    <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
+    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
+    <div class="work-list">{{range .Decided}}
+    <article class="strip decided-row"{{if and $.WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}" data-check-thread="{{.CheckThread}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details overrule-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if and $.WriteToken .OverruleKey}}{{range .Options}}<button type="button" data-overrule-option="{{.}}" hidden>Overrule: choose {{.}}</button>{{end}}{{end}}</div></details>{{if and $.WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div>
+    {{if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content work-list">{{range .DecidedMore}}
+    <article class="strip decided-row"{{if and $.WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}" data-check-thread="{{.CheckThread}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details overrule-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if and $.WriteToken .OverruleKey}}{{range .Options}}<button type="button" data-overrule-option="{{.}}" hidden>Overrule: choose {{.}}</button>{{end}}{{end}}</div></details>{{if and $.WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div></details>{{end}}
+  </section>{{end}}
   {{if or .Mail .OldMail}}<section class="inbox-mail" aria-labelledby="inbox-mail">
     <h2 class="request-group-head" id="inbox-mail">Mail for you</h2>
     <p class="request-note">Unread mail is not counted as a decision. Mail older than the obligation age{{if .MaxAge}} ({{.MaxAge}}){{end}} folds into one line.</p>
@@ -112,32 +160,7 @@
 <section class="view view-floor" id="view-floor" data-view="floor" aria-labelledby="heading-floor">
   <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description">{{.Summary}}</p>{{if .Counts}}<p class="floor-counts">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
-  <div class="flow-notes">
-  {{template "coverage" .Coverage}}
-  <details class="stage-rules"><summary>How states are decided</summary><div class="detail-content">
-    <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
-    <ol class="state-rules">
-      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; any open prompt reads this way at once. dialog_wait is not a Floor threshold: it is when the prompt becomes a blocking Inbox item and a check problem.</li>
-      <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
-      <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
-      <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record shows work inside the liveness window. Presence, sent mail, and read mail show attendance, never work; a live wake refreshes presence itself.</li>
-      <li class="station-off"><span class="station-word"><span class="station-glyph" aria-hidden="true">–</span> Off</span>: no wake is live, and no fact of any kind — usage, sent mail, read mail — is inside the liveness window.</li>
-      <li class="station-not_measured"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Not measured</span>: the board has no usage record for the seat, and names why; sent or read mail still shows what the seat has done.</li>
-      <li class="station-quiet"><span class="station-word"><span class="station-glyph" aria-hidden="true">○</span> Quiet</span>: the seat is measured, and its newest usage record is older than the liveness window.</li>
-      <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
-      <li class="station-may_wait_on_prompt"><span class="station-word"><span class="station-glyph" aria-hidden="true">◇</span> May wait on a prompt</span>: an older prompt marker was never proven closed. A may, not a fact: it does not block, and it replaces the states that say the seat reads nothing — Off, Not measured, Quiet, Unknown.</li>
-    </ol>
-    <p>A seat whose harness writes no prompt marker, and a Claude Code or Codex seat with the dialog guard off, is never reported as clear: the board does not claim what it did not measure.</p>
-    <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
-  </div></details>
-  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
-  {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
-  {{if .Roster}}<details class="context-block" id="floor-agents"><summary>Wake and presence observations</summary>{{range .Roster}}{{template "crew" .}}{{end}}
-  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
-  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
-  </details>{{end}}
-  {{if .QuietRoster}}<details class="context-block quiet-sessions"><summary>{{.QuietTitle}}</summary>{{range .QuietRoster}}{{template "crew" .}}{{end}}</details>{{end}}
-  </div>
+  {{if .Problems}}<ul class="floor-problems">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}</li>{{end}}</ul>{{else if .ProblemsNote}}<p class="floor-problems-note">{{.ProblemsNote}}</p>{{else}}<p class="floor-no-problems">No problems.</p>{{end}}
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
   <section class="floor-session" aria-labelledby="floor-{{.Name}}">
     <h2 class="floor-session-head" id="floor-{{.Name}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
@@ -172,7 +195,38 @@
     </li>{{end}}
     </ul>
   </section>
-  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant. The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
+  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant.{{if .Dormant}} {{.Dormant}}.{{end}} The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
+  <div class="flow-notes">
+  {{range .Unreachable}}<p class="coverage-note">{{.}}</p>{{end}}
+  <details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary><div class="detail-content">
+    <h3>Coverage gaps</h3>
+    {{template "coverage-body" .Coverage}}
+    <h3>How states are decided</h3>
+    <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
+    <ol class="state-rules">
+      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; any open prompt reads this way at once. dialog_wait is not a Floor threshold: it is when the prompt becomes a blocking Inbox item and a check problem.</li>
+      <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
+      <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
+      <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record shows work inside the liveness window. Presence, sent mail, and read mail show attendance, never work; a live wake refreshes presence itself.</li>
+      <li class="station-off"><span class="station-word"><span class="station-glyph" aria-hidden="true">–</span> Off</span>: no wake is live, and no fact of any kind — usage, sent mail, read mail — is inside the liveness window.</li>
+      <li class="station-not_measured"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Not measured</span>: the board has no usage record for the seat, and names why; sent or read mail still shows what the seat has done.</li>
+      <li class="station-quiet"><span class="station-word"><span class="station-glyph" aria-hidden="true">○</span> Quiet</span>: the seat is measured, and its newest usage record is older than the liveness window.</li>
+      <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
+      <li class="station-may_wait_on_prompt"><span class="station-word"><span class="station-glyph" aria-hidden="true">◇</span> May wait on a prompt</span>: an older prompt marker was never proven closed. A may, not a fact: it does not block, and it replaces the states that say the seat reads nothing — Off, Not measured, Quiet, Unknown.</li>
+    </ol>
+    <p>A seat whose harness writes no prompt marker, and a Claude Code or Codex seat with the dialog guard off, is never reported as clear: the board does not claim what it did not measure.</p>
+    <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
+    <h3>Dormant mailboxes</h3>
+    {{if .Dormant}}<p><span class="dormant-summary">{{.Dormant}}</span> — dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>None.</p>{{end}}
+    <h3>Wake and presence observations</h3>
+    {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
+    {{if .Roster}}{{range .Roster}}{{template "crew" .}}{{end}}{{else}}<p>No session has a seat with a live wake or recent presence.</p>{{end}}
+    <h3>Quiet mailboxes</h3>
+    {{if .QuietRoster}}<p>{{.QuietTitle}}: no live wake and no recent presence was observed for these sessions.</p>{{range .QuietRoster}}{{template "crew" .}}{{end}}{{else}}<p>None.</p>{{end}}
+  </div></details>
+  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
+  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
+  </div>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}
@@ -190,6 +244,11 @@
     <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
     <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
+  <div class="cost-table">{{if .Turns}}<table role="table">
+    <caption>Turns a mail alert started, {{.Window}}</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Alert turns</th><th role="columnheader" scope="col" class="num">Their cost</th><th role="columnheader" scope="col" class="num">Share of the seat's cost</th><th role="columnheader" scope="col" class="num">Median cost of one</th><th role="columnheader" scope="col" class="num">Turns you started</th></tr></thead>
+    <tbody role="rowgroup">{{range .Turns}}<tr role="row"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Alert turns">{{.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost">{{.Share}}</td><td role="cell" class="num" data-label="Median cost of one">{{.Median}}</td><td role="cell" class="num" data-label="Turns you started">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr role="row" class="is-total"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">All seats</span></th><td role="cell" class="num" data-label="Alert turns">{{.TurnsTotal.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.TurnsTotal.Cost}}</span>{{if .TurnsTotal.OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost"></td><td role="cell" class="num" data-label="Median cost of one"></td><td role="cell" class="num" data-label="Turns you started">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
+  </table>{{else}}<h2 class="cost-caption">Turns a mail alert started, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.TurnsEmpty}}</h2></div></div>{{end}}{{if .TurnsNote}}<p class="request-note">{{.TurnsNote}}</p>{{end}}</div>
   <section class="cost-limits" aria-labelledby="cost-limits"><h2 class="cost-caption" id="cost-limits">Limits</h2>
     <ul class="work-list limit-list">{{range .Limits}}<li><h3 class="limit-account">{{.Account}}</h3>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>{{end}}{{if .Detail}}<details class="limit-detail"><summary>Details</summary><p class="token">{{.Detail}}</p></details>{{end}}</li>{{else}}<li class="muted">No account limits were read.</li>{{end}}</ul>
   </section>
@@ -339,7 +398,7 @@
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
     {{range .Opinions}}<div class="opinion" role="group" aria-label="Opinion of {{.Classifier}}"><p class="opinion-head"><span class="opinion-value">{{.Value}}</span> · {{.Classifier}}</p>{{if .Quote}}<blockquote>{{.Quote}}</blockquote>{{if .Source}}<p class="opinion-source">Quoted {{.Source}}</p>{{end}}{{end}}</div>{{end}}
-    <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>reply by <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
+    <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
   </div>
   {{if .Full}}<div class="item-action">{{with .Read}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy thread command</button>{{end}}</div>
@@ -365,6 +424,7 @@
 {{define "share"}}{{if .}}<span class="share">{{.}}<svg class="share-bar" aria-hidden="true" focusable="false"><rect width="{{.}}" height="100%"></rect></svg></span>{{else}}<span class="muted">not counted</span>{{end}}{{end}}
 {{define "title"}}{{if .Prefix}}<span class="cc">{{.Prefix}}</span> {{end}}{{.Title}}{{end}}
 {{define "owners"}}{{range $i, $o := .}}{{if $i}}, {{end}}{{if $o.Unmapped}}<span class="sr-only">not mapped: </span>{{end}}{{$o.Name}}{{end}}{{end}}
+{{define "coverage-body"}}{{if .}}{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{else}}<p>Every source the board reads was read in full.</p>{{end}}{{end}}
 {{define "coverage"}}{{if .}}<details class="coverage"><summary><span class="coverage-word">Incomplete coverage:</span> {{range $i, $g := .}}{{if $i}}, {{end}}<span class="gap"><span class="gap-name">{{$g.Name}}</span> {{$g.Status}}</span>{{end}}</summary><div class="coverage-body">{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}<p><a href="#view-sources">Sources</a> says why.</p></div></details>{{end}}{{end}}
 {{define "crew"}}
   <section class="crew"><h2>{{.Name}}</h2>{{if .Agents}}<ul class="crew-list">{{range .Agents}}

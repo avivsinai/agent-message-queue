@@ -306,7 +306,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* Needs you: one tile per card with its own age; unread mail and requests
    follow on a quiet line, apart from the cards. */
 .attention { margin-bottom: 1rem; }
-.attention-head { display: flex; align-items: baseline; gap: .75rem; font-size: 1.125rem; }
+.attention-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; font-size: 1.125rem; }
 .attention-head .flag { font-size: 1.125rem; }
 .attention-head .stage-count { margin-left: 0; font-size: 1rem; }
 .attention-empty { margin-top: .5rem; color: var(--muted); }
@@ -329,6 +329,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
    the text colour, filled as the state advances. */
 .mark { display: inline-block; flex: none; width: .625em; height: .625em; margin-right: .4375em; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: .03em; }
 .mark-flag { width: .5em; height: .5em; margin-inline: .0625em .5em; border-radius: .0625rem; background: currentColor; transform: rotate(45deg); vertical-align: .1em; }
+.mark-door { width: .5em; height: .5em; margin-inline: .0625em .5em; border-radius: .0625rem; border: 1px solid currentColor; background: none; vertical-align: .1em; }
 .mark-replied { background: currentColor; }
 .mark-unknown { border-style: dashed; }
 .view-flow > .coverage { margin-bottom: .75rem; }
@@ -408,6 +409,16 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .state-rules { padding-left: 1.25rem; max-width: 66ch; }
 .state-rules li + li { margin-top: .375rem; }
 .dormant ul { columns: 14rem; column-gap: 2rem; }
+/* Fleet health: the masthead line and the Floor's problem rows take the
+   same warning ink as the stalled plate and the overdue words; the quiet
+   state and the not-known note stay in the muted ink. */
+.fleet-health { font-size: .875rem; }
+.fleet-health a { color: var(--muted); font-weight: 600; }
+.fleet-health.has-problems a { color: var(--warning); }
+.floor-problems { list-style: none; padding: 0; margin: 0; display: grid; gap: .375rem; max-width: 66ch; }
+.floor-problems .problem-kind { color: var(--warning); font-weight: 650; }
+.floor-problems-note { color: var(--muted); }
+.floor-no-problems { color: var(--muted); }
 .floor-sessions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2rem 2.5rem; }
 .floor-session { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .floor-session-head { display: flex; align-items: baseline; gap: .75rem; padding-bottom: .75rem; font-size: 1.125rem; }
@@ -513,3 +524,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
   .stage { flex-basis: 30%; }
   .flow-card > details > .sheet, .station > details > .sheet { display: none; }
 }
+
+.inbox-decided { margin-top: 2rem; }
+.inbox-decided > .request-note { margin: -.5rem 0 .75rem; }
+.decided-line { margin: .25rem 0 0; }
+.why-recommended { color: var(--ink-muted); margin: .25rem 0 0; }

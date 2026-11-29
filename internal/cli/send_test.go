@@ -78,6 +78,7 @@ func TestSendValidatesContextDecision(t *testing.T) {
 		{"label with a line separator", strings.Replace(valid, `"Opt-in"},`, `"Opt\u2028in"},`, 1), "context.decision.options[0].label"},
 		{"label that starts with @", strings.Replace(valid, `"Opt-in"},`, `"@opt-in"},`, 1), "context.decision.options[0].label"},
 		{"label with trailing space", strings.Replace(valid, `"Opt-in"},`, `"Opt-in "},`, 1), "context.decision.options[0].label"},
+		{"duplicate label", strings.Replace(valid, `"On by default"`, `"Opt-in"`, 1), "context.decision.options[1].label"},
 		{"labels equal but for case", strings.Replace(valid, `"On by default"`, `"opt-in"`, 1), "context.decision.options[1].label"},
 		{"blocking null", strings.Replace(valid, `"blocking":false`, `"blocking":null`, 1), "context.decision.blocking"},
 		{"valid", valid, ""},
@@ -94,5 +95,25 @@ func TestSendValidatesContextDecision(t *testing.T) {
 				t.Fatalf("err = %v (exit %d), want a usage error naming %s", err, GetExitCode(err), tc.field)
 			}
 		})
+	}
+}
+
+// A duplicate key on the write is refused with the same shape as every
+// other context refusal: the full path and the usage exit code.
+func TestSendRefusesDuplicateContextKeyWithFullPath(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"lead", "user"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatalf("EnsureAgentDirs: %v", err)
+		}
+	}
+	configureSendTestRoot(t, root, "lead", "user")
+	err := runSend([]string{"--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--subject", "guard", "--body", "Pick one.",
+		"--context", `{"decision":{"options":[{"label":"On","label":"Off"}]}}`})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("exit = %d (%v), want usage (2)", GetExitCode(err), err)
+	}
+	if !strings.Contains(err.Error(), "context.decision.options[0].label") {
+		t.Fatalf("err = %v, want the full path context.decision.options[0].label", err)
 	}
 }

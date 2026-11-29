@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"html/template"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,17 +57,17 @@ type pageRequestGroup struct {
 // ReplyBy reads "reply by 16:01 (in 11 min)" in the viewer's local time,
 // or "(overdue 20 min)" in warning ink once the time has passed.
 type pageRequest struct {
-	Full                                      bool
-	ID, Key, MessageID, Kind, Title, From, To string
-	Prefix, Summary                           string
-	Age, AgeAt, Deadline                      string
-	ReplyBy, ReplyByAt, ReplyIn               string
-	Overdue                                   bool
-	Facts                                     []requestFact
-	Opinions                                  []pageOpinion
-	Tasks, Mentions                           []string
-	Read                                      *Action
-	Actions                                   []Action
+	Full                                       bool
+	ID, Key, MessageID, Kind, Title, From, To  string
+	Prefix, Summary                            string
+	Age, AgeAt, Deadline                       string
+	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
+	Overdue                                    bool
+	Facts                                      []requestFact
+	Opinions                                   []pageOpinion
+	Tasks, Mentions                            []string
+	Read                                       *Action
+	Actions                                    []Action
 }
 
 type pageOpinion struct{ Value, Classifier, Quote, Source string }
@@ -80,6 +81,9 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 	}
 	for _, note := range requestBookkeeping(v) {
 		p.Notes = append(p.Notes, clean(note))
+	}
+	for _, u := range m.UnreachableRequesters {
+		p.Notes = append(p.Notes, clean(unreachableRequesterSentence(u)))
 	}
 	p.Partition = "Recent is the last " + strconv.Itoa(int(RequestWindow/(24*time.Hour))) + " days by message time: " + strconv.Itoa(len(v.Recent)) + " recent, " + strconv.Itoa(len(v.Older)) + " older"
 	if n := len(v.Undated); n > 0 {
@@ -189,15 +193,7 @@ func olderRow(r Request, now time.Time) pageRequest {
 	if r.Sender != nil {
 		row.From = clean(participantLabel(*r.Sender))
 	}
-	var to []string
-	for _, rec := range r.Recipients {
-		if rec.Scoped {
-			to = append(to, participantLabel(rec.participant()))
-		} else {
-			to = append(to, rec.Handle+" (scope unknown)")
-		}
-	}
-	row.To = clean(strings.Join(to, ", "))
+	row.To = clean(requestRecipients(r))
 	if at, ok := messageTime(msg); ok {
 		row.Age, row.AgeAt = age(now.Sub(at))+" ago", at.UTC().Format(time.RFC3339)
 	}
@@ -209,11 +205,8 @@ func olderRow(r Request, now time.Time) pageRequest {
 		// beside it and a past due says overdue in warning ink.
 		row.ReplyBy, row.ReplyByAt = clockWords(r.ReplyBy), r.ReplyBy.Format(time.RFC3339)
 		row.Overdue = r.ReplyBy.Before(now)
-		if r.ReplyBy.Before(now) {
-			row.ReplyIn = "overdue " + age(now.Sub(r.ReplyBy))
-		} else {
-			row.ReplyIn = "in " + age(r.ReplyBy.Sub(now))
-		}
+		row.ReplyIn = deadlineDistance(r.ReplyBy, now)
+		row.DeadlineLabel = deadlineLabel(r.Ruling && slices.Contains(msg.To, reservedHuman))
 	}
 	if actions := messageActions(msg); len(actions) > 0 {
 		row.Read = &actions[0]

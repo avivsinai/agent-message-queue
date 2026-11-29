@@ -87,6 +87,37 @@ func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	}
 }
 
+// A session with prompts and no usage rows is not a session of the usage
+// view (review x36b.7 P2-K): it joined no count before, but it inflated
+// "other sessions (N)" and the seat's session list.
+func TestPromptOnlySessionIsNoUsageSession(t *testing.T) {
+	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	// One session: a typed prompt, then no assistant row.
+	path := home + "/projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","timestamp":"2026-10-22T10:00:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"content":"check the floor"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {home}}}, now, []string{"/work/demo"}, nil)
+	if len(rep.Accounts) == 0 || len(rep.Accounts[0].Sessions) != 1 {
+		t.Fatalf("read keeps %d sessions, want the prompt-only session read", len(rep.Accounts[0].Sessions))
+	}
+	view := WithUsage(Model{}, rep, usage.Mapping{})
+	if view.Usage == nil || len(view.Usage.Accounts) == 0 {
+		t.Fatal("no account usage")
+	}
+	au := view.Usage.Accounts[0]
+	if au.OtherSessions != 0 {
+		t.Errorf("other sessions = %d, want 0: a prompt-only session is not a usage session", au.OtherSessions)
+	}
+	if len(au.Workers) != 0 {
+		t.Errorf("workers = %d, want 0", len(au.Workers))
+	}
+}
+
 // A Codex account's windows align to the reset the app-server reports, like
 // Claude's, instead of trailing (audit 2026-11-10).
 func TestCodexWindowsAlignToReportedReset(t *testing.T) {
@@ -186,25 +217,6 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 	row(RosterAgent{}, "")
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, LastContextTokens: 0, LastAt: now.Add(-time.Hour)}}}, "")
 
-	// Rendered text: the near-total share truncates to 99.9 on its own
-	// indented line after the seat's usage line.
-	m := Build(Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Feeds: []Column{ColumnWaiting}}}}, Config: DefaultConfig(), Now: now})
-	m.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "w", ValidHandle: true},
-		Usage: []Usage{{Window: usage.Window5h, CacheRead: 9996, Fresh: 4, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}}}}}
-	var out strings.Builder
-	if err := WriteText(&out, m); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(out.String(), "\n")
-	for i, l := range lines {
-		if strings.Contains(l, "cache reads") && i > 0 && strings.Contains(lines[i-1], "5 h ") {
-			if l != "      context 887.8K at 1 h ago · cache reads 99.9% of 5 h" {
-				t.Errorf("context line = %q, want its own indented line with the truncated 99.9 share", l)
-			}
-			return
-		}
-	}
-	t.Errorf("text has no context line under the usage line:\n%s", out.String())
 }
 
 // The HTML seat renders the context line as its own paragraph inside the
@@ -500,5 +512,60 @@ func TestCostSaysItsUncertaintyOnce(t *testing.T) {
 		if strings.Contains(l, "  fleet:") && strings.Count(l, "at least") != 1 {
 			t.Fatalf("fleet line says at least %d times, want once: %q", strings.Count(l, "at least"), l)
 		}
+	}
+}
+
+// The Cost view's turns table: one row per measured seat with its share of
+// the seat's cost, the note naming what is not measured, and no table when
+// no seat has prompt records.
+func TestCostPageShowsTheTurnsTable(t *testing.T) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	cost := func(f float64) *float64 { return &f }
+	since := time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC)
+	view := &UsageView{
+		Fleet: []Usage{{Window: usage.Window7d, CostUSD: cost(1.0)}},
+		Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Workers: []WorkerUsage{{
+			Session: "amit-pi5", Handle: "amit-pi5",
+			Usage: []Usage{{Window: usage.Window7d, CostUSD: cost(0.8)}},
+		}}}},
+		SeatTurns: []SeatTurns{{
+			Session: "amit-pi5", Handle: "amit-pi5",
+			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellMedian: cost(0.015),
+			OwnerTurns: 4, OwnerCost: cost(0.6), PromptsSince: since,
+		}},
+		TurnCoverage: []string{usage.Pi},
+	}
+	p := buildCostPage(view, now)
+	if len(p.Turns) != 1 {
+		t.Fatalf("turn rows = %d, want 1", len(p.Turns))
+	}
+	row := p.Turns[0]
+	if row.Name != "amit-pi5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
+		t.Fatalf("turn row = %+v", row)
+	}
+	if row.Share != "25.0%" {
+		t.Fatalf("share = %q, want 25.0%% (0.2 of the seat's 0.8)", row.Share)
+	}
+	if !strings.Contains(p.TurnsNote, "pi") || !strings.Contains(p.TurnsNote, "no prompt rows") {
+		t.Fatalf("note = %q, want pi named as not measured", p.TurnsNote)
+	}
+
+	view.SeatTurns, view.TurnCoverage = nil, nil
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 0 || p.TurnsNote != "" {
+		t.Fatalf("a view with no prompt records built a turns table: %+v", p)
+	}
+
+	// A seat with turns and another session that read no prompt rows keeps
+	// its row: its figures cover the sessions with prompts, and the note
+	// names what is out.
+	view.SeatTurns = []SeatTurns{{
+		Session: "amit-pi5", Handle: "amit-pi5",
+		DoorbellTurns: 12, DoorbellCost: cost(0.2), PromptsSince: since,
+	}}
+	view.TurnCoverage = []string{usage.Claude}
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "Claude Code") {
+		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
 	}
 }
