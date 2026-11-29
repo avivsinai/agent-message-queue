@@ -157,7 +157,6 @@ func runSync(args []string) int {
 		}
 	}
 	initial, err := store.ReadContext(ctx)
-	initial.EnsureRequestMemo()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
@@ -168,7 +167,7 @@ func runSync(args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, hasHeld: true}
+	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
 	var floorPass func(context.Context, board.Snapshot, error)
 	if floor != nil {
@@ -221,6 +220,7 @@ type syncRun struct {
 	suggestions bool
 	notifier    string
 	held        board.Snapshot
+	memo        *board.RequestMemo
 	hasHeld     bool
 }
 
@@ -242,7 +242,7 @@ func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 	if !r.hasHeld {
 		state, err := r.store.ReadContext(ctx)
 		if err == nil {
-			state.EnsureRequestMemo()
+			r.memo = board.NewRequestMemo()
 			r.held, r.hasHeld = state, true
 		}
 		return state, err
@@ -257,8 +257,8 @@ func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 			return board.Snapshot{}, err
 		}
 		r.held = state
+		r.memo = board.NewRequestMemo()
 	}
-	r.held.EnsureRequestMemo()
 	return r.held, nil
 }
 

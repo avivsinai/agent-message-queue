@@ -127,9 +127,6 @@ type Snapshot struct {
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
 	newBase bool
-	// requestMemo is process memory only: a generation rebuilds the request
-	// index once; projection clocks and configuration never change its facts.
-	requestMemo *requestMemo
 }
 
 type Task struct {
@@ -1506,17 +1503,23 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 // WIP counts. Forge items that no task claims as the same work become Flow
 // cards, never tasks.
 func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
-	return projectSnapshot(s, cfg, now, version, Freshness{})
+	return projectSnapshot(s, cfg, now, version, Freshness{}, nil)
 }
 
 // ProjectFresh lets current successful reads age from this watch's last
 // completed pass. Its stamp must name this exact generation. Failed reads
 // remain at their last successful observation.
 func (s Snapshot) ProjectFresh(cfg Config, now time.Time, version string, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, version, fresh)
+	return projectSnapshot(s, cfg, now, version, fresh, nil)
 }
 
-func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness) Model {
+// ProjectFreshCached reuses one reader's request index for a generation;
+// the snapshot remains a value and never owns that process memory.
+func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo) Model {
+	return projectSnapshot(s, cfg, now, version, fresh, memo)
+}
+
+func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo) Model {
 	s = s.projectionSnapshot()
 	input := s.Input
 	measurements := make(map[string]time.Time, len(input.Results))
@@ -1715,7 +1718,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.Asks = asks
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
-	m.Requests = s.requestView(now, open)
+	m.Requests = s.requestViewWithMemo(now, open, memo)
 	var unattached []Message
 	for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, r := range list {

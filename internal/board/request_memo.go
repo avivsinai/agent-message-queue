@@ -5,11 +5,10 @@ import (
 	"time"
 )
 
-// requestMemo stores what does not vary with the projection clock: the
-// canonical evidence digests for one published generation. RequestView may
-// run once per minute while the generation stays the same, so digests are
-// computed once per generation, not once per clock tick.
-type requestMemo struct {
+// RequestMemo is one reader's clock-independent request memory. Its owner
+// carries it beside the retained generation and shares it across projections
+// of that generation. It never belongs to the snapshot value.
+type RequestMemo struct {
 	mu         sync.Mutex
 	generation uint64
 	digests    map[string]string
@@ -17,19 +16,13 @@ type requestMemo struct {
 	requests   map[string]Request
 }
 
-// EnsureRequestMemo attaches shared request-index memory to this process's
-// snapshot. Snapshots copied from it share the memo; a new generation resets
-// its entries. Call this on the snapshot a long-running reader retains.
-func (s *Snapshot) EnsureRequestMemo() {
-	if s.requestMemo == nil {
-		s.requestMemo = &requestMemo{digests: map[string]string{}}
-	}
-}
+// NewRequestMemo creates a reader-owned empty cache. A changed generation
+// clears all of its entries before the next projection.
+func NewRequestMemo() *RequestMemo { return &RequestMemo{digests: map[string]string{}} }
 
 // requestIndexFor builds the clock-independent index once per generation.
-// Every request project uses it; copy-on-write maps are read-only in views.
-func (s Snapshot) requestIndexFor() requestIndex {
-	m := s.requestMemo
+// The caller's copy owns its projection-time helper memos.
+func (s Snapshot) requestIndexFor(m *RequestMemo) requestIndex {
 	if m == nil {
 		return newRequestIndex(s)
 	}
@@ -48,7 +41,10 @@ func (s Snapshot) requestIndexFor() requestIndex {
 	return out
 }
 
-func (m *requestMemo) reset(generation uint64) {
+func (m *RequestMemo) reset(generation uint64) {
+	if m == nil {
+		return
+	}
 	if m.generation != generation {
 		m.generation = generation
 		m.digests = map[string]string{}
@@ -57,9 +53,9 @@ func (m *requestMemo) reset(generation uint64) {
 	}
 }
 
-func (m *requestMemo) request(x requestIndex, key string, now time.Time) Request {
+func (m *RequestMemo) request(x requestIndex, key string, now time.Time) Request {
 	if m == nil {
-		return x.requestUncached(key, now)
+		return x.request(key, nil, now)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -70,9 +66,8 @@ func (m *requestMemo) request(x requestIndex, key string, now time.Time) Request
 	r, ok := m.requests[key]
 	if !ok {
 		// The outer request lock owns this cached computation. The inner
-		// digest memo is shared too, and must not reacquire it.
-		x.s.requestMemo = nil
-		r = x.requestUncached(key, now)
+		// digest memo is shared too, so x does not reacquire it.
+		r = x.request(key, nil, now)
 		m.requests[key] = r
 	}
 	r.Age = requestAge(r.Message, now)
@@ -90,7 +85,7 @@ func requestAge(m Message, now time.Time) string {
 	return RequestUndated
 }
 
-func (m *requestMemo) digest(generation uint64, key string, compute func() string) string {
+func (m *RequestMemo) digest(generation uint64, key string, compute func() string) string {
 	if m == nil {
 		return compute()
 	}
