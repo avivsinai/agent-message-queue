@@ -46,8 +46,11 @@ type pageInboxItem struct {
 	ID, Prefix, Title, Summary string
 	Kind, From                 string
 	Age, AgeAt                 string
-	ReplyBy, ReplyByAt         string
-	Overdue, Blocking          bool
+	// Unconfirmed marks an unconfirmed prompt item: its age is not proof
+	// the prompt closed, and the meta line says "not confirmed".
+	Unconfirmed        bool
+	ReplyBy, ReplyByAt string
+	Overdue, Blocking  bool
 	// Link is the URL the owner acts through (a pull request's web page);
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
@@ -155,6 +158,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if !it.Since.IsZero() {
 		pi.Age, pi.AgeAt = age(now.Sub(it.Since))+" ago", it.Since.Format(time.RFC3339)
 	}
+	pi.Unconfirmed = it.Kind == "prompt" && !it.Blocking
 	if it.ReplyBy != nil {
 		pi.ReplyBy, pi.ReplyByAt = it.ReplyBy.Local().Format("Jan 2, 15:04 MST"), it.ReplyBy.Format(time.RFC3339)
 		pi.Overdue = it.ReplyBy.Before(now)

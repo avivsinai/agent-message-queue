@@ -3,9 +3,11 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -164,4 +166,40 @@ func acknowledgeClaudeNativeHook(dirfd int, dir *wakeAgentDir, input wakeDialogH
 	}
 	marker := wakeDialogMarker{SessionID: binding.SessionID, Cwd: binding.Cwd, Launch: &binding.Launch}
 	_ = acknowledgeClaudeNativeStartup(dirfd, dir, marker, input)
+}
+
+func decodeClaudeNativeMetadata(raw []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("native metadata has trailing content")
+	}
+	return nil
+}
+
+// claudeNativeReadyCloses reports whether the ready file (the native
+// startup acknowledgement acknowledgeClaudeNativeStartup wrote for this
+// session and launch) matches session and launch. One proof, two callers:
+// the wake's notifier (claudeNativeNotifier.ready) treats a non-matching
+// ready file as unavailable and keeps its hold; doctor reads a match as the
+// marker's close, read-only. A file that cannot be read or decoded proves
+// nothing.
+func claudeNativeReadyCloses(dir *wakeAgentDir, session string, launchHolder launch.HolderIdentity) bool {
+	var proof bool
+	_ = dir.withFD(func(fd int) error {
+		data, _, exists, err := readWakeRepairMetadataAt(fd, claudeNativeReadyName, "native startup acknowledgement", filepath.Join(dir.path, claudeNativeReadyName), claudeNativeMetadataLimit)
+		if err != nil || !exists {
+			return nil
+		}
+		var ready claudeNativeReady
+		if decodeClaudeNativeMetadata(data, &ready) != nil {
+			return nil
+		}
+		proof = ready.Schema == 1 && ready.SessionID == session && ready.Launch == launchHolder
+		return nil
+	})
+	return proof
 }
