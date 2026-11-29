@@ -335,3 +335,242 @@ func TestHgwzPiTerminalPathWritesOncePerCohortWithReason(t *testing.T) {
 		t.Fatalf("F2 regression: pi terminal path repeated same cohort: %q", got)
 	}
 }
+
+// Bead hgwz, review round 1 Finding 1 (R6, R8, R9): ONE process-liveness
+// predicate decides whether pi exited. With the bridge's named process alive,
+// missing/mismatched owner proof, a withdrawn ask, and a clean bridge shutdown
+// inside the heartbeat bound hold (never pi_exited). Clean shutdown past the
+// heartbeat bound takes the terminal path once per cohort as bridge_unloaded.
+func TestHgwzDecisionProcessAlivePredicateAndShutdownBound(t *testing.T) {
+	liveRec := wakePiBridgeLiveness{PID: 4242, Generation: "g1", Surface: "tui", Doorbell: true, BridgeRevision: 9, State: piBridgeLivenessLive}
+	cases := []struct {
+		name       string
+		facts      piBridgeFacts
+		wantAction piBridgeAction
+		wantBranch string
+	}{
+		{
+			name: "missing owner proof with live bridge holds",
+			facts: piBridgeFacts{
+				Liveness:      liveRec,
+				ProcessStatus: piBridgeProcessAlive,
+				OwnerProofErr: errors.New("no wake owner"),
+			},
+			wantAction: piBridgeActionUncertainHold,
+			wantBranch: "owner_proof_failed",
+		},
+		{
+			name: "withdrawn ask with live process holds even with running turn",
+			facts: piBridgeFacts{
+				Liveness:      liveRec,
+				CohortAsk:     &piBridgeAskSnapshot{AttemptID: "doorbell-a", Req: wakePiBridgeRequest{PID: 4242, Generation: "g1"}, Decision: "withdrawn", DecisionExists: true},
+				ProcessStatus: piBridgeProcessAlive,
+				OwnerProofErr: errors.New("no wake owner"),
+				RunningTurn:   true,
+			},
+			wantAction: piBridgeActionUncertainHold,
+			wantBranch: "ask_withdrawn_pi_alive",
+		},
+		{
+			name: "clean shutdown with alive process holds inside heartbeat bound",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "g1", State: piBridgeLivenessShutdown, Age: wakePiBridgeHeartbeatMaxAge},
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionUncertainHold,
+			wantBranch: "bridge_shutdown",
+		},
+		{
+			name: "clean shutdown with alive process takes terminal bridge_unloaded past bound",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "g1", State: piBridgeLivenessShutdown, Age: wakePiBridgeHeartbeatMaxAge + time.Second},
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionTerminalAllowed,
+			wantBranch: "bridge_unloaded",
+		},
+		{
+			name: "exited process on pi seat logs pi_exited",
+			facts: piBridgeFacts{
+				SeatIsPi:      true,
+				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "g1", State: piBridgeLivenessShutdown, Age: time.Second},
+				ProcessStatus: piBridgeProcessExited,
+			},
+			wantAction: piBridgeActionTerminalAllowed,
+			wantBranch: "pi_exited",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decidePiBridge(tc.facts)
+			if got.action != tc.wantAction || got.branch != tc.wantBranch {
+				t.Fatalf("decidePiBridge = (%v, %q), want (%v, %q)", got.action, got.branch, tc.wantAction, tc.wantBranch)
+			}
+		})
+	}
+}
+
+// Bead hgwz, review round 1 Finding 2 (R7): a bridge record whose named
+// process is not running is history; non-pi harnesses return NotApplicable and
+// type normally as on main, while a pi-named seat falls back with pi_exited.
+func TestHgwzDecisionExitedBridgeIsHistoryForOtherHarnesses(t *testing.T) {
+	cases := []struct {
+		name       string
+		facts      piBridgeFacts
+		wantAction piBridgeAction
+		wantBranch string
+	}{
+		{
+			name: "non-pi seat ignores exited shutdown bridge record",
+			facts: piBridgeFacts{
+				SeatIsPi:      false,
+				Liveness:      wakePiBridgeLiveness{PID: 4243, Generation: "prior", State: piBridgeLivenessShutdown, Age: time.Hour},
+				ProcessStatus: piBridgeProcessExited,
+			},
+			wantAction: piBridgeActionNotApplicable,
+		},
+		{
+			name: "non-pi seat ignores exited stale bridge record",
+			facts: piBridgeFacts{
+				SeatIsPi:      false,
+				Liveness:      wakePiBridgeLiveness{PID: 4243, Generation: "prior", State: piBridgeLivenessStale, Age: time.Hour},
+				ProcessStatus: piBridgeProcessExited,
+			},
+			wantAction: piBridgeActionNotApplicable,
+		},
+		{
+			name: "non-pi seat ignores exited withdrawn ask",
+			facts: piBridgeFacts{
+				SeatIsPi:      false,
+				Liveness:      wakePiBridgeLiveness{State: piBridgeLivenessAbsent},
+				CohortAsk:     &piBridgeAskSnapshot{AttemptID: "doorbell-a", Req: wakePiBridgeRequest{PID: 4243}, Decision: "withdrawn", DecisionExists: true},
+				ProcessStatus: piBridgeProcessExited,
+			},
+			wantAction: piBridgeActionNotApplicable,
+		},
+		{
+			name: "pi seat with exited bridge takes pi_exited terminal path",
+			facts: piBridgeFacts{
+				SeatIsPi:      true,
+				Liveness:      wakePiBridgeLiveness{PID: 4243, Generation: "prior", State: piBridgeLivenessShutdown, Age: time.Hour},
+				ProcessStatus: piBridgeProcessExited,
+			},
+			wantAction: piBridgeActionTerminalAllowed,
+			wantBranch: "pi_exited",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decidePiBridge(tc.facts)
+			if got.action != tc.wantAction || got.branch != tc.wantBranch {
+				t.Fatalf("decidePiBridge = (%v, %q), want (%v, %q)", got.action, got.branch, tc.wantAction, tc.wantBranch)
+			}
+		})
+	}
+}
+
+// Bead hgwz, review round 1 Finding 3 (R10): when bridge.liveness vanishes
+// while the process named in the ask file is still alive, both the wake and
+// inspectWakeHolds call decidePiBridge over the same on-disk facts and report
+// the same hold.
+func TestHgwzDecisionLostHeartbeatRemainsVisibleToInspection(t *testing.T) {
+	cases := []struct {
+		name       string
+		facts      piBridgeFacts
+		wantAction piBridgeAction
+		wantBranch string
+	}{
+		{
+			name: "absent heartbeat with withdrawn ask of alive process holds",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{State: piBridgeLivenessAbsent},
+				CohortAsk:     &piBridgeAskSnapshot{AttemptID: "doorbell-a", Req: wakePiBridgeRequest{PID: 4242, Generation: "g1"}, Decision: "withdrawn", DecisionExists: true},
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionUncertainHold,
+			wantBranch: "ask_withdrawn_pi_alive",
+		},
+		{
+			name: "absent heartbeat with alive process from prior cohort ask holds",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{State: piBridgeLivenessAbsent},
+				AnyAsk:        &piBridgeAskSnapshot{AttemptID: "doorbell-old", Req: wakePiBridgeRequest{PID: 4242, Generation: "g1"}},
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionUncertainHold,
+			wantBranch: "bridge_absent",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decidePiBridge(tc.facts)
+			if got.action != tc.wantAction || got.branch != tc.wantBranch {
+				t.Fatalf("decidePiBridge = (%v, %q), want (%v, %q)", got.action, got.branch, tc.wantAction, tc.wantBranch)
+			}
+		})
+	}
+}
+
+// Bead hgwz, review round 1 Finding 4 (R11): a claim belongs to one process
+// identity and one generation. A verified live heartbeat with a newer
+// generation supersedes an older claim at once; same-generation claims stay
+// protected and unverified heartbeats never supersede.
+func TestHgwzDecisionNewerGenerationSupersedesClaim(t *testing.T) {
+	claim := &piBridgeAskSnapshot{
+		AttemptID:      "doorbell-a",
+		Req:            wakePiBridgeRequest{PID: 4242, Generation: "gen-1"},
+		Decision:       "claimed",
+		DecisionExists: true,
+	}
+	cases := []struct {
+		name       string
+		facts      piBridgeFacts
+		wantAction piBridgeAction
+	}{
+		{
+			name: "same generation stays protected",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "gen-1", Surface: "tui", Doorbell: true, State: piBridgeLivenessLive},
+				CohortAsk:     claim,
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionPresentClaim,
+		},
+		{
+			name: "verified newer generation supersedes claim at once",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "gen-2", Surface: "tui", Doorbell: true, State: piBridgeLivenessLive},
+				CohortAsk:     claim,
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionSupersedeClaim,
+		},
+		{
+			name: "unverified newer generation does not supersede claim",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "gen-2", Surface: "tui", Doorbell: true, State: piBridgeLivenessLive},
+				CohortAsk:     claim,
+				ProcessStatus: piBridgeProcessAlive,
+				OwnerProofErr: errors.New("owner mismatch"),
+			},
+			wantAction: piBridgeActionPresentClaim,
+		},
+		{
+			name: "verified replacement pid supersedes claim at once",
+			facts: piBridgeFacts{
+				Liveness:      wakePiBridgeLiveness{PID: 4244, Generation: "gen-1", Surface: "tui", Doorbell: true, State: piBridgeLivenessLive},
+				CohortAsk:     claim,
+				ProcessStatus: piBridgeProcessAlive,
+			},
+			wantAction: piBridgeActionSupersedeClaim,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decidePiBridge(tc.facts)
+			if got.action != tc.wantAction {
+				t.Fatalf("decidePiBridge = %v, want %v", got.action, tc.wantAction)
+			}
+		})
+	}
+}

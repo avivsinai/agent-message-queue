@@ -2,12 +2,16 @@
 // (integrations/pi/amq-bridge.ts, revision 9) serves the doorbell exchange.
 // A seat with a live bridge is never typed into: idle or busy, the bridge
 // claims the doorbell for its generation and hands it to pi with followUp
-// delivery (R1). When bridge state is uncertain while the pi process is alive,
-// the wake holds input and exposes the hold through inspectWakeHolds (R2).
-// Only a pi-family seat with no bridge loaded or whose pi process has exited
-// reaches the terminal path, once per cohort and with a named bypass reason
-// in both the wake log and attempt ledger (R3, R4). See
-// docs/pi-bridge-protocol.md and docs/wake-doorbell-acknowledgement.md.
+// delivery (R1). One predicate (inspectPiBridgeProcessAlive) decides whether
+// the bridge's named process is running and therefore whether the mailbox is
+// a live pi seat (R6, R7). One pure decision function (decidePiBridge) drives
+// both the wake's delivery path and inspectWakeHolds over the same on-disk
+// facts (R10): uncertain states, withdrawn asks, and missing/mismatched owner
+// proof with the process alive hold with zero terminal writes (R2, R9); clean
+// bridge shutdown with the process alive waits one heartbeat bound then takes
+// the terminal path once per cohort with reason bridge_unloaded (R8, R3, R4);
+// a verified live newer generation supersedes older claims at once (R11).
+// See docs/pi-bridge-protocol.md and docs/wake-doorbell-acknowledgement.md.
 package cli
 
 import (
@@ -34,7 +38,8 @@ const wakePiBridgeProtocol = "amq:pi-bridge:v1"
 
 const (
 	// The bridge replaces bridge.liveness every 2 seconds; 5 seconds of age
-	// is the adapter's staleness bound, and the wake uses the same.
+	// is the adapter's staleness bound, and the wake uses the same bound for
+	// both heartbeat staleness and clean-shutdown reload wait (R8).
 	wakePiBridgeHeartbeatMaxAge = 5 * time.Second
 	// After the decision deadline the wake may withdraw an unanswered ask.
 	wakePiBridgeDecisionDeadline = 2 * time.Second
@@ -56,12 +61,8 @@ const (
 	wakePiBridgeUncertainCause = "the pi bridge does not answer; mail waits until its turn ends or the seat restarts"
 )
 
-// errWakePiOwnerExited lets unit tests distinguish a dead pi owner process
-// from a missing/failed owner proof while pi is still alive.
-var errWakePiOwnerExited = errors.New("wake owner pid exited")
-
 // wakePiBridgeLivenessState classifies bridge.liveness on disk so the wake can
-// tell "no bridge loaded" (R3) from "uncertain/stale bridge" (R2).
+// tell "no bridge loaded" (R3) from "clean shutdown" (R8) and "uncertain" (R2).
 type wakePiBridgeLivenessState string
 
 const (
@@ -85,6 +86,252 @@ type wakePiBridgeLiveness struct {
 	Detail         string
 }
 
+// piBridgeProcessID names the process a bridge record or doorbell ask belongs to.
+type piBridgeProcessID struct {
+	PID          int
+	ProcessStart string
+	BootID       string
+}
+
+// piBridgeProcessStatus is the single classification of whether a bridge's
+// named process is running (R6, R7).
+type piBridgeProcessStatus uint8
+
+const (
+	piBridgeProcessUnknown piBridgeProcessStatus = iota // no bridge pid recorded
+	piBridgeProcessAlive                                // process is running (or cannot be proven gone)
+	piBridgeProcessExited                               // process is proven not running or replaced
+)
+
+// inspectPiBridgeProcessAlive is the ONE predicate for "is pi alive here" (R6).
+// Nothing else proves pi exited: not a withdrawn ask, not a missing owner proof,
+// not live=false, not an old heartbeat. Only this predicate produces
+// piBridgeProcessExited (and therefore pi_exited).
+func inspectPiBridgeProcessAlive(proc piBridgeProcessID) (piBridgeProcessStatus, string) {
+	if proc.PID <= 0 {
+		return piBridgeProcessUnknown, "no bridge pid"
+	}
+	info := inspectWakeProcess(proc.PID)
+	if info.InspectError != nil {
+		return piBridgeProcessAlive, fmt.Sprintf("bridge pid %d inspect uncertain (%v)", proc.PID, info.InspectError)
+	}
+	if !info.Running {
+		return piBridgeProcessExited, fmt.Sprintf("bridge pid %d exited", proc.PID)
+	}
+	if proc.BootID != "" && info.BootID != "" && launch.CompareBootID(proc.BootID, info.BootID) == launch.BootIDMismatch {
+		return piBridgeProcessExited, fmt.Sprintf("bridge pid %d from prior boot", proc.PID)
+	}
+	if proc.ProcessStart != "" && info.StartToken != "" && info.StartToken != proc.ProcessStart {
+		return piBridgeProcessExited, fmt.Sprintf("bridge pid %d start identity changed", proc.PID)
+	}
+	return piBridgeProcessAlive, fmt.Sprintf("bridge pid %d alive", proc.PID)
+}
+
+// piBridgeOwnerProofCheck verifies that a live bridge pid is the wake's live
+// owner process. Shared by the wake and inspectWakeHolds (R10).
+func piBridgeOwnerProofCheck(pid int, owner *wakeOwner) error {
+	if owner == nil {
+		return fmt.Errorf("no wake owner")
+	}
+	if pid != owner.PID {
+		return fmt.Errorf("bridge pid %d is not the wake owner pid %d", pid, owner.PID)
+	}
+	info := inspectWakeProcess(owner.PID)
+	if info.InspectError != nil {
+		return fmt.Errorf("wake owner pid %d unverified: %v", owner.PID, info.InspectError)
+	}
+	if !info.Running {
+		return fmt.Errorf("wake owner pid %d is not running", owner.PID)
+	}
+	if owner.BootID != "" && info.BootID != "" && launch.CompareBootID(owner.BootID, info.BootID) == launch.BootIDMismatch {
+		return fmt.Errorf("wake owner pid %d is from a prior boot", owner.PID)
+	}
+	if owner.ProcessStart != "" && info.StartToken != "" && info.StartToken != owner.ProcessStart {
+		return fmt.Errorf("wake owner pid %d start identity changed", owner.PID)
+	}
+	return nil
+}
+
+// piBridgeAskSnapshot is the on-disk state of one doorbell attempt file group.
+type piBridgeAskSnapshot struct {
+	AttemptID      string
+	Req            wakePiBridgeRequest
+	ModTime        time.Time
+	Expired        bool
+	ClaimLost      bool
+	Decision       string
+	DecisionReason string
+	DecisionExists bool
+	HasResult      bool
+}
+
+// piBridgeFacts is the single set of on-disk inputs evaluated by decidePiBridge
+// for both the wake's delivery path and inspectWakeHolds (R10).
+type piBridgeFacts struct {
+	SeatIsPi      bool
+	Liveness      wakePiBridgeLiveness
+	CohortAsk     *piBridgeAskSnapshot
+	AnyAsk        *piBridgeAskSnapshot
+	Process       piBridgeProcessID
+	ProcessStatus piBridgeProcessStatus
+	ProcessDetail string
+	OwnerProofErr error
+	RunningTurn   bool
+	StaleReleased bool
+}
+
+// piBridgeAction is the pure decision returned by decidePiBridge.
+type piBridgeAction uint8
+
+const (
+	piBridgeActionNotApplicable   piBridgeAction = iota // non-pi seat, no live pi process
+	piBridgeActionPublishAsk                            // verified live bridge ready for a new ask
+	piBridgeActionWaitAsk                               // undecided ask within deadline
+	piBridgeActionWithdrawAsk                           // undecided ask past deadline
+	piBridgeActionPresentClaim                          // live claim for current generation & process
+	piBridgeActionSupersedeClaim                        // R11: verified newer generation supersedes older attempt
+	piBridgeActionRetireLostClaim                       // claimed ask lost (past 10m ask hold or stale past 10s)
+	piBridgeActionBusyHold                              // healthy busy hold (queued doorbell or running turn)
+	piBridgeActionUncertainHold                         // R2/R8/R9: uncertain hold with zero typing
+	piBridgeActionTerminalAllowed                       // R3/R4/R8: terminal path once per cohort with bypass reason
+)
+
+// piBridgeDecision is the output of decidePiBridge.
+type piBridgeDecision struct {
+	action   piBridgeAction
+	branch   string
+	fullLine bool
+	detail   string
+}
+
+// decidePiBridge is the single pure decision function called by both the wake's
+// delivery path and inspectWakeHolds over the same on-disk piBridgeFacts (R10).
+func decidePiBridge(f piBridgeFacts) piBridgeDecision {
+	liveFresh := f.Liveness.State == piBridgeLivenessLive
+	liveVerified := liveFresh && f.OwnerProofErr == nil
+
+	var active *piBridgeAskSnapshot
+	if f.CohortAsk != nil && !f.CohortAsk.HasResult {
+		active = f.CohortAsk
+	}
+
+	if active != nil {
+		if !active.DecisionExists {
+			if !active.Expired {
+				return piBridgeDecision{action: piBridgeActionWaitAsk}
+			}
+			return piBridgeDecision{action: piBridgeActionWithdrawAsk}
+		}
+		if active.Decision == "" {
+			if f.ProcessStatus == piBridgeProcessExited {
+				return decidePiBridgeExited(f.SeatIsPi)
+			}
+			return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "unreadable_decision"}
+		}
+		switch active.Decision {
+		case "claimed":
+			// R11: a claim belongs to one process identity and one generation.
+			// A verified live heartbeat with a newer generation or process
+			// supersedes the older claim at once.
+			if liveVerified && piBridgeClaimSuperseded(active.Req, f.Liveness) {
+				return piBridgeDecision{action: piBridgeActionSupersedeClaim}
+			}
+			if active.ClaimLost || f.StaleReleased {
+				return piBridgeDecision{action: piBridgeActionRetireLostClaim}
+			}
+			return piBridgeDecision{action: piBridgeActionPresentClaim}
+		case "refused", "failed":
+			if f.ProcessStatus == piBridgeProcessExited {
+				return decidePiBridgeExited(f.SeatIsPi)
+			}
+			if liveVerified && piBridgeClaimSuperseded(active.Req, f.Liveness) {
+				return piBridgeDecision{action: piBridgeActionSupersedeClaim}
+			}
+			if strings.Contains(strings.ToLower(active.DecisionReason), "already queued") {
+				return piBridgeDecision{action: piBridgeActionBusyHold, detail: "pi bridge already has a queued doorbell"}
+			}
+			if f.RunningTurn {
+				return piBridgeDecision{action: piBridgeActionBusyHold, detail: "pi's doorbell turn is still running"}
+			}
+			if f.Liveness.State == piBridgeLivenessShutdown && f.Liveness.Age > wakePiBridgeHeartbeatMaxAge {
+				return piBridgeDecision{action: piBridgeActionTerminalAllowed, branch: "bridge_unloaded", fullLine: true}
+			}
+			return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "bridge_" + active.Decision}
+		case "withdrawn":
+			if f.ProcessStatus == piBridgeProcessExited {
+				return decidePiBridgeExited(f.SeatIsPi)
+			}
+			if liveVerified && piBridgeClaimSuperseded(active.Req, f.Liveness) {
+				return piBridgeDecision{action: piBridgeActionSupersedeClaim}
+			}
+			if f.Liveness.State == piBridgeLivenessShutdown && f.Liveness.Age > wakePiBridgeHeartbeatMaxAge {
+				return piBridgeDecision{action: piBridgeActionTerminalAllowed, branch: "bridge_unloaded", fullLine: true}
+			}
+			return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "ask_withdrawn_pi_alive"}
+		default:
+			return piBridgeDecision{action: piBridgeActionWaitAsk}
+		}
+	}
+
+	switch f.ProcessStatus {
+	case piBridgeProcessUnknown:
+		if f.Liveness.State == piBridgeLivenessUnreadable {
+			return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "bridge_unreadable"}
+		}
+		if !f.SeatIsPi {
+			return piBridgeDecision{action: piBridgeActionNotApplicable}
+		}
+		return piBridgeDecision{action: piBridgeActionTerminalAllowed, branch: "no_bridge"}
+	case piBridgeProcessExited:
+		// R7: a bridge record whose process is not running is history.
+		return decidePiBridgeExited(f.SeatIsPi)
+	default: // piBridgeProcessAlive
+		switch f.Liveness.State {
+		case piBridgeLivenessLive:
+			if f.OwnerProofErr != nil {
+				return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "owner_proof_failed"}
+			}
+			return piBridgeDecision{action: piBridgeActionPublishAsk}
+		case piBridgeLivenessShutdown:
+			// R8: clean bridge shutdown with the process alive waits one
+			// heartbeat bound for a reload, then takes the terminal path once
+			// per cohort with bypass reason bridge_unloaded.
+			if f.Liveness.Age > wakePiBridgeHeartbeatMaxAge {
+				return piBridgeDecision{action: piBridgeActionTerminalAllowed, branch: "bridge_unloaded", fullLine: true}
+			}
+			return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "bridge_shutdown"}
+		default: // absent (after ask), stale, unreadable, incompatible
+			return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "bridge_" + string(f.Liveness.State)}
+		}
+	}
+}
+
+func decidePiBridgeExited(seatIsPi bool) piBridgeDecision {
+	if !seatIsPi {
+		return piBridgeDecision{action: piBridgeActionNotApplicable}
+	}
+	return piBridgeDecision{action: piBridgeActionTerminalAllowed, branch: "pi_exited", fullLine: true}
+}
+
+func piBridgeClaimSuperseded(req wakePiBridgeRequest, live wakePiBridgeLiveness) bool {
+	if live.Generation == "" || live.PID <= 0 {
+		return false
+	}
+	if req.PID > 0 && req.PID != live.PID {
+		return true
+	}
+	if req.Generation != "" && req.Generation != live.Generation {
+		return true
+	}
+	if req.ProcessStart != "" {
+		info := inspectWakeProcess(live.PID)
+		if info.InspectError == nil && info.Running && info.StartToken != "" && info.StartToken != req.ProcessStart {
+			return true
+		}
+	}
+	return false
+}
+
 // wakePiBridgeOutcome is the named decision of one pi-bridge doorbell pass.
 // There is no silent zero-value fall-through to terminal typing (R4).
 type wakePiBridgeOutcome uint8
@@ -94,8 +341,8 @@ const (
 	wakePiBridgeAskOpen                                    // ask published or awaiting bridge decision
 	wakePiBridgePresented                                  // bridge claimed the doorbell
 	wakePiBridgeBusyHold                                   // bridge live with queued or running doorbell
-	wakePiBridgeUncertainHold                              // R2: bridge uncertain or older busy bridge while pi is alive
-	wakePiBridgeTerminalAllowed                            // R3: no bridge loaded or pi exited; terminal write carries reason
+	wakePiBridgeUncertainHold                              // R2/R8/R9: uncertain hold with zero typing
+	wakePiBridgeTerminalAllowed                            // R3/R8: no bridge, bridge_unloaded, or pi_exited; carries reason
 	wakePiBridgeError                                      // dispatch refusal or fatal error
 )
 
@@ -112,26 +359,9 @@ type wakePiBridgeDoorbellResult struct {
 	attemptID string
 }
 
-// hasPiBridgeEvidence reports whether this mailbox has a pi bridge (on disk,
-// previously seen live in this wake, or via test seam), regardless of what
-// --harness says (a renamed pi build can run with --harness other).
-func hasPiBridgeEvidence(cfg *wakeConfig) bool {
-	if cfg == nil {
-		return false
-	}
-	if cfg.piBridgeEverLive || cfg.piBridgeLivenessRead != nil {
-		return true
-	}
-	path := filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "bridge.liveness")
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	return false
-}
-
-// isPiNamedSeat reports whether the seat is explicitly named as pi (used only
-// when no bridge exists on disk so R3/R4 apply to bridgeless pi seats without
-// touching non-pi harnesses per R5).
+// isPiNamedSeat reports whether the seat is explicitly named as pi (used when
+// no live bridge process runs so R3/R4 apply to bridgeless or exited pi seats
+// without touching non-pi harnesses per R5/R7).
 func isPiNamedSeat(cfg *wakeConfig) bool {
 	if cfg == nil {
 		return false
@@ -139,13 +369,15 @@ func isPiNamedSeat(cfg *wakeConfig) bool {
 	if cfg.harness != "" {
 		return cfg.harness == harness.Pi
 	}
-	if identity, err := agentidentity.Read(cfg.root, cfg.me); err == nil && identity.Harness == harness.Pi {
-		return true
-	}
-	return false
+	return isPiIdentitySeat(cfg.root, cfg.me)
 }
 
-// piBridgeReadLiveness inspects bridge.liveness through the test seam when
+func isPiIdentitySeat(root, me string) bool {
+	identity, err := agentidentity.Read(root, me)
+	return err == nil && identity.Harness == harness.Pi
+}
+
+// piBridgeInspectLiveness reads bridge.liveness through the test seam when
 // present, else from disk, always returning a classified liveness state.
 func (cfg *wakeConfig) piBridgeInspectLiveness(now time.Time) wakePiBridgeLiveness {
 	if cfg.piBridgeLivenessRead != nil {
@@ -159,60 +391,9 @@ func (cfg *wakeConfig) piBridgeInspectLiveness(now time.Time) wakePiBridgeLivene
 		if live.State != "" {
 			return live
 		}
-		if cfg.piBridgeEverLive {
-			return wakePiBridgeLiveness{State: piBridgeLivenessStale, Detail: "heartbeat stale"}
-		}
 		return wakePiBridgeLiveness{State: piBridgeLivenessAbsent, Detail: "bridge.liveness absent"}
 	}
 	return inspectWakePiBridgeLiveness(cfg.root, cfg.me, now)
-}
-
-func (cfg *wakeConfig) piBridgeOwnerProofFor(pid int) error {
-	if cfg.piBridgeOwnerProof != nil {
-		return cfg.piBridgeOwnerProof(pid)
-	}
-	owner := cfg.wakeOwner
-	if owner == nil {
-		return fmt.Errorf("no wake owner")
-	}
-	if pid != owner.PID {
-		return fmt.Errorf("bridge pid %d is not the wake owner pid %d", pid, owner.PID)
-	}
-	holder := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
-	if state, why := launch.InspectHolder(holder); state != launch.LeaseValid {
-		return fmt.Errorf("wake owner pid %d is no longer that process: %s", owner.PID, why)
-	}
-	return nil
-}
-
-// piBridgeOwnerAlive reports whether the seat's pi process is still alive (or
-// cannot be proven exited — fail-closed for R2).
-func (cfg *wakeConfig) piBridgeOwnerAlive() (bool, string) {
-	owner := cfg.wakeOwner
-	if owner == nil {
-		return false, "no wake owner"
-	}
-	if cfg.piBridgeOwnerProof != nil {
-		err := cfg.piBridgeOwnerProof(owner.PID)
-		if err == nil {
-			return true, fmt.Sprintf("owner pid %d alive", owner.PID)
-		}
-		if errors.Is(err, errWakePiOwnerExited) || strings.Contains(strings.ToLower(err.Error()), "exited") {
-			return false, err.Error()
-		}
-		// Proof failure while process absence is unproven: fail closed (alive/uncertain).
-		return true, fmt.Sprintf("owner proof failed (%v)", err)
-	}
-	holder := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
-	state, why := launch.InspectHolder(holder)
-	switch state {
-	case launch.LeaseValid:
-		return true, fmt.Sprintf("owner pid %d alive", owner.PID)
-	case launch.LeaseStale:
-		return false, fmt.Sprintf("owner pid %d exited (%s)", owner.PID, why)
-	default:
-		return true, fmt.Sprintf("owner pid %d uncertain (%s)", owner.PID, why)
-	}
 }
 
 func formatPiBridgeHeartbeatAge(live wakePiBridgeLiveness) string {
@@ -300,6 +481,174 @@ func readWakePiBridgeLiveness(root string, me string, now time.Time) (wakePiBrid
 	return live, true
 }
 
+// readPiBridgeFacts collects the single on-disk snapshot consumed by
+// decidePiBridge for both the wake and inspectWakeHolds (R10).
+func readPiBridgeFacts(
+	root, me string,
+	seatIsPi bool,
+	cohortPrefix string,
+	liveOverride *wakePiBridgeLiveness,
+	owner *wakeOwner,
+	ownerProof func(int) error,
+	staleReleased bool,
+	now time.Time,
+) piBridgeFacts {
+	var live wakePiBridgeLiveness
+	if liveOverride != nil {
+		live = *liveOverride
+	} else {
+		live = inspectWakePiBridgeLiveness(root, me, now)
+	}
+	doorbellDir := filepath.Join(fsq.AgentBase(root, me), "extensions", "pi-bridge", "doorbell")
+	cohortAsk, anyAsk, runningTurn := scanPiBridgeDoorbellDir(doorbellDir, cohortPrefix, live, now)
+
+	proc := resolvePiBridgeProcess(live, cohortAsk, anyAsk, owner)
+	procStatus, procDetail := inspectPiBridgeProcessAlive(proc)
+
+	var proofErr error
+	if live.State == piBridgeLivenessLive {
+		if ownerProof != nil {
+			proofErr = ownerProof(live.PID)
+		} else {
+			proofErr = piBridgeOwnerProofCheck(live.PID, owner)
+		}
+	}
+
+	return piBridgeFacts{
+		SeatIsPi:      seatIsPi,
+		Liveness:      live,
+		CohortAsk:     cohortAsk,
+		AnyAsk:        anyAsk,
+		Process:       proc,
+		ProcessStatus: procStatus,
+		ProcessDetail: procDetail,
+		OwnerProofErr: proofErr,
+		RunningTurn:   runningTurn,
+		StaleReleased: staleReleased,
+	}
+}
+
+func resolvePiBridgeProcess(live wakePiBridgeLiveness, cohortAsk, anyAsk *piBridgeAskSnapshot, owner *wakeOwner) piBridgeProcessID {
+	var proc piBridgeProcessID
+	switch {
+	case live.PID > 0:
+		proc.PID = live.PID
+		if owner != nil && owner.PID == live.PID && owner.ProcessStart != "" {
+			proc.ProcessStart = owner.ProcessStart
+			proc.BootID = owner.BootID
+		} else if cohortAsk != nil && cohortAsk.Req.PID == live.PID && cohortAsk.Req.ProcessStart != "" {
+			proc.ProcessStart = cohortAsk.Req.ProcessStart
+			proc.BootID = cohortAsk.Req.BootID
+		} else if anyAsk != nil && anyAsk.Req.PID == live.PID && anyAsk.Req.ProcessStart != "" {
+			proc.ProcessStart = anyAsk.Req.ProcessStart
+			proc.BootID = anyAsk.Req.BootID
+		}
+	case cohortAsk != nil && cohortAsk.Req.PID > 0:
+		proc = piBridgeProcessID{
+			PID:          cohortAsk.Req.PID,
+			ProcessStart: cohortAsk.Req.ProcessStart,
+			BootID:       cohortAsk.Req.BootID,
+		}
+		if proc.ProcessStart == "" && owner != nil && owner.PID == proc.PID && owner.ProcessStart != "" {
+			proc.ProcessStart = owner.ProcessStart
+			proc.BootID = owner.BootID
+		}
+	case anyAsk != nil && anyAsk.Req.PID > 0:
+		proc = piBridgeProcessID{
+			PID:          anyAsk.Req.PID,
+			ProcessStart: anyAsk.Req.ProcessStart,
+			BootID:       anyAsk.Req.BootID,
+		}
+		if proc.ProcessStart == "" && owner != nil && owner.PID == proc.PID && owner.ProcessStart != "" {
+			proc.ProcessStart = owner.ProcessStart
+			proc.BootID = owner.BootID
+		}
+	}
+	return proc
+}
+
+func scanPiBridgeDoorbellDir(doorbellDir, cohortPrefix string, live wakePiBridgeLiveness, now time.Time) (cohortAsk, anyAsk *piBridgeAskSnapshot, runningTurn bool) {
+	entries, err := os.ReadDir(doorbellDir)
+	if err != nil {
+		return nil, nil, false
+	}
+	var newestCohortID, newestAnyID string
+	var newestCohortMod, newestAnyMod time.Time
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasSuffix(name, ".turn.json") {
+			if live.State == piBridgeLivenessLive && piBridgeTurnMatchesLive(filepath.Join(doorbellDir, name), live, now) {
+				runningTurn = true
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".json") ||
+			strings.HasSuffix(name, ".decision.json") ||
+			strings.HasSuffix(name, ".result.json") ||
+			strings.HasSuffix(name, ".cohort.json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if !wakePiBridgeAttemptShape(id) {
+			continue
+		}
+		var mod time.Time
+		if info, err := entry.Info(); err == nil {
+			mod = info.ModTime()
+		}
+		if id > newestAnyID {
+			newestAnyID = id
+			newestAnyMod = mod
+		}
+		if (cohortPrefix == "" || strings.HasPrefix(id, cohortPrefix)) && id > newestCohortID {
+			newestCohortID = id
+			newestCohortMod = mod
+		}
+	}
+	if newestAnyID != "" {
+		anyAsk = readPiBridgeAskSnapshot(doorbellDir, newestAnyID, newestAnyMod, now)
+	}
+	if newestCohortID == newestAnyID {
+		cohortAsk = anyAsk
+	} else if newestCohortID != "" {
+		cohortAsk = readPiBridgeAskSnapshot(doorbellDir, newestCohortID, newestCohortMod, now)
+	}
+	return cohortAsk, anyAsk, runningTurn
+}
+
+func piBridgeTurnMatchesLive(file string, live wakePiBridgeLiveness, now time.Time) bool {
+	turn, err := readWakePiBridgeTurnFile(file)
+	if err != nil || turn == nil || turn.Phase != "running" {
+		return false
+	}
+	if turn.Generation != live.Generation || turn.PID != live.PID {
+		return false
+	}
+	return now.Before(turn.UpdatedAt.Add(wakePiBridgeAskHold))
+}
+
+func readPiBridgeAskSnapshot(doorbellDir, attemptID string, mod time.Time, now time.Time) *piBridgeAskSnapshot {
+	snap := &piBridgeAskSnapshot{
+		AttemptID: attemptID,
+		ModTime:   mod,
+	}
+	if data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".json")); err == nil {
+		var req wakePiBridgeRequest
+		if json.Unmarshal(data, &req) == nil && req.Protocol == wakePiBridgeProtocol {
+			snap.Req = req
+			if deadline, err := time.Parse(time.RFC3339Nano, req.Deadline); err == nil {
+				snap.Expired = !now.Before(deadline)
+				snap.ClaimLost = now.After(deadline.Add(wakePiBridgeAskHold))
+			}
+		}
+	}
+	snap.Decision, snap.DecisionReason, snap.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
+	if _, err := os.Stat(filepath.Join(doorbellDir, attemptID+".result.json")); err == nil {
+		snap.HasResult = true
+	}
+	return snap
+}
+
 // wakePiBridgeAttemptPrefix is the file-name prefix of one cohort's
 // attempts, so the wake prunes only its own.
 func wakePiBridgeAttemptPrefix(ids []string) string {
@@ -320,6 +669,8 @@ type wakePiBridgeRequest struct {
 	Attempt        string `json:"attempt"`
 	Generation     string `json:"generation"`
 	PID            int    `json:"pid"`
+	ProcessStart   string `json:"process_start,omitempty"`
+	BootID         string `json:"boot_id,omitempty"`
 	Deadline       string `json:"deadline"`
 	BridgeRevision int    `json:"bridge_revision,omitempty"`
 }
@@ -377,10 +728,6 @@ func readWakePiBridgeDecisionState(dir string, attemptID string) (string, string
 	return dec.Decision, dec.Reason, true
 }
 
-// writeWakePiBridgeWithdrawn publishes the wake's decision for one attempt
-// with create-new semantics, and reports whether this call created it: the
-// create result is the only authority to take the terminal path. A decision
-// is never deleted or rewritten.
 // piBridgeWithdrawCreate is the exclusive create of the wake's withdrawn
 // decision; it is a var so a test can race a late bridge claim into the
 // window between the deadline and the create.
@@ -404,30 +751,21 @@ func writeWakePiBridgeWithdrawn(dir string, attemptID string) (bool, error) {
 }
 
 // runPiBridgeDoorbellAttempt is the wake side of the exchange: ONE ask per
-// call, and the call never waits. Every return path carries a named outcome
-// (R4): non-pi seats return wakePiBridgeNotApplicable; a live bridge claims
-// idle or busy (R1); an uncertain bridge while the pi process is alive returns
-// wakePiBridgeUncertainHold (R2); only a pi seat with no bridge loaded or whose
-// pi process has exited returns wakePiBridgeTerminalAllowed with a structured
-// reason naming the branch, heartbeat age, and owner-proof result (R3, R4).
-func (cfg *wakeConfig) runPiBridgeDoorbellAttempt(output wakePayload) wakePiBridgeDoorbellResult {
+// call, and the call never waits. Every decision passes through decidePiBridge
+// over the same on-disk facts inspected by inspectWakeHolds (R6–R11).
+func (cfg *wakeConfig) runPiBridgeDoorbellAttempt(_ wakePayload) wakePiBridgeDoorbellResult {
 	if cfg == nil || cfg.injectVia != "" ||
-		(cfg.injectMode != wakeInjectModeRaw && cfg.injectMode != wakeInjectModePaste) ||
-		(!hasPiBridgeEvidence(cfg) && !isPiNamedSeat(cfg)) {
+		(cfg.injectMode != wakeInjectModeRaw && cfg.injectMode != wakeInjectModePaste) {
 		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeNotApplicable}
 	}
 	now := cfg.wakeDoorbellNow()
 	live := cfg.piBridgeInspectLiveness(now)
-	liveFresh := live.State == piBridgeLivenessLive
-	if liveFresh {
-		cfg.piBridgeEverLive = true
-	}
-	askOpen := wakePiBridgeDoorbellResult{outcome: wakePiBridgeAskOpen}
 	dir := filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge")
+	doorbellDir := filepath.Join(dir, "doorbell")
 	ids := append([]string(nil), cfg.cohortIDs...)
 	sort.Strings(ids)
 	cohortKey := strings.Join(ids, "\x00")
-	doorbellDir := filepath.Join(dir, "doorbell")
+	cohortPrefix := wakePiBridgeAttemptPrefix(ids)
 	if cfg.piBridgeAttemptsProcessed == nil {
 		cfg.piBridgeAttemptsProcessed = map[string]bool{}
 	}
@@ -435,45 +773,126 @@ func (cfg *wakeConfig) runPiBridgeDoorbellAttempt(output wakePayload) wakePiBrid
 		cfg.piBridgeCadenceDone = map[string]bool{}
 	}
 
-	// An issued ask is authoritative whatever the mail and liveness gates
-	// say: reconcile it from disk before any new-ask gate runs.
-	pending, found := newestWakePiBridgeCohortAttempt(doorbellDir, wakePiBridgeAttemptPrefix(ids))
-	if found {
-		return cfg.reconcilePiBridgeAsk(dir, doorbellDir, pending, cohortKey, live, liveFresh, now, output)
+	var liveOverride *wakePiBridgeLiveness
+	if cfg.piBridgeLivenessRead != nil {
+		liveOverride = &live
 	}
 
-	alive, proofDetail := cfg.piBridgeOwnerAlive()
-	if !liveFresh {
-		// R3: no bridge ever loaded on this seat.
-		if live.State == piBridgeLivenessAbsent && !cfg.piBridgeEverLive {
-			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeTerminalAllowed,
-				reason:  formatPiBridgeReason("no_bridge", live, proofDetail),
-			}
+	// Compute claim stale-liveness release only when there is an active claimed
+	// ask for this cohort; otherwise reset the tracker.
+	facts := readPiBridgeFacts(cfg.root, cfg.me, isPiNamedSeat(cfg), cohortPrefix, liveOverride, cfg.wakeOwner, cfg.piBridgeOwnerProof, false, now)
+	if facts.CohortAsk != nil && !facts.CohortAsk.HasResult && facts.CohortAsk.Decision == "claimed" {
+		facts.StaleReleased = !cfg.piBridgeLiveFresh(cohortKey, facts.Liveness.State == piBridgeLivenessLive, now)
+	}
+	dec := decidePiBridge(facts)
+	return cfg.executePiBridgeDecision(dir, doorbellDir, ids, facts, dec, now)
+}
+
+func (cfg *wakeConfig) executePiBridgeDecision(
+	dir, doorbellDir string,
+	ids []string,
+	facts piBridgeFacts,
+	dec piBridgeDecision,
+	now time.Time,
+) wakePiBridgeDoorbellResult {
+	askOpen := wakePiBridgeDoorbellResult{outcome: wakePiBridgeAskOpen}
+	proofDetail := facts.ProcessDetail
+	if facts.OwnerProofErr != nil && dec.branch == "owner_proof_failed" {
+		proofDetail = facts.OwnerProofErr.Error()
+	}
+
+	switch dec.action {
+	case piBridgeActionNotApplicable:
+		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeNotApplicable}
+	case piBridgeActionWaitAsk:
+		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists && facts.CohortAsk.Decision != "" {
+			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
 		}
-		// R3: pi process has exited (replaced by a shell or gone).
-		if !alive && (cfg.wakeOwner != nil || live.State == piBridgeLivenessShutdown) {
-			return wakePiBridgeDoorbellResult{
-				outcome:  wakePiBridgeTerminalAllowed,
-				fullLine: true,
-				reason:   formatPiBridgeReason("pi_exited", live, proofDetail),
-			}
+		return askOpen
+	case piBridgeActionBusyHold:
+		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
+			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
 		}
-		// R2: bridge state is uncertain (stale, unreadable, incompatible, or
-		// shut down mid-reload) while the pi process is alive (or missing owner
-		// proof with a live/stale bridge record present): HOLD, type nothing.
+		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, reason: dec.detail}
+	case piBridgeActionUncertainHold:
+		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
+			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
+		}
 		return wakePiBridgeDoorbellResult{
 			outcome: wakePiBridgeUncertainHold,
-			reason:  formatPiBridgeReason("bridge_"+string(live.State), live, proofDetail),
+			reason:  formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
 		}
-	}
-	if err := cfg.piBridgeOwnerProofFor(live.PID); err != nil {
-		// R2: fresh bridge heartbeat but owner proof failed/missing: HOLD, type nothing.
+	case piBridgeActionTerminalAllowed:
+		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
+			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
+		}
 		return wakePiBridgeDoorbellResult{
-			outcome: wakePiBridgeUncertainHold,
-			reason:  formatPiBridgeReason("owner_proof_failed", live, err.Error()),
+			outcome:  wakePiBridgeTerminalAllowed,
+			fullLine: dec.fullLine,
+			reason:   formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
 		}
+	case piBridgeActionWithdrawAsk:
+		attemptID := facts.CohortAsk.AttemptID
+		created, err := writeWakePiBridgeWithdrawn(dir, attemptID)
+		if err != nil {
+			return askOpen
+		}
+		if created {
+			cfg.piBridgeAttemptsProcessed[attemptID] = true
+			if facts.ProcessStatus == piBridgeProcessExited {
+				return wakePiBridgeDoorbellResult{
+					outcome:  wakePiBridgeTerminalAllowed,
+					fullLine: true,
+					reason:   formatPiBridgeReason("pi_exited", facts.Liveness, facts.ProcessDetail),
+				}
+			}
+			return wakePiBridgeDoorbellResult{
+				outcome: wakePiBridgeUncertainHold,
+				reason:  formatPiBridgeReason("ask_withdrawn_pi_alive", facts.Liveness, facts.ProcessDetail),
+			}
+		}
+		// Lost the exclusive create: re-read the winning decision and re-decide.
+		facts.CohortAsk.Decision, facts.CohortAsk.DecisionReason, facts.CohortAsk.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
+		return cfg.executePiBridgeDecision(dir, doorbellDir, ids, facts, decidePiBridge(facts), now)
+	case piBridgeActionPresentClaim:
+		attemptID := facts.CohortAsk.AttemptID
+		if cfg.piBridgeAttemptsProcessed[attemptID] && cfg.piBridgeCadenceDone[attemptID] {
+			return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, reason: "pi holds the doorbell"}
+		}
+		cfg.piBridgeCadenceDone[attemptID] = true
+		return wakePiBridgeDoorbellResult{outcome: wakePiBridgePresented, attemptID: attemptID}
+	case piBridgeActionSupersedeClaim:
+		// R11: retire the obsolete generation's attempt and ask the verified
+		// live replacement generation at once.
+		removeWakePiBridgeGroup(doorbellDir, facts.CohortAsk.AttemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed)
+		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts.Liveness, now)
+	case piBridgeActionRetireLostClaim:
+		attemptID := facts.CohortAsk.AttemptID
+		// When bridge.liveness is absent and the process is still alive, keep
+		// the ask file on disk so inspectWakeHolds retains the process identity
+		// (R10); otherwise retire the dead claim group.
+		if facts.Liveness.State != piBridgeLivenessAbsent || facts.ProcessStatus != piBridgeProcessAlive {
+			removeWakePiBridgeGroup(doorbellDir, attemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed)
+		}
+		if facts.ProcessStatus == piBridgeProcessAlive {
+			return wakePiBridgeDoorbellResult{
+				outcome: wakePiBridgeUncertainHold,
+				reason:  formatPiBridgeReason("claim_lost_pi_alive", facts.Liveness, facts.ProcessDetail),
+			}
+		}
+		return wakePiBridgeDoorbellResult{
+			outcome: wakePiBridgeBusyHold,
+			reason:  "pi's doorbell claim retired after pi exited",
+		}
+	case piBridgeActionPublishAsk:
+		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts.Liveness, now)
+	default:
+		return askOpen
 	}
+}
+
+func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string, live wakePiBridgeLiveness, now time.Time) wakePiBridgeDoorbellResult {
+	askOpen := wakePiBridgeDoorbellResult{outcome: wakePiBridgeAskOpen}
 	pruneWakePiBridgeAttempts(doorbellDir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, now)
 	attemptID := wakePiBridgeAttemptID(ids, now)
 	// Attribution is established before the ask is observable: a claim and
@@ -501,6 +920,17 @@ func (cfg *wakeConfig) runPiBridgeDoorbellAttempt(output wakePayload) wakePiBrid
 		PID:        live.PID,
 		Deadline:   now.Add(wakePiBridgeDecisionDeadline).UTC().Format(time.RFC3339Nano),
 	}
+	// R10: stamp the bridge's process start identity into the ask file so
+	// both the wake and inspectWakeHolds keep it if bridge.liveness vanishes.
+	if cfg.wakeOwner != nil && cfg.wakeOwner.PID == live.PID && cfg.wakeOwner.ProcessStart != "" {
+		req.ProcessStart = cfg.wakeOwner.ProcessStart
+		req.BootID = cfg.wakeOwner.BootID
+	} else if live.PID > 0 {
+		if info := inspectWakeProcess(live.PID); info.InspectError == nil && info.Running && info.StartToken != "" {
+			req.ProcessStart = info.StartToken
+			req.BootID = info.BootID
+		}
+	}
 	if live.BridgeRevision >= wakePiBridgeBusyRevision {
 		req.BridgeRevision = wakePiBridgeBusyRevision
 	}
@@ -513,124 +943,6 @@ func (cfg *wakeConfig) runPiBridgeDoorbellAttempt(output wakePayload) wakePiBrid
 		return askOpen
 	}
 	return askOpen
-}
-
-// reconcilePiBridgeAsk finishes one issued ask from its on-disk decision:
-// a claim holds until its result lands or the claim is proven lost, a refusal
-// on a live bridge holds (never falling back to terminal typing), an expired
-// silence withdraws and holds while pi is alive (falling back only if pi
-// exited), and an unreadable decision holds with zero typing.
-func (cfg *wakeConfig) reconcilePiBridgeAsk(dir, doorbellDir, pending, cohortKey string, live wakePiBridgeLiveness, liveFresh bool, now time.Time, _ wakePayload) wakePiBridgeDoorbellResult {
-	askOpen := wakePiBridgeDoorbellResult{outcome: wakePiBridgeAskOpen}
-	alive, proofDetail := cfg.piBridgeOwnerAlive()
-	decision, reason, present := readWakePiBridgeDecisionState(doorbellDir, pending)
-	if !present {
-		// The ask is still open. Past the request deadline the exclusive
-		// create of "withdrawn" settles this attempt. If it loses the
-		// race, honor the bridge's decision.
-		if !wakePiBridgeRequestExpired(filepath.Join(doorbellDir, pending+".json"), now) {
-			return askOpen
-		}
-		created, err := writeWakePiBridgeWithdrawn(dir, pending)
-		if created {
-			cfg.piBridgeAttemptsProcessed[pending] = true
-			if alive || cfg.piBridgeTurnHoldsBusy(live, liveFresh, now) {
-				return wakePiBridgeDoorbellResult{
-					outcome: wakePiBridgeUncertainHold,
-					reason:  formatPiBridgeReason("ask_withdrawn_pi_alive", live, proofDetail),
-				}
-			}
-			return wakePiBridgeDoorbellResult{
-				outcome:  wakePiBridgeTerminalAllowed,
-				fullLine: true,
-				reason:   formatPiBridgeReason("ask_withdrawn_pi_exited", live, proofDetail),
-			}
-		}
-		if err != nil {
-			return askOpen
-		}
-		decision, reason = readWakePiBridgeDecision(doorbellDir, pending)
-		present = decision != ""
-	}
-	if !present {
-		// A decision file exists but proves no winner (unreadable,
-		// foreign): type nothing this pass; the decision is never rewritten.
-		cfg.piBridgeAttemptsProcessed[pending] = true
-		return wakePiBridgeDoorbellResult{
-			outcome: wakePiBridgeUncertainHold,
-			reason:  formatPiBridgeReason("unreadable_decision", live, proofDetail),
-		}
-	}
-	switch decision {
-	case "claimed":
-		return cfg.reconcilePiBridgeClaim(doorbellDir, pending, cohortKey, live, liveFresh, alive, proofDetail, now)
-	case "refused", "failed":
-		cfg.piBridgeAttemptsProcessed[pending] = true
-		// R1: rev-9 bridge already has a queued doorbell for this generation,
-		// or pi attests the doorbell's own turn is still running — healthy
-		// quiet hold with zero terminal writes.
-		if strings.Contains(strings.ToLower(reason), "already queued") {
-			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeBusyHold,
-				reason:  "pi bridge already has a queued doorbell",
-			}
-		}
-		if cfg.piBridgeTurnHoldsBusy(live, liveFresh, cfg.wakeDoorbellNow()) {
-			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeBusyHold,
-				reason:  "pi's doorbell turn is still running",
-			}
-		}
-		// R1 & R2: the 15 s terminal fallback is removed for a live bridge.
-		// An older (rev <= 8) bridge that refuses busy, or any refusal/failure
-		// while pi is alive, holds via R2 with zero terminal writes.
-		if alive || liveFresh {
-			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeUncertainHold,
-				reason:  formatPiBridgeReason("bridge_"+decision, live, proofDetail),
-			}
-		}
-		return wakePiBridgeDoorbellResult{
-			outcome:  wakePiBridgeTerminalAllowed,
-			fullLine: true,
-			reason:   formatPiBridgeReason("bridge_"+decision+"_pi_exited", live, proofDetail),
-		}
-	default:
-		cfg.piBridgeAttemptsProcessed[pending] = true
-		return askOpen
-	}
-}
-
-// reconcilePiBridgeClaim holds a claimed ask until its result lands: the
-// claim, not the request deadline, is the ask's clock, because pi's turn
-// may take far longer than the decision deadline to reach its
-// message_start. When the hold passes or liveness stays stale past
-// wakePiBridgeStaleRelease, the unresolved claim's group is retired; while the
-// pi process is alive it stays in an R2 hold instead of falling back to typing.
-func (cfg *wakeConfig) reconcilePiBridgeClaim(doorbellDir, attemptID, cohortKey string, live wakePiBridgeLiveness, liveFresh, alive bool, proofDetail string, now time.Time) wakePiBridgeDoorbellResult {
-	if piBridgeClaimLost(doorbellDir, attemptID, now) || !cfg.piBridgeLiveFresh(cohortKey, liveFresh, now) {
-		removeWakePiBridgeGroup(doorbellDir, attemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed)
-		if alive {
-			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeUncertainHold,
-				reason:  formatPiBridgeReason("claim_lost_pi_alive", live, proofDetail),
-			}
-		}
-		return wakePiBridgeDoorbellResult{
-			outcome: wakePiBridgeBusyHold,
-			reason:  "pi's doorbell claim retired after pi exited",
-		}
-	}
-	if cfg.piBridgeAttemptsProcessed[attemptID] && cfg.piBridgeCadenceDone[attemptID] {
-		// Presented, recorded, and on the cohort's cadence; hold until the
-		// result arrives.
-		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, reason: "pi holds the doorbell"}
-	}
-	if cfg.piBridgeCadenceDone == nil {
-		cfg.piBridgeCadenceDone = map[string]bool{}
-	}
-	cfg.piBridgeCadenceDone[attemptID] = true
-	return wakePiBridgeDoorbellResult{outcome: wakePiBridgePresented, attemptID: attemptID}
 }
 
 // piBridgeLiveFresh decides whether the bridge's liveness still backs an
@@ -657,26 +969,6 @@ func (cfg *wakeConfig) piBridgeLiveFresh(cohortKey string, fresh bool, now time.
 	return false
 }
 
-// piBridgeClaimLost reports a claim that produced no result within the ask
-// hold past its own request deadline. The deadline lives inside the
-// request, so the bound follows the wake clock the request was published
-// with, not file timestamps.
-func piBridgeClaimLost(doorbellDir, attemptID string, now time.Time) bool {
-	data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".json"))
-	if err != nil {
-		return false
-	}
-	var req wakePiBridgeRequest
-	if json.Unmarshal(data, &req) != nil || req.Protocol != wakePiBridgeProtocol {
-		return false
-	}
-	deadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
-	if err != nil {
-		return false
-	}
-	return now.After(deadline.Add(wakePiBridgeAskHold))
-}
-
 // removeWakePiBridgeGroup retires one attempt group the wake has proven
 // dead: its claim can never produce evidence, so the files go and the
 // tracking maps forget it.
@@ -690,31 +982,6 @@ func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]b
 	if processed != nil {
 		delete(processed, attemptID)
 	}
-}
-
-// newestWakePiBridgeCohortAttempt returns the cohort's newest request on
-// disk, decided or not, acted on or not: the ask this tick reconciles.
-func newestWakePiBridgeCohortAttempt(dir string, prefix string) (string, bool) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", false
-	}
-	newest := ""
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		if strings.HasSuffix(name, ".decision.json") || strings.HasSuffix(name, ".result.json") ||
-			strings.HasSuffix(name, ".cohort.json") || strings.HasSuffix(name, ".turn.json") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".json")
-		if id > newest {
-			newest = id
-		}
-	}
-	return newest, newest != ""
 }
 
 func (cfg *wakeConfig) clearPiBridgeHold() {
@@ -731,8 +998,8 @@ func (cfg *wakeConfig) clearPiBridgeHold() {
 // holdPiBridgeUncertain implements R2: hold input with zero terminal writes,
 // log once per hold state change, and notify the owner via the shared
 // desktop-notice / attention ladder. Out-of-process callers derive the hold
-// directly from existing on-disk state (bridge.liveness, doorbell/*, inbox/new,
-// and .wake.lock) in inspectWakeHolds — no separate hold file is written.
+// directly from existing on-disk state through decidePiBridge — no separate
+// hold file is written.
 func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, reason string, now time.Time) error {
 	if !cfg.piBridgeHoldActive || cfg.piBridgeHoldReason != reason {
 		cfg.piBridgeHoldActive = true
@@ -748,31 +1015,6 @@ func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[strin
 		},
 	}
 	return presentWakeDialogHold(cfg, output, len(files), cause, false)
-}
-
-// wakePiBridgeAcceptedTurn is the wake's memory of the latest accepted
-// doorbell attempt.
-type wakePiBridgeAcceptedTurn struct {
-	attemptID string
-}
-
-// piBridgeTurnHoldsBusy reports whether pi attests the accepted
-// doorbell's turn is still running.
-func (cfg *wakeConfig) piBridgeTurnHoldsBusy(live wakePiBridgeLiveness, ok bool, now time.Time) bool {
-	if !ok || cfg.piBridgeLastAccepted == nil {
-		return false
-	}
-	turn, err := readWakePiBridgeTurnState(
-		filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "doorbell"),
-		cfg.piBridgeLastAccepted.attemptID,
-	)
-	if err != nil || turn == nil || turn.Phase != "running" {
-		return false
-	}
-	if turn.Generation != live.Generation || turn.PID != live.PID {
-		return false // the running turn belongs to a process that is gone
-	}
-	return now.Before(turn.UpdatedAt.Add(wakePiBridgeAskHold))
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for
@@ -860,23 +1102,13 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 			err = json.Unmarshal(data, &res)
 		}
 		if err != nil || res.Protocol != wakePiBridgeProtocol || res.Attempt != attemptID {
-			// Unreadable or not this attempt's result: nothing here is
-			// evidence yet, so nothing is recorded and the file stays on
-			// disk unseen.
 			continue
 		}
 		ids, idsErr := readWakePiBridgeCohort(dir, attemptID)
 		if idsErr != nil || len(ids) == 0 {
-			// No cohort record names this result: it cannot be attributed,
-			// and attributing it to the current mail is exactly the defect.
-			// The file stays on disk unseen — a record written before the
-			// ask was observable means only a crash window lands here — and
-			// a later cohort write (a raced publisher finishing) is picked
-			// up.
 			continue
 		}
 		if decision, _, _ := readWakePiBridgeDecisionState(dir, attemptID); decision != "claimed" || !cfg.piBridgeAttemptsProcessed[attemptID] {
-			// The presentation row must land first.
 			continue
 		}
 		detail := ""
@@ -892,9 +1124,6 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 		}
 		if resultErr := writer.Result(prepared, notificationattempt.OutcomeWritten, detail); resultErr != nil {
 			continue // stays unseen: recorded on a later tick
-		}
-		if res.Accepted {
-			cfg.piBridgeLastAccepted = &wakePiBridgeAcceptedTurn{attemptID: attemptID}
 		}
 		cfg.piBridgeResultsSeen[name] = true
 	}
@@ -914,7 +1143,9 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 			delete(cfg.piBridgeCadenceDone, id)
 		}
 	}
-	pruneWakePiBridgeAttempts(dir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, cfg.wakeDoorbellNow())
+	now := cfg.wakeDoorbellNow()
+	keepLiveAsk := cfg.piBridgeInspectLiveness(now).State == piBridgeLivenessAbsent
+	pruneWakePiBridgeAttemptsWithKeep(dir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, keepLiveAsk, now)
 }
 
 // wakePiBridgeCohort is the claim-time association between a doorbell
@@ -949,6 +1180,10 @@ func readWakePiBridgeCohort(dir string, attemptID string) ([]string, error) {
 // request and an unreadable decision stay: the ask still owes them a wake
 // action, and the retention cap never evicts an outstanding group.
 func pruneWakePiBridgeAttempts(dir string, seen map[string]bool, processed map[string]bool, now time.Time) {
+	pruneWakePiBridgeAttemptsWithKeep(dir, seen, processed, false, now)
+}
+
+func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, processed map[string]bool, keepNewestLiveProcess bool, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -991,8 +1226,31 @@ func pruneWakePiBridgeAttempts(dir string, seen map[string]bool, processed map[s
 			g.request = true
 		}
 	}
+	// R10: when bridge.liveness is absent, keep the newest ask whose named
+	// process is still alive so both the wake and inspectWakeHolds retain its
+	// process identity until the heartbeat returns or the process exits.
+	keepID := ""
+	if keepNewestLiveProcess {
+		newestID := ""
+		for _, id := range order {
+			if groups[id].request && id > newestID {
+				newestID = id
+			}
+		}
+		if newestID != "" {
+			snap := readPiBridgeAskSnapshot(dir, newestID, time.Time{}, now)
+			proc := piBridgeProcessID{PID: snap.Req.PID, ProcessStart: snap.Req.ProcessStart, BootID: snap.Req.BootID}
+			if status, _ := inspectPiBridgeProcessAlive(proc); status == piBridgeProcessAlive {
+				keepID = newestID
+			}
+		}
+	}
 	for _, id := range order {
 		g := groups[id]
+		if id == keepID {
+			g.finished = false
+			continue
+		}
 		if !g.request && !g.finished && len(g.files) == 1 {
 			// A cohort record whose request never published: nothing can
 			// attribute to it and nothing is owed.
@@ -1075,26 +1333,6 @@ func wakePiBridgeAttemptShape(id string) bool {
 	return true
 }
 
-func wakePiBridgeRequestExpired(path string, now time.Time) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var req wakePiBridgeRequest
-	if json.Unmarshal(data, &req) != nil || req.Protocol != wakePiBridgeProtocol {
-		return false
-	}
-	deadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
-	if err != nil {
-		return false
-	}
-	return !now.Before(deadline)
-}
-
-// readWakePiBridgeTurnState reads pi's turn attestation for an accepted
-// attempt: the extension writes phase running when the doorbell's turn
-// begins and phase ended when it completes. A missing file is an older
-// extension or a turn that never attested; both are no hold.
 // wakePiBridgeTurnState is one turn attestation: the extension writes
 // phase running when the accepted attempt's turn begins and phase ended
 // when it completes. Generation and pid name the pi process that owns the
@@ -1109,20 +1347,6 @@ type wakePiBridgeTurnState struct {
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
-func readWakePiBridgeTurnState(dir, attemptID string) (*wakePiBridgeTurnState, error) {
-	if !wakePiBridgeAttemptShape(attemptID) {
-		return nil, fmt.Errorf("bad attempt id %q", attemptID)
-	}
-	turn, err := readWakePiBridgeTurnFile(filepath.Join(dir, attemptID+".turn.json"))
-	if err != nil {
-		return nil, err
-	}
-	if turn.Attempt != attemptID {
-		return nil, fmt.Errorf("turn attestation for %q names attempt %q", attemptID, turn.Attempt)
-	}
-	return turn, nil
-}
-
 // recordPiBridgePresented records a claimed attempt as a presented
 // doorbell: the cohort's cadence and caps advance exactly as after a typed
 // presentation, the submit-only state stays false (nothing was typed), and
@@ -1133,9 +1357,6 @@ func (cfg *wakeConfig) recordPiBridgePresented(now time.Time, currentPending map
 	if len(cfg.doorbell.cohort) == 0 {
 		cfg.doorbell.arm(currentPending)
 	}
-	// The claim's cohort association is written at publish time, so the
-	// later-arriving result already names the mail this claim presented,
-	// whatever a later delivery carries.
 	ids, err := readWakePiBridgeCohort(
 		filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "doorbell"), attemptID,
 	)
@@ -1145,9 +1366,6 @@ func (cfg *wakeConfig) recordPiBridgePresented(now time.Time, currentPending map
 	if cfg.recordPiBridgePresentedRow(
 		filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "doorbell"), attemptID, ids,
 	) {
-		// Exactly once per attempt, on the row landing: the collector may
-		// already have recorded this row and advanced the cadence on an
-		// earlier tick.
 		cfg.piBridgeAttemptAccounting(now)
 	}
 }

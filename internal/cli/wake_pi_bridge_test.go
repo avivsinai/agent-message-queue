@@ -25,12 +25,13 @@ import (
 )
 
 type wakePiBridgeHarness struct {
-	t        *testing.T
-	root     string
-	now      time.Time
-	cfg      *wakeConfig
-	injected []string
-	proofErr error
+	t         *testing.T
+	root      string
+	now       time.Time
+	cfg       *wakeConfig
+	injected  []string
+	proofErr  error
+	ownerDead bool
 	// pending is one stable pending-file identity for the whole harness:
 	// a real inbox file keeps its identity between scans, and a fresh
 	// fabricated mtime per deliver would look like an in-place
@@ -57,12 +58,42 @@ func newWakePiBridgeHarness(t *testing.T) *wakePiBridgeHarness {
 		return 0, true, nil
 	})
 	stubRawInjectSleep(t)
+	const (
+		harnessOwnerStart = "4242.000000000"
+		harnessBootID     = "11111111-1111-1111-1111-111111111111"
+	)
 	h := &wakePiBridgeHarness{t: t, root: root, now: time.Unix(1_800_000_000, 0)}
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		if pid == 4242 {
+			if h.ownerDead {
+				return wakeProcessInfo{PID: pid, Running: false}
+			}
+			return wakeProcessInfo{
+				PID:        pid,
+				Running:    true,
+				StartToken: harnessOwnerStart,
+				BootID:     harnessBootID,
+				Executable: "amq",
+			}
+		}
+		return inspectWakeProcessPlatform(pid)
+	})
+	owner := &wakeOwner{PID: 4242, ProcessStart: harnessOwnerStart, BootID: harnessBootID}
+	writeWakeLockForTest(t, root, "codex", wakeLock{
+		PID:          4242,
+		TTY:          "/dev/ttys005",
+		Started:      h.now.UTC().Format(time.RFC3339),
+		ProcessStart: harnessOwnerStart,
+		BootID:       harnessBootID,
+		Executable:   "amq",
+		WakeMode:     wakeInjectModePaste,
+		Generation:   "pi-bridge-harness",
+	})
 	h.cfg = &wakeConfig{
 		me:             "codex",
 		root:           root,
 		session:        "s",
-		wakeOwner:      &wakeOwner{PID: 4242},
+		wakeOwner:      owner,
 		injectMode:     wakeInjectModePaste,
 		retryUntil:     wakeRetryUntilInjected,
 		settings:       wakeSettings{},
@@ -418,7 +449,7 @@ func TestWakePiBridgeDeadlineWithdrawsAndHoldsWhileAliveThenFallsBackOnExit(t *t
 	h2.deliverPending()
 	h2.deliver()
 	h2.live = nil
-	h2.proofErr = errWakePiOwnerExited
+	h2.ownerDead = true
 	h2.advance(3 * time.Second)
 	h2.deliver()
 	if !h2.fullLineTyped() {
@@ -521,7 +552,7 @@ func TestWakePiBridgeClaimThenLaterReminderFallsBackWithFullLine(t *testing.T) {
 	// is retired first; the next pass sees pi exited and uses the terminal
 	// path with the full fixed line (never submit-only).
 	h.live = nil
-	h.proofErr = errWakePiOwnerExited
+	h.ownerDead = true
 	h.bridgeDecision = ""
 	h.advance(10*time.Minute + 5*time.Second)
 	h.deliver()
@@ -1160,13 +1191,14 @@ func TestWakePiBridgeStaleLivenessReleasesTheClaim(t *testing.T) {
 	h.deliver() // presented
 
 	h.advance(5 * time.Second) // the ladder's base: the held claim is read again
-	h.live = nil
+	h.live = &wakePiBridgeLiveness{PID: 4242, Generation: "gen-1", Surface: "tui", Doorbell: true, State: piBridgeLivenessStale, Age: 6 * time.Second}
 	h.deliver() // one stale read is heartbeat noise: hold
 	if got := h.typedChunks(); len(got) != 0 {
 		t.Fatalf("a single stale heartbeat typed the terminal: %q", got)
 	}
 
 	h.advance(11 * time.Second)
+	h.live.Age = 17 * time.Second
 	h.deliver() // staleness persisted: dead claim retires, stays held while pi alive
 	if got := h.typedChunks(); len(got) != 0 {
 		t.Fatalf("the retired claim typed into the terminal while pi alive: %q", got)
@@ -1177,13 +1209,14 @@ func TestWakePiBridgeStaleLivenessReleasesTheClaim(t *testing.T) {
 
 	// Next pass with pi still alive: still held by R2 (zero terminal writes).
 	h.advance(11 * time.Second)
+	h.live.Age = 28 * time.Second
 	h.deliver()
 	if got := h.typedChunks(); len(got) != 0 {
 		t.Fatalf("stale bridge with live pi typed into terminal: %q", got)
 	}
 
 	// Once pi exits, the next pass uses the terminal path with the full line.
-	h.proofErr = errWakePiOwnerExited
+	h.ownerDead = true
 	h.advance(5 * time.Second)
 	h.deliver()
 	if !h.fullLineTyped() {

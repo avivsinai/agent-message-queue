@@ -26,9 +26,8 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 	var out wakeHoldInspection
 	base := fsq.AgentBase(root, handle)
 	_, dialogErr := os.Lstat(filepath.Join(base, wakeDialogFileName))
-	_, bridgeErr := os.Lstat(filepath.Join(base, "extensions", "pi-bridge", "bridge.liveness"))
 	hasDialog := !errors.Is(dialogErr, os.ErrNotExist)
-	hasBridge := !errors.Is(bridgeErr, os.ErrNotExist)
+	hasBridge := hasPiBridgeOnDisk(base)
 	if !hasDialog && !hasBridge {
 		return out
 	}
@@ -83,10 +82,22 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 	return out
 }
 
-// inspectWakePiBridgeHold derives an active R2 pi-bridge hold solely from
-// existing on-disk facts: unread mail in inbox/new, bridge.liveness,
-// doorbell/* (asks without results and running turn attestations), and the
-// live wake lock's owner identity. No separate hold state file is needed.
+// hasPiBridgeOnDisk reports whether any on-disk pi-bridge evidence exists
+// (either bridge.liveness or a doorbell directory with asks).
+func hasPiBridgeOnDisk(agentBase string) bool {
+	piDir := filepath.Join(agentBase, "extensions", "pi-bridge")
+	if _, err := os.Lstat(filepath.Join(piDir, "bridge.liveness")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(piDir, "doorbell")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return false
+}
+
+// inspectWakePiBridgeHold derives an active pi-bridge hold by calling the same
+// readPiBridgeFacts + decidePiBridge function the wake uses over the same
+// on-disk facts (R10): inbox/new, bridge.liveness, doorbell/*, and .wake.lock.
 func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHold {
 	mailSince, hasMail := oldestUnreadInboxTime(root, handle)
 	if !hasMail {
@@ -94,49 +105,27 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	}
 	lock := inspectWakeLock(canonicalWakeRoot(root), handle)
 	owner := lock.Lock.Owner
-	if owner != nil && owner.PID > 0 && owner.ProcessStart != "" && owner.BootID != "" {
-		if state, _ := launch.InspectHolder(wakeOwnerHolder(*owner)); state == launch.LeaseStale {
-			return nil // pi process exited
-		}
+	facts := readPiBridgeFacts(root, handle, isPiIdentitySeat(root, handle), "", nil, owner, nil, false, now)
+	if facts.CohortAsk != nil && !facts.CohortAsk.HasResult && facts.CohortAsk.Decision == "claimed" &&
+		facts.Liveness.State == piBridgeLivenessStale && facts.Liveness.Age >= wakePiBridgeStaleRelease {
+		facts.StaleReleased = true
 	}
-	live := inspectWakePiBridgeLiveness(root, handle, now)
-	doorbellDir := filepath.Join(fsq.AgentBase(root, handle), "extensions", "pi-bridge", "doorbell")
-	askSince, askHeld := inspectPiBridgeDoorbellHold(doorbellDir, live, now)
-
+	dec := decidePiBridge(facts)
 	held := false
-	since := mailSince
-	switch live.State {
-	case piBridgeLivenessAbsent:
-		return nil
-	case piBridgeLivenessStale, piBridgeLivenessUnreadable, piBridgeLivenessIncompatible:
+	switch dec.action {
+	case piBridgeActionUncertainHold:
 		held = true
-	case piBridgeLivenessShutdown:
-		// A clean shutdown while the recorded owner is still alive (e.g.
-		// mid-reload) holds; without a live owner it is a shut-down seat.
-		if owner != nil {
-			held = true
-		}
-	case piBridgeLivenessLive:
-		switch {
-		case owner == nil || live.PID != owner.PID:
-			held = true
-		case owner.ProcessStart != "" && owner.BootID != "":
-			if state, _ := launch.InspectHolder(wakeOwnerHolder(*owner)); state != launch.LeaseValid {
-				held = true
-			}
-		}
-		if !held && askHeld {
-			held = true
-			if !askSince.IsZero() && (since.IsZero() || askSince.Before(since)) {
-				since = askSince
-			}
-		}
+	case piBridgeActionWithdrawAsk:
+		held = facts.ProcessStatus == piBridgeProcessAlive
+	case piBridgeActionRetireLostClaim:
+		held = facts.ProcessStatus == piBridgeProcessAlive
 	}
 	if !held {
 		return nil
 	}
-	if !askSince.IsZero() && (since.IsZero() || askSince.Before(since)) {
-		since = askSince
+	since := mailSince
+	if facts.CohortAsk != nil && !facts.CohortAsk.ModTime.IsZero() && (since.IsZero() || facts.CohortAsk.ModTime.Before(since)) {
+		since = facts.CohortAsk.ModTime
 	}
 	h := wakeDeliveryHold{
 		Transport: "pi_bridge",
@@ -179,74 +168,6 @@ func oldestUnreadInboxTime(root, handle string) (time.Time, bool) {
 		}
 	}
 	return oldest, found
-}
-
-// inspectPiBridgeDoorbellHold inspects doorbell/ for an unresolved ask that
-// proves mail is held on the bridge (withdrawn, failed, unreadable decision,
-// non-queued busy refusal, expired undecided ask, or a running turn whose
-// follow-up ask went unanswered).
-func inspectPiBridgeDoorbellHold(doorbellDir string, live wakePiBridgeLiveness, now time.Time) (time.Time, bool) {
-	entries, err := os.ReadDir(doorbellDir)
-	if err != nil {
-		return time.Time{}, false
-	}
-	var newestID string
-	var newestMod time.Time
-	hasRunningTurn := false
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasSuffix(name, ".turn.json") {
-			if keepWakePiBridgeTurnFile(filepath.Join(doorbellDir, name), now) {
-				hasRunningTurn = true
-			}
-			continue
-		}
-		if !strings.HasSuffix(name, ".json") ||
-			strings.HasSuffix(name, ".decision.json") ||
-			strings.HasSuffix(name, ".result.json") ||
-			strings.HasSuffix(name, ".cohort.json") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".json")
-		if !wakePiBridgeAttemptShape(id) {
-			continue
-		}
-		if id > newestID {
-			newestID = id
-			if info, err := entry.Info(); err == nil {
-				newestMod = info.ModTime()
-			}
-		}
-	}
-	if newestID == "" {
-		return time.Time{}, false
-	}
-	if _, err := os.Stat(filepath.Join(doorbellDir, newestID+".result.json")); err == nil {
-		return time.Time{}, false // result already landed
-	}
-	decision, reason, present := readWakePiBridgeDecisionState(doorbellDir, newestID)
-	if !present {
-		if wakePiBridgeRequestExpired(filepath.Join(doorbellDir, newestID+".json"), now) {
-			return newestMod, true
-		}
-		if hasRunningTurn && live.BridgeRevision < wakePiBridgeBusyRevision {
-			return newestMod, true
-		}
-		return time.Time{}, false
-	}
-	switch decision {
-	case "claimed":
-		return time.Time{}, false // healthy queued/in-flight claim
-	case "refused":
-		if strings.Contains(strings.ToLower(reason), "already queued") {
-			return time.Time{}, false // healthy rev-9 queued doorbell
-		}
-		return newestMod, true
-	case "withdrawn", "failed", "":
-		return newestMod, true
-	default:
-		return time.Time{}, false
-	}
 }
 
 // A handle and a version alone do not establish that a prompt belongs to a

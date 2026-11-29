@@ -87,8 +87,6 @@ type wakeConfig struct {
 	piBridgeAttemptsProcessed     map[string]bool                                  // doorbell attempts whose decision this wake already acted on
 	piBridgeLiveStaleSince        map[string]time.Time                             // the first stale liveness read per cohort, which releases an issued ask only after it persists
 	piBridgeCadenceDone           map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
-	piBridgeLastAccepted          *wakePiBridgeAcceptedTurn                        // the latest accepted doorbell attempt: pi's turn attestation decides the busy hold
-	piBridgeEverLive              bool                                             // true once a live pi bridge was seen for this wake; stale liveness then holds by R2 instead of looking like "no bridge"
 	piBridgeHoldActive            bool                                             // true while R2 holds input for an uncertain/unanswering pi bridge
 	piBridgeHoldReason            string                                           // last logged R2 hold reason, so repeated ticks do not spam stderr
 	lastPiBridgeBypassDetail      string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write

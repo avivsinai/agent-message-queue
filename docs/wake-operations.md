@@ -969,19 +969,26 @@ and gets the plain doorbell.
 
 A seat whose mailbox holds a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
 revision 9) is never typed into, whatever `--harness` the wake runs with: the
-bridge is its doorbell. Idle or busy, the bridge claims the doorbell for its
-generation and queues it through pi's `followUp` API (at most one queued
-doorbell per generation), leaving the terminal editor empty. When bridge state
-is uncertain while the pi process is alive (stale heartbeat, missing or
-mismatched owner proof, withdrawn ask, or busy refusal from an older bridge),
-the wake holds input with zero terminal writes and exposes the hold through the
-shared delivery-hold inspection (`amq wake check`, senders past ten minutes,
-and held-doorbell desktop notices) with cause `the pi bridge does not answer;
-mail waits until its turn ends or the seat restarts` and remedy
-`amq drain --me <seat> --for-turn` in that seat. Only a pi-family seat with no
-bridge loaded or whose pi process has exited uses the terminal path, once per
-unchanged cohort, recording the bypass reason (`branch`, `heartbeat_age`,
-`owner_proof`) in the wake log and attempt ledger. See
+bridge is its doorbell. One process-liveness predicate decides whether the
+bridge's named process is running: a bridge record whose process has exited is
+history (non-pi harnesses type normally). Idle or busy, a live bridge claims the
+doorbell for its generation and queues it through pi's `followUp` API (at most
+one queued doorbell per generation), leaving the terminal editor empty; a
+verified live heartbeat with a newer generation supersedes an older unstarted
+claim immediately. When bridge state is uncertain while the pi process is alive
+(stale, absent, or unreadable heartbeat, missing or mismatched owner proof,
+withdrawn ask, or busy refusal from an older bridge), the wake holds input with
+zero terminal writes and shares the exact same on-disk decision with
+delivery-hold inspection (`amq wake check`, senders past ten minutes, and
+held-doorbell desktop notices) with cause `the pi bridge does not answer; mail
+waits until its turn ends or the seat restarts` and remedy
+`amq drain --me <seat> --for-turn` in that seat. A clean bridge shutdown
+(`live=false`) while the pi process stays alive holds for one heartbeat bound
+(`5s`) for a reload, then takes the terminal path once per unchanged cohort with
+bypass reason `bridge_unloaded`; a seat with no bridge loaded (`no_bridge`) or
+an exited pi process (`pi_exited`) uses the same once-per-cohort terminal path,
+recording `branch`, `heartbeat_age`, and `owner_proof` in both the wake log and
+attempt ledger. See
 [the pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule).
 
 ## Dialog guard (pi prompts)

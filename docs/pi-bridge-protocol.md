@@ -608,26 +608,43 @@ runs with.
   a synchronous `sendMessage` throw, on session shutdown or displacement, or
   when pi aborts or settles idle with no pending messages without starting the
   queued doorbell (publishing `accepted: false`).
-- **Uncertain bridge holds, never types.** When bridge state is uncertain while
-  the pi process is alive — stale or unreadable `bridge.liveness`, missing or
-  mismatched owner proof, a withdrawn ask, or a busy refusal from an older
-  bridge (revision 7 or 8) — the wake holds input with zero terminal writes.
-  The shared hold inspection derives the hold directly from on-disk
-  `bridge.liveness`, `doorbell/*`, `inbox/new/`, and `.wake.lock` and reports
-  it in `amq wake check`, to senders past ten minutes, and in held-doorbell
-  desktop notices (`the pi bridge does not answer; mail waits until its turn
-  ends or the seat restarts`; remedy: `amq drain --me <seat> --for-turn` in
-  that seat).
+- **Uncertain bridge holds, never types.** One predicate checks whether the
+  process named by `bridge.liveness` (or, after `bridge.liveness` disappears,
+  the process identity stamped into `doorbell/<attempt>.json` as `pid`,
+  `process_start`, and `boot_id`) is still running. A record whose process has
+  exited is history (non-pi seats type normally). While the named process is
+  alive, uncertain bridge state — stale, absent, or unreadable `bridge.liveness`,
+  missing or mismatched owner proof, a withdrawn ask, or a busy refusal from an
+  older bridge (revision 7 or 8) — holds input with zero terminal writes. Both
+  the wake's delivery decision and the shared hold inspection call the same
+  decision function over on-disk `bridge.liveness`, `doorbell/*`, `inbox/new/`,
+  and `.wake.lock`, exposing every held state in `amq wake check`, to senders
+  past ten minutes, and in held-doorbell desktop notices (`the pi bridge does
+  not answer; mail waits until its turn ends or the seat restarts`; remedy:
+  `amq drain --me <seat> --for-turn` in that seat).
+- **Clean bridge shutdown and reload bound.** A clean bridge shutdown
+  (`live=false`) while the pi process is still alive holds for one heartbeat
+  staleness bound (`5s`) in case the extension is reloading. Once that bound
+  passes with no fresh heartbeat, the wake treats the seat as pi with no bridge
+  loaded and uses the terminal path once per cohort with bypass reason
+  `bridge_unloaded` in both the wake log and attempt ledger.
+- **Newer generation supersedes older claims.** A claim belongs to one process
+  identity and one session generation. Same-generation claims stay protected
+  until their result arrives or the 10-minute ask hold elapses; a verified live
+  heartbeat with a newer generation or process supersedes the older unstarted
+  claim and asks the new generation immediately.
 - **Backward compatibility.** A revision-9 bridge keeps the revision-7/8 busy
   refusal for an older wake whose `doorbell/<attempt>.json` omits
   `bridge_revision` 9. A revision-9 wake talking to an older bridge (revision 7
   or 8) keeps the older exchange except that busy refusals hold instead of
   falling back to terminal typing.
 - **Terminal path and bypass audit.** The wake falls back to terminal typing
-  only when no bridge is loaded (`bridge.liveness` absent) or the pi process
-  has exited. Every pi-family terminal write logs one wake-log line and records
-  the same bypass reason (`branch`, `heartbeat_age`, `owner_proof`) in the
-  attempt ledger's `detail`.
+  only when no bridge is loaded (`bridge.liveness` absent with no live process
+  in `doorbell/`), after a clean bridge shutdown passes its reload wait
+  (`bridge_unloaded`), or when the bridge's named pi process has exited
+  (`pi_exited`). Every pi-family terminal write logs one wake-log line and
+  records the same bypass reason (`branch`, `heartbeat_age`, `owner_proof`) in
+  the attempt ledger's `detail`.
 
 The wake side is one ask per wake tick: each ask re-proves the owner and
 the bridge generation, re-reads the mail, and publishes one new attempt
