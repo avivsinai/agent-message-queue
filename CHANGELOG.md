@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.181.0](https://github.com/avivsinai/agent-message-queue/compare/v0.180.0...v0.181.0) (2026-11-29)
+
+
+### Features
+
+* **board:** every task card names its owner and whether it can be undone ([#1718](https://github.com/avivsinai/agent-message-queue/issues/1718)) ([c1e687f](https://github.com/avivsinai/agent-message-queue/commit/c1e687f47b3ef7bf11ec5e223a396e41e7dbc9d8))
+
+
+### Bug Fixes
+
+* **board:** owner answers and overrules in a project without sessions ([#1725](https://github.com/avivsinai/agent-message-queue/issues/1725)) ([4671aab](https://github.com/avivsinai/agent-message-queue/commit/4671aab9648243c109f19354c61f466225aea93d))
+* **hooks:** absent permission-hook binary is quiet and exits zero ([#1726](https://github.com/avivsinai/agent-message-queue/issues/1726)) ([54dd90a](https://github.com/avivsinai/agent-message-queue/commit/54dd90afd3659a9c85f015786f86515e146cdfde))
+
 ## [0.180.0](https://github.com/avivsinai/agent-message-queue/compare/v0.179.0...v0.180.0) (2026-11-29)
 
 
