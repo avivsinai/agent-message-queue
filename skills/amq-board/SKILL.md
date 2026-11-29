@@ -12,6 +12,7 @@ metadata:
 ## Read the board
 
 ```sh
+amq-board                          # first look at the published board
 amq-board --view inbox             # one section as text
 amq-board --view next --json       # ranked actions and the cards they name
 amq-board --task TASK_ID --json    # card ID, alias, bead ID or forge number
@@ -20,11 +21,10 @@ amq-board --html --out board.html  # one static page
 
 Ask for one view with `--view inbox|flow|floor|cost|requests|sources|next`.
 Add `--json` to read its fields. With `--task`, use an exact task ID or
-alias. Plain `amq-board` prints the full text board. Full `amq-board --json`
+alias. Plain `amq-board` gives the first look at the owner’s Inbox, Floor, Flow and cost. Full `amq-board --json`
 is for tools that need every record, including request bodies.
 
-The page opens on Flow; its other primary views are Inbox (what waits on the
-owner, with a copy command per answer), Floor, and Cost (list-price spend by
+The page opens on Inbox (what waits on the owner, with a copy command per answer). Its other primary views are Flow, Floor and Cost (list-price spend by
 model and seat, and account limits).
 
 Read the source ages and coverage for this project. On first initialization run
@@ -103,8 +103,7 @@ the account's fact: no mapped worker or card is needed. Codex reports the
 pre-limit figures; Claude Code and pi publish nothing before the limit, so
 they give no line.
 `reply_overdue` covers overdue agent replies, owner questions and owner
-rulings. The sender reads the thread before taking a default or closing a
-ruling. The command exits 0 on an empty list, 6
+rulings. The sender reads the thread and follows up on a question or takes the stated default for a ruling. The command exits 0 on an empty list, 6
 on problems, and 1 on a stale or absent snapshot. A seat whose harness records
 no activity cannot produce `in_progress_not_worked` without that evidence.
 

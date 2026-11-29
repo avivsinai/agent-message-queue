@@ -101,7 +101,7 @@ func TestPullRequestOnlyCardNeverSaysNotMapped(t *testing.T) {
 			t.Errorf("PR-only card carries the mark %q", mk)
 		}
 	}
-	text := textOf(t, m)
+	text := flowTextOf(t, m)
 	if strings.Contains(text, "not mapped") {
 		t.Errorf("the text face names a PR author 'not mapped':\n%s", text)
 	}
@@ -172,7 +172,7 @@ func TestContestedPullRequestSaysItInWords(t *testing.T) {
 		}
 		t.Errorf("no card says %q; cards: %v", want, dump)
 	}
-	text := textOf(t, m)
+	text := flowTextOf(t, m)
 	if !strings.Contains(text, "Names two tasks: ") {
 		t.Errorf("the text face has no contested line:\n%s", text)
 	}
@@ -185,10 +185,10 @@ func epicOf(e *board.EpicRef) string {
 	return e.Title
 }
 
-func textOf(t *testing.T, m board.Model) string {
+func flowTextOf(t *testing.T, m board.Model) string {
 	t.Helper()
 	var sb strings.Builder
-	if err := board.WriteText(&sb, m); err != nil {
+	if err := board.WriteViewText(&sb, m, "flow"); err != nil {
 		t.Fatal(err)
 	}
 	return sb.String()
@@ -243,8 +243,8 @@ func TestTextFacePrintsPartOfAndIssueAge(t *testing.T) {
 		}
 		t.Logf("cards: %v", refs)
 	}
-	t.Logf("TEXT:\n%s", textOf(t, m))
-	text := textOf(t, m)
+	t.Logf("TEXT:\n%s", flowTextOf(t, m))
+	text := flowTextOf(t, m)
 	if !strings.Contains(text, "Part of: Epic one (0 of 1 done)") {
 		t.Errorf("the text face has no Part of line:\n%s", text)
 	}
@@ -293,7 +293,7 @@ func TestPullRequestAuthorIsAContributorOnEveryFace(t *testing.T) {
 	}}
 	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
 
-	text := textOf(t, m)
+	text := flowTextOf(t, m)
 	var page strings.Builder
 	if err := board.WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)

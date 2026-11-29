@@ -74,12 +74,12 @@ type pageOldMailRow struct {
 }
 
 type pageInboxItem struct {
-	QuestionKey, CheckThread   string
-	ID, Prefix, Title, Summary string
-	Kind, From                 string
-	Age, AgeAt                 string
-	ReplyBy, ReplyByAt         string
-	Overdue, Blocking          bool
+	QuestionKey, CheckThread                   string
+	ID, Prefix, Title, Summary                 string
+	Kind, From                                 string
+	Age, AgeAt                                 string
+	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
+	Overdue, Blocking                          bool
 	// Door carries the one-way-door mark: the page prints "One-way door"
 	// beside the title, because the go the owner chooses cannot be undone.
 	Door string
@@ -247,8 +247,10 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	pi.Unconfirmed = it.Kind == "prompt" && !it.Blocking
 	if it.ReplyBy != nil {
-		pi.ReplyBy, pi.ReplyByAt = it.ReplyBy.Local().Format("Jan 2, 15:04 MST"), it.ReplyBy.Format(time.RFC3339)
+		pi.ReplyBy, pi.ReplyByAt = clockWords(*it.ReplyBy), it.ReplyBy.Format(time.RFC3339)
 		pi.Overdue = it.ReplyBy.Before(now)
+		pi.ReplyIn = deadlineDistance(*it.ReplyBy, now)
+		pi.DeadlineLabel = deadlineLabel(it.ruling)
 	}
 	answers := map[string]Action{}
 	var free, acknowledge []Action

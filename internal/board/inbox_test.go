@@ -25,7 +25,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 		answers                int
 		text                   []string
 	}{
-		{"valid decision", valid, "s1", []string{"Today", "After the service"}, 4, []string{"reply by 2026-11-01T11:00:00Z (overdue)", "mail: s1 27 unread, oldest 24 h · amq drain --me user --session s1 --limit 27 --include-body"}},
+		{"valid decision", valid, "s1", []string{"Today", "After the service"}, 4, []string{"reply by " + clockWords(requestNow.Add(-time.Hour)) + " (overdue 1 h)", "mail: s1 27 unread, oldest 24 h\n    read: amq drain --me user --session s1 --limit 27 --include-body"}},
 		{"invalid stored decision", strings.Replace(valid, `"recommended":"After the service"`, `"recommended":"Never"`, 1), "s1", nil, 0, nil},
 		{"requester in the base root", valid, "", []string{"Today", "After the service"}, 4, nil},
 		{"why rides the recommendation", strings.Replace(valid, `"recommended":"After the service"`, `"recommended":"After the service","why":"one release, not two"`, 1), "s1", []string{"Today", "After the service"}, 4, []string{"Why recommended: one release, not two"}},
@@ -63,10 +63,10 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 				}
 			}
 			var text strings.Builder
-			if err := WriteText(&text, m); err != nil {
+			if err := WriteViewText(&text, m, "inbox"); err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range append([]string{"needs you 1", "== Inbox ==  1 waits on you"}, tc.text...) {
+			for _, want := range append([]string{"== Inbox ==  1 waits on you"}, tc.text...) {
 				if !strings.Contains(text.String(), want) {
 					t.Errorf("text lacks %q:\n%s", want, text.String())
 				}
@@ -100,7 +100,7 @@ func TestInboxCountsAFlaggedPullRequestTheSameAsTheHeadline(t *testing.T) {
 	if it.Kind != "review_request" || it.Title != "Review #1664: fix(wake): cancel a peer doorbell" || it.Link != "https://github.com/acme/app/pull/1664" || it.Since.IsZero() {
 		t.Fatalf("PR item = %+v", it)
 	}
-	headline := needsYou(m).count
+	headline := len(m.Inbox.Items)
 	var text strings.Builder
 	if err := WriteText(&text, m); err != nil {
 		t.Fatal(err)
@@ -627,7 +627,7 @@ func TestInboxUnconfirmedPromptMetaSaysNotConfirmed(t *testing.T) {
 	}
 	// The text row.
 	var b strings.Builder
-	writeInbox(&b, m.Inbox, requestNow)
+	writeInbox(&b, m.Inbox, requestNow, true)
 	if line := b.String(); !strings.Contains(line, "may still wait on a prompt") ||
 		!strings.Contains(line, "3 h · not confirmed") {
 		t.Fatalf("text row = %q, want the age and the not-confirmed note", line)

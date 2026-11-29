@@ -200,7 +200,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if cards != 1 || requestCount(model) != 0 {
 		t.Fatalf("cards=%d requests=%d", cards, requestCount(model))
 	}
-	for _, render := range []func(*bytes.Buffer) error{func(b *bytes.Buffer) error { return WriteText(b, model) }, func(b *bytes.Buffer) error { return WriteHTML(b, model, "") }, func(b *bytes.Buffer) error { return json.NewEncoder(b).Encode(model) }} {
+	for _, render := range []func(*bytes.Buffer) error{func(b *bytes.Buffer) error { return WriteCardText(b, model, model.FlowCards()[nativeID], "") }, func(b *bytes.Buffer) error { return WriteHTML(b, model, "") }, func(b *bytes.Buffer) error { return json.NewEncoder(b).Encode(model) }} {
 		var output bytes.Buffer
 		if err = render(&output); err != nil {
 			t.Fatal(err)

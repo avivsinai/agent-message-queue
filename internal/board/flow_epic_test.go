@@ -90,7 +90,7 @@ func TestFlowTextFacePrintsFactLines(t *testing.T) {
 	s.Input.Results = []NamedResult{{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{merged}}}}
 	m := s.Project(DefaultConfig(), now, "test")
 	var out bytes.Buffer
-	if err := WriteText(&out, m); err != nil {
+	if err := WriteViewText(&out, m, "flow"); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()

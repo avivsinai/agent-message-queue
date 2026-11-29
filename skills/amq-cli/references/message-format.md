@@ -75,6 +75,27 @@ Notes:
 | `status` | - | low | Report progress or state. |
 | `todo` | `status` | normal | Assign work. |
 
+## Follow-up and news clocks
+
+`amq send --follow-up 30m` arms one notice in the sender's inbox.
+`amq reply` takes `--follow-up` too. A follow-up needs one recipient. For a
+`todo`, `question` or `review_request`, the reply that closes it cancels the
+timer; a progress reply leaves it armed. For any other message, any reply from
+the recipient cancels it. A live wake, the wait hook, or the next `drain`,
+`read` or `monitor` checks the timer. The recipient sees the due time in drain
+output as `Reply by:`. Set the duration to the time stated in the request and
+yield to the existing wake while the recipient works.
+
+`--news-within 20m` gives one notice unless the recipient sends a message after
+the original. Any message counts, including a report about other work: the
+clock asks whether the recipient is heard from. Each request's completion clock
+is its own. Closing a request ends both clocks. The recipient sees the news
+deadline as `News by:` in its drain.
+
+`--reminder-notify wake|passive` chooses whether either notice wakes the sender
+(the default) or waits in the inbox. Use `passive` for an advisory check and
+`wake` for a deadline that needs action. A notice carries the chosen intent.
+
 ## Integration metadata
 
 Messages emitted by `amq integration ...` commands carry orchestrator metadata

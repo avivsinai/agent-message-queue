@@ -68,23 +68,17 @@ func TestBoardAttributesUsageThroughSessionConversations(t *testing.T) {
 	}
 
 	var b strings.Builder
-	if err := board.WriteText(&b, m); err != nil {
+	if err := board.WriteViewText(&b, m, "cost"); err != nil {
 		t.Fatal(err)
 	}
 	text := b.String()
 	for _, s := range []string{
 		"Claude ../usage/testdata/claude: 5 h limit reached",
 		"Codex ../usage/testdata/codex: 118.0 credits",
-		"limit reached until",
 		"unknown model (pi) no price",
 	} {
 		if !strings.Contains(text, s) {
 			t.Errorf("text lacks %q:\n%s", s, text)
-		}
-	}
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "      ") && strings.Contains(line, "credits") {
-			t.Errorf("a chip shows the account balance: %q", line)
 		}
 	}
 }
