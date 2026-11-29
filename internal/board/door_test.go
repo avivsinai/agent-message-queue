@@ -146,6 +146,7 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 
 	t.Run("human-labelled bead is an Inbox row", func(t *testing.T) {
 		s := requestSnapshot()
+		s.Input.Known = map[string]string{"demo-7": "open"}
 		ref, _ := Bead("demo-7")
 		alias := "beads:/work/.beads:demo-7"
 		fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "The owner renames the default", State: StateNeedsHuman, Structural: true,
@@ -162,6 +163,12 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		it := m.Inbox.Items[0]
 		if it.Kind != "bead" || it.Bead != "demo-7" {
 			t.Fatalf("item = %+v, want the bead row", it)
+		}
+		if it.Read == nil {
+			t.Fatalf("no show-bead command on the human row: %+v", it)
+		}
+		if it.Door != DoorOneWay {
+			t.Fatalf("the human row lost the one-way mark: %+v", it)
 		}
 	})
 }

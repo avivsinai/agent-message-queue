@@ -573,7 +573,7 @@ func forgeItem(c Card) OwnerItem {
 // question that names it says the options have not been sent; a bead shows
 // its show-bead command; an obligation card answers through AnswerActions.
 func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, seenTasks map[string]bool) OwnerItem {
-	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since}
+	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since, Door: cardDoor(c)}
 	if c.Requester != nil {
 		it.From = ownerLabel(*c.Requester, nil)
 	} else if pushed := pushedBy(c); pushed != "" {
