@@ -104,6 +104,21 @@ func seenDecisionQuestions(m Model) map[string]bool {
 }
 
 // Check lists the floor problems of a projected model. It is pure.
+// requesterUnreachable reports whether the ask's requester project is one
+// the board has already recorded as unreachable, so its overdue rule stays
+// silent.
+func requesterUnreachable(ask Ask, unreachable []UnreachableRequester) bool {
+	if ask.From.Project == "" {
+		return false
+	}
+	for _, u := range unreachable {
+		if u.Project == ask.From.Project {
+			return true
+		}
+	}
+	return false
+}
+
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	if err := CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, cfg, now); err != nil {
 		return nil, err
@@ -204,6 +219,12 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if ask.ReplyBy.IsZero() || !ask.ReplyBy.Before(now) {
 			continue
 		}
+		// A requester this project cannot route to cannot be answered by
+		// anyone here; the fact shows once per project on the Requests view
+		// and the Floor, so it is never a check problem.
+		if requesterUnreachable(ask, m.UnreachableRequesters) {
+			continue
+		}
 		wait := age(now.Sub(ask.ReplyBy))
 		from := clean(participantLabel(ask.From))
 		subject := cleanTitle(ask.Subject)
@@ -254,6 +275,10 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	}
 	for _, ask := range m.Asks {
 		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
+			continue
+		}
+		// An unreachable requester is one fact, never an agent's news debt.
+		if requesterUnreachable(ask, m.UnreachableRequesters) {
 			continue
 		}
 		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy))

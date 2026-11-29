@@ -82,6 +82,9 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 	for _, note := range requestBookkeeping(v) {
 		p.Notes = append(p.Notes, clean(note))
 	}
+	for _, u := range m.UnreachableRequesters {
+		p.Notes = append(p.Notes, clean(unreachableRequesterSentence(u)))
+	}
 	p.Partition = "Recent is the last " + strconv.Itoa(int(RequestWindow/(24*time.Hour))) + " days by message time: " + strconv.Itoa(len(v.Recent)) + " recent, " + strconv.Itoa(len(v.Older)) + " older"
 	if n := len(v.Undated); n > 0 {
 		p.Partition += ", " + strconv.Itoa(n) + " undated"

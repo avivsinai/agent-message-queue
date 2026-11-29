@@ -197,6 +197,7 @@
   </section>
   {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant.{{if .Dormant}} {{.Dormant}}.{{end}} The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
   <div class="flow-notes">
+  {{range .Unreachable}}<p class="coverage-note">{{.}}</p>{{end}}
   <details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary><div class="detail-content">
     <h3>Coverage gaps</h3>
     {{template "coverage-body" .Coverage}}
