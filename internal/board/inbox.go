@@ -84,7 +84,10 @@ type DecidedRecord struct {
 	// Overrule is one reply per option not taken that reverses the decision;
 	// it opens a todo the decider owes. Keeping the decision needs no action.
 	Overrule []Action `json:"overrule,omitempty"`
-	Read     *Action  `json:"read,omitempty"`
+	// OverrulePlan routes the served action into the mailbox that received
+	// the record; it is never serialized with the board model.
+	OverrulePlan *QuestionPlan `json:"-"`
+	Read         *Action       `json:"read,omitempty"`
 }
 
 // OwnerMail is the owner's unread mail in one session. It is never an item.
@@ -355,7 +358,7 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
 		} else {
 			var reason string
-			rec.Overrule, reason = overruleActionsReasoned(m, rec.NotTaken, peers, sessionPaths)
+			rec.Overrule, rec.OverrulePlan, reason = overruleActionsReasoned(m, rec.NotTaken, peers, sessionPaths)
 			rec.NoOverrule = reason
 		}
 		for _, a := range messageActions(m) {
@@ -410,12 +413,12 @@ func mustTime(created string, now time.Time) time.Time {
 // overruleActionsReasoned is OverruleActions with the refusal reason: a row
 // without a command says why, the way a question without an answer command
 // does.
-func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, string) {
+func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, *QuestionPlan, string) {
 	if len(notTaken) == 0 {
-		return nil, ""
+		return nil, nil, ""
 	}
 	if m.From == "" || m.Session == "" {
-		return nil, "the record's sender or session is unknown"
+		return nil, nil, "the record's sender or session is unknown"
 	}
 	root := sessionPaths[m.Session]
 	if root == "" {
@@ -430,13 +433,13 @@ func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool
 	o := ObligationFacts{OpenerID: m.ID, Thread: m.Thread, OwnerSession: m.Session, Destination: &d}
 	plan, reason := questionPlan(&o, peers, root)
 	if reason != "" {
-		return nil, reason
+		return nil, nil, reason
 	}
 	out := make([]Action, 0, len(notTaken))
 	for _, label := range notTaken {
 		out = append(out, plan.copy("Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
 	}
-	return out, ""
+	return out, &plan, ""
 }
 
 // dialogOwnerItem is one seat's waiting prompt as an owner item, blocking

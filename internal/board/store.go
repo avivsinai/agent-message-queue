@@ -1634,7 +1634,7 @@ func messageActions(message Message) []Action {
 // the record's thread, referencing the record; kind todo makes the decider
 // owe the reversal. Keeping the decision needs no action.
 func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) []Action {
-	actions, _ := overruleActionsReasoned(m, notTaken, peers, sessionPaths)
+	actions, _, _ := overruleActionsReasoned(m, notTaken, peers, sessionPaths)
 	return actions
 }
 
