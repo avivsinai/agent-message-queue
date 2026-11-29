@@ -53,7 +53,7 @@ type BoardModel = {
   project: string
   columns: { id: string; total: number }[]
   current_total: number
-  waiting: { task_id: string; title: string; reason: string; since: string; command: string }[]
+  waiting: { task_id?: string; id?: string; kind?: string; title: string; reason: string; since: string; command: string; blocking?: boolean }[]
   waiting_total: number
   waiting_omitted: number
   sources: { name: string; status: string; partial: boolean }[]
@@ -125,17 +125,16 @@ function parseModel(text: string): BoardModel | undefined {
   if (!count(model.generation) || model.generation === 0 || typeof model.generated_at !== 'string' || typeof model.published_at !== 'string' || !Number.isFinite(Date.parse(model.generated_at)) || !Number.isFinite(Date.parse(model.published_at)) || typeof model.dir !== 'string' || model.dir === '' || typeof model.project !== 'string') return undefined
   if (!Array.isArray(model.columns) || !Array.isArray(model.waiting) || !Array.isArray(model.sources) || model.waiting.length > 100 || model.sources.length > 32 || !count(model.current_total) || !count(model.waiting_total) || !count(model.waiting_omitted) || !count(model.sources_omitted)) return undefined
   let total = 0
-  let waiting = 0
   const ids = new Set<string>()
   for (const column of model.columns) {
     if (!column || typeof column.id !== 'string' || column.id === '' || ids.has(column.id) || !count(column.total)) return undefined
     ids.add(column.id)
     total += column.total
-    if (column.id === 'waiting_on_you') waiting = column.total
   }
-  if (!count(total) || total !== model.current_total || waiting !== model.waiting_total || model.waiting.length + model.waiting_omitted !== waiting) return undefined
+  if (!count(total) || total !== model.current_total || model.waiting.length + model.waiting_omitted !== model.waiting_total) return undefined
   for (const strip of model.waiting) {
-    if (!strip || typeof strip.task_id !== 'string' || strip.task_id === '' || Array.from(strip.task_id).length > 256 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(strip.task_id) || typeof strip.title !== 'string' || typeof strip.reason !== 'string' || typeof strip.since !== 'string' || !Number.isFinite(Date.parse(strip.since)) || !validCommand(strip.command)) return undefined
+    const identifier = strip.task_id ?? strip.id
+    if (!strip || typeof identifier !== 'string' || identifier === '' || Array.from(identifier).length > 256 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(identifier) || typeof strip.title !== 'string' || typeof strip.reason !== 'string' || typeof strip.since !== 'string' || !Number.isFinite(Date.parse(strip.since)) || !validCommand(strip.command)) return undefined
   }
   for (const source of model.sources) {
     if (!source || typeof source.name !== 'string' || typeof source.status !== 'string' || typeof source.partial !== 'boolean') return undefined
@@ -150,10 +149,11 @@ export function project(model: BoardModel, now: number): BoardView {
   const strips: BoardStrip[] = model.waiting.map(strip => {
     const since = time(strip.since)
     return {
-      taskID: strip.task_id,
+      taskID: strip.task_id ?? strip.id ?? '',
       title: clean(strip.title),
       reason: clean(strip.reason),
       age: since !== undefined ? `${age(Math.max(0, now - since))} ago` : 'since unknown',
+      kind: strip.kind,
       command: strip.command,
     }
   })
@@ -418,7 +418,7 @@ function registerPane(on: Parameters<Register>[0]): void {
         {v.strips.map((strip, i) => (
           <Box flexDirection="column" marginBottom={1}>
             <Text>{strip.title}</Text>
-            <Text dimColor>Task ID: {strip.taskID}</Text>
+            <Text dimColor>{strip.kind && strip.kind !== 'task' ? 'Item' : 'Task ID'}: {strip.taskID}</Text>
             <Text dimColor>
               {strip.reason} · {strip.age}
             </Text>

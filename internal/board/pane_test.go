@@ -17,10 +17,10 @@ func TestPaneWaitingIsTheInboxUpToTheCap(t *testing.T) {
 	q.Read = &read
 	m := Model{
 		Columns: []ColumnView{
-			{ID: ColumnWaiting, Cards: []Card{{ID: "bead-1", Title: "A task card"}}},
+			{ID: ColumnWaiting, Cards: []Card{{ID: "bead-1", Title: "A task card", Stage: StageBlocked, Reason: Reason{Text: "waiting for tests", Since: now.Add(-15 * time.Minute)}, Actions: []Action{{Purpose: ActionContext, Command: "bd show bead-1"}}}}},
 			{ID: ColumnInFlight, Cards: []Card{{ID: "bead-2", Title: "Inflight bead"}}},
 		},
-		Inbox: Inbox{Items: []OwnerItem{q, rr, {ID: "bead-1", Kind: "bead", Title: "A task card", Since: now.Add(-30 * time.Minute)}}},
+		Inbox: Inbox{Items: []OwnerItem{q, {ID: "bead-1", Kind: "bead", Title: "A task card", Since: now.Add(-30 * time.Minute)}, rr}},
 	}
 	p := ProjectPane(m)
 	if p.WaitingTotal != 3 {
@@ -39,8 +39,15 @@ func TestPaneWaitingIsTheInboxUpToTheCap(t *testing.T) {
 	if first.Command != read.Command {
 		t.Fatalf("first row command = %q, want the Inbox's read command %q", first.Command, read.Command)
 	}
-	if p.Waiting[1].Kind != "review_request" {
-		t.Fatalf("second row kind = %q, want review_request", p.Waiting[1].Kind)
+	if first.ID != q.ID || first.TaskID != "" {
+		t.Fatalf("question row ID = %q task_id = %q, want Inbox id and no message key in task_id", first.ID, first.TaskID)
+	}
+	card := p.Waiting[1]
+	if card.TaskID != "bead-1" || card.Stage != StageBlocked || card.Reason != "waiting for tests" || card.Command != "bd show bead-1" {
+		t.Fatalf("waiting[1] = %+v, want all task card presentation fields preserved", card)
+	}
+	if p.Waiting[2].Kind != "review_request" {
+		t.Fatalf("third row kind = %q, want review_request", p.Waiting[2].Kind)
 	}
 }
 

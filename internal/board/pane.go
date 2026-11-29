@@ -29,7 +29,8 @@ type PaneSource struct {
 	ReadFailed bool   `json:"read_failed,omitempty"`
 }
 type PaneStrip struct {
-	TaskID  string    `json:"task_id"`
+	TaskID  string    `json:"task_id,omitempty"`
+	ID      string    `json:"id,omitempty"`
 	Kind    string    `json:"kind,omitempty"`
 	Title   string    `json:"title"`
 	Summary string    `json:"summary,omitempty"`
@@ -94,22 +95,37 @@ func paneCommand(command string) bool {
 // ProjectPane retains complete current counts while bounding display rows.
 func ProjectPane(model Model) PaneModel {
 	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, Dir: model.Dir, Project: paneText(model.Project, 160), Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
-	// Needs you counts the Inbox items on every face: cards, questions,
-	// review requests and todos owed by the owner, up to the cap, in the
-	// Inbox's own order. A task card keeps its stage; a question or review
-	// request carries its kind and blocking flag and, when one exists, the
-	// read command the Inbox already offers.
+	// Needs you counts every Inbox item on every face, in its own order.
+	// card; every other Inbox row names its path-safe id, kind and reason.
 	p.WaitingTotal = len(model.Inbox.Items)
+	cardByID := map[string]Card{}
 	for _, column := range model.Columns {
 		total := len(column.Cards)
 		p.Columns = append(p.Columns, PaneColumn{ID: column.ID, Total: total})
 		p.CurrentTotal += total
+		if column.ID == ColumnWaiting {
+			for _, card := range column.Cards {
+				cardByID[card.ID] = card
+			}
+		}
 	}
 	for _, it := range model.Inbox.Items {
 		if len(p.Waiting) == paneWaitingLimit {
 			break
 		}
-		strip := PaneStrip{TaskID: it.ID, Kind: it.Kind, Title: paneText(it.Title, 160), Summary: paneText(it.Summary, 160), Since: it.Since, Blocking: it.Blocking}
+		if card, ok := cardByID[it.ID]; ok {
+			strip := PaneStrip{TaskID: paneText(card.ID, 256), Title: paneText(card.Title, 160), Summary: paneText(card.Summary, 160), Reason: paneText(card.Reason.Text, 160), Since: card.Reason.Since, Stage: card.Stage}
+			for _, action := range card.Actions {
+				if action.Purpose != ActionContext || !paneCommand(action.Command) {
+					continue
+				}
+				strip.Command = action.Command
+				break
+			}
+			p.Waiting = append(p.Waiting, strip)
+			continue
+		}
+		strip := PaneStrip{ID: paneText(it.ID, 256), Kind: it.Kind, Title: paneText(it.Title, 160), Summary: paneText(it.Summary, 160), Reason: "", Since: it.Since, Blocking: it.Blocking}
 		if it.Read != nil && paneCommand(it.Read.Command) {
 			strip.Command = it.Read.Command
 		}
