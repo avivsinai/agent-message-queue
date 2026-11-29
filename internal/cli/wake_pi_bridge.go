@@ -125,14 +125,18 @@ func inspectPiBridgeProcessAlive(proc piBridgeProcessID) (piBridgeProcessStatus,
 	return piBridgeProcessAlive, fmt.Sprintf("bridge pid %d alive", proc.PID)
 }
 
-// piBridgeOwnerProofCheck verifies that a live bridge pid is the wake's live
+// piBridgeOwnerProofCheck verifies that a live bridge is the wake's live
 // owner process. Shared by the wake and inspectWakeHolds (R10).
-func piBridgeOwnerProofCheck(pid int, owner *wakeOwner) error {
+func piBridgeOwnerProofCheck(proc piBridgeProcessID, owner *wakeOwner) error {
 	if owner == nil {
 		return fmt.Errorf("no wake owner")
 	}
-	if pid != owner.PID {
-		return fmt.Errorf("bridge pid %d is not the wake owner pid %d", pid, owner.PID)
+	if proc.PID != owner.PID {
+		return fmt.Errorf("bridge pid %d is not the wake owner pid %d", proc.PID, owner.PID)
+	}
+	// A reused PID can match each record in a separate process observation.
+	if proc.ProcessStart != "" && owner.ProcessStart != "" && proc.ProcessStart != owner.ProcessStart {
+		return fmt.Errorf("bridge and wake owner pid %d have different start identities", proc.PID)
 	}
 	info := inspectWakeProcess(owner.PID)
 	if info.InspectError != nil {
@@ -509,7 +513,7 @@ func readPiBridgeFacts(
 		if ownerProof != nil {
 			proofErr = ownerProof(live.PID)
 		} else {
-			proofErr = piBridgeOwnerProofCheck(live.PID, owner)
+			proofErr = piBridgeOwnerProofCheck(proc, owner)
 		}
 	}
 

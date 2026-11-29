@@ -619,6 +619,31 @@ func TestHgwzHeartbeatOwnsProcessIdentity(t *testing.T) {
 	}
 }
 
+// hgwz review finding: a PID can be reused between the bridge and owner
+// observations, allowing each record to match a different process.
+func TestPiBridgeDoesNotAcceptReusedPIDAsOwner(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.cfg.piBridgeLivenessRead = nil
+	h.cfg.piBridgeOwnerProof = nil
+	owner := h.cfg.wakeOwner
+	const bridgeStart = "4241.000000000"
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, owner.PID, "gen-1", 9, true, h.now, bridgeStart)
+
+	currentStart := bridgeStart
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		info := wakeProcessInfo{PID: pid, Running: true, StartToken: currentStart, BootID: owner.BootID}
+		currentStart = owner.ProcessStart
+		return info
+	})
+
+	h.deliverPending()
+	h.deliver()
+	if asks, chunks := h.publishedRequests(), h.typedChunks(); len(asks) != 0 || len(chunks) != 0 {
+		t.Fatalf("conflicting start tokens allowed bridge asks %v or terminal writes %q", asks, chunks)
+	}
+}
+
 // hgwz review finding: a bridge can reload after a terminal bypass is
 // selected and before that attempt writes its next chunk.
 func TestHgwzReloadIsCheckedAtEachTerminalWrite(t *testing.T) {
