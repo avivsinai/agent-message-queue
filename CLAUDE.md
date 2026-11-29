@@ -123,9 +123,12 @@ Mailbox layout:
   [session-routing.md](docs/session-routing.md).
 - **Wake & doctor**: wake ownership, targets, lifecycle, readiness, and repair
   have separate commit domains; never weaken uncertain state. Run
-  `amq wake check --me <agent> --json` before wake mutation — only
-  `restart_capability=agent_safe` permits agent-side action. Doctor mutation
-  requires the authenticated pinned base or `--root --ignore-session-pin`. See
+  `amq wake check --me <agent> --json` before wake mutation — the check is
+  read-only advice, only `restart_capability=agent_safe` permits an agent to
+  act, and `repair`, `recover-owner`, and `retire` each have distinct scopes and
+  independently revalidate exact process, target, generation, root, and owner
+  identity before mutating. Doctor mutation requires the authenticated pinned
+  base or `--root --ignore-session-pin`. See
   [wake-operations.md](docs/wake-operations.md),
   [wake-state-invariants.md](docs/wake-state-invariants.md), and
   [wake-doorbell-acknowledgement.md](docs/wake-doorbell-acknowledgement.md).
@@ -152,7 +155,8 @@ Mailbox layout:
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,
-  `--root`, `--inject-*`) restart-only. See
+  `--root`, `--inject-*`) restart-only. Do not add configuration that a running
+  process reads only at startup; which processes reload what is in
   [configuration.md](docs/configuration.md#hot-reload).
 
 ## CLI Surface and Coordination
@@ -185,8 +189,9 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 ## Testing
 
 Run tests of changed packages, narrowest first (`make test` uses a scratch
-HOME; child fixtures inherit their parent's write destination). Opt-in live
-proofs (`AMQ_*_LIVE=1`) are documented in
+HOME). A child fixture takes its write destination from its parent and refuses
+without it, so a test run by hand with a child selector needs no scratch HOME.
+Opt-in live proofs (`AMQ_*_LIVE=1`) are documented in
 [CONTRIBUTING.md](CONTRIBUTING.md#live-proofs-opt-in). Bash SessionStart
 hook-script tests in `internal/keepalive/hookinstall` require
 `AMQ_HOOK_SCRIPT_TESTS=1` and run serially with `-p 1`.
@@ -213,9 +218,10 @@ regression test fails on pre-fix code before shipping.
 
 - Queue directories are mode `0700`, files `0600`; handle/ID validation blocks
   path traversal.
-- `send` and `reply` warn on unregistered handles (`--strict` makes that and
-  unreadable/corrupt config an error; other commands refuse handles missing
-  from `config.json`).
+- `send` and `reply` warn on unregistered handles (handles not in a base or
+  session roster and with no identity record); `--strict` makes that and
+  unreadable/corrupt config an error, and other commands refuse handles missing
+  from `config.json`.
 - External injector executable plus ordered fixed args form its saved identity;
   message-derived payloads are sanitized.
 - Preserve uncertain ownership or filesystem state; never add a force path that
