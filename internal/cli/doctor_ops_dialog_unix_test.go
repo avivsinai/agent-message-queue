@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
@@ -119,7 +120,7 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 	// puts a fake claude binary on PATH for the version probe. The hooks'
 	// command names the test binary, which exists, so the binary check
 	// the guard makes passes.
-	guardOn := func(t *testing.T) {
+	guardClaudeOn := func(t *testing.T) {
 		t.Helper()
 		home := t.TempDir()
 		t.Setenv("HOME", home)
@@ -131,6 +132,21 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 		hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(dialogguard.InstalledClaudeVersion()))
 		if err := claude.InstallCommandHooks(home, hooks); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// guardCursorOn installs the Cursor dialog guard the same way: the
+	// hooks' command names the test binary, which exists, so the binary
+	// check the guard makes passes.
+	guardCursorOn := func(t *testing.T) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		bin, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hookfile.InstallCursorCommandHooksAt(filepath.Join(home, ".cursor", "hooks.json"), cursorDialogHooks(bin)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -160,7 +176,7 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 
 	t.Run("a marker three hours old reads unconfirmed", func(t *testing.T) {
 		root := seed(t)
-		guardOn(t)
+		guardClaudeOn(t)
 		seat(t, root, "alice", harness.Claude)
 		old := now.Add(-3 * time.Hour)
 		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", OpenedAt: old.UTC().Format(time.RFC3339)}, old)
@@ -247,6 +263,22 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		d = dialogOf(t, root, "alice")
 		if d == nil || d.State != dialogStateNotAssessed {
 			t.Fatalf("dialog = %+v, want not_assessed: a Cursor tool-call marker proves no prompt and the guard is off", d)
+		}
+	})
+
+	// A marker that is not a prompt marker never gives open or
+	// unconfirmed, whatever the guard says: with the source on it reads
+	// none (it proves the source works, like an agy working marker),
+	// with the source off not_assessed. Otherwise every Cursor tool
+	// call would raise a may-wait, an Inbox item and a check problem.
+	t.Run("a Cursor tool-call marker with the guard on reads none, never a may", func(t *testing.T) {
+		root := seed(t)
+		guardCursorOn(t)
+		seat(t, root, "alice", harness.Cursor)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "preToolUse", Harness: harness.Cursor, Tool: "Shell", OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNone {
+			t.Fatalf("dialog = %+v, want %q: a tool-call marker proves the source works and no prompt", d, dialogStateNone)
 		}
 		// Both recorded spellings name the same harness: the provider name
 		// launch.json stores and the stable name the hooks write.

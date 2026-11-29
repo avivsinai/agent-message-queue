@@ -224,7 +224,11 @@ func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 		since = t
 	}
 	blocking := d.State == "open" && !since.IsZero() && now.Sub(since) > cfg.DialogWait
-	if d.State == "open" && !blocking {
+	if !since.IsZero() && now.Sub(since) <= cfg.DialogWait {
+		// One threshold for both states on both faces: an item only past
+		// dialog_wait, the same threshold the check problem uses. A fresh
+		// unconfirmed marker may still wait, but it has not waited long
+		// enough to earn the owner's Inbox.
 		return nil
 	}
 	what := dialogguard.Bracket(d.What)

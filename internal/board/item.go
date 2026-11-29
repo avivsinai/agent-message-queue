@@ -235,6 +235,15 @@ type RosterDialog struct {
 	What       string  `json:"what,omitempty"`
 }
 
+// dialogHoldsSeat is the one predicate for "this dialog keeps a seat off
+// the dormant fold": only a dialog whose state is open or unconfirmed
+// does. The Floor's dormant row and the roster's quiet fold both read it,
+// so a seat with doctor's real object (none or not_assessed) folds out in
+// both places.
+func dialogHoldsSeat(d *RosterDialog) bool {
+	return d != nil && (d.State == "open" || d.State == "unconfirmed")
+}
+
 // SessionInfo is one AMQ session of the project.
 type SessionInfo struct {
 	Name string `json:"name"`

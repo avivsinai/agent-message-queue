@@ -602,7 +602,7 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 					}
 				}
 			}
-			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle || (e.Dialog != nil && (e.Dialog.State == "open" || e.Dialog.State == "unconfirmed")) {
+			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle || dialogHoldsSeat(e.Dialog) {
 				rs.Agents = append(rs.Agents, a)
 			} else {
 				rs.Quiet = append(rs.Quiet, a)

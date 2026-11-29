@@ -434,7 +434,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		st.OldestUnreadAgeSeconds = oldest.Seconds()
 	}
 	freshMail := a.Counted && a.UnreadCount > 0 && oldest < cfg.StaleAfter && !staleActivity
-	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && a.Dialog == nil {
+	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
 		st.State = stationDormant
 		return st
 	}

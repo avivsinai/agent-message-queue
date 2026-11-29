@@ -40,6 +40,13 @@ func TestStationStates(t *testing.T) {
 	lateRender.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-50 * time.Minute)}}
 	uncounted := live(seat(0, 0, 0))
 	uncounted.Counted, uncounted.CountError, uncounted.PresenceStatus = false, "permission denied", "unknown"
+	// A dormant seat whose doctor object exists but proves no prompt:
+	// stale unread mail, no wake, no work, no recent activity.
+	dormantWithDialog := func(state string) RosterAgent {
+		a := seat(48*time.Hour, 2, 48*time.Hour)
+		a.Dialog = &RosterDialog{State: state, Harness: harness.Claude}
+		return a
+	}
 	sentBeforeMail := live(seat(time.Minute, 27, 8*time.Hour))
 	sentBeforeMail.LastSentAt = now.Add(-9 * time.Hour)
 	sentAfterMail := live(seat(time.Minute, 27, 8*time.Hour))
@@ -121,6 +128,12 @@ func TestStationStates(t *testing.T) {
 		{"quiet, measured, wake live", quietMeasured, false, StationQuiet, 0},
 		{"off, measured, no wake", quietNoWake, true, StationOff, 0},
 		{"dormant", seat(40*24*time.Hour, 2, 3*time.Hour), false, stationDormant, 0},
+		// Doctor's real object is non-nil for every assessed seat, so only
+		// a dialog whose state is open or unconfirmed keeps a seat on the
+		// Floor: a dormant seat with stale mail and a none or not_assessed
+		// dialog folds out as before.
+		{"dormant with a none dialog", dormantWithDialog("none"), false, stationDormant, 0},
+		{"dormant with a not_assessed dialog", dormantWithDialog("not_assessed"), false, stationDormant, 0},
 	} {
 		st := newStation(&Model{}, tc.seat, tc.owns, now.Add(-tc.read), cfg, now)
 		if st.State != tc.state {

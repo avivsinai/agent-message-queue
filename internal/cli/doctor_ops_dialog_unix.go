@@ -187,7 +187,12 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		return opsAgentDialog{State: dialogStateUnconfirmed, Harness: identityHarness}
 	}
 	guard := dialogGuardEnabled(identityHarness)
+	// The recipient's view: the wake holds a doorbell behind the marker
+	// for the agent that must answer it, so what the doctor reads must
+	// match what the wake's own delivery check reads. The zero view is
+	// the owner's, so the view is set explicitly, never by omission.
 	evidence := newWakeDialogEvidence(identityHarness)
+	evidence.view = recipientHoldView
 	read := newClaudeTranscriptReader()
 	var open, unconfirmed *dialogWait
 	uncertain := false
@@ -203,19 +208,15 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 			continue
 		}
 		if !dialogPromptMarker(marker) {
-			// An agy working marker is a running turn, never a dialog, at
-			// any age: it proves the seat's dialog source is on and hides
-			// nothing (the relay rewrites it for each state), so it is
-			// neither a wait nor uncertain state. A Cursor or other guard
-			// marker holds the wake's input while the evidence reads it
-			// open or unknown, and is uncertain again once it ages out:
-			// it may hide a prompt whose close never fired.
-			if agyTurnMarker(marker) {
+			// A Cursor or other guard marker is the tool-call trace the
+			// guard writes while the agent works: it is never a dialog
+			// itself. Open or unknown, it proves the seat's dialog source
+			// is on and nothing more — like the agy working marker, with
+			// the source on it reads none; with the source off it proves
+			// nothing the seat can be measured by. Never open, never
+			// unconfirmed: otherwise every tool call would raise a may.
+			if agyTurnMarker(marker) || state == wakeDialogOpen || state == wakeDialogUnknown {
 				sourceOn = true
-				continue
-			}
-			if state == wakeDialogUnknown || state == wakeDialogOpen && guard {
-				uncertain = true
 			}
 			continue
 		}

@@ -438,6 +438,21 @@ func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
 		t.Fatalf("items = %+v, want one blocking item past the shared threshold", m.Inbox.Items)
 	}
 
+	// One threshold for both states on both faces: an unconfirmed marker
+	// also earns its Inbox item only past dialog_wait, the same threshold
+	// the check problem uses. A 12-minute unconfirmed marker under a
+	// 20-minute dialog_wait stays out of the Inbox.
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "unconfirmed", OpenedAt: requestNow.Add(-12 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none: a 12-minute unconfirmed marker under a 20-minute dialog_wait is under the one threshold", m.Inbox.Items)
+	}
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-25 * time.Minute).Format(time.RFC3339)
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one non-blocking unconfirmed item past the shared threshold", m.Inbox.Items)
+	}
+
 	// No dialog object (an older amq binary) or a measured none: no item.
 	s.Input.Results[0].Result.Roster[0].Dialog = nil
 	if m := s.Project(DefaultConfig(), requestNow, "test"); len(m.Inbox.Items) != 0 {
