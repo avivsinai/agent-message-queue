@@ -169,7 +169,7 @@ func runSync(args []string) int {
 	limits := &serveLimits{}
 	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as}
 	floor := floorStep(run, *as, recipients, log)
-	var floorPass func(context.Context)
+	var floorPass func(context.Context, error)
 	if floor != nil {
 		floorPass = floor.pass
 	}
@@ -299,7 +299,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 // one-shot mode, or board.ErrProjectChanged in watch mode. Every other pass
 // failure prints one line and the loop tries again after wait allows it.
 // floor runs after every pass when set; its failures never end the loop.
-func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (board.Snapshot, error), floor func(context.Context), wait func(context.Context) bool, log io.Writer) int {
+func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (board.Snapshot, error), floor func(context.Context, error), wait func(context.Context) bool, log io.Writer) int {
 	var lastErr string
 	for {
 		state, err := pass(ctx)
@@ -326,8 +326,8 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 		if !watch {
 			return 0
 		}
-		if floor != nil {
-			floor(ctx)
+		if floor != nil && !errors.Is(err, board.ErrAcquisitionUnchanged) {
+			floor(ctx, err)
 		}
 		if !wait(ctx) {
 			return 0

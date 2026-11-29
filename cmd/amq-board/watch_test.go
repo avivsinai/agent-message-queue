@@ -33,7 +33,7 @@ func TestWatchLoopContinuesAfterFailedPassAndRecovers(t *testing.T) {
 		return board.Snapshot{}, nil
 	}
 	waits := 0
-	code := watchLoop(ctx, true, pass, func(context.Context) { floors++ }, func(context.Context) bool {
+	code := watchLoop(ctx, true, pass, func(_ context.Context, _ error) { floors++ }, func(context.Context) bool {
 		waits++
 		if waits == 3 {
 			cancel()
@@ -59,6 +59,38 @@ func TestWatchLoopContinuesAfterFailedPassAndRecovers(t *testing.T) {
 	}
 }
 
+// A pass that skips the commit leaves the board exactly as the last floor
+// check read it, so the floor step does not read or notify for that pass.
+func TestWatchLoopSkipsFloorOnUnchangedAcquisition(t *testing.T) {
+	var log bytes.Buffer
+	floors := 0
+	passes := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	code := watchLoop(ctx, true, func(context.Context) (board.Snapshot, error) {
+		passes++
+		if passes == 1 {
+			return board.Snapshot{}, board.ErrAcquisitionUnchanged
+		}
+		cancel()
+		return board.Snapshot{Generation: 2}, nil
+	}, func(_ context.Context, passErr error) {
+		floors++
+		if errors.Is(passErr, board.ErrAcquisitionUnchanged) {
+			t.Fatal("floor ran for a skipped pass")
+		}
+	}, func(context.Context) bool { return true }, &log)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if floors != 0 {
+		t.Fatalf("floor passes = %d, want 0: the only pass before the end skipped", floors)
+	}
+	if got := log.String(); !strings.Contains(got, "amq-board: no change") {
+		t.Fatalf("log = %q, want the no-change line", got)
+	}
+}
+
 // A replaced project ends the watch: the process is bound to a store that is
 // gone, so it exits once, with one line, and never runs the floor again.
 func TestWatchLoopEndsOnProjectChanged(t *testing.T) {
@@ -68,7 +100,7 @@ func TestWatchLoopEndsOnProjectChanged(t *testing.T) {
 	pass := func(context.Context) (board.Snapshot, error) {
 		return board.Snapshot{}, passErr
 	}
-	code := watchLoop(context.Background(), true, pass, func(context.Context) { floors++ }, func(context.Context) bool { return true }, &log)
+	code := watchLoop(context.Background(), true, pass, func(_ context.Context, _ error) { floors++ }, func(context.Context) bool { return true }, &log)
 	if code != exitGeneral {
 		t.Fatalf("exit code = %d, want %d", code, exitGeneral)
 	}
@@ -87,7 +119,7 @@ func TestOneShotSyncFailingAndGoodPass(t *testing.T) {
 	passErr := errors.New("amq-board sync: acquisition failed")
 	code := watchLoop(context.Background(), false, func(context.Context) (board.Snapshot, error) {
 		return board.Snapshot{}, passErr
-	}, func(context.Context) { t.Fatal("floor ran in one-shot mode") }, func(context.Context) bool {
+	}, func(_ context.Context, _ error) { t.Fatal("floor ran in one-shot mode") }, func(context.Context) bool {
 		t.Fatal("wait ran in one-shot mode")
 		return false
 	}, &log)
@@ -100,7 +132,7 @@ func TestOneShotSyncFailingAndGoodPass(t *testing.T) {
 	log.Reset()
 	code = watchLoop(context.Background(), false, func(context.Context) (board.Snapshot, error) {
 		return board.Snapshot{Generation: 1}, nil
-	}, func(context.Context) { t.Fatal("floor ran in one-shot mode") }, func(context.Context) bool {
+	}, func(_ context.Context, _ error) { t.Fatal("floor ran in one-shot mode") }, func(context.Context) bool {
 		t.Fatal("wait ran in one-shot mode")
 		return false
 	}, &log)

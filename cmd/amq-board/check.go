@@ -119,7 +119,12 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 	if len(recipients) == 0 {
 		return nil
 	}
-	return &floorNotifier{report: func(ctx context.Context) (board.NotifyReport, error) {
+	return &floorNotifier{report: func(ctx context.Context, passErr error) (board.NotifyReport, error) {
+		if errors.Is(passErr, board.ErrAcquisitionUnchanged) {
+			// The pass skipped the commit: the board is exactly what the
+			// last floor check read, so this pass checks nothing.
+			return board.NotifyReport{}, nil
+		}
 		if err := run.env.Run.(execRunner).amqValidate(ctx); err != nil {
 			return board.NotifyReport{}, err
 		}
@@ -136,13 +141,13 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 // the watch loop; its state is separate from the pass error. Its log is the
 // watch loop's writer.
 type floorNotifier struct {
-	report func(context.Context) (board.NotifyReport, error)
+	report func(context.Context, error) (board.NotifyReport, error)
 	log    io.Writer
 	last   string
 }
 
-func (f *floorNotifier) pass(ctx context.Context) {
-	report, err := f.report(ctx)
+func (f *floorNotifier) pass(ctx context.Context, passErr error) {
+	report, err := f.report(ctx, passErr)
 	var text string
 	prefix := "amq-board: floor notification: "
 	switch {
