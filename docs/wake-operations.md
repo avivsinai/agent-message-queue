@@ -444,11 +444,8 @@ already queued native prompts cannot be retracted after a session change.
 Doorbell text and its Enter answer whatever has focus. When Claude Code shows
 AskUserQuestion, ExitPlanMode, or a permission dialog, injected input picks an
 option the person did not choose. The terminal gives no signal that tells an
-open dialog from an idle prompt, so the opt-in guard uses Claude Code hooks:
-
-```bash
-amq wake install-dialog-hook
-```
+open dialog from an idle prompt, so the opt-in guard uses
+[Claude Code dialog hooks](cli.md#amq-wake-install-dialog-hook).
 
 The installer adds marked command hooks (`AMQ_DIALOG_HOOK=1`) to the user
 settings file `$CLAUDE_CONFIG_DIR/settings.json` (default
@@ -776,12 +773,8 @@ must write no terminal input at all.
 ## Dialog guard (Codex approvals)
 
 A doorbell at a Codex approval prompt cancels the pending command and runs
-as a new prompt. The same marker and hold guard that prompt through Codex
-hooks:
-
-```bash
-amq wake install-dialog-hook --harness codex   # or --harness all
-```
+as a new prompt. The same marker and hold guard that prompt through
+[Codex hooks](cli.md#amq-wake-install-dialog-hook).
 
 The installer writes `AMQ_DIALOG_HOOK=1` entries into `$CODEX_HOME/hooks.json`
 (default `~/.codex/hooks.json`), after the entries already there, so the
@@ -826,11 +819,8 @@ Cursor's "Run this command?" prompt selects "Run (once)" by default, so a
 doorbell's Enter approves the command. Cursor runs no hook when the prompt
 opens (it maps Claude Code's `PermissionRequest` and `Notification` to
 nothing), but it runs `preToolUse` and waits for it to end before it decides
-whether to ask. The guard uses that:
-
-```bash
-amq wake install-dialog-hook --harness cursor   # or --harness all
-```
+whether to ask. The guard uses
+[its installed hooks](cli.md#amq-wake-install-dialog-hook).
 
 The installer writes `AMQ_DIALOG_HOOK=1` entries into `~/.cursor/hooks.json`
 after the entries already there, and starts a missing file with
@@ -913,33 +903,21 @@ and gets the plain doorbell.
 
 ## pi bridge doorbell
 
-A seat whose mailbox holds a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
-revision 9) is never typed into, whatever `--harness` the wake runs with: the
-bridge is its doorbell. One process-liveness predicate decides whether the
-bridge's named process is running: a bridge record whose process has exited is
-history (non-pi harnesses type normally). An ownerless wake asks the bridge
-serving its mailbox. A wake with a recorded owner verifies that process's
-identity before asking. Idle or busy, a revision-9 bridge claims the
-doorbell for its generation and queues it through pi's `followUp` API (at most
-one queued doorbell per generation), leaving the terminal editor empty; a
-verified live heartbeat with a newer generation supersedes an older unstarted
-claim immediately. Older bridges can refuse an ask while busy. The wake
-shows the busy hold in `amq wake check` and retries the bridge until pi finishes
-its turn. When bridge state is uncertain while the pi process is alive
-(stale, absent, or unreadable heartbeat, failed proof of a recorded owner,
-or withdrawn ask), the wake holds input with
-zero terminal writes and shares the exact same on-disk decision with
-delivery-hold inspection (`amq wake check`, senders past ten minutes, and
-held-doorbell desktop notices) with cause `the pi bridge does not answer; mail
-waits until its turn ends or the seat restarts` and remedy
-`amq drain --me <seat> --for-turn` in that seat. A clean bridge shutdown
-(`live=false`) while the pi process stays alive holds for one heartbeat bound
-(`5s`) for a reload, then takes the terminal path once per unchanged cohort with
-bypass reason `bridge_unloaded`; a seat with no bridge loaded (`no_bridge`) or
-an exited pi process (`pi_exited`) uses the same once-per-cohort terminal path,
-recording `branch`, `heartbeat_age`, and `owner_proof` in both the wake log and
-attempt ledger. See
-[the pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule).
+A seat with a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
+revision 9) is never typed into, whatever `--harness` the wake runs with. The
+bridge is its doorbell. The [pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule)
+owns the process-liveness predicate, owner proof, generation-bound claim,
+one-queued-doorbell limit, `followUp` delivery, and terminal-path bypass rules.
+
+An uncertain bridge state while the pi process is alive holds input with zero
+terminal writes. That includes a stale, absent, or unreadable heartbeat,
+failed proof of a recorded owner, or withdrawn ask. Inspect this shared hold
+through `amq wake check`, sender hold reports, and held-doorbell notices. The
+cause is `the pi bridge does not answer; mail waits until its turn ends or the
+seat restarts`. Read mail with `amq drain --me <seat> --for-turn` in that
+seat. A busy hold shows there too. The wake retries the bridge until pi
+finishes its turn. The terminal path records `bridge_unloaded`, `no_bridge`,
+or `pi_exited` as its bypass branch.
 
 ## Dialog guard (pi prompts)
 
@@ -958,133 +936,29 @@ extension is loaded; without it pi gets the plain doorbell.
 
 ## Live settings
 
-A running wake has two kinds of input.
+A running wake reads its policy values each time it uses them: `debounce`,
+`hold_normal`, `hold_low`, `preview_len`, `bell`, `defer_while_input`,
+`input_quiet_for`, `input_guard`, `input_stale_for`, `input_poll_interval`,
+`input_max_hold`, `interrupt`, `interrupt_label`, `interrupt_priority`,
+`interrupt_notice`, `interrupt_cooldown`, `inject_timeout`, `self_upgrade`,
+`held_notice`, and `hook_doorbell`. Each policy key has a flag with `-` in
+place of `_`.
 
-- Identity and transport are fixed for the life of the process: `--me`,
-  `--root`, `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
-  `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. They are bound
-  into the lock, the target, or the terminal authority. To change one, restart
-  the wake through its owning terminal or supervisor after a `wake check`.
-- Settings are policy values the wake reads each time it uses them: `debounce`,
-  `hold_normal`, `hold_low`, `preview_len`, `bell`, `defer_while_input`,
-  `input_quiet_for`, `input_guard`, `input_stale_for`, `input_poll_interval`, `input_max_hold`, `interrupt`,
-  `interrupt_label`, `interrupt_priority`, `interrupt_notice`,
-  `interrupt_cooldown`, `inject_timeout`, `self_upgrade`, and `held_notice`.
-  The `hook_doorbell` key enables the [hook doorbell](#hook-doorbell).
-  Each has a flag of the same name with `-` in place of `_`.
-- `held_notice` (default `true`) shows the desktop notification of a
-  dialog-held doorbell (see [Held-doorbell notice](#dialog-guard-claude-code)).
-  `false` stops it at the next held attempt; the terminal attention floor
-  stays.
-- `self_upgrade` (default `true`) is the self-upgrade kill switch. `false`
-  stops new self-upgrade candidates at the next maintenance tick (every 30
-  seconds) without a restart; a restart request already published finishes.
-  `true` does not enable a wake started with `--no-self-upgrade` or
-  `AMQ_WAKE_NO_SELF_UPGRADE=1`: the wake stays disabled and its self-upgrade
-  decision says to restart it. `wake check --json --json-schema=2` shows the
-  decision under `self_upgrade`.
+[Wake settings files](configuration.md#wake-settings-files) owns file format,
+trust, precedence, identity exceptions, reload timing, and start/resume
+behavior. Use [amq wake config](cli.md#amq-wake-config) for flags and examples.
+There is no list of wakes, so machine-scope `--wait` checks only the resolved
+agent's wake.
 
-The settings file is `<root>/agents/<handle>/.wake.settings`, canonical JSON:
-
-```json
-{"schema":1,"settings":{"hold_normal":"5m0s","hold_low":"30m0s"}}
-```
-
-A key that is absent has its default. Durations are Go duration strings. The
-file must be mode 0600 and owned by the current user, and the wake refuses a
-file that is not, one with an unknown key or a newer schema, or one with a
-value that fails validation. A refused file never changes the running settings.
-Use `amq wake config` to edit it. For a hand edit, keep mode 0600.
-
-**Precedence.** Effective settings are the defaults overlaid by the machine
-file, then by the agent file.
-Explicit settings flags on a fresh `amq wake` write their keys into the file,
-including a value equal to the default. A resume (self-upgrade or
-`amq wake restart`) ignores settings flags in argv when the file exists, so a
-later `wake config` change is not undone by the original command line. When the
-file is absent, a resume seeds it once from the settings flags in its argv; a
-resume never exits because of the file. Repair, `coop exec`, and keepalive pass
-no settings flags and start fresh on the stored file. A start that loses the
-lock, and a start that adopts an existing live wake, write nothing. A
-fresh start with explicit flags refuses to start when the file is refused or
-cannot be written. A fresh start without settings flags runs with the defaults,
-logs the error, and records `refused`. A self-upgrade or restart candidate is
-refused at preflight while the file is refused, and the refusal is remembered
-for the generation: fix the file, then request `amq wake restart`.
-
-**Machine layer.** `~/.amq/wake.settings` holds defaults for every wake of
-this user on this machine. It has the same JSON shape and trust rules as the
-agent file (`~/.amq` is a real directory owned by the user and not group-writable
-or world-writable, the file is mode 0600, and neither is a symlink; a missing
-file always means no machine layer, even when `~/.amq` fails these checks), and it never travels with a root. Per key, the effective value is
-the first of: the agent file, the machine file, the built-in default. A key the
-agent file sets, including a value equal to the default, pins that key against
-the machine layer. Every running wake re-reads the machine file with the agent
-file and applies a change within 2 seconds.
-
-A refused machine file never blocks a start or an upgrade. A running wake keeps
-its last good machine settings and reports `refused` once. While the file is
-refused, `amq wake config` shows the values without the machine layer. A start or resume that
-finds a refused machine file runs without the machine layer (agent file over
-built-in defaults), because a start has no last good value. A self-upgrade
-under a refused machine file therefore can change the effective settings.
-Resume preflight does not read the machine file. If the machine layer is valid
-alone but the merge with the agent file is not (the interrupt keys depend on
-each other), that wake runs without the machine layer and the applied record
-names the merge error.
-
-**Apply timing.** The wake checks the file at the start of each inbox scan and
-every 2 seconds. The 2-second check rescans only when a hold changes; every
-other key applies at its next use, so a change is in force for the next message. An armed debounce
-timer keeps its duration; the new debounce applies from the next inbox event.
-
-```bash
-amq wake config --me claude                       # show values, source, wake status
-amq wake config --me claude --hold-low 10m --wait # set, then wait for the wake
-amq wake config --me claude --unset hold_low      # return a key to its default
-amq wake config --me claude --reset --hold-low 10m # replace the file with exactly these keys
-amq wake config --machine --hold-normal 5m --hold-low 30m  # machine default
-amq wake config --machine --unset hold_low        # back to the next layer
-amq wake config --machine --reset --hold-low 10m  # replace the machine file
-```
-
-`--machine` edits `~/.amq/wake.settings` instead of an agent file. It needs no
-`--me`, opens no mailbox, and creates `~/.amq` with mode 0700 when it is
-missing. Edits take an exclusive lock, so two edits do not interleave. The
-machine file must be valid on its own over the built-in defaults. `--unset`
-removes a key so the next layer applies (for an agent key, the machine value or
-default; for a machine key, the default). `--reset` with no flags means no
-overrides: an empty agent file, or an empty machine file. With `--me`
-resolved, `--machine` also shows that agent's wake status, and `--machine
---wait` waits on that one wake; without a resolved `--me`, `--wait` is a usage
-error. There is no list of wakes, so a machine-scope edit does not check
-whether other wakes report.
-
-`wake config` shows each setting with its source (`default`, `machine`, or
-`file`, where `file` is the agent file) and a `machine_file` block (path,
-status, error) beside the agent `file` block. The wake status is: `applied`, `pending`, `refused: <error>`, `unreported`, or
-`no running wake`. A refused file shows `file: refused: <error>` and the rows
-show defaults, not the running wake's values; the running wake keeps its last
-applied settings. The JSON status `unreported` (text: `running wake does not
-report live settings`) means the wake runs an older image, its status write
-failed, or a resumed wake is still storing its command-line settings in the file;
-restart it to adopt live settings, or wait a moment if it just resumed. `show` and `set` never create the
-agent directory: a missing mailbox exits 3.
-Any setting flag or `--unset` validates the whole new set and writes it. On a
-refused file, `set` and `--unset` exit 1 and point at `--reset`, which replaces
-the file with exactly the given keys (all defaults when none are given). While
-the file is absent and the wake stays `unreported` for the 5 s startup grace, `set`
-and `--unset` exit 6: the wake may run command-line settings the file lacks. Restart it (a resume seeds the
-file from its flags) or use `--reset` with the full set. A bad
-value exits 2 and writes nothing. A restart-only flag exits 2 with the restart
-instruction. `--wait` waits until the running wake records the new file digest
-in `.wake.settings.applied`, and for the machine layer its digest as well (a
-wake that records no machine fields and sees a machine file shows
-`unreported`); `--timeout` bounds it (default 60s, `0` waits
-forever), exit 4 on timeout, exit 1 when the wake refuses the file the command changed (a refusal of the other file, agent or machine, is a stderr warning and exit 0), exit 6
-when the wake stays `unreported` for 5 s, and exit 0 at once when no wake runs. `--json` prints the same data. The wake records its
-state in `.wake.settings.applied`; the file is not a receipt of message
-consumption.
+The `wake config` status is `applied`, `pending`, `refused: <error>`,
+`unreported`, or `no running wake`. Refused-file rows show defaults, not the
+running wake's values. On a refused file, set and `--unset` exit 1 and point at
+`--reset`. A bad value or a restart-only flag exits 2 and writes nothing. If a
+missing agent file leaves the wake `unreported` for 5 seconds, set and unset
+exit 6. Restart the wake to seed its settings flags, or use `--reset` with the
+full set. `--wait` exits 4 on timeout, 1 when the wake refuses the changed
+file, and 6 after the same unreported grace. It exits 0 at once with no wake.
+A refusal of the other file is a warning with exit 0.
 
 ## Self-upgrade
 
