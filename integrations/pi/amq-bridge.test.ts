@@ -1090,7 +1090,8 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 7);
+		assert.equal(live.bridge_revision, 8);
+		assert.equal("session_file" in live, false);
 
 		h.publish(REF, "remote task", h.generation(), { bridge_revision: 3, origin: { carrier: "link", name: "example" } });
 		await h.waitFor(() => handed.length === 1);
@@ -2228,6 +2229,30 @@ test("a mismatched doorbell message_start is not acceptance", async () => {
 		await h.emit("message_start", doorbellMessageStart("attempt-5", h.generation()));
 		const result = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-5.result.json"), "utf8"));
 		assert.equal(result.accepted, true);
+	} finally {
+		await h.done();
+	}
+});
+
+test("liveness publishes session_file when getSessionFile returns an absolute path and omits it otherwise", async () => {
+	const h = harness();
+	let sessionFile: string | undefined = "/tmp/pi-sessions/2026-11-28T00-00-00Z_pi-session-1.jsonl";
+	(h.ctx.sessionManager as unknown as { getSessionFile: () => string | undefined }).getSessionFile = () => sessionFile;
+	await h.start();
+	try {
+		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(live.bridge_revision, 8);
+		assert.equal(live.session_file, sessionFile);
+
+		sessionFile = "relative/path.jsonl";
+		await h.emit("session_start");
+		const rel = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal("session_file" in rel, false);
+
+		sessionFile = undefined;
+		await h.emit("session_start");
+		const undef = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal("session_file" in undef, false);
 	} finally {
 		await h.done();
 	}

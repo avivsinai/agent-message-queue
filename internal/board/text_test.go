@@ -41,6 +41,27 @@ func TestTextBoundsSourceTitlesAndMarksInferredOwners(t *testing.T) {
 	}
 }
 
+func TestAgeReadsInWordsWithUnits(t *testing.T) {
+	// Lead ruling on the sfci card work: ages read with a space and a full
+	// unit word, and one helper owns every face's duration words.
+	for d, want := range map[time.Duration]string{
+		30 * time.Second:                "<1 min",
+		time.Minute:                     "1 min",
+		4 * time.Minute:                 "4 min",
+		59 * time.Minute:                "59 min",
+		time.Hour:                       "1 h",
+		19 * time.Hour:                  "19 h",
+		47 * time.Hour:                  "47 h",
+		48 * time.Hour:                  "2 d",
+		127 * 24 * time.Hour:            "127 d",
+		127*24*time.Hour + 19*time.Hour: "127 d",
+	} {
+		if got := age(d); got != want {
+			t.Errorf("age(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestSentence(t *testing.T) {
 	long := strings.Repeat("word ", 60)
 	for _, tc := range []struct{ name, in, want string }{
@@ -82,6 +103,40 @@ func TestTextShowsCardSummaryUnderTitle(t *testing.T) {
 	}
 }
 
+// m0ef round six, live Floor: a status whose record carries no set time is
+// an older note only ("set at an unknown time"), printed once; it never
+// carries the presence heartbeat's age as its own.
+func TestTextShowsUnknownTimeStatusOnceAsOlderNote(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", PresenceStatus: "reviewing the diff", PresenceAgeSeconds: 90,
+	}}
+	st := newStation(&Model{}, a, false, now, cfg, now)
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), PublishedAt: now.Add(-time.Minute), Stations: []Station{st}}
+	var out strings.Builder
+	if err := WriteText(&out, m); err != nil {
+		t.Fatal(err)
+	}
+	line := ""
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.Contains(l, "worker") {
+			line = l
+			break
+		}
+	}
+	if strings.Count(line, "reviewing the diff") != 1 {
+		t.Fatalf("status not printed exactly once: %q", line)
+	}
+	if !strings.Contains(line, "older notes: status “reviewing the diff (set at an unknown time)”") {
+		t.Errorf("text lost the older-notes status: %q", line)
+	}
+	if strings.Contains(line, "<1 min ago”)") || strings.Contains(line, "ago”") {
+		t.Errorf("older-notes status carries a fresh age: %q", line)
+	}
+}
+
 // A published read can be minutes old without being trusted
 // as the current Floor. Text names the facts' age before anything else.
 func TestTextStartsWithSnapshotAge(t *testing.T) {
@@ -107,7 +162,7 @@ func TestTextStartsWithSnapshotAge(t *testing.T) {
 	if err := WriteText(&out, m); err != nil {
 		t.Fatal(err)
 	}
-	if first, _, _ := strings.Cut(out.String(), "\n"); first != "STALE: published 2h ago (2026-11-25T10:00:00Z). Every number below is from then. Run amq-board sync." {
+	if first, _, _ := strings.Cut(out.String(), "\n"); first != "STALE: published 2 h ago (2026-11-25T10:00:00Z). Every number below is from then. Run amq-board sync." {
 		t.Fatalf("the text view's first line is not the staleness line: %q", first)
 	}
 	// The formatter prints what the model decided: an injected stale verdict
@@ -118,7 +173,7 @@ func TestTextStartsWithSnapshotAge(t *testing.T) {
 	if err := WriteText(&out, injected); err != nil {
 		t.Fatal(err)
 	}
-	if first, _, _ := strings.Cut(out.String(), "\n"); !strings.HasPrefix(first, "STALE: published 2m ago") {
+	if first, _, _ := strings.Cut(out.String(), "\n"); !strings.HasPrefix(first, "STALE: published 2 min ago") {
 		t.Fatalf("injected stale verdict lost its line: %q", first)
 	}
 	m.Stale = false

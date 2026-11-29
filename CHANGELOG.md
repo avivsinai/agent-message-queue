@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.178.0](https://github.com/avivsinai/agent-message-queue/compare/v0.177.0...v0.178.0) (2026-11-29)
+
+
+### Features
+
+* **wake:** a held doorbell rings through the waiter hook, nothing is typed ([#1702](https://github.com/avivsinai/agent-message-queue/issues/1702)) ([684de6d](https://github.com/avivsinai/agent-message-queue/commit/684de6d379de222285fc1deab03eecceeb396497))
+
+## [0.177.0](https://github.com/avivsinai/agent-message-queue/compare/v0.176.0...v0.177.0) (2026-11-29)
+
+
+### Features
+
+* **board:** --view and --task give one short answer as text or JSON ([#1700](https://github.com/avivsinai/agent-message-queue/issues/1700)) ([cf2acbe](https://github.com/avivsinai/agent-message-queue/commit/cf2acbeca5cecc05ef2dd26179aee2ae581c7ae1))
+* **wake:** a held startup is named to senders and its owner ([#1695](https://github.com/avivsinai/agent-message-queue/issues/1695)) ([7db5131](https://github.com/avivsinai/agent-message-queue/commit/7db5131701591cc28f66484630de392c94cafaa2))
+
+
+### Bug Fixes
+
+* **board:** the Floor reads work from usage and names why a seat is not measured ([#1698](https://github.com/avivsinai/agent-message-queue/issues/1698)) ([18191a8](https://github.com/avivsinai/agent-message-queue/commit/18191a86a86f606c34f4666e5f43d28d99d6ea88))
+* **wake:** a held doorbell names its cause to senders and the owner ([#1699](https://github.com/avivsinai/agent-message-queue/issues/1699)) ([8f50c75](https://github.com/avivsinai/agent-message-queue/commit/8f50c757467d5d5fcc4c404a7f2a1669ee64bec4))
+
 ## [0.176.0](https://github.com/avivsinai/agent-message-queue/compare/v0.175.0...v0.176.0) (2026-11-28)
 
 

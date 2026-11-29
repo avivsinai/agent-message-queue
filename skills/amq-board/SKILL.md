@@ -1,6 +1,6 @@
 ---
 name: amq-board
-version: 0.176.0 # x-release-please-version
+version: 0.178.0 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, measure request history in a retrospective, or classify recent requests on demand."
 metadata:
   short-description: Fleet board and on-demand request labels
@@ -12,10 +12,16 @@ metadata:
 ## Read the board
 
 ```sh
-amq-board                          # text
-amq-board --json                   # published model, including source coverage
+amq-board --view inbox             # one section as text
+amq-board --view next --json       # ranked actions and the cards they name
+amq-board --task TASK_ID --json    # card ID, alias, bead ID or forge number
 amq-board --html --out board.html  # one static page
 ```
+
+Ask for one view with `--view inbox|flow|floor|cost|requests|sources|next`.
+Add `--json` to read its fields. With `--task`, use an exact task ID or
+alias. Plain `amq-board` prints the full text board. Full `amq-board --json`
+is for tools that need every record, including request bodies.
 
 The page opens on Flow; its other primary views are Inbox (what waits on the
 owner, with a copy command per answer), Floor, and Cost (list-price spend by
@@ -26,6 +32,14 @@ Read the source ages and coverage for this project. On first initialization run
 is over ten minutes old, run `amq-board sync` in this project and read the
 published view again. Name any stale, unavailable or incomplete source that
 affects the answer. A STALE first line means sync before acting.
+
+One piece of work is one card: a tracker bead and its pull request share
+one card, and the PR shows as a facts line ("PR #1664 ● CI green"). A pull
+request claims its bead with one body line that is exactly `Bead: <id>`
+at column 0 (leading spaces do not join); two different `Bead:` lines join
+nothing, and a bare mention in prose is a names note only. Put one
+`Bead: <id>` line at the end of a PR body to bind the PR to its bead; a
+`Bead:` line inside a fenced code block is read like any other line.
 
 The Requests section lists questions, review requests, and todos. Each
 recipient has an observation: a direct reply (a message whose last ref is

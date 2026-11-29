@@ -52,6 +52,11 @@ type UsageView struct {
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// ListedIDs holds, per harness, the native session ids of the session
+	// files the read listed in its homes, whether or not any rows came
+	// back from them. Reason (a) compares a seat's ready record against
+	// this list; nil means the read ran but listed nothing.
+	ListedIDs map[string][]string `json:"listed_ids,omitempty"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -77,6 +82,18 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// ListedIDs holds the native session ids of the session files the read
+	// listed in this account's homes, whether or not rows came back from
+	// them; the Floor's not-measured reason (a) reads it.
+	ListedIDs []string `json:"listed_ids,omitempty"`
+	// Unlisted marks a listing that could not name every session file: an
+	// id absent from ListedIDs may still be among the files the read
+	// missed. It is reason (a)'s hedge.
+	Unlisted bool `json:"unlisted,omitempty"`
+	// Listed marks that the read listed this account's homes, even when it
+	// listed no file: an empty listing is a fact, an absent field means a
+	// snapshot written before listings were carried.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // WorkerUsage is one worker's spend on one account and the harness session
@@ -112,6 +129,28 @@ func UsageMapping(convs []Conversation) usage.Mapping {
 	return out
 }
 
+// UsageSessionFiles collects recorded session_file paths from ready seats,
+// keyed by provider, deduplicated in order.
+func UsageSessionFiles(convs []Conversation) map[string][]string {
+	var out map[string][]string
+	seen := map[[2]string]bool{}
+	for _, c := range convs {
+		if c.State != "ready" || c.Provider == "" || c.SessionFile == "" {
+			continue
+		}
+		k := [2]string{c.Provider, c.SessionFile}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[c.Provider] = append(out[c.Provider], c.SessionFile)
+	}
+	return out
+}
+
 // WithUsage adds the usage report to the model: per account limits, per
 // worker spend through mapping, the rest as the account's other sessions,
 // and the fleet total. Accounts align their windows to their own resets, so
@@ -127,7 +166,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	fleetPartial := false
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
@@ -202,6 +241,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			au.Other = append(au.Other, makeUsage(win, other[i], otherAsOf[i], au.Partial, otherSpend.unknown()))
 		}
 		au.Models = models.view(windows)
+		au.ListedIDs = a.ListedIDs
 		fleetPartial = fleetPartial || au.Partial
 		view.Accounts = append(view.Accounts, au)
 	}

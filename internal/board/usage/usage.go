@@ -52,13 +52,20 @@ const (
 // maxLine bounds one transcript line; a longer one is skipped and counted.
 const maxLine = 16 << 20
 
+// maxRecordedSessionFileBytes bounds a seat-recorded session_file path.
+const maxRecordedSessionFileBytes = 4096
+
 // Config says which homes to read and how much a run may spend.
 type Config struct {
 	// Homes lists, per harness, the home directories to read; each home is
 	// its own account.
-	Homes       map[string][]string
-	BudgetWall  time.Duration
-	BudgetBytes int64
+	Homes map[string][]string
+	// SessionFiles lists explicit session file paths recorded by ready seats
+	// (for example, a pi build whose home is not configured in Homes), keyed
+	// by harness. Each path is verified fail-closed before reading.
+	SessionFiles map[string][]string
+	BudgetWall   time.Duration
+	BudgetBytes  int64
 	// Prices gives each counted event a list-price equivalent.
 	Prices Prices
 }
@@ -171,6 +178,15 @@ type Account struct {
 	// listing of session files, so Files itself is a lower bound.
 	Unlisted bool
 	Detail   string
+	// ListedIDs holds the native session ids of the files the listing saw
+	// in this home, whether or not rows came back from them. Reason (a)
+	// of the Floor's not-measured read compares a seat's ready record
+	// against this list. Claude and pi take the id from the file's name,
+	// codex from the rollout meta every file already reads.
+	ListedIDs []string
+	// Listed records that the listing ran, even when it saw no files: an
+	// empty listing is a fact, not the absence of one.
+	Listed bool
 }
 
 // Partial reports whether the account's totals miss anything: a file, a
@@ -210,10 +226,24 @@ type budget struct {
 
 func (b *budget) spent() bool { return b.bytes <= 0 || !b.clock().Before(b.deadline) }
 
-// file is one session file in the read span.
+// file is one session file in the read span. For a seat-recorded session file,
+// opened holds the already-validated file descriptor so the reader never
+// reopens the path.
 type file struct {
-	path  string
-	mtime time.Time
+	path   string
+	mtime  time.Time
+	opened *os.File
+}
+
+// openFile returns fl's pre-opened descriptor when present, otherwise opens
+// fl.path. Callers always close the returned file.
+func openFile(fl *file) (*os.File, error) {
+	if fl.opened != nil {
+		f := fl.opened
+		fl.opened = nil
+		return f, nil
+	}
+	return os.Open(fl.path)
 }
 
 // listShare is the part of the wall budget listing may spend: listing
@@ -243,8 +273,19 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		first         func(string) bool
 		files         []file
 		unlisted      bool
+		notes         []string
 	}
 	var homes []home
+	defer func() {
+		for i := range homes {
+			for j := range homes[i].files {
+				if homes[i].files[j].opened != nil {
+					_ = homes[i].files[j].opened.Close()
+					homes[i].files[j].opened = nil
+				}
+			}
+		}
+	}()
 	for _, harness := range []string{Claude, Codex, Pi} {
 		for _, h := range cfg.Homes[harness] {
 			homes = append(homes, home{harness: harness, path: h, first: projectFirst(harness, h, roots)})
@@ -261,6 +302,52 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		h := &homes[i]
 		b := &budget{deadline: share(listed, len(homes)-i), bytes: cfg.BudgetBytes, clock: clock}
 		h.files, h.unlisted = sessionFiles(h.harness, h.path, now.Add(-span), h.first, b)
+	}
+	since := now.Add(-span)
+	for _, harness := range []string{Claude, Codex, Pi} {
+		recorded := cfg.SessionFiles[harness]
+		if len(recorded) == 0 {
+			continue
+		}
+		target := -1
+		var existing []os.FileInfo
+		seenPath := map[string]bool{}
+		for i := range homes {
+			if homes[i].harness != harness {
+				continue
+			}
+			if target < 0 {
+				target = i
+			}
+			for _, f := range homes[i].files {
+				clean := filepath.Clean(f.path)
+				seenPath[clean] = true
+				if info, err := os.Lstat(clean); err == nil {
+					existing = append(existing, info)
+				}
+			}
+		}
+		if target < 0 {
+			homes = append(homes, home{harness: harness, first: func(string) bool { return false }})
+			target = len(homes) - 1
+		}
+		for _, p := range recorded {
+			f, info, reason := openRecordedSessionFile(p)
+			if reason != "" {
+				note := "recorded session_file skipped (" + reason + ")"
+				if !slices.Contains(homes[target].notes, note) {
+					homes[target].notes = append(homes[target].notes, note)
+				}
+				continue
+			}
+			if seenPath[p] || sameFileIn(info, existing) || info.ModTime().Before(since) {
+				_ = f.Close()
+				continue
+			}
+			seenPath[p] = true
+			existing = append(existing, info)
+			homes[target].files = append(homes[target].files, file{path: p, mtime: info.ModTime(), opened: f})
+		}
 	}
 	// Homes with fewer files read first, so the budget a small home leaves
 	// passes on to the large ones.
@@ -288,14 +375,18 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 			}
 		}
 		acct.Unlisted = h.unlisted
-		accounts[i] = withDetail(acct)
+		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
 	return Report{Now: now, Accounts: accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
 func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget) Account {
-	acct := Account{Key: harness + ":" + displayHome(home), Harness: harness, Home: home}
+	key := harness + ":" + displayHome(home)
+	if home == "" {
+		key = harness + ":recorded"
+	}
+	acct := Account{Key: key, Harness: harness, Home: home}
 	acct.Files = len(files)
 	type keyed struct {
 		f             file
@@ -303,7 +394,7 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	}
 	keys := make([]keyed, len(files))
 	for i, f := range files {
-		keys[i] = keyed{f: f, mapped: mappedPath(f.path, mapping), first: first(f.path)}
+		keys[i] = keyed{f: f, mapped: mappedPath(harness, f.path, mapping), first: first(f.path)}
 	}
 	sort.SliceStable(keys, func(i, j int) bool {
 		if keys[i].mapped != keys[j].mapped {
@@ -325,11 +416,166 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	case Pi:
 		readPi(&acct, files, now, eligible, b)
 	}
+	acct.ListedIDs = fileIDs(harness, files)
+	acct.Listed = true
 	return acct
 }
 
+// sessionFileID turns a session file path into the native session id of its
+// harness: Claude Code files carry the session id directly (and a subagent
+// file sits under <session-id>/subagents/), while Codex and pi put a time
+// prefix before the id. Both listed ids and read-priority mapping use it.
+func sessionFileID(harness, path string) string {
+	if harness == Claude {
+		if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
+			return filepath.Base(filepath.Dir(dir))
+		}
+		return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	}
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	switch harness {
+	case Codex:
+		return stripCodexTimePrefix(strings.TrimPrefix(stem, "rollout-"))
+	case Pi:
+		return stripPiTimePrefix(stem)
+	}
+	return stem
+}
+
+// stripCodexTimePrefix strips "YYYY-MM-DDTHH-MM-SS-" from a Codex rollout stem.
+func stripCodexTimePrefix(s string) string {
+	if len(s) > 20 && isStampDateTime(s[:19]) && s[19] == '-' {
+		return s[20:]
+	}
+	return s
+}
+
+// stripPiTimePrefix strips "YYYY-MM-DDTHH-MM-SS[-mmm]Z_" from a pi session stem.
+func stripPiTimePrefix(s string) string {
+	prefix, rest, ok := strings.Cut(s, "_")
+	if !ok || rest == "" || len(prefix) < 20 || prefix[len(prefix)-1] != 'Z' || !isStampDateTime(prefix[:19]) {
+		return s
+	}
+	frac := prefix[19 : len(prefix)-1]
+	if frac != "" && (frac[0] != '-' || len(frac) < 2 || !isASCIIAllDigits(frac[1:])) {
+		return s
+	}
+	return rest
+}
+
+func isStampDateTime(s string) bool {
+	return len(s) == 19 &&
+		isASCIIAllDigits(s[0:4]) && s[4] == '-' &&
+		isASCIIAllDigits(s[5:7]) && s[7] == '-' &&
+		isASCIIAllDigits(s[8:10]) && s[10] == 'T' &&
+		isASCIIAllDigits(s[11:13]) && s[13] == '-' &&
+		isASCIIAllDigits(s[14:16]) && s[16] == '-' &&
+		isASCIIAllDigits(s[17:19])
+}
+
+func isASCIIAllDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// fileIDs lists the distinct native session ids of files, in listing order.
+func fileIDs(harness string, files []file) []string {
+	out := make([]string, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		id := sessionFileID(harness, f.path)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// openRecordedSessionFile verifies a seat-recorded session_file fail-closed and
+// opens it once with no-follow and non-blocking flags. Exact guarantee:
+//   - By descriptor: the opened file is a regular file owned by the current
+//     user and its leaf is not a symlink (O_NOFOLLOW + fstat on the open fd).
+//   - By path check: the path is bounded (<=4096 bytes), clean, absolute, ends
+//     in .jsonl, and a symlink anywhere else in the path or an unowned parent
+//     directory is refused when seen at check time (EvalSymlinks + Lstat).
+//   - Out of scope: a same-user process that swaps a parent directory during
+//     the read is outside the guarantee, and such a process can already read
+//     every file of the user.
+func openRecordedSessionFile(p string) (*os.File, os.FileInfo, string) {
+	if len(p) > maxRecordedSessionFileBytes {
+		return nil, nil, "path exceeds 4096 bytes"
+	}
+	if !filepath.IsAbs(p) {
+		return nil, nil, "not an absolute path"
+	}
+	if filepath.Clean(p) != p {
+		return nil, nil, "path is not clean"
+	}
+	if !strings.HasSuffix(p, ".jsonl") {
+		return nil, nil, "not a .jsonl file"
+	}
+	f, reason := openRecordedNoFollow(p)
+	if reason != "" {
+		return nil, nil, reason
+	}
+	fail := func(why string) (*os.File, os.FileInfo, string) {
+		_ = f.Close()
+		return nil, nil, why
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return fail("unreadable")
+	}
+	if !info.Mode().IsRegular() {
+		return fail("not a regular file")
+	}
+	if !ownedByCurrentUser(info) {
+		return fail("not owned by user")
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return fail("unreadable")
+	}
+	if resolved != p {
+		return fail("symlink in path")
+	}
+	dirInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		return fail("directory unreadable")
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 {
+		return fail("directory is a symlink")
+	}
+	if !dirInfo.IsDir() {
+		return fail("parent is not a directory")
+	}
+	if !ownedByCurrentUser(dirInfo) {
+		return fail("directory not owned by user")
+	}
+	linfo, err := os.Lstat(p)
+	if err != nil || !os.SameFile(info, linfo) {
+		return fail("file changed during check")
+	}
+	return f, info, ""
+}
+
+func sameFileIn(info os.FileInfo, list []os.FileInfo) bool {
+	for _, other := range list {
+		if os.SameFile(info, other) {
+			return true
+		}
+	}
+	return false
+}
+
 // withDetail says what an account's totals miss.
-func withDetail(acct Account) Account {
+func withDetail(acct Account, notes []string) Account {
 	acct.Detail = ""
 	if acct.Read < acct.Files {
 		acct.Detail = "partial: " + itoa(acct.Read) + " of " + itoa(acct.Files) + " files"
@@ -342,6 +588,9 @@ func withDetail(acct Account) Account {
 	}
 	if acct.Unlisted {
 		acct.Detail = joinDetail(acct.Detail, "session files not all listed")
+	}
+	for _, note := range notes {
+		acct.Detail = joinDetail(acct.Detail, note)
 	}
 	return acct
 }
@@ -518,23 +767,19 @@ func spanFile(p string, since time.Time) (file, bool, error) {
 	return file{path: p, mtime: info.ModTime()}, true, nil
 }
 
-// mappedPath reports whether a file name, or for a Claude subagent file the
-// name of its session's directory, carries a mapped session id, so mapped
-// workers' files and their subagents' are read first. A miss only changes
-// the order.
-func mappedPath(path string, mapping Mapping) bool {
-	names := []string{filepath.Base(path)}
-	if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
-		names = append(names, filepath.Base(filepath.Dir(dir)))
+// mappedPath reports whether a session file belongs to a mapped worker, so
+// mapped workers' files and their subagents' are read first. A miss only
+// changes the order.
+func mappedPath(harness, path string, mapping Mapping) bool {
+	if len(mapping) == 0 {
+		return false
 	}
-	for ref := range mapping {
-		for _, n := range names {
-			if ref.ID != "" && strings.Contains(n, ref.ID) {
-				return true
-			}
-		}
+	id := sessionFileID(harness, path)
+	if id == "" {
+		return false
 	}
-	return false
+	_, ok := mapping[SessionRef{Harness: harness, ID: id}]
+	return ok
 }
 
 // displayHome writes a home under the user's home as ~/...

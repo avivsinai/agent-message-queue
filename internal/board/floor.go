@@ -1,12 +1,14 @@
 package board
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -16,31 +18,51 @@ import (
 type StationState string
 
 const (
-	StationLimit   StationState = "limit_reached"
-	StationStalled StationState = "stalled"
-	StationWorking StationState = "working"
-	StationIdle    StationState = "idle"
-	StationOff     StationState = "off"
-	StationUnknown StationState = "unknown"
+	StationLimit       StationState = "limit_reached"
+	StationStalled     StationState = "stalled"
+	StationWorking     StationState = "working"
+	StationQuiet       StationState = "quiet"
+	StationNotMeasured StationState = "not_measured"
+	StationOff         StationState = "off"
+	StationUnknown     StationState = "unknown"
+	// StationDialog is a seat whose terminal shows a prompt a person must
+	// answer: the owner acts, so it sorts with the alarms.
+	StationDialog StationState = "waits_on_dialog"
+	// StationDialogMay is a seat whose terminal holds an older prompt
+	// marker that was never proven closed: a may, not a fact, so it reads
+	// in the neutral tone and never blocks.
+	StationDialogMay StationState = "may_wait_on_prompt"
 	// stationDormant folds a mailbox into the dormant count; it is never a
 	// station's state.
 	stationDormant StationState = "dormant"
 )
 
 // StationStates is the Floor's order: the rule order of the state table.
-var StationStates = []StationState{StationLimit, StationStalled, StationWorking, StationIdle, StationOff, StationUnknown}
+// The rule order, first match wins. The confirmed prompt is the first
+// row: a seat whose terminal shows a prompt is not read by any later
+// rule. The may wait is the last row of all: it replaces only the states
+// that say the seat reads nothing (Off, Not measured, Quiet, Unknown);
+// a Limit reached, a Stalled or a Working seat keeps its state and the
+// may note stays in its plate notes.
+var StationStates = []StationState{StationDialog, StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationDialogMay, StationUnknown}
 
 // Title is the state word.
 func (s StationState) Title() string {
 	switch s {
+	case StationDialog:
+		return "Waits on a prompt"
+	case StationDialogMay:
+		return "May wait on a prompt"
 	case StationLimit:
 		return "Limit reached"
 	case StationStalled:
 		return "Stalled"
 	case StationWorking:
 		return "Working"
-	case StationIdle:
-		return "Idle"
+	case StationQuiet:
+		return "Quiet"
+	case StationNotMeasured:
+		return "Not measured"
 	case StationOff:
 		return "Off"
 	case StationUnknown:
@@ -52,13 +74,17 @@ func (s StationState) Title() string {
 // Glyph is the state's shape, shown beside its word.
 func (s StationState) Glyph() string {
 	switch s {
+	case StationDialog:
+		return "◆"
+	case StationDialogMay:
+		return "◇"
 	case StationLimit:
 		return "■"
 	case StationStalled:
 		return "▲"
 	case StationWorking:
 		return "●"
-	case StationIdle:
+	case StationQuiet:
 		return "○"
 	case StationOff:
 		return "–"
@@ -81,30 +107,81 @@ type Station struct {
 	// under each of them, and the board does not guess which one works on it.
 	HandleSessions int `json:"handle_sessions,omitempty"`
 	// Says is the agent's presence note and Status its free-text presence
-	// status: self-reports, quoted, never facts.
-	Says       string `json:"says,omitempty"`
-	Status     string `json:"status,omitempty"`
-	Counted    bool   `json:"counted"`
-	CountError string `json:"count_error,omitempty"`
-	Unread     int    `json:"unread"`
+	// status: self-reports, quoted, never facts. The published station
+	// keeps the seat's own text whatever its age; what the plate shows and
+	// when it hides it are page decisions (summarizeStation).
+	Says   string `json:"says,omitempty"`
+	Status string `json:"status,omitempty"`
+	// StatusAgeSeconds is how long ago the status was set, dated from
+	// when AMQ was read; absent when the record carries no age.
+	StatusAgeSeconds float64 `json:"status_age_seconds,omitempty"`
+	// olderStatus and olderSays are the page's Older-notes material: a
+	// status or note past the freshness window, or one whose record
+	// carries no time for its text. They are page decisions and never
+	// appear in --json; the published keys above keep the seat's own
+	// text.
+	olderStatus string
+	olderSays   string
+	Counted     bool   `json:"counted"`
+	CountError  string `json:"count_error,omitempty"`
+	Unread      int    `json:"unread"`
 	// OldestUnreadAgeSeconds is the oldest unread message's age at the
 	// projection time, dated from when AMQ was read.
-	OldestUnreadAgeSeconds float64   `json:"oldest_unread_age_seconds,omitempty"`
-	LastActivity           time.Time `json:"last_activity,omitzero"`
-	// ActivitySource names the fact behind LastActivity: sent, read mail,
-	// usage, or presence when no wake is live.
-	ActivitySource string `json:"activity_source,omitempty"`
-	// WorkActivity is the newest evidence that the seat works: a usage
-	// record, or presence when no wake is live. Sent and read mail show only
-	// that the seat attends its mailbox.
-	WorkActivity time.Time   `json:"work_activity,omitzero"`
-	Wake         StationWake `json:"wake"`
+	OldestUnreadAgeSeconds float64 `json:"oldest_unread_age_seconds,omitempty"`
+	// LastActivity is the newest activity fact of any kind, LastSentAt and
+	// LastReadAt included; ActivitySource names it.
+	LastActivity   time.Time `json:"last_activity,omitzero"`
+	ActivitySource string    `json:"activity_source,omitempty"`
+	// WorkActivity is the newest usage record: the one evidence the seat
+	// works. Sent and read mail show only that the seat attends its
+	// mailbox. WorkMeasured is false when the board has no work-evidence
+	// source for the seat at all: its harness has no usage reader, or no
+	// record maps a read home's sessions to it. WorkWhyMissing then names
+	// why, and WorkDetail the configuration that adds a source.
+	WorkActivity   time.Time `json:"work_activity,omitzero"`
+	WorkMeasured   bool      `json:"work_measured"`
+	WorkWhyMissing string    `json:"work_why_missing,omitempty"`
+	WorkDetail     string    `json:"work_detail,omitempty"`
+	// EvidenceAt is the newest usage, sent-mail or read-receipt fact.
+	// Presence is never on it: presence dates when the seat was started,
+	// not work. The ready-work alarm reads it. The Off rule reads every
+	// fact of any kind, the start included; see newStation.
+	EvidenceAt time.Time `json:"evidence_at,omitzero"`
+	// StartedAt is when the seat was started or attached, from its
+	// identity record's observed time; a fact, though not work, and never
+	// refreshed by a wake. Zero when no record exists.
+	StartedAt time.Time   `json:"started_at,omitzero"`
+	Wake      StationWake `json:"wake"`
 	// Limit is the account's reached limit while its reset is ahead. When
 	// the seat, or any session of the account, was active after the limit
 	// was read, LimitNote says so and the state comes from the other rules.
 	Limit     *usage.Limit `json:"limit,omitempty"`
 	LimitNote string       `json:"limit_note,omitempty"`
 	Spend5h   *Usage       `json:"spend_5h,omitempty"`
+	// Dialog is the seat's measured prompt state from doctor --ops (the
+	// RosterEntry's dialog object), dated by the marker's own opened_at. It
+	// drives the Waits-on-a-prompt state, which outranks the other state
+	// rules: a seat held at a prompt is not stalled, whatever its mail says.
+	Dialog *SeatDialog `json:"dialog,omitempty"`
+	// DialogMay is the may-wait note of an unconfirmed prompt marker: a
+	// state that was not proven closed. The plate shows it in its notes
+	// only when another state rule won; the may_wait_on_prompt state reads
+	// it when nothing else applies.
+	DialogMay string `json:"dialog_may,omitempty"`
+}
+
+// SeatDialog is one seat's waiting prompt, as doctor --ops dated it.
+type SeatDialog struct {
+	// State is open or unconfirmed; nil Station.Dialog or any other value
+	// means the dialog was not measured.
+	State string `json:"state"`
+	// OpenedAt is the waiting prompt marker's own opened_at (the instant
+	// the prompt showed), parsed from the doctor object; zero when the
+	// marker names none.
+	OpenedAt time.Time `json:"opened_at,omitzero"`
+	// What names the tool or prompt kind; empty when the marker names
+	// none. No marker carries command text.
+	What string `json:"what,omitempty"`
 }
 
 // StationWake is the seat's wake as presence and doctor report it.
@@ -128,8 +205,9 @@ var nowStages = map[Stage]int{StageInProgress: 0, StageInReview: 1, StageReady: 
 // buildFloor makes one station per seat with recent evidence and folds every
 // other agent mailbox into a per-session dormant count. It reads the roster
 // with its usage attached and the placed Flow cards; observed is when the
-// AMQ source read presence.
-func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time) {
+// AMQ source read presence. notifier is the handle floor notices are sent
+// from; it is not a seat, because its own sent mail is alarm traffic.
+func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifier string) {
 	m.Stations, m.Dormant = []Station{}, []DormantMailboxes{}
 	type owned struct {
 		id    string
@@ -179,6 +257,12 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time) {
 				// when no other session has the handle.
 				ownsWork = ownsWork || handleSessions[a.Handle] == 1
 			}
+			// The notifier handle stays on the Floor when it is a seat by
+			// evidence: it owns a card, has usage, a live wake, or unread
+			// mail. Only an observer that is no seat anywhere folds out.
+			if notifier != "" && a.Handle == notifier && !ownsWork && len(a.Usage) == 0 && a.PresenceSource != "notifier_live" && a.UnreadCount == 0 {
+				continue
+			}
 			sort.SliceStable(work, func(i, j int) bool {
 				if work[i].rank != work[j].rank {
 					return work[i].rank < work[j].rank
@@ -188,7 +272,7 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time) {
 				}
 				return work[i].id < work[j].id
 			})
-			st := newStation(a, ownsWork, observed, cfg, now)
+			st := newStation(m, a, ownsWork, observed, cfg, now)
 			if st.State == stationDormant {
 				dormant++
 				continue
@@ -218,42 +302,126 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time) {
 	}
 }
 
+// olderStatus is a Status for the page's Older notes. The presence record
+// has no set time for the status text (its last-seen time is refreshed by
+// every wake Touch), so the plate never shows it: the side sheet keeps it
+// under Older notes, set at an unknown time.
+func olderStatus(status string) string {
+	switch status {
+	case "", "active", "idle", "unknown":
+		return ""
+	}
+	return status + " (set at an unknown time)"
+}
+
 // newStation applies the seat table to one mailbox, first match wins. A
 // mailbox with no live wake, no owned work, no activity inside the liveness
 // window, and no unread mail newer than stale_after is dormant; so is one
 // whose mail is fresh but whose last activity is older than stale_after,
-// so an abandoned mailbox that receives mail does not alarm. Then:
-// Limit reached (the account reports a reached limit whose reset is ahead
-// and neither the seat nor any session of the account was active after it
-// was read), Stalled (mail older than the
-// liveness window waits and the last known activity is older than it),
-// Working (activity inside the liveness window), Unknown (inbox not
-// counted, or unread mail with no activity fact), Idle (wake live), and Off.
-// ownsWork is whether a current card names this seat; observed is when AMQ
-// was read, which dates the unread ages.
-func newStation(a RosterAgent, ownsWork bool, observed time.Time, cfg Config, now time.Time) Station {
+// so an abandoned mailbox that receives mail does not alarm. Then, first
+// match wins: 1 Limit reached (unchanged), 2 Stalled (unchanged), 3 Working
+// (measured and the newest usage record inside the liveness window;
+// presence, sent mail and read receipts never make it), 4 Off (no live
+// wake and no fact of any kind - usage, sent mail, read receipt, the
+// seat's fixed start time - inside the window, for measured and unmeasured
+// seats alike), 5 Not measured (no work-evidence source, with the reason
+// why; a failed or off usage read is reason (d)), 6 Unknown (an inbox
+// that cannot be read is an unknown, not an absence), 7 Quiet (measured,
+// not Working). ownsWork is whether a current card names this seat;
+// observed is when AMQ was read, which dates the unread ages. A
+// mailbox with no live wake, no owned work, no activity inside the liveness
+// window, and no unread mail newer than stale_after is dormant; so is one
+// whose mail is fresh but whose last activity is older than stale_after,
+// so an abandoned mailbox that receives mail does not alarm. Then, first
+// match wins: 1 Limit reached (unchanged), 2 Stalled (unchanged), 3 Working
+// (measured and the newest usage record inside the liveness window;
+// presence, sent mail and read receipts never make it), 4 Off (no live
+// wake and no fact of any kind - usage, sent mail, read receipt - inside
+// the window, for measured and unmeasured seats alike), 5 Not measured
+// (no work-evidence source, with the reason why), 6 Quiet (measured, not
+// Working), 7 Unknown (as before). ownsWork is whether a current card
+// names this seat; observed is when AMQ was read, which dates the unread
+// ages.
+func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg Config, now time.Time) Station {
 	st := Station{
 		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount,
 		Wake:   StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked},
 	}
+	// The published station keeps the seat's own status and note whatever
+	// their age (P1-A). What the plate hides past the freshness window,
+	// the side sheet keeps under Older notes; that is a page decision and
+	// never enters --json.
 	switch a.PresenceStatus {
 	case "", "active", "idle", "unknown":
 	default:
 		st.Status = a.PresenceStatus
+		if !observed.IsZero() {
+			st.StatusAgeSeconds = a.PresenceAgeSeconds
+		}
 	}
+	st.olderStatus = olderStatus(a.PresenceStatus)
+	st.olderSays = olderNote(a.Note, a.NoteAt, now, FreshnessWindow(cfg))
+	if st.olderSays != "" {
+		st.Says = ""
+	}
+	workAt, workSrc, workOnly, workWhy := lastActivity(a, observed)
+	st.LastActivity, st.ActivitySource, st.WorkActivity = workAt, workSrc, workOnly
+	st.WorkMeasured, st.WorkWhyMissing = workWhy == "", workWhy
+	st.EvidenceAt = newestEvidence(a)
+	st.StartedAt = a.StartedAt
 	for i := range a.Usage {
 		if a.Usage[i].Window == usage.Window5h {
 			u := a.Usage[i]
 			st.Spend5h = &u
 		}
 	}
-	st.LastActivity, st.ActivitySource, st.WorkActivity = lastActivity(a, observed)
 	last := st.LastActivity
 	known := !last.IsZero()
 	recent := known && now.Sub(last) < cfg.LivenessWindow
 	staleActivity := known && now.Sub(last) > cfg.StaleAfter
+	// The dialog is dated by the marker's own opened_at, as parsed and
+	// never derived from a read time: the incident key and the item's age
+	// come from the marker, so one prompt syncs once, not once per read.
+	// A seat with a dialog on record is never folded out as dormant: an
+	// open or unconfirmed prompt is a station by itself.
+	if a.Dialog != nil {
+		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What}
+		if a.Dialog.OpenedAt != "" {
+			if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
+				d.OpenedAt = t
+			}
+		}
+		st.Dialog = d
+		if d.State == "open" {
+			// The table's first row: a confirmed prompt outranks every
+			// other state rule.
+			st.State = StationDialog
+			why := "its terminal shows a prompt" + dialogguard.Bracket(d.What)
+			if !d.OpenedAt.IsZero() {
+				why += ", opened " + age(now.Sub(d.OpenedAt)) + " ago"
+			}
+			st.StateWhy = why
+			return st
+		}
+		if d.State == "unconfirmed" {
+			// A may, not a fact. The note stays on the plate whatever the
+			// state rules read; at the table's end the may row replaces
+			// the states that say the seat reads nothing.
+			st.DialogMay = "may still show a prompt" + dialogguard.Bracket(d.What)
+			if !d.OpenedAt.IsZero() {
+				st.DialogMay += ", opened " + age(now.Sub(d.OpenedAt)) + " ago, not confirmed"
+			}
+		}
+	}
+	// Rule 3 reads the newest usage record alone.
+	workRecent := st.WorkMeasured && !st.WorkActivity.IsZero() && now.Sub(st.WorkActivity) < cfg.LivenessWindow
+	// Rule 4 reads every fact with a time: usage, sent mail, read receipt.
+	// Presence is never on it: presence dates when the seat was started,
+	// and a live wake refreshes it on its own.
+	evidence := st.EvidenceAt
+	evidenceRecent := !evidence.IsZero() && now.Sub(evidence) < cfg.LivenessWindow
 	// The oldest unread age was measured when AMQ was read; the mail
 	// arrived then, and its age grows with the render time.
 	read := observed
@@ -266,7 +434,7 @@ func newStation(a RosterAgent, ownsWork bool, observed time.Time, cfg Config, no
 		st.OldestUnreadAgeSeconds = oldest.Seconds()
 	}
 	freshMail := a.Counted && a.UnreadCount > 0 && oldest < cfg.StaleAfter && !staleActivity
-	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail {
+	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
 		st.State = stationDormant
 		return st
 	}
@@ -291,58 +459,342 @@ func newStation(a RosterAgent, ownsWork bool, observed time.Time, cfg Config, no
 	unread := pluralize(a.UnreadCount, "unread message") + ", oldest " + age(oldest)
 	switch {
 	case a.Counted && a.UnreadCount > 0 && oldest > cfg.LivenessWindow && known && last.Before(arrived):
+		// Unread mail past the bound is evidence by itself, whatever the
+		// seat's work coverage: the stall rule never needs usage.
 		st.State, st.StateWhy = StationStalled, unread+"; last activity "+age(now.Sub(last))+" ago"
-	case recent:
-		st.State, st.StateWhy = StationWorking, "active "+age(now.Sub(last))+" ago ("+st.ActivitySource+")"
+	case workRecent:
+		// The newest usage record inside the liveness window is the one
+		// evidence the seat works. Presence, sent mail and read mail never
+		// make Working: a live wake refreshes presence, and mail only shows
+		// the seat attends its mailbox.
+		st.State, st.StateWhy = StationWorking, "Usage "+age(now.Sub(st.WorkActivity))+" ago."
 	case !a.Counted:
+		// An inbox that cannot be read is an unknown, not an absence:
+		// Unknown reads before Off.
 		st.State, st.StateWhy = StationUnknown, "inbox not counted"
 		if a.CountError != "" {
 			st.StateWhy += ": " + a.CountError
 		}
 	case a.UnreadCount > 0 && !known:
 		st.State, st.StateWhy = StationUnknown, unread+"; activity not observed"
-	case st.Wake.Live && a.UnreadCount == 0:
-		st.State, st.StateWhy = StationIdle, "wake live, waiting for mail"
-	case st.Wake.Live:
-		st.State, st.StateWhy = StationIdle, "wake live; "+unread
-	case known:
-		st.State, st.StateWhy = StationOff, "no wake; last activity "+age(now.Sub(last))+" ago"
+	case !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now):
+		// No live wake and no fact of any kind - usage, mail, the seat's
+		// fixed start - inside the window, measured or not: the seat is
+		// off.
+		st.State, st.StateWhy = StationOff, offWhy(st, a, now)
+	case !st.WorkMeasured:
+		// The seat has a fact - a live wake, fresh mail, its start - but
+		// no work source at all; a failed or off usage read is reason (d).
+		st.State, st.StateWhy = StationNotMeasured, whyNotMeasured(st, a, now, cfg, m.UsageState, m.Usage)
 	default:
-		st.State, st.StateWhy = StationOff, "no wake; activity not observed"
+		// Measured, not Working: its newest usage says when it last worked.
+		st.State, st.StateWhy = StationQuiet, quietWhy(st, now, cfg)
+	}
+	// A may wait is the table's last row: only the states that say the
+	// seat reads nothing lose to it — Off, Not measured, Quiet, Unknown —
+	// never a Limit reached, a Stalled, a Working seat or a confirmed
+	// prompt, and its note keeps the facts.
+	switch st.State {
+	case StationOff, StationNotMeasured, StationQuiet, StationUnknown:
+		if st.DialogMay != "" {
+			st.State, st.StateWhy = StationDialogMay, st.DialogMay
+			st.DialogMay = ""
+		}
 	}
 	return st
 }
 
-// lastActivity is the newest activity fact and its source: the seat's
+// newestEvidence is the newest fact of any kind: usage, sent mail, a read
+// receipt, or the seat's fixed start time. Presence is never on it: a live
+// wake refreshes the presence age, but the start does not move.
+func newestEvidence(a RosterAgent) time.Time {
+	at := a.LastSentAt
+	if a.LastReadAt.After(at) {
+		at = a.LastReadAt
+	}
+	if a.StartedAt.After(at) {
+		at = a.StartedAt
+	}
+	for _, u := range a.Usage {
+		if u.AsOf.After(at) {
+			at = u.AsOf
+		}
+	}
+	return at
+}
+
+// startRecent says whether the seat's fixed start time (its identity
+// record's observed time, never refreshed by a wake) sits inside the
+// liveness window. A start is a fact, though not work.
+func startRecent(a RosterAgent, cfg Config, now time.Time) bool {
+	return !a.StartedAt.IsZero() && now.Sub(a.StartedAt) < cfg.LivenessWindow
+}
+
+// quietWhy is Quiet's reason: when the seat last worked, plus the newest
+// mail fact when it is newer than that, plus the seat's fixed start when
+// it is the newest fact inside the window (a start is a fact, though not
+// work).
+func quietWhy(st Station, now time.Time, cfg Config) string {
+	s := "Usage " + age(now.Sub(st.WorkActivity)) + " ago."
+	if (st.ActivitySource == "sent" || st.ActivitySource == "read mail") && st.LastActivity.After(st.WorkActivity) {
+		s += " " + mailFactName(st.ActivitySource) + " " + age(now.Sub(st.LastActivity)) + " ago."
+	}
+	if !st.StartedAt.IsZero() && st.StartedAt.After(st.WorkActivity) && now.Sub(st.StartedAt) < cfg.LivenessWindow {
+		s += " Started " + age(now.Sub(st.StartedAt)) + " ago."
+	}
+	return s
+}
+
+// mailFactName is the mail fact's name in a reason line.
+func mailFactName(source string) string {
+	if source == "sent" {
+		return "Sent mail"
+	}
+	return "Read mail"
+}
+
+// offWhy is Off's reason: no live wake and no fact of any kind inside the
+// liveness window, measured or not. It names the newest fact and its kind,
+// or notes the seat has none; the wording carries no work-coverage detail,
+// because the Not measured states keep their own reasons.
+func offWhy(st Station, a RosterAgent, now time.Time) string {
+	at := st.EvidenceAt
+	if at.IsZero() {
+		return "No wake. Nothing seen in the last liveness window."
+	}
+	name := factName(st, a)
+	if a.StartedAt.Equal(at) {
+		name = "Started"
+	}
+	return "No wake. " + name + " " + age(now.Sub(at)) + " ago, nothing newer."
+}
+
+// factName names the evidence the Off reason cites: usage, sent mail, or a
+// read receipt. The seat's start is never the newest fact here: offWhy
+// named it before this ran.
+func factName(st Station, a RosterAgent) string {
+	if st.WorkActivity.Equal(st.EvidenceAt) && !st.WorkActivity.IsZero() {
+		return "Usage"
+	}
+	if a.LastReadAt.Equal(st.EvidenceAt) && !a.LastReadAt.IsZero() {
+		return "Read mail"
+	}
+	return "Sent mail"
+}
+
+// whyNotMeasured explains why the board has no work evidence for a seat
+// that is otherwise present. Evidence first, for every seat: (d) the usage
+// read failed or is off in this snapshot - states follow the table, and
+// the Floor's coverage notice already says the source is partial; then the
+// harness decides, from the seat's own records and never from its roster
+// harness name: (a) a ready AMQ record ties a native session id to this
+// seat - take the provider from that record and compare the record's
+// native id with the ids of the session files the usage read listed in
+// the read homes; the id not listed means the file is outside every folder
+// the board reads, and the id listed with no usage rows means the session
+// has no rows yet; (b) no ready record and a harness with a reader; (c) no
+// reader for the harness, with nothing to add. Sentence two says what is
+// known: the newest mail fact, or the seat's fixed start time inside the
+// liveness window, or that no mail activity was seen.
+func whyNotMeasured(st Station, a RosterAgent, now time.Time, cfg Config, state string, u *UsageView) string {
+	why := harnessNotMeasuredWhy(a, u)
+	switch {
+	case state == UsageOff:
+		// The one stored word: the board configuration turns usage off.
+		why = "Usage reading is off."
+	case u == nil:
+		// A snapshot with no usage view and usage not off: the read
+		// failed before it produced anything.
+		why = "The usage read failed in this snapshot."
+	}
+	known := "No mail activity seen."
+	if at := newestEvidence(a); !at.IsZero() {
+		switch {
+		case a.StartedAt.Equal(at):
+			known = "Started " + age(now.Sub(at)) + " ago, no work seen yet."
+		case a.LastReadAt.After(a.LastSentAt):
+			known = "Read mail " + age(now.Sub(at)) + " ago."
+		default:
+			known = "Sent mail " + age(now.Sub(at)) + " ago."
+		}
+	}
+	if why == "" {
+		// The snapshot proves no reason for this seat; say only what the
+		// mail facts say.
+		return known
+	}
+	return why + " " + known
+}
+
+// harnessNotMeasuredWhy reads the seat's provider account in the usage
+// view of the snapshot itself, never one global word: a partial Claude
+// account beside a complete pi account leaves the pi seat its own reason.
+func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
+	if u == nil {
+		return ""
+	}
+	if len(u.Accounts) == 0 {
+		// The read ran and produced no account at all: it failed.
+		return "The usage read failed in this snapshot."
+	}
+	provider := a.Harness
+	id := a.ReadySessionID
+	if a.HasReadyRecord && a.ReadyProvider != "" {
+		provider = a.ReadyProvider
+	}
+	if !readersCover(provider) {
+		// Reason (c) needs a name to fail on; a seat with neither a ready
+		// record nor a roster name falls to (b) with no folder to name.
+		if provider != "" {
+			return "The board has no usage reader for this harness."
+		}
+		return "No session of this seat was found in the folders the board reads."
+	}
+	// Every account of the seat's provider in this snapshot (a provider can
+	// read several homes). Absent means the read produced no account for
+	// this harness: its read failed.
+	found, anyListed, idListed, anyUnlisted := false, false, false, false
+	for i := range u.Accounts {
+		acct := u.Accounts[i]
+		if acct.Harness != provider {
+			continue
+		}
+		found = true
+		if !acct.Listed {
+			continue
+		}
+		anyListed = true
+		if acct.Unlisted {
+			anyUnlisted = true
+		}
+		if a.HasReadyRecord && slices.Contains(acct.ListedIDs, id) {
+			idListed = true
+		}
+	}
+	if !found {
+		return "The " + provider + " usage read failed in this snapshot."
+	}
+	// A snapshot written before listings were carried (the Listed field
+	// absent on every account) proves no reason; say only what the mail
+	// facts say.
+	if !anyListed {
+		return ""
+	}
+	if a.HasReadyRecord {
+		// Reason (a): a ready record once mapped a native session file to
+		// this seat. Any read home listing that id with no usage rows means
+		// the session simply has no rows yet; the id absent from every
+		// listed home means the file left every folder the board reads —
+		// unless any listing for the provider was partial, which hedges.
+		if idListed {
+			return "Its session has no usage rows yet."
+		}
+		if anyUnlisted {
+			return "The " + provider + " usage read was partial; this session may be among the files it did not read."
+		}
+		return "The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes." + provider + " in the user board file."
+	}
+	// Reason (b). With no roster name and no ready record, no config key
+	// exists to point at.
+	if provider == "" {
+		return "No session of this seat was found in the folders the board reads."
+	}
+	return "No session of this seat was found in the folders the board reads. Add the folder under usage.homes." + provider + " in the user board file."
+}
+
+// readersCover says whether the usage readers cover the harness.
+func readersCover(h string) bool {
+	switch h {
+	case usage.Claude, usage.Codex, usage.Pi:
+		return true
+	}
+	return false
+}
+
+// lastActivity is the newest attendance fact and its source: the seat's
 // newest sent message, its last read of mail, the worker's newest usage
-// record, or presence last seen when no wake is live. work is the newest of
-// the last two alone. A live wake refreshes presence on its own, so with one
-// presence proves only the wake. Doctor --ops reports presence age and the
-// sent and read times; a mailbox only who lists has none of them.
-func lastActivity(a RosterAgent, observed time.Time) (at time.Time, source string, work time.Time) {
+// record, and the started fact (presence) when no wake is live. Presence
+// dates when the seat was started, and a live wake refreshes it on its
+// own, so it never makes Working (usage alone does) and never counts for
+// Off (usage, sent mail and read receipts do): the state table reads
+// WorkActivity and EvidenceAt for those. The stall, dormant and limit
+// rules read this, unchanged from the first pass. work is the newest
+// usage record alone: usage is the one work evidence, and a seat whose
+// account the board cannot read (no reader for its harness, or no record
+// maps a read home's sessions to it) has work not measured, named by the
+// returned reason. Doctor --ops reports presence age and the sent and
+// read times; a mailbox only who lists has none of them.
+func lastActivity(a RosterAgent, observed time.Time) (at time.Time, source string, work time.Time, workMissing string) {
 	newer := func(t time.Time, from string) {
 		if t.After(at) {
 			at, source = t, from
 		}
 	}
+	for _, u := range a.Usage {
+		newer(u.AsOf, "usage")
+		if u.AsOf.After(work) {
+			work = u.AsOf
+		}
+	}
+	if work.IsZero() {
+		workMissing = workNotMeasuredWhy(a)
+	}
+	newer(a.LastSentAt, "sent")
+	newer(a.LastReadAt, "read mail")
 	doctorReported := a.Counted || a.CountError != ""
 	wakeLive := a.PresenceSource == "notifier_live"
 	if doctorReported && !wakeLive && !observed.IsZero() && a.PresenceStatus != "" && a.PresenceStatus != "unknown" {
 		newer(observed.Add(-seconds(a.PresenceAgeSeconds)), "presence")
 	}
-	for _, u := range a.Usage {
-		newer(u.AsOf, "usage")
+	return at, source, work, workMissing
+}
+
+// workNotMeasuredWhy names why a seat with no usage record has no work
+// evidence: a harness the usage readers do not cover, or sessions no AMQ
+// record maps to the seat, and the config key that adds a source. A seat
+// with any usage record, including a zero-token one, is measured.
+func workNotMeasuredWhy(a RosterAgent) string {
+	switch a.Harness {
+	case usage.Claude, usage.Codex, usage.Pi:
+		return "no usage record maps to this seat; add the harness home under usage.homes in the board configuration"
 	}
-	work = at
-	newer(a.LastSentAt, "sent")
-	newer(a.LastReadAt, "read mail")
-	return at, source, work
+	return "the usage readers cover claude, codex and pi only; this harness has no work evidence"
 }
 
 // workObserved reports whether the seat has evidence that it works, not
 // only that it attends its mailbox.
 func (st Station) workObserved() bool {
 	return !st.WorkActivity.IsZero()
+}
+
+// readySince is when the neglect clock for a ready card starts: the later
+// of the card's entry into Ready and the tracker item's own last update.
+// Card.UpdatedAt is the newest of every item and evidence on the card, so
+// a pull request with running checks would reset it for ever; only the
+// tracker item itself says the work moved.
+func (st Station) readySince(card Card) time.Time {
+	latest := card.StageSince
+	for _, it := range card.Items {
+		if it.Ref.Kind == RefBead && it.UpdatedAt.After(latest) {
+			latest = it.UpdatedAt
+		}
+	}
+	return latest
+}
+
+// readyNeglected says whether a ready card has sat with this seat past the
+// grace while the seat has no fact of any kind (usage, sent mail, read
+// receipt) inside the last grace: both windows end at now. WorkMeasured
+// gates the call; a seat with no work source is never neglectful.
+func (st Station) readyNeglected(card Card, grace time.Duration, now time.Time) bool {
+	if !st.WorkMeasured {
+		return false
+	}
+	since := st.readySince(card)
+	if since.IsZero() || now.Sub(since) <= grace {
+		return false
+	}
+	return st.EvidenceAt.IsZero() || st.EvidenceAt.Before(now.Add(-grace))
 }
 
 // limitWhy names a reached limit and its reset.
@@ -417,11 +869,30 @@ func floorCounts(m Model) (states []string, dormant string) {
 // stationSummary is what a station shows on every face. Every value is
 // cleaned for display.
 type stationSummary struct {
-	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, Limit, Spend string
+	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, Older, Limit, Spend string
+	// May is the seat's may-wait note from an unconfirmed prompt marker
+	// that another state rule outranked: the plate shows it in its notes.
+	May string
 }
 
-func summarizeStation(st Station, cards map[string]Card, now time.Time) stationSummary {
-	s := stationSummary{Harness: clean(harnessName(st.Harness)), Now: "no owned work", Says: cleanTitle(st.Says), Status: cleanTitle(st.Status), Limit: clean(st.LimitNote)}
+func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {
+	s := stationSummary{Harness: clean(harnessName(st.Harness)), Now: "no owned work", Says: cleanTitle(st.Says), Limit: clean(st.LimitNote)}
+	// A status is never shown as current: the presence record has no set
+	// time for its text, so its only age would be the heartbeat's. Every
+	// status reads through the Older notes as "set at an unknown time",
+	// once, on every face.
+	s.Status = ""
+	// What the plate hides joins the side sheet under Older notes: a note
+	// past the freshness window, and every status (the presence record has
+	// no set time for its text, so a status is never shown as current).
+	var older []string
+	if st.olderStatus != "" {
+		older = append(older, "status “"+cleanTitle(st.olderStatus)+"”")
+	}
+	if st.olderSays != "" {
+		older = append(older, "says “"+cleanTitle(st.olderSays)+"”")
+	}
+	s.Older = strings.Join(older, " · ")
 	if len(st.Now) > 0 {
 		c := cards[st.Now[0]]
 		s.Now, s.NowStage = cleanTitle(c.Title), c.Stage.Title()
@@ -460,5 +931,6 @@ func summarizeStation(st Station, cards map[string]Card, now time.Time) stationS
 	if st.Spend5h != nil {
 		s.Spend = clean(spendLine([]Usage{*st.Spend5h}, now, false))
 	}
+	s.May = clean(st.DialogMay)
 	return s
 }

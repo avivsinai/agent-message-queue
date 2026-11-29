@@ -41,9 +41,10 @@ type wakeDialogHookInput struct {
 	ToolUseID      string `json:"tool_use_id"`
 	TranscriptPath string `json:"transcript_path"`
 	Cwd            string `json:"cwd"`
-	// AgentID names the subagent a Claude Code hook fires in; it is absent
-	// on the main thread.
+	// AgentID and AgentType name the subagent a Claude Code or Codex hook
+	// fires in; both are absent on the main thread.
 	AgentID             string `json:"agent_id"`
+	AgentType           string `json:"agent_type"`
 	AgentTranscriptPath string `json:"agent_transcript_path"`
 	// Source is why a SessionStart fired: startup, resume, clear, compact
 	// or fork.
@@ -114,54 +115,80 @@ func wakeDialogSourceInDir(agentDir *wakeAgentDir, harnessName string) func(time
 	})
 }
 
+// wakeDialogEvidence applies the same close and age proofs to an entry for
+// a running wake and a read-only observer. Only the running wake retires
+// a proven entry and revalidates its version under the marker lock.
+type wakeDialogEvidence struct {
+	view    wakeHoldView
+	harness string
+	startup startupDialogCache
+	proofs  map[string]*claudeDialogProof
+	guard   dialogGuardCache
+}
+
+func newWakeDialogEvidence(harness string) wakeDialogEvidence {
+	return wakeDialogEvidence{view: wakeOwnerHoldView, harness: harness, proofs: make(map[string]*claudeDialogProof), guard: dialogGuardCache{}}
+}
+
+func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, error) {
+	name := wakeDialogMarkerHarness(raw)
+	if name == "" {
+		name = e.harness
+	}
+	// The recipient's hook installation is not published by its wake.
+	if e.view == recipientHoldView && name == "" {
+		return wakeDialogUnknown, err
+	}
+	if e.view == senderHoldView {
+		switch name {
+		case harness.Claude, harness.Cursor, harness.Codex, "":
+			return wakeDialogUnknown, err
+		default:
+			return wakeDialogClosed, nil
+		}
+	}
+	if !e.guard.enabled(name) {
+		return wakeDialogClosed, nil
+	}
+	return wakeDialogUnknown, err
+}
+
+func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, read claudeTranscriptReader, retire func(host int) bool) (wakeDialogState, error) {
+	raw, info, readErr := entry.raw, entry.info, entry.readErr
+	if e.view != senderHoldView && readErr == nil && startupDialogClosed(raw, &e.startup) {
+		return wakeDialogClosed, nil
+	}
+	if host, gone := wakeDialogHostGone(raw); gone && retire(host) {
+		return wakeDialogClosed, nil
+	}
+	proof := e.proofs[entry.name]
+	if proof == nil {
+		proof = &claudeDialogProof{}
+		e.proofs[entry.name] = proof
+	}
+	if readErr == nil && info != nil && proof.answered(raw, info.ModTime(), read) &&
+		retire(0) {
+		return wakeDialogClosed, nil
+	}
+	var modTime time.Time
+	if info != nil {
+		modTime = info.ModTime()
+	}
+	state, stateErr := classifyWakeDialogMarker(modTime, true, readErr, now)
+	if state == wakeDialogUnknown {
+		return e.unknown(raw, stateErr)
+	}
+	return state, stateErr
+}
+
 // wakeDialogSourceLoggingInDir is wakeDialogSourceInDir writing its wake log
 // lines through logf.
 func wakeDialogSourceLoggingInDir(agentDir *wakeAgentDir, harnessName string, logf func(format string, args ...any)) func(time.Time) (wakeDialogState, error) {
-	var startup startupDialogCache
-	proofs := make(map[string]*claudeDialogProof)
-	guard := dialogGuardCache{}
-	unknown := func(raw []byte, readErr error) (wakeDialogState, error) {
-		name := wakeDialogMarkerHarness(raw)
-		if name == "" {
-			name = harnessName
-		}
-		if !guard.enabled(name) {
-			return wakeDialogClosed, nil
-		}
-		return wakeDialogUnknown, readErr
-	}
-	entryState := func(entry wakeDialogEntry, now time.Time, read claudeTranscriptReader) (wakeDialogState, error) {
-		raw, info, readErr := entry.raw, entry.info, entry.readErr
-		if readErr == nil && startupDialogClosed(raw, &startup) {
-			return wakeDialogClosed, nil
-		}
-		if host, gone := wakeDialogHostGone(raw); gone && removeWakeDialogEntryVersion(agentDir, entry) {
-			logf("amq wake: dialog host %d exited; entry closed\n", host)
-			return wakeDialogClosed, nil
-		}
-		proof := proofs[entry.name]
-		if proof == nil {
-			proof = &claudeDialogProof{}
-			proofs[entry.name] = proof
-		}
-		if readErr == nil && info != nil && proof.answered(raw, info.ModTime(), read) &&
-			removeWakeDialogEntryVersion(agentDir, entry) {
-			return wakeDialogClosed, nil
-		}
-		var modTime time.Time
-		if info != nil {
-			modTime = info.ModTime()
-		}
-		state, stateErr := classifyWakeDialogMarker(modTime, true, readErr, now)
-		if state == wakeDialogUnknown {
-			return unknown(raw, stateErr)
-		}
-		return state, stateErr
-	}
+	evidence := newWakeDialogEvidence(harnessName)
 	return func(now time.Time) (wakeDialogState, error) {
 		entries, err := readWakeDialogEntriesInDir(agentDir)
 		if err != nil {
-			return unknown(nil, err)
+			return evidence.unknown(nil, err)
 		}
 		// Each transcript tail is read at most once per check.
 		read := newClaudeTranscriptReader()
@@ -170,13 +197,21 @@ func wakeDialogSourceLoggingInDir(agentDir *wakeAgentDir, harnessName string, lo
 		for _, entry := range entries {
 			listed[entry.name] = true
 		}
-		for name := range proofs {
+		for name := range evidence.proofs {
 			if !listed[name] {
-				delete(proofs, name)
+				delete(evidence.proofs, name)
 			}
 		}
 		for _, entry := range entries {
-			entryState, entryErr := entryState(entry, now, read)
+			entryState, entryErr := evidence.entryState(entry, now, read, func(host int) bool {
+				if !removeWakeDialogEntryVersion(agentDir, entry) {
+					return false
+				}
+				if host != 0 {
+					logf("amq wake: dialog host %d exited; entry closed\n", host)
+				}
+				return true
+			})
 			if entryState == wakeDialogOpen || (entryState == wakeDialogUnknown && state == wakeDialogClosed) {
 				state, stateErr = entryState, entryErr
 			}
@@ -208,14 +243,14 @@ func wakeStartupTrustReleaseInDir(agentDir *wakeAgentDir) func() bool {
 }
 
 // wakeDialogHoldReasonInDir says why the agent's markers hold input, for the
-// held-doorbell notice: the first marker's reason. A marker that cannot be
+// held-doorbell notice. A marker that cannot be
 // read or parsed gives the generic reason. The generation names the set of
 // markers, so a new or changed marker starts a new hold.
-func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func() wakeDialogHoldCause {
-	return func() wakeDialogHoldCause {
+func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func(time.Time) wakeDialogHoldCause {
+	return func(now time.Time) wakeDialogHoldCause {
 		entries, err := readWakeDialogEntriesInDir(agentDir)
 		if err != nil {
-			return wakeDialogHoldCause{reason: wakeDialogGenericHoldReason, marker: true}
+			return wakeDialogHoldCause{marker: true}
 		}
 		if len(entries) == 0 {
 			return wakeDialogHoldCause{}
@@ -225,10 +260,12 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func() wakeDialogHoldCaus
 		for i, entry := range entries {
 			var marker wakeDialogMarker
 			if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil {
-				return wakeDialogHoldCause{reason: wakeDialogGenericHoldReason, marker: true}
+				return wakeDialogHoldCause{marker: true}
 			}
-			if i == 0 {
-				cause.reason = wakeDialogHoldReason(marker)
+			if i == 0 && marker.Schema == 1 && wakeDialogMarkerHarness(entry.raw) == harness.Claude && marker.Event == "PermissionRequest" && marker.Host != nil {
+				cause.session, cause.host = marker.SessionID, marker.Host
+			} else if marker.Schema != 1 || marker.SessionID != cause.session || marker.Host == nil || cause.host == nil || *marker.Host != *cause.host || marker.Event != "PermissionRequest" || wakeDialogMarkerHarness(entry.raw) != harness.Claude {
+				cause.session, cause.host = "", nil
 			}
 			cause.busy = cause.busy && agyTurnMarker(marker)
 			_, _ = fmt.Fprintf(hash, "%s\x00%d\x00", entry.name, len(entry.raw))
@@ -239,6 +276,15 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func() wakeDialogHoldCaus
 			_, _ = hash.Write(entries[0].raw)
 		}
 		cause.generation = hex.EncodeToString(hash.Sum(nil))
+		// Transcript inspection is needed only when the notice is actually due.
+		cause.noticeReason = func() string {
+			handle := filepath.Base(agentDir.path)
+			root := filepath.Dir(filepath.Dir(agentDir.path))
+			if hold := inspectWakeDialogEntries(entries, "", root, handle, now, recipientHoldView).delivery; hold != nil {
+				return "Mail waits behind " + hold.description()
+			}
+			return wakeDialogGenericHoldReason
+		}
 		return cause
 	}
 }
@@ -284,41 +330,6 @@ func wakeDialogEntryDetail(entry wakeDialogEntry, now time.Time) string {
 	}
 	return fmt.Sprintf("marker event=%q kind=%q harness=%q tool=%q age=%s transcript=%s",
 		marker.Event, marker.Kind, harness, marker.Tool, now.Sub(entry.info.ModTime()).Round(time.Second), transcript)
-}
-
-// wakeDialogHoldReason maps a marker to fixed text; no marker field is
-// copied into it.
-func wakeDialogHoldReason(marker wakeDialogMarker) string {
-	var harness string
-	switch marker.Harness {
-	case launch.CodexProvider:
-		harness = "Codex"
-	case "claude":
-		harness = "Claude Code"
-	case "cursor":
-		harness = "Cursor"
-	case "agy":
-		harness = "Antigravity"
-	case "pi":
-		harness = "pi"
-	case "":
-		// Claude Code dialog hooks write no harness.
-		if marker.Event != wakeDialogStartupEvent {
-			harness = "Claude Code"
-		}
-	}
-	if harness == "" {
-		harness = "The harness"
-	}
-	switch {
-	case agyTurnMarker(marker):
-		return harness + " is busy; the doorbell rings when the turn ends"
-	case marker.Event == wakeDialogStartupEvent && marker.Harness == launch.CodexProvider:
-		return harness + " startup screen open; answer it in that terminal; " + codexStartupHoldRemedy
-	case marker.Event == wakeDialogStartupEvent:
-		return harness + " startup screen open; answer it in that terminal to release"
-	}
-	return harness + " dialog open; answer it in that terminal to release"
 }
 
 // runWakeDialog is the hook receiver. Errors after the arguments parse
@@ -369,9 +380,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	if !open && inputErr != nil {
 		return nil
 	}
-	_, ownRoot := os.LookupEnv(envRoot)
-	_, ownMe := os.LookupEnv(envMe)
-	in.ownIdentity = ownRoot && ownMe
+	in.ownIdentity = hasOwnHookIdentity()
 	if codex && adoptCodexHookIdentity(in.SessionID) != nil {
 		return nil
 	}

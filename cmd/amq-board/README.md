@@ -18,6 +18,22 @@ amq-board classify --classifier NAME --next 8 --json  # export requests to label
 amq-board classify --file labels.json                 # import labels
 ```
 
+Use `--view NAME` or `--task ID` to read one part of the publication. Both
+accept `--json` and otherwise print text. Selectors are exclusive with each
+other, `--pane-json` and `--html`. Each JSON answer includes the publication
+time, freshness and project context of the full model.
+
+| Selector | Answer |
+| --- | --- |
+| `--view inbox` | Items that wait on the owner. |
+| `--view flow` | Stages and the cards each stage names. |
+| `--view floor` | Seats, their observed state, and dormant mailbox counts. |
+| `--view cost` | Fleet, model and seat usage at list prices. |
+| `--view requests` | Counts and coverage, with up to five recent requests per addressee. Unreplied requests come first, then newer requests. JSON rows include the message ID, subject, sender, recipients and dates. |
+| `--view sources` | Source status, observation times and coverage. |
+| `--view next` | Ranked actions and the cards they name. |
+| `--task ID` | The full card from current work, history, or the forge. Exact card IDs take precedence over aliases, then references. Use a bead ID, a full forge reference, or a pull request or issue number (`#1664` or `1664`). An ambiguous selector exits 2 and lists the matching card IDs. A consolidated ID reports its destination and appears in JSON as `redirected_from`. A missing task exits 3. |
+
 Views keep old publications readable as history. A publication past
 `liveness_window` or with no publication time starts text and HTML with the
 STALE sentence `Every number below is from then.` The specific publication age
@@ -60,6 +76,13 @@ scan mailboxes itself or fall back to a different source.
 - `account_near_cap`: a harness account's freshest cap reading shows 90 percent or more of a cap used. A reading stays current until its future reset time; without one, its timestamp must be within the 15-minute limit bound. It needs no mapped worker and no card. Codex reports the pre-limit figures; Claude Code and pi report nothing before the limit, so they give no line.
 - `ready_not_started`: a seat with nothing in progress is idle or off and has ready work assigned.
 - `in_progress_not_worked`: a card is in progress longer than the liveness window, and its owner's last observed work (a usage record, or presence when no wake is live) is older than that window. Sent and read mail do not count as work. A seat with no observed work is not listed.
+- `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a person
+  must answer at that terminal. An open prompt (or an unconfirmed marker past
+  `dialog_wait`) reads this way; an unconfirmed marker is a may and says so.
+  The prompt markers are the Claude Code permission and question dialogs,
+  the Codex permission requests, the pi prompts, the agy permission and
+  auth screens, and the coop exec Startup markers of Claude Code, Codex and
+  Cursor (the trust, update or hook-review screens before the first turn).
 - `reply_overdue` covers overdue agent replies, owner questions and owner rulings. For owner questions and rulings the sender reads the thread before taking the default or closing the ruling. Owner todos and review requests stay under Needs you.
 
 An unclosed request older than `obligation_max_age` (14 days by default) expires, as in `amq thread open`. It leaves Needs you and the overdue check. Set `obligation_max_age` to `0` to disable expiry.
@@ -247,7 +270,11 @@ The Inbox is what waits on the owner, by one rule:
    `amq thread open`, opened within `obligation_max_age` (14 days by default);
 2. a card under Needs you: a bead of type `decision` that is open, or in
    progress with a human assignee, or work whose blocker or blocked state
-   needs a human.
+   needs a human;
+3. a seat whose terminal holds a prompt marker past `dialog_wait`: an open
+   prompt blocks; an unconfirmed marker reads "may still wait" and does not
+   block, and leaves the Inbox at the same age at which an unanswered
+   request expires.
 
 Nothing else is an item. Needs you in the text headline and section, the
 Flow strip, the pane's `waiting_total`, and the Requests headline count these
@@ -442,6 +469,8 @@ are a separate owner-adopted surface.
 
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings include
 `sources`, `humans`, `forges`, `providers`, `liveness_window`, `stale_after`,
+`ready_grace` (default `15m`), `dialog_wait` (default `3m`: how long a prompt marker waits before the
+blocking Inbox row and the floor problem appear),
 `shipped_window` (default `7d`), `obligation_max_age`, and user-only `usage`. Sync and serve reload configuration;
 a refused edit keeps the last good value. Source identity is restart-only.
 Usage collection can be disabled with `{"usage":{"enabled":false}}`. Enabled
@@ -522,13 +551,24 @@ dormant count per session, and so does a mailbox whose fresh mail arrived after
 more than `stale_after` without activity. The state is the first that matches:
 Limit reached (the account reports a reached limit whose reset is ahead, and
 neither the seat nor any session of that account was active after the limit
-was read: a limit is account-wide), Stalled (mail older than
-`liveness_window` waits and the last activity is older than that mail; unread
-ages date from the AMQ read),
-Working (activity inside `liveness_window`), Idle (the wake is live and the
-inbox is counted; no mail waits without an activity record), Off (no wake and
-no recent activity; the inbox is counted), and Unknown (the inbox was not
-counted, or mail waits and no activity was observed). Activity is the newest
+was read: a limit is account-wide),
+Unknown (the inbox was not counted, or mail waits and no activity was
+observed), Off (no wake is live and no fact of any kind — a usage record,
+sent or read mail, or a fixed start time — is inside `liveness_window`; the
+reason names the newest fact it saw and its age), Not measured (the board has
+no usage record for the seat, and the reason names why from evidence: the
+usage read is off or failed, the read ran and proved itself but no session in
+the read homes carries the seat's id — with the `usage.homes.<provider>`
+folder to add when one is known — or the harness has no usage reader; a seat
+whose only fact is that it was started reads "Started N min ago, no work seen
+yet."), Quiet (the seat is measured, and its newest usage record is older
+than `liveness_window`), Working (measured activity inside `liveness_window`:
+a usage record, or fresh mail when the seat's work is measured), and Stalled
+(mail older than `liveness_window` waits and the last activity is older than
+that mail; unread ages date from the AMQ read). The first matching state wins: Limit, then Stalled, then
+Working, then Unknown, then Off, then Not measured, then Quiet. A seat's
+fixed start time comes from its identity record, so a seat started 2 minutes
+ago with 5-hour-old usage and no wake reads Quiet, not Off. Activity is the newest
 of the seat's last sent message and its last read of mail (both from
 `amq doctor --ops`, the same for every harness), the worker's newest usage
 record, and presence last seen when no wake is live: a live wake refreshes
@@ -543,7 +583,14 @@ handle without a session is listed under each seat of that handle with
 "handle in N sessions". The Floor ages a presence note from its own `note_at`, not wake activity. It prints the age, removes the note at the liveness bound, and reports `age unknown` if the original record has no timestamp. `amq presence list` preserves the old note and labels the same age.
 
 The agent's presence note (Says) and free-text status
-are quoted, never treated as facts. A limit read before later activity shows
+are quoted, never treated as facts, and each shows its age; either is hidden
+once older than the freshness window, and a status with no recorded age stays
+hidden. `ready_not_started` is raised only when the seat's work is measured
+and the card has been ready with the seat past `ready_grace` (default 15m)
+with no usage, sent mail or read receipt in that time; a seat whose work is
+not measured never raises it, and its unread-mail stall stands on its own.
+The handle `amq-board sync --watch --as` sends floor notices from is not a
+seat: its own sent mail is alarm traffic. A limit read before later activity shows
 as "limit reported N ago; active since" (or "the account was active since");
 a limit with no reset time shows when it was read. Claude Code error turns
 (`isApiErrorMessage`, model `<synthetic>`) are not spend or activity. `--json` carries `stations` and
@@ -562,7 +609,9 @@ decimal, never rounded) when the window holds
 cache reads. pi records no cache reads, so a pi seat shows no share. It is a
 measured fact, not advice: no threshold, no forecast. A pi
 seat joins through its live bridge's `session_id`, so its spend and last
-activity attach to the seat. To read a pi home outside `~/.pi`, add
+activity attach to the seat. A seat's record that names its session file is
+read with no setting; `usage.homes` is the way for a harness that writes no
+such record. To read a pi home outside `~/.pi`, add
 `{"usage":{"homes":{"pi":["~/other-home"]}}}` to `~/.amq/board.json`.
 A request that names a current card's bead ID appears on that card as
 related context, with a count and the newest request's thread command. Text
