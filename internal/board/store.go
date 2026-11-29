@@ -525,13 +525,19 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 }
 
 func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
+	_, err := s.updateState(ctx, change)
+	return err
+}
+
+// updateState returns the snapshot it published.
+func (s Store) updateState(ctx context.Context, change func(*Snapshot) error) (published Snapshot, err error) {
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return published, ctx.Err()
 	}
 	if err := s.safeDirectory(); err != nil {
-		return err
+		return published, err
 	}
-	return s.withCommitLock(ctx, func() error {
+	err = s.withCommitLock(ctx, func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -575,8 +581,13 @@ func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
 			}
 			return errSnapshotBound
 		}
-		return s.write(&state, data, doc)
+		if err := s.write(&state, data, doc); err != nil {
+			return err
+		}
+		published = state
+		return nil
 	})
+	return published, err
 }
 
 // withCommitLock runs fn holding the commit lock (commit.lock, EXCLUSIVE).
@@ -985,11 +996,17 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 }
 
 func (s Store) Commit(ctx context.Context, a Acquisition) error {
+	_, err := s.CommitState(ctx, a)
+	return err
+}
+
+// CommitState publishes an acquisition and returns its committed snapshot.
+func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error) {
 	if a.ProjectID == "" {
-		return errors.New("acquisition requires the published project identity captured before source reads")
+		return Snapshot{}, errors.New("acquisition requires the published project identity captured before source reads")
 	}
 	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
-		return ErrProjectChanged
+		return Snapshot{}, ErrProjectChanged
 	}
 	s.ProjectID = a.ProjectID
 	// The observer handle rides the main update, after the project-identity
@@ -997,40 +1014,40 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	// separate update it once had made every commit publish twice. Views
 	// fold it out of the seats on every projection, and the value may change
 	// across restarts of the same store.
-	err := s.commit(ctx, a)
+	state, err := s.commit(ctx, a)
 	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
-		err = s.commit(ctx, a)
+		state, err = s.commit(ctx, a)
 	}
 	if errors.Is(err, errPublishedConcurrently) {
-		err = errors.New("another writer published during this commit; run the command again")
+		return Snapshot{}, errors.New("another writer published during this commit; run the command again")
 	}
-	return err
+	return state, err
 }
 
-func (s Store) commit(ctx context.Context, a Acquisition) error {
+func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
 	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages)
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
 		// still past the bound after it is pressure.
 		unnamed, err := s.holdsUnnamedEvidence(ctx, staged)
 		if err != nil {
-			return err
+			return Snapshot{}, err
 		}
 		if unnamed {
 			if err := s.update(ctx, func(state *Snapshot) error {
 				state.newBase = true
 				return nil
 			}); err != nil {
-				return err
+				return Snapshot{}, err
 			}
 			_, stageErr = s.stageEvidence(ctx, a.Evidence, a.Messages)
 		}
 	}
 	if stageErr != nil && !errors.Is(stageErr, errEvidenceBound) {
-		return stageErr
+		return Snapshot{}, stageErr
 	}
 	stopped := false
-	err := s.update(ctx, func(state *Snapshot) error {
+	state, err := s.updateState(ctx, func(state *Snapshot) error {
 		// The observer handle rides this update; see Commit.
 		if a.NotifierHandle != "" {
 			state.NotifierHandle = a.NotifierHandle
@@ -1271,9 +1288,9 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 		return nil
 	})
 	if err == nil && stopped {
-		return errEvidenceBound
+		return state, errEvidenceBound
 	}
-	return err
+	return state, err
 }
 
 // storedItems is the part of a result's items that a published state keeps:
