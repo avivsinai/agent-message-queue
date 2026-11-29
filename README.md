@@ -165,8 +165,10 @@ each host keeps control of its own queue.
 ## Remote control
 
 The optional [remote companion](cmd/amq-remote/README.md) gives a running
-Claude Code or Codex session its own private channel in Buzz, the owner's
-companion chat app (see [the machine agent setup](cmd/amq-remote/README.md#machine-agent)),
+Claude Code or Codex session its own private channel in
+Buzz ([block/buzz](https://github.com/block/buzz)), a separate chat app that
+the owner uses on a phone or desktop (see
+[the machine agent setup](cmd/amq-remote/README.md#machine-agent)),
 so you can write to that session from Buzz. One machine agent per machine runs inside
 `amq-remote serve`; set it up once with the owner's signed grant.
 No Buzz desktop app is needed. Inside the session, type `/amq-remote`
