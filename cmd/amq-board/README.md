@@ -642,6 +642,8 @@ project; an ordinary CLI answer between the final check and send can produce
 a duplicate. After an AMQ upgrade, restart the board to enable answers with
 the new binary.
 
+After two concurrent legacy publications interrupt one sync commit, it returns `another writer published during this commit; run the command again`; no publication is lost.
+
 The live page reloads the snapshot once per minute or when Refresh is pressed.
 It shows publication freshness and source coverage. Every view names the
 sources not fully read in one plain line (read failed, unavailable, or

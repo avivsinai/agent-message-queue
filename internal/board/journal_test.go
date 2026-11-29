@@ -1,11 +1,8 @@
 package board
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -93,11 +90,7 @@ func TestCompactionCrashBeforeNewBaseKeepsPublishedGeneration(t *testing.T) {
 
 // Review of the board's idle disk cost: every refresh restamped each source
 // fact's observed_at and wrote back every source item list whose length
-// changed, so an idle refresh journaled the facts and lists again. Since the
-// acquisition fingerprint, an unchanged acquisition within the heartbeat
-// window publishes nothing at all (ErrAcquisitionUnchanged); the rows here
-// whose last refresh changes no content now assert exactly that, and the
-// changed rows still bound what a publication may journal.
+// changed, so an idle refresh journaled the facts and lists again.
 func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 	home := t.TempDir()
 	goal := Item{Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Namespace: home, Title: "Deliver Codex goal", State: StateActive, Structural: true}
@@ -127,13 +120,9 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 		// reportChanged rows change the source's report, so any write is
 		// allowed and only the checked time is asserted.
 		factChanged, reportChanged bool
-		// skipped rows change only clocks (same content), so the
-		// acquisition fingerprint commits nothing and the checked time
-		// stays where the last publication put it.
-		skipped bool
 	}{
-		{name: "unchanged fact in a complete scope", refreshes: []Input{refresh(first, true), refresh(later, true)}, checked: first, skipped: true},
-		{name: "unchanged fact in an incomplete scope", refreshes: []Input{refresh(first, false), refresh(later, false)}, checked: first, skipped: true},
+		{name: "unchanged fact in a complete scope", refreshes: []Input{refresh(first, true), refresh(later, true)}, checked: later},
+		{name: "unchanged fact in an incomplete scope", refreshes: []Input{refresh(first, false), refresh(later, false)}, checked: later, factChanged: true},
 		{name: "one item removed", refreshes: []Input{refresh(first, true, obligation("a"), obligation("b")), refresh(later, true, obligation("b"))}, checked: later},
 		// Review of the derived checked time: a fact checked by a complete
 		// result fell back to its first report once no result showed it.
@@ -158,15 +147,7 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, in := range row.refreshes[:len(row.refreshes)-1] {
-				// A content change per setup refresh but the last keeps
-				// the skip off while the rows build up, and lets the final
-				// refresh repeat the last setup refresh exactly, which is
-				// what the skipped rows assert. Detail is result-level, so
-				// the goal fact is untouched.
-				if i < len(row.refreshes)-2 {
-					in.Results[0].Result.Coverage.Detail = fmt.Sprintf("setup-%d", i)
-				}
+			for _, in := range row.refreshes[:len(row.refreshes)-1] {
 				if err = store.Commit(ctx, Acquisition{ProjectID: initial.ProjectID, Input: in}); err != nil {
 					t.Fatal(err)
 				}
@@ -175,30 +156,7 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = store.Commit(ctx, Acquisition{ProjectID: initial.ProjectID, Input: row.refreshes[len(row.refreshes)-1]})
-			if row.skipped != errors.Is(err, ErrAcquisitionUnchanged) {
-				t.Fatalf("skip mismatch: got %v, want skip=%v", err, row.skipped)
-			}
-			if errors.Is(err, ErrAcquisitionUnchanged) {
-				// An unchanged acquisition publishes nothing: the bytes stay
-				// and the fact reads as checked when it was last published.
-				after, rerr := store.readDocument()
-				if rerr != nil {
-					t.Fatal(rerr)
-				}
-				if !bytes.Equal(before.data, after.data) {
-					t.Fatal("unchanged acquisition republished the document")
-				}
-				var published Snapshot
-				if err = json.Unmarshal(after.data, &published); err != nil {
-					t.Fatal(err)
-				}
-				if got := published.Catalogue()[0].Facts[0].ObservedAt; !got.Equal(row.checked) {
-					t.Fatalf("fact reads as checked at %v, want %v", got, row.checked)
-				}
-				return
-			}
-			if err != nil {
+			if err = store.Commit(ctx, Acquisition{ProjectID: initial.ProjectID, Input: row.refreshes[len(row.refreshes)-1]}); err != nil {
 				t.Fatal(err)
 			}
 			after, err := store.readDocument()
@@ -211,7 +169,7 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 			}
 			for _, op := range ops {
 				p := op.Path
-				clock := p[0] == "generation" || p[0] == "published_at" || p[0] == "acquisition_fingerprint" ||
+				clock := p[0] == "generation" || p[0] == "published_at" ||
 					len(p) == 5 && p[0] == "input" && p[1] == "Results" && p[3] == "Result" && p[4] == "ObservedAt" ||
 					row.factChanged && p[0] == "source_facts"
 				if !clock && !row.reportChanged {

@@ -169,7 +169,7 @@ func runSync(args []string) int {
 	limits := &serveLimits{}
 	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as}
 	floor := floorStep(run, *as, recipients, log)
-	var floorPass func(context.Context, error)
+	var floorPass func(context.Context)
 	if floor != nil {
 		floorPass = floor.pass
 	}
@@ -299,7 +299,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 // one-shot mode, or board.ErrProjectChanged in watch mode. Every other pass
 // failure prints one line and the loop tries again after wait allows it.
 // floor runs after every pass when set; its failures never end the loop.
-func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (board.Snapshot, error), floor func(context.Context, error), wait func(context.Context) bool, log io.Writer) int {
+func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (board.Snapshot, error), floor func(context.Context), wait func(context.Context) bool, log io.Writer) int {
 	var lastErr string
 	for {
 		state, err := pass(ctx)
@@ -307,11 +307,6 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 			return 0
 		}
 		switch {
-		case errors.Is(err, board.ErrAcquisitionUnchanged):
-			// The pass read everything and the board matches what is
-			// published; nothing to journal, nothing to print but this.
-			lastErr = ""
-			_, _ = fmt.Fprintln(log, "amq-board: no change")
 		case err == nil:
 			lastErr = ""
 			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
@@ -326,8 +321,8 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 		if !watch {
 			return 0
 		}
-		if floor != nil && !errors.Is(err, board.ErrAcquisitionUnchanged) {
-			floor(ctx, err)
+		if floor != nil {
+			floor(ctx)
 		}
 		if !wait(ctx) {
 			return 0

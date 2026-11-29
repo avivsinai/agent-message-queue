@@ -99,6 +99,10 @@ func runServe(args []string) int {
 						stop()
 					}
 				}
+				var (
+					state board.Snapshot
+					err   error
+				)
 				state, err = store.ReadContext(ctx)
 				if err != nil {
 					logf("snapshot not reloaded: %v", err)
