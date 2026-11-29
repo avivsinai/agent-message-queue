@@ -144,6 +144,39 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		}
 	})
 
+	// Gate review, 2026-11-29: a requester withdrawing or settling its own
+	// question closed the obligation, and the old test counted that as the
+	// owner's go, silencing door_without_go. Only the owner's answer counts.
+	t.Run("requester withdrawal is not the owner's go", func(t *testing.T) {
+		s := requestSnapshot()
+		alias := "beads:/work/.beads:demo-9"
+		s.Tasks["task-door"] = Task{ID: "task-door", Title: "The card names owner and door", Authority: alias, Aliases: []string{alias}}
+		fact := newDoorBead(StateQueued)
+		ask := newQuestion()
+		s.Messages[ask.Key] = ask
+		prRef, _ := GitHubRepoRef("acme/app", 42)
+		fact.Relations = []Relation{{Kind: RelationSameWork, To: prRef, Basis: "external_ref"}}
+		s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+		pr := Item{Ref: prRef, Title: "the pull request", State: StateActive,
+			Evidence: []Evidence{{Field: "type", Value: ForgePullRequest, Text: "PR #42"}, {Field: "createdAt", At: now.Add(-time.Hour)}}}
+		s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+		withdrawn := requestMessage("withdrawn", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now, "ask")
+		withdrawn.Labels = []string{"withdrawn"}
+		s.Messages[withdrawn.Key] = withdrawn
+		m := s.Project(DefaultConfig(), now, "test")
+		if n := doorProblems(m); n != 1 {
+			t.Fatalf("requester withdrawal cleared door_without_go: %+v", problemsOf(m))
+		}
+		settled := requestMessage("settled", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now, "ask")
+		settled.Labels = []string{"settled-through"}
+		delete(s.Messages, withdrawn.Key)
+		s.Messages[settled.Key] = settled
+		m2 := s.Project(DefaultConfig(), now, "test")
+		if n := doorProblems(m2); n != 1 {
+			t.Fatalf("requester settlement cleared door_without_go: %+v", problemsOf(m2))
+		}
+	})
+
 	t.Run("human-labelled bead is an Inbox row", func(t *testing.T) {
 		s := requestSnapshot()
 		s.Input.Known = map[string]string{"demo-7": "open"}
