@@ -2,13 +2,70 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"path/filepath"
 )
+
+// Peer review, 2026-11-29: an unchanged cached model skipped the generation
+// probe, hiding a publication in the same clock bucket.
+func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
+		Logf:       func(string, ...any) {},
+		Build:      serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }),
+		ReadyBytes: cache.ready,
+	}
+	l.ReadRequests()
+	l.Refresh(ctx, false)
+	h := l.Handler("token", "host")
+	get := func() board.Model {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
+		var m board.Model
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	first := get()
+	if first.Generation != initial.Generation {
+		t.Fatalf("initial generation %d", first.Generation)
+	}
+	_, err = store.CommitState(ctx, board.Acquisition{ProjectID: initial.ProjectID, Input: initial.Input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := get()
+	if after.Generation == initial.Generation {
+		t.Fatalf("new publication missed: still generation %d", after.Generation)
+	}
+}
 
 // Review, 2026-11-29: serve's cached model kept a stale unread age and missed
 // the stalled-seat threshold on a refresh with an unchanged generation.

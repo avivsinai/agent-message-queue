@@ -226,6 +226,11 @@ func TestLiveRequestDrivenReadHonoursTheBuildKey(t *testing.T) {
 	var builds int
 	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
 	ctx := context.Background()
+	var probes int
+	l.ReadyBytes = func(_ context.Context, cfg Config, generation uint64, bucket int64) bool {
+		probes++
+		return generation == l.model.Generation && bucket == l.Now().Unix()/int64(ServeEvery/time.Second)
+	}
 	l.ReadRequests()
 	l.Refresh(ctx, false)
 	h := l.Handler(token, host)

@@ -51,8 +51,12 @@ type Live struct {
 	// published snapshot here and reads no source. force is true for a
 	// press of refresh.
 	Build func(ctx context.Context, cfg FileConfig, force bool) Model
-	Now   func() time.Time
-	Logf  func(format string, args ...any)
+	// ReadyBytes probes whether retained page/model/pane bytes still match
+	// the current publication, configuration and clock bucket. Nil preserves
+	// explicit Refresh behavior.
+	ReadyBytes func(ctx context.Context, cfg Config, generation uint64, bucket int64) bool
+	Now        func() time.Time
+	Logf       func(format string, args ...any)
 	// Ctx is the life of the view. A refresh that a press starts runs under
 	// it, so its reads end when the view ends.
 	Ctx context.Context
@@ -132,10 +136,11 @@ func (l *Live) begin(force bool) bool {
 	return true
 }
 
-// ReadRequests makes each read of the page, model or pane rebuild before it
-// is served, through the same single-refresh gate as a press. An unchanged
-// build key (generation, minute bucket, configuration) serves the retained
-// bytes; a request after a new generation or in a new bucket rebuilds once,
+// ReadRequests makes each read of the page, model or pane probe the build
+// before it is served, through the same single-refresh gate as a press.
+// ReadyBytes probes the published generation on every request and serves the
+// retained bytes only while the generation, minute bucket and configuration
+// match. A request after a new generation or in a new bucket rebuilds once,
 // and concurrent readers join that one build. Hand-built Live values without
 // it keep explicit Refresh behavior.
 func (l *Live) ReadRequests() {
@@ -167,18 +172,12 @@ func (l *Live) run(ctx context.Context, force bool) {
 	}()
 	start := time.Now()
 	cfg := l.ReloadConfig()
-	if !force {
+	if !force && l.onRequest && l.ReadyBytes != nil {
 		l.mu.Lock()
-		cached, key := l.haveKey, l.key
+		key := l.key
 		l.mu.Unlock()
-		if cached {
-			l.mu.Lock()
-			m := l.model
-			l.mu.Unlock()
-			bucket := l.Now().Unix() / int64(ServeEvery/time.Second)
-			if key.generation == m.Generation && key.bucket == bucket && key.config == cfg.Board {
-				return
-			}
+		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) {
+			return
 		}
 	}
 	m := l.Build(ctx, cfg, force)

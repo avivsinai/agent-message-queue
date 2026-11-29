@@ -31,6 +31,19 @@ func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, 
 	}
 }
 
+// ready probes the publication even when a read occurs in the cached bucket.
+// A failed probe cannot establish that retained bytes are current.
+func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation uint64, bucket int64) bool {
+	current, err := c.store.PublishedGeneration(ctx)
+	if err != nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at := c.now()
+	return current == generation && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && cfg == c.cfg
+}
+
 func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
 	at := c.now()
 	bucket := at.Unix() / int64(board.ServeEvery/time.Second)
