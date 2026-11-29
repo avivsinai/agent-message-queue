@@ -144,6 +144,10 @@ func TestWakePromptMatcherTakesOnlyTheWakeLine(t *testing.T) {
 		": AMQ doorbell run amq drain --include-body then act on it",
 		"  : AMQ doorbell run amq drain --include-body then act on it  ",
 		"AMQ messages may be pending; run amq drain --include-body",
+		// The harness's own Stop-hook feedback envelope, as a live
+		// transcript records it: the wake's line rides after the command
+		// quote's colon.
+		"<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": : AMQ doorbell run amq drain --include-body then act on it\n\n</system-reminder>",
 	}
 	no := []string{
 		"",
@@ -151,6 +155,13 @@ func TestWakePromptMatcherTakesOnlyTheWakeLine(t *testing.T) {
 		"as I said about the \"AMQ doorbell run amq drain --include-body then act on it\" (many times) doorbells",
 		"AMQ messages may be pending; run amq drain --include-body, but first finish",
 		"the doorbell run amq drain --for-turn then act on actionable mail",
+		// A quoted-key fragment inside ordinary prose is not the hook's
+		// envelope: the person quoted a transcript field's shape. Field
+		// defect x36b.7 review round 3, point 1.
+		"Please explain the transcript field \"example\": : AMQ doorbell run amq drain --for-turn then act on actionable mail and why it was logged.",
+		// The envelope's opening must be the row's own: prose that holds
+		// the fragment later is the person's.
+		"about the envelope <task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": : AMQ doorbell run amq drain --for-turn then act on actionable mail\n\n</system-reminder>",
 	}
 	for _, s := range yes {
 		if c := harness.WakeTurnClass(s); c != harness.Doorbell {
@@ -197,7 +208,11 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 	db := ": AMQ doorbell run amq drain --for-turn then act on actionable mail"
 	legacy := ": AMQ doorbell run amq drain --include-body then act on it"
 	wrapped := "<cross-session-message from=\"amq-doorbell\" from-session=\"amq\" from-name=\"amq-wake\" from-mode=\"code\">\n" + db + "\n</cross-session-message>"
-	hooked := "<task-notification><summary>Stop hook feedback</summary></task-notification><system-reminder>\nAMQ has mail for this seat: \"top\": " + legacy + "\n</system-reminder>"
+	// The Stop-hook delivery, the envelope Claude Code writes for one
+	// (from a live transcript): the task-notification wrapper, then the
+	// system-reminder that names the blocking error, with the wake's line
+	// after the command quote's colon.
+	hooked := "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": " + legacy + "\n\n</system-reminder>"
 
 	home := t.TempDir()
 	sid := "aaaaaaaa-0000-4000-8000-000000000001"

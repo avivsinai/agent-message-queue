@@ -88,6 +88,39 @@ func wrapperClose(open string) string {
 	return "</" + name[1:] + ">"
 }
 
+// stopHookFeedbackOpen is the fixed opening of a Claude Code Stop-hook
+// feedback row: the task-notification wrapper whose summary names the
+// feedback, then the system-reminder whose text names the blocking error.
+// The envelope is the harness's own; a person's prose never opens with it.
+const stopHookFeedbackOpen = "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \""
+
+// stopHookFeedback reports whether a row is the harness's own Stop-hook
+// feedback envelope, which opens with the fixed wrapper-and-reminder text.
+func stopHookFeedback(text string) bool {
+	return strings.HasPrefix(text, stopHookFeedbackOpen)
+}
+
+// wakeLineAfterCommandColon reports whether the unwrapped text holds a
+// wake line right after the envelope's command quote (\"...\": <line>).
+// The quote's colon is the last `\": ` in the row: the wake's line is the
+// envelope's payload, so it starts there and runs to the end of its line.
+func wakeLineAfterCommandColon(t string) bool {
+	i := strings.LastIndex(t, `": `)
+	if i < 0 {
+		return false
+	}
+	line := t[i+3:]
+	if n := strings.IndexByte(line, '\n'); n >= 0 {
+		line = line[:n]
+	}
+	for _, p := range wakePrefixes {
+		if strings.TrimSpace(line) == p {
+			return true
+		}
+	}
+	return false
+}
+
 // unwrapDelivery strips full-wrap envelope tags, outermost first, as far
 // as they go: a peer-delivered line rides in a cross-session-message
 // envelope, a hook-attached one in a task-notification or system-reminder
@@ -163,15 +196,16 @@ func WakeTurnClass(text string) string {
 	if startsWakeLine(t) {
 		return Doorbell
 	}
-	// A Stop-hook delivery keeps the wake's line after a quoted key's
-	// colon ("<key>": : AMQ doorbell ...): the hook's prose opens the
-	// line, the wake's line follows it. A prompt that only QUOTES the
-	// wake's line later in its own text is still the person's; only this
-	// delivery shape looks past the start of the text.
-	for _, p := range wakePrefixes {
-		if strings.Contains(t, `": `+p) {
-			return Doorbell
-		}
+	// A Stop-hook delivery rides the harness's own hook-feedback envelope:
+	// <task-notification><summary>Stop hook feedback</summary>
+	// </task-notification><system-reminder>Stop hook blocking error from
+	// command "<hook>": <the wake's line>. Only that envelope makes a wake
+	// line count after the envelope's own prose; the wake's line follows
+	// the command quote's colon at its fixed place. A prompt that only
+	// QUOTES the wake's line inside its own prose (a transcript field
+	// "example": : AMQ doorbell ...) is still the person's.
+	if stopHookFeedback(text) && wakeLineAfterCommandColon(t) {
+		return Doorbell
 	}
 	// A row the harness or a hook delivered in a wrapper and that held
 	// no wake line is its notice: a finished task, a reminder, another
