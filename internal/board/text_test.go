@@ -41,6 +41,27 @@ func TestTextBoundsSourceTitlesAndMarksInferredOwners(t *testing.T) {
 	}
 }
 
+func TestAgeReadsInWordsWithUnits(t *testing.T) {
+	// Lead ruling on the sfci card work: ages read with a space and a full
+	// unit word, and one helper owns every face's duration words.
+	for d, want := range map[time.Duration]string{
+		30 * time.Second:                "<1 min",
+		time.Minute:                     "1 min",
+		4 * time.Minute:                 "4 min",
+		59 * time.Minute:                "59 min",
+		time.Hour:                       "1 h",
+		19 * time.Hour:                  "19 h",
+		47 * time.Hour:                  "47 h",
+		48 * time.Hour:                  "2 d",
+		127 * 24 * time.Hour:            "127 d",
+		127*24*time.Hour + 19*time.Hour: "127 d",
+	} {
+		if got := age(d); got != want {
+			t.Errorf("age(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestSentence(t *testing.T) {
 	long := strings.Repeat("word ", 60)
 	for _, tc := range []struct{ name, in, want string }{
@@ -141,7 +162,7 @@ func TestTextStartsWithSnapshotAge(t *testing.T) {
 	if err := WriteText(&out, m); err != nil {
 		t.Fatal(err)
 	}
-	if first, _, _ := strings.Cut(out.String(), "\n"); first != "STALE: published 2h ago (2026-11-25T10:00:00Z). Every number below is from then. Run amq-board sync." {
+	if first, _, _ := strings.Cut(out.String(), "\n"); first != "STALE: published 2 h ago (2026-11-25T10:00:00Z). Every number below is from then. Run amq-board sync." {
 		t.Fatalf("the text view's first line is not the staleness line: %q", first)
 	}
 	// The formatter prints what the model decided: an injected stale verdict

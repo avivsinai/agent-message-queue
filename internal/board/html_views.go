@@ -116,6 +116,8 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	sum := summarizeFlow(c, now)
 	s.Stage, s.StageID, s.StageAge = c.Stage.Title(), string(c.Stage), clean(sum.Age)
 	s.PR, s.CI, s.CIText = clean(sum.PR), string(c.CI), sum.CI
+	s.Facts = c.Facts
+	s.PartOf = partOfWords(c)
 	s.NamesBead = clean(sum.Names)
 	s.NeedsYou = sum.NeedsYou
 	s.Owner = clean(sum.Owner)
