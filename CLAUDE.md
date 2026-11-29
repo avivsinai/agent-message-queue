@@ -180,6 +180,11 @@ Mailbox layout:
 
 ## Core Concepts
 
+**Beads**: tasks come from [Beads](https://github.com/gastownhall/beads), the
+issue tracker this repository uses; a bead is one work item with an id like
+`agent-message-queue-abcd`, and the board links a pull request to its bead via
+the bead's `external_ref: gh-N` or the PR's `Bead: <id>` trailer.
+
 **Atomic delivery**: Writers create and sync a file under `tmp`, then rename it
 atomically into `new`. Readers scan only `new` and `cur`.
 
