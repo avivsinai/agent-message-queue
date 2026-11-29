@@ -13,7 +13,7 @@ It inspects:
 - DLQ envelopes and their embedded original messages;
 - drained and DLQ delivery receipts;
 - messages connected by `refs`;
-- notification attempts recorded in each agent's notification-attempt ledger
+- notification attempts recorded in each seat's notification-attempt ledger
   (`agents/<agent>/receipts/notification-attempts.jsonl` and its one rotated
   copy).
 
@@ -63,7 +63,7 @@ The top-level status is:
 - `not_found` when no non-notification evidence exists.
 
 `not_found` still emits the complete text or JSON result, then exits with code
-3. This lets a human see the next steps while scripts receive the existing AMQ
+3. This lets the owner see the next steps while scripts receive the existing AMQ
 not-found signal.
 
 ## Follow
@@ -113,4 +113,4 @@ legacy injector wrote bytes), `indeterminate` (a prepared record with no
 result), `write_failed` (the record itself could not be persisted), or
 `invalid` (an out-of-order sequence). The ledger contract is in
 [wake state invariants](wake-state-invariants.md#notification-attemptsjsonl-durable-notifier-lifecycle-audit).
-None of these states proves human or agent consumption.
+None of these states proves owner or seat consumption.
