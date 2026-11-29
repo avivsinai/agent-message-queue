@@ -35,10 +35,15 @@ type pageDecided struct {
 	Chose, NotChosen         string
 	Age, AgeAt               string
 	Undo, TaskRef            string
+	Options                  []string
 	Replied, RepliedAge      string
 	NoOverrule               string
 	Buttons                  []pageButton
 	Commands                 []Action
+	CheckThread              string
+	// OverruleKey is the record key the live page posts. It carries no
+	// route: the served action resolves the record again.
+	OverruleKey string
 }
 
 // pageOldMail is the folded line for unread mail older than the split age;
@@ -122,14 +127,19 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 	}
 	var notChosen []string
 	for _, label := range rec.NotTaken {
+		pd.Options = append(pd.Options, clean(label))
 		notChosen = append(notChosen, "\""+clean(label)+"\"")
 	}
 	pd.NotChosen = strings.Join(notChosen, ", ")
+	if len(rec.Overrule) > 0 {
+		pd.OverruleKey = rec.ID
+	}
 	for _, a := range rec.Overrule {
 		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
 		pd.Commands = append(pd.Commands, a)
 	}
 	if rec.Read != nil {
+		pd.CheckThread = rec.Read.Command
 		pd.Commands = append(pd.Commands, *rec.Read)
 	}
 	return pd
