@@ -12,8 +12,8 @@ import (
 // A source that failed in pass 1 and is disabled in pass 2 keeps its old
 // `source_failed` for ever when the disabled result carries no observation
 // time: the store holds the older result because the new one looks older.
-// Every result of a pass carries the time of that pass, so pass 2 replaces
-// the failure and the floor goes quiet.
+// A failure carries its actual observation time; a disabled source has no
+// read time and replaces that failure through the no-clock commit path.
 func TestAcquireStampsEveryResultWithItsPassTime(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	env := Env{Now: func() time.Time { return now }, LookPath: func(string) (string, error) { return "", nil }}
@@ -31,8 +31,8 @@ func TestAcquireStampsEveryResultWithItsPassTime(t *testing.T) {
 	if input.Results[0].Result.Status != StatusDisabled || input.Results[0].Result.ReadFailed {
 		t.Fatalf("pass 2 = %s readFailed=%v, want a disabled healthy result", input.Results[0].Result.Status, input.Results[0].Result.ReadFailed)
 	}
-	if !input.Results[0].Result.ObservedAt.Equal(now) {
-		t.Fatalf("disabled result observed at %v, want the pass time %v", input.Results[0].Result.ObservedAt, now)
+	if !input.Results[0].Result.ObservedAt.IsZero() {
+		t.Fatalf("disabled result observed at %v, want no read time", input.Results[0].Result.ObservedAt)
 	}
 	// The store must replace the failed pass-1 result with the disabled
 	// pass-2 result, or check keeps reporting source_failed for ever.
@@ -65,7 +65,7 @@ func TestAcquireStampsEveryResultWithItsPassTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := state.Input.Results[0]; got.Result.Status != StatusDisabled || got.Result.ReadFailed || !got.Result.ObservedAt.Equal(now) {
+	if got := state.Input.Results[0]; got.Result.Status != StatusDisabled || got.Result.ReadFailed || !got.Result.ObservedAt.IsZero() {
 		t.Fatalf("stored result = %s readFailed=%v observedAt=%v; want the disabled pass-2 result", got.Result.Status, got.Result.ReadFailed, got.Result.ObservedAt)
 	}
 	problems, err := Check(state.Project(DefaultConfig(), now, "test"), DefaultConfig(), now)

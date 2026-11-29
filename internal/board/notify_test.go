@@ -344,3 +344,51 @@ func TestNotifyBeforeSend(t *testing.T) {
 		})
 	}
 }
+
+// Peer review 2026-11-29: an already-delivered notice with no change
+// must not rewrite its ledger on another quiet pass.
+func TestUnchangedNoticeLedgerIsNotRewritten(t *testing.T) {
+	store := noticeStore(t)
+	plan, _ := noticeTestPlan(t, store)
+	start := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
+	amq := Result{Status: StatusOK, ObservedAt: start, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: store.BaseRoot}}}, Roster: []RosterEntry{
+		{Session: "s1", Handle: "floor", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 301, LastReadAt: start.Add(-time.Hour)},
+		{Session: "s1", Handle: "lead", ValidHandle: true, Counted: true},
+		{Session: "s1", Handle: "alt", ValidHandle: true, Counted: true},
+	}}
+	initial, err := store.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.CommitState(context.Background(), Acquisition{ProjectID: initial.ProjectID, Input: Input{Config: plan.Config, Now: start, Results: []NamedResult{{Name: "amq", Result: amq}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Published = &state
+	plan.Now = func() time.Time { return start.Add(31 * time.Minute) }
+	report := Notify(context.Background(), plan)
+	if report.NoticeErr != nil {
+		t.Fatal(report.NoticeErr)
+	}
+	if state.Generation == 0 {
+		t.Fatal("no published generation")
+	}
+	if report.NoticeErr != nil {
+		t.Fatal(report.NoticeErr)
+	}
+	ledger := filepath.Join(store.Dir, "floor-notices.json")
+	before, err := os.Stat(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := Notify(context.Background(), plan); report.NoticeErr != nil {
+		t.Fatal(report.NoticeErr)
+	}
+	after, err := os.Stat(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("unchanged notice ledger was rewritten: %s -> %s", before.ModTime(), after.ModTime())
+	}
+}

@@ -161,7 +161,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
-	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: amqResult}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
+	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Known: map[string]string{"fresh-123": "open"}, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: amqResult}, {Name: "beads", Result: board.Result{Status: board.StatusOK, Namespace: filepath.Join(dir, ".beads"), ObservedAt: time.Now(), Items: []board.Item{{Ref: board.Ref{Kind: board.RefBead, ID: "fresh-123"}, Title: "A task", Structural: true}}}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {
 		t.Fatal(err)
 	}
@@ -513,6 +513,34 @@ func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 // A served overrule resolves against a decided record, never a command or an
 // option a stale page offers. The shared protocol refusal table above covers
 // origins, tokens, malformed bodies and request size for both action kinds.
+// Store-gate review: a live quiet-watch stamp authorizes the same fresh read
+// the page offers, not a new answer on missing or foreign evidence.
+func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	state.PublishedAt = now.Add(-31 * time.Minute)
+	f.env.Now = func() time.Time { return now }
+	runner := f.env.Run.(execRunner)
+	runner.amqValidate = func(context.Context) error { return nil }
+	f.env.Run = runner
+	ctx := t.Context()
+	request := board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}
+	versionMatches := func(context.Context) bool { return true }
+	if result := submitAnswer(ctx, f.store, f.env, state, request, versionMatches); result.Reason != "update first: the published view is stale" || len(f.answers(t)) != 0 {
+		t.Fatalf("missing stamp did not refuse: %+v", result)
+	}
+	if err := f.store.WriteFreshness(state, now); err != nil {
+		t.Fatal(err)
+	}
+	if result := submitAnswer(ctx, f.store, f.env, state, request, versionMatches); result.Reason != "" || result.ID == "" || result.Recipient != "asker" || len(f.answers(t)) != 1 {
+		t.Fatalf("a matching completed pass did not deliver: %+v", result)
+	}
+}
+
 func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	for _, tc := range []struct{ name, body string }{

@@ -1,0 +1,81 @@
+package board
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+)
+
+// FreshnessFile is the small per-pass stamp the watch writes (W4). It
+// answers one question: when did the pass last confirm this generation.
+// Readers use it instead of the publication time; the generation must match.
+const FreshnessFile = "freshness.json"
+
+const freshnessLimit = 64 << 10
+
+// Freshness is the only per-pass artifact of a quiet watch: the generation
+// it confirmed and the time of the pass.
+type Freshness struct {
+	Generation uint64    `json:"generation"`
+	At         time.Time `json:"at"`
+}
+
+func (f Freshness) valid() bool {
+	return f.Generation != 0 && !f.At.IsZero()
+}
+
+// WriteFreshness stamps the completed pass for the current publication. The
+// check and replacement share the publication lock, so a stronger answer
+// cannot be overwritten by a watch that started on an older generation.
+func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
+	stamp := Freshness{Generation: state.Generation, At: at.UTC()}
+	if !stamp.valid() {
+		return errors.New("board freshness requires a published generation and time")
+	}
+	if err := s.safeDirectory(); err != nil {
+		return err
+	}
+	return lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return false }, func() error {
+		current, err := s.readPendingDocument()
+		if err != nil {
+			return err
+		}
+		if current.generation != state.Generation {
+			return errPublishedConcurrently
+		}
+		data, err := json.Marshal(stamp)
+		if err != nil {
+			return err
+		}
+		data = append(data, '\n')
+		_, err = fsq.WriteStateFile(filepath.Dir(s.Dir), filepath.Base(s.Dir)+"/"+FreshnessFile, data, 0o600)
+		return err
+	})
+}
+
+// Freshness reads the stamp, or returns the zero value when it is absent,
+// unsafe, invalid or unreadable. A missing stamp falls back to publication.
+func (s Store) Freshness() Freshness {
+	data, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, FreshnessFile), freshnessLimit)
+	if err != nil {
+		return Freshness{}
+	}
+	var f Freshness
+	if json.Unmarshal(data, &f) != nil || !f.valid() {
+		return Freshness{}
+	}
+	return f
+}
+
+// SourceObservedAt is the time a read view shows for the completed pass. It
+// never claims that an older individual measurement happened at this time.
+func (s Snapshot) SourceObservedAt(stamp Freshness) time.Time {
+	if stamp.Generation == s.Generation && stamp.valid() {
+		return stamp.At
+	}
+	return s.PublishedAt
+}

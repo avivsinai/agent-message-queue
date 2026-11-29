@@ -121,9 +121,15 @@ type Snapshot struct {
 	// generation that pruned it. The file goes once neither the base snapshot
 	// nor its backup can name the message.
 	RetiredEvidence map[string]uint64 `json:"retired_evidence,omitempty"`
+	// FactsDigest identifies the source facts and effective projection
+	// configuration; its algorithm version guards old-marker compatibility.
+	FactsDigest string `json:"facts_digest,omitempty"`
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
 	newBase bool
+	// requestMemo is process memory only: a generation rebuilds the request
+	// index once; projection clocks and configuration never change its facts.
+	requestMemo *requestMemo
 }
 
 type Task struct {
@@ -1043,6 +1049,7 @@ func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error)
 }
 
 func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
+	digest := FactsDigestVersion + ":" + DigestFacts(a)
 	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages)
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
@@ -1158,8 +1165,14 @@ func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
 		stale := map[string]bool{}
 		for i, nr := range a.Input.Results {
 			if old, ok := previous[nr.Name]; ok && nr.Result.ObservedAt.Before(old.Result.ObservedAt) {
-				a.Input.Results[i] = old
-				stale[nr.Name] = true
+				// Disabled and unavailable have no read clock. They are the
+				// current source decision, so they supersede an old failure.
+				// Panic-recovered and failed reads get their pass clock in
+				// readIsolated and keep the ordinary freshness guard.
+				if nr.Result.Status != StatusDisabled && nr.Result.Status != StatusUnavailable {
+					a.Input.Results[i] = old
+					stale[nr.Name] = true
+				}
 			}
 		}
 		known := map[string]string{}
@@ -1231,6 +1244,7 @@ func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
 		} else {
 			state.AnswerReceipts = a.AnswerReceipts
 		}
+		state.FactsDigest = digest
 		state.observeMessages(time.Now().UTC())
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
@@ -1492,17 +1506,46 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 // WIP counts. Forge items that no task claims as the same work become Flow
 // cards, never tasks.
 func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
+	return projectSnapshot(s, cfg, now, version, Freshness{})
+}
+
+// ProjectFresh lets current successful reads age from this watch's last
+// completed pass. Its stamp must name this exact generation. Failed reads
+// remain at their last successful observation.
+func (s Snapshot) ProjectFresh(cfg Config, now time.Time, version string, fresh Freshness) Model {
+	return projectSnapshot(s, cfg, now, version, fresh)
+}
+
+func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness) Model {
 	s = s.projectionSnapshot()
 	input := s.Input
+	measurements := make(map[string]time.Time, len(input.Results))
+	for _, result := range input.Results {
+		measurements[result.Name] = result.Result.ObservedAt
+	}
 	input.Results = append([]NamedResult(nil), s.Input.Results...)
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
+	hasStamp := fresh.Generation == s.Generation && !fresh.At.IsZero()
+	if hasStamp {
+		for i := range input.Results {
+			r := &input.Results[i].Result
+			if r.Status == StatusOK || r.Status == StatusDegraded && !r.ReadFailed {
+				r.ObservedAt = fresh.At
+			}
+		}
+		// checkedAt must see the same completed pass, for both individual
+		// source facts and the Sources strip. Only this projection changes.
+		s.Input.Results = input.Results
+		s = s.projectionSnapshot()
+		input = s.Input
+	}
+	// The supplied map is one source's actual read time. Stamped Sources
+	// describe a completed pass, not a reset of these measured ages.
 	var forge []Item
-	observed := map[string]time.Time{}
 	for i := range input.Results {
 		nr := input.Results[i]
-		observed[nr.Name] = nr.Result.ObservedAt
 		for _, it := range nr.Result.Items {
 			if it.Ref.Kind == RefForge {
 				it.Source = nr.Name
@@ -1512,12 +1555,17 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
-	m.Usage = s.Usage
+	m.Usage = projectUsage(s.Usage, now)
 	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
 	m.PublishedAt = s.PublishedAt
 	m.Config = cfg
+	if hasStamp {
+		m.PublishedAt = fresh.At
+	}
+	m.GeneratedAt = now
+
 	MarkStale(&m)
 	for i := range m.Columns {
 		m.Columns[i].Cards = []Card{}
@@ -1694,8 +1742,8 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		}
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
-	buildFlow(&m, forge, input, observed)
-	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
+	buildFlow(&m, forge, input, measurements)
+	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	return m
 }
@@ -1800,6 +1848,51 @@ func (s Store) Adopt(ctx context.Context, entries []WithdrawalAdoption) error {
 		}
 		return nil
 	})
+}
+
+// projectUsage carries last measured tokens forward and puts their windows
+// at the current projection clock. An unchanged watch has no new spend.
+func projectUsage(view *UsageView, now time.Time) *UsageView {
+	if view == nil {
+		return nil
+	}
+	out := *view
+	out.Fleet = projectUsageRows(view.Fleet, now)
+	out.FleetModels = projectModelUsage(view.FleetModels, now)
+	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
+	for i := range out.Accounts {
+		a := &out.Accounts[i]
+		a.Other = projectUsageRows(a.Other, now)
+		a.Models = projectModelUsage(a.Models, now)
+		a.Workers = append([]WorkerUsage(nil), a.Workers...)
+		for j := range a.Workers {
+			a.Workers[j].Usage = projectUsageRows(a.Workers[j].Usage, now)
+		}
+	}
+	return &out
+}
+
+func projectModelUsage(models []ModelUsage, now time.Time) []ModelUsage {
+	out := append([]ModelUsage(nil), models...)
+	for i := range out {
+		out[i].Usage = projectUsageRows(out[i].Usage, now)
+	}
+	return out
+}
+
+func projectUsageRows(rows []Usage, now time.Time) []Usage {
+	out := append([]Usage(nil), rows...)
+	for j := range out {
+		if out[j].Label != "last 5 h" && out[j].Label != "last 7 d" {
+			continue
+		}
+		span := 7 * 24 * time.Hour
+		if out[j].Label == "last 5 h" {
+			span = 5 * time.Hour
+		}
+		out[j].WindowFrom = now.Add(-span)
+	}
+	return out
 }
 
 // messageActions preserves exact routing while refusing unsafe terminal text.

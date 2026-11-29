@@ -31,19 +31,23 @@ func runRetro(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-board retro: --since needs a positive duration, got %q\n", *since)
 		return exitUsage
 	}
-	state, cfg, err := readPublishedSnapshot()
+	state, cfg, fresh, err := readPublishedSnapshot()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
-	return retroPublished(state, cfg, *since, *asJSON, time.Now())
+	return retroPublishedAt(state, cfg, *since, *asJSON, fresh, time.Now())
 }
 
 func retroPublished(state board.Snapshot, cfg board.FileConfig, since string, asJSON bool, now time.Time) int {
+	return retroPublishedAt(state, cfg, since, asJSON, board.Freshness{}, now)
+}
+
+func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, asJSON bool, fresh board.Freshness, now time.Time) int {
 	period, _ := board.ParseDuration(since)
 	// Retro reports measured history, not a deliberately historical view:
 	// over-age input refuses through check's binding.
-	if err := board.CheckFreshness(state, cfg.Board, now); err != nil {
+	if err := board.CheckFreshnessAt(state, cfg.Board, now, fresh); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
@@ -57,7 +61,7 @@ func retroPublished(state board.Snapshot, cfg board.FileConfig, since string, as
 			GeneratedAt time.Time `json:"generated_at"`
 			PublishedAt time.Time `json:"published_at"`
 			board.RetroView
-		}{board.RetroSchema, now, state.PublishedAt, view})
+		}{board.RetroSchema, now, state.SourceObservedAt(fresh), view})
 	} else {
 		err = state.WriteRetroText(os.Stdout, view, since)
 	}

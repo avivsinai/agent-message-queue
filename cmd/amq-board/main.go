@@ -181,7 +181,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
-	model := state.Project(cfg.Board, time.Now(), version)
+	model := state.ProjectFresh(cfg.Board, time.Now(), version, store.Freshness())
 
 	switch {
 	case view != "" || task != "":

@@ -169,7 +169,7 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 			}
 			for _, op := range ops {
 				p := op.Path
-				clock := p[0] == "generation" || p[0] == "published_at" ||
+				clock := p[0] == "generation" || p[0] == "published_at" || p[0] == "facts_digest" || p[0] == "message_observations" ||
 					len(p) == 5 && p[0] == "input" && p[1] == "Results" && p[3] == "Result" && p[4] == "ObservedAt" ||
 					row.factChanged && p[0] == "source_facts"
 				if !clock && !row.reportChanged {

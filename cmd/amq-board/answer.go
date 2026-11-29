@@ -59,10 +59,12 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if len(warnings) > 0 {
 		return refuse("board configuration could not be read")
 	}
-	if err := board.CheckFreshness(state, cfg.Board, time.Now()); err != nil {
+	now := env.Now()
+	fresh := store.Freshness()
+	if err := board.CheckFreshnessAt(state, cfg.Board, now, fresh); err != nil {
 		return refuse("update first: the published view is stale")
 	}
-	model := state.Project(cfg.Board, time.Now(), version)
+	model := state.ProjectFresh(cfg.Board, now, version, fresh)
 	// Resolve against the message, not the page: a stale page cannot
 	// answer a message whose decision block is not valid. The item key
 	// names the message directly, so the check runs before the question

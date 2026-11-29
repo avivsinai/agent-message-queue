@@ -56,6 +56,9 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	state, err := c.state, error(nil)
 	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
 		state, err = c.store.ReadContext(ctx)
+		if err == nil {
+			state.EnsureRequestMemo()
+		}
 	}
 	if err != nil {
 		state = c.state
@@ -72,7 +75,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			stop()
 		}
 	}
-	model := state.Project(cfg.Board, at, version)
+	model := state.ProjectFresh(cfg.Board, at, version, c.store.Freshness())
 	if err != nil {
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the

@@ -22,10 +22,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
-func readPublishedSnapshot() (board.Snapshot, board.FileConfig, error) {
+func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness, error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return board.Snapshot{}, board.FileConfig{}, err
+		return board.Snapshot{}, board.FileConfig{}, board.Freshness{}, err
 	}
 	cfg, warnings := loadConfig(dir)
 	for _, w := range warnings {
@@ -33,10 +33,10 @@ func readPublishedSnapshot() (board.Snapshot, board.FileConfig, error) {
 	}
 	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
 	if err != nil {
-		return board.Snapshot{}, cfg, err
+		return board.Snapshot{}, cfg, board.Freshness{}, err
 	}
 	state, err := store.Read()
-	return state, cfg, err
+	return state, cfg, store.Freshness(), err
 }
 
 // checkNotifyContext resolves and pins the live project route independently
@@ -157,6 +157,7 @@ func runSync(args []string) int {
 		}
 	}
 	initial, err := store.ReadContext(ctx)
+	initial.EnsureRequestMemo()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
@@ -167,7 +168,7 @@ func runSync(args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as}
+	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
 	var floorPass func(context.Context, board.Snapshot, error)
 	if floor != nil {
@@ -219,6 +220,8 @@ type syncRun struct {
 	watch       bool
 	suggestions bool
 	notifier    string
+	held        board.Snapshot
+	hasHeld     bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -232,21 +235,48 @@ func (r *syncRun) sourceOptions() sourceOptions {
 	return sourceOptions{githubTimeout: oneShotGitHubTimeout, limits: oneShotLimits}
 }
 
+// loadState returns this process's publication, or a complete read after a
+// different writer changes the generation. A probe already validates the
+// live and pinned store identity.
+func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
+	if !r.hasHeld {
+		state, err := r.store.ReadContext(ctx)
+		if err == nil {
+			state.EnsureRequestMemo()
+			r.held, r.hasHeld = state, true
+		}
+		return state, err
+	}
+	generation, err := r.store.PublishedGeneration(ctx)
+	if err != nil {
+		return board.Snapshot{}, err
+	}
+	if generation != r.held.Generation {
+		state, err := r.store.ReadContext(ctx)
+		if err != nil {
+			return board.Snapshot{}, err
+		}
+		r.held = state
+	}
+	r.held.EnsureRequestMemo()
+	return r.held, nil
+}
+
 // pass acquires and publishes one generation and returns the published state.
 func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	env := r.env
 	dir := r.dir
 	store := r.store
 	var err error
+	state, err := r.loadState(ctx)
+	if err != nil {
+		return board.Snapshot{}, err
+	}
 	if err = env.Run.(execRunner).amqValidate(ctx); err != nil {
 		return board.Snapshot{}, err
 	}
 	cfg := r.loader.ReloadConfig()
 	runner := env.Run.(execRunner)
-	state, readErr := store.ReadContext(ctx)
-	if readErr != nil {
-		return board.Snapshot{}, readErr
-	}
 	opt := r.sourceOptions()
 	opt.claudeLists = state.ClaudeLists
 	if cfg.SourceGitHub && cfg.TokenOnce {
@@ -271,11 +301,26 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
 	acquisition.Messages, acquisition.Evidence = messages, evidence
 	acquisition.AnswerReceipts = answerReceipts
-	if ctx.Err() == nil {
-		if err = runner.amqValidate(ctx); err != nil {
+	if ctx.Err() != nil {
+		return board.Snapshot{}, ctx.Err()
+	}
+	if err = runner.amqValidate(ctx); err != nil {
+		return board.Snapshot{}, err
+	}
+	notifierSame := r.notifier == "" || r.notifier == state.NotifierHandle
+	if board.SameFacts(state, acquisition) && notifierSame {
+		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
 			return board.Snapshot{}, err
 		}
-		state, err = store.CommitState(ctx, acquisition)
+		r.held, r.hasHeld = state, true
+		return state, nil
+	}
+	state, err = store.CommitState(ctx, acquisition)
+	if err == nil {
+		r.held, r.hasHeld = state, true
+		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
+			return state, err
+		}
 	}
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
