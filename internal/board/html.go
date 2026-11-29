@@ -416,7 +416,9 @@ func buildPage(m Model, regenerate string) pageData {
 			}
 		}
 		if s.Partial {
-			ps.Detail = clean(s.Coverage.Detail)
+			// The visible Gap summarizes unbound lists; the unchanged
+			// identity and home belong in its disclosure, not in both places.
+			detail := clean(s.Coverage.Detail)
 			unbound := 0
 			for _, part := range strings.Split(s.Coverage.Detail, "; ") {
 				if strings.HasPrefix(part, unboundClaudeListPrefix) {
@@ -424,6 +426,7 @@ func buildPage(m Model, regenerate string) pageData {
 				}
 			}
 			if unbound > 0 {
+				ps.Detail = detail
 				word := "task lists"
 				if unbound == 1 {
 					word = "task list"
@@ -431,7 +434,7 @@ func buildPage(m Model, regenerate string) pageData {
 				ps.Gap = strconv.Itoa(unbound) + " unbound native " + word
 			}
 			if ps.Gap == "" {
-				ps.Gap = ps.Detail
+				ps.Gap = detail
 			}
 		}
 		p.Sources = append(p.Sources, ps)
@@ -478,6 +481,9 @@ func buildPage(m Model, regenerate string) pageData {
 	p.Floor.QuietTitle, p.Floor.RosterNote = p.QuietTitle, p.RosterNote
 	p.Floor.Fleet, p.Floor.Limits = p.Fleet, p.Limits
 	p.Cost = buildCostPage(m.Usage, now)
+	// Limit and fleet disclosures belong under their Cost table, not Floor.
+	p.Cost.Fleet, p.Cost.LimitsNotes = p.Floor.Fleet, p.Floor.Limits
+	p.Floor.Fleet, p.Floor.Limits = "", nil
 	p.Requests = buildRequestsPage(m, now)
 	if m.SuggestionDiagnostic.Status != "" {
 		p.SuggestionDiagnostic = clean(m.SuggestionDiagnostic.Status + ": " + m.SuggestionDiagnostic.Detail)

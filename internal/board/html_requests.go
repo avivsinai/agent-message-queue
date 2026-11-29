@@ -3,20 +3,17 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"html/template"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// pageRequests is the Requests view: the headline and its qualifications,
+// pageRequests holds the request groups and their qualifications.
 // Recent requests by addressee, then Undated. The old Older view is a
 // checkbox: IncludeRequestsWithOlder pulls the older rows into the same
 // groups.
 type pageRequests struct {
-	// Headline links to the Inbox view, which lists the items.
-	Headline                template.HTML
 	Partition               string
 	Notes                   []string
 	Coverage                pageGaps
@@ -75,10 +72,6 @@ type pageOpinion struct{ Value, Classifier, Quote, Source string }
 func buildRequestsPage(m Model, now time.Time) pageRequests {
 	v := m.Requests
 	p := pageRequests{RecentCount: len(v.Recent), OlderCount: len(v.Older)}
-	p.Headline = template.HTML(template.HTMLEscapeString(requestHeadline(m.Inbox, "in the Inbox")))
-	if len(m.Inbox.Items) > 0 {
-		p.Headline = `<a href="#view-inbox">` + p.Headline + `</a>`
-	}
 	for _, note := range requestBookkeeping(v) {
 		p.Notes = append(p.Notes, clean(note))
 	}

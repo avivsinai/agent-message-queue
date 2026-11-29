@@ -78,7 +78,7 @@ func TestPageClarityLogic(t *testing.T) {
 		if !strings.Contains(html, `<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`) || !strings.Contains(html, "published 2 h ago") {
 			t.Fatalf("one top stale statement missing: %s", html[before(html, `<p class="snapshot-stale`):before(html, `<p class="snapshot-stale`)+600])
 		}
-		if !strings.Contains(html, `<li class="station station-stalled is-stale"`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
+		if !strings.Contains(html, `station-stalled is-stale`) || !strings.Contains(html, `<span class="station-stale-age">as of 2 h ago</span>`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
 			t.Fatal("alarming stale plate/count remained")
 		}
 		if !strings.Contains(html, "Problems are not known. See the staleness notice above.") || strings.Contains(html, "This view is") || strings.Contains(html, "board snapshot is 2 h old") {
@@ -111,6 +111,42 @@ func TestPageClarityLogic(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPageClarityRoundTwo(t *testing.T) {
+	if !strings.Contains(pageJS, `old ? "" : " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")"`) {
+		t.Fatal("fresh snapshots must retain their clock while old ownership moves to the banner")
+	}
+	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
+	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: detail}}}})
+	source := html[before(html, `<section class="view" id="view-sources"`):]
+	source = source[:strings.Index(source, "</section>")]
+	if strings.Count(source, detail) != 1 || !strings.Contains(source, "<p>"+detail+"</p>") || strings.Contains(source, "<details><summary>Read details</summary>") {
+		t.Fatal("the only visible source gap is singular; the other occurrence is the embedded model")
+	}
+	const limit = "a retained limit fact"
+	html = renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Detail: limit}}}})
+	cost := html[before(html, `<section class="view view-cost"`):before(html, `<section class="view" id="view-history"`)]
+	floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]
+	if !strings.Contains(cost, "cost-summary") || strings.Count(cost, "Claude /h: limit unknown · "+limit) != 1 || strings.Contains(floor, ">Fleet usage<") || strings.Contains(floor, ">Plan limits<") {
+		t.Fatal("Cost retains the one Floor plan disclosure next to usage")
+	}
+	html = renderClarityPage(t, Model{Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap("/h/.claude", "a")}}}})
+	if !strings.Contains(html, "1 unbound native task list") {
+		t.Fatal("missing unbound list count")
+	}
+}
+
+func TestPageClaritySurfaceOmitsFaceCopyAndRequestsInbox(t *testing.T) {
+	html := pageHTML
+	if strings.Contains(html, `<p class="request-headline">`) {
+		t.Fatal("Requests must not repeat the Inbox navigation obligation")
+	}
+	flow := html[strings.Index(html, `{{define "card"}}`):strings.Index(html, `{{define "request"}}`)]
+	face := flow[strings.Index(flow, "<summary>"):strings.Index(flow, "</summary>")]
+	if strings.Contains(face, `<button`) {
+		t.Fatal("Flow commands have their one governed copy control inside Details, not on every face")
+	}
 }
 
 func renderClarityPageBetween(t *testing.T, maximum, answerAge, readAge time.Duration) string {
@@ -164,8 +200,8 @@ func TestPageClaritySurface(t *testing.T) {
 	model.Flow = []StageView{{ID: child.Stage, Title: "Card", CardIDs: []string{child.ID}}}
 	html := renderClarityPage(t, model)
 	flow := html[before(html, `<section class="view view-flow"`):before(html, `<section class="view view-floor"`)]
-	if strings.Count(flow, "Copy show bead") != 1 {
-		t.Fatal("one card command did not survive the sheet split")
+	if strings.Count(flow, `data-command="bd show demo-a1b"`) != 1 || strings.Count(flow, `data-command="bd update demo-a1b --assignee`) != 0 {
+		t.Fatal("the real show command keeps one copy control in the sheet; no claim when already assigned")
 	}
 	if strings.Count(flow, "one real reason") != 1 || strings.Count(flow, "a long parent title that is one line on the face") != 2 {
 		t.Fatal("one face reason, plus one clamped face parent and its full sheet text, required")
@@ -177,9 +213,6 @@ func TestPageClaritySurface(t *testing.T) {
 		`.pr .ci`,
 		`.secondary-nav:has(a[aria-current="page"])`,
 		`.station[class].is-stale`,
-		`var card = button.closest(".card-sheet");`,
-		`if (card) { card.open = true; }`,
-		`var scope = card || row || button.closest(".cmd") || button.closest(".sheet");`,
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(html), ""), strings.Join(strings.Fields(want), "")) {
 			t.Errorf("presentation rule missing: %s", want)

@@ -216,18 +216,10 @@
     var row = button.closest(".strip");
     var details = row && row.querySelector(".item-details");
     if (details) { details.open = true; }
-    // The Flow face and its sheet are two regions of one card, not two
-    // commands. The fallback reaches the matching text in that same sheet.
-    var card = button.closest(".card-sheet");
-    if (card) { card.open = true; }
-    var scope = card || row || button.closest(".cmd") || button.closest(".sheet");
+    var scope = row || button.closest(".cmd") || button.closest(".sheet");
     var field = scope && Array.prototype.slice.call(scope.querySelectorAll("textarea")).find(function (node) { return node.value === command; });
     button.classList.add("is-failed");
-    if (field) {
-      // Opening a sheet focuses Close on its toggle event. Select the
-      // command after that event, not before it takes the focus back.
-      window.setTimeout(function () { field.focus({preventScroll:true}); field.select(); say("Copy unavailable. The command is selected for manual copying."); }, 0);
-    }
+    if (field) { field.focus(); field.select(); say("Copy unavailable. The command is selected for manual copying."); }
     else { say("Copy unavailable. Open Details and select the command manually."); }
   }
   document.addEventListener("click", function (event) {
@@ -297,8 +289,13 @@
     // The timer alone moves the banner of the shown snapshot: the header
     // time and the banner describe the cards the page SHOWS, never a pane
     // that is only available.
-    ageNode.textContent = "";
+    ageNode.textContent = old ? "" : " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")";
     ageNode.classList.toggle("is-stale", old);
+    document.querySelectorAll(".station.is-stale").forEach(function (plate) {
+      var age = plate.querySelector(".station-stale-age");
+      if (!age) { age = document.createElement("span"); age.className = "station-stale-age"; plate.querySelector("summary > .station-word").after(age); }
+      age.textContent = "as of " + ageText(seconds * 1000) + " ago";
+    });
     if (!staleNode) { return; }
     // The one timer advances or clears the one banner of the shown
     // snapshot; it does not render or dismiss a pending pane.

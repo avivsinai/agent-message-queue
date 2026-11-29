@@ -168,7 +168,7 @@
     <li class="station station-{{.State}}{{if $.Stale}} is-stale{{end}}" data-item-id="{{.Key}}">
     <details class="card-sheet" id="{{.ID}}">
       <summary>
-        <span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span>
+        <span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span>{{if $.Stale}}<span class="station-stale-age">{{.StaleAsOf}}</span>{{end}}
         <span class="station-name"><span class="title">{{.Handle}}</span>{{if and .Harness (ne .Harness .Handle)}} <span class="station-harness">{{.Harness}}</span>{{end}}</span>
         <span class="station-why">{{if .Why}}{{.Why}}{{end}}</span>
         <span class="station-facts">
@@ -183,7 +183,7 @@
       </summary>
       <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
         <div class="sheet-head"><h2 id="{{.ID}}-title">{{.Handle}} <span class="muted">in {{.Session}}</span></h2><button type="button" class="sheet-close">Close</button></div>
-        <p class="sheet-stage"><span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span>{{if .Why}} <span>{{.Why}}</span>{{end}}</p>
+        <p class="sheet-stage"><span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span>{{if $.Stale}}<span class="station-stale-age">{{.StaleAsOf}}</span>{{end}}{{if .Why}} <span>{{.Why}}</span>{{end}}</p>
         <div class="detail-content">
           <dl>{{if .Harness}}<dt>Harness</dt><dd>{{.Harness}}</dd>{{end}}<dt>Wake</dt><dd>{{.Wake}}{{if .WakeReason}}: {{.WakeReason}}{{end}}</dd><dt>Inbox</dt><dd>{{.Inbox}}</dd><dt>Last activity</dt><dd>{{.Activity}}{{if .WakePresence}}; the wake keeps presence fresh, so presence is not counted{{end}}</dd>{{if .Limit}}<dt>Account limit</dt><dd>{{.Limit}}{{if .LimitNote}}; {{.LimitNote}}{{end}}</dd>{{end}}{{if .Spend}}<dt>Spend</dt><dd>{{.Spend}}</dd>{{end}}</dl>
           {{if or .Says .Status .OlderNotes}}<div class="self-report">{{if .Says}}<p>Says <q>{{.Says}}</q></p>{{end}}{{if .Status}}<p>Status <q>{{.Status}}</q></p>{{end}}{{if .OlderNotes}}<h3>Older notes</h3><p>{{.OlderNotes}}</p>{{end}}<p class="muted">The agent's own words; the board does not check them.</p></div>{{end}}
@@ -230,7 +230,7 @@
 {{end}}
 {{with .Cost}}
 <section class="view view-cost" id="view-cost" data-view="cost" aria-labelledby="heading-cost">
-  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><p class="view-headline">{{.Headline}}</p>{{range .Notes}}<p class="request-note">{{.}}</p>{{end}}</div></div>
+  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><div class="cost-summary"><p>{{.Headline}}</p>{{range .Notes}}<p>{{.}}</p>{{end}}{{if .Fleet}}<details><summary>Plan limits and fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .LimitsNotes}}<p>{{.Account}}: {{.Limits}}{{if .Other}} · {{.Other}}{{end}}</p>{{end}}</div></details>{{end}}</div></div></div>
   {{if .HasUsage}}
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
@@ -273,7 +273,6 @@
   <label class="search">Search Requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
   {{template "coverage" .Coverage}}
   <div class="request-summary">
-    <p class="request-headline">{{.Headline}}</p>
     <label class="older-toggle"><input type="checkbox" id="include-older"{{if .IncludeOlder}} checked{{end}}> Include older than 14 days</label>
     <details class="request-counting"><summary>How this is counted</summary><div class="detail-content">
       <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.</p>
@@ -374,7 +373,6 @@
     <span class="card-meta"><span class="c-owner" title="{{.S.Owner}}">{{template "owners" .S.Owners}}</span><span class="card-age">{{.S.CardAge}}</span>{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}{{if .S.Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .S.PR}}<span class="pr">{{.S.PR}} <span class="ci ci-{{.S.CI}}">{{.S.CIText}}</span></span>{{end}}{{if .S.NamesBead}}<span>{{.S.NamesBead}}</span>{{end}}</span>
     {{if .S.Facts}}<span class="card-facts">{{range .S.Facts}}<span class="card-fact">{{.}}</span>{{end}}</span>{{end}}
     {{if .S.PartOf}}<span class="card-partof">{{.S.PartOf}}</span>{{end}}
-    {{with .Shown}}{{range .}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{end}}
     <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
   </summary>
   <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">

@@ -436,6 +436,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .station > details > summary:hover { text-decoration: none; border-color: var(--control); }
 .station > details[open] > summary { border-color: var(--accent); }
 .station > details > summary > .station-word { font-size: 1.125rem; line-height: 1.3334; }
+.station-stale-age { color: var(--muted); font-size: .75rem; line-height: 1.5; }
 .station-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .625rem; }
 .station-name .title { font-size: 1rem; font-weight: 600; line-height: 1.375; overflow-wrap: anywhere; }
 .station-harness, .station-foot { color: var(--muted); }
