@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // claudeLine is the part of a Claude Code transcript line the reader keeps.
@@ -43,6 +45,24 @@ type claudeLine struct {
 
 var claudeUsageKeys = [][]byte{[]byte(`"usage"`), []byte(`"quotaLimits"`)}
 
+// claudePromptLine is the part of a transcript's user row the prompt
+// reader keeps. A person's (or AMQ's) typed prompt arrives as a string
+// content or a text block; tool results, hook attachments, sidechain rows
+// and system notes are not prompts, and their fields mark them.
+type claudePromptLine struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	SessionID string    `json:"sessionId"`
+	Version   string    `json:"version"`
+	IsMeta    bool      `json:"isMeta"`
+	// IsSidechain marks subagent transcripts, whose prompts are the
+	// subagent's tasking, not the seat's.
+	IsSidechain bool `json:"isSidechain"`
+	Message     struct {
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
 // claudeCwd extracts a transcript line's working directory.
 func claudeCwd(line []byte) (string, bool) {
 	if !bytes.Contains(line, []byte(`"cwd"`)) {
@@ -60,6 +80,106 @@ func claudeCwd(line []byte) (string, bool) {
 // claudeRelayOff is what the account shows without a plan figure: Claude
 // Code writes plan usage only to its status line.
 const claudeRelayOff = "limit unknown (status line relay off)"
+
+// claudeUserKey gates the prompt pass: a transcript's user rows carry it,
+// and so do a few assistant rows through quoted words, which the parse
+// then drops.
+var claudeUserKey = []byte(`"type":"user"`)
+
+// claudeToolResultKey marks a tool_result row without a decode. Inside a
+// JSON string every quote is escaped, so the raw bytes can appear only as
+// structural JSON: a row carrying them is a tool result, whatever its
+// other fields say. The bulk of a transcript's user rows carry tool
+// results, often megabytes each; decoding them only to drop them was the
+// scan's largest avoidable cost.
+var claudeToolResultKey = []byte(`"tool_use_id"`)
+
+var claudeKeys = append(append([][]byte{}, claudeUsageKeys...), claudeUserKey)
+
+// claudeScanKeys adds the tool-result marker to the scan gate: a user row
+// holding it is skipped by the byte check in the scan callback before any
+// decode, so scan must not drop it for lacking a kept key.
+var claudeScanKeys = append(append([][]byte{}, claudeKeys...), claudeToolResultKey)
+
+// claudeAssistantKey gates the spend pass: only assistant rows carry the
+// fields the decode keeps, and most remaining scan lines are user rows
+// already dropped by the checks above.
+var claudeAssistantKey = []byte(`"type":"assistant"`)
+
+// noteClaudePrompt reads one user row: a typed prompt of the session, or
+// one of the rows Claude Code writes itself, which are not prompts. The
+// row's text is inspected here and never kept: only the class and the time
+// are recorded. An unverified version reads no prompts, as it counts no
+// tokens.
+func noteClaudePrompt(raw []byte, since time.Time, session func(string) *Session, verified *bool, unknown *string) {
+	var l claudePromptLine
+	if json.Unmarshal(raw, &l) != nil || l.Type != "user" || l.SessionID == "" || l.IsMeta || l.IsSidechain || l.Timestamp.Before(since) {
+		return
+	}
+	if !claudeVersions.has(l.Version) {
+		*verified = false
+		s := session(l.SessionID)
+		if s.Unknown == "" {
+			s.Unknown = unsupported("Claude Code", l.Version)
+		}
+		if *unknown == "" {
+			*unknown = s.Unknown
+		}
+		return
+	}
+	class, ok := claudePromptClass(l.Message.Content)
+	if !ok {
+		return
+	}
+	s := session(l.SessionID)
+	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
+}
+
+// claudePromptClass classes a user row's content: the text a person or
+// the wake typed starts a turn, string or text block, classed by the wake
+// matcher; a text block beside any other block (an image) is a typed row
+// too. Tool results, tool-invocation arrays and anything Claude Code wrote
+// itself are not turn-starting rows.
+func claudePromptClass(content json.RawMessage) (promptClass, bool) {
+	var text string
+	var str string
+	if json.Unmarshal(content, &str) == nil {
+		text = str
+	} else {
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(content, &blocks) != nil {
+			return "", false
+		}
+		for _, b := range blocks {
+			if b.Type == "text" {
+				text += b.Text
+				continue
+			}
+			// A tool result, or a typed row that carries an image beside
+			// its text. A row with text and no tool_result answers no
+			// tool call, so it opened a turn.
+			if b.Type == "tool_result" || text == "" {
+				return "", false
+			}
+		}
+	}
+	return harnessClass(text)
+}
+
+// harnessClass classes one turn-starting row's text through the wake
+// matcher, which owns wrapper unwrapping and the wake's line shapes.
+func harnessClass(text string) (promptClass, bool) {
+	switch harness.WakeTurnClass(text) {
+	case harness.Doorbell:
+		return promptDoorbell, true
+	case harness.Other:
+		return promptOther, true
+	}
+	return promptOwner, true
+}
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
 	sessions := map[string]*Session{}
@@ -104,7 +224,14 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			continue
 		}
 		verified := true
-		done := scan(f, seekWindow(f, info.Size(), since, b), claudeUsageKeys, b, &acct.Skipped, func(raw []byte) bool {
+		done := scan(f, seekWindow(f, info.Size(), since, b), claudeScanKeys, b, &acct.Skipped, func(raw []byte) bool {
+			if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
+				noteClaudePrompt(raw, since, session, &verified, &unknown)
+				return true
+			}
+			if !bytes.Contains(raw, claudeAssistantKey) {
+				return true
+			}
 			var l claudeLine
 			if json.Unmarshal(raw, &l) != nil {
 				return true
