@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -167,13 +166,15 @@ func readPiSession(f *os.File, path string, since time.Time, eligible Eligible, 
 	if !eligible(h.Cwd) {
 		return readDone
 	}
-	if v := string(h.Version); v != strconv.Itoa(piFormat) {
+	if string(h.Version) != strconv.Itoa(piFormat) {
 		s := sessions[h.ID]
 		if s == nil {
 			s = &Session{Harness: Pi, ID: h.ID}
 			sessions[h.ID] = s
 		}
-		s.Unknown = unsupported("pi session format", strings.Trim(v, `"`))
+		// Never echo the file's own version bytes into any output; an
+		// unsupported or non-integer version reports one fixed diagnostic.
+		s.Unknown = "pi session version is not verified"
 		if *unknown == "" {
 			*unknown = s.Unknown
 		}

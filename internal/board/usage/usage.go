@@ -498,10 +498,15 @@ func fileIDs(harness string, files []file) []string {
 }
 
 // openRecordedSessionFile verifies a seat-recorded session_file fail-closed and
-// opens it once with no-follow and non-blocking flags: bounded length, clean
-// absolute .jsonl path with no symlink anywhere in its resolved form, opened
-// descriptor fstat'd as a regular file owned by the current user inside a
-// non-symlink directory owned by the current user.
+// opens it once with no-follow and non-blocking flags. Exact guarantee:
+//   - By descriptor: the opened file is a regular file owned by the current
+//     user and its leaf is not a symlink (O_NOFOLLOW + fstat on the open fd).
+//   - By path check: the path is bounded (<=4096 bytes), clean, absolute, ends
+//     in .jsonl, and a symlink anywhere else in the path or an unowned parent
+//     directory is refused when seen at check time (EvalSymlinks + Lstat).
+//   - Out of scope: a same-user process that swaps a parent directory during
+//     the read is outside the guarantee, and such a process can already read
+//     every file of the user.
 func openRecordedSessionFile(p string) (*os.File, os.FileInfo, string) {
 	if len(p) > maxRecordedSessionFileBytes {
 		return nil, nil, "path exceeds 4096 bytes"
