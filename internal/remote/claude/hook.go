@@ -284,8 +284,9 @@ func promptHookCommand(home, bin string) string {
 	return gatedCommand(promptHookMarker, home, bin, "prompt-hook")
 }
 
-// gatedCommand is marker, a gate of shell tests, then `exec '<bin>' claude
-// <sub>`. The gate repeats what the Stop receiver reads before it writes
+// gatedCommand is marker, a gate of shell tests, then `[ ! -e '<bin>' ] ||
+// exec '<bin>' claude <sub>`. The gate repeats what the Stop receiver reads
+// before it writes
 // (stopSessionAllowed): the binding env path, the binding file and every
 // binding in the bindings directory under the AMQ home that home resolves
 // now, and the attachment sentinels under $HOME, the home the receiver
@@ -295,7 +296,7 @@ func gatedCommand(marker, home, bin, sub string) string {
 	remote := filepath.Join(amqhome.Under(home), "remote")
 	return marker + `[ -z "${` + binding.EnvPath + `-}" ] && [ ! -e ` + shellQuote(filepath.Join(remote, "binding.json")) +
 		` ] && [ ! -e "$HOME/.claude/sessions/amq-bound" ] && ` + noLiveBindingTest(filepath.Join(remote, "bindings")) +
-		` || exec ` + shellQuote(bin) + " claude " + sub
+		` || ` + hookfile.GuardAbsentBinary(bin, "exec ", "claude "+sub)
 }
 
 // noLiveBindingTest is a shell test that succeeds when the bindings
@@ -329,8 +330,8 @@ func permissionHookCommand(home, bin string) string {
 	remote := filepath.Join(amqhome.Under(home), "remote")
 	return permissionHookMarker + `[ ! -e "${` + binding.EnvPath + `-}" ] && [ ! -e ` + shellQuote(filepath.Join(remote, "binding.json")) +
 		` ] && ` + noLiveBindingTest(filepath.Join(remote, "bindings")) + ` && f= && for f in ` +
-		shellQuote(filepath.Join(remote, "acp", "agents", "_machine")) + `/*.json; do [ -e "$f" ] && break; f=; done && [ -z "$f" ] || exec ` +
-		shellQuote(bin) + " claude permission-hook"
+		shellQuote(filepath.Join(remote, "acp", "agents", "_machine")) + `/*.json; do [ -e "$f" ] && break; f=; done && [ -z "$f" ] || ` +
+		hookfile.GuardAbsentBinary(bin, "exec ", "claude permission-hook")
 }
 
 // permissionHookTimeout is the installed timeout of the PermissionRequest

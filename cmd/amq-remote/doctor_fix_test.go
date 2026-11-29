@@ -146,7 +146,7 @@ func TestPromptHookInstallsAndDoctorFixKeepsTheOwnersChoice(t *testing.T) {
 		t.Fatalf("UserPromptSubmit chain = %+v", groups)
 	}
 	h := groups[0].Hooks[0]
-	if !strings.HasPrefix(h.Command, "AMQ_PROMPT_HOOK=1 ") || !strings.HasSuffix(h.Command, " || exec '"+bin+"' claude prompt-hook") || h.Timeout != 10 {
+	if !strings.HasPrefix(h.Command, "AMQ_PROMPT_HOOK=1 ") || !strings.HasSuffix(h.Command, " || [ ! -e '"+bin+"' ] || exec '"+bin+"' claude prompt-hook") || h.Timeout != 10 {
 		t.Fatalf("prompt hook = %+v", h)
 	}
 	if in, err := claude.ReadHookOptIn(settings); err != nil || in.Prompt == nil || in.Prompt.Bin != bin {
