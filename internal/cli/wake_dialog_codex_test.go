@@ -169,12 +169,12 @@ func TestCodexDialogHookKeepsTheHoldWhenAnAllowedParallelCallCompletes(t *testin
 // after "Trust all" for these exact entries.
 func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 	vectors := map[string]string{
-		"PermissionRequest": "sha256:c0774a72a65ea5d80ac2ae8fc216954bba006d065793e3eb4a929d08a59b50ac",
-		"SessionStart":      "sha256:220511253a2c437a12911143d52ac52aa94c645253dec93d27b35d5569bb9678",
-		"SessionEnd":        "sha256:d820d76c36aae0f6a22b69e43d37b702064454f7f94b5490c191ab5a549f2597",
-		"UserPromptSubmit":  "sha256:5cd1b3ed1e72d4e42208001df94a752d50ec7a9128860b816dd908bdceea9e17",
-		"Stop":              "sha256:ea1a9a8e05218b3c5cd9a4a84f7f552d9e440c740337dcb52966bb06a9a3bfa8",
-		"Interrupt":         "sha256:2f4bc142493a7c72b8392f4537f5e8ee40b0d0df3f0e6eae3eb2fc726bca1c90",
+		"PermissionRequest": "sha256:fe78dd4a15b3c1c35b0c628953d4e02449fc377c2408ae7251f777dbf1bcaaf9",
+		"SessionStart":      "sha256:8c709b0c37c4279f695f3322bf75d319934805e2e21f9826489c4b1afb309025",
+		"SessionEnd":        "sha256:b44de35c2436de60e88f511bbb4bec5107bcb8fb4d2f28b0a151ec70523dd9d2",
+		"UserPromptSubmit":  "sha256:c361e1751c5d6259bc2d63f8dcc33e9ba2f84258816dd70beabfa1e4b4960d7f",
+		"Stop":              "sha256:3c28993c804b7956ebe068dcbb7ee0bf54c242f77dc70b058a40b97b54808156",
+		"Interrupt":         "sha256:c6eba46087ac266c2635e898a09fae01113beeadc6eb5c258873acfa2e1c604c",
 	}
 	vecPath := filepath.Join(t.TempDir(), "hooks.json")
 	if _, err := hookfile.InstallCommandHooksAt(vecPath, codexDialogHooks("/opt/amq/bin/amq", "/home/user/.amq/codex-threads/current")); err != nil {

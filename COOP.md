@@ -142,19 +142,18 @@ Limits:
 
 - `amq coop join` and `amq coop leave` run on macOS and Linux. Native Windows
   refuses them.
-- The wait hook runs in desktop-app sessions on Claude Code 2.1.321 and
-  later, and in opted-in terminal sessions on 2.1.330 and later. Live proof
-  covers macOS. Print mode (`claude -p`) exits the hook immediately.
+- The wait hook has version-specific support and evidence; see
+  [Claude wake seams](docs/remote-compat.md#claude-code-wake-seams). Print mode
+  (`claude -p`) exits the hook immediately.
 - A session has a doorbell only while its Claude Code process runs and the
   session has ended a turn after the join. Claude Code ends the hook after
   its timeout of 7 days, so a session with no turn for 7 days has no doorbell
   until its next turn.
 - `/clear` in the desktop app ends the chat's Claude Code process, and the
   next prompt starts one. Mail that arrives in between waits unread; the new
-  session reports it at its start and the wait hook rings for it. The chat
-  keeping its handle across `/clear` is proven with the desktop app's Claude
-  Code 2.1.321 run outside the app; inside the app only the chat id staying
-  the same was measured.
+  session reports it at its start and the wait hook rings for it. Handle
+  persistence evidence is in
+  [Claude identity compatibility](docs/remote-compat.md#claude-identity-compatibility).
 - A chat that joined with amq 0.141.0 has no handle after an upgrade, because
   that release bound the Claude session id. Join again.
 - The hook entries must be the ones the `amq` on the session's `PATH`
@@ -211,8 +210,8 @@ amq coop leave                           # release the handle
 
 Limits of the Codex wait hook:
 
-- It needs Codex 0.148 or newer; an older Codex skips an async hook with a
-  warning.
+- Support starts at the release recorded in
+  [Codex wake wait-hook support](docs/remote-compat.md#codex-wake-wait-hook-support).
 - Codex runs a hook only after you approve it, and only in a chat opened
   after that. A changed entry (another `amq` path, a new release that changes
   the command) needs approval again.

@@ -77,6 +77,9 @@ type Item struct {
 	Thread *Ref `json:",omitempty"`
 	// Obligation carries the typed fields AMQ actions are built from.
 	Obligation *ObligationFacts `json:",omitempty"`
+	// BeadCards carries the bead minimum (plain line, owner label, door)
+	// for a tracker bead; nil for every other source.
+	BeadCards *BeadCards `json:"bead_cards,omitempty"`
 }
 
 // Ref is a canonical identity; build it only with the constructors in ref.go.
@@ -117,7 +120,36 @@ const (
 	FieldNotes       = "notes"
 	// FieldSummary carries the prose a card's one-sentence Summary is cut from.
 	FieldSummary = "summary"
+	// FieldDoor carries the door label (one-way or two-way) in Evidence.Value,
+	// and FieldPlainLine the description's first "In plain words:" sentence.
+	FieldDoor      = "door"
+	FieldPlainLine = "plain_line"
 )
+
+// Bead label values of the bead minimum the board reads. LabelHuman is the
+// native label `bd human list|respond|dismiss` works on; the door labels
+// are ours.
+const (
+	LabelHuman      = "human"
+	LabelDoorOneWay = "door:one-way"
+	LabelDoorTwoWay = "door:two-way"
+)
+
+// BeadCards carries the bead minimum a card shows: whether the native
+// human label names the owner, the door label, and the first
+// "In plain words:" sentence. Missing names which part of the minimum the
+// bead lacks; that is a note on the card's side sheet, never a floor
+// problem. Sources that do not read the convention leave it nil.
+type BeadCards struct {
+	// Missing lists the parts of the minimum the bead does not carry.
+	Missing []string `json:"missing,omitempty"`
+	// PlainLine is the description's first "In plain words:" sentence.
+	PlainLine string `json:"plain_line,omitempty"`
+	// Door is one-way or two-way, from the door: label.
+	Door string `json:"door,omitempty"`
+	// Human is the native `human` label: the open task is the owner's to do.
+	Human bool `json:"human,omitempty"`
+}
 
 // Evidence is one structured fact behind an item.
 type Evidence struct {
@@ -277,8 +309,11 @@ type Conversation struct {
 
 // AMQContext is what the AMQ source learns about the project itself.
 type AMQContext struct {
-	Project string   `json:"project,omitempty"`
-	Peers   []string `json:"peers,omitempty"`
+	// BaseRoot names the base mailbox, whose empty session key separates it
+	// from a named session. The action route re-verifies its committed identity.
+	BaseRoot string   `json:"base_root,omitempty"`
+	Project  string   `json:"project,omitempty"`
+	Peers    []string `json:"peers,omitempty"`
 	// PeerRootsGone names configured peers whose base root directory does
 	// not exist: the source proves absence with its own stat, never by
 	// reading the peer's state.

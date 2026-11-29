@@ -89,6 +89,8 @@ func problemLabel(k ProblemKind) string {
 		return "Source failed"
 	case ProblemDecisionWithoutOptions:
 		return "Missing options"
+	case ProblemDoorWithoutGo:
+		return "Door without go"
 	}
 	return string(k)
 }

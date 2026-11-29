@@ -24,9 +24,8 @@ const (
 )
 
 // shellQuote quotes s as one word for sh.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+func shellQuote(s string) string { return hookfile.ShellQuote(s) }
 
-// coopHookEvents are the events amq coop install-hooks wires for Claude.
 var coopHookEvents = []string{"SessionStart", "Stop", "UserPromptSubmit"}
 
 // codexCoopWaitEvents are the events that arm the Codex wait hook.
@@ -55,14 +54,14 @@ var codexCoopHookEvents = []string{"SessionStart", "Stop", codexCoopPromptEvent}
 func coopHookCommand(bin, store, verb string) string {
 	bound := func(env string) string { return `[ -e ` + shellQuote(store+"/") + `"${` + env + `-}".json ]` }
 	gate := coopHookMarker + `[ -n "${AM_ME-}" ] || ` + bound(envClaudeSession) + ` || ` + bound(envClaudeHostSession) + ` || exit 0; `
-	amq := shellQuote(bin) + " --no-update-check coop hook " + verb
+	amq := "--no-update-check coop hook " + verb
 	switch verb {
 	case "stop", "prompt":
-		return gate + amq + " || true"
+		return gate + hookfile.GuardAbsentBinary(bin, "", amq) + " || true"
 	case "wait":
-		return gate + amq + "; [ $? -ne " + strconv.Itoa(harness.ClaudeRewakeRingExit) + " ] || exit 2"
+		return gate + hookfile.GuardAbsentBinary(bin, "", amq) + "; [ $? -ne " + strconv.Itoa(harness.ClaudeRewakeRingExit) + " ] || exit 2"
 	}
-	return gate + "exec " + amq
+	return gate + hookfile.GuardAbsentBinary(bin, "exec ", amq)
 }
 
 // ownsCoopHook returns the test for the co-op commands an entry replaces:
@@ -70,7 +69,7 @@ func coopHookCommand(bin, store, verb string) string {
 // holds one of each.
 func ownsCoopHook(wait bool) func(command string) bool {
 	return func(command string) bool {
-		return strings.HasPrefix(command, coopHookMarker) && strings.Contains(command, " coop hook wait;") == wait
+		return strings.HasPrefix(command, coopHookMarker) && strings.Contains(command, " --no-update-check coop hook wait;") == wait
 	}
 }
 
@@ -152,7 +151,7 @@ func codexCoopStopCommand(bin, threads string) string {
 
 func codexCoopCommand(bin, threads, marker, verb string) string {
 	return marker + `[ -n "${AM_ME-}" ] || [ -d ` + shellQuote(threads) + ` ] || exit 0; ` +
-		shellQuote(bin) + " --no-update-check coop hook " + verb + " || true"
+		hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook "+verb) + " || true"
 }
 
 // codexCoopHooks are the Codex co-op entries. The wait hook: a session

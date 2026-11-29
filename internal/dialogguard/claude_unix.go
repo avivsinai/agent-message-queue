@@ -108,7 +108,8 @@ func ClaudeEventsFor(version ClaudeVersion, known bool) []string {
 }
 
 // HookCommand is the shell command one hook runs: the marker, a
-// POSIX sh gate, the single-quoted binary, and a trailing || true. The gate
+// POSIX sh gate, the guarded single-quoted binary, and a trailing || true.
+// The guard skips the receiver silently when its binary is absent. The gate
 // repeats what the receiver checks, so a gated call leaves state as the
 // receiver would and starts no amq: without AM_ME the receiver does nothing,
 // and a close has nothing to remove when the agent directory at AM_ROOT holds
@@ -127,8 +128,7 @@ func HookCommand(bin, harnessFlag, verb string) string {
 	if verb == "close" {
 		gate += `{ [ -z "${AMQ_CLAUDE_NATIVE_LAUNCH-}" ] && ` + NoMarkerTest + `; } || `
 	}
-	return HookMarker + gate + SingleQuote(bin) +
-		" --no-update-check wake dialog " + harnessFlag + verb + " || true"
+	return HookMarker + gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check wake dialog "+harnessFlag+verb) + " || true"
 }
 
 // SingleQuote always single-quotes s for a POSIX shell.

@@ -28,6 +28,10 @@ const (
 	// marker past it too - the marker still exists, so the seat may still
 	// wait.
 	ProblemSeatWaitsOnDialog ProblemKind = "seat_waits_on_dialog"
+	// ProblemDoorWithoutGo: a one-way-door task reached In review or
+	// Shipped and no answered question names it, so the owner never gave
+	// the go. The notifier tells the lead once per task.
+	ProblemDoorWithoutGo ProblemKind = "door_without_go"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -49,7 +53,7 @@ func (p Problem) Incident() string {
 		// the same seat notices again. A marker with no opened_at shares
 		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions:
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
@@ -273,6 +277,9 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 			})
 		}
 	}
+	// A one-way-door task that reached review or shipped without an answered
+	// question that names it is a floor problem, once per task.
+	problems = append(problems, doorWithoutGo(m)...)
 	for _, ask := range m.Asks {
 		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
 			continue

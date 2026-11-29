@@ -64,6 +64,7 @@ options not repeated here.
 - [amq coop install-hooks](#amq-coop-install-hooks)
 - [amq coop uninstall-hooks](#amq-coop-uninstall-hooks)
 - [amq coop hook](#amq-coop-hook)
+- [amq coop parent-start](#amq-coop-parent-start)
 - [amq swarm list](#amq-swarm-list)
 - [amq swarm join](#amq-swarm-join)
 - [amq swarm leave](#amq-swarm-leave)
@@ -1045,6 +1046,7 @@ Subcommands:
   install-hooks    Install the co-op Claude Code hooks for participating sessions
   uninstall-hooks  Remove the co-op Claude Code hooks
   hook             Claude Code hook receiver: print the co-op preamble
+  parent-start     Print the direct parent process start token
 
 Examples:
   amq coop exec claude
@@ -2156,6 +2158,20 @@ the hook input's session_id, and always exits 0.
 codex-stop reports unread mail at a turn end on an attended joined Codex
 chat, as a systemMessage with no block or continuation; otherwise prints
 nothing and always exits 0.
+```
+
+## amq coop parent-start
+
+```text
+$ amq coop parent-start --help
+Usage:
+  amq coop parent-start [--json]
+
+Print the start token of the process that invoked AMQ directly.
+
+Options:
+  -json
+        Output the token as a JSON string
 ```
 
 ## amq swarm list

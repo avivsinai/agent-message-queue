@@ -1607,6 +1607,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		card.Summary = cardSummary(card.Items)
 		card.Authority = task.Authority
 		card.current = !task.Cancelled && !task.SourceMissing
+		// A one-way door rides the card on every face, not only Flow: the
+		// text face writes "[One-way door]" beside the title.
+		if cardDoor(card) == DoorOneWay {
+			card.Marks = append(card.Marks, "One-way door")
+		}
 		for _, alias := range task.Aliases {
 			fact := s.Facts[alias]
 			card.SourceFacts = append(card.SourceFacts, fact)
@@ -1701,6 +1706,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	open, asks := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
 	m.SeenTasks = seenTaskRefs(asks)
+	m.AnsweredDoors = s.answeredDoorQuestions()
 	m.Requests = s.requestView(now, open)
 	var unattached []Message
 	for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {

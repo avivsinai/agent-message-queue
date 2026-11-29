@@ -652,16 +652,20 @@ func (m Model) FlowCards() map[string]Card {
 type flowSummary struct {
 	Owner, PR, CI, Age, Names string
 	NeedsYou                  bool
+	Door                      string
 }
 
 func summarizeFlow(c Card, now time.Time) flowSummary {
-	s := flowSummary{Owner: "no owner", Age: "age unknown", CI: c.CI.Text()}
+	s := flowSummary{Owner: "no owner yet", Age: "age unknown", CI: c.CI.Text()}
 	if len(c.Owners) > 0 {
 		var names []string
 		for _, o := range c.Owners {
 			names = append(names, personWords(o))
 		}
 		s.Owner = strings.Join(names, ", ")
+	}
+	if cardDoor(c) == DoorOneWay {
+		s.Door = DoorOneWay
 	}
 	if !c.StageSince.IsZero() {
 		s.Age = age(now.Sub(c.StageSince))

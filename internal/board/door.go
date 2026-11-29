@@ -1,0 +1,68 @@
+package board
+
+import (
+	"fmt"
+	"time"
+)
+
+// doorWithoutGo raises the one-way-door floor rule once per task: the card
+// reached In review or Shipped and no answered question names it. The go
+// for a one-way door is an answer to a question; a task that ships without
+// one needs the lead's eye, not the owner's queue.
+func doorWithoutGo(m Model) []Problem {
+	var problems []Problem
+	cards := m.FlowCards()
+	for _, stage := range m.Flow {
+		if stage.ID != StageInReview && stage.ID != StageShipped {
+			continue
+		}
+		for _, id := range stage.CardIDs {
+			c, ok := cards[id]
+			if !ok || cardDoor(c) != DoorOneWay {
+				continue
+			}
+			ref := cardTaskRef(c)
+			if ref == "" || m.AnsweredDoors[ref] {
+				continue
+			}
+			handle, session := "", ""
+			if len(c.Owners) > 0 {
+				handle, session = c.Owners[0].Handle, c.Owners[0].Session
+			}
+			problems = append(problems, Problem{
+				Kind: ProblemDoorWithoutGo, CardID: c.ID, Handle: handle, Session: session,
+				Text: fmt.Sprintf("%s is %s and cannot be undone, but no answered question gave the go: the lead confirms the owner agreed", cleanTitle(c.Title), stage.Title),
+			})
+		}
+	}
+	return problems
+}
+
+// answeredDoorQuestions is the set of task references an answered one-way
+// question named: only an obligation closed by the owner handle itself
+// counts. A requester that withdraws or settles its own question closed
+// no door; the go is the owner's word, so its absence stays a floor
+// problem. No clock and no age cutoff applies: the reduction is asked
+// for every closed obligation, exactly as openRequests does.
+func (s Snapshot) answeredDoorQuestions() map[string]bool {
+	answered := map[string]bool{}
+	for _, ns := range s.requestNamespaces() {
+		for _, ob := range ns.obligations(s, time.Time{}) {
+			if !ob.Closed || ob.ClosedBy == nil || ob.Owner.Handle != reservedHuman {
+				continue
+			}
+			if ob.ClosedBy.From != reservedHuman {
+				continue
+			}
+			d, ok, _ := readDecision(s.Messages[ns.keys[ob.Opener.ID]])
+			if !ok || !d.IsOneWayDoor() {
+				continue
+			}
+			ref, ok := questionTaskRef(s.Messages[ns.keys[ob.Opener.ID]])
+			if ok && ref != "" {
+				answered[ref] = true
+			}
+		}
+	}
+	return answered
+}
