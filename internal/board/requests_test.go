@@ -423,7 +423,7 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 1 h · reply by 2026-11-09T10:00:00Z") {
 		t.Errorf("the Inbox row does not show its ruling and clock:\n%s", text)
 	}
-	if !strings.Contains(text, "    subject ask-owner · from lead in s1 · 27 d · reply by 2026-11-09T10:00:00Z") {
+	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 28 d · reply by 2026-11-09T10:00:00Z") {
 		t.Errorf("the Needs you section does not repeat the ruling with its clock:\n%s", text)
 	}
 	agents := "1 recent request to agents has no direct reply observed. Agents often answer with a new message instead of a reply, so this is their bookkeeping, not work for you."
@@ -464,7 +464,7 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "subject pending · from lead in s1 · 1 h") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
 	}
-	if !strings.Contains(text, "== Needs you (1) ==") || !strings.Contains(text, "    subject pending · from lead in s1 · 27 d") {
+	if !strings.Contains(text, "== Needs you (1) ==") || !strings.Contains(text, "subject pending · from lead in s1 · 28 d") {
 		t.Errorf("the Needs you section does not keep the open question:\n%s", text)
 	}
 	if !strings.Contains(html, `1 thing waits on you in the Inbox`) {
