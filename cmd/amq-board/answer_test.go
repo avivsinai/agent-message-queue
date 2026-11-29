@@ -379,18 +379,19 @@ func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	freshAt := state.PublishedAt.Add(31 * time.Minute)
+	now := time.Now()
+	state.PublishedAt = now.Add(-31 * time.Minute)
+	f.env.Now = func() time.Time { return now }
 	runner := f.env.Run.(execRunner)
 	runner.amqValidate = func(context.Context) error { return nil }
 	f.env.Run = runner
-	f.env.Now = func() time.Time { return freshAt }
 	ctx := t.Context()
 	request := board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}
 	versionMatches := func(context.Context) bool { return true }
 	if result := submitAnswer(ctx, f.store, f.env, state, request, versionMatches); result.Reason != "update first: the published view is stale" || len(f.answers(t)) != 0 {
 		t.Fatalf("missing stamp did not refuse: %+v", result)
 	}
-	if err := f.store.WriteFreshness(state, freshAt); err != nil {
+	if err := f.store.WriteFreshness(state, now); err != nil {
 		t.Fatal(err)
 	}
 	if result := submitAnswer(ctx, f.store, f.env, state, request, versionMatches); result.Reason != "" || result.ID == "" || result.Recipient != "asker" || len(f.answers(t)) != 1 {
