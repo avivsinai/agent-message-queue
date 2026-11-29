@@ -119,19 +119,20 @@ func (Beads) ResolveBeads(ctx context.Context, env board.Env, ids []string) (map
 var beadsFeeds = []board.Column{board.ColumnWaiting, board.ColumnInFlight, board.ColumnBlocked, board.ColumnUnclaimed}
 
 type beadRow struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Status       string `json:"status"`
-	IssueType    string `json:"issue_type"`
-	Priority     *int   `json:"priority"`
-	Assignee     string `json:"assignee"`
-	UpdatedAt    string `json:"updated_at"`
-	StartedAt    string `json:"started_at"`
-	ClosedAt     string `json:"closed_at"`
-	ExternalRef  string `json:"external_ref"`
-	Parent       string `json:"parent"`
-	Description  string `json:"description"`
-	Notes        string `json:"notes"`
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Status       string   `json:"status"`
+	IssueType    string   `json:"issue_type"`
+	Priority     *int     `json:"priority"`
+	Assignee     string   `json:"assignee"`
+	UpdatedAt    string   `json:"updated_at"`
+	StartedAt    string   `json:"started_at"`
+	ClosedAt     string   `json:"closed_at"`
+	ExternalRef  string   `json:"external_ref"`
+	Parent       string   `json:"parent"`
+	Description  string   `json:"description"`
+	Notes        string   `json:"notes"`
+	Labels       []string `json:"labels"`
 	Dependencies []struct {
 		IssueID     string `json:"issue_id"`
 		DependsOnID string `json:"depends_on_id"`
@@ -194,13 +195,20 @@ func (b Beads) Build(out []byte, runErr error, now time.Time) board.Result {
 
 func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) (board.Item, bool) {
 	ref, _ := board.Bead(r.ID)
+	convention := readBeadConvention(r)
 	owner := beadOwner(r.Assignee, humans)
+	if convention.Human {
+		// The native human label decides who the task belongs to, whatever
+		// the assignee field says: the open task is the owner's to do.
+		owner = board.Owner{Kind: board.OwnerHuman, Display: "you"}
+	}
 	updated, _ := time.Parse(time.RFC3339Nano, r.UpdatedAt)
 	started, _ := time.Parse(time.RFC3339Nano, r.StartedAt)
 	it := board.Item{
 		Ref:        ref,
 		Title:      r.Title,
 		Owner:      owner,
+		BeadCards:  &convention,
 		WaitsOn:    []board.Owner{},
 		UpdatedAt:  updated,
 		Structural: true,
@@ -217,6 +225,12 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 	// full prose, which keeps a project's closed history out of every snapshot.
 	if sentence := board.Sentence(r.Description); sentence != "" {
 		it.Evidence = append(it.Evidence, board.Evidence{Field: board.FieldSummary, Text: sentence, At: updated})
+	}
+	if convention.Door != "" {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: board.FieldDoor, Value: convention.Door, At: updated})
+	}
+	if convention.PlainLine != "" {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: board.FieldPlainLine, Text: convention.PlainLine, At: updated})
 	}
 	if r.Status != "closed" {
 		if r.Description != "" {
@@ -276,6 +290,11 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 			it.Evidence = append(it.Evidence, board.Evidence{Field: "closed_at", Value: r.ClosedAt, At: closed})
 		}
 		it.Reason = board.Reason{Field: "status", Text: "bead closed", Since: since}
+	case r.Status != "closed" && convention.Human && (r.Status == "open" || r.Status == "in_progress"):
+		// The go for a one-way door stays a question; this state only places
+		// the card in Needs you.
+		it.State = board.StateNeedsHuman
+		it.Reason = board.Reason{Field: "labels", Text: "this task is yours to do", Since: since}
 	case r.IssueType == "decision" && (r.Status == "open" || r.Status == "in_progress" && owner.Kind == board.OwnerHuman):
 		// An open decision is the owner's to make. In progress, it is the
 		// owner's only when a human holds it; an agent that holds it may be
@@ -313,4 +332,41 @@ func beadOwner(assignee string, humans map[string]bool) board.Owner {
 		return board.Owner{Kind: board.OwnerAgent, Handle: assignee, Display: assignee}
 	}
 	return board.Owner{Kind: board.OwnerUnmapped, Display: assignee}
+}
+
+// The bead minimum reads two native facts (the `human` label bd human
+// works on, and the assignee), one label pair (door:one-way|two-way) and
+// one description line (the first "In plain words:" sentence). A missing
+// or conflicting piece is a note on the card, never a floor problem.
+func readBeadConvention(r beadRow) board.BeadCards {
+	c := board.BeadCards{}
+	for _, label := range r.Labels {
+		switch label {
+		case board.LabelHuman:
+			c.Human = true
+		case board.LabelDoorOneWay, board.LabelDoorTwoWay:
+			if c.Door != "" && c.Door != strings.TrimPrefix(label, "door:") {
+				c.Missing = append(c.Missing, "one door label (it has both)")
+				c.Door = ""
+				continue
+			}
+			c.Door = strings.TrimPrefix(label, "door:")
+		}
+	}
+	for _, line := range strings.Split(r.Description, "\n") {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(line), "In plain words:"); ok {
+			c.PlainLine = strings.TrimSpace(text)
+			break
+		}
+	}
+	if c.PlainLine == "" {
+		c.Missing = append(c.Missing, "the plain line")
+	}
+	if !c.Human && r.Assignee == "" {
+		c.Missing = append(c.Missing, "an owner (no human label, no assignee)")
+	}
+	if c.Door == "" {
+		c.Missing = append(c.Missing, "door not stated")
+	}
+	return c
 }

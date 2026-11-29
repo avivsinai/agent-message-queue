@@ -118,6 +118,13 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	s.NamesBead = clean(sum.Names)
 	s.NeedsYou = sum.NeedsYou
 	s.Owner = clean(sum.Owner)
+	s.Door = sum.Door
+	if bc := cardBeadConvention(c); bc != nil {
+		s.MissingBeadFacts = bc.Missing
+		if s.Summary == "" && bc.PlainLine != "" {
+			s.Summary = clean(bc.PlainLine)
+		}
+	}
 	if !c.OpenedAt.IsZero() {
 		s.Opened = "open " + age(now.Sub(c.OpenedAt))
 	}

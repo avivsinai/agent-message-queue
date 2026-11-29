@@ -60,7 +60,16 @@ the owner adopts them.
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
   only when the task records it as the same work. Needs you is a flag on
-  cards, not a stage.
+  cards, not a stage. Each card says what it is (its record's "In plain
+  words:" line), who owns it ("you" for the native human label, the agent's
+  handle for an assignee, "no owner yet" for neither), and whether it can be
+  undone: a written "One-way door" mark with a drawn door glyph. The go for
+  a one-way door is an answer to a question that names the task; the
+  task's own Inbox row folds into that question, and a one-way-door task
+  that reaches In review or Shipped with no answered question naming it is
+  a floor problem (door_without_go), once per task. An open bead with the
+  native human label is itself an Inbox row. A card whose record lacks a
+  part of this minimum says which in its side sheet, as a note.
 - Floor shows each agent seat with recent evidence as a station in one of
   seven states: Limit reached, Stalled, Working, Not measured, Quiet, Off, or
   Unknown. Each state names its evidence and its reason reads that evidence

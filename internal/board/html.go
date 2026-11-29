@@ -307,6 +307,13 @@ type pageStrip struct {
 	// reason, else since it entered its stage.
 	Waited   string
 	NeedsYou bool
+	// Door carries one-way when the card's authority bead cannot be undone:
+	// the card shows the written One-way door mark with the drawn door glyph.
+	Door string
+	// MissingBeadFacts names the bead-minimum parts the card lacks (the
+	// plain line, an owner, the door). A note in the side sheet, never a
+	// floor problem.
+	MissingBeadFacts []string
 }
 
 // pageOwner is one owner as a card face names it: the name alone, with

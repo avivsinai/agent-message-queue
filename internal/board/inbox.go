@@ -640,7 +640,7 @@ func forgeItem(c Card) OwnerItem {
 // question that names it says the options have not been sent; a bead shows
 // its show-bead command; an obligation card answers through AnswerActions.
 func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, seenTasks map[string]bool) OwnerItem {
-	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since}
+	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since, Door: cardDoor(c)}
 	if c.Requester != nil {
 		it.From = ownerLabel(*c.Requester, nil)
 	} else if pushed := pushedBy(c); pushed != "" {
@@ -653,9 +653,10 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 			break
 		}
 	}
-	if decisionJoined(c, seenTasks) {
+	if decisionJoined(c, seenTasks) || doorJoined(c, seenTasks) {
 		// A question with context.task_ref names this task; the question's row
-		// carries the decision, so the task folds into it.
+		// carries the decision or the one-way door's go, so the task folds
+		// into it.
 		it.Kind = "hidden"
 		return it
 	}
@@ -733,6 +734,13 @@ func questionTaskRef(m Message) (string, bool) {
 		return "", false
 	}
 	return ref, true
+}
+
+// doorJoined folds a one-way-door task into the question that names it:
+// the go is an answer to that question, so the task's own row must not
+// offer a second way to give it.
+func doorJoined(c Card, seenTasks map[string]bool) bool {
+	return cardDoor(c) == DoorOneWay && seenTasks[cardTaskRef(c)]
 }
 
 // isDecisionItem says whether a Needs you card is a decision the owner must

@@ -85,6 +85,31 @@ when the reviewed candidate is ready.
 
 When the work takes design, write the design yourself and brief the build.
 
+## The bead minimum
+
+Every task record carries four things, so its board card says what it is,
+who owns it and whether it can be undone:
+
+- An owner: the native `human` label when the task is the owner's to do
+  (`bd human list` shows it), else the native `assignee` (the agent's
+  handle). No human label and no assignee reads "no owner yet" on the card.
+- A door: the label `door:two-way` when a revert or a rewrite undoes the
+  work, `door:one-way` when it cannot be undone. The card writes "One-way
+  door" next to the title.
+- One plain line: the description starts with `In plain words:` and one
+  sentence a person understands without opening the record. The card shows
+  that sentence.
+- A definition of done in the acceptance: the observable checks and who
+  closes.
+
+Before you finish a one-way-door task, ask the owner for the go and wait:
+one question with `door: one-way` and `task_ref: <task id>` (see "Decide on
+a clock"). The Inbox shows the question and the task folds into it. A
+one-way-door task that reaches In review or Shipped with no answered
+question naming it is a floor problem (`door_without_go`), once per task.
+A card whose record lacks a part says which in its side sheet; that is a
+note, not a floor problem.
+
 ## Review and done
 
 - No person reads the code. So the builder never reviews its own work: you
