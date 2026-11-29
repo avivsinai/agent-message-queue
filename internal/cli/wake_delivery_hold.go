@@ -1,23 +1,35 @@
 package cli
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // wakeDeliveryHold describes the oldest observed dialog blocking a typed
 // doorbell. Age is absent when the marker has no trustworthy clock.
 type wakeDeliveryHold struct {
-	Transport  string `json:"transport"`
-	Harness    string `json:"harness,omitempty"`
-	Event      string `json:"event,omitempty"`
-	Kind       string `json:"kind"`
-	Tool       string `json:"tool,omitempty"`
-	Source     string `json:"source"`
-	AgentID    string `json:"agent_id,omitempty"`
-	OpenedAt   string `json:"opened_at,omitempty"`
-	AgeSeconds *int64 `json:"age_seconds,omitempty"`
-	Certainty  string `json:"certainty"`
-	Cause      string `json:"cause"`
-	Release    string `json:"release"`
-	Remedy     string `json:"remedy"`
+	Transport    string `json:"transport"`
+	Harness      string `json:"harness,omitempty"`
+	Event        string `json:"event,omitempty"`
+	Kind         string `json:"kind"`
+	Tool         string `json:"tool,omitempty"`
+	Source       string `json:"source"`
+	AgentID      string `json:"agent_id,omitempty"`
+	OpenedAt     string `json:"opened_at,omitempty"`
+	AgeSeconds   *int64 `json:"age_seconds,omitempty"`
+	Certainty    string `json:"certainty"`
+	Cause        string `json:"cause"`
+	Release      string `json:"release"`
+	Remedy       string `json:"remedy"`
+	HookDelivery string `json:"hook_delivery,omitempty"`
+}
+
+func (h wakeDeliveryHold) dialogName() string {
+	name := h.Harness
+	if name == "" || name == "unknown" {
+		name = "harness unknown"
+	}
+	return strings.TrimSpace(name + " " + h.Event)
 }
 
 func (h wakeDeliveryHold) description() string {
@@ -30,7 +42,8 @@ func (h wakeDeliveryHold) description() string {
 type wakeHoldView uint8
 
 const (
-	recipientHoldView wakeHoldView = iota
+	wakeOwnerHoldView wakeHoldView = iota
+	recipientHoldView
 	senderHoldView
 )
 
