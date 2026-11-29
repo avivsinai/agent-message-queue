@@ -17,7 +17,7 @@ func TestCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
 	for _, action := range []string{"answer", "overrule"} {
 		t.Run(action, func(t *testing.T) {
 			decision := action == "overrule"
-			f := newAnswerFixtureMode(t, cli, "", decision, false)
+			f := newAnswerFixtureMode(t, cli, "", decision, false, "")
 			state, err := f.store.ReadContext(t.Context())
 			if err != nil {
 				t.Fatal(err)
