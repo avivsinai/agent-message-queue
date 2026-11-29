@@ -94,9 +94,11 @@ When the work takes design, write the design yourself and brief the build.
   origin (new, there before the change, or brought in by a fix) and the size
   of its remedy. A remedy larger than the change it protects is a design
   question, not a finding.
-- Round two reviews only the fix diff and attacks what the fix changed. A
-  third round never starts: you decide between shipping with a named known
-  limit, a smaller scope, or a decision record or question by the door rule.
+- A peer seat reviews the change first; after its GO, the gate reviewer for
+  the area decides. Round two reviews only the fix diff and attacks what the
+  fix changed; a third round never starts, you decide between shipping with a
+  named known limit, a smaller scope, or a decision record or question by the
+  door rule.
 - When you will act against the owner's words, write the decision record
   first, then act.
 - Merge only what you reviewed, on green checks that ran on that head. Say
