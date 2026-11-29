@@ -114,6 +114,8 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	sum := summarizeFlow(c, now)
 	s.Stage, s.StageID, s.StageAge = c.Stage.Title(), string(c.Stage), clean(sum.Age)
 	s.PR, s.CI, s.CIText = clean(sum.PR), string(c.CI), sum.CI
+	s.Facts = c.Facts
+	s.PartOf = partOfWords(c)
 	s.NamesBead = clean(sum.Names)
 	s.NeedsYou = sum.NeedsYou
 	s.Owner = clean(sum.Owner)
@@ -179,6 +181,7 @@ type pageStation struct {
 	Now, NowStage, NowMore, Shared                  string
 	Says, Status, OlderNotes, Inbox, Activity, Wake string
 	WakeReason, Foot, ActivitySource                string
+	May                                             string
 	WakePresence                                    bool
 	Limit, LimitNote, Spend                         string
 	Work                                            []string
@@ -225,7 +228,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Handle: clean(st.Handle), Session: clean(st.Session), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
-			Activity: sum.Activity, Wake: sum.Wake,
+			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
 		}
 		ps.SharedN = st.HandleSessions

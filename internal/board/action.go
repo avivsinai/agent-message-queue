@@ -234,6 +234,15 @@ func ShowThread(sessionRoot, thread string) (Action, bool) {
 	return newAction("show thread", "amq", "thread", "--root", sessionRoot, "--id", thread, "--include-body"), true
 }
 
+// WakeCheck builds the read-only wake inspection for one seat: its dialog
+// state, capability and repair facts, as the Details of a prompt wait.
+func WakeCheck(session, handle string) (Action, bool) {
+	if !validHandle(session) || !validHandle(handle) {
+		return Action{}, false
+	}
+	return newAction("wake check", "amq", "wake", "check", "--me", handle, "--session", session, "--json"), true
+}
+
 var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // OpenPR builds `gh pr view` for a GitHub pull request ref.

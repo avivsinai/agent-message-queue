@@ -294,6 +294,12 @@ type pageStrip struct {
 	ReasonField, Priority string
 	// Flow card facts. Anchor is where a Needs you tile links in the Inbox.
 	Stage, StageID, StageAge, PR, CI, CIText, NamesBead, Anchor string
+	// Facts is the card's facts line, one entry per forge member : "PR #1664 ● CI green".
+	Facts []string
+	// PartOf is the child card's epic line (bead
+	// ruling 3): "Part of: <title> (<d> of <t>
+	// done)". Empty when the card is no epic child.
+	PartOf string
 	// Opened is an open pull request's age ("open 30d"); CardAge is the age
 	// a card face shows: time in stage, else Opened.
 	Opened, CardAge string
@@ -575,7 +581,7 @@ func buildStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	default:
 		var names []string
 		for _, o := range c.Owners {
-			names = append(names, ownerLabel(o, nil))
+			names = append(names, personWords(o))
 		}
 		s.Owner = clean(strings.Join(names, ", "))
 	}
@@ -716,7 +722,8 @@ func restatesState(c Card) bool {
 }
 
 // faceOwners names owners for a card face: a person or agent by name, and an
-// unmapped assignee by its tracker name, marked unmapped.
+// unmapped tracker assignee by its tracker name, marked unmapped. A
+// contributor is a person, so it reads "contributor" with no mark.
 func faceOwners(owners []Owner) []pageOwner {
 	if len(owners) == 0 {
 		return []pageOwner{{Name: "no owner"}}
@@ -727,7 +734,7 @@ func faceOwners(owners []Owner) []pageOwner {
 			out = append(out, pageOwner{Name: clean(o.Display), Unmapped: true})
 			continue
 		}
-		out = append(out, pageOwner{Name: clean(ownerLabel(o, nil))})
+		out = append(out, pageOwner{Name: clean(personWords(o))})
 	}
 	return out
 }

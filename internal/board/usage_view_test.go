@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -293,6 +294,132 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("text lacks %q:\n%s", want, b.String())
+		}
+	}
+}
+
+// x36b.14: a seat whose model has no price reads "not priced" with its
+// tokens in Cost (text and HTML), never $0.00 as if free.
+func TestUnpricedSeatReadsNotPricedWithTokens(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	const sid = "01a0bb0f-e4c5-7252-9ab1-9528fe62bdf1"
+	home := t.TempDir()
+	path := filepath.Join(home, "agent", "sessions", "--work-demo--", "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"custom-unpriced-model","usage":{"input":100000,"output":50000,"cacheRead":850000,"cacheWrite":0,"cost":{"total":0,"totalFromProvider":false}}}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mapping := usage.Mapping{{Harness: usage.Pi, ID: sid}: {Session: "s1", Handle: "worker"}}
+	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Pi: {home}}}, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt: now,
+		Roster:      []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
+	}, rep, mapping)
+
+	var txt strings.Builder
+	writeUsage(&txt, m)
+	if !strings.Contains(txt.String(), "  by seat, 7 d: worker not priced (1.0M tokens)\n") {
+		t.Errorf("text cost block missing unpriced seat with tokens:\n%s", txt.String())
+	}
+	if strings.Contains(txt.String(), "worker $0.00") {
+		t.Errorf("text cost block priced unpriced seat at $0.00:\n%s", txt.String())
+	}
+	page := buildCostPage(m.Usage, now)
+	if len(page.Seats) != 1 || page.Seats[0].Cost != "not priced (1.0M tokens)" || page.Seats[0].Cost5h != "not priced (1.0M tokens)" {
+		t.Errorf("HTML cost seat row = %+v, want not priced (1.0M tokens)", page.Seats)
+	}
+}
+
+// Bead agent-message-queue-x36b.14: a renamed pi build whose home is not
+// configured in usage.homes is measured in Cost by seat when its ready
+// conversation carries session_file.
+func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	defaultPiHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamedHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sid = "019a165a-0000-7000-8000-0000000000aa"
+	dir := filepath.Join(renamedHome, "agent", "sessions", "--work-demo--")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := filepath.Join(dir, "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	lines := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":1000,"output":500,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.25,"totalFromProvider":true}}}}` + "\n"
+	if err := os.WriteFile(sessionFile, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	convs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: sid, State: "ready", Source: "pi-bridge", SessionFile: sessionFile}}
+	mapping := UsageMapping(convs)
+	rep := usage.Read(usage.Config{
+		Homes:        map[string][]string{usage.Pi: {defaultPiHome}},
+		SessionFiles: UsageSessionFiles(convs),
+	}, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt:   now,
+		Conversations: convs,
+		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
+	}, rep, mapping)
+	page := buildCostPage(m.Usage, now)
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "$1.25 provider-billed" {
+		t.Fatalf("Cost seats = %+v, want worker $1.25 provider-billed", page.Seats)
+	}
+
+	// Unsupported pi header version (including an object holding arbitrary text)
+	// reports one fixed diagnostic and never leaks file bytes into coverage,
+	// text, --json, or the HTML page.
+	const marker = "NEVER_LEAK_VERSION_MARKER_9876"
+	badSid := "019a165a-0000-7000-8000-0000000000bb"
+	badFile := filepath.Join(dir, "2026-11-28T11-01-00-000Z_"+badSid+".jsonl")
+	badLine := `{"type":"session","version":{"secret":"` + marker + `"},"id":"` + badSid + `","timestamp":"2026-11-28T11:01:00.000Z","cwd":"/work/demo"}` + "\n"
+	if err := os.WriteFile(badFile, []byte(badLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badConvs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: badSid, State: "ready", Source: "pi-bridge", SessionFile: badFile}}
+	badMap := UsageMapping(badConvs)
+	badRep := usage.Read(usage.Config{
+		Homes:        map[string][]string{usage.Pi: {defaultPiHome}},
+		SessionFiles: UsageSessionFiles(badConvs),
+	}, now, []string{"/work/demo"}, badMap)
+	if len(badRep.Accounts) != 1 || badRep.Accounts[0].Unverified != 1 {
+		t.Fatalf("bad version accounts = %+v, want 1 account with Unverified=1", badRep.Accounts)
+	}
+	if len(badRep.Accounts[0].Sessions) != 1 || badRep.Accounts[0].Sessions[0].Unknown != "pi session version is not verified" {
+		t.Fatalf("session Unknown = %+v, want fixed diagnostic", badRep.Accounts[0].Sessions)
+	}
+	badModel := WithUsage(Model{
+		GeneratedAt:   now,
+		Conversations: badConvs,
+		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
+	}, badRep, badMap)
+	var textOut, htmlOut strings.Builder
+	if err := WriteText(&textOut, badModel); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHTML(&htmlOut, badModel, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	jsonOut, err := json.Marshal(badModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{
+		"detail": badRep.Accounts[0].Detail,
+		"text":   textOut.String(),
+		"json":   string(jsonOut),
+		"html":   htmlOut.String(),
+	} {
+		if strings.Contains(out, marker) {
+			t.Errorf("%s leaked pi header version marker %q", name, marker)
 		}
 	}
 }

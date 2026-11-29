@@ -88,6 +88,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	// row and is a coverage gap; only a failed or unreadable command
 	// degrades the source.
 	var uncounted []string
+	var droppedSessionFiles []string
 	defer func() {
 		res.Detail = strings.Join(problems, "; ")
 		if n := len(uncounted); n > 0 {
@@ -96,6 +97,14 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 				noun = "mailboxes"
 			}
 			note := fmt.Sprintf("%d %s not counted: %s", n, noun, strings.Join(uncounted, ", "))
+			res.Coverage.Skipped += n
+			if res.Coverage.Detail != "" {
+				note = res.Coverage.Detail + "; " + note
+			}
+			res.Coverage.Detail = note
+		}
+		if n := len(droppedSessionFiles); n > 0 {
+			note := fmt.Sprintf("%d session_file dropped (exceeds %d bytes): %s", n, maxSessionFileBytes, strings.Join(droppedSessionFiles, ", "))
 			res.Coverage.Skipped += n
 			if res.Coverage.Detail != "" {
 				note = res.Coverage.Detail + "; " + note
@@ -136,6 +145,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	for _, s := range sessions {
 		res.AMQ.Sessions = append(res.AMQ.Sessions, s.SessionInfo)
 		res.AMQ.Conversations = append(res.AMQ.Conversations, s.conversations...)
+		droppedSessionFiles = append(droppedSessionFiles, s.droppedSessionFiles...)
 	}
 
 	who := map[[2]string]whoAgent{}
@@ -217,10 +227,15 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	return res
 }
 
+// maxSessionFileBytes bounds a recorded session_file path before it is stored
+// in the snapshot.
+const maxSessionFileBytes = 4096
+
 type sessionRow struct {
 	board.SessionInfo
-	agents        []string
-	conversations []board.Conversation
+	agents              []string
+	conversations       []board.Conversation
+	droppedSessionFiles []string
 }
 
 func parseSessionList(data []byte) ([]sessionRow, error) {
@@ -231,11 +246,12 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			Kind          string   `json:"kind"`
 			Agents        []string `json:"agents"`
 			Conversations []struct {
-				Handle   string `json:"handle"`
-				Provider string `json:"provider"`
-				ID       string `json:"id"`
-				State    string `json:"state"`
-				Source   string `json:"source"`
+				Handle      string `json:"handle"`
+				Provider    string `json:"provider"`
+				ID          string `json:"id"`
+				State       string `json:"state"`
+				Source      string `json:"source"`
+				SessionFile string `json:"session_file"`
 			} `json:"conversations"`
 		} `json:"sessions"`
 	}
@@ -252,8 +268,13 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			if fsq.ValidateHandle(c.Handle) != nil || c.ID == "" {
 				continue
 			}
+			sessionFile := c.SessionFile
+			if len(sessionFile) > maxSessionFileBytes {
+				sessionFile = ""
+				row.droppedSessionFiles = append(row.droppedSessionFiles, s.Name+"/"+c.Handle)
+			}
 			row.conversations = append(row.conversations, board.Conversation{
-				Session: s.Name, Handle: c.Handle, Provider: c.Provider, ID: c.ID, State: c.State, Source: c.Source,
+				Session: s.Name, Handle: c.Handle, Provider: c.Provider, ID: c.ID, State: c.State, Source: c.Source, SessionFile: sessionFile,
 			})
 		}
 		sessions = append(sessions, row)
@@ -336,6 +357,13 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				LastSentAgeSeconds     *float64  `json:"last_sent_age_seconds"`
 				LastReadAgeSeconds     *float64  `json:"last_read_age_seconds"`
 				Identity               *identity `json:"identity"`
+				Dialog                 *struct {
+					State      string  `json:"state"`
+					OpenedAt   string  `json:"opened_at"`
+					AgeSeconds float64 `json:"age_seconds"`
+					Harness    string  `json:"harness"`
+					What       string  `json:"what"`
+				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
 				OpenCount            int     `json:"open_count"`
@@ -385,6 +413,15 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				e.Harness = a.Identity.Harness
 			}
 			e.StartedAt = startedAt(a.Identity, observed)
+		}
+		if a.Dialog != nil {
+			entries[len(entries)-1].Dialog = &board.RosterDialog{
+				State:      a.Dialog.State,
+				OpenedAt:   a.Dialog.OpenedAt,
+				AgeSeconds: a.Dialog.AgeSeconds,
+				Harness:    a.Dialog.Harness,
+				What:       a.Dialog.What,
+			}
 		}
 	}
 	var gate *board.Gate

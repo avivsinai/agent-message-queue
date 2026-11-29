@@ -373,6 +373,9 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .card-meta { display: flex; flex-wrap: wrap; gap: .125rem .75rem; margin-top: .375rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 .card-meta > span { min-width: 0; overflow-wrap: anywhere; }
 .card-meta > .c-owner { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-facts { display: flex; flex-wrap: wrap; gap: .125rem .75rem; margin-top: .25rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; font-variant-numeric: tabular-nums; }
+.card-facts > .card-fact, .card-facts > li { min-width: 0; overflow-wrap: anywhere; list-style: none; }
+.card-partof, .card-facts ~ .card-partof { margin-top: .25rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 .pr { color: var(--ink); font-variant-numeric: tabular-nums; }
 .ci { color: var(--muted); white-space: nowrap; }
 .ci::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .3125rem; border-radius: 50%; vertical-align: .0625rem; border: 1.5px solid currentColor; }
@@ -392,6 +395,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* Floor: one station plate per agent seat. The state is a glyph and a word;
    the 6px bar and the plate tone repeat it. */
 .station-limit_reached { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--warning-bg); }
+.station-waits_on_dialog { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--selected); }
+.station-may_wait_on_prompt { --tone: var(--muted); --tone-ink: var(--muted); }
 .station-stalled { --tone: var(--error); --tone-ink: var(--error); --plate: var(--error-bg); }
 .station-working { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--surface); }
 .station-quiet { --tone: var(--ink); --tone-ink: var(--ink); --plate: var(--surface); }
