@@ -307,7 +307,12 @@ and `arm64`. `amq-keepalive` is only a release asset.
 | `amq-acp` | ACP v2 companion: `amq-acp host`, and the ACP v2 stdio server for the mailbox and remote modes. See [amq-acp](cmd/amq-acp/README.md). |
 | `amq-remote` | Remote-session companion. See [amq-remote](cmd/amq-remote/README.md). |
 | `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. See [the board guide](cmd/amq-board/README.md). |
-| `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](cmd/amq-remote/README.md#strict-share-in-one-owner-step) and [machine agent setup](cmd/amq-remote/README.md#machine-agent). |
+| `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](cmd/amq-remote/README.md#strict-share-in-one-owner-step). |
+
+One machine agent per machine runs inside `amq-remote serve`; set it up
+once with a grant the owner signs in their own terminal. The owner reads
+and writes in Buzz (see the [README remote-control section](README.md#remote-control)). See
+[the machine agent setup](cmd/amq-remote/README.md#machine-agent).
 
 To install a companion from its release asset, verify its entry in
 `checksums.txt` before you extract it. Asset names follow

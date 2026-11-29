@@ -151,12 +151,20 @@ func runRead(args []string) error {
 	}
 
 	if common.JSON {
-		return errors.Join(claimErr, repairErr, writeJSON(os.Stdout, map[string]any{
+		out := map[string]any{
 			"header": msg.Header,
 			"body":   msg.Body,
-		}))
+		}
+		if msg.Header.ContextError != "" {
+			out["context_error"] = msg.Header.ContextError
+		}
+		return errors.Join(claimErr, repairErr, writeJSON(os.Stdout, out))
 	}
-
+	if msg.Header.ContextError != "" {
+		if err := writeStdout("%s\n", format.ContextKeyRepeatsSentence(msg.Header.ContextError)); err != nil {
+			return err
+		}
+	}
 	return errors.Join(claimErr, repairErr, writeStdout("%s", msg.Body))
 }
 

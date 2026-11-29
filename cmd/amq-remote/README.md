@@ -292,6 +292,8 @@ amq-remote share --session work --bundle bundle.json --target codex-work \
 amq-remote up
 ```
 
+`--target` and `--relay` are set together: one without the other is an error.
+
 1. `share` mints the body key and prints one preimage per kind for a new
    window. Add `--enable buzz-profile` for [presence](#presence-in-buzz-desktop).
 2. `amq-owner-sign` checks each printed preimage against the body and
@@ -691,12 +693,12 @@ qualifies. [Signed dialog answers](../../docs/remote-link-protocol.md#signed-dia
 
 Flags may appear before or after the positional argument.
 `amq-remote COMMAND --help` prints the flags and exits 0 for the client
-commands, `requests`, `attach`, `detach`, `bindings`, `dialogs`, `channel reset`,
-`mirror`, the `link` commands, `mcp`, `service`, and `doctor`. `serve --help`,
-`up --help`, and `claude install-approval-hook --help` print the flags and
-exit 2.
-`share --help`, `version --help`, and the other `claude` commands print no
-flag list; the `share` flags are in the table below.
+commands, `serve`, `up`, `share`, `requests`, `attach`, `detach`,
+`bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands,
+`mcp`, `service`, and `doctor`. `claude install-approval-hook --help`
+prints the flags and exits 2; `version --help` and the other `claude`
+commands print no flag list; `share --help` prints its flags as the other
+listed commands do.
 
 ### Common
 

@@ -27,7 +27,13 @@ type answerFixture struct {
 	model       board.Model
 	log         bytes.Buffer
 	key, opener string
-	run         func(...string) []byte
+	// projectDir is the scratch project directory the fixture runs its amq
+	// commands in; tests exec printed commands there instead of the
+	// package directory, which sits below a checkout with an .amqrc.
+	projectDir string
+	run        func(...string) []byte
+	env        board.Env
+	store      board.Store
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -39,7 +45,7 @@ func buildAnswerCLI(t *testing.T) string {
 	return exe
 }
 
-func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture {
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -76,17 +82,33 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	f.run("session", "create", "owner")
 	f.run("session", "create", "source")
 	var sent struct{ ID string }
-	raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--thread", "publish", "--body", "When?", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json")
+	var openerArgs []string
+	if decision {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+	} else {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+	}
+	raw := f.run(openerArgs...)
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		t.Fatal(err)
 	}
 	f.opener = sent.ID
+	f.projectDir = dir
+	for _, opt := range opts {
+		opt(f)
+	}
 	f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.env, f.store = pinned, store
 	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state0, err := store.ReadContext(ctx)
+	_ = state0
+	if err != nil {
 		t.Fatal(err)
 	}
 	state, err := store.ReadContext(ctx)
@@ -94,6 +116,7 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 		t.Fatal(err)
 	}
 	store.ProjectID = state.ProjectID
+	f.store.ProjectID = state.ProjectID
 	history, messages, blobs := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
@@ -115,6 +138,20 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	live.Refresh(ctx, false)
 	f.handler = live.Handler("read", actionHost)
 	return f
+}
+
+// newDecisionRecordFixture is newAnswerFixture with the opener sent as a
+// decision record addressed to the owner.
+func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
+	t.Helper()
+	return newAnswerFixtureMode(t, exe, "", true)
+}
+
+// newAnswerFixture builds the fixture, letting a test edit the mailboxes
+// after the opener is sent and before the board first reads them.
+func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
+	t.Helper()
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false, opts...)
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -187,6 +224,85 @@ func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
 	})
 }
 
+// An overrule is a todo on the original decision, delivered to its decider.
+// A second click resolves the same record under the action lock and refuses.
+func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Replied != "" {
+		t.Fatalf("decided fixture = %+v", f.model.Inbox.Decided)
+	}
+	const good = `{"action":"overrule","item":"$ITEM","option":"Today"}`
+	w := f.serve(f.request(good))
+	var result board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
+		t.Fatalf("overrule status %d: %+v", w.Code, result)
+	}
+	raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--id", "publish", "--agents", "asker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	var todos []thread.Entry
+	for _, e := range entries {
+		if e.Kind == "todo" {
+			todos = append(todos, e)
+		}
+	}
+	if len(todos) != 1 {
+		t.Fatalf("delivered %d todos", len(todos))
+	}
+	e := todos[0]
+	if result.Recipient != "asker" || result.ID != e.ID || e.From != "user" || !slices.Equal(e.To, []string{"asker"}) || e.Thread != "publish" || !slices.Equal(e.Refs, []string{f.opener}) || strings.TrimSuffix(e.Body, "\n") != "Overrule: choose Today" {
+		t.Fatalf("result %+v, delivered %+v", result, e)
+	}
+	if second := f.serve(f.request(good)); second.Code != 409 {
+		t.Fatalf("second click: HTTP %d, want 409", second.Code)
+	}
+}
+
+// A served overrule resolves against a decided record, never a command or an
+// option a stale page offers. The shared protocol refusal table above covers
+// origins, tokens, malformed bodies and request size for both action kinds.
+func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	for _, tc := range []struct{ name, body string }{
+		{"unknown record", `{"action":"overrule","item":"missing","option":"Today"}`},
+		{"taken option", `{"action":"overrule","item":"$ITEM","option":"Later"}`},
+		{"unknown option", `{"action":"overrule","item":"$ITEM","option":"Tomorrow"}`},
+		{"question is not a record", `{"action":"overrule","item":"$FOREIGN","option":"Today"}`},
+		{"record is not a question", `{"action":"answer","item":"$ITEM","option":"Today"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := f.serve(f.request(tc.body))
+			if w.Code != 409 {
+				t.Fatalf("HTTP %d, want 409: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("refusals delivered %d replies", got)
+	}
+}
+
+// The page renders live controls only with authority and keeps the copy
+// commands as its static fallback.
+func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	page := f.serve(httptest.NewRequest("GET", "http://"+actionHost+"/read/", nil)).Body.String()
+	for _, want := range []string{`data-overrule="` + f.key + `"`, `data-overrule-option="Today"`, "Overrule: choose Today"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("live page lacks %q", want)
+		}
+	}
+	var static bytes.Buffer
+	if err := board.WriteHTML(&static, f.model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(static.String(), "data-overrule=") || !strings.Contains(static.String(), "Copy overrule: Today") {
+		t.Fatal("static page lost its copy fallback or gained live authority")
+	}
+}
+
 func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 	exe := buildAnswerCLI(t)
 	f := newAnswerFixture(t, exe, "")
@@ -204,7 +320,8 @@ func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 		{"missing token", good, func(r *http.Request) { r.Header.Del("X-AMQ-Write-Token") }, 403},
 		{"old token", good, func(r *http.Request) { r.Header.Set("X-AMQ-Write-Token", "previous") }, 403},
 		{"content type", good, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 415},
-		{"unknown action", strings.Replace(good, "answer", "overrule", 1), nil, 400},
+		{"unknown action", strings.Replace(good, `"answer"`, `"cancel"`, 1), nil, 400},
+		{"overrule without an option", `{"action":"overrule","item":"$ITEM","text":"Today"}`, nil, 400},
 		{"malformed", "{", nil, 400},
 		{"additional field", strings.TrimSuffix(good, "}") + `,"argv":[]}`, nil, 400},
 		{"duplicate", strings.TrimSuffix(good, "}") + `,"option":"Later"}`, nil, 400},
@@ -217,7 +334,7 @@ func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 		{"invalid option", strings.Replace(good, "Later", "later", 1), nil, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := f.request(tc.body)
+			r := f.request(strings.Replace(tc.body, "$FOREIGN", foreignQuestion(t, f), 1))
 			if tc.change != nil {
 				tc.change(r)
 			}
@@ -294,4 +411,59 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 	}
 	value, _ := json.Marshal(filepath.Join(f.model.Dir, ".agent-mail") + "#" + entries[0].ID)
 	return string(value[1 : len(value)-1])
+}
+
+// A stale page cannot answer a message that is no longer valid: the served
+// route resolves the opener's decision block through the same reader the
+// page used. Here the question's block arrives already a one-way door
+// without blocking — the kind of block a stale page was written before —
+// so the page keeps the item without options and the answer is refused
+// with nothing sent.
+func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	patched := 0
+	f := newAnswerFixture(t, exe, "", func(f *answerFixture) {
+		// The opener's copies live under the project's agent-mail root;
+		// make its question a one-way door before the board reads.
+		if err := filepath.WalkDir(f.projectDir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+				return nil
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil || !strings.Contains(string(raw), f.opener) {
+				return nil
+			}
+			// The message file holds the context as one formatted JSON
+			// block; its option label is the first thing to edit.
+			next := strings.Replace(string(raw), `"label": "Today"`, `"door": "one-way", "label": "Today"`, 1)
+			if next == string(raw) {
+				return nil
+			}
+			if err := os.WriteFile(p, []byte(next), 0600); err != nil {
+				return err
+			}
+			patched++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if patched == 0 {
+		t.Fatal("patched no message file")
+	}
+	m := f.model
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].NoAnswer == "" {
+		t.Fatalf("board did not mark the question: items %+v", m.Inbox.Items)
+	}
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	var result board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || !strings.Contains(result.Reason, "not valid") {
+		t.Fatalf("HTTP %d reason %q, want the not-valid refusal", w.Code, result.Reason)
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("refused answer still delivered %d replies", got)
+	}
 }

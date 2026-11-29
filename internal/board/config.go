@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -84,6 +85,7 @@ type rawConfig struct {
 	ShippedWindow    *string `json:"shipped_window"`
 	DialogWait       *string `json:"dialog_wait"`
 	ObligationMaxAge *string `json:"obligation_max_age"`
+	DecidedWindow    *string `json:"decided_window"`
 	Sources          *struct {
 		Beads  *bool `json:"beads"`
 		GitHub *bool `json:"github"`
@@ -146,10 +148,40 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		warn("%s: %v; using defaults", path, err)
 		return raw, false
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	// Decode the file as one object per key, then re-decode each known key
+	// into its expected type so one malformed key does not discard every
+	// valid one. An unknown key is ignored exactly as the typed decoder
+	// always ignored it; an invalid file or a non-object body still falls
+	// back to defaults.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
 		warn("%s: %v; using defaults", path, err)
 		return raw, false
 	}
+	decode := func(key string, dst any) {
+		rawValue, present := fields[key]
+		if !present {
+			return
+		}
+		// A failed decode may modify its destination. Assign the field only
+		// after the entire value, including nested members, has parsed.
+		candidate := reflect.New(reflect.TypeOf(dst).Elem())
+		if err := json.Unmarshal(rawValue, candidate.Interface()); err != nil {
+			warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
+			return
+		}
+		reflect.ValueOf(dst).Elem().Set(candidate.Elem())
+	}
+	decode("suggestions", &raw.Suggestions)
+	decode("humans", &raw.Humans)
+	decode("identities", &raw.Identities)
+	decode("liveness_window", &raw.LivenessWindow)
+	decode("stale_after", &raw.StaleAfter)
+	decode("shipped_window", &raw.ShippedWindow)
+	decode("obligation_max_age", &raw.ObligationMaxAge)
+	decode("sources", &raw.Sources)
+	decode("forges", &raw.Forges)
+	decode("providers", &raw.Providers)
 	return raw, true
 }
 
@@ -275,6 +307,13 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			warn("%s: obligation_max_age %q is not a duration; ignored", path, *v)
 		} else {
 			cfg.Board.ObligationMaxAge = *v
+		}
+	}
+	if v := raw.DecidedWindow; v != nil {
+		if d, err := ParseDuration(*v); err != nil || d < time.Minute {
+			warn("%s: decided_window %q is not a duration of one minute or more; ignored", path, *v)
+		} else {
+			cfg.Board.DecidedWindow = d
 		}
 	}
 	if s := raw.Sources; s != nil {

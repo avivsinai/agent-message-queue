@@ -717,3 +717,42 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 	}
 	return unverified
 }
+
+// CheckDecisionNotAnswered looks for the owner's reply in the decider's
+// observed copy of the record. The published record was selected inside the
+// action lock, but an overrule does not close a question whose state could
+// prove delivery.
+func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.QuestionPlan, record board.Message) error {
+	want := plan.Obligation
+	root := ""
+	for _, copy := range record.Copies {
+		if slices.Contains(copy.Agents, want.Destination.Handle) {
+			root = copy.Root
+			break
+		}
+	}
+	if root == "" {
+		return errors.New("the decision's current state could not be verified")
+	}
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", want.Destination.Handle, "--json"})
+	if err != nil {
+		return errors.New("the decision's current state could not be verified")
+	}
+	var entries []thread.Entry
+	if json.Unmarshal(data, &entries) != nil {
+		return errors.New("the decision's current state could not be verified")
+	}
+	found := false
+	for _, e := range entries {
+		if e.ID == want.OpenerID && e.From == want.Destination.Handle && e.Thread == want.Thread {
+			found = true
+		}
+		if e.From == reservedHuman && slices.Contains(e.Refs, want.OpenerID) {
+			return errors.New("this decision was already answered")
+		}
+	}
+	if !found {
+		return errors.New("the decision's current state could not be verified")
+	}
+	return nil
+}

@@ -14,18 +14,23 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
-	question    *QuestionPlan
-	ID          string        `json:"id"`   // the card or request it links to
-	Kind        string        `json:"kind"` // question, review_request, todo, bead, task
-	Bead        string        `json:"bead,omitempty"`
-	Title       string        `json:"title"`
-	Summary     string        `json:"summary,omitempty"`
-	From        string        `json:"from,omitempty"`
-	Since       time.Time     `json:"since"`
-	ReplyBy     *time.Time    `json:"reply_by,omitempty"`
-	Blocking    bool          `json:"blocking"`
+	question *QuestionPlan
+	ID       string     `json:"id"`   // the card or request it links to
+	Kind     string     `json:"kind"` // question, review_request, todo, bead, task
+	Bead     string     `json:"bead,omitempty"`
+	Title    string     `json:"title"`
+	Summary  string     `json:"summary,omitempty"`
+	From     string     `json:"from,omitempty"`
+	Since    time.Time  `json:"since"`
+	ReplyBy  *time.Time `json:"reply_by,omitempty"`
+	Blocking bool       `json:"blocking"`
+	// Door is the mark of a valid one-way-door decision on this item: the
+	// go on a one-way door is an answer to the question, and the options
+	// stay the answer. Empty for every two-way or unmarked item.
+	Door        string        `json:"door,omitempty"`
 	Options     []OwnerOption `json:"options,omitempty"`
 	Recommended string        `json:"recommended,omitempty"`
+	Why         string        `json:"why,omitempty"`
 	IfLater     string        `json:"if_later,omitempty"`
 	// Answer is one command per option (the option label is the body), then
 	// the free-text answer and the acknowledgement.
@@ -49,6 +54,42 @@ type OwnerOption struct {
 	Cons    []string `json:"cons,omitempty"`
 }
 
+// DecidedRecord is one decision an agent recorded and the owner can still
+// overrule, inside the decided window. A record asks for nothing: it never
+// counts as waiting.
+type DecidedRecord struct {
+	ID      string    `json:"id"`
+	Title   string    `json:"title"`
+	Summary string    `json:"summary,omitempty"`
+	From    string    `json:"from,omitempty"`
+	Since   time.Time `json:"since"`
+
+	Options []OwnerOption `json:"options,omitempty"`
+	// Decided is the option taken; NotTaken holds the options the owner can
+	// still choose instead.
+	Decided  string   `json:"decided,omitempty"`
+	NotTaken []string `json:"not_taken,omitempty"`
+	Undo     string   `json:"undo,omitempty"`
+	// TaskRef is the context.task_ref of the record, when it names one: the
+	// task the decision is about, matched by exact equality.
+	TaskRef string `json:"task_ref,omitempty"`
+	// Replied marks a record the owner already answered: an owner reply whose
+	// refs name the record. It shows the reply in place of the overrule
+	// control, because the decision is no longer open.
+	Replied    string `json:"replied,omitempty"`
+	RepliedAge string `json:"replied_age,omitempty"`
+	// NoOverrule says why the row has no overrule command, in the same words
+	// a question without an answer command gives its reason.
+	NoOverrule string `json:"no_overrule,omitempty"`
+	// Overrule is one reply per option not taken that reverses the decision;
+	// it opens a todo the decider owes. Keeping the decision needs no action.
+	Overrule []Action `json:"overrule,omitempty"`
+	// OverrulePlan routes the served action into the mailbox that received
+	// the record; it is never serialized with the board model.
+	OverrulePlan *QuestionPlan `json:"-"`
+	Read         *Action       `json:"read,omitempty"`
+}
+
 // OwnerMail is the owner's unread mail in one session. It is never an item.
 type OwnerMail struct {
 	Session          string  `json:"session"`
@@ -69,14 +110,19 @@ type OwnerOldMail struct {
 	Rows              []OwnerMail `json:"rows,omitempty"`
 }
 
-// Inbox is the owner's queue: items, blocking first, then oldest first; then
-// the mail lines, split at the obligation age into per-session rows and one
-// folded line for older mail.
+// Inbox is the owner's queue: items, blocking first, then oldest first; the
+// decisions recorded without the owner inside the decided window, newest
+// first; then the mail lines, split at the obligation age into per-session
+// rows and one folded line for older mail.
 type Inbox struct {
-	Items   []OwnerItem   `json:"items"`
-	Mail    []OwnerMail   `json:"mail,omitempty"`
-	OldMail *OwnerOldMail `json:"old_mail,omitempty"`
-	MaxAge  string        `json:"mail_max_age,omitempty"`
+	Items   []OwnerItem     `json:"items"`
+	Decided []DecidedRecord `json:"decided,omitempty"`
+	// DecidedWindow is the window the list was built with, so a face can
+	// label it without reading the configuration.
+	DecidedWindow time.Duration `json:"-"`
+	Mail          []OwnerMail   `json:"mail,omitempty"`
+	OldMail       *OwnerOldMail `json:"old_mail,omitempty"`
+	MaxAge        string        `json:"mail_max_age,omitempty"`
 }
 
 // buildInbox fills m.Inbox from the one rule of what waits on the owner: the
@@ -84,7 +130,9 @@ type Inbox struct {
 // waits on the human) and the open obligations owed by the owner handle. A
 // question's options come from its opener's context.decision, parsed by the
 // rule send applies; an invalid or absent decision gives a plain item.
-func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]string, peers map[string]bool, cfg Config) {
+// Decided records the messages that carry a taken option: a record asks for
+// nothing, so it never counts as waiting.
+func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
 	inbox := Inbox{Items: []OwnerItem{}}
 	seenTasks := m.SeenTasks
 	if seenTasks == nil {
@@ -120,13 +168,19 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 			it.ReplyBy = &due
 		}
 		var labels []string
-		if d, ok, err := format.ParseDecision(message.Context); ok && err == nil {
-			it.Blocking, it.Recommended, it.IfLater = d.Blocking, d.Recommended, d.IfLater
+		if d, ok, why := readDecision(message); ok {
+			if d.IsOneWayDoor() {
+				it.Door = format.DoorOneWay
+			}
+			it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
 			for _, o := range d.Options {
 				it.Options = append(it.Options, OwnerOption(o))
 				labels = append(labels, o.Label)
 			}
+		} else if why != "" {
+			it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
 		}
+		notValid := it.NoAnswer != ""
 		if a.answer != nil {
 			root := sessionPaths[a.answer.OwnerSession]
 			if root == "" {
@@ -137,12 +191,16 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 					}
 				}
 			}
-			it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
-			if a.Owner.Project != "" {
-				it.question = nil
-			}
 			if read, ok := ShowThread(root, a.answer.Thread); ok {
 				it.Read = &read
+			}
+			// A not-valid decision block leaves no answer to click: the
+			// owner reads the thread and answers there.
+			if !notValid {
+				it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
+				if a.Owner.Project != "" {
+					it.question = nil
+				}
 			}
 		}
 		inbox.Items = append(inbox.Items, it)
@@ -155,40 +213,10 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		inbox.Mail = append(inbox.Mail, mail)
 	}
-	if len(inbox.Mail) > 0 {
-		// The same boundary as the ask cutoff: mail whose oldest message is
-		// past the obligation age folds (a zero age folds nothing).
-		maxSeconds := cfg.obligationMaxAge().Seconds()
-		var old []OwnerMail
-		kept := inbox.Mail[:0]
-		for _, mail := range inbox.Mail {
-			if maxSeconds > 0 && mail.OldestAgeSeconds > maxSeconds {
-				old = append(old, mail)
-			} else {
-				kept = append(kept, mail)
-			}
-		}
-		inbox.Mail = kept
-		if len(old) > 0 {
-			om := OwnerOldMail{Rows: old}
-			var names []string
-			for _, mail := range old {
-				om.Sessions++
-				om.Unread += mail.Unread
-				if mail.OldestAgeSeconds > om.OldestAgeSeconds {
-					om.OldestAgeSeconds = mail.OldestAgeSeconds
-					names = append([]string(nil), mail.Session)
-				} else if mail.OldestAgeSeconds == om.OldestAgeSeconds {
-					names = append(names, mail.Session)
-				}
-			}
-			om.OldestSessionList = strings.Join(names, ", ")
-			inbox.OldMail = &om
-		}
-	}
+	foldOldMail(&inbox, cfg)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
-			if d := dialogOwnerItem(a, m.GeneratedAt, cfg); d != nil {
+			if d := dialogOwnerItem(a, now, cfg); d != nil {
 				inbox.Items = append(inbox.Items, *d)
 			}
 		}
@@ -203,7 +231,215 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
 	})
+	inbox.Decided = decidedRecords(messages, now, decidedWindow, peers, sessionPaths)
+	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
+}
+
+// foldOldMail moves mail whose oldest message is past the obligation age (the
+// same boundary as the ask cutoff; a zero age folds nothing) into one folded
+// line, so old mail never shouts and nothing its rows gave is unreachable.
+func foldOldMail(inbox *Inbox, cfg Config) {
+	if len(inbox.Mail) == 0 {
+		return
+	}
+	maxSeconds := cfg.obligationMaxAge().Seconds()
+	var old []OwnerMail
+	kept := inbox.Mail[:0]
+	for _, mail := range inbox.Mail {
+		if maxSeconds > 0 && mail.OldestAgeSeconds > maxSeconds {
+			old = append(old, mail)
+		} else {
+			kept = append(kept, mail)
+		}
+	}
+	inbox.Mail = kept
+	if len(old) == 0 {
+		return
+	}
+	om := OwnerOldMail{Rows: old}
+	var names []string
+	for _, mail := range old {
+		om.Sessions++
+		om.Unread += mail.Unread
+		if mail.OldestAgeSeconds > om.OldestAgeSeconds {
+			om.OldestAgeSeconds = mail.OldestAgeSeconds
+			names = append([]string(nil), mail.Session)
+		} else if mail.OldestAgeSeconds == om.OldestAgeSeconds {
+			names = append(names, mail.Session)
+		}
+	}
+	om.OldestSessionList = strings.Join(names, ", ")
+	inbox.OldMail = &om
+}
+
+// readDecision is the one reader of a message's decision block, used by the
+// item options, the decided rows, and the resolution of a submitted answer
+// or overrule: a stale page cannot answer a message that is no longer
+// valid. ok is false, and why names the reason in one short sentence, when
+// the stored fact says the raw context repeated a key, the block does not
+// parse, the task_ref is malformed, or the block disagrees with its
+// message's envelope.
+func readDecision(m Message) (d format.Decision, ok bool, why string) {
+	if m.ContextError != "" {
+		return format.Decision{}, false, "the message's context repeats the key " + m.ContextError
+	}
+	d, present, err := format.ParseDecision(m.Context)
+	if err != nil {
+		return format.Decision{}, false, err.Error()
+	}
+	if !present {
+		return format.Decision{}, false, ""
+	}
+	if _, _, err := format.ParseTaskRef(m.Context); err != nil {
+		return format.Decision{}, false, err.Error()
+	}
+	envelope := format.DecisionEnvelope{
+		Kind:     m.Kind,
+		Opens:    thread.OpensObligation(m.Kind, m.Labels),
+		Priority: m.Priority,
+		Notify:   m.Notify,
+		Timers:   m.ReplyBy != "" || m.NewsBy != "",
+	}
+	if err := d.CheckEnvelope(envelope); err != nil {
+		return format.Decision{}, false, err.Error()
+	}
+	return d, true, ""
+}
+
+// decidedRecords collects the decision records inside the window, newest
+// first. A record is a message of kind decision whose context.decision
+// carries the option taken; an agent cannot decide a one-way door, so every
+// record here names a two-way door or no door at all. The owner's own
+// records and records between agents are not listed: only what an agent
+// decided for the owner waits here. The overrule command replies with kind
+// todo: the answer opens an obligation the decider owes.
+func decidedRecords(messages map[string]Message, now time.Time, window time.Duration, peers map[string]bool, sessionPaths map[string]string) []DecidedRecord {
+	if window <= 0 {
+		return nil
+	}
+	cutoff := now.Add(-window)
+	var out []DecidedRecord
+	for key, m := range messages {
+		if m.Kind != format.KindDecision {
+			continue
+		}
+		if m.From == reservedHuman || !slices.Contains(m.To, reservedHuman) {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, m.Created)
+		if err != nil || created.Before(cutoff) {
+			continue
+		}
+		d, ok, _ := readDecision(m)
+		if !ok || d.Decided == "" || d.IsOneWayDoor() {
+			continue
+		}
+		rec := DecidedRecord{
+			ID: key, Title: m.Subject, Summary: Sentence(m.Body), Since: created,
+			Decided: d.Decided, Undo: d.Undo,
+		}
+		if ref, ok, _ := format.ParseTaskRef(m.Context); ok {
+			rec.TaskRef = ref
+		}
+		if rec.Title == "" {
+			rec.Title = "decision by " + m.From
+		}
+		if m.From != "" && !hasControl(m.From) {
+			rec.From = m.From
+		}
+		for _, o := range d.Options {
+			rec.Options = append(rec.Options, OwnerOption(o))
+			if o.Label != d.Decided {
+				rec.NotTaken = append(rec.NotTaken, o.Label)
+			}
+		}
+		if reply, ok := ownerReply(messages, m.ID, now); ok {
+			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
+		} else {
+			var reason string
+			rec.Overrule, rec.OverrulePlan, reason = overruleActionsReasoned(m, rec.NotTaken, peers, sessionPaths)
+			rec.NoOverrule = reason
+		}
+		for _, a := range messageActions(m) {
+			read := a
+			rec.Read = &read
+		}
+		out = append(out, rec)
+	}
+	slices.SortStableFunc(out, func(a, b DecidedRecord) int {
+		return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// ownerReply finds the owner's answer to a record: a message from the owner
+// handle whose refs name the record. The evidence is that message, nothing
+// else; a later agent message never hides it.
+func ownerReply(messages map[string]Message, recordID string, now time.Time) (Message, bool) {
+	var best Message
+	found := false
+	for _, m := range messages {
+		if m.From != reservedHuman || !slices.Contains(m.Refs, recordID) {
+			continue
+		}
+		if !found || m.Created > best.Created {
+			best, found = m, true
+		}
+	}
+	return best, found
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	const max = 80
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max-1]) + "…"
+	}
+	return s
+}
+
+func mustTime(created string, now time.Time) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return now
+	}
+	return at
+}
+
+// overruleActionsReasoned is OverruleActions with the refusal reason: a row
+// without a command says why, the way a question without an answer command
+// does.
+func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, *QuestionPlan, string) {
+	if len(notTaken) == 0 {
+		return nil, nil, ""
+	}
+	if m.From == "" || m.Session == "" {
+		return nil, nil, "the record's sender or session is unknown"
+	}
+	root := sessionPaths[m.Session]
+	if root == "" {
+		for _, c := range m.Copies {
+			if c.Session == m.Session && slices.Contains(c.Agents, reservedHuman) {
+				root = c.Root
+				break
+			}
+		}
+	}
+	d := Destination{Handle: m.From, Session: m.Session, Project: m.FromProject}
+	o := ObligationFacts{OpenerID: m.ID, Thread: m.Thread, OwnerSession: m.Session, Destination: &d}
+	plan, reason := questionPlan(&o, peers, root)
+	if reason != "" {
+		return nil, nil, reason
+	}
+	out := make([]Action, 0, len(notTaken))
+	for _, label := range notTaken {
+		out = append(out, plan.copy("Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
+	}
+	return out, &plan, ""
 }
 
 // dialogOwnerItem is one seat's waiting prompt as an owner item, blocking
@@ -418,31 +654,18 @@ func seenTaskRefs(asks []Ask) map[string]bool {
 	return seen
 }
 
-// validTaskRef says whether the string can be a context.task_ref value:
-// 1 to 64 Unicode code points, no whitespace, control or bidi format
-// characters (bead x36b.2's contract read; format.ParseTaskRef owns the
-// shared form once x36b.2 merges).
-func validTaskRef(ref string) bool {
-	if ref == "" || len([]rune(ref)) > 64 {
-		return false
-	}
-	for _, r := range ref {
-		if r <= 0x20 || r == 0x7f || (r >= 0x200b && r <= 0x200f) || r == 0x2028 || r == 0x2029 ||
-			r == 0x2066 || r == 0x202a || r == 0x202c || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
-			return false
-		}
-	}
-	return true
-}
-
-// questionTaskRef reads context.task_ref of a question: the opaque task: the opaque task
-// reference the question names, when it names one. The value is matched by
-// exact equality against the ids of the tasks the snapshot really has; a
-// syntactic check alone never joins a task (bead x36b.2's contract read).
-// format.ParseTaskRef replaces this local read when x36b.2 merges.
+// questionTaskRef reads context.task_ref of a question through
+// format.ParseTaskRef, the one shape rule. The value is matched by exact
+// equality against the ids of the tasks the snapshot really has; a
+// syntactic check alone never joins a task. A message whose context is
+// ambiguous (context_error set) joins nothing: its task_ref was read from
+// a decode that folded a repeated key.
 func questionTaskRef(m Message) (string, bool) {
-	ref, ok := m.Context["task_ref"].(string)
-	if !ok || !validTaskRef(ref) {
+	if m.ContextError != "" {
+		return "", false
+	}
+	ref, _, err := format.ParseTaskRef(m.Context)
+	if err != nil || ref == "" {
 		return "", false
 	}
 	return ref, true
@@ -506,4 +729,24 @@ func obligationAnswer(ob *thread.Obligation) *ObligationFacts {
 		facts.Destination = &Destination{Handle: d.Handle, Session: d.Session, Project: d.Project}
 	}
 	return facts
+}
+
+// decidedWindow is the board's decided_window, with the default when the
+// configuration names none or names a non-positive duration (which parse
+// refuses with a warning, leaving the default in place).
+func decidedWindow(cfg Config) time.Duration {
+	if cfg.DecidedWindow > 0 {
+		return cfg.DecidedWindow
+	}
+	return DefaultConfig().DecidedWindow
+}
+
+// decidedWindowFor reads the window the list was built with, formatted for
+// people; the model stores the duration the list was built with.
+func decidedWindowFor(inbox Inbox) string {
+	w := inbox.DecidedWindow
+	if w <= 0 {
+		w = DefaultConfig().DecidedWindow
+	}
+	return windowForPeople(w)
 }

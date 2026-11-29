@@ -91,9 +91,17 @@ Mailbox layout:
 
 ## Core Contracts
 
+- **Beads**: tasks come from [Beads](https://github.com/gastownhall/beads), the
+  issue tracker this repository uses; a bead is one work item with an id like
+  `agent-message-queue-abcd`, and the board links a pull request to its bead via
+  the bead's `external_ref: gh-N` or the PR's `Bead: <id>` trailer.
 - **Atomic delivery & format**: writers create and sync in `tmp`, then rename
   into `new`; readers scan `new` and `cur`. Messages are JSON frontmatter,
   `---`, and Markdown body; P2P threads use `p2p/<lower>__<higher>`.
+- **Message kinds & handoffs**: see
+  [message kinds](skills/amq-cli/references/message-format.md#message-kinds)
+  and [send useful handoffs](skills/amq-cli/SKILL.md#send-useful-handoffs);
+  send the initiator the result and the evidence for the specific request.
 - **Receipts**: consumers write `drained` or `dlq` receipts under their own
   mailbox (`receipts list|wait`, `send --wait-for`). A receipt write failure
   after a committed claim is parked in `receipts-pending/` only when the park
@@ -157,11 +165,12 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
-| Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook`, `swarm ...`, `integration symphony\|kanban` |
+| Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages), `integration symphony\|kanban` |
 
 - Exit codes: `0` success, `1` general error, `2` usage, `3` not found, `4`
   timeout, `5` context mismatch, `6` action required (`--json` preserves exit
-  codes).
+  codes). `amq handoff` with the sender as the reviewer is a usage error (exit
+  `2`).
 - `--json-schema` requires `--json` and is supported by `amq doctor` and
   `amq wake check` (`1` or `2`, default `1`), and by `amq thread open` and
   `amq thread settle` (`1`).
@@ -226,8 +235,12 @@ regression test fails on pre-fix code before shipping.
 - Docs: `README.md` (onboarding), `INSTALL.md` (install/companions/platforms),
   `COOP.md` (co-op/fleet operations), `CLAUDE.md` (agent contract/index),
   `docs/` (evergreen architecture, contracts, and operational references in
-  present tense; plans and frozen specs belong in issues, PRs, or the AMQ spec
-  workflow).
+  present tense; put a known limitation as one sentence beside an issue link;
+  no historical narration; plans and frozen specs belong in issues, PRs, or the
+  AMQ spec workflow).
 - Skills: canonical directories live in `skills/{amq-board,amq-cli,amq-lead,amq-remote,amq-spec}/`
   (`.claude/skills/`, `.agents/skills/`, `.grok/skills/` are symlinks). Edit
-  canonical directories only and run `make check-skills`.
+  canonical directories only, do not create divergent copies, and run
+  `make check-skills`; project skills take precedence over user installations.
+  Skill version fields are owned by the release (Release Please markers); do not
+  edit them by hand.

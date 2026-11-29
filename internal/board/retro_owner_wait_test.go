@@ -163,3 +163,29 @@ func TestRetroOwnerWaitClosedObligationIsNeverWaitingNow(t *testing.T) {
 		t.Fatal("LowerBound = true, want exact with a complete history")
 	}
 }
+
+// A not-valid block is not counted as blocking: the count goes through the
+// one board reader, which refuses a message whose context repeats a key.
+// Red when ownerWait read format.ParseDecision directly, which counted it.
+func TestRetroOwnerWaitDoesNotCountANotValidBlockAsBlocking(t *testing.T) {
+	t0 := requestNow
+	ask := requestMessage("qdup", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", t0.Add(-7*time.Hour))
+	ask.ContextError = "context.decision.blocking"
+	ask = func() Message {
+		m := ask
+		m.Context = map[string]any{}
+		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"blocking":true}}`), &m.Context); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}()
+	s := requestSnapshot(ask)
+	view := s.Retro(t0.Add(-6*time.Hour), t0, DefaultConfig())
+	w := view.OwnerWait
+	if w == nil {
+		t.Fatal("OwnerWait = nil, want a measurement")
+	}
+	if w.BlockingItems != 0 {
+		t.Fatalf("BlockingItems = %d, want 0: a not-valid block is not counted as blocking", w.BlockingItems)
+	}
+}

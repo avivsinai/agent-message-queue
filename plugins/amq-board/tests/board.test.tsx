@@ -48,9 +48,19 @@ const MODEL = {
     { id: 'requests', total: 3 },
   ],
   current_total: 7,
-  waiting_total: 1,
+  // agent-message-queue-8m79: a question with zero task cards is still
+  // waited on. Existing task strips keep their original shape.
+  waiting_total: 2,
   waiting_omitted: 0,
   waiting: [{
+    id: 'question-1',
+    kind: 'question',
+    blocking: true,
+    title: 'Choose a colour',
+    reason: '',
+    since: '2026-10-25T07:00:00Z',
+    command: "amq thread read 'question-1'",
+  }, {
     task_id: 'task-parser',
     title: '\x1b[31mReview the parser\x1b[0m',
     reason: 'review requested',
@@ -137,12 +147,13 @@ test('/board draws the board a running serve publishes, escapes as plain text', 
     expect((await ui.find({ type: 'Text', text: /Recorded progress/ }))?.text).toBe('Recorded progress 2 · Blocked 1 · Unclaimed 0 · Reply due 3')
     expect((await ui.find({ type: 'Text', text: /sources/ }))?.text).toBe('sources: amq ok · github degraded')
     expect((await ui.find({ type: 'Text', text: /Current tasks/ }))?.text).toBe('Current tasks 7')
-    expect((await ui.find({ type: 'Text', text: /Task ID/ }))?.text).toBe('Task ID: task-parser')
+    expect((await ui.find({ type: 'Text', text: 'Item: question-1' }))?.text).toBe('Item: question-1')
+    expect((await ui.find({ type: 'Text', text: 'Task ID: task-parser' }))?.text).toBe('Task ID: task-parser')
     expect((await ui.find({ type: 'Text', text: /Published data only/ }))?.text).toBe('Published data only. Run amq-board sync --watch for updates.')
     expect((await ui.find({ type: 'Text', text: /published 2026/ }))?.text).toBe('published 2026-10-25T08:50:00Z (stale)')
     await ui.unmount()
   }
-  expect(world.statuses.at(-1)).toBe('board: 1 waiting · 2 marked in progress')
+  expect(world.statuses.at(-1)).toBe('board: 2 waiting · 2 marked in progress')
 
   // Refreshes every minute while open.
   await clock.advance(60_000)
@@ -160,7 +171,7 @@ test('/board opens and closes the panel and stops its refresh runs', async ($, o
   await clock.settle()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /Waiting on you/ }))?.text).toBe('Waiting on you (1)')
+  expect((await ui.find({ type: 'Text', text: /Waiting on you/ }))?.text).toBe('Waiting on you (2)')
   await ui.unmount()
   expect(world.boardRuns).toBe(1)
 

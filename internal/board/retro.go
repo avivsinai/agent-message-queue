@@ -9,7 +9,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -212,7 +211,11 @@ func (s Snapshot) ownerWait(since, now time.Time, cfg Config) *RetroOwnerWait {
 			}
 			w.Items++
 			w.Seconds += end.Sub(from).Seconds()
-			if d, ok, err := format.ParseDecision(ob.Opener.Context); ok && err == nil && d.Blocking {
+			// One board reader: a not-valid block (a repeated context key,
+			// a broken shape, an envelope that disagrees) is not counted as
+			// blocking. The opener Message carries the context_error the
+			// decode recorded, and readDecision refuses on it.
+			if d, ok, _ := readDecision(MessageFromEntry("", "", "", *ob.Opener, "")); ok && d.Blocking {
 				w.BlockingItems++
 				w.BlockingSeconds += end.Sub(from).Seconds()
 			}

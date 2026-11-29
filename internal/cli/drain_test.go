@@ -496,6 +496,22 @@ func TestRunDrainCorruptMessage(t *testing.T) {
 	}
 }
 
+func runDrainCapture(t *testing.T, args []string) string {
+	t.Helper()
+	oldStdout := os.Stdout
+	r, w, _ := os.Pipe()
+	os.Stdout = w
+	err := runDrain(args)
+	_ = w.Close()
+	os.Stdout = oldStdout
+	if err != nil {
+		t.Fatalf("runDrain: %v", err)
+	}
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(r)
+	return buf.String()
+}
+
 func runDrainJSON(t *testing.T, root, agent string, limit int, includeBody bool) drainResult {
 	t.Helper()
 	args := []string{"--root", root, "--me", agent, "--json"}
@@ -683,5 +699,49 @@ func TestRunSendAndReplyWriteOnlyUnderAgents(t *testing.T) {
 		if old, ok := before[rel]; (!ok || old != info) && !isWritableInsideAgents(rel) {
 			t.Errorf("amq reply changed %q outside agents/", rel)
 		}
+	}
+}
+
+// The fact travels with the message where it is read: a message whose raw
+// context repeats a key prints one "Context is not valid" line on drain
+// and carries context_error in its JSON; a clean message prints nothing.
+func TestDrainShowsContextError(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"alice", "bob"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatalf("EnsureAgentDirs: %v", err)
+		}
+	}
+	// The raw file's context repeats "label".
+	file := `---json
+{
+  "schema": 1,
+  "id": "dup-ctx",
+  "from": "bob",
+  "to": ["alice"],
+  "thread": "p2p/alice__bob",
+  "subject": "decided",
+  "kind": "decision",
+  "created": "2025-12-24T11:00:00Z",
+  "context": {"decision": {"options": [{"label": "On", "label": "Off"}]}}
+}
+---
+recorded
+`
+	if _, err := deliverToInboxForTest(t, root, "alice", "dup-ctx.md", []byte(file)); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	// Text face.
+	text := runDrainCapture(t, []string{"--root", root, "--me", "alice", "--include-body"})
+	if !strings.Contains(text, "Context is not valid: it repeats the key context.decision.options.label.") {
+		t.Fatalf("drain text lacks the context-error line:\n%s", text)
+	}
+	// JSON face: redeliver, the text drain claimed the file into cur.
+	if _, err := deliverToInboxForTest(t, root, "alice", "dup-ctx2.md", []byte(strings.Replace(file, `"id": "dup-ctx"`, `"id": "dup-ctx2"`, 1))); err != nil {
+		t.Fatalf("deliver 2: %v", err)
+	}
+	result := runDrainJSON(t, root, "alice", 0, true)
+	if len(result.Drained) != 1 || result.Drained[0].ContextError != "context.decision.options.label" {
+		t.Fatalf("drain json context_error = %+v", result.Drained)
 	}
 }

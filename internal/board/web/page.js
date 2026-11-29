@@ -300,8 +300,8 @@
   if (!live) { return; }
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
-    var rows = inbox.querySelectorAll("[data-question]");
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], .own-words textarea"); }
+    var rows = inbox.querySelectorAll("[data-question], [data-overrule]");
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
@@ -319,9 +319,13 @@
       return true;
     }
     rows.forEach(function (row) {
-      row.querySelector(".owner-actions").hidden = true;
+      var copies = row.querySelector(".owner-actions");
+      if (copies) { copies.hidden = true; }
+      if (row.dataset.overrule) {
+        row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
+      }
       row.querySelector(".answer-controls").hidden = false;
-      row.querySelectorAll("[data-option]").forEach(function (node) { node.hidden = false; });
+      row.querySelectorAll("[data-option], [data-overrule-option]").forEach(function (node) { node.hidden = false; });
       stale(row);
     });
     window.setInterval(function () { rows.forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
@@ -366,6 +370,43 @@
           disable(row, false);
           result(row, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
         } else { uncertain(reply.check_thread); }
+      } catch (_) { uncertain(); }
+      finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+    });
+    inbox.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-overrule-option]");
+      if (!button) { return; }
+      var row = button.closest("[data-overrule]");
+      if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
+      var option = button.dataset.overruleOption;
+      if (!navigator.onLine) {
+        result(row, "Not sent: the board server did not answer. Nothing was sent.", "Details has the copy commands.", true);
+        return;
+      }
+      row.dataset.delivery = "sending";
+      disable(row, true);
+      var label = button.textContent;
+      button.textContent = "Sending…";
+      button.setAttribute("aria-busy", "true");
+      result(row, "Sending…", "", false);
+      function uncertain() {
+        row.dataset.delivery = "unconfirmed";
+        row.querySelector(".check-thread").hidden = false;
+        result(row, "Delivery unconfirmed. Check the thread:", "", true);
+      }
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify({action: "overrule", item: row.dataset.overrule, option: option})});
+        var reply = await response.json();
+        if (response.ok && reply.id) {
+          row.dataset.delivery = "sent";
+          button.closest("details").hidden = true;
+          var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+          result(row, "Overrule sent to " + reply.recipient + ": " + option + ". " + clock + ".", "The row shows this reply at the next update.", false);
+        } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+          delete row.dataset.delivery;
+          disable(row, false);
+          result(row, "Not sent: " + reply.reason + ".", "Details has the copy commands.", true);
+        } else { uncertain(); }
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });

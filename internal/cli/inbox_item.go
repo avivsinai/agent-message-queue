@@ -3,18 +3,21 @@ package cli
 import "time"
 
 type inboxItem struct {
-	ID            string            `json:"id"`
-	From          string            `json:"from"`
-	To            []string          `json:"to"`
-	Thread        string            `json:"thread"`
-	Subject       string            `json:"subject"`
-	Created       string            `json:"created"`
-	Body          string            `json:"body,omitempty"`
-	Notify        string            `json:"notify,omitempty"`
-	Priority      string            `json:"priority,omitempty"`
-	Kind          string            `json:"kind,omitempty"`
-	Labels        []string          `json:"labels,omitempty"`
-	Context       map[string]any    `json:"context,omitempty"`
+	ID       string         `json:"id"`
+	From     string         `json:"from"`
+	To       []string       `json:"to"`
+	Thread   string         `json:"thread"`
+	Subject  string         `json:"subject"`
+	Created  string         `json:"created"`
+	Body     string         `json:"body,omitempty"`
+	Notify   string         `json:"notify,omitempty"`
+	Priority string         `json:"priority,omitempty"`
+	Kind     string         `json:"kind,omitempty"`
+	Labels   []string       `json:"labels,omitempty"`
+	Context  map[string]any `json:"context,omitempty"`
+	// ContextError records the first repeated context key the message's raw
+	// frontmatter held, empty when none; additive JSON older readers ignore.
+	ContextError  string            `json:"context_error,omitempty"`
 	FromProject   string            `json:"from_project,omitempty"`
 	ReplyProject  string            `json:"reply_project,omitempty"`
 	MovedToCur    bool              `json:"moved_to_cur"`
