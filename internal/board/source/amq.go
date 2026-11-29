@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -742,20 +743,37 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 		senderSession = session
 	}
 	root := ""
-	for _, copy := range record.Copies {
-		if copy.Root == "" || record.ReplyTo != "" && copy.Session != senderSession || !slices.Contains(copy.Agents, sender) {
-			continue
-		}
-		if root != "" && root != copy.Root {
+	if record.ReplyProject != "" {
+		// None of the local project's copy roots can name a peer project.
+		// Resolve the same original route as AMQ's reply, then prove the
+		// immutable record exists in that exact project root and mailbox.
+		resolved, handle, err := (route.Walker{}).ResolveReplyRoute(plan.Root, record.ReplyProject, record.ReplyTo)
+		if err != nil || handle != sender {
 			return errors.New("the decision's current state could not be verified")
 		}
-		root = copy.Root
+		root = resolved
+	} else {
+		for _, copy := range record.Copies {
+			if copy.Root == "" || copy.Session != senderSession || !slices.Contains(copy.Agents, sender) {
+				continue
+			}
+			if root != "" && root != copy.Root {
+				return errors.New("the decision's current state could not be verified")
+			}
+			root = copy.Root
+		}
+		if root == "" {
+			return errors.New("the decision's current state could not be verified")
+		}
+		if record.ReplyTo != "" {
+			resolvedRoot, handle, err := (route.Walker{}).ResolveReplyRoute(plan.Root, record.ReplyProject, record.ReplyTo)
+			if err != nil || handle != sender || filepath.Clean(resolvedRoot) != filepath.Clean(root) {
+				return errors.New("the decision's current state could not be verified")
+			}
+		}
 	}
-	if root == "" {
-		return errors.New("the decision's current state could not be verified")
-	}
-	// reply_to names the decider's root + handle, but its immutable record ID
-	// must still exist in that exact mailbox before the live thread is read.
+	// Verify the immutable record exists in this exact root and handle before
+	// reading its live thread for an owner response to that same record.
 	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", sender, "--message-ids", want.OpenerID, "--json"})
 	if err != nil {
 		return errors.New("the decision's current state could not be verified")

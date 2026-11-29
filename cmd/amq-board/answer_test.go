@@ -101,7 +101,13 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if baseMode {
 		openerArgs = append([]string{"send"}, openerArgs[5:]...)
 	}
-	raw := f.run(openerArgs...)
+	var raw []byte
+	peerProbe := t.Name() == "TestOverruleFindsTheDeciderByRootAndHandle/peer_project"
+	if peerProbe {
+		raw = sendPeerDecisionForOwner(t, dir, base, runner)
+	} else {
+		raw = f.run(openerArgs...)
+	}
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		t.Fatal(err)
 	}
@@ -133,10 +139,17 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	store.ProjectID = state.ProjectID
 	f.store.ProjectID = state.ProjectID
 	history, messages, blobs, answerReceipts := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
+	amqResult := board.Result{Status: board.StatusOK}
+	if peerProbe {
+		amqResult = (source.AMQ{}).Read(ctx, pinned)
+		if amqResult.Status != board.StatusOK || amqResult.AMQ == nil || !slices.Contains(amqResult.AMQ.Peers, "peer-probe") {
+			t.Fatalf("peer fixture AMQ acquisition: %+v", amqResult)
+		}
+	}
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
-	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
+	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: amqResult}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {
 		t.Fatal(err)
 	}
@@ -335,25 +348,91 @@ func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
 	}
 }
 
+// A reciprocal peer decision has a different project root even when its
+// session and handle match a local mailbox.
+func sendPeerDecisionForOwner(t *testing.T, project, base string, runner execRunner) []byte {
+	t.Helper()
+	peer := filepath.Join(project, "peer")
+	peerBase := filepath.Join(peer, ".agent-mail")
+	if err := os.Mkdir(peer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", peer).CombinedOutput(); err != nil {
+		t.Fatalf("init peer: %v: %s", err, out)
+	}
+	conf := func(dir, name, peerName, peerRoot string) {
+		data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": name, "peers": map[string]string{peerName: peerRoot}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf(project, "local-probe", "peer-probe", peerBase)
+	conf(peer, "peer-probe", "local-probe", base)
+	envFor := func(root string) []string {
+		out := slices.DeleteFunc(slices.Clone(runner.amqEnv), func(s string) bool { return strings.HasPrefix(s, "AM_ROOT=") })
+		return append(out, "AM_ROOT="+root)
+	}
+	run := func(argv ...string) []byte {
+		t.Helper()
+		r := runner
+		r.amqEnv = envFor(peerBase)
+		out, err := r.Run(t.Context(), peer, append([]string{"amq"}, argv...))
+		if err != nil {
+			t.Fatalf("peer %v: %v", argv, err)
+		}
+		return out
+	}
+	run("init", "--root", peerBase, "--agents", "asker,user")
+	run("session", "create", "owner")
+	r := runner
+	r.amqEnv = envFor(filepath.Join(peerBase, "owner"))
+	out, err := r.Run(t.Context(), peer, []string{"amq", "send", "--project", "local-probe", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--thread", "publish", "--body", "Went with Later", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"})
+	if err != nil {
+		t.Fatalf("peer send: %v", err)
+	}
+	return out
+}
+
 // Acceptance of agent-message-queue-x36b.21, from the post-merge board audit
 // 1715_sibling_handle_in_same_thread: a same-named decider in the owner's
 // session did not hold this decision in its own mailbox.
 func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
-	f := newMultiRecipientDecisionRecordFixture(t, buildAnswerCLI(t))
-	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
-	hasRecord := func(e thread.Entry) bool { return e.ID == f.opener }
-	if !slices.ContainsFunc(auditEntries(t, f, ownerRoot, "asker"), hasRecord) ||
-		!slices.ContainsFunc(auditEntries(t, f, f.rootDir, "asker"), hasRecord) {
-		t.Fatal("fixture did not share the exact decision with the same-named sibling")
-	}
-	w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
-	if w.Code != 200 || len(auditTodos(t, f, f.rootDir)) != 1 || len(auditTodos(t, f, ownerRoot)) != 0 {
-		t.Fatalf("valid overrule failed or widened: HTTP %d %s", w.Code, w.Body.String())
-	}
-	w = f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
-	if w.Code != http.StatusConflict || len(auditTodos(t, f, f.rootDir)) != 1 {
-		t.Fatalf("stale page delivered again: HTTP %d %s", w.Code, w.Body.String())
-	}
+	t.Run("multi_recipient_sibling", func(t *testing.T) {
+		f := newMultiRecipientDecisionRecordFixture(t, buildAnswerCLI(t))
+		ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+		hasRecord := func(e thread.Entry) bool { return e.ID == f.opener }
+		if !slices.ContainsFunc(auditEntries(t, f, ownerRoot, "asker"), hasRecord) ||
+			!slices.ContainsFunc(auditEntries(t, f, f.rootDir, "asker"), hasRecord) {
+			t.Fatal("fixture did not share the exact decision with the same-named sibling")
+		}
+		w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+		if w.Code != 200 || len(auditTodos(t, f, f.rootDir)) != 1 || len(auditTodos(t, f, ownerRoot)) != 0 {
+			t.Fatalf("valid overrule failed or widened: HTTP %d %s", w.Code, w.Body.String())
+		}
+		w = f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+		if w.Code != http.StatusConflict || len(auditTodos(t, f, f.rootDir)) != 1 {
+			t.Fatalf("stale page delivered again: HTTP %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("peer_project", func(t *testing.T) {
+		f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+		owner := filepath.Join(filepath.Dir(f.rootDir), "owner")
+		peer := filepath.Join(f.projectDir, "peer", ".agent-mail", "owner")
+		f.run("send", "--root", owner, "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Unrelated local asker mail")
+		original := func(e thread.Entry) bool {
+			return e.ID == f.opener && e.From == "asker" && e.ReplyProject == "peer-probe"
+		}
+		if !slices.ContainsFunc(auditEntries(t, f, owner, "user"), original) || !slices.ContainsFunc(auditEntries(t, f, peer, "asker"), original) || slices.ContainsFunc(auditEntries(t, f, owner, "asker"), original) {
+			t.Fatal("peer decision must be isolated from local same-named agent")
+		}
+		w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+		if w.Code != http.StatusOK || len(auditTodos(t, f, peer)) != 1 || len(auditTodos(t, f, owner)) != 0 {
+			t.Fatalf("decider's canonical peer route not used: HTTP %d %s", w.Code, w.Body.String())
+		}
+	})
 }
 
 // Regression from the post-merge audit 1713_receipt_belongs_to_exact_answer,
