@@ -312,19 +312,19 @@ func TestUnpricedSeatReadsNotPricedWithTokens(t *testing.T) {
 	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mapping := usage.Mapping{{Harness: usage.Pi, ID: sid}: {Session: "s1", Handle: "amit"}}
+	mapping := usage.Mapping{{Harness: usage.Pi, ID: sid}: {Session: "s1", Handle: "worker"}}
 	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Pi: {home}}}, now, []string{"/work/demo"}, mapping)
 	m := WithUsage(Model{
 		GeneratedAt: now,
-		Roster:      []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "amit", ValidHandle: true}}}}},
+		Roster:      []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 
 	var txt strings.Builder
 	writeUsage(&txt, m)
-	if !strings.Contains(txt.String(), "  by seat, 7 d: amit not priced (1.0M tokens)\n") {
+	if !strings.Contains(txt.String(), "  by seat, 7 d: worker not priced (1.0M tokens)\n") {
 		t.Errorf("text cost block missing unpriced seat with tokens:\n%s", txt.String())
 	}
-	if strings.Contains(txt.String(), "amit $0.00") {
+	if strings.Contains(txt.String(), "worker $0.00") {
 		t.Errorf("text cost block priced unpriced seat at $0.00:\n%s", txt.String())
 	}
 	page := buildCostPage(m.Usage, now)
@@ -338,10 +338,16 @@ func TestUnpricedSeatReadsNotPricedWithTokens(t *testing.T) {
 // conversation carries session_file.
 func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	defaultPiHome := t.TempDir()
-	amitHome := t.TempDir()
+	defaultPiHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamedHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	const sid = "019a165a-0000-7000-8000-0000000000aa"
-	dir := filepath.Join(amitHome, "agent", "sessions", "--work-demo--")
+	dir := filepath.Join(renamedHome, "agent", "sessions", "--work-demo--")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +357,7 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 	if err := os.WriteFile(sessionFile, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	convs := []Conversation{{Session: "s1", Handle: "amit", Provider: usage.Pi, ID: sid, State: "ready", Source: "pi-bridge", SessionFile: sessionFile}}
+	convs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: sid, State: "ready", Source: "pi-bridge", SessionFile: sessionFile}}
 	mapping := UsageMapping(convs)
 	rep := usage.Read(usage.Config{
 		Homes:        map[string][]string{usage.Pi: {defaultPiHome}},
@@ -360,11 +366,11 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 	m := WithUsage(Model{
 		GeneratedAt:   now,
 		Conversations: convs,
-		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "amit", ValidHandle: true}}}}},
+		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 	page := buildCostPage(m.Usage, now)
-	if len(page.Seats) != 1 || page.Seats[0].Name != "amit" || page.Seats[0].Cost != "$1.25 provider-billed" {
-		t.Fatalf("Cost seats = %+v, want amit $1.25 provider-billed", page.Seats)
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "$1.25 provider-billed" {
+		t.Fatalf("Cost seats = %+v, want worker $1.25 provider-billed", page.Seats)
 	}
 }
 

@@ -52,6 +52,9 @@ const (
 // maxLine bounds one transcript line; a longer one is skipped and counted.
 const maxLine = 16 << 20
 
+// maxRecordedSessionFileBytes bounds a seat-recorded session_file path.
+const maxRecordedSessionFileBytes = 4096
+
 // Config says which homes to read and how much a run may spend.
 type Config struct {
 	// Homes lists, per harness, the home directories to read; each home is
@@ -223,10 +226,24 @@ type budget struct {
 
 func (b *budget) spent() bool { return b.bytes <= 0 || !b.clock().Before(b.deadline) }
 
-// file is one session file in the read span.
+// file is one session file in the read span. For a seat-recorded session file,
+// opened holds the already-validated file descriptor so the reader never
+// reopens the path.
 type file struct {
-	path  string
-	mtime time.Time
+	path   string
+	mtime  time.Time
+	opened *os.File
+}
+
+// openFile returns fl's pre-opened descriptor when present, otherwise opens
+// fl.path. Callers always close the returned file.
+func openFile(fl *file) (*os.File, error) {
+	if fl.opened != nil {
+		f := fl.opened
+		fl.opened = nil
+		return f, nil
+	}
+	return os.Open(fl.path)
 }
 
 // listShare is the part of the wall budget listing may spend: listing
@@ -259,6 +276,16 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		notes         []string
 	}
 	var homes []home
+	defer func() {
+		for i := range homes {
+			for j := range homes[i].files {
+				if homes[i].files[j].opened != nil {
+					_ = homes[i].files[j].opened.Close()
+					homes[i].files[j].opened = nil
+				}
+			}
+		}
+	}()
 	for _, harness := range []string{Claude, Codex, Pi} {
 		for _, h := range cfg.Homes[harness] {
 			homes = append(homes, home{harness: harness, path: h, first: projectFirst(harness, h, roots)})
@@ -305,7 +332,7 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 			target = len(homes) - 1
 		}
 		for _, p := range recorded {
-			info, reason := validateRecordedSessionFile(p)
+			f, info, reason := openRecordedSessionFile(p)
 			if reason != "" {
 				note := "recorded session_file skipped (" + reason + ")"
 				if !slices.Contains(homes[target].notes, note) {
@@ -313,16 +340,13 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 				}
 				continue
 			}
-			clean := filepath.Clean(p)
-			if seenPath[clean] || sameFileIn(info, existing) {
+			if seenPath[p] || sameFileIn(info, existing) || info.ModTime().Before(since) {
+				_ = f.Close()
 				continue
 			}
-			seenPath[clean] = true
+			seenPath[p] = true
 			existing = append(existing, info)
-			if info.ModTime().Before(since) {
-				continue
-			}
-			homes[target].files = append(homes[target].files, file{path: clean, mtime: info.ModTime()})
+			homes[target].files = append(homes[target].files, file{path: p, mtime: info.ModTime(), opened: f})
 		}
 	}
 	// Homes with fewer files read first, so the budget a small home leaves
@@ -473,43 +497,67 @@ func fileIDs(harness string, files []file) []string {
 	return out
 }
 
-// validateRecordedSessionFile verifies a seat-recorded session_file fail-closed:
-// absolute path, .jsonl suffix, regular file (not symlink) owned by the current
-// user, inside a real directory owned by the current user.
-func validateRecordedSessionFile(p string) (os.FileInfo, string) {
+// openRecordedSessionFile verifies a seat-recorded session_file fail-closed and
+// opens it once with no-follow and non-blocking flags: bounded length, clean
+// absolute .jsonl path with no symlink anywhere in its resolved form, opened
+// descriptor fstat'd as a regular file owned by the current user inside a
+// non-symlink directory owned by the current user.
+func openRecordedSessionFile(p string) (*os.File, os.FileInfo, string) {
+	if len(p) > maxRecordedSessionFileBytes {
+		return nil, nil, "path exceeds 4096 bytes"
+	}
 	if !filepath.IsAbs(p) {
-		return nil, "not an absolute path"
+		return nil, nil, "not an absolute path"
+	}
+	if filepath.Clean(p) != p {
+		return nil, nil, "path is not clean"
 	}
 	if !strings.HasSuffix(p, ".jsonl") {
-		return nil, "not a .jsonl file"
+		return nil, nil, "not a .jsonl file"
 	}
-	info, err := os.Lstat(p)
+	f, reason := openRecordedNoFollow(p)
+	if reason != "" {
+		return nil, nil, reason
+	}
+	fail := func(why string) (*os.File, os.FileInfo, string) {
+		_ = f.Close()
+		return nil, nil, why
+	}
+	info, err := f.Stat()
 	if err != nil {
-		return nil, "unreadable"
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, "symlink"
+		return fail("unreadable")
 	}
 	if !info.Mode().IsRegular() {
-		return nil, "not a regular file"
+		return fail("not a regular file")
 	}
 	if !ownedByCurrentUser(info) {
-		return nil, "not owned by user"
+		return fail("not owned by user")
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return fail("unreadable")
+	}
+	if resolved != p {
+		return fail("symlink in path")
 	}
 	dirInfo, err := os.Lstat(filepath.Dir(p))
 	if err != nil {
-		return nil, "directory unreadable"
+		return fail("directory unreadable")
 	}
 	if dirInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, "directory is a symlink"
+		return fail("directory is a symlink")
 	}
 	if !dirInfo.IsDir() {
-		return nil, "parent is not a directory"
+		return fail("parent is not a directory")
 	}
 	if !ownedByCurrentUser(dirInfo) {
-		return nil, "directory not owned by user"
+		return fail("directory not owned by user")
 	}
-	return info, ""
+	linfo, err := os.Lstat(p)
+	if err != nil || !os.SameFile(info, linfo) {
+		return fail("file changed during check")
+	}
+	return f, info, ""
 }
 
 func sameFileIn(info os.FileInfo, list []os.FileInfo) bool {

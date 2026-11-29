@@ -177,19 +177,27 @@ func clearTurnDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookI
 		return true
 	})
 	if err == nil && startupLaunch != nil {
-		publishCodexLaunchThread(in.SessionID, startupLaunch)
+		publishCodexLaunchThread(in.ownIdentity, in.SessionID, in.AgentID, in.AgentType, startupLaunch)
 	}
 	return err
 }
 
-// publishCodexLaunchThread publishes thread as the seat's live Codex thread
-// once per launch. Callers must only pass a thread from a hook whose process
-// carried its own authenticated AM_* identity (never an adopted thread record).
-// When proof is non-nil (Startup release), it proves the hook runs under that
-// launch; otherwise (coop hook codex-prompt), it proves the hook runs under
-// the seat's current recorded Codex exec launch.
-func publishCodexLaunchThread(thread string, proof *launch.HolderIdentity) {
-	if !codexidentity.ValidThread(thread) {
+// hasOwnHookIdentity reports whether the hook process carried its own AM_ROOT
+// and AM_ME in its environment before any thread record adoption.
+func hasOwnHookIdentity() bool {
+	return strings.TrimSpace(os.Getenv(envRoot)) != "" && strings.TrimSpace(os.Getenv(envMe)) != ""
+}
+
+// publishCodexLaunchThread keeps the seat's Codex thread record pointing at
+// the launch's live main thread. Both the Startup-release seam and the
+// codex-prompt seam call this one function: it publishes only when ownIdentity
+// is true (the hook carried its own authenticated AM_* identity, never an
+// identity adopted from a thread record), refuses child/subagent threads (which
+// carry agent_id or agent_type in Codex's UserPromptSubmit input), skips when
+// the seat already points at thread, and proves the hook runs under the seat's
+// launch (proof for Startup release, or the recorded Codex exec launch).
+func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType string, proof *launch.HolderIdentity) {
+	if !ownIdentity || agentID != "" || agentType != "" || !codexidentity.ValidThread(thread) {
 		return
 	}
 	id, err := validateRecordedIdentity(launch.IdentityFromEnv(os.Environ()), "this Codex seat's")

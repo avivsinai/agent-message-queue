@@ -460,7 +460,41 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatalf("repeat codex-prompt published again: %d -> %d bindings", len(bindingsBefore), len(bindingsAfter))
 	}
 
-	// 4. Unauthenticated env (missing AM_ROOT_ID) refuses to publish.
+	// 4. Child/subagent thread (agent_id set) must never repoint the seat's main thread.
+	const threadChild = "019a165a-5f6d-7270-bb60-671490b46ea4"
+	inChild := `{"session_id":"` + threadChild + `","agent_id":"sub-1","prompt":"child work"}`
+	if err := runCoopPromptCodex(strings.NewReader(inChild), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("after child thread prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
+	}
+
+	// 5. Adopted identity at the Startup seam must never publish (even when
+	// the process descends from marker.Launch and adopts a thread record).
+	const threadAdopted = "019a165a-5f6d-7270-bb60-671490b46ea5"
+	if err := os.WriteFile(marker, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range identityEnvKeys {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	if err := runWakeDialog([]string{"--harness", "codex", "close"}, strings.NewReader(`{"session_id":"`+threadPrompt+`","hook_event_name":"UserPromptSubmit"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("adopted identity released Startup marker: %v", err)
+	}
+	publishCodexLaunchThread(false, threadAdopted, "", "", &self)
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("adopted identity at Startup seam published: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
+	}
+
+	// 6. Unauthenticated env (missing AM_ROOT_ID) refuses to publish.
+	for k, v := range id.Env() {
+		t.Setenv(k, v)
+	}
 	t.Setenv(envRootID, "")
 	if err := runCoopPromptCodex(strings.NewReader(inRefused), &buf); err != nil {
 		t.Fatal(err)

@@ -3,7 +3,6 @@ package usage
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"time"
 )
 
@@ -77,13 +76,13 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		}
 		return s
 	}
-	for _, fl := range files {
+	for i := range files {
 		if b.spent() {
 			break
 		}
 		// A file that cannot be opened or identified stays unread, so the
 		// totals say "at least".
-		f, err := os.Open(fl.path)
+		f, err := openFile(&files[i])
 		if err != nil {
 			continue
 		}

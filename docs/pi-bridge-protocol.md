@@ -297,7 +297,8 @@ record without it writes version 1, which has no runs. The activity version is
 separate from `bridge_revision`, which names the request rules. `gate: true`
 (revision 6) says that the extension asks the person at pi's terminal before
 a granted task's tool calls; it is absent when the extension cannot (see
-[Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell: true` (revision 7) says that the extension serves the wake doorbell exchange
+[Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell:
+true` (revision 7) says that the extension serves the wake doorbell exchange
 (below); the wake still checks `surface`, the owner process and the
 generation itself before it asks. `session_file` (revision 8, optional) is the
 absolute path pi's session manager reports for the current session's `.jsonl`

@@ -41,9 +41,10 @@ type wakeDialogHookInput struct {
 	ToolUseID      string `json:"tool_use_id"`
 	TranscriptPath string `json:"transcript_path"`
 	Cwd            string `json:"cwd"`
-	// AgentID names the subagent a Claude Code hook fires in; it is absent
-	// on the main thread.
+	// AgentID and AgentType name the subagent a Claude Code or Codex hook
+	// fires in; both are absent on the main thread.
 	AgentID             string `json:"agent_id"`
+	AgentType           string `json:"agent_type"`
 	AgentTranscriptPath string `json:"agent_transcript_path"`
 	// Source is why a SessionStart fired: startup, resume, clear, compact
 	// or fork.
@@ -371,9 +372,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	if !open && inputErr != nil {
 		return nil
 	}
-	_, ownRoot := os.LookupEnv(envRoot)
-	_, ownMe := os.LookupEnv(envMe)
-	in.ownIdentity = ownRoot && ownMe
+	in.ownIdentity = hasOwnHookIdentity()
 	if codex && adoptCodexHookIdentity(in.SessionID) != nil {
 		return nil
 	}

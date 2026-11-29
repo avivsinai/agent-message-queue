@@ -175,6 +175,10 @@ func (b bridgeDir) publishCancel(ref string, now time.Time) error {
 // contract allows.
 const maxEventText = 256 * 1024
 
+// MaxSessionFileBytes bounds the length of session_file read from
+// bridge.liveness before it is stored or printed; longer paths are dropped.
+const MaxSessionFileBytes = 4096
+
 // livenessRecord is the bridge.liveness JSON shape (the doorbell shape plus
 // the bridge protocol tag; protocol: protocol string).
 type livenessRecord struct {
@@ -414,7 +418,11 @@ func (b bridgeDir) liveness(now time.Time) livenessState {
 	if !rec.Live || rec.PID <= 0 {
 		return livenessState{age: age, reason: "malformed"}
 	}
-	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: rec.SessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
+	sessionFile := rec.SessionFile
+	if len(sessionFile) > MaxSessionFileBytes {
+		sessionFile = ""
+	}
+	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: sessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, gate: rec.Gate, doorbell: rec.Doorbell}
 }
 
 // sessionAsks is whether the live bridge asks the person at the terminal

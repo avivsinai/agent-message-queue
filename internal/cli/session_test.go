@@ -382,7 +382,7 @@ func TestPiLiveBridgeNamesSeatConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "3b3d8b96-c4e1-4179-8039-66951ada578c"
-	const sessionFile = "/tmp/amit/agent/sessions/demo/2026-11-28T00-00-00Z_3b3d8b96-c4e1-4179-8039-66951ada578c.jsonl"
+	const sessionFile = "/scratch/renamed-pi/agent/sessions/demo/2026-11-28T00-00-00Z_3b3d8b96-c4e1-4179-8039-66951ada578c.jsonl"
 	now := time.Now().UTC()
 	record := fmt.Sprintf(`{"protocol":%q,"live":true,"at":%q,"pid":%d,"surface":"rpc","session_generation":"gen-1","bridge_revision":8,"session_id":%q,"session_file":%q}`,
 		pi.ProtocolV1, now.Format(time.RFC3339Nano), os.Getpid(), id, sessionFile)
@@ -397,6 +397,22 @@ func TestPiLiveBridgeNamesSeatConversation(t *testing.T) {
 	want := []sessionConversation{{Handle: "alice", Provider: launch.PiProvider, ID: id, State: conversationReady, Source: "pi-bridge", SessionFile: sessionFile}}
 	if !reflect.DeepEqual(out, want) {
 		t.Fatalf("conversations = %#v, want %#v", out, want)
+	}
+
+	// Over-length session_file (>4096 bytes) is dropped before printing.
+	tooLong := "/scratch/" + strings.Repeat("a", pi.MaxSessionFileBytes) + ".jsonl"
+	longRecord := fmt.Sprintf(`{"protocol":%q,"live":true,"at":%q,"pid":%d,"surface":"rpc","session_generation":"gen-1","bridge_revision":8,"session_id":%q,"session_file":%q}`,
+		pi.ProtocolV1, now.Format(time.RFC3339Nano), os.Getpid(), id, tooLong)
+	if err := os.WriteFile(path, []byte(longRecord), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
+	out = (conversationSources{now: now}).forSession(root, []string{"alice"})
+	wantDropped := []sessionConversation{{Handle: "alice", Provider: launch.PiProvider, ID: id, State: conversationReady, Source: "pi-bridge"}}
+	if !reflect.DeepEqual(out, wantDropped) {
+		t.Fatalf("over-length session_file conversations = %#v, want %#v", out, wantDropped)
 	}
 }
 

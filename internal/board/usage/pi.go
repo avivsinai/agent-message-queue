@@ -56,11 +56,12 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 	sessions := map[string]*Session{}
 	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}}
 	var unknown string
-	for _, fl := range files {
+	for i := range files {
 		if b.spent() {
 			break
 		}
-		f, err := os.Open(fl.path)
+		fl := &files[i]
+		f, err := openFile(fl)
 		if err != nil {
 			continue // unread: the totals say "at least"
 		}

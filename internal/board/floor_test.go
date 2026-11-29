@@ -268,11 +268,11 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 	// account of that provider rather than stopping at the first.
 	piTwoHomesListed := &UsageView{Accounts: []AccountUsage{
 		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}},
-		{Key: "pi:~/.amit", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}},
+		{Key: "pi:~/.other-pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}},
 	}}
 	piTwoHomesSecondPartial := &UsageView{Accounts: []AccountUsage{
 		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}},
-		{Key: "pi:~/.amit", Harness: usage.Pi, Listed: true, ListedIDs: []string{}, Unlisted: true},
+		{Key: "pi:~/.other-pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}, Unlisted: true},
 	}}
 	noListing := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}
 	for _, tc := range []struct {

@@ -82,22 +82,20 @@ func runCoopPromptCodex(stdin io.Reader, w io.Writer) error {
 	var in struct {
 		SessionID string `json:"session_id"`
 		Prompt    string `json:"prompt"`
+		AgentID   string `json:"agent_id"`
+		AgentType string `json:"agent_type"`
 	}
 	// Input the receiver cannot read whole, a prompt cut by the bound among
 	// it, names no chat and no prompt to speak for.
 	if json.NewDecoder(io.LimitReader(stdin, coopPromptInputLimit)).Decode(&in) != nil {
 		return nil
 	}
-	_, ownRoot := os.LookupEnv(envRoot)
-	_, ownMe := os.LookupEnv(envMe)
-	ownIdentity := ownRoot && ownMe
+	ownIdentity := hasOwnHookIdentity()
 	root, me, session, err := coopHookIdentity(in.SessionID)
 	if err != nil {
 		return nil
 	}
-	if ownIdentity {
-		publishCodexLaunchThread(in.SessionID, nil)
-	}
+	publishCodexLaunchThread(ownIdentity, in.SessionID, in.AgentID, in.AgentType, nil)
 	writeCoopPromptFor(w, in.Prompt, root, me, session)
 	return nil
 }
