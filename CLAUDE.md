@@ -219,9 +219,9 @@ regression test fails on pre-fix code before shipping.
 - Queue directories are mode `0700`, files `0600`; handle/ID validation blocks
   path traversal.
 - `send` and `reply` warn on unregistered handles (handles not in a base or
-  session roster and with no identity record); `--strict` makes that and
-  unreadable/corrupt config an error, and other commands refuse handles missing
-  from `config.json`.
+  session roster and with no identity record). With `--strict`, `send` and
+  `reply` turn unregistered handles and unreadable/corrupt config into errors,
+  and other commands refuse handles missing from `config.json`.
 - External injector executable plus ordered fixed args form its saved identity;
   message-derived payloads are sanitized.
 - Preserve uncertain ownership or filesystem state; never add a force path that
