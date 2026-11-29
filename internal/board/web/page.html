@@ -21,6 +21,7 @@
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="page-age"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
+  {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
 </header>
 <div class="workspace">
 <nav class="navigation" aria-label="Board views">
@@ -146,32 +147,7 @@
 <section class="view view-floor" id="view-floor" data-view="floor" aria-labelledby="heading-floor">
   <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description">{{.Summary}}</p>{{if .Counts}}<p class="floor-counts">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
-  <div class="flow-notes">
-  {{template "coverage" .Coverage}}
-  <details class="stage-rules"><summary>How states are decided</summary><div class="detail-content">
-    <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
-    <ol class="state-rules">
-      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; any open prompt reads this way at once. dialog_wait is not a Floor threshold: it is when the prompt becomes a blocking Inbox item and a check problem.</li>
-      <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
-      <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
-      <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record shows work inside the liveness window. Presence, sent mail, and read mail show attendance, never work; a live wake refreshes presence itself.</li>
-      <li class="station-off"><span class="station-word"><span class="station-glyph" aria-hidden="true">–</span> Off</span>: no wake is live, and no fact of any kind — usage, sent mail, read mail — is inside the liveness window.</li>
-      <li class="station-not_measured"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Not measured</span>: the board has no usage record for the seat, and names why; sent or read mail still shows what the seat has done.</li>
-      <li class="station-quiet"><span class="station-word"><span class="station-glyph" aria-hidden="true">○</span> Quiet</span>: the seat is measured, and its newest usage record is older than the liveness window.</li>
-      <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
-      <li class="station-may_wait_on_prompt"><span class="station-word"><span class="station-glyph" aria-hidden="true">◇</span> May wait on a prompt</span>: an older prompt marker was never proven closed. A may, not a fact: it does not block, and it replaces the states that say the seat reads nothing — Off, Not measured, Quiet, Unknown.</li>
-    </ol>
-    <p>A seat whose harness writes no prompt marker, and a Claude Code or Codex seat with the dialog guard off, is never reported as clear: the board does not claim what it did not measure.</p>
-    <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
-  </div></details>
-  {{if .Dormant}}<details class="stage-rules dormant"><summary>{{.Dormant}}</summary><div class="detail-content"><p>Dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul></div></details>{{end}}
-  {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
-  {{if .Roster}}<details class="context-block" id="floor-agents"><summary>Wake and presence observations</summary>{{range .Roster}}{{template "crew" .}}{{end}}
-  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
-  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
-  </details>{{end}}
-  {{if .QuietRoster}}<details class="context-block quiet-sessions"><summary>{{.QuietTitle}}</summary>{{range .QuietRoster}}{{template "crew" .}}{{end}}</details>{{end}}
-  </div>
+  {{if .Problems}}<ul class="floor-problems">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}</li>{{end}}</ul>{{else if .ProblemsNote}}<p class="floor-problems-note">{{.ProblemsNote}}</p>{{else}}<p class="floor-no-problems">No problems.</p>{{end}}
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
   <section class="floor-session" aria-labelledby="floor-{{.Name}}">
     <h2 class="floor-session-head" id="floor-{{.Name}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
@@ -206,7 +182,37 @@
     </li>{{end}}
     </ul>
   </section>
-  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant. The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
+  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant.{{if .Dormant}} {{.Dormant}}.{{end}} The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
+  <div class="flow-notes">
+  <details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary><div class="detail-content">
+    <h3>Coverage gaps</h3>
+    {{template "coverage-body" .Coverage}}
+    <h3>How states are decided</h3>
+    <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
+    <ol class="state-rules">
+      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; any open prompt reads this way at once. dialog_wait is not a Floor threshold: it is when the prompt becomes a blocking Inbox item and a check problem.</li>
+      <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
+      <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
+      <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record shows work inside the liveness window. Presence, sent mail, and read mail show attendance, never work; a live wake refreshes presence itself.</li>
+      <li class="station-off"><span class="station-word"><span class="station-glyph" aria-hidden="true">–</span> Off</span>: no wake is live, and no fact of any kind — usage, sent mail, read mail — is inside the liveness window.</li>
+      <li class="station-not_measured"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Not measured</span>: the board has no usage record for the seat, and names why; sent or read mail still shows what the seat has done.</li>
+      <li class="station-quiet"><span class="station-word"><span class="station-glyph" aria-hidden="true">○</span> Quiet</span>: the seat is measured, and its newest usage record is older than the liveness window.</li>
+      <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
+      <li class="station-may_wait_on_prompt"><span class="station-word"><span class="station-glyph" aria-hidden="true">◇</span> May wait on a prompt</span>: an older prompt marker was never proven closed. A may, not a fact: it does not block, and it replaces the states that say the seat reads nothing — Off, Not measured, Quiet, Unknown.</li>
+    </ol>
+    <p>A seat whose harness writes no prompt marker, and a Claude Code or Codex seat with the dialog guard off, is never reported as clear: the board does not claim what it did not measure.</p>
+    <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
+    <h3>Dormant mailboxes</h3>
+    {{if .Dormant}}<p><span class="dormant-summary">{{.Dormant}}</span> — dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>None.</p>{{end}}
+    <h3>Wake and presence observations</h3>
+    {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
+    {{if .Roster}}{{range .Roster}}{{template "crew" .}}{{end}}{{else}}<p>No session has a seat with a live wake or recent presence.</p>{{end}}
+    <h3>Quiet mailboxes</h3>
+    {{if .QuietRoster}}<p>{{.QuietTitle}}: no live wake and no recent presence was observed for these sessions.</p>{{range .QuietRoster}}{{template "crew" .}}{{end}}{{else}}<p>None.</p>{{end}}
+  </div></details>
+  {{if .Limits}}<details class="context-block"><summary>Plan limits</summary>{{range .Limits}}<section class="account"><h2>{{.Account}}</h2><p>{{.Limits}}</p>{{if .Other}}<p>{{.Other}}</p>{{end}}</section>{{end}}</details>{{end}}
+  {{if .Fleet}}<details class="context-block"><summary>Fleet usage</summary><p>{{.Fleet}}</p></details>{{end}}
+  </div>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}
@@ -399,6 +405,7 @@
 {{define "share"}}{{if .}}<span class="share">{{.}}<svg class="share-bar" aria-hidden="true" focusable="false"><rect width="{{.}}" height="100%"></rect></svg></span>{{else}}<span class="muted">not counted</span>{{end}}{{end}}
 {{define "title"}}{{if .Prefix}}<span class="cc">{{.Prefix}}</span> {{end}}{{.Title}}{{end}}
 {{define "owners"}}{{range $i, $o := .}}{{if $i}}, {{end}}{{if $o.Unmapped}}<span class="sr-only">not mapped: </span>{{end}}{{$o.Name}}{{end}}{{end}}
+{{define "coverage-body"}}{{if .}}{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{else}}<p>Every source the board reads was read in full.</p>{{end}}{{end}}
 {{define "coverage"}}{{if .}}<details class="coverage"><summary><span class="coverage-word">Incomplete coverage:</span> {{range $i, $g := .}}{{if $i}}, {{end}}<span class="gap"><span class="gap-name">{{$g.Name}}</span> {{$g.Status}}</span>{{end}}</summary><div class="coverage-body">{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}<p><a href="#view-sources">Sources</a> says why.</p></div></details>{{end}}{{end}}
 {{define "crew"}}
   <section class="crew"><h2>{{.Name}}</h2>{{if .Agents}}<ul class="crew-list">{{range .Agents}}
