@@ -99,3 +99,30 @@ func TestNextQuietPassReportsAStalledSeatAtTheCurrentTime(t *testing.T) {
 		t.Fatalf("next quiet pass did not report the stalled seat: %+v", report)
 	}
 }
+
+// Peer review 2026-11-29: a quiet pass ignored a newly drained owner receipt.
+func TestAcquisitionPublishesAChangedAnswerReceipt(t *testing.T) {
+	at := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
+	input := acquisitionTestInput("/base", at)
+	acquisition := Acquisition{Input: input}
+	if !SameFacts(Snapshot{FactsDigest: FactsDigestVersion + ":" + DigestFacts(acquisition)}, acquisition) {
+		t.Fatal("fixture precondition: identical acquisition changed facts")
+	}
+	acquisition.AnswerReceipts = map[string]AnswerReceipt{"/base#question": {Asker: "lead", ReadAt: at.Add(time.Minute)}}
+	if SameFacts(Snapshot{FactsDigest: FactsDigestVersion + ":" + DigestFacts(inputAcquisition(input))}, acquisition) {
+		t.Fatal("new drained receipt stayed on the quiet equality path")
+	}
+}
+
+func inputAcquisition(input Input) Acquisition { return Acquisition{Input: input} }
+
+// Peer review 2026-11-29: reached and credit events are evidence, not the
+// periodic app-server acquisition clock that the digest leaves out.
+func TestEventLimitAsOfIsEvidence(t *testing.T) {
+	at := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
+	a := Acquisition{Input: Input{Now: at, Config: DefaultConfig()}, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{{Kind: "reached", Source: "codex", AsOf: at}}}}}}
+	b := Acquisition{Input: Input{Now: at.Add(time.Minute), Config: DefaultConfig()}, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{{Kind: "reached", Source: "codex", AsOf: at.Add(time.Minute)}}}}}}
+	if SameFacts(Snapshot{FactsDigest: FactsDigestVersion + ":" + DigestFacts(a)}, b) {
+		t.Fatal("later reached-limit event was treated as unchanged")
+	}
+}

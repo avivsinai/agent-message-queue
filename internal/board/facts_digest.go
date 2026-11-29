@@ -15,13 +15,14 @@ import (
 // Message bodies are content-addressed by evidence hash, so the digest
 // covers them through Message.EvidenceHash.
 type factsDigestInput struct {
-	Schema  string               `json:"schema"`
-	Results []factsDigestResult  `json:"results"`
-	Known   map[string]string    `json:"known"`
-	Config  Config               `json:"config"`
-	Usage   *UsageView           `json:"usage,omitempty"`
-	UsageSt string               `json:"usage_state,omitempty"`
-	Msgs    []factsDigestMessage `json:"messages"`
+	Schema         string                   `json:"schema"`
+	Results        []factsDigestResult      `json:"results"`
+	Known          map[string]string        `json:"known"`
+	Config         Config                   `json:"config"`
+	Usage          *UsageView               `json:"usage,omitempty"`
+	UsageSt        string                   `json:"usage_state,omitempty"`
+	Msgs           []factsDigestMessage     `json:"messages"`
+	AnswerReceipts map[string]AnswerReceipt `json:"answer_receipts,omitempty"`
 }
 
 type factsDigestResult struct {
@@ -49,6 +50,9 @@ func DigestFacts(a Acquisition) string {
 		Known:   a.Input.Known,
 		Usage:   a.Usage,
 		UsageSt: a.UsageState,
+		// Keys are the exact root#question identities of the observed
+		// answers. A missing or changed drained receipt is a new fact.
+		AnswerReceipts: a.AnswerReceipts,
 	}
 	input := a.Input
 	// Now is the pass projection clock. Freshness, stale and Floor deadlines
@@ -126,9 +130,12 @@ func usageFacts(view *UsageView) *UsageView {
 		a := &out.Accounts[i]
 		a.Other = usageRowsFacts(a.Other)
 		for i := range a.Limits {
-			// A periodic limit sample's AsOf is the acquisition clock, like
-			// source ObservedAt. Used, budgets and resets remain evidence.
-			a.Limits[i].AsOf = time.Time{}
+			// App-server limit samples use a periodic observation
+			// clock. Reached/balance events from native records carry
+			// evidence times and must publish when they change.
+			if a.Limits[i].Source == appServer {
+				a.Limits[i].AsOf = time.Time{}
+			}
 		}
 		a.Models = append([]ModelUsage(nil), a.Models...)
 		for i := range a.Models {
@@ -156,7 +163,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 // uses. Any change to the fact or projection leases bumps it: an older
 // generation cannot enter a new no-change algorithm with bytes it never
 // compared.
-const FactsDigestVersion = "v3"
+const FactsDigestVersion = "v4"
 
 // SameFacts reports whether a just-acquired result equals the published
 // one. Older markers stay on the always-commit compatibility branch until

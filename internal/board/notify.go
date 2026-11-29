@@ -164,6 +164,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		if !stale {
+			changed := false
 			active := map[string]bool{}
 			for _, p := range problems {
 				active[p.Incident()] = true
@@ -171,10 +172,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			for entry := range delivered {
 				if entry.Session == plan.Session && !active[entry.Incident] {
 					delete(delivered, entry)
+					changed = true
 				}
 			}
-			if err := plan.Store.writeDelivered(delivered); err != nil {
-				failures = append(failures, err)
+			if changed {
+				if err := plan.Store.writeDelivered(delivered); err != nil {
+					failures = append(failures, err)
+				}
 			}
 		}
 		return errors.Join(failures...)
