@@ -911,8 +911,11 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 	case marker.Harness == "cursor":
 		release = "the doorbell rings once Cursor's sessionStart hook runs, a prompt is submitted there, or the session ends; " + held
 	default:
-		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s",
-			marker.Harness, held)
+		name := marker.Harness
+		if name == "" {
+			name = "the harness"
+		}
+		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s", name, held)
 	}
 	// The wake measures the hold from the marker file's mtime. Use that same
 	// instant for both the opening timestamp and the elapsed time.

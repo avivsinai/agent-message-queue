@@ -551,11 +551,11 @@ type RequestGroup struct {
 	Requests  []Request
 }
 
-// recentGroups groups Recent requests by scoped addressee: groups with more
+// RecentGroups groups Recent requests by scoped addressee: groups with more
 // requests that have no direct reply from that addressee first, then by
 // name. A request with several recipients appears under each; one whose
 // recipient scope is unknown is grouped under its bare handles.
-func recentGroups(v RequestView) []RequestGroup {
+func (v RequestView) RecentGroups() []RequestGroup {
 	index := map[string]int{}
 	var out []RequestGroup
 	for _, r := range v.Recent {

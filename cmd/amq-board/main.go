@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +37,7 @@ const (
 )
 
 const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
+       amq-board (--view NAME | --task ID) [--json]
        amq-board sync [--init] [--watch] [--session NAME] [--suggestions]
        amq-board suggest --endpoint URL --model qwen3.5:4b --digest HEX [--message KEY]
        amq-board suggestions
@@ -63,6 +65,7 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board move-alias --alias ALIAS --task ID --donor-authority ALIAS|owner --generation N
            [--destination-authority ALIAS|owner] [--attachment ATTACHMENT]...
 
+Board views: ` + viewList + `.
 Views read the published project snapshot. Only sync reads sources.
 Suggestion workers examine one whole message per iteration (up to eight units),
 prefer current messages, and skip unchanged attempts. Select an exact message with
@@ -108,6 +111,21 @@ func run(args []string) int {
 	flags := flag.NewFlagSet("amq-board", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	var view, task string
+	flags.Func("view", "read one published board view", func(name string) error {
+		if !slices.Contains(viewNames, name) {
+			return fmt.Errorf("unknown view %q (choose %s)", name, viewList)
+		}
+		view = name
+		return nil
+	})
+	flags.Func("task", "read one task by exact ID or alias", func(id string) error {
+		if id == "" {
+			return errors.New("a task ID or alias is required")
+		}
+		task = id
+		return nil
+	})
 	asPaneJSON := flags.Bool("pane-json", false, "print the bounded native-pane projection as JSON")
 	asJSON := flags.Bool("json", false, "print the board model as JSON")
 	showVersion := flags.Bool("version", false, "print the version")
@@ -122,6 +140,10 @@ func run(args []string) int {
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "amq-board: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		return exitUsage
+	}
+	if (view != "" && task != "") || ((view != "" || task != "") && (*asHTML || *asPaneJSON)) {
+		fmt.Fprintln(os.Stderr, "amq-board: --view and --task each select one text or JSON result and cannot be combined with each other, --html or --pane-json")
 		return exitUsage
 	}
 	if (*asJSON && *asHTML) || (*asPaneJSON && (*asJSON || *asHTML)) {
@@ -162,6 +184,11 @@ func run(args []string) int {
 	model := state.Project(cfg.Board, time.Now(), version)
 
 	switch {
+	case view != "" || task != "":
+		if err := writeSelection(os.Stdout, model, view, task, *asJSON); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitcode.GetExitCode(err)
+		}
 	case *asPaneJSON:
 		var data []byte
 		data, err = board.PaneJSON(model)

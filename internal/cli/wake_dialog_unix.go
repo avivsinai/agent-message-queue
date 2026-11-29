@@ -127,7 +127,7 @@ type wakeDialogEvidence struct {
 }
 
 func newWakeDialogEvidence(harness string) wakeDialogEvidence {
-	return wakeDialogEvidence{harness: harness, proofs: make(map[string]*claudeDialogProof), guard: dialogGuardCache{}}
+	return wakeDialogEvidence{view: wakeOwnerHoldView, harness: harness, proofs: make(map[string]*claudeDialogProof), guard: dialogGuardCache{}}
 }
 
 func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, error) {
@@ -136,6 +136,9 @@ func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, er
 		name = e.harness
 	}
 	// The recipient's hook installation is not published by its wake.
+	if e.view == recipientHoldView && name == "" {
+		return wakeDialogUnknown, err
+	}
 	if e.view == senderHoldView {
 		switch name {
 		case harness.Claude, harness.Cursor, harness.Codex, "":
@@ -152,7 +155,7 @@ func (e *wakeDialogEvidence) unknown(raw []byte, err error) (wakeDialogState, er
 
 func (e *wakeDialogEvidence) entryState(entry wakeDialogEntry, now time.Time, read claudeTranscriptReader, retire func(host int) bool) (wakeDialogState, error) {
 	raw, info, readErr := entry.raw, entry.info, entry.readErr
-	if e.view == recipientHoldView && readErr == nil && startupDialogClosed(raw, &e.startup) {
+	if e.view != senderHoldView && readErr == nil && startupDialogClosed(raw, &e.startup) {
 		return wakeDialogClosed, nil
 	}
 	if host, gone := wakeDialogHostGone(raw); gone && retire(host) {
@@ -254,10 +257,15 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func(time.Time) wakeDialo
 		}
 		hash := sha256.New()
 		cause := wakeDialogHoldCause{marker: true, busy: true}
-		for _, entry := range entries {
+		for i, entry := range entries {
 			var marker wakeDialogMarker
 			if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil {
 				return wakeDialogHoldCause{marker: true}
+			}
+			if i == 0 && marker.Schema == 1 && wakeDialogMarkerHarness(entry.raw) == harness.Claude && marker.Event == "PermissionRequest" && marker.Host != nil {
+				cause.session, cause.host = marker.SessionID, marker.Host
+			} else if marker.Schema != 1 || marker.SessionID != cause.session || marker.Host == nil || cause.host == nil || *marker.Host != *cause.host || marker.Event != "PermissionRequest" || wakeDialogMarkerHarness(entry.raw) != harness.Claude {
+				cause.session, cause.host = "", nil
 			}
 			cause.busy = cause.busy && agyTurnMarker(marker)
 			_, _ = fmt.Fprintf(hash, "%s\x00%d\x00", entry.name, len(entry.raw))
