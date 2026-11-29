@@ -402,6 +402,6 @@ amq-keepalive install-hook                 # keepalive SessionStart hooks
 default both. In Codex, open `/hooks` once afterwards and approve the AMQ
 entries again: their command trust hash changed with the rewrite, and Codex
 runs them only in a chat opened after that approval. `amq launch` and
-`amq wake self-upgrade` never touch hooks; `amq-remote attach` only reports the
+`amq upgrade` never touch hooks; `amq-remote attach` only reports the
 repair command when the Stop hook is missing. Rewritten commands stay silent
 (exit 0, no output) when the AMQ binary is briefly missing during an upgrade.
