@@ -51,8 +51,10 @@ the owner adopts them.
 ## Capabilities and Constraints
 
 - Inbox lists what waits on the owner: each decision with its options, pros
-  and cons, the recommended option, whether it blocks work, what happens if
-  the answer comes later, and one copied answer command per option; then the
+  and cons, the recommended option with its stated reasons, whether it
+  blocks work, what happens if the answer comes later, and one copied answer
+  command per option; a closed group shows answers of the last 12 hours and
+  the asker's exact receipt evidence; then the
   owner's unread mail per session, which is never counted as a decision.
 - Flow shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open

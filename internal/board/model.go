@@ -356,7 +356,7 @@ func Build(in Input) Model {
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
 	m.SeenTasks = map[string]bool{}
-	buildInbox(&m, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
+	buildInbox(&m, nil, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
 	// Flow stages every current card, so a model built directly (tests, the
 	// acquire path) carries the same staged cards the publish path projects.
 	// The publish path strips forge items before Build and stages again in
