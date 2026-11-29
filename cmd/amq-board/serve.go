@@ -82,41 +82,46 @@ func runServe(args []string) int {
 	// snapshot is keyed on the effective generation: an unchanged board
 	// skips the full read, journal replay, message parse and evidence walk
 	// on every refresh. The probe is one base read and a tiny unmarshal.
-	cachedGeneration, cachedState := initial.Generation, initial
+	cachedGeneration := initial.Generation
+	var cachedModel board.Model
+	var cachedModelConfig board.Config
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+			generation, probeErr := store.PublishedGeneration(ctx)
+			if probeErr == nil && generation == cachedGeneration && cfg.Board == cachedModelConfig {
+				// The published bytes and the configuration are what the
+				// cached model was built from; the page serves it as is.
+				// GeneratedAt moves so the stale flag ages with the real
+				// clock; the view ages too when MarkStale runs on it.
+				cachedModel.GeneratedAt = time.Now()
+				return cachedModel
+			}
+			if probeErr != nil {
+				logf("snapshot generation not probed: %v", probeErr)
+				if errors.Is(probeErr, board.ErrProjectChanged) {
+					stop()
+				}
+			}
 			var (
 				state board.Snapshot
 				err   error
 			)
-			generation, probeErr := store.PublishedGeneration(ctx)
-			switch {
-			case probeErr == nil && generation == cachedGeneration:
-				state = cachedState
-			default:
-				if probeErr != nil {
-					logf("snapshot generation not probed: %v", probeErr)
-					if errors.Is(probeErr, board.ErrProjectChanged) {
-						stop()
-					}
+			state, err = store.ReadContext(ctx)
+			if err != nil {
+				logf("snapshot not reloaded: %v", err)
+				if errors.Is(err, board.ErrProjectChanged) {
+					stop()
 				}
-				state, err = store.ReadContext(ctx)
-				if err != nil {
-					logf("snapshot not reloaded: %v", err)
-					if errors.Is(err, board.ErrProjectChanged) {
-						stop()
-					}
-				} else {
-					cachedGeneration, cachedState = state.Generation, state
-				}
-			}
-			if err == nil {
+			} else {
+				cachedGeneration = state.Generation
 				last = state
 			}
 			model := last.Project(cfg.Board, time.Now(), version)
 			if err != nil {
 				model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
+			} else {
+				cachedModel, cachedModelConfig = model, cfg.Board
 			}
 			return model
 		},
