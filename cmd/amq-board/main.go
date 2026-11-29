@@ -477,7 +477,7 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 			if argv[0] == "amq" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
 				return nil, exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
 			}
-			return nil, message
+			return stdout.buf, message
 		}
 		return nil, fmt.Errorf("%s: %w", argv[0], err)
 	}

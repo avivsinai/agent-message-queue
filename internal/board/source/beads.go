@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -32,34 +31,23 @@ func (Beads) Discover(env board.Env) (bool, string) {
 	if _, err := env.LookPath("bd"); err != nil {
 		return false, "bd not on PATH"
 	}
-	if !hasBeadsHome(env) {
+	// bd owns database discovery: a sibling worktree and its main checkout
+	// answer the same way, and an unrelated ancestor .beads is not ours to find.
+	// Its structured no-database answer makes the unknown-directory exit distinct
+	// from a database that exists but cannot be read.
+	ctx, cancel := context.WithTimeout(context.Background(), board.SourceTimeout)
+	defer cancel()
+	raw, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "where", "--json"})
+	if err == nil {
+		return true, ""
+	}
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &answer) == nil && answer.Error == "no_beads_directory" {
 		return false, "no beads home in this project"
 	}
 	return true, ""
-}
-
-// hasBeadsHome reports whether the project has a beads home: a .beads
-// directory at the project root or any ancestor bd walks up to, or the
-// BEADS_DIR variable set. bd reads it from the process's environment through
-// env.Run; here the same lookup names the variable.
-func hasBeadsHome(env board.Env) bool {
-	if strings.TrimSpace(os.Getenv("BEADS_DIR")) != "" {
-		return true
-	}
-	dir := env.Dir
-	if env.IsDir == nil {
-		return false
-	}
-	for {
-		if env.IsDir(filepath.Join(dir, ".beads")) {
-			return true
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return false
-		}
-		dir = parent
-	}
 }
 
 // Read lists every bead, closed included, bound to the database bd reports
