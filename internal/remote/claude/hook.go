@@ -284,7 +284,7 @@ func promptHookCommand(home, bin string) string {
 	return gatedCommand(promptHookMarker, home, bin, "prompt-hook")
 }
 
-// gatedCommand is marker, a gate of shell tests, then `[ ! -x '<bin>' ] ||
+// gatedCommand is marker, a gate of shell tests, then `[ ! -e '<bin>' ] ||
 // exec '<bin>' claude <sub>`. The gate repeats what the Stop receiver reads
 // before it writes
 // (stopSessionAllowed): the binding env path, the binding file and every

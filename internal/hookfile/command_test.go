@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// Regression: agent-message-queue-rnbw. During a binary upgrade, a remote prompt hook printed
-// the shell's not-found error and exited 127. Existing tests exercise hook
-// gates and receivers, not an installed invocation with its binary absent.
+// Regression: agent-message-queue-rnbw and Codex rnbw gate P1. A missing
+// binary must be silent; an existing non-executable path must retain the
+// shell diagnostic. Existing gate tests cover neither invocation boundary.
 func TestAbsentBinaryHookCommandIsSilent(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "missing bin")
@@ -43,4 +43,20 @@ func TestAbsentBinaryHookCommandIsSilent(t *testing.T) {
 	if got := out.String(); got != "ran\n" {
 		t.Fatalf("present binary output = %q, want the receiver's output", got)
 	}
+
+	if err := os.Chmod(bin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	cmd = exec.Command("/bin/sh", "-c", GuardAbsentBinary(bin, "", "claude prompt-hook"))
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err == nil {
+		t.Fatal("a file that cannot execute was silently skipped")
+	}
+	if out.Len() == 0 {
+		t.Fatal("a file that cannot execute hid the shell diagnostic")
+	}
+
 }

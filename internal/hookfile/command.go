@@ -9,5 +9,5 @@ func ShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // Prefix and args retain the caller's invocation and result handling.
 func GuardAbsentBinary(bin, prefix, args string) string {
 	quoted := ShellQuote(bin)
-	return `[ ! -x ` + quoted + ` ] || ` + prefix + quoted + " " + args
+	return `[ ! -e ` + quoted + ` ] || ` + prefix + quoted + " " + args
 }
