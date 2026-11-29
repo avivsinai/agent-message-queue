@@ -395,6 +395,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* Floor: one station plate per agent seat. The state is a glyph and a word;
    the 6px bar and the plate tone repeat it. */
 .station-limit_reached { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--warning-bg); }
+.station-waits_on_dialog { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--selected); }
+.station-may_wait_on_prompt { --tone: var(--muted); --tone-ink: var(--muted); }
 .station-stalled { --tone: var(--error); --tone-ink: var(--error); --plate: var(--error-bg); }
 .station-working { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--surface); }
 .station-quiet { --tone: var(--ink); --tone-ink: var(--ink); --plate: var(--surface); }

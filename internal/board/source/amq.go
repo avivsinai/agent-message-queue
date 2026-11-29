@@ -336,6 +336,13 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				LastSentAgeSeconds     *float64  `json:"last_sent_age_seconds"`
 				LastReadAgeSeconds     *float64  `json:"last_read_age_seconds"`
 				Identity               *identity `json:"identity"`
+				Dialog                 *struct {
+					State      string  `json:"state"`
+					OpenedAt   string  `json:"opened_at"`
+					AgeSeconds float64 `json:"age_seconds"`
+					Harness    string  `json:"harness"`
+					What       string  `json:"what"`
+				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
 				OpenCount            int     `json:"open_count"`
@@ -385,6 +392,15 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				e.Harness = a.Identity.Harness
 			}
 			e.StartedAt = startedAt(a.Identity, observed)
+		}
+		if a.Dialog != nil {
+			entries[len(entries)-1].Dialog = &board.RosterDialog{
+				State:      a.Dialog.State,
+				OpenedAt:   a.Dialog.OpenedAt,
+				AgeSeconds: a.Dialog.AgeSeconds,
+				Harness:    a.Dialog.Harness,
+				What:       a.Dialog.What,
+			}
 		}
 	}
 	var gate *board.Gate
