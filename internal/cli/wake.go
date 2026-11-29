@@ -83,12 +83,15 @@ type wakeConfig struct {
 	dialogSource                  func(now time.Time) (wakeDialogState, error)     // reads .wake.dialog; nil = no dialog guard (direct loop tests)
 	piBridgeLivenessRead          func(now time.Time) (wakePiBridgeLiveness, bool) // reads the pi bridge heartbeat; nil = the real file read
 	piBridgeOwnerProof            func(pid int) error                              // proves the bridge pid is the wake owner process; nil = the real proof
-	piBridgeBusySince             map[string]time.Time                             // the first busy refusal per cohort, which starts the input_max_hold bound
 	piBridgeResultsSeen           map[string]bool                                  // doorbell result files the attempt ledger already recorded
 	piBridgeAttemptsProcessed     map[string]bool                                  // doorbell attempts whose decision this wake already acted on
 	piBridgeLiveStaleSince        map[string]time.Time                             // the first stale liveness read per cohort, which releases an issued ask only after it persists
 	piBridgeCadenceDone           map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
 	piBridgeLastAccepted          *wakePiBridgeAcceptedTurn                        // the latest accepted doorbell attempt: pi's turn attestation decides the busy hold
+	piBridgeEverLive              bool                                             // true once a live pi bridge was seen for this wake; stale liveness then holds by R2 instead of looking like "no bridge"
+	piBridgeHoldActive            bool                                             // true while R2 holds input for an uncertain/unanswering pi bridge
+	piBridgeHoldReason            string                                           // last logged R2 hold reason, so repeated ticks do not spam stderr
+	lastPiBridgeBypassDetail      string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write
 	commands                      *wakeCommands                                    // the owner command queue the wake types (wakecmd); nil = none
 	dialogHold                    wakeDialogState                                  // the state last held for, so each change logs once
 	dialogHoldBusy                bool                                             // the last hold was a busy harness turn, so a change of cause logs once
@@ -1042,6 +1045,7 @@ func deliverWithNotificationLedger(
 			}
 		}
 		defer func() { cfg.onNotificationAttemptStart = previousAttemptStart }()
+		cfg.lastPiBridgeBypassDetail = ""
 		deliverErr := deliverNewMessageNotification(cfg, notice, deferForInput, pending)
 		if !attempted {
 			return deliverErr
@@ -1058,6 +1062,13 @@ func deliverWithNotificationLedger(
 		detail := ""
 		if deliverErr != nil {
 			detail = deliverErr.Error()
+		}
+		if cfg.lastPiBridgeBypassDetail != "" {
+			if detail == "" {
+				detail = cfg.lastPiBridgeBypassDetail
+			} else {
+				detail = cfg.lastPiBridgeBypassDetail + "; " + detail
+			}
 		}
 		switch {
 		case deliverErr == nil, errors.Is(deliverErr, errWakeRescueSkipped):
@@ -1320,6 +1331,9 @@ func deliverNewMessageNotification(
 		return cfg.deliverAttended(notice.output, currentPending)
 	}
 	if !plan.attempt {
+		if len(currentPending) == 0 {
+			cfg.clearPiBridgeHold()
+		}
 		return nil
 	}
 	if plan.progress && cfg.inputDelivery.pending() && wakeCohortProgressed(previousCohort, pending.physical) {
@@ -1373,33 +1387,42 @@ func deliverNewMessageNotification(
 	}
 	// The pi bridge doorbell runs after the attended, native, dialog-hold and
 	// pre-attempt gates: it is one more delivery face for the same attempt
-	// decision, and it types nothing. One ask per tick: a busy refusal or a
-	// pass with no proven decision ends the ask, and the loop asks again on
-	// a later tick with a new attempt and a fresh deadline. Only an
-	// attempt the wake is authorized to fall back from (fullLine, or the
-	// bridge was not engaged at all) reaches the terminal path, whose first
-	// write for that cohort is the full fixed line (a bridge claim never
-	// sets the submit-only state).
+	// decision, and it types nothing. A live bridge is never typed into (R1);
+	// an uncertain bridge while the pi process is alive holds via the shared
+	// hold inspection (R2); only a pi seat with no bridge loaded or whose pi
+	// process has exited reaches the terminal path, always with a named reason
+	// in both the wake log and attempt ledger (R3, R4). Non-pi seats return
+	// wakePiBridgeNotApplicable and keep existing behavior untouched (R5).
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
-	if bridge.err != nil {
+	switch bridge.outcome {
+	case wakePiBridgeError:
 		return bridge.err
-	}
-	if bridge.presented {
+	case wakePiBridgePresented:
+		cfg.clearPiBridgeHold()
 		cfg.recordPiBridgePresented(cfg.wakeDoorbellNow(), currentPending, bridge.attemptID)
 		return nil
-	}
-	if bridge.busyHold || bridge.engaged {
-		// The bridge was engaged and neither presented nor authorized the
-		// fallback: no winner is proven, so type nothing this pass and ask
-		// again on a later tick.
+	case wakePiBridgeAskOpen:
 		cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
 		persistWakeDoorbellStatusBestEffort(cfg)
 		return nil
-	}
-	if bridge.fullLine && bridge.reason != "" {
-		_ = writeWakeDiagnostic(cfg, "amq wake: %s\n", bridge.reason)
+	case wakePiBridgeBusyHold:
+		cfg.clearPiBridgeHold()
+		cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
+		persistWakeDoorbellStatusBestEffort(cfg)
+		return nil
+	case wakePiBridgeUncertainHold:
+		return cfg.holdPiBridgeUncertain(notice.output, currentPending, bridge.reason, cfg.wakeDoorbellNow())
+	case wakePiBridgeTerminalAllowed:
+		cfg.clearPiBridgeHold()
+		cfg.lastPiBridgeBypassDetail = bridge.reason
+		if bridge.reason != "" {
+			_ = writeWakeDiagnostic(cfg, "amq wake: pi bridge not used (%s); using terminal doorbell\n", bridge.reason)
+		}
+	case wakePiBridgeNotApplicable:
+		// Non-pi harness or unsupported transport: unchanged.
 	}
 	forceFullLine := bridge.fullLine
+	piTerminalPath := bridge.outcome == wakePiBridgeTerminalAllowed
 	guardedReminder := reminder && cfg.guardedInputEnabled() && !cfg.inputGuard.lastOwnRead.IsZero()
 	// A harness released from its trust dialog by its trust record alone
 	// may not accept input yet, so a write then does not confirm the
@@ -1459,10 +1482,13 @@ func deliverNewMessageNotification(
 				currentPending,
 				deliveryErr,
 			)
-			if guardedReminder && wakeInputAttemptConfirmed(cfg, deliveryErr) {
+			if (guardedReminder || piTerminalPath) && wakeInputAttemptConfirmed(cfg, deliveryErr) {
 				// A guarded reminder is a second full doorbell, and a busy
 				// agent takes it as one more message. One recovers a first
 				// doorbell the editor did not take; more would only repeat it.
+				// On a pi-family seat's terminal path (no bridge or pi exited,
+				// R3), a possibly-submitted write runs once per cohort and is
+				// never repeated while the turn that may hold it runs.
 				cfg.doorbell.parkCurrentCohort()
 				persistWakeDoorbellStatusBestEffort(cfg)
 			}

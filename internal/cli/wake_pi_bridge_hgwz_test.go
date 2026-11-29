@@ -1,0 +1,337 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+)
+
+func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen string, rev int, live bool, mod time.Time) {
+	t.Helper()
+	dir := filepath.Join(root, "agents", me, "extensions", "pi-bridge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"protocol":           wakePiBridgeProtocol,
+		"live":               live,
+		"at":                 mod.UTC().Format(time.RFC3339Nano),
+		"pid":                pid,
+		"surface":            "tui",
+		"session_generation": gen,
+		"bridge_revision":    rev,
+		"doorbell":           true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bridge.liveness")
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mod, mod); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// hgwz (R1): a live pi bridge is never typed into while busy. A rev-9 bridge
+// claims and queues while busy; an older rev-7/8 bridge that refuses busy still
+// holds (never falls back to terminal typing past input_max_hold).
+func TestHgwzBusyBridgeNeverFallsBackToTerminalTyping(t *testing.T) {
+	t.Run("rev9 busy bridge claims once and holds second cohort", func(t *testing.T) {
+		h := newWakePiBridgeHarness(t)
+		h.cfg.harness = harness.Pi
+		h.cfg.piBridgeLivenessRead = nil // read real bridge.liveness from disk
+		writePiBridgeLivenessFile(t, h.root, "codex", 4242, "gen-1", 9, true, h.now)
+		h.capableBridge()
+		h.cfg.settings.inputMaxHold = 5 * time.Second
+		h.bridgeDecision = "claimed"
+		h.deliverPending()
+
+		h.deliver() // publish ask A
+		reqs := h.publishedRequests()
+		if len(reqs) != 1 {
+			t.Fatalf("published requests = %v, want 1", reqs)
+		}
+		raw, err := os.ReadFile(filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell", reqs[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var req map[string]any
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := req["bridge_revision"].(float64); int(got) != 9 {
+			t.Fatalf("request bridge_revision = %v, want 9", req["bridge_revision"])
+		}
+		h.respond() // bridge claims while busy (queues followUp)
+		h.deliver() // presented
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("claimed busy bridge typed into terminal: %q", got)
+		}
+
+		// Second cohort arrives while first is still queued; bridge refuses
+		// "doorbell already queued", wake holds quietly well past input_max_hold
+		// with zero terminal writes and no false R2 uncertain-bridge hold.
+		h.pending = wakeDoorbellTestFiles(h.t, "pending.md", "second.md")
+		h.cfg.cohortIDs = []string{"m1", "m2"}
+		h.bridgeDecision = "refused"
+		h.bridgeReason = "doorbell already queued"
+		for i := 0; i < 5; i++ {
+			h.advance(3 * time.Second)
+			writePiBridgeLivenessFile(t, h.root, "codex", 4242, "gen-1", 9, true, h.now)
+			h.deliver()
+			h.respond()
+		}
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("busy rev-9 bridge typed into terminal: %q", got)
+		}
+		if h.cfg.piBridgeHoldActive {
+			t.Fatal("healthy rev-9 queued doorbell entered an uncertain-bridge hold")
+		}
+	})
+
+	t.Run("harness other with live bridge is never typed into", func(t *testing.T) {
+		// Correction 2: a renamed pi build can run its wake with --harness other
+		// and --inject-mode paste. Recognition keys on the bridge, not --harness.
+		h := newWakePiBridgeHarness(t)
+		h.cfg.harness = harness.Other
+		h.cfg.piBridgeLivenessRead = nil
+		writePiBridgeLivenessFile(t, h.root, "codex", 4242, "gen-1", 9, true, h.now)
+		h.capableBridge()
+		h.cfg.settings.inputMaxHold = 5 * time.Second
+		h.bridgeDecision = "refused"
+		h.deliverPending()
+
+		for i := 0; i < 5; i++ {
+			writePiBridgeLivenessFile(t, h.root, "codex", 4242, "gen-1", 9, true, h.now)
+			h.deliver()
+			h.respond()
+			h.advance(3 * time.Second)
+		}
+		// Heartbeat goes stale while pi is alive: still held, zero writes.
+		h.advance(10 * time.Second)
+		h.deliver()
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("--harness other with live/stale bridge typed into terminal: %q", got)
+		}
+	})
+
+	t.Run("older bridge busy refusal holds past input_max_hold with zero writes", func(t *testing.T) {
+		h := newWakePiBridgeHarness(t)
+		h.cfg.harness = harness.Pi
+		h.cfg.piBridgeLivenessRead = nil
+		writePiBridgeLivenessFile(t, h.root, "codex", 4242, "gen-1", 8, true, h.now)
+		h.capableBridge()
+		h.cfg.settings.inputMaxHold = 5 * time.Second
+		h.bridgeDecision = "refused"
+		h.deliverPending()
+
+		for i := 0; i < 6; i++ {
+			writePiBridgeLivenessFile(t, h.root, "codex", 4242, "gen-1", 8, true, h.now)
+			h.deliver()
+			h.respond()
+			h.advance(3 * time.Second)
+		}
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("live bridge busy refusal fell back to terminal typing: %q", got)
+		}
+	})
+}
+
+// hgwz (R2, F3): when bridge state becomes uncertain while the pi process is
+// alive (stale heartbeat, missing owner proof, or withdrawn ask), the wake
+// holds with zero terminal writes and exposes the hold through inspectWakeHolds
+// (senders past the bound, wake check, and desktop notice).
+func TestHgwzUncertainBridgeWithLivePiHoldsAndNamesHold(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.cfg.me = "pi"
+	if err := fsq.EnsureAgentDirs(h.root, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runInit([]string{"--root", h.root, "--agents", "alice,pi"}); err != nil {
+		t.Fatal(err)
+	}
+	h.capableBridge()
+	h.bridgeDecision = "claimed"
+	h.cfg.settings.heldNotice = true
+	var notices []string
+	h.cfg.desktopNotify = func(_, body string) error {
+		notices = append(notices, body)
+		return nil
+	}
+
+	// First establish a live bridge for this seat on disk, with a real unread
+	// message in inbox/new, then let the heartbeat go stale while pi is alive (F3).
+	h.cfg.piBridgeLivenessRead = nil
+	writePiBridgeLivenessFile(t, h.root, "pi", 4242, "gen-1", 9, true, h.now)
+	msgPath := filepath.Join(fsq.AgentInboxNew(h.root, "pi"), "m1.md")
+	if err := os.WriteFile(msgPath, []byte("unread mail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(msgPath, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	h.deliverPending()
+	h.deliver() // publishes ask -> bridge was live
+	// Heartbeat ages past wakePiBridgeHeartbeatMaxAge (5s) while pi stays alive.
+	h.advance(3 * time.Second)
+	h.deliver() // deadline expires -> withdrawn while pi alive -> R2 hold
+	h.advance(5 * time.Second)
+	h.deliver() // next tick: no pending ask, stale heartbeat, pi still alive -> STILL R2 hold (F3!)
+
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("F3 regression: uncertain bridge with live pi typed into terminal: %q", got)
+	}
+
+	// Live wake lock so inspectWakeHolds derives the hold purely from on-disk
+	// state (bridge.liveness, doorbell/*, inbox/new, .wake.lock) with no extra file.
+	writeWakeLockForTest(t, h.root, "pi", wakeLock{
+		PID:          4242,
+		TTY:          "/dev/ttys005",
+		Started:      h.now.UTC().Format(time.RFC3339),
+		ProcessStart: "12345",
+		BootID:       "11111111-1111-1111-1111-111111111111",
+		Executable:   "amq",
+		WakeMode:     wakeInjectModePaste,
+		Generation:   "pi-gen",
+	})
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{
+			PID:        pid,
+			Running:    true,
+			StartToken: "12345",
+			BootID:     "11111111-1111-1111-1111-111111111111",
+			Executable: "amq",
+		}
+	})
+
+	// inspectWakeHolds (the one hold inspection of PR 1699) must name the hold
+	// for wake check and for senders past the 10m bound.
+	later := h.now.Add(12 * time.Minute)
+	insp := inspectWakeHolds(h.root, "pi", later, recipientHoldView)
+	if insp.delivery == nil {
+		t.Fatal("inspectWakeHolds returned nil delivery hold for uncertain pi bridge")
+	}
+	const wantCause = "the pi bridge does not answer; mail waits until its turn ends or the seat restarts"
+	if !strings.Contains(insp.delivery.Cause, wantCause) {
+		t.Fatalf("delivery hold cause = %q, want %q", insp.delivery.Cause, wantCause)
+	}
+	if !strings.Contains(insp.delivery.Remedy, "amq drain --me pi --for-turn") {
+		t.Fatalf("delivery hold remedy = %q, want amq drain --me pi --for-turn", insp.delivery.Remedy)
+	}
+	_, senderWarn := inspectWakeHolds(h.root, "pi", later, senderHoldView).senderText("pi")
+	if !strings.Contains(senderWarn, wantCause) {
+		t.Fatalf("sender warning past bound = %q, want %q", senderWarn, wantCause)
+	}
+	if len(notices) == 0 || !strings.Contains(notices[0], wantCause) {
+		t.Fatalf("desktop notices = %q, want cause %q", notices, wantCause)
+	}
+
+	// Verify amq wake check --json exposes the same delivery_hold (derived
+	// against real time.Now() with bridge.liveness stale in the past).
+	stale := time.Now().Add(-12 * time.Minute)
+	writePiBridgeLivenessFile(t, h.root, "pi", 4242, "gen-1", 9, true, stale)
+	if err := os.Chtimes(msgPath, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	checkOut, err := captureStdout(t, func() error {
+		return runWakeCheck([]string{"--root", h.root, "--me", "pi", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check struct {
+		Hold struct {
+			Kind   string `json:"kind"`
+			Cause  string `json:"cause"`
+			Remedy string `json:"remedy"`
+		} `json:"delivery_hold"`
+	}
+	if err := json.Unmarshal([]byte(checkOut), &check); err != nil {
+		t.Fatal(err)
+	}
+	if check.Hold.Kind != "pi_bridge" || !strings.Contains(check.Hold.Cause, wantCause) || !strings.Contains(check.Hold.Remedy, "amq drain --me pi --for-turn") {
+		t.Fatalf("wake check delivery_hold = %+v", check.Hold)
+	}
+
+	// Once inbox drains (inbox/new becomes empty), the derived R2 hold clears
+	// automatically with no separate state file to clean up.
+	if err := os.Remove(msgPath); err != nil {
+		t.Fatal(err)
+	}
+	h.deliverEmpty()
+	if insp := inspectWakeHolds(h.root, "pi", time.Now(), recipientHoldView); insp.delivery != nil {
+		t.Fatalf("hold did not clear after inbox emptied: %+v", insp.delivery)
+	}
+
+	// Owner proof failure while bridge is fresh must also hold with zero writes.
+	h2 := newWakePiBridgeHarness(t)
+	h2.cfg.harness = harness.Pi
+	h2.capableBridge()
+	h2.proofErr = errors.New("owner proof missing")
+	h2.deliverPending()
+	h2.deliver()
+	if got := h2.typedChunks(); len(got) != 0 {
+		t.Fatalf("missing owner proof typed into terminal: %q", got)
+	}
+}
+
+// hgwz (R3, F2): on a pi-family seat with no bridge loaded, the terminal path
+// writes text + Enter ONCE per cohort and never repeats the same unread cohort
+// while the turn that may hold it runs.
+func TestHgwzPiTerminalPathWritesOncePerCohortWithReason(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.cfg.retryUntil = wakeRetryUntilDrained // default drained ladder!
+	h.live = nil                             // no bridge loaded
+
+	h.deliverPending()
+	stderr := captureWakeStderr(t, func() {
+		pending := wakePendingMessages{eligible: h.pendingFiles(), physical: h.pendingFiles()}
+		if err := deliverWithNotificationLedger(h.cfg, h.cfg.cohortIDs, peerWakeNotification("waiting mail"), false, pending); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !h.fullLineTyped() {
+		t.Fatalf("no-bridge pi seat did not write full doorbell + submit: %q", h.typedChunks())
+	}
+	if !strings.Contains(stderr, "no_bridge") {
+		t.Fatalf("wake log missing bridge-bypass reason: %q", stderr)
+	}
+
+	// Verify attempt ledger carries the bypass reason (R4).
+	details := h.ledgerDetailsFor("m1")
+	foundDetail := false
+	for _, d := range details {
+		if strings.Contains(d, "branch=no_bridge") &&
+			strings.Contains(d, "heartbeat_age=") &&
+			strings.Contains(d, "owner_proof=") {
+			foundDetail = true
+			break
+		}
+	}
+	if !foundDetail {
+		t.Fatalf("attempt ledger missing pi-bridge bypass detail (branch/heartbeat_age/owner_proof): %q", details)
+	}
+
+	// F2 regression: advance across retry intervals with the same cohort still
+	// unread — MUST NOT type a second time.
+	for _, step := range []time.Duration{6 * time.Second, 15 * time.Second, 30 * time.Second, 2 * time.Minute} {
+		h.advance(step)
+		h.deliver()
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("F2 regression: pi terminal path repeated same cohort: %q", got)
+	}
+}
