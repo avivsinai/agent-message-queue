@@ -137,6 +137,56 @@ of its agent. ACP facts are from agentclientprotocol.com.
 | Session-switch epoch triggers | A host start mints a new `session_generation` | delivered | `Host.startBridge` |
 | Local draft access (must not submit) | n/a: the host has no editor | n/a | - |
 
+
+### 3.5 Wake compatibility
+
+#### Claude Code wake seams
+
+These wake-specific pins supplement the session adapter register above.
+Operational marker and fail-closed rules remain in [Wake operations](wake-operations.md).
+
+| Surface | Supported releases and evidence | AMQ use |
+| --- | --- | --- |
+| Co-op wait hook | Desktop-app sessions: `2.1.321` and later. Opted-in terminal sessions: `2.1.330` and later. Live proof covers macOS; terminal behavior on Linux and earlier versions is unverified. The desktop wait hook supports the chat on the supported releases. | The hook is the doorbell of a joined session with no typed wake. `claude -p` runs no waiter. |
+| Native wake socket | Fresh managed launches on macOS: `2.1.311` and later. | The opt-in `claude-native` injector uses the same session record and native dialog hooks; it never reads native auth keys. |
+| Wake dialog hook event coverage | The installer runs bounded `claude --version` from `PATH`. It installs `PostToolUseFailure` on `2.1.119` and later; before `2.1.101`, an unknown hook event made Claude ignore the settings file. It installs `SubagentStop` on `2.0.42` and later, the first release whose input names `agent_id`, per the Claude Code changelog. | An unreadable version omits these optional events. Doctor reports missing entries only for supported releases. |
+
+#### Claude identity compatibility
+
+`amq coop join` for a Claude desktop chat has observed its chat id preserved
+across `/clear` in the desktop app. The rest of that handle-continuity path, on
+Claude Code 2.1.321 outside the app, is not live proof of the desktop app's
+whole chain. A chat bound by AMQ 0.141.0 has no handle after an upgrade because
+that release bound the Claude session id; join again. `claude -p` runs no
+waiter, so its doorbell requires the normal wake or a manual drain.
+
+#### Codex wake wait-hook support
+
+The co-op wait hook needs Codex 0.148 or newer. An older Codex skips an async
+hook with a warning. These hooks require owner approval and a chat opened
+after that approval; they are unrelated to the remote `turn/start` admission
+rows above.
+
+#### Codex wake launch compatibility
+
+The wake launch adapter rules out startup screens instead of allowing a raw
+doorbell to accept them. Each unknown or unproven condition creates a
+`Startup` marker, released only by the matching launch's dialog hook; its
+operational invariants are in [Wake operations](wake-operations.md#startup-prompts).
+
+| Surface | Evidence and supported releases | Wake launch contract |
+| --- | --- | --- |
+| Update prompt cache | Verified on `0.145.0`, `0.161.0`, `0.163.0` and `0.164.0`: `$CODEX_HOME/version.json`, checked less than 19 hours ago, whose `latest_version` is not newer than installed, or is the dismissed version, rules out the screen. | On `0.145.0`, `0.161.0` and `0.163.0`, only this cache proof rules out the screen. Missing or unreadable cache gets the marker. |
+| Update prompt probe | `config/read` for the launch directory returns effective `check_for_update_on_startup` exactly `false`; `configRequirements/read` returns no requirements, or no `checkForUpdateOnStartup` true. The probe runs only on releases that review hooks (`0.164.0` and later). | An absent or true value, error, timeout or unreadable reply gets the marker. Coop exec does not edit `config.toml`. Daemon and own-app-server probe contexts use their actual configuration layers. |
+| Native hook review | `0.164.0` and later reviews new or changed hooks after directory trust, recording `hooks.state` separately from `[projects]`. Unknown and newer releases fail closed. | `hooks/list`, asked on the backend the TUI uses, lists every hook trusted or managed, or none. Managed seats use their daemon; other seats use a stdio `codex app-server` with their home, directory and full `-c`, `--enable`, `--disable` sequence. A `--profile` seat cannot prove it. |
+| Directory identity for probes | The physical working directory with symlinks resolved; a `-C` directory is resolved against it to its real path unless below a non-top-level symlink, which keeps its spelling. | A timeout (5 seconds), unreadable reply, untrusted/modified/missing/unknown hook state, unresolvable directory or unknown backend keeps the marker. The output stays out of AMQ diagnostics. |
+| Resume/fork directory | At `rust-v0.164.0`, `tui/src/session_resume.rs:35-43,84-141`: a `tui.resume_cwd` unset mode can ask when thread and launch directories differ. `-C`/`--cd` selects current. `tui/src/daemon_startup.rs:89-113`: any other `-c` takes a recorded daemon TUI off the daemon. | `config/read` includes the full launch option sequence and merges system, user and trusted-project layers. A proven unset mode becomes `-c tui.resume_cwd="current"` for an own-app-server seat, or `-C <launch directory>` for a daemon seat. `session`, unreadable mode, `--profile` and unclassifiable arguments keep the marker. |
+| Non-TTY TUI | At `rust-v0.164.0`, `cli/src/main.rs`: with `TERM=dumb`, prompt-free modes are `exec`, `e`, `review`, `login`, `logout`, `mcp`, `plugin`, `app-server`, `remote-control`, `app`, `completion`, `update`, `doctor`, `sandbox`, `debug`, `execpolicy`, `apply`, `a`, `queue`, `archive`, `delete`, `unarchive`, `migrate-rollouts`, `migrate-nfs-db`, `responses-api-proxy`, `stdio-to-uds`, `exec-server`, `features`, `tcp-tunnel`. Help and version also run; only the bare TUI, `agents`, `resume` and `fork` reach the interactive TUI, while `cloud` runs its own. | An interactive TUI prompt in this environment gets a usage refusal; it never receives a doorbell. Unclassified `-i`/`--image` also refuses. |
+
+A `codex app-server` refuses `--profile`; `-c profile=<name>` selects a legacy
+`[profiles]` table, not the profile file of `--profile`. No hook trust record
+can release a Codex startup marker, because it is shared between terminals.
+
 ## 4. Measured adapter constraints
 
 These observations constrain the adapters and remain part of the compatibility
