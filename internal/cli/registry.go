@@ -113,6 +113,7 @@ func init() {
 				{Name: "install-hooks", Summary: "Install the co-op Claude Code hooks for participating sessions"},
 				{Name: "uninstall-hooks", Summary: "Remove the co-op Claude Code hooks"},
 				{Name: "hook", Summary: "Claude Code hook receiver: print the co-op preamble"},
+				{Name: "parent-start", Summary: "Print the direct parent process start token"},
 			},
 		},
 		{

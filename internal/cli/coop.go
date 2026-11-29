@@ -39,6 +39,8 @@ func runCoop(args []string) error {
 		return runCoopNamedInject(args[1:])
 	case "hook":
 		return runCoopHook(args[1:])
+	case "parent-start":
+		return runCoopParentStart(args[1:])
 	case "join":
 		return runCoopJoin(args[1:])
 	case "leave":
@@ -50,6 +52,34 @@ func runCoop(args []string) error {
 	default:
 		return formatUnknownSubcommand("coop", args[0])
 	}
+}
+
+func runCoopParentStart(args []string) error {
+	fs := flag.NewFlagSet("coop parent-start", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Output the token as a JSON string")
+	usage := usageWithFlags(fs, "amq coop parent-start [--json]",
+		"Print the start token of the process that invoked AMQ directly.")
+	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return UsageError("coop parent-start takes no positional arguments")
+	}
+	pid := os.Getppid()
+	if pid <= 1 {
+		return fmt.Errorf("parent process unavailable")
+	}
+	parent, err := launch.HolderOf(pid)
+	if err != nil {
+		return err
+	}
+	if os.Getppid() != pid {
+		return fmt.Errorf("parent process changed")
+	}
+	if *asJSON {
+		return writeJSON(os.Stdout, parent.ProcessStart)
+	}
+	return writeStdoutLine(parent.ProcessStart)
 }
 
 func runCoopInit(args []string) error {
