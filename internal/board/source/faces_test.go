@@ -272,11 +272,11 @@ func TestPullRequestAuthorIsAContributorOnEveryFace(t *testing.T) {
 		}
 		r0["pullRequests"] = map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
 			map[string]any{"number": 34, "title": "Outsider standalone", "body": "standalone PR with no bead",
-				"url": "https://github.com/octo-org/demo/pull/34",
+				"url":       "https://github.com/octo-org/demo/pull/34",
 				"createdAt": "2026-10-20T09:00:00Z", "updatedAt": "2026-10-22T09:00:00Z",
 				"author": map[string]any{"login": "octo-outsider"}, "reviewDecision": nil},
 			map[string]any{"number": 35, "title": "Viewer standalone", "body": "standalone PR by the viewer",
-				"url": "https://github.com/octo-org/demo/pull/35",
+				"url":       "https://github.com/octo-org/demo/pull/35",
 				"createdAt": "2026-10-20T09:00:00Z", "updatedAt": "2026-10-22T09:00:00Z",
 				"author": map[string]any{"login": "octo-owner"}, "reviewDecision": nil},
 		}}
