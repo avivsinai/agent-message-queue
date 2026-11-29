@@ -130,6 +130,9 @@ A record (a message with `decided`) may carry `undo`: one line saying how
 the decision is reversed, which the board prints as `To undo: <undo>`. A
 question may not carry `undo`, and a record may not carry `if_later`.
 
+Preview: the members of `context.decision` and `context.task_ref` can
+change in a minor release.
+
 A reader released before these fields shipped behaves differently, and
 this is what it does: 0.173.0 and 0.174.0 refuse the whole decision
 object when it holds a field they do not know, so they show a plain
