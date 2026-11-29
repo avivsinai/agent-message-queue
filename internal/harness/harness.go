@@ -39,11 +39,13 @@ const Doorbell = ": AMQ doorbell run amq drain --for-turn then act on actionable
 // Transcripts and queued prompts can still hold it.
 const LegacyDoorbell = ": AMQ doorbell run amq drain --include-body then act on it"
 
-// fallbackDoorbell is the notice an older wake loop types when it cannot
-// inject (internal/cli's emitScanFallback). The text lives there; it is
-// matched here by its stable wording, where the transcript readers already
-// import this package.
-const fallbackDoorbell = "AMQ messages may be pending; run amq drain --include-body"
+// FallbackDoorbell is the notice an older wake loop types when it cannot
+// inject (internal/cli's emitScanFallback types it through the same
+// emit path as a doorbell).
+const FallbackDoorbell = "AMQ messages may be pending; run amq drain --include-body"
+
+// fallbackDoorbell is the matcher-local spelling.
+const fallbackDoorbell = FallbackDoorbell
 
 // IsDoorbell reports whether text, without surrounding space, is a doorbell.
 func IsDoorbell(text string) bool {
@@ -56,17 +58,6 @@ func IsDoorbell(text string) bool {
 func StartsWithDoorbell(text string) bool {
 	text = strings.TrimSpace(text)
 	return strings.HasPrefix(text, Doorbell) || strings.HasPrefix(text, LegacyDoorbell)
-}
-
-// IsWakePrompt reports whether text is a line the wake types: a doorbell,
-// or the scan-fallback notice an older loop emits when it cannot inject.
-// Both start a turn the mail alert started, so the usage reader classes
-// both as doorbell prompts.
-func IsWakePrompt(text string) bool {
-	if IsDoorbell(text) {
-		return true
-	}
-	return strings.TrimSpace(text) == fallbackDoorbell
 }
 
 // wakePrefixes are the lines a wake types, longest first. A prompt starts
@@ -142,6 +133,12 @@ func unwrapDelivery(text string) string {
 func startsWakeLine(s string) bool {
 	for _, p := range wakePrefixes {
 		if strings.HasPrefix(s, p) {
+			// The fallback notice is a wake line only as its own
+			// sentence: a longer text that opens with it is the
+			// person's, who quoted the notice and went on.
+			if p == fallbackDoorbell && len(s) > len(p) && s[len(p)] != '\n' {
+				continue
+			}
 			return true
 		}
 	}
@@ -166,14 +163,11 @@ func WakeTurnClass(text string) string {
 	if startsWakeLine(t) {
 		return Doorbell
 	}
-	for _, line := range strings.Split(t, "\n") {
-		if startsWakeLine(strings.TrimSpace(line)) {
-			return Doorbell
-		}
-	}
 	// A Stop-hook delivery keeps the wake's line after a quoted key's
 	// colon ("<key>": : AMQ doorbell ...): the hook's prose opens the
-	// line, the wake's line follows it.
+	// line, the wake's line follows it. A prompt that only QUOTES the
+	// wake's line later in its own text is still the person's; only this
+	// delivery shape looks past the start of the text.
 	for _, p := range wakePrefixes {
 		if strings.Contains(t, `": `+p) {
 			return Doorbell
@@ -191,18 +185,29 @@ func WakeTurnClass(text string) string {
 		// A slash command a person typed.
 		return Owner
 	}
-	if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "Caveat:") {
-		// Codex's environment context rows open with "#"; Claude Code's
-		// command caveats with "Caveat:". The harness wrote both.
+	if strings.HasPrefix(t, "Caveat:") {
+		// Claude Code's command caveats: the harness wrote them.
 		return Other
+	}
+	if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "<environment_context>") {
+		// Codex's own injected rows are known fixed texts: the AGENTS
+		// instructions row and the environment context row. Any other
+		// "#" text is a person's Markdown heading: owner.
+		for _, open := range codexInjected {
+			if strings.HasPrefix(t, open) {
+				return Other
+			}
+		}
 	}
 	return Owner
 }
 
-// WakeDoorbell reports whether text starts a turn the mail alert started.
-// It is WakeTurnClass's doorbell answer, for callers that ask only that.
-func WakeDoorbell(text string) bool {
-	return WakeTurnClass(text) == Doorbell
+// codexInjected are the fixed openings of the rows Codex's CLI writes
+// itself. A "#" or "<environment_context>" row that matches none is a
+// typed prompt.
+var codexInjected = []string{
+	"# AGENTS.md instructions for ",
+	"<environment_context>",
 }
 
 // ClaudeRewakeRingExit is the wait hook's ring result. The installed hook

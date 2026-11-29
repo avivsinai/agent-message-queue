@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -778,7 +779,7 @@ func (l *wakeLoop) attemptNotification() error {
 
 func (l *wakeLoop) emitScanFallback() error {
 	if err := emitWakeAttention(&l.cfg, wakePayload{
-		text:       "AMQ messages may be pending; run amq drain --include-body",
+		text:       harness.FallbackDoorbell,
 		provenance: wakePayloadSystemFixed,
 	}); err != nil {
 		return err

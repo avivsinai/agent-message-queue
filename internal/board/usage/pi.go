@@ -82,6 +82,7 @@ func notePiPrompt(raw []byte, since time.Time, sessionID string, sessions map[st
 // (images, tool output) is not a turn-starting row.
 func piPromptClass(content json.RawMessage) (promptClass, bool) {
 	var text string
+	image := false
 	var str string
 	if json.Unmarshal(content, &str) == nil {
 		text = str
@@ -94,13 +95,28 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 			return "", false
 		}
 		for _, b := range blocks {
+			if b.Type == "image" {
+				image = true
+				continue
+			}
 			if b.Type != "text" {
 				return "", false
 			}
 			text += b.Text
 		}
 	}
-	return harnessClass(text)
+	if text == "" && !image {
+		return "", false
+	}
+	class, ok := harnessClass(text)
+	if !ok {
+		return "", false
+	}
+	// An image-only row carries no text to class; a person attached it.
+	if class == promptOther && text == "" && image {
+		return promptOwner, true
+	}
+	return class, true
 }
 
 const piNoLimits = "limit unknown (pi records no plan limits)"

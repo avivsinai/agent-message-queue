@@ -68,7 +68,9 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		codexToken("2026-10-22T10:20:00.000Z", 200),
 		codexUser(doorbellAt, doorbell),
 		codexToken("2026-10-22T10:35:00.000Z", 300),
-		// Not a prompt: the CLI's environment context row.
+		// Not a prompt: the CLI's injected AGENTS row (a "#" row that
+		// opens with its fixed text is the harness's, any other "#" row
+		// is a person's Markdown heading).
 		codexUser("2026-10-22T09:01:00.000Z", "# AGENTS.md instructions for /work/demo"),
 	)
 
@@ -151,13 +153,13 @@ func TestWakePromptMatcherTakesOnlyTheWakeLine(t *testing.T) {
 		"the doorbell run amq drain --for-turn then act on actionable mail",
 	}
 	for _, s := range yes {
-		if !harness.IsWakePrompt(s) {
-			t.Errorf("IsWakePrompt(%q) = false, want true", s)
+		if c := harness.WakeTurnClass(s); c != harness.Doorbell {
+			t.Errorf("WakeTurnClass(%q) = %q, want doorbell", s, c)
 		}
 	}
 	for _, s := range no {
-		if harness.IsWakePrompt(s) {
-			t.Errorf("IsWakePrompt(%q) = true, want false", s)
+		if c := harness.WakeTurnClass(s); c == harness.Doorbell {
+			t.Errorf("WakeTurnClass(%q) = doorbell, want not a doorbell", s)
 		}
 	}
 }
@@ -236,6 +238,10 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 		// A caveat row: other.
 		u("2026-10-22T11:30:00.000Z", jq("Caveat: the messages below were generated")),
 		a("2026-10-22T11:31:00.000Z", "m9"),
+		// A prompt that QUOTES the wake's line mid-text is the
+		// person's: the matcher looks only at the start of the text.
+		u("2026-10-22T11:40:00.000Z", jq("please look at this\n"+legacy+"\nthanks")),
+		a("2026-10-22T11:41:00.000Z", "m10"),
 	)
 	rep := Read(Config{Homes: map[string][]string{Claude: {home}}, Prices: shipped}, testNow, demoRoots, nil)
 	s := rep.Accounts[0].Sessions[0]
@@ -243,15 +249,17 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 	if tr == nil {
 		t.Fatal("no turns from a transcript with typed rows")
 	}
-	// owner: plain, image, bold-tag, slash command; doorbell: wrapped,
-	// queued, stop-hook, plain; other: task notice, caveat.
-	if tr.Owner.Turns != 4 || tr.Doorbell.Turns != 4 || tr.OtherTurns != 2 {
-		t.Fatalf("owner/doorbell/other = %d/%d/%d, want 4/4/2", tr.Owner.Turns, tr.Doorbell.Turns, tr.OtherTurns)
+	// owner: plain, image, bold-tag, slash command, quoted wake line;
+	// doorbell: wrapped, queued, stop-hook, plain; other: task notice,
+	// caveat.
+	if tr.Owner.Turns != 5 || tr.Doorbell.Turns != 4 || tr.OtherTurns != 2 {
+		t.Fatalf("owner/doorbell/other = %d/%d/%d, want 5/4/2", tr.Owner.Turns, tr.Doorbell.Turns, tr.OtherTurns)
 	}
 
 	codexHome := t.TempDir()
 	cu := func(at, text string) string {
-		return `{"timestamp":"` + at + `","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}`
+		tb, _ := json.Marshal(text)
+		return `{"timestamp":"` + at + `","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":` + string(tb) + `}]}}`
 	}
 	writeFile(t, codexHome+"/sessions/2026/10/22/rollout-2026-10-22T09-00-00-cccccccc-0000-4000-8000-000000000003.jsonl",
 		`{"timestamp":"2026-10-22T09:00:00.000Z","type":"session_meta","payload":{"id":"cccccccc-0000-4000-8000-000000000003","cwd":"/work/demo","cli_version":"0.163.0","source":"cli"}}`,
@@ -259,16 +267,22 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 		cu("2026-10-22T10:10:00.000Z", db+"\n\nqueued extra"),
 		cu("2026-10-22T11:00:00.000Z", "# AGENTS.md instructions for /work/demo"),
 		cu("2026-10-22T11:10:00.000Z", db),
+		// A person's Markdown heading: owner.
+		cu("2026-10-22T11:20:00.000Z", "# my heading\nplease do x"),
+		// An image-only row: the person's, owner.
+		`{"timestamp":"2026-10-22T11:30:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"see"},{"type":"input_image","image_url":"x"}]}}`,
+		`{"timestamp":"2026-10-22T11:40:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_image","image_url":"x"}]}}`,
 	)
 	rep = Read(Config{Homes: map[string][]string{Codex: {codexHome}}, Prices: shipped}, testNow, demoRoots, nil)
 	s = rep.Accounts[0].Sessions[0]
 	if tr = s.Turns(testNow.Add(-span)); tr == nil {
 		t.Fatal("no codex turns")
 	}
-	// owner: plain + queued-with-extra (the wake line opens it);
-	// doorbell: plain; other: the "#" environment row.
-	if tr.Owner.Turns != 1 || tr.Doorbell.Turns != 1 || tr.OtherTurns != 1 {
-		t.Fatalf("codex owner/doorbell/other = %d/%d/%d, want 1/1/1", tr.Owner.Turns, tr.Doorbell.Turns, tr.OtherTurns)
+	// owner: plain, queued-with-extra (the wake line opens it), the
+	// "#" heading, the image-only row; doorbell: queued, plain;
+	// other: the AGENTS row.
+	if tr.Owner.Turns != 4 || tr.Doorbell.Turns != 2 || tr.OtherTurns != 1 {
+		t.Fatalf("codex owner/doorbell/other = %d/%d/%d, want 4/2/1", tr.Owner.Turns, tr.Doorbell.Turns, tr.OtherTurns)
 	}
 
 	piHome := t.TempDir()
@@ -281,7 +295,8 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 		pu(firstAt, `"plain string owner"`),
 		// A text block row carrying the wake's line with text joined.
 		pu("2026-10-22T10:10:00.000Z", `[{"type":"text","text":"`+db+`\n\nqueued"}]`),
-		// An image row starts no counted figure: no text, no typed row.
+		// An image-only row is the person's too: a prompt that starts
+		// a turn, counted in owner.
 		pu("2026-10-22T11:00:00.000Z", `[{"type":"image"}]`),
 	)
 	rep = Read(Config{Homes: map[string][]string{Pi: {piHome}}, Prices: shipped}, testNow, demoRoots, nil)
@@ -289,7 +304,9 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 	if tr = s.Turns(testNow.Add(-span)); tr == nil {
 		t.Fatal("no pi turns")
 	}
-	if tr.Owner.Turns != 1 || tr.Doorbell.Turns != 1 {
-		t.Fatalf("pi owner/doorbell = %d/%d, want 1/1", tr.Owner.Turns, tr.Doorbell.Turns)
+	// owner: the plain string and the image-only row; doorbell: the
+	// queued wake line.
+	if tr.Owner.Turns != 2 || tr.Doorbell.Turns != 1 {
+		t.Fatalf("pi owner/doorbell = %d/%d, want 2/1", tr.Owner.Turns, tr.Doorbell.Turns)
 	}
 }

@@ -109,13 +109,13 @@ type event struct {
 // promptClass says who typed a turn's opening prompt. Empty is not a
 // prompt event. doorbell and owner carry the two TurnClass columns; other
 // is a turn-starting row no person typed and the wake did not send, which
-// no column counts.
+// no column counts. The values are the class names themselves.
 type promptClass string
 
 const (
-	promptOwner    promptClass = promptClass(harness.Owner)
-	promptDoorbell promptClass = promptClass(harness.Doorbell)
-	promptOther    promptClass = promptClass(harness.Other)
+	promptOwner    promptClass = "owner"
+	promptDoorbell promptClass = "doorbell"
+	promptOther    promptClass = "other"
 )
 
 // prompt is one turn-starting row of a session: its time, who typed it,

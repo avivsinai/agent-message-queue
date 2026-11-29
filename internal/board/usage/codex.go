@@ -9,7 +9,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // codexMeta is the rollout's session_meta: the thread id, its working
@@ -106,15 +105,25 @@ func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[str
 		return
 	}
 	var text string
+	image := false
 	for _, c := range l.Payload.Content {
-		if c.Type != "input_text" {
+		switch c.Type {
+		case "input_text":
+			text += c.Text
+		case "input_image":
+			image = true
+		default:
 			return
 		}
-		text += c.Text
 	}
-	class := promptClass(harness.WakeTurnClass(text))
-	if class == promptOther && text == "" {
+	if text == "" && !image {
 		return
+	}
+	class, _ := harnessClass(text)
+	if text == "" {
+		// An image-only row is the person's attachment: a turn-opening
+		// prompt, counted in owner.
+		class = promptOwner
 	}
 	s := threads[thread]
 	if s == nil {
