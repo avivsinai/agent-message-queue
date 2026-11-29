@@ -473,6 +473,26 @@ func TestFloorKeepsNotifierHandleThatOwnsWork(t *testing.T) {
 	}
 }
 
+// The terminal board showed every overdue owner question as permission to take a default.
+func TestOverdueOwnerQuestionNamesTheSendersAction(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ruling bool
+		want   string
+	}{
+		{"plain question", false, "reads the thread and follows up"},
+		{"ruling", true, "takes the stated default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ask := Ask{Key: "q", Kind: "question", Ruling: tc.ruling, Human: true, ReplyBy: requestNow.Add(-time.Hour)}
+			problems, err := Check(Model{PublishedAt: requestNow, Asks: []Ask{ask}}, DefaultConfig(), requestNow)
+			if err != nil || len(problems) != 1 || problems[0].Kind != ProblemReplyOverdue || !strings.Contains(problems[0].Text, tc.want) {
+				t.Fatalf("overdue action = %+v, %v", problems, err)
+			}
+		})
+	}
+}
+
 // Review round two of the prompt-wait check: both marker states past
 // dialog_wait report, an unconfirmed one as a may; the incident key is the
 // marker's own opened_at, so one prompt syncs once across snapshots whose

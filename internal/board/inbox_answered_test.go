@@ -40,6 +40,13 @@ func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	if err := WriteText(&text, m); err != nil {
 		t.Fatal(err)
 	}
+	if out := text.String(); !strings.Contains(out, "Answered · 1 in the last 12h") || strings.Contains(out, "Take the second option") {
+		t.Fatalf("default text did not summarize the answered question:\n%s", out)
+	}
+	text.Reset()
+	if err := WriteViewText(&text, m, "inbox"); err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"Answered · last 12h", "Take the second option", "read by lead at 2026-11-01T11:00:00Z"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("text lacks %q:\n%s", want, text.String())

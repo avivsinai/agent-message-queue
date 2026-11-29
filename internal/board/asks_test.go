@@ -32,11 +32,19 @@ func askSnapshot(n int, body string) Snapshot {
 	return s
 }
 
-func renderFaces(t *testing.T, m Model) (string, string) {
+func renderFaces(t *testing.T, m Model, views ...string) (string, string) {
 	t.Helper()
 	var text, page strings.Builder
-	if err := WriteText(&text, m); err != nil {
-		t.Fatal(err)
+	if len(views) == 0 {
+		if err := WriteText(&text, m); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		for _, view := range views {
+			if err := WriteViewText(&text, m, view); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
@@ -59,8 +67,12 @@ func TestRequestThatNamesABeadShowsOnItsTask(t *testing.T) {
 	if related := cards[0].Related; len(related) != 1 || related[0].Ref.ID != "/work#msg-0000" {
 		t.Fatalf("card related = %+v, want the one ask", related)
 	}
-	text, page := renderFaces(t, m)
-	for face, out := range map[string]string{"text": text, "html": page} {
+	text, page := renderFaces(t, m, "requests")
+	var card strings.Builder
+	if err := WriteCardText(&card, m, cards[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	for face, out := range map[string]string{"text": card.String(), "html": page} {
 		if !strings.Contains(out, "1 request names this task") || !strings.Contains(out, "amq thread --id p2p/alpha__user") {
 			t.Errorf("%s card lacks the request count or its thread command", face)
 		}
@@ -90,7 +102,7 @@ func TestDefaultViewsStayBoundedWithoutMessageBodies(t *testing.T) {
 		if strings.Contains(out, sentinel) {
 			t.Errorf("%s view carries a message body", face)
 		}
-		if !strings.Contains(out, "amq-board --json") {
+		if !strings.Contains(out, "--json") {
 			t.Errorf("%s view does not point to --json", face)
 		}
 	}
