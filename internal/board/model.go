@@ -409,6 +409,10 @@ func amqRoutes(amqCtx *AMQContext) (map[string]string, map[string]bool) {
 	sessionPaths := map[string]string{}
 	peers := map[string]bool{}
 	if amqCtx != nil {
+		// The empty key is the base root, not an absent session.
+		if amqCtx.BaseRoot != "" {
+			sessionPaths[""] = amqCtx.BaseRoot
+		}
 		for _, s := range amqCtx.Sessions {
 			sessionPaths[s.Name] = s.Path
 		}
