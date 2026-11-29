@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
-	"testing"
 	"io"
+	"testing"
 )
 
 // Bead agent-message-queue-8m79. On main the three lifecycle commands
