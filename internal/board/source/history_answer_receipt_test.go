@@ -22,7 +22,7 @@ func TestHistoryReadsTheAnswerReceiptFromTheAskerMailbox(t *testing.T) {
 	if result.Status != board.StatusOK {
 		t.Fatalf("history is degraded: %s", result.Detail)
 	}
-	got := receipts["ask"]
+	got := receipts["/base#ask"]
 	if got.Asker != "asker" || got.ReadAt.Format(time.RFC3339Nano) != "2026-11-29T09:10:00Z" {
 		t.Fatalf("receipt = %+v, want asker and its drained time", got)
 	}

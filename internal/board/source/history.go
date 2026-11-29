@@ -251,7 +251,7 @@ func readAnswerReceipts(ctx context.Context, env board.Env, messages []board.Mes
 		if !ok || question.Kind != "question" || !slices.Contains(question.To, "user") {
 			continue
 		}
-		questionID := question.ID
+		questionKey := question.Key
 		messageID := message.ID
 		found := false
 		for _, copy := range message.Copies {
@@ -280,7 +280,7 @@ func readAnswerReceipts(ctx context.Context, env board.Env, messages []board.Mes
 				if r.Owed || r.MsgID != messageID || r.Sender != message.From || r.Consumer != message.To[0] || r.Stage != "drained" || err != nil {
 					continue
 				}
-				out[questionID] = board.AnswerReceipt{Asker: r.Consumer, ReadAt: readAt}
+				out[questionKey] = board.AnswerReceipt{Asker: r.Consumer, ReadAt: readAt}
 				found = true
 				break
 			}

@@ -98,8 +98,8 @@ type Snapshot struct {
 	Aliases    map[string]string  `json:"aliases"`
 	Messages   map[string]Message `json:"messages"`
 	// AnswerReceipts holds observed drained receipts of recent owner
-	// answers. The receipt time is a fact; the display window is computed
-	// when the snapshot is projected.
+	// answers, keyed by the snapshot key of the original question. The
+	// receipt time is a fact; the display window is computed at projection.
 	AnswerReceipts  map[string]AnswerReceipt `json:"answer_receipts,omitempty"`
 	Dismissed       map[string]bool          `json:"dismissed"`
 	ActionCancelled map[string]bool          `json:"action_cancelled"`
