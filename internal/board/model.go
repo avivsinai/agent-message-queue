@@ -81,6 +81,9 @@ type Model struct {
 	// context.task_ref, matched by exact equality; the Inbox fold and the
 	// decision_without_options rule share it.
 	SeenTasks map[string]bool `json:"-"`
+	// AnsweredDoors holds the task references an answered one-way question
+	// named; the door_without_go rule drops exactly these.
+	AnsweredDoors map[string]bool `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Requests are the recorded request messages with their observations
@@ -203,6 +206,35 @@ type Card struct {
 	// current is set for a task that is not cancelled and still reported,
 	// so recent finished work can reach Flow from History.
 	current bool
+}
+
+// Door values a card can carry, as words; the labels live on the bead and
+// in format.Decision.
+const (
+	DoorOneWay = "one-way"
+	DoorTwoWay = "two-way"
+)
+
+// cardBeadConvention reads the bead minimum off the card's authority
+// bead (the first item that carries the convention facts). Nil when no
+// bead of the card reads the convention.
+func cardBeadConvention(c Card) *BeadCards {
+	for _, it := range c.Items {
+		if it.BeadCards != nil {
+			return it.BeadCards
+		}
+	}
+	return nil
+}
+
+// cardDoor reads the door label off the card's authority bead; empty when
+// the card has no convention facts. One-way rides the card as a mark on
+// every face, and the floor check watches its go.
+func cardDoor(c Card) string {
+	if bc := cardBeadConvention(c); bc != nil {
+		return bc.Door
+	}
+	return ""
 }
 
 // EpicRef names one epic: its bead id, title, and how many of its child
@@ -459,8 +491,15 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 }
 
 // cardSummary is the one sentence of the first item that carries summary
-// prose; items are in authority order.
+// prose; items are in authority order. A bead's own "In plain words:"
+// sentence wins over the generic cut: it is the line the owner wrote for
+// the card.
 func cardSummary(items []Item) string {
+	for _, it := range items {
+		if it.BeadCards != nil && it.BeadCards.PlainLine != "" {
+			return it.BeadCards.PlainLine
+		}
+	}
 	for _, it := range items {
 		for _, e := range it.Evidence {
 			if e.Field == FieldSummary {
