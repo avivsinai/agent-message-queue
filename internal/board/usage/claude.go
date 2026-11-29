@@ -87,7 +87,25 @@ const claudeRelayOff = "limit unknown (status line relay off)"
 // then drops.
 var claudeUserKey = []byte(`"type":"user"`)
 
+// claudeToolResultKey marks a tool_result row without a decode. Inside a
+// JSON string every quote is escaped, so the raw bytes can appear only as
+// structural JSON: a row carrying them is a tool result, whatever its
+// other fields say. The bulk of a transcript's user rows carry tool
+// results, often megabytes each; decoding them only to drop them was the
+// scan's largest avoidable cost.
+var claudeToolResultKey = []byte(`"tool_use_id"`)
+
 var claudeKeys = append(append([][]byte{}, claudeUsageKeys...), claudeUserKey)
+
+// claudeScanKeys adds the tool-result marker to the scan gate: a user row
+// holding it is skipped by the byte check in the scan callback before any
+// decode, so scan must not drop it for lacking a kept key.
+var claudeScanKeys = append(append([][]byte{}, claudeKeys...), claudeToolResultKey)
+
+// claudeAssistantKey gates the spend pass: only assistant rows carry the
+// fields the decode keeps, and most remaining scan lines are user rows
+// already dropped by the checks above.
+var claudeAssistantKey = []byte(`"type":"assistant"`)
 
 // noteClaudePrompt reads one user row: a typed prompt of the session, or
 // one of the rows Claude Code writes itself, which are not prompts. The
@@ -207,9 +225,12 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			continue
 		}
 		verified := true
-		done := scan(f, seekWindow(f, info.Size(), since, b), claudeKeys, b, &acct.Skipped, func(raw []byte) bool {
-			if bytes.Contains(raw, claudeUserKey) {
+		done := scan(f, seekWindow(f, info.Size(), since, b), claudeScanKeys, b, &acct.Skipped, func(raw []byte) bool {
+			if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
 				noteClaudePrompt(raw, since, session, &verified, &unknown)
+				return true
+			}
+			if !bytes.Contains(raw, claudeAssistantKey) {
 				return true
 			}
 			var l claudeLine
