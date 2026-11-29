@@ -11,11 +11,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 var requestNow = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+// recordEnvelope stamps the exact wire envelope a decision record carries:
+// kind decision, priority low, passive delivery. The reader checks the
+// envelope, so a fixture that skips it is ordinary unread mail.
+func recordEnvelope(m Message) Message {
+	m.Priority = format.PriorityLow
+	m.Notify = format.NotifyPassive
+	return m
+}
 
 // requestMessage is one message held only in session's root of /base.
 func requestMessage(id, kind, thread, from string, to []string, session string, at time.Time, refs ...string) Message {

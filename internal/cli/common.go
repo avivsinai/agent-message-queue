@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -924,11 +926,92 @@ func parseContext(raw string) (map[string]any, error) {
 		data = []byte(raw)
 	}
 
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("parse context JSON: %w", err)
+	context, err := format.ParseContextStrict(data)
+	if err != nil {
+		// Every context refusal has one shape: the field's full path and
+		// the usage exit code. The duplicate-key walk is part of parsing
+		// context, so its refusal takes the same shape.
+		return nil, UsageError("%v", err)
 	}
-	return result, nil
+	return context, nil
+}
+
+// validateDecisionContext checks context.decision and context.task_ref by
+// the rule writers and readers share; the format holds the rule. A record
+// (decided) is a message, not a request; the one-way rules live in the
+// format.
+func validateDecisionContext(context map[string]any) error {
+	if _, _, err := format.ParseDecision(context); err != nil {
+		return UsageError("%v", err)
+	}
+	if _, _, err := format.ParseTaskRef(context); err != nil {
+		return UsageError("%v", err)
+	}
+	return nil
+}
+
+// validateDecisionEnvelope checks that the envelope agrees with what the
+// owner sees. One-way doors are allowed only on a message that opens an
+// obligation (an opener kind without a closing label) and always blocking;
+// a record requires an explicit door two-way — the agent's positive
+// assertion that the thing can be undone — no blocking, kind decision,
+// low priority and passive delivery. Run it after the kind, recipients and
+// labels of send and reply are resolved, including reply's defaults.
+// validateDecisionEnvelope is the writer's call of the one shared rule,
+// format.Decision.CheckEnvelope, on the resolved envelope. Its own rule
+// text is gone; the agreement lives in format alone. notify is the resolved
+// delivery intent the message will carry.
+func validateDecisionEnvelope(context map[string]any, kind string, labels []string, priority, notify string, followUp, newsWithin time.Duration) error {
+	d, ok, err := format.ParseDecision(context)
+	if err != nil {
+		return UsageError("%v", err)
+	}
+	if !ok {
+		return nil
+	}
+	envelope := format.DecisionEnvelope{
+		Kind:     kind,
+		Opens:    thread.OpensObligation(kind, labels),
+		Priority: priority,
+		Notify:   notify,
+		Timers:   followUp > 0 || newsWithin > 0,
+	}
+	if err := d.CheckEnvelope(envelope); err != nil {
+		return UsageError("%v", err)
+	}
+	return nil
+}
+
+// applyDecisionRecord forces the envelope of a decision record: kind
+// decision, low priority, and passive delivery, so a record asks for
+// nothing and starts no turn. An explicit --notify wake, an explicit
+// priority above low, or a follow-up or news clock on a record is a usage
+// error, not a silent downgrade.
+func applyDecisionRecord(context map[string]any, kind, priority, notify *string, followUp, newsWithin time.Duration) error {
+	if !format.IsDecisionRecord(context) {
+		return nil
+	}
+	if *kind != "" && *kind != format.KindDecision {
+		return UsageError("--kind %s: a message with context.decision.decided is a record; send it as --kind %s", *kind, format.KindDecision)
+	}
+	if *notify == format.NotifyWake {
+		return UsageError("--notify wake: a decision record starts no turn; drop --notify or set passive")
+	}
+	if *priority != "" && *priority != format.PriorityLow {
+		return UsageError("--priority %s: a decision record starts no turn; drop --priority or set low", *priority)
+	}
+	if followUp > 0 {
+		return UsageError("--follow-up: a decision record starts no turn and arms no timer")
+	}
+	if newsWithin > 0 {
+		return UsageError("--news-within: a decision record starts no turn and arms no clock")
+	}
+	*kind = format.KindDecision
+	*priority = format.PriorityLow
+	if *notify == "" {
+		*notify = format.NotifyPassive
+	}
+	return nil
 }
 
 // ensureGitignore adds the root directory and .amqrc to .gitignore, creating the file if needed.

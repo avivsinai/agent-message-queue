@@ -23,6 +23,10 @@ type Config struct {
 	// ShippedWindow is how long finished work stays in the Flow Shipped
 	// stage before it is only in History.
 	ShippedWindow time.Duration
+	// DecidedWindow is how long a recorded decision stays in the Inbox's
+	// "Decided without you" list, from its recorded creation time. Zero
+	// selects the default.
+	DecidedWindow time.Duration
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
 	DialogWait time.Duration
@@ -35,7 +39,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
 }
 
 // NamedResult is one source's read, in source order.
@@ -352,7 +356,7 @@ func Build(in Input) Model {
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
 	m.SeenTasks = map[string]bool{}
-	buildInbox(&m, nil, sessionPaths, peers, in.Config)
+	buildInbox(&m, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
 	// Flow stages every current card, so a model built directly (tests, the
 	// acquire path) carries the same staged cards the publish path projects.
 	// The publish path strips forge items before Build and stages again in

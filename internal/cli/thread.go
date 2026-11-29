@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -110,6 +111,11 @@ func runThread(args []string) error {
 		}
 		if err := writeStdout("%s  %s  %s\n", entry.Created, entry.From, subject); err != nil {
 			return err
+		}
+		if entry.ContextError != "" {
+			if err := writeStdoutLine(format.ContextKeyRepeatsSentence(entry.ContextError)); err != nil {
+				return err
+			}
 		}
 		if *includeBody {
 			if err := writeStdoutLine(entry.Body); err != nil {

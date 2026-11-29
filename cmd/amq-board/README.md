@@ -3,6 +3,8 @@
 `amq-board` shows published tasks for one AMQ project. It reads sources through
 an explicit sync command. A view refresh only reads the published snapshot.
 
+## Quick start
+
 ```sh
 amq-board sync --init              # first initialization and acquisition
 amq-board sync --watch             # acquire and publish once per minute
@@ -17,6 +19,8 @@ amq-board retro [--since DUR] [--json]  # request history per seat
 amq-board classify --classifier NAME --next 8 --json  # export requests to label
 amq-board classify --file labels.json                 # import labels
 ```
+
+## Views
 
 Use `--view NAME` or `--task ID` to read one part of the publication. Both
 accept `--json` and otherwise print text. Selectors are exclusive with each
@@ -72,6 +76,8 @@ text changes, not on a liveness Touch.
 The installed `amq` must support `amq thread list --all-sessions --json`.
 An unavailable command is reported as incomplete history. The board does not
 scan mailboxes itself or fall back to a different source.
+
+## Operations
 
 ### Check the floor
 

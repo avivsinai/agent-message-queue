@@ -27,7 +27,13 @@ type answerFixture struct {
 	model       board.Model
 	log         bytes.Buffer
 	key, opener string
-	run         func(...string) []byte
+	// projectDir is the scratch project directory the fixture runs its amq
+	// commands in; tests exec printed commands there instead of the
+	// package directory, which sits below a checkout with an .amqrc.
+	projectDir string
+	run        func(...string) []byte
+	env        board.Env
+	store      board.Store
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -39,7 +45,7 @@ func buildAnswerCLI(t *testing.T) string {
 	return exe
 }
 
-func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture {
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -76,17 +82,33 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	f.run("session", "create", "owner")
 	f.run("session", "create", "source")
 	var sent struct{ ID string }
-	raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--thread", "publish", "--body", "When?", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json")
+	var openerArgs []string
+	if decision {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+	} else {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+	}
+	raw := f.run(openerArgs...)
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		t.Fatal(err)
 	}
 	f.opener = sent.ID
+	f.projectDir = dir
+	for _, opt := range opts {
+		opt(f)
+	}
 	f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.env, f.store = pinned, store
 	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state0, err := store.ReadContext(ctx)
+	_ = state0
+	if err != nil {
 		t.Fatal(err)
 	}
 	state, err := store.ReadContext(ctx)
@@ -94,6 +116,7 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 		t.Fatal(err)
 	}
 	store.ProjectID = state.ProjectID
+	f.store.ProjectID = state.ProjectID
 	history, messages, blobs := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
@@ -115,6 +138,20 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string) *answerFixture 
 	live.Refresh(ctx, false)
 	f.handler = live.Handler("read", actionHost)
 	return f
+}
+
+// newDecisionRecordFixture is newAnswerFixture with the opener sent as a
+// decision record addressed to the owner.
+func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
+	t.Helper()
+	return newAnswerFixtureMode(t, exe, "", true)
+}
+
+// newAnswerFixture builds the fixture, letting a test edit the mailboxes
+// after the opener is sent and before the board first reads them.
+func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
+	t.Helper()
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false, opts...)
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -294,4 +331,59 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 	}
 	value, _ := json.Marshal(filepath.Join(f.model.Dir, ".agent-mail") + "#" + entries[0].ID)
 	return string(value[1 : len(value)-1])
+}
+
+// A stale page cannot answer a message that is no longer valid: the served
+// route resolves the opener's decision block through the same reader the
+// page used. Here the question's block arrives already a one-way door
+// without blocking — the kind of block a stale page was written before —
+// so the page keeps the item without options and the answer is refused
+// with nothing sent.
+func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	patched := 0
+	f := newAnswerFixture(t, exe, "", func(f *answerFixture) {
+		// The opener's copies live under the project's agent-mail root;
+		// make its question a one-way door before the board reads.
+		if err := filepath.WalkDir(f.projectDir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+				return nil
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil || !strings.Contains(string(raw), f.opener) {
+				return nil
+			}
+			// The message file holds the context as one formatted JSON
+			// block; its option label is the first thing to edit.
+			next := strings.Replace(string(raw), `"label": "Today"`, `"door": "one-way", "label": "Today"`, 1)
+			if next == string(raw) {
+				return nil
+			}
+			if err := os.WriteFile(p, []byte(next), 0600); err != nil {
+				return err
+			}
+			patched++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if patched == 0 {
+		t.Fatal("patched no message file")
+	}
+	m := f.model
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].NoAnswer == "" {
+		t.Fatalf("board did not mark the question: items %+v", m.Inbox.Items)
+	}
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	var result board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || !strings.Contains(result.Reason, "not valid") {
+		t.Fatalf("HTTP %d reason %q, want the not-valid refusal", w.Code, result.Reason)
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("refused answer still delivered %d replies", got)
+	}
 }

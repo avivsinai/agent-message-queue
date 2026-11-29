@@ -44,11 +44,11 @@
   <div class="work-list">{{range .Items}}
   <article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
     <div class="item-main">
-      <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
+      <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
       <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .Unconfirmed}}<span>not confirmed</span>{{end}}{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time> ({{.ReplyIn}})</span>{{end}}</div>
       {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
       {{if .Link}}<p class="owner-link"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">Open pull request</a></p>{{end}}
-      {{$actionable := and $.WriteToken .QuestionKey}}{{if .Options}}<dl class="options">{{range .Options}}<dt>{{.Label}}{{if .Recommended}} <span class="recommended">Recommended</span>{{end}}</dt><dd>{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{if .Pros}}<div class="tradeoff"><p class="tradeoff-head">For:</p><ul>{{range .Pros}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if .Cons}}<div class="tradeoff"><p class="tradeoff-head">Against:</p><ul>{{range .Cons}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if $actionable}}<button type="button" data-option="{{.Label}}"{{if .Recommended}} class="recommended-choice"{{end}} hidden>Choose {{.Label}}</button>{{end}}</dd>{{end}}</dl>{{end}}
+      {{$actionable := and $.WriteToken .QuestionKey}}{{if .Options}}<dl class="options">{{range .Options}}<dt>{{.Label}}{{if .Recommended}} <span class="recommended">Recommended</span>{{end}}</dt><dd>{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{if .Why}}<p class="why-recommended">Why recommended: {{.Why}}</p>{{end}}{{if .Pros}}<div class="tradeoff"><p class="tradeoff-head">For:</p><ul>{{range .Pros}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if .Cons}}<div class="tradeoff"><p class="tradeoff-head">Against:</p><ul>{{range .Cons}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if $actionable}}<button type="button" data-option="{{.Label}}"{{if .Recommended}} class="recommended-choice"{{end}} hidden>Choose {{.Label}}</button>{{end}}</dd>{{end}}</dl>{{end}}
       {{if .IfLater}}<p class="if-later">If you answer later: {{.IfLater}}</p>{{end}}
     </div>
     {{if $actionable}}<div class="answer-controls" hidden>
@@ -61,6 +61,40 @@
   <div class="empty"><h2>Nothing waits on you.</h2><p>Agents ask here when a decision is yours.</p></div>{{end}}
   </div>
   {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
+  {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
+    <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
+    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
+    <div class="work-list">{{range .Decided}}
+    <article class="strip decided-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div>
+    {{if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content work-list">{{range .DecidedMore}}
+    <article class="strip decided-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}</div></details>{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div></details>{{end}}
+  </section>{{end}}
   {{if or .Mail .OldMail}}<section class="inbox-mail" aria-labelledby="inbox-mail">
     <h2 class="request-group-head" id="inbox-mail">Mail for you</h2>
     <p class="request-note">Unread mail is not counted as a decision. Mail older than the obligation age{{if .MaxAge}} ({{.MaxAge}}){{end}} folds into one line.</p>

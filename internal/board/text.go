@@ -109,6 +109,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		var facts []string
 		if detail {
 			title := cleanTitle(it.Title)
+			if it.Door != "" {
+				title = "[One-way door] " + title
+			}
 			if it.Blocking {
 				title = "[blocking] " + title
 			}
@@ -122,8 +125,13 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		case it.From != "":
 			facts = append(facts, "from "+clean(it.From))
 		}
-		if !detail && it.Blocking {
-			facts = append(facts, "[blocking]")
+		if !detail {
+			if it.Door != "" {
+				facts = append(facts, "[One-way door]")
+			}
+			if it.Blocking {
+				facts = append(facts, "[blocking]")
+			}
 		}
 		if !it.Since.IsZero() {
 			facts = append(facts, age(now.Sub(it.Since))+itemUnconfirmedNote(it))
@@ -154,6 +162,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				text += ": " + clean(o.Summary)
 			}
 			fmt.Fprintf(b, "    %s\n", text)
+			if o.Label == it.Recommended && it.Why != "" {
+				fmt.Fprintf(b, "    Why recommended: %s\n", clean(it.Why))
+			}
 		}
 		if it.IfLater != "" {
 			fmt.Fprintf(b, "    if later: %s\n", clean(it.IfLater))
@@ -173,13 +184,64 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 			answered = true
 		}
 		if it.NoAnswer != "" {
-			fmt.Fprintf(b, "    no answer command: %s\n", clean(it.NoAnswer))
+			fmt.Fprintf(b, "    %s\n", clean(it.NoAnswer))
 		}
 		if !answered && it.Read != nil {
 			fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
 		}
 	}
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
+	if len(inbox.Decided) > 0 && !detail {
+		fmt.Fprintf(b, "  Decided without you · %d in the last %s\n", len(inbox.Decided), decidedWindowFor(inbox))
+	}
+	if len(inbox.Decided) > 0 && detail {
+		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
+		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+		for _, rec := range shownDecided {
+			line := cleanTitle(rec.Title)
+			if rec.From != "" {
+				line = fmt.Sprintf("%s chose \"%s\"", clean(rec.From), clean(rec.Decided))
+				if line2 := cleanTitle(rec.Title); line2 != "" {
+					line = line2 + " · " + line
+				}
+			}
+			if !rec.Since.IsZero() {
+				line += " · " + age(now.Sub(rec.Since))
+			}
+			fmt.Fprintf(b, "  %s\n", line)
+			if len(rec.NotTaken) > 0 {
+				quoted := make([]string, len(rec.NotTaken))
+				for i, o := range rec.NotTaken {
+					quoted[i] = fmt.Sprintf("%q", clean(o))
+				}
+				fmt.Fprintf(b, "    Not chosen: %s.\n", strings.Join(quoted, ", "))
+			}
+			if rec.Undo != "" {
+				fmt.Fprintf(b, "    To undo: %s\n", clean(rec.Undo))
+			}
+			if rec.TaskRef != "" {
+				fmt.Fprintf(b, "    Task: %s\n", clean(rec.TaskRef))
+			}
+			if rec.Replied != "" {
+				fmt.Fprintf(b, "    You replied%s: %s\n", repliedAge(rec.RepliedAge), clean(rec.Replied))
+			}
+			for _, a := range rec.Overrule {
+				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+			}
+			if rec.Replied == "" && rec.NoOverrule != "" {
+				fmt.Fprintf(b, "    no overrule command: %s\n", clean(rec.NoOverrule))
+			}
+			if rec.Read != nil {
+				fmt.Fprintf(b, "    read: %s\n", rec.Read.Command)
+			}
+		}
+		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
+			fmt.Fprintf(b, "  %d more: amq-board --json\n", n)
+		}
+	}
+	if detail && len(inbox.Decided) > 0 && len(inbox.Mail) > 0 {
+		fmt.Fprintln(b)
+	}
 	for _, mail := range inbox.Mail {
 		fmt.Fprintf(b, "  mail: %s %d unread, oldest %s\n", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
 		if detail && mail.Read != nil {
@@ -976,6 +1038,37 @@ func Sentence(text string) string {
 		return cut[:i] + "…"
 	}
 	return cut + "…"
+}
+
+// repliedAge suffixes a reply age the way the text view prints it: the
+// words age() gives, prefixed with a space (" 24 h ago").
+func repliedAge(age string) string {
+	if age == "" {
+		return ""
+	}
+	return " " + age + " ago"
+}
+
+// windowForPeople writes a configured window the way a person reads it:
+// under an hour in minutes, whole hours in hours, and two days and more in
+// exact days, else hours. The config check refuses a window under one
+// minute with the other non-positive values.
+func windowForPeople(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return ""
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + " min"
+	case d < 48*time.Hour:
+		if d%time.Hour == 0 {
+			return strconv.Itoa(int(d/time.Hour)) + " h"
+		}
+		return strconv.Itoa(int(d/time.Hour)) + " h " + strconv.Itoa(int((d%time.Hour)/time.Minute)) + " min"
+	case d%(24*time.Hour) == 0:
+		return strconv.Itoa(int(d/(24*time.Hour))) + " d"
+	default:
+		return strconv.Itoa(int(d/time.Hour)) + " h"
+	}
 }
 
 // WriteViewText uses the same section and coverage lines as the full board.
