@@ -218,15 +218,11 @@ func validateAmqrcProvenance(path string) error {
 // Peer resolves the base root of the peer project in f's peers map.
 func (f AmqrcFile) Peer(project string) (string, error) {
 	if len(f.Config.Peers) == 0 {
-		return "", fmt.Errorf("no peers configured in .amqrc (looking for %q)", project)
+		return "", notPeerConfigured(project, f.Path)
 	}
 	peerPath, ok := f.Config.Peers[project]
 	if !ok {
-		known := make([]string, 0, len(f.Config.Peers))
-		for k := range f.Config.Peers {
-			known = append(known, k)
-		}
-		return "", fmt.Errorf("peer %q not found in .amqrc (known: %v)", project, known)
+		return "", notPeerConfigured(project, f.Path)
 	}
 	abs, err := f.PeerPath(peerPath)
 	if err != nil {

@@ -566,6 +566,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	for _, u := range m.UnreachableRequesters {
+		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
+	}
 	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
 		b.WriteString("  problems:\n")
 		for _, p := range problems {
@@ -749,6 +752,9 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	fmt.Fprintf(b, "  %s\n", requestHeadline(m.Inbox, "in the Inbox"))
 	for _, note := range requestBookkeeping(v) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
+	}
+	for _, u := range m.UnreachableRequesters {
+		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
 	for _, g := range v.RecentGroups() {

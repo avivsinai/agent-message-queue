@@ -262,7 +262,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 			MirrorPeerSession: true,
 		})
 		if err != nil {
-			return err
+			return routeRefusal(err)
 		}
 		deliveryRoot = routePlan.DeliveryRoot
 		peerBaseRoot = routePlan.PeerBaseRoot
