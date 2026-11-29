@@ -48,6 +48,95 @@ func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen strin
 	}
 }
 
+// hgwz.1 field report on 0.181.0: a refusal from a finished cohort made
+// freshly filed mail look like it had been held for hours. Replay the copied
+// seat's older refusal and later claim with independent cohort hashes.
+func TestPiBridgeHoldFollowsNewestAskAndItsUnreadMail(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	const generation = "field-generation"
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, generation, 8, true, h.now)
+	dir := filepath.Join(fsq.AgentBase(h.root, h.cfg.me), "extensions", "pi-bridge")
+	write := func(path string, data []byte, at time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(path string, value any, at time.Time) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(path, data, at)
+	}
+	mail := func(id string, at time.Time) {
+		t.Helper()
+		write(filepath.Join(fsq.AgentInboxNew(h.root, h.cfg.me), id+".md"), []byte("unread message"), at)
+	}
+	ask := func(ids []string, generation, decision string, at time.Time) {
+		t.Helper()
+		id := wakePiBridgeAttemptID(ids, at)
+		req := wakePiBridgeRequest{
+			Protocol: wakePiBridgeProtocol, Op: "doorbell", Attempt: id,
+			Generation: generation, PID: 4242,
+			Deadline: at.Add(wakePiBridgeDecisionDeadline).UTC().Format(time.RFC3339Nano),
+		}
+		if err := publishWakePiBridgeRequest(dir, req, nil); err != nil {
+			t.Fatal(err)
+		}
+		base := filepath.Join(dir, "doorbell", id)
+		if err := os.Chtimes(base+".json", at, at); err != nil {
+			t.Fatal(err)
+		}
+		record(base+".cohort.json", wakePiBridgeCohort{
+			Protocol: wakePiBridgeProtocol, Attempt: id, MessageIDs: ids,
+		}, at)
+		reason := ""
+		if decision == "refused" {
+			reason = wakePiBridgeLegacyBusyReason
+		}
+		record(base+".decision.json", wakePiBridgeDecision{
+			Protocol: wakePiBridgeProtocol, Attempt: id, Decision: decision, Reason: reason,
+		}, at)
+	}
+
+	old := h.now.Add(-350 * time.Minute)
+	ask([]string{"repeated"}, generation, "refused", old)
+	mail("new-brief", h.now.Add(-18*time.Minute))
+	mail("later-brief", h.now.Add(-12*time.Minute))
+	if hold := inspectWakePiBridgeHold(h.root, h.cfg.me, h.now); hold != nil {
+		t.Errorf("a refusal for other mail reported a hold: %+v", hold)
+	}
+	ids := []string{"new-brief", "later-brief"}
+	claimedAt := h.now.Add(-5 * time.Second)
+	ask(ids, generation, "claimed", claimedAt)
+	mail("repeated", old.Add(-time.Second))
+	if hold := inspectWakePiBridgeHold(h.root, h.cfg.me, h.now); hold != nil {
+		t.Errorf("a later claim did not clear the historical refusal: %+v", hold)
+	}
+	claimed := wakePiBridgeAttemptID(ids, claimedAt)
+	h.writeBridgeResult(claimed, true)
+	doorbellDir := filepath.Join(dir, "doorbell")
+	pruneWakePiBridgeAttempts(doorbellDir, map[string]bool{claimed + ".result.json": true}, nil, h.now)
+	if _, err := os.Stat(filepath.Join(doorbellDir, claimed+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("accounted claim was not retired: %v", err)
+	}
+	if hold := inspectWakePiBridgeHold(h.root, h.cfg.me, h.now); hold != nil {
+		t.Errorf("retiring the later claim resurrected the historical refusal: %+v", hold)
+	}
+
+	ask(ids, generation, "refused", h.now.Add(-3*time.Second))
+	ask([]string{"repeated"}, "previous-generation", "refused", h.now.Add(-time.Second))
+	hold := inspectWakePiBridgeHold(h.root, h.cfg.me, h.now)
+	if hold == nil || hold.Event != "bridge_busy" || hold.AgeSeconds == nil || *hold.AgeSeconds != 18*60 {
+		t.Fatalf("current refusal should hold only its own unread cohort for 18 minutes: %+v", hold)
+	}
+}
+
 // hgwz (R1): a live pi bridge is never typed into while busy. A rev-9 bridge
 // claims and queues while busy; an older rev-7/8 bridge that refuses busy still
 // holds (never falls back to terminal typing past input_max_hold).
