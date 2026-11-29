@@ -143,11 +143,6 @@ func TestCommitRepublishesHeartbeatAfterWindow(t *testing.T) {
 	}
 }
 
-// fingerprintForTesting digests an acquisition through the production path.
-func fingerprintForTesting(a Acquisition) string {
-	return AcquisitionFingerprint(a)
-}
-
 // A content change always publishes, however young the last publication is.
 func TestCommitPublishesOnContentChange(t *testing.T) {
 	home := t.TempDir()
