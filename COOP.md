@@ -561,9 +561,9 @@ amq coop exec --require-wake --wake-inject-mode none claude
 
 `none` never writes terminal input. The default wake rings a plain doorbell:
 text and Enter on every harness and terminal, with no holds or screen reading,
-so it can activate an approval dialog. See [Wake operations]
-(docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard) for the
-opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
+so it can activate an approval dialog. See
+[Wake operations](docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard)
+for the opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
 prints which dialog guard a seat uses; choose `none` when no synthetic input
 is permitted. On an attended seat the person reads the notice and mentions
 the mail at the next prompt; nothing is typed into the terminal. Only the
@@ -572,8 +572,8 @@ attended mode needs a wake of this release or newer.
 
 COOP does not duplicate harness-version limits or command flags. The
 [compatibility manifest](docs/remote-compat.md) states the tested seams;
-the generated [CLI reference](docs/cli.md) and [wake settings]
-(docs/configuration.md#hot-reload) own the commands and configuration.
+the generated [CLI reference](docs/cli.md) and
+[wake settings](docs/configuration.md#hot-reload) own the commands and configuration.
 
 ### Supervisor recipes
 

@@ -183,11 +183,14 @@ keepalive supervisor with no `--registry`, or with
 cannot be checked: one below the version floor recreates the legacy directory
 and triggers another trust prompt.
 
-Binary version checks read the file on `PATH` without executing it. An
-unreadable version is also a refusal. A running old process, a loaded service,
-a held lock, a mismatched supervisor
-plist or symlink, a lower-floor executable on `PATH` or in a service or hook,
-or a move across filesystems refuses with exit 6 before changes. An interrupted
+Checks and moves are independent for launch trust and keepalive. Fix and rerun
+the part that the command's per-part JSON results report as refused; exit 6
+can accompany a completed move of the other part. Each part refuses before
+that part changes anything. Binary version checks read the file on `PATH`
+without executing it; an unreadable version refuses. Any amq-keepalive or
+amq-remote process, at any version, blocks the move, as do a loaded service,
+a held lock, a mismatched supervisor plist or symlink, a lower-floor executable
+on `PATH` or in a service or hook, or a move across filesystems. An interrupted
 move resumes on rerun; a recreated registry is removed only when it is empty
 and no process holds its lock files. If both launch directories exist, remove
 only `~/.amq/state/launch` and migrate again, accepting new trust prompts for
@@ -207,9 +210,10 @@ path.
 The migration rewrites `--registry` in the supervisor plist and the
 SessionStart hooks in `$CLAUDE_CONFIG_DIR/settings.json` (default
 `~/.claude/settings.json`) and `$CODEX_HOME/hooks.json` (default
-`~/.codex/hooks.json`). It bootstraps the supervisor job only when it changes
-one of these; registered seats and their wakes do not change. Relaunch the
-supervisor and amq-remote after the move, without running
+`~/.codex/hooks.json`). An installed, stopped supervisor is bootstrapped only
+when the home moved or the plist was rewritten. Otherwise the command prints any needed manual start
+instruction. Registered seats and their wakes do not change. Follow that
+instruction and start amq-remote again after the move, without running
 `amq-keepalive uninstall` first because that removes the plist.
 
 ## Darwin wake restart stages
