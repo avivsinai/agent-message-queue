@@ -695,7 +695,8 @@ commands, `serve`, `up`, `share`, `requests`, `attach`, `detach`,
 `bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands,
 `mcp`, `service`, and `doctor`. `claude install-approval-hook --help`
 prints the flags and exits 2; `version --help` and the other `claude`
-commands print no flag list; the `share` flags are in the table below.
+commands print no flag list; `share --help` prints its flags as the other
+listed commands do.
 
 ### Common
 

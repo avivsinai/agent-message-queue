@@ -25,19 +25,31 @@ func TestServeUpShareHelpExitsZero(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("%s --help exited %d err=%v; stdout=%q stderr=%q", tc.name, code, err, out.String(), errOut.String())
 			}
+			if errOut.Len() != 0 {
+				t.Fatalf("%s --help also printed to stderr: %q", tc.name, errOut.String())
+			}
 			if out.Len() == 0 {
 				t.Fatalf("%s --help printed nothing to stdout", tc.name)
 			}
 		})
 	}
 	// up needs a spawner factory to avoid respawning the test binary.
+	tc := struct {
+		name string
+		fn   func([]string, io.Writer, io.Writer) (int, error)
+	}{"up", func(args []string, stdout, stderr io.Writer) (int, error) {
+		return up(args, stdout, stderr, func(string) spawner { return nil })
+	}}
 	out := &bytes.Buffer{}
 	errOut := &bytes.Buffer{}
-	code, err := up([]string{"--help"}, out, errOut, func(string) spawner { return nil })
+	code, err := tc.fn([]string{"--help"}, out, errOut)
 	if code != 0 {
 		t.Fatalf("up --help exited %d err=%v", code, err)
 	}
 	if out.Len() == 0 {
 		t.Fatal("up --help printed nothing to stdout")
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("up --help also printed to stderr: %q", errOut.String())
 	}
 }

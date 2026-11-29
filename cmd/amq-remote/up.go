@@ -130,7 +130,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	// registering root/json/me again after newUpFlagSet added them would
 	// panic "flag redefined: root" on every real invocation.
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	c := addCommon(fs)
 	sf := defineServeFlags(fs, "remote")
 	me := sf.me
