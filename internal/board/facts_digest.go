@@ -50,7 +50,7 @@ func DigestFacts(a Acquisition) string {
 		Known:   a.Input.Known,
 		Usage:   a.Usage,
 		UsageSt: a.UsageState,
-		// Keys are the exact root#question identities of the observed
+		// Keys are the exact root#answer identities of the observed
 		// answers. A missing or changed drained receipt is a new fact.
 		AnswerReceipts: a.AnswerReceipts,
 	}
