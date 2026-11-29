@@ -13,6 +13,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/update"
 )
 
 // inspectWakeHolds reads the same versioned entries and closure evidence as
@@ -42,7 +44,7 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 	}
 	name := ""
 	for _, entry := range entries {
-		if entry.readErr != nil || !json.Valid(entry.raw) {
+		if entry.readErr != nil || wakeDialogMarkerHarness(entry.raw) == "" {
 			if identity, err := agentidentity.Read(root, handle); err == nil {
 				name = identity.Harness
 			}
@@ -55,8 +57,39 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 	} else if out.delivery != nil && seat.channel == wakeChannelHook {
 		out.delivery.Transport = "typed_fallback"
 	}
+	if view == recipientHoldView && out.delivery != nil && out.delivery.Harness == harness.Claude && !coopWaitRuns(root, handle) {
+		out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Read the mail now: amq drain --me " + handle + " --for-turn."
+		if out.delivery.Event == "PermissionRequest" && (seat.mode == wakeInjectModeRaw || seat.mode == wakeInjectModePaste) && !seat.attended && seat.channel == wakeChannelTyped && terminalSupportsHeldHook(entries) {
+			out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Arm the terminal waiter with amq wake config --me " + handle + " --hook-doorbell=true and end a turn in that session."
+		}
+	}
 	out.startupWarning = !seat.live
 	return out
+}
+
+// A handle and a version alone do not establish that a prompt belongs to a
+// terminal that supports the opt-in. Match the marker to its live host record.
+func terminalSupportsHeldHook(entries []wakeDialogEntry) bool {
+	for _, e := range entries {
+		var marker wakeDialogMarker
+		if e.readErr != nil || json.Unmarshal(e.raw, &marker) != nil || marker.Host == nil || marker.SessionID == "" {
+			continue
+		}
+		holder, err := launch.HolderOf(marker.Host.PID)
+		if err != nil || holder != *marker.Host {
+			continue
+		}
+		record, err := readClaudeSessionRecord(claudeConfigDir(), holder.PID)
+		if err != nil || record.SessionID != marker.SessionID {
+			continue
+		}
+		support, ok := harness.ClaudeRewakeEntrypoints[record.Entrypoint]
+		cmp, valid := update.CompareVersions(support.MinVersion, record.Version)
+		if ok && support.OptIn && valid && cmp <= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // inspectWakeDialogEntries reduces the canonical marker set to its oldest
@@ -76,6 +109,9 @@ func inspectWakeDialogEntries(entries []wakeDialogEntry, name, root, handle stri
 		var since time.Time
 		if entry.info != nil {
 			since = entry.info.ModTime()
+		}
+		if valid && m.Event == wakeDialogStartupEvent && dialogguard.Name(m.Harness) == "" {
+			m.Harness = name
 		}
 		if valid && m.Event == wakeDialogStartupEvent {
 			out.startup = describeWakeStartupHold(root, handle, m, since, now)
@@ -102,6 +138,9 @@ func describeDeliveryHold(m wakeDialogMarker, state wakeDialogState, since, now 
 	name := dialogguard.Name(m.Harness)
 	if name == "" && (m.Event == "PermissionRequest" || m.Event == "PreToolUse") {
 		name = harness.Claude
+	}
+	if name == "" {
+		name = "unknown"
 	}
 	h := wakeDeliveryHold{Transport: "typed", Harness: name, Event: dialogguard.Name(m.Event), Tool: dialogguard.Name(m.Tool), Source: "main", Certainty: "open"}
 	if m.AgentID != "" {
@@ -136,7 +175,11 @@ func deliveryHoldCause(m wakeDialogMarker) (kind, cause, release string) {
 	tool := dialogguard.Bracket(m.Tool)
 	switch {
 	case m.Event == wakeDialogStartupEvent:
-		return "startup", "the " + dialogguard.Name(m.Harness) + " startup screen" + dialogguard.Bracket(m.Kind), "Complete startup in the original session."
+		screen := "a startup screen (harness unknown)"
+		if name := dialogguard.Name(m.Harness); name != "" {
+			screen = "the " + name + " startup screen"
+		}
+		return "startup", screen + dialogguard.Bracket(m.Kind), "Complete startup in the original session."
 	case (m.Harness == "" || m.Harness == harness.Claude) && m.Event == "PermissionRequest":
 		if m.AgentID != "" {
 			return "permission", "a permission request of a subagent" + tool, "The subagent stopping, its own transcript proving the request ended, or the session ending releases this hold."
