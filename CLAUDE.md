@@ -96,8 +96,11 @@ Mailbox layout:
   `---`, and Markdown body; P2P threads use `p2p/<lower>__<higher>`.
 - **Receipts**: consumers write `drained` or `dlq` receipts under their own
   mailbox (`receipts list|wait`, `send --wait-for`). A receipt write failure
-  after a committed claim parks in `receipts-pending/` and flushes on the next
-  `drain`, `read`, or `monitor`; a crash before parking leaves it unwritten.
+  after a committed claim is parked in `receipts-pending/` only when the park
+  write succeeds; the command still prints the payload and returns an error,
+  and the next `drain`, `read`, or `monitor` writes the receipt without
+  delivering the message again. A crash before parking or a failed park write
+  leaves the receipt unwritten.
 - **Follow-ups**: `--follow-up`, `--news-within`, and `--reminder-notify` arm
   one inbox notice; see [amq-cli skill](skills/amq-cli/SKILL.md),
   [message format](skills/amq-cli/references/message-format.md), and
@@ -222,8 +225,9 @@ regression test fails on pre-fix code before shipping.
   not provenance.
 - Docs: `README.md` (onboarding), `INSTALL.md` (install/companions/platforms),
   `COOP.md` (co-op/fleet operations), `CLAUDE.md` (agent contract/index),
-  `docs/` (evergreen architecture/contracts/operations in present tense;
-  point-in-time records under `docs/research/`).
+  `docs/` (evergreen architecture, contracts, and operational references in
+  present tense; plans and frozen specs belong in issues, PRs, or the AMQ spec
+  workflow).
 - Skills: canonical directories live in `skills/{amq-board,amq-cli,amq-lead,amq-remote,amq-spec}/`
   (`.claude/skills/`, `.agents/skills/`, `.grok/skills/` are symlinks). Edit
   canonical directories only and run `make check-skills`.
