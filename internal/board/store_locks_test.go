@@ -39,47 +39,50 @@ func newLockTestStore(t *testing.T) Store {
 // outside the swap — must not block it. On main, where the reader took
 // writer.lock exclusive, this read waited for the whole commit and timed out.
 func TestReaderDoesNotWaitForACommitLockHolder(t *testing.T) {
-	ctx := context.Background()
 	store := newLockTestStore(t)
-
-	f, err := os.OpenFile(filepath.Join(store.Dir, "writer.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
+	release, ok, err := lock.TryExclusive(filepath.Join(store.Dir, "commit.lock"))
+	if err != nil || !ok {
+		t.Fatalf("exclusive commit lock: ok=%v err=%v", ok, err)
 	}
-	if ok, lerr := lock.TryLockShared(f); lerr != nil || !ok {
-		t.Fatalf("shared publish lock: (%v, %v)", ok, lerr)
-	}
-	defer func() { _ = lock.Unlock(f); _ = f.Close() }()
-
-	waiting, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err = store.ReadContext(waiting); err != nil {
-		t.Fatalf("read while a shared publish lock is held: %v", err)
+	if _, err := store.ReadContext(ctx); err != nil {
+		t.Fatalf("read while the commit lock is held exclusively: %v", err)
 	}
 }
 
-// Two readers hold the publish lock at once: the shared take lets both copy
-// the published bytes concurrently.
+// Two readers can hold the shared publish lock at once. The barrier proves
+// overlap independently of either reader's parse or evidence-walk duration.
 func TestTwoReadersHoldThePublishLockTogether(t *testing.T) {
-	ctx := context.Background()
 	store := newLockTestStore(t)
-
-	firstDone := make(chan error, 1)
-	go func() {
-		firstDone <- lock.WithSharedFileLock(filepath.Join(store.Dir, "writer.lock"), func() error {
-			time.Sleep(100 * time.Millisecond)
+	path := filepath.Join(store.Dir, "writer.lock")
+	inside := make(chan struct{}, 2)
+	release := make(chan struct{})
+	errs := make(chan error, 2)
+	reader := func() {
+		errs <- lock.WithSharedFileLock(path, func() error {
+			inside <- struct{}{}
+			<-release
 			return nil
 		})
-	}()
-	// The first reader is inside its read when the second starts.
-	time.Sleep(50 * time.Millisecond)
-	second, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if _, err := store.ReadContext(second); err != nil {
-		t.Fatalf("second concurrent read: %v", err)
 	}
-	if err := <-firstDone; err != nil {
-		t.Fatalf("first concurrent read: %v", err)
+	go reader()
+	go reader()
+	for range 2 {
+		select {
+		case <-inside:
+		case err := <-errs:
+			t.Fatalf("reader ended before both held the lock: %v", err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("two shared readers did not overlap")
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -105,7 +108,6 @@ func TestReaderDuringSwapSeesOneCommittedPair(t *testing.T) {
 	if !errors.Is(err, lock.ErrStopped) && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("reader overlapping an exclusive swap returned %v", err)
 	}
-	// The swap ends: the marker goes, the reader sees the committed pair.
 	if err = os.Remove(filepath.Join(store.Dir, "write-pending")); err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +182,21 @@ func TestCommitRefusesStaleSwapAfterAConcurrentPublication(t *testing.T) {
 		if _, ok = state.Tasks[id]; !ok {
 			t.Fatalf("task %s (%s) missing after the retry", id, alias)
 		}
+	}
+}
+
+// The generation probe shares the publication lock: an old writer holding it
+// exclusively can leave the published pair between swap steps.
+func TestPublishedGenerationWaitsForThePublishLock(t *testing.T) {
+	store := newLockTestStore(t)
+	release, ok, err := lock.TryExclusive(filepath.Join(store.Dir, "writer.lock"))
+	if err != nil || !ok {
+		t.Fatalf("exclusive publish lock: ok=%v err=%v", ok, err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if generation, err := store.PublishedGeneration(ctx); err == nil {
+		t.Fatalf("generation %d returned while publication held the lock", generation)
 	}
 }
