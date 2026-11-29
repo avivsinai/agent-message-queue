@@ -61,6 +61,8 @@ type wakeConfig struct {
 	inputGuard                *wakeInputGuard
 	reportedInputGuard        string
 	inputRecoveryRequired     bool
+	heldHookSubmitted         map[string]wakeFileIdentity
+	heldHookSession           string
 	doorbell                  wakeDoorbellState
 	holds                     map[string]wakeHold    // set by each inbox scan for the doorbell plan
 	cohortIDs                 []string               // set by each inbox scan: the header ids of the mail it would announce
@@ -631,6 +633,13 @@ type wakePendingMessages struct {
 }
 
 func notifyNewMessages(cfg *wakeConfig) (result error) {
+	if cfg.heldHookSession != "" {
+		if state, _ := cfg.dialogState(); state == wakeDialogClosed || cfg.settings.attended {
+			if err := cfg.finishHeldHook(); err != nil {
+				return err
+			}
+		}
+	}
 	inboxNew := fsq.AgentInboxNew(cfg.root, cfg.me)
 	if err := validateDispatchInbox(inboxNew, cfg.retainedInbox); err != nil {
 		return err
@@ -665,6 +674,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 	scanTime := cfg.wakeDoorbellNow()
 	cfg.nativeScanAt = scanTime
 
+	var keptSubmissions map[string]wakeFileIdentity
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -683,6 +693,13 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		pendingInfo := fileInfo
 		if infoErr != nil {
 			pendingInfo = nil
+		}
+		if id, possible := cfg.heldHookSubmitted[name]; possible && (infoErr != nil || matchesWakeFileIdentity(id, fileInfo)) {
+			if keptSubmissions == nil {
+				keptSubmissions = make(map[string]wakeFileIdentity)
+			}
+			keptSubmissions[name] = id
+			continue
 		}
 		if baselineIdentity, ignored := cfg.baselineExisting[name]; ignored {
 			if infoErr == nil && matchesWakeFileIdentity(baselineIdentity, fileInfo) {
@@ -763,6 +780,11 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		}
 	}
 	cfg.holds = holds
+	cleared := len(cfg.heldHookSubmitted) > 0 && len(keptSubmissions) == 0
+	cfg.heldHookSubmitted = keptSubmissions
+	if cleared {
+		noteWakeSettingsApplied(cfg, cfg.settingsLayers.appliedStatus(cfg.settingsObserved, cfg.machineSettingsObserved))
+	}
 	cfg.cohortIDs = wakeMessageIDs(messages)
 	cfg.cohortUnreadable = unreadable
 	if cfg.notificationAttempt != nil && !wakeCohortStillEligible(cfg.notificationAttemptPhysical, currentPending) {
@@ -1333,7 +1355,10 @@ func deliverNewMessageNotification(
 		// ledger record nor an input attempt.
 		state, readErr := cfg.dialogState()
 		if state != wakeDialogClosed {
-			return holdWakeForDialog(cfg, state, readErr, notice.output, len(currentPending))
+			return holdWakeForDialog(cfg, state, readErr, notice.output, currentPending)
+		}
+		if cfg.heldHookSession != "" {
+			return cfg.finishHeldHook()
 		}
 		if cfg.dialogHold != wakeDialogClosed {
 			cfg.doorbell.endHeldNotice()

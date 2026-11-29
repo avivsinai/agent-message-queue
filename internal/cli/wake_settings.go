@@ -708,15 +708,18 @@ const (
 // .wake.settings.applied for one observed agent file digest and one
 // observed machine file digest.
 type wakeSettingsAppliedStatus struct {
-	doorbell      wakeChannel
-	inputGuard    string
-	attended      bool
-	status        string
-	digest        string
-	err           string
-	machineStatus string
-	machineDigest string
-	machineErr    string
+	heldHookOptIn   bool
+	heldHookPending bool
+	heldSession     string
+	doorbell        wakeChannel
+	inputGuard      string
+	attended        bool
+	status          string
+	digest          string
+	err             string
+	machineStatus   string
+	machineDigest   string
+	machineErr      string
 }
 
 // wakeSettingsStartup is how a starting wake resolves its settings.
@@ -965,6 +968,9 @@ func noteWakeSettingsApplied(cfg *wakeConfig, status wakeSettingsAppliedStatus) 
 	if cfg.recordSettingsApplied == nil {
 		return
 	}
+	status.heldHookOptIn = cfg.heldHookSession != "" && cfg.settings.hookDoorbell
+	status.heldHookPending = len(cfg.heldHookSubmitted) > 0
+	status.heldSession = cfg.heldHookSession
 	status.inputGuard = cfg.inputGuard.status(cfg.settings)
 	cfg.reportedInputGuard = status.inputGuard
 	status.attended = cfg.settings.attended

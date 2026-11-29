@@ -285,6 +285,21 @@ A seat with no wake reads the setting with `amq wake config`.
 
 ## Hook doorbell
 
+When a Claude permission request holds terminal input, the wake can offer
+wake-eligible mail to a hook of the same Claude process and session. An armed
+waiter can return the doorbell after the main turn ends. Without a waiter, the
+main Stop hook can return it at a turn end while the offer is live. Passive
+mail and attended seats keep their existing policy. The hook records the
+physical inbox file before returning its doorbell. If the hook disappears,
+the file stays unread and the wake suppresses terminal replay. A replacement
+file has its own delivery. Only the recipient's drain receipt proves ingestion.
+
+If the held seat has no waiter, `amq wake check --me <seat>` and `amq doctor`
+show the owner's recovery action. On a supported Claude terminal with the
+co-op hooks installed, `amq wake config --me <seat> --hook-doorbell=true`
+enables the waiter at a subsequent SessionStart or Stop. To read the mail
+immediately in the held session, run `amq drain --me <seat> --for-turn`.
+
 On a Claude Code terminal with the co-op hooks installed, run
 `amq wake config --hook-doorbell=true` to let the hook wake the session
 when mail arrives. A fresh session can receive mail before its first prompt,
@@ -298,7 +313,7 @@ announced the message yet, or when a hook announced it less than 2 minutes
 ago: the waiter rang for it, or the turn-end hook reported it. When no
 waiter runs, mail that arrives during a turn that a ring started waits for
 that turn's end, at most 2 minutes after the ring: the waiter that starts
-at the turn's end rings it. In every other case the wake types the
+at the turn's end rings it. For an unheld cohort, the wake otherwise types the
 doorbell when the usual delivery guards allow it. This also covers a
 missing or stopped hook, and an unread file whose header cannot be read
 (only a drain resolves it, by moving it to the dead-letter queue).
