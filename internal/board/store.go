@@ -1073,7 +1073,21 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 			}
 			state.Messages[m.Key] = m
 		}
-		state.AnswerReceipts = a.AnswerReceipts
+		// A degraded history read cannot prove receipts are gone. Preserve
+		// the last good evidence until one complete read replaces it.
+		historyFailed := false
+		for _, nr := range a.Input.Results {
+			if nr.Name == "amq-history" && (nr.Result.ReadFailed || nr.Result.Status != StatusOK) {
+				historyFailed = true
+			}
+		}
+		if historyFailed {
+			if state.AnswerReceipts == nil {
+				state.AnswerReceipts = a.AnswerReceipts
+			}
+		} else {
+			state.AnswerReceipts = a.AnswerReceipts
+		}
 		state.observeMessages(time.Now().UTC())
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
