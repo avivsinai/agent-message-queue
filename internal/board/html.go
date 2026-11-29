@@ -354,7 +354,7 @@ type pageAgent struct {
 
 func buildPage(m Model, regenerate string) pageData {
 	// The initial page and the client timer read the same publication-age rule.
-	m.Stale = m.Stale || CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt) != nil
+	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
 	published := m.PublishedAt
 	if published.IsZero() {

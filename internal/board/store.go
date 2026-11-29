@@ -1561,6 +1561,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.Generation = s.Generation
 	m.PublishedAt = s.PublishedAt
 	m.Config = cfg
+	m.freshness = fresh
 	if hasStamp {
 		m.PublishedAt = fresh.At
 	}

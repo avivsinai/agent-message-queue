@@ -17,7 +17,7 @@ func healthProblems(m Model, now time.Time) ([]Problem, error) {
 		// still inside the freshness window: the snapshot was already
 		// marked stale when it was built, so the problems of the live
 		// fleet are not known from it.
-		if err := CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt); err != nil {
+		if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("the board snapshot is stale; run amq-board sync first")
@@ -47,7 +47,7 @@ func HealthLine(m Model, now time.Time) string {
 // check) it returns no rows and writes one muted note into note, so the
 // Floor never claims "No problems." from data it cannot read.
 func floorProblems(m Model, now time.Time, note *string) []Problem {
-	stale := m.Stale || CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt) != nil
+	stale := m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	problems, err := healthProblems(m, now)
 	if err != nil {
 		if note != nil {
