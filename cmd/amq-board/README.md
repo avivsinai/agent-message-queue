@@ -476,7 +476,10 @@ own words" sends up to 4 KiB as `user` through a per-start token. The
 server checks the obligation and runs `amq reply` in the owner
 mailbox. Concurrent board submissions serialize across tabs and
 servers on the same project; an ordinary CLI answer between the
-final check and send can produce a duplicate.
+final check and send can produce a duplicate. Two concurrent legacy
+publications that interrupt one sync commit leave the failing command
+printing `another writer published during this commit; run the command
+again`; no publication is lost.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.
@@ -657,7 +660,7 @@ set `suggestions.endpoint`, `suggestions.model`, and `suggestions.digest` in
 the user configuration `~/.amq/board.json`. Provider settings are user-only and
 reload with the existing configuration. Ordinary sync does not run inference.
 
-## Classification on demand
+### Classification on demand
 
 ```sh
 amq-board classify --classifier MODEL/requests-v1 --next 8 --json > batch.json
