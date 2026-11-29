@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -731,27 +732,36 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 // prove delivery.
 func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.QuestionPlan, record board.Message) error {
 	want := plan.Obligation
-	root := ""
-	for _, copy := range record.Copies {
-		if slices.Contains(copy.Agents, want.Destination.Handle) {
-			root = copy.Root
-			break
+	sender := want.Destination.Handle
+	var err error
+	root := plan.Root
+	if record.ReplyProject != "" || record.ReplyTo != "" {
+		// Explicit route wins over a recipient copy. The immutable original
+		// ID must still exist at the project, session and handle it names.
+		root, sender, err = (route.Walker{}).ResolveReplyRoute(plan.Root, record.ReplyProject, record.ReplyTo)
+		if err != nil || sender != want.Destination.Handle {
+			return errors.New("the decision's current state could not be verified")
 		}
 	}
-	if root == "" {
+	if root == "" || sender == "" {
 		return errors.New("the decision's current state could not be verified")
 	}
-	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", want.Destination.Handle, "--json"})
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", sender, "--message-ids", want.OpenerID, "--json"})
 	if err != nil {
 		return errors.New("the decision's current state could not be verified")
 	}
 	var entries []thread.Entry
-	if json.Unmarshal(data, &entries) != nil {
+	if json.Unmarshal(data, &entries) != nil || len(entries) != 1 ||
+		entries[0].ID != want.OpenerID || entries[0].From != sender || entries[0].Thread != want.Thread {
+		return errors.New("the decision's current state could not be verified")
+	}
+	threadData, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", sender, "--json"})
+	if err != nil || json.Unmarshal(threadData, &entries) != nil {
 		return errors.New("the decision's current state could not be verified")
 	}
 	found := false
 	for _, e := range entries {
-		if e.ID == want.OpenerID && e.From == want.Destination.Handle && e.Thread == want.Thread {
+		if e.ID == want.OpenerID && e.From == sender && e.Thread == want.Thread {
 			found = true
 		}
 		if e.From == reservedHuman && slices.Contains(e.Refs, want.OpenerID) {

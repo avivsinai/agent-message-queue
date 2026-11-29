@@ -417,7 +417,7 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	toAgent := requestMessage("ask-agent", "review_request", "", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
 	m := requestSnapshot(toOwner, toAgent).Project(DefaultConfig(), requestNow, "test")
 	text, page := renderFaces(t, m, "requests", "inbox")
-	if !strings.Contains(page, "1 thing waits on you in the Inbox") {
+	if !strings.Contains(page, "1 item waits on you in the Inbox") {
 		t.Error("the HTML attention line lacks the counted open ruling")
 	}
 	due, _ := time.Parse(time.RFC3339, toOwner.ReplyBy)
@@ -460,7 +460,7 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "from lead in s1 · 1 h · subject pending") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
 	}
-	if !strings.Contains(html, `1 thing waits on you in the Inbox`) {
+	if !strings.Contains(html, `1 item waits on you in the Inbox`) {
 		t.Errorf("attention line missing:\n%s", cutNeedsYou(html))
 	}
 }

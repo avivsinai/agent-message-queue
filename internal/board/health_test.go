@@ -76,12 +76,10 @@ func TestStalePageClaimsNoHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	for _, bad := range []string{"Fleet:", "No problems."} {
-		if strings.Contains(html, bad) {
-			t.Errorf("stale page claims health: %q found", bad)
-		}
+	if strings.Contains(html, `<p class="floor-no-problems">No problems.</p>`) || strings.Contains(html, `<div class="fleet-health"`) {
+		t.Error("stale page claims health in rendered markup")
 	}
-	for _, want := range []string{"Problems are not known", "the board snapshot is"} {
+	for _, want := range []string{"Problems are not known. See the staleness notice above.", "STALE:"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("stale page misses the not-known line %q", want)
 		}
@@ -138,7 +136,7 @@ func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if strings.Contains(html, "No problems.") {
+	if strings.Contains(html, `<p class="floor-no-problems">No problems.</p>`) {
 		t.Error("refused check prints the quiet line")
 	}
 	if !strings.Contains(html, "Problems are not known") {
@@ -147,7 +145,8 @@ func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 }
 
 // The Floor's ruled DOM order: problems, then the seats, then the one
-// disclosure, then Plan limits and Fleet usage. Regression: the problems
+// disclosure. Plan limits and fleet usage live on Cost (x36b.23).
+// Regression: the problems
 // sat inside the flex row of notes before the seats, so at 1440 the seats
 // fell below the fold.
 func TestHTMLFloorOrdersProblemsSeatsDisclosure(t *testing.T) {
@@ -212,8 +211,8 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 	if !strings.Contains(page.String(), "No problems.") {
 		t.Error("quiet page misses the Floor's quiet line")
 	}
-	if strings.Contains(page.String(), "Problems are not known") {
-		t.Error("quiet page claims the problems are not known")
+	if !strings.Contains(page.String(), `<p class="floor-no-problems">No problems.</p>`) {
+		t.Error("quiet page misses its no-problems row")
 	}
 }
 
