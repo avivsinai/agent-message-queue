@@ -13,6 +13,7 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
+	ruling      bool
 	question    *QuestionPlan
 	ID          string        `json:"id"`   // the card or request it links to
 	Kind        string        `json:"kind"` // question, review_request, todo, bead, task
@@ -110,7 +111,7 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 			continue
 		}
 		message := messages[a.Key]
-		it := OwnerItem{ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: Sentence(message.Body), From: participantLabel(a.From), Since: a.Opened}
+		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: Sentence(message.Body), From: participantLabel(a.From), Since: a.Opened}
 		if it.Title == "" {
 			it.Title = a.Kind + " from " + it.From
 		}

@@ -190,9 +190,9 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 			}
 			problem.Text = fmt.Sprintf("%s owes a reply to %s for %s: %s", clean(owner), from, wait, subject)
 		case ask.Ruling:
-			problem.Text = fmt.Sprintf("a ruling passed its overrule time %s ago; %s reads the thread, then closes it: %s", wait, from, subject)
+			problem.Text = fmt.Sprintf("a ruling passed its overrule time %s ago; %s reads the thread, then takes the stated default: %s", wait, from, subject)
 		case ask.Kind == "question":
-			problem.Text = fmt.Sprintf("a question to the owner passed its default time %s ago; %s reads the thread, then takes the default: %s", wait, from, subject)
+			problem.Text = fmt.Sprintf("a question to the owner was due %s ago; %s reads the thread and follows up: %s", wait, from, subject)
 		default:
 			continue
 		}

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,30 +50,14 @@ type pageLimitLine struct {
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Headline: "No token usage is recorded in this snapshot.", Window: windowName(usage.Window7d)}
+	p := pageCost{Headline: fleetCostHeadline(u), Window: windowName(usage.Window7d)}
 	if u == nil || len(u.Fleet) == 0 {
 		return p
 	}
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
-	var figures []string
-	priced, partial := false, false
-	for _, w := range u.Fleet {
-		priced = priced || w.CostUSD != nil || w.Unknown != ""
-		partial = partial || w.Partial
-		// The unpriced tokens are named once, under the sentence.
-		w.Unpriced = 0
-		figures = append(figures, clean(costFigure(w))+" in "+fleetWindowPhrase(w.Window))
-	}
-	p.Headline = "No token spend in this snapshot has a price."
-	if priced {
-		if partial {
-			// The uncertainty is said once, in the sentence.
-			figures[0] = "at least " + figures[0]
-		}
-		p.Headline = "List-price equivalent: " + strings.Join(figures, ", ") + "."
-	}
+	partial := slices.ContainsFunc(u.Fleet, func(w Usage) bool { return w.Partial })
 	note := "A subscription is not billed this way."
 	if u.PricesAsOf != "" {
 		note = "Prices as of " + clean(u.PricesAsOf) + ". " + note
@@ -259,4 +244,28 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func fleetCostHeadline(u *UsageView) string {
+	if u == nil || len(u.Fleet) == 0 {
+		return "No token usage is recorded in this snapshot."
+	}
+	var figures []string
+	priced, partial := false, false
+	for _, w := range u.Fleet {
+		priced = priced || w.CostUSD != nil || w.Unknown != ""
+		partial = partial || w.Partial
+		// The unpriced tokens are named once, under the sentence.
+		w.Unpriced = 0
+		figures = append(figures, clean(costFigure(w))+" in "+fleetWindowPhrase(w.Window))
+	}
+	if !priced {
+		return "No token spend in this snapshot has a price."
+	}
+
+	if partial {
+		// The uncertainty is said once, in the sentence.
+		figures[0] = "at least " + figures[0]
+	}
+	return "List-price equivalent: " + strings.Join(figures, ", ") + "."
 }

@@ -42,12 +42,12 @@ type pageOldMailRow struct {
 }
 
 type pageInboxItem struct {
-	QuestionKey, CheckThread   string
-	ID, Prefix, Title, Summary string
-	Kind, From                 string
-	Age, AgeAt                 string
-	ReplyBy, ReplyByAt         string
-	Overdue, Blocking          bool
+	QuestionKey, CheckThread                   string
+	ID, Prefix, Title, Summary                 string
+	Kind, From                                 string
+	Age, AgeAt                                 string
+	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
+	Overdue, Blocking                          bool
 	// Link is the URL the owner acts through (a pull request's web page);
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
@@ -156,8 +156,10 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Age, pi.AgeAt = age(now.Sub(it.Since))+" ago", it.Since.Format(time.RFC3339)
 	}
 	if it.ReplyBy != nil {
-		pi.ReplyBy, pi.ReplyByAt = it.ReplyBy.Local().Format("Jan 2, 15:04 MST"), it.ReplyBy.Format(time.RFC3339)
+		pi.ReplyBy, pi.ReplyByAt = clockWords(*it.ReplyBy), it.ReplyBy.Format(time.RFC3339)
 		pi.Overdue = it.ReplyBy.Before(now)
+		pi.ReplyIn = deadlineDistance(*it.ReplyBy, now)
+		pi.DeadlineLabel = deadlineLabel(it.ruling)
 	}
 	answers := map[string]Action{}
 	var free, acknowledge []Action

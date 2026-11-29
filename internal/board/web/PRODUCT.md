@@ -54,7 +54,7 @@ the owner adopts them.
   and cons, the recommended option, whether it blocks work, what happens if
   the answer comes later, and one copied answer command per option; then the
   owner's unread mail per session, which is never counted as a decision.
-- Flow, the default view, shows every current card in one lifecycle stage:
+- Flow shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
   only when the task records it as the same work. Needs you is a flag on
@@ -103,8 +103,8 @@ the owner adopts them.
 
 ## Brand Commitments
 
-- Inbox, Flow, Floor, and Cost are the primary destinations. Inbox holds what
-  waits on the owner. Flow, the default, leads with where all work stands and
+- Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
+  waits on the owner. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
   limits. Requests, Suggestions, History, and Sources sit under More;
   Suggestions appear there only when the model published some. Agents and

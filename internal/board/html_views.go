@@ -89,8 +89,7 @@ func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink 
 		}
 		f.Stages = append(f.Stages, st)
 	}
-	attention := needsYou(m)
-	f.Attention = pageAttention{Count: attention.count, InboxLink: inboxLink(""), View: "inbox"}
+	f.Attention = pageAttention{Count: len(m.Inbox.Items), InboxLink: inboxLink(""), View: "inbox"}
 	for _, it := range m.Inbox.Items {
 		if it.Blocking {
 			f.Attention.Blocking++

@@ -23,7 +23,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 		answers                int
 		text                   []string
 	}{
-		{"valid decision", valid, "s1", []string{"Today", "After the service"}, 4, []string{"reply by 2026-11-01T11:00:00Z (overdue)", "mail: s1 27 unread, oldest 24 h · amq drain --me user --session s1 --limit 27 --include-body"}},
+		{"valid decision", valid, "s1", []string{"Today", "After the service"}, 4, []string{"reply by " + clockWords(requestNow.Add(-time.Hour)) + " (overdue 1 h)", "mail: s1 27 unread, oldest 24 h · amq drain --me user --session s1 --limit 27 --include-body"}},
 		{"invalid stored decision", strings.Replace(valid, `"recommended":"After the service"`, `"recommended":"Never"`, 1), "s1", nil, 2, nil},
 		{"requester in the base root", valid, "", []string{"Today", "After the service"}, 4, nil},
 	} {
@@ -97,7 +97,7 @@ func TestInboxCountsAFlaggedPullRequestTheSameAsTheHeadline(t *testing.T) {
 	if it.Kind != "review_request" || it.Title != "Review #1664: fix(wake): cancel a peer doorbell" || it.Link != "https://github.com/acme/app/pull/1664" || it.Since.IsZero() {
 		t.Fatalf("PR item = %+v", it)
 	}
-	headline := needsYou(m).count
+	headline := len(m.Inbox.Items)
 	var text strings.Builder
 	if err := WriteText(&text, m); err != nil {
 		t.Fatal(err)

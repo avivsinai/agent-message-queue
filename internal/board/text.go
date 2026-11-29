@@ -25,26 +25,32 @@ func kindWord(kind string, ruling bool) string {
 // the words name the distance once, the same words the page prints: a future
 // due says "(in 11m)", a past due "(overdue 20m)".
 func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) string {
-	takesDefault := human && (kind == "question" || kind == "ruling")
+	takesDefault := human && kind == "ruling"
 	if due.IsZero() {
 		if takesDefault {
 			return " · no default"
 		}
 		return ""
 	}
-	prefix := " · reply by "
-	if takesDefault {
-		prefix = " · default at "
-	}
-	suffix := prefix + clockWords(due)
+	suffix := " · " + deadlineLabel(takesDefault) + " " + clockWords(due)
 	if !now.IsZero() {
-		if due.Before(now) {
-			suffix += " (overdue " + age(now.Sub(due)) + ")"
-		} else {
-			suffix += " (in " + age(due.Sub(now)) + ")"
-		}
+		suffix += " (" + deadlineDistance(due, now) + ")"
 	}
 	return suffix
+}
+
+func deadlineLabel(takesDefault bool) string {
+	if takesDefault {
+		return "default at"
+	}
+	return "reply by"
+}
+
+func deadlineDistance(due, now time.Time) string {
+	if due.Before(now) {
+		return "overdue " + age(now.Sub(due))
+	}
+	return "in " + age(due.Sub(now))
 }
 
 // clockWords is the one server-side formatter for a deadline clock on the
@@ -61,59 +67,6 @@ func requestDeadline(r Request) string {
 func requestDeadlineAt(r Request, now time.Time) string {
 	human := slices.Contains(r.Message.To, reservedHuman)
 	return deadlineSuffix(kindWord(r.Message.Kind, r.Ruling), human, r.ReplyBy, now)
-}
-
-// needsYou reads the Inbox: its item count is the one "needs you" number,
-// and its rows are the first items in the Inbox's order (blocking first,
-// then oldest).
-type ownerAttention struct {
-	count int
-	rows  []string
-	more  string
-}
-
-func (v ownerAttention) columnCount(c ColumnView) int {
-	if c.ID == ColumnWaiting {
-		return v.count
-	}
-	return len(c.Cards)
-}
-
-func needsYou(m Model) ownerAttention {
-	var view ownerAttention
-	view.count = len(m.Inbox.Items)
-	for _, it := range m.Inbox.Items {
-		if len(view.rows) >= viewLimit {
-			view.more = omittedLine(view.count-len(view.rows), "item")
-			break
-		}
-		line := cleanTitle(it.Title)
-		if it.Blocking {
-			line = "[blocking] " + line
-		}
-		switch {
-		case it.Bead != "":
-			line += " · bead " + clean(it.Bead)
-		case it.Kind == "review_request":
-			line += " · review " + clean(it.ID)
-		case it.Kind == "task":
-			line += " · task " + clean(it.ID)
-		case it.From != "":
-			line += " · from " + clean(it.From)
-
-		}
-		if !it.Since.IsZero() {
-			line += " · " + age(time.Since(it.Since))
-		}
-		if it.ReplyBy != nil {
-			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
-			if it.ReplyBy.Before(m.GeneratedAt) {
-				line += " (overdue)"
-			}
-		}
-		view.rows = append(view.rows, line)
-	}
-	return view
 }
 
 // writeInbox prints what waits on the owner, blocking first, each decision
@@ -155,10 +108,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			line += " · " + age(now.Sub(it.Since))
 		}
 		if it.ReplyBy != nil {
-			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
-			if it.ReplyBy.Before(now) {
-				line += " (overdue)"
-			}
+			line += deadlineSuffix(kindWord(it.Kind, it.ruling), true, *it.ReplyBy, now)
 		}
 		fmt.Fprintf(b, "  %s\n", line)
 		answers := map[string]Action{}
@@ -214,7 +164,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 
 func optionLetter(i int) string { return string(rune('A' + i)) }
 
-func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
+func writeHeader(b *strings.Builder, m Model) {
 	// One stale predicate: the model computes Stale and the age once, and
 	// every face prints from those two fields.
 	if m.Stale {
@@ -225,10 +175,10 @@ func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
 	if project == "" {
 		project = m.Dir
 	}
-	var counts []string
-	for _, c := range m.Columns {
-		count := attention.columnCount(c)
-		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
+	counts := []string{fmt.Sprintf("needs you %d", len(m.Inbox.Items))}
+	for _, id := range []Stage{StageInProgress, StageInReview, StageBlocked, StageReady} {
+		v := flowStageView(m.Flow, id)
+		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(id.Title()), len(v.CardIDs)+v.Omitted))
 	}
 	fmt.Fprintf(b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), m.GeneratedAt.Format(time.RFC3339))
 }
@@ -296,133 +246,78 @@ func writeNext(b *strings.Builder, m Model) {
 	}
 }
 
-// WriteText renders the model for a terminal, in the page's order: header,
-// sources, Waiting on you, the other columns, roster, footer.
+// WriteText prints the owner's first look at the published board.
 func WriteText(w io.Writer, m Model) error {
 	var b strings.Builder
-	now := m.GeneratedAt
-	attention := needsYou(m)
-	writeHeader(&b, m, attention)
-	writeSources(&b, m)
-	writeUsage(&b, m)
-	live := rosterLiveness(m)
-	writeInbox(&b, m.Inbox, now)
-	writeNext(&b, m)
-	writeFlow(&b, m, now)
-	writeFloor(&b, m, now)
-
-	for _, c := range m.Columns {
-		count := attention.columnCount(c)
-		fmt.Fprintf(&b, "\n== %s (%d) ==\n", c.Title, count)
-		if c.ID == ColumnWaiting {
-			// Mail is said once: newer mail per session in the Inbox
-			// section, old mail as the folded line there. Nothing about
-			// mail here.
-			for _, line := range attention.rows {
-				fmt.Fprintf(&b, "    %s\n", line)
-			}
-			if attention.more != "" {
-				fmt.Fprintf(&b, "  %s\n", attention.more)
-			}
-		}
-		if count == 0 {
-			fmt.Fprintf(&b, "  %s\n", clean(c.Empty))
-		}
-		// Backlog is a parking list: one line per card names it, its
-		// owner and its age; the full fact sheet stays in --json.
-		if c.ID == ColumnUnclaimed {
-			shown := c.Cards[:min(len(c.Cards), textRowsShown)]
-			for _, card := range shown {
-				who := "no owner"
-				if len(card.Owners) > 0 {
-					who = "owner " + ownerLabel(card.Owners[0], live)
-				}
-				since := "age unknown"
-				if !card.Reason.Since.IsZero() {
-					since = age(now.Sub(card.Reason.Since)) + " ago"
-				}
-				fmt.Fprintf(&b, "  * %s · %s · %s\n", cleanTitle(card.Title), clean(who), since)
-			}
-			writeJSONHasEvery(&b, len(c.Cards)-len(shown), c.Title+" card")
+	writeHeader(&b, m)
+	writeInbox(&b, m.Inbox, m.GeneratedAt)
+	writeFloor(&b, m, m.GeneratedAt)
+	writeFlowOverview(&b, m)
+	fmt.Fprintln(&b, fleetCostHeadline(m.Usage))
+	var gaps []string
+	for _, s := range m.Sources {
+		status := string(s.Status)
+		switch {
+		case s.Status == StatusDisabled:
+			continue
+		case s.ReadFailed:
+			status = "read failed"
+		case s.Status == StatusUnavailable || s.Status == StatusDegraded:
+		case !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config):
+			status = "stale"
+		case s.Partial && (s.Coverage.Window == "" || s.Coverage.Skipped+s.Coverage.Unresolved+s.Coverage.Truncated > 0):
+			status = "partial"
+		default:
 			continue
 		}
-		shown := c.Cards[:min(len(c.Cards), textRowsShown)]
-		for _, card := range shown {
-			writeCard(&b, card, now, live)
-		}
-		writeJSONHasEvery(&b, len(c.Cards)-len(shown), c.Title+" card")
+		gaps = append(gaps, clean(s.Name)+" "+status)
 	}
-
-	if len(m.Suggestions) > 0 {
-		b.WriteString("\n== Suggestions — AMQ quality not yet measured ==\n")
-		fmt.Fprintf(&b, "  %s: %s\n", clean(m.SuggestionDiagnostic.Status), clean(m.SuggestionDiagnostic.Detail))
-		for _, p := range m.Suggestions[:min(len(m.Suggestions), textRowsShown)] {
-			fmt.Fprintf(&b, "  %s: %s\n    exact quote: %s\n    selected IDs: %s\n", clean(p.ID), clean(p.Unit.MessageKey), clean(p.Unit.Quote), strings.Join(p.Selected, ", "))
-			for _, c := range p.Choices {
-				fmt.Fprintf(&b, "    %s: %s %s %s\n", clean(c.ID), clean(c.Kind), clean(c.TaskID), clean(c.Role))
-			}
-			for _, a := range p.Commands {
-				fmt.Fprintf(&b, "    %s: %s\n", clean(a.Label), clean(a.Command))
-			}
-		}
-		writeJSONHasEvery(&b, len(m.Suggestions)-min(len(m.Suggestions), textRowsShown), "suggestion")
+	if len(gaps) != 0 {
+		fmt.Fprintln(&b, "sources:", strings.Join(gaps, " · "))
 	}
-	// History prints one line per card: closed work needs its name and
-	// age, not its full fact sheet. --json keeps every field.
-	fmt.Fprintf(&b, "\n== Historical tasks (%d, outside current work counts) ==\n", len(m.Historical))
-	historical := newestCards(m.Historical)[:min(len(m.Historical), textRowsShown)]
-	for _, card := range historical {
-		fmt.Fprintf(&b, "  * %s\n", cleanTitle(card.Title))
-	}
-	writeJSONHasEvery(&b, len(m.Historical)-len(historical), "older historical task")
-	writeRequests(&b, m, now)
-	b.WriteString("\n== Roster ==\n")
-	if m.RosterNote != "" {
-		fmt.Fprintf(&b, "  %s\n", clean(m.RosterNote))
-	}
-	rosterShown := 0
-	for _, rs := range m.Roster {
-		fmt.Fprintf(&b, "  %s:", rs.Session)
-		if len(rs.Agents) == 0 {
-			b.WriteString(" no live agents")
-		}
-		b.WriteString("\n")
-		for _, a := range rs.Agents {
-			if rosterShown >= textRowsShown {
-				continue
-			}
-			rosterShown++
-			fmt.Fprintf(&b, "    %s\n", clean(chip(a)))
-			if u := usageLine(a, now); u != "" {
-				fmt.Fprintf(&b, "      %s\n", u)
-			}
-			if line := contextLine(a, now); line != "" {
-				fmt.Fprintf(&b, "      %s\n", clean(line))
-			}
-		}
-		if len(rs.Quiet) > 0 {
-			uncounted := 0
-			for _, a := range rs.Quiet {
-				if !a.Counted && a.CountError == "" {
-					uncounted++
-				}
-			}
-			line := fmt.Sprintf("%d quiet", len(rs.Quiet))
-			if uncounted > 0 {
-				line += fmt.Sprintf(" (%d not in config.json: unread not counted)", uncounted)
-			}
-			fmt.Fprintf(&b, "    %s\n", line)
-		}
-	}
-	rosterTotal := 0
-	for _, rs := range m.Roster {
-		rosterTotal += len(rs.Agents)
-	}
-	writeJSONHasEvery(&b, rosterTotal-rosterShown, "agent")
-
-	fmt.Fprintf(&b, "\nregenerate: amq-board · %s\n", m.Version)
+	b.WriteString("more: amq-board --view inbox|flow|floor|cost|requests|sources|next · --task ID · --json\n")
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func flowStageView(flow []StageView, id Stage) StageView {
+	for _, v := range flow {
+		if v.ID == id {
+			return v
+		}
+	}
+	return StageView{ID: id, Title: id.Title()}
+}
+
+func writeFlowOverview(b *strings.Builder, m Model) {
+	var counts []string
+	for _, id := range Stages {
+		v := flowStageView(m.Flow, id)
+		counts = append(counts, fmt.Sprintf("%s %d", id.Title(), len(v.CardIDs)+v.Omitted))
+	}
+	fmt.Fprintln(b, "\n== Flow == ", strings.Join(counts, " · "))
+	cards := m.FlowCards()
+	shown := map[string]bool{}
+	for _, it := range m.Inbox.Items[:min(len(m.Inbox.Items), viewLimit)] {
+		shown[it.ID] = true
+	}
+	for _, id := range []Stage{StageBlocked, StageInReview, StageReady} {
+		v := flowStageView(m.Flow, id)
+		n := 0
+		for _, key := range v.CardIDs {
+			if shown[key] {
+				continue
+			}
+			shown[key] = true
+			n++
+			if n <= textRowsShown {
+				fmt.Fprintf(b, "  %s · %s\n", v.Title, flowCardLine(cards[key], m.GeneratedAt))
+			}
+		}
+		if n > textRowsShown {
+			fmt.Fprintf(b, "  %s · +%d more\n", v.Title, n-textRowsShown)
+		}
+	}
 }
 
 // writeFlow prints one line per Flow card under its stage: flags, title,
@@ -437,30 +332,36 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 		fmt.Fprintf(b, "  %s (%d)\n", v.Title, len(v.CardIDs)+v.Omitted)
 		for _, id := range v.CardIDs {
 			c := cards[id]
-			f := summarizeFlow(c, now)
-			parts := []string{cleanTitle(c.Title), f.Owner}
-			if f.PR != "" {
-				parts = append(parts, strings.TrimSpace(f.PR+" "+f.CI))
-			}
-			stageAge := f.Age
-			if c.StageSince.IsZero() && !c.OpenedAt.IsZero() {
-				stageAge = "open " + age(now.Sub(c.OpenedAt))
-			}
-			parts = append(parts, stageAge)
-			if f.Names != "" {
-				parts = append(parts, f.Names)
-			}
-			flags := ""
-			if f.NeedsYou {
-				flags += "◆ Needs you · "
-			}
-			fmt.Fprintf(b, "    %s%s\n", flags, clean(strings.Join(parts, " · ")))
+			fmt.Fprintf(b, "    %s\n", flowCardLine(c, now))
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}
 		}
-		writeOmitted(b, v.Omitted, "older shipped card")
+		if v.Omitted > 0 {
+			fmt.Fprintf(b, "    +%s · see --json and the page’s History view\n", pluralize(v.Omitted, "older shipped card"))
+		}
 	}
+}
+
+func flowCardLine(c Card, now time.Time) string {
+	f := summarizeFlow(c, now)
+	parts := []string{cleanTitle(c.Title), f.Owner}
+	if f.PR != "" {
+		parts = append(parts, strings.TrimSpace(f.PR+" "+f.CI))
+	}
+	stageAge := f.Age
+	if c.StageSince.IsZero() && !c.OpenedAt.IsZero() {
+		stageAge = "open " + age(now.Sub(c.OpenedAt))
+	}
+	parts = append(parts, stageAge)
+	if f.Names != "" {
+		parts = append(parts, f.Names)
+	}
+	flags := ""
+	if f.NeedsYou {
+		flags += "◆ Needs you · "
+	}
+	return flags + clean(strings.Join(parts, " · "))
 }
 
 // writeFloor prints one line per station under its session: state, handle,
@@ -597,17 +498,8 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	}
 }
 
-// textRowsShown bounds the long sections of the default text view
-// (History, Requests, Suggestions, Roster): a count plus the newest rows,
-// then one pointer to --json, so a terminal read stays a few screens.
+// textRowsShown bounds attention-stage cards and recent requests per addressee.
 const textRowsShown = 5
-
-// writeJSONHasEvery prints the one pointer line after a bounded section.
-func writeJSONHasEvery(b *strings.Builder, hidden int, noun string) {
-	if hidden > 0 {
-		fmt.Fprintf(b, "  %s not shown; %s\n", pluralize(hidden, noun), "amq-board --json has every record")
-	}
-}
 
 // viewLimit bounds each growing group in the default text and HTML views.
 // The views show the group's count and its newest entries without message
@@ -662,7 +554,6 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 			fmt.Fprintf(b, "      %s\n", omittedLine(rest, "request"))
 		}
 	}
-	writeJSONHasEvery(b, 0, "record")
 	if n := len(v.Older) + len(v.Undated); n > 0 {
 		fmt.Fprintf(b, "  %s not listed; %s\n", pluralize(n, "older or undated request"), jsonPointer)
 	}
@@ -681,16 +572,8 @@ func requestLine(r Request, now time.Time) string {
 	if r.Sender != nil {
 		from = participantLabel(*r.Sender)
 	}
-	to := make([]string, 0, len(r.Recipients))
-	for _, rec := range r.Recipients {
-		if rec.Scoped {
-			to = append(to, rec.participant().Handle+" in "+rec.Session)
-		} else {
-			to = append(to, rec.Handle+" (scope unknown)")
-		}
-	}
-	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(strings.Join(to, ", ")) + " · " + when
-	return line + deadlineSuffix(kindWord(m.Kind, r.Ruling), slices.Contains(m.To, reservedHuman), r.ReplyBy, now)
+	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(requestRecipients(r)) + " · " + when
+	return line + requestDeadlineAt(r, now)
 }
 
 // splitRelated separates the requests that name a card from its other
@@ -804,34 +687,6 @@ func ownerLabel(o Owner, live map[[2]string]string) string {
 		}
 	}
 	return s
-}
-
-func chip(a RosterAgent) string {
-	parts := []string{a.Handle}
-	if !a.ValidHandle {
-		parts = append(parts, "invalid mailbox name")
-	}
-	if a.Human {
-		parts = append(parts, "human")
-	} else if a.Liveness != "" {
-		parts = append(parts, a.Liveness)
-	}
-	switch {
-	case a.CountError != "":
-		parts = append(parts, "not counted: "+a.CountError)
-	case !a.Counted:
-		parts = append(parts, "unread not counted")
-	}
-	if a.UnreadCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d unread (oldest %s)", a.UnreadCount, age(seconds(a.OldestUnreadAgeSeconds))))
-	}
-	if a.DLQCount > 0 {
-		parts = append(parts, strconv.Itoa(a.DLQCount)+" in DLQ")
-	}
-	if a.Obligations > 0 {
-		parts = append(parts, fmt.Sprintf("owes %d", a.Obligations))
-	}
-	return strings.Join(parts, " · ")
 }
 
 // cleanTitle bounds source display text without changing the stored title.
@@ -983,7 +838,7 @@ func Sentence(text string) string {
 // WriteViewText uses the same section and coverage lines as the full board.
 func WriteViewText(w io.Writer, m Model, view string) error {
 	var b strings.Builder
-	writeHeader(&b, m, needsYou(m))
+	writeHeader(&b, m)
 	if view != "sources" && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
 		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
 		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
