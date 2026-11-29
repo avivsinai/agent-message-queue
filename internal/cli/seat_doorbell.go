@@ -22,9 +22,11 @@ const (
 // optIn is whether the seat takes the hook doorbell: hookPublished under a
 // live wake, else the seat's hook_doorbell setting.
 type seatDoorbellRead struct {
-	ringer        seatDoorbell
-	hookPublished bool
-	optIn         bool
+	heldHookPending bool
+	heldSession     string
+	ringer          seatDoorbell
+	hookPublished   bool
+	optIn           bool
 }
 
 // decideSeatDoorbell selects the sender of the automatic mail notification.

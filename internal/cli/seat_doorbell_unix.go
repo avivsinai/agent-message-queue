@@ -32,7 +32,7 @@ func readSeatDoorbell(root, me string) seatDoorbellRead {
 	w := observeSeatWake(root, me)
 	if w.live {
 		hook := w.channel == wakeChannelHook
-		read := seatDoorbellRead{hookPublished: hook, optIn: hook}
+		read := seatDoorbellRead{heldHookPending: w.heldHookPending, heldSession: w.heldSession, hookPublished: hook, optIn: hook}
 		if w.recorded {
 			read.ringer = w.ringer(false)
 		} else {
