@@ -116,6 +116,11 @@ type Snapshot struct {
 	// generation that pruned it. The file goes once neither the base snapshot
 	// nor its backup can name the message.
 	RetiredEvidence map[string]uint64 `json:"retired_evidence,omitempty"`
+	// AcquisitionFingerprint is the fingerprint of the acquisition this
+	// generation was published from (fingerprint.go). An acquisition whose
+	// fingerprint matches it, and whose publication is young enough to
+	// stay fresh without a heartbeat, commits nothing.
+	AcquisitionFingerprint string `json:"acquisition_fingerprint,omitempty"`
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
 	newBase bool
@@ -524,6 +529,13 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 }
 
 func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
+	return s.updateFingerprint(ctx, "", change)
+}
+
+// updateFingerprint is update with the acquisition fingerprint the
+// publication carries. An empty fingerprint clears whatever the state
+// read held, so only an acquisition commit can leave one published.
+func (s Store) updateFingerprint(ctx context.Context, fingerprint string, change func(*Snapshot) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -541,6 +553,7 @@ func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
 		if err != nil {
 			return err
 		}
+		state.AcquisitionFingerprint = fingerprint
 		if err = change(&state); err != nil {
 			return err
 		}
@@ -991,14 +1004,26 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 		return ErrProjectChanged
 	}
 	s.ProjectID = a.ProjectID
+	// The no-op skip fires on the acquisition's fingerprint alone, before
+	// any read: when this pass would fold in nothing the published
+	// snapshot lacks, and the published generation is young enough to stay
+	// fresh without a heartbeat, the pass ends here. A quiet watch then
+	// costs its source reads and one header probe, no commit, no second
+	// read, no notify read.
+	fingerprint := AcquisitionFingerprint(a)
+	if unchanged, err := s.unchangedAcquisition(ctx, fingerprint, a.Input.Config, time.Now()); err != nil {
+		return err
+	} else if unchanged {
+		return ErrAcquisitionUnchanged
+	}
 	// The observer handle rides the main update, after the project-identity
 	// check: a commit refused for another project must not store it, and the
 	// separate update it once had made every commit publish twice. Views
 	// fold it out of the seats on every projection, and the value may change
 	// across restarts of the same store.
-	err := s.commit(ctx, a)
+	err := s.commit(ctx, a, fingerprint)
 	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
-		err = s.commit(ctx, a)
+		err = s.commit(ctx, a, fingerprint)
 	}
 	if errors.Is(err, errPublishedConcurrently) {
 		err = fmt.Errorf("board update still raced another writer after one retry: %w", err)
@@ -1006,7 +1031,7 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	return err
 }
 
-func (s Store) commit(ctx context.Context, a Acquisition) error {
+func (s Store) commit(ctx context.Context, a Acquisition, fingerprint string) error {
 	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages)
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
@@ -1030,10 +1055,14 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 	}
 	stopped := false
 	err := s.update(ctx, func(state *Snapshot) error {
-		// The observer handle rides this update; see Commit.
+		// The observer handle and this acquisition's fingerprint ride this
+		// update; see Commit. A later update that is not an acquisition
+		// (an owner correction, a suggestion) clears the fingerprint, so
+		// the next pass republishes even when its input is identical.
 		if a.NotifierHandle != "" {
 			state.NotifierHandle = a.NotifierHandle
 		}
+		state.AcquisitionFingerprint = fingerprint
 		for _, nr := range a.Input.Results {
 			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.Items) > 0 {
 				return errors.New("beads facts require a bound source store")

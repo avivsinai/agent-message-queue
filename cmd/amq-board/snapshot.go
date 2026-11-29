@@ -307,6 +307,11 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 			return 0
 		}
 		switch {
+		case errors.Is(err, board.ErrAcquisitionUnchanged):
+			// The pass read everything and the board matches what is
+			// published; nothing to journal, nothing to print but this.
+			lastErr = ""
+			_, _ = fmt.Fprintln(log, "amq-board: no change")
 		case err == nil:
 			lastErr = ""
 			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))

@@ -113,6 +113,7 @@ func TestReaderDuringSwapSeesOneCommittedPair(t *testing.T) {
 		t.Fatalf("read after the swap: %v", err)
 	}
 }
+
 // A writer that read the published state under the commit lock, and then
 // watched another writer publish in between, refuses its own swap and lets
 // Commit retry: the other writer's change survives and the retried commit
