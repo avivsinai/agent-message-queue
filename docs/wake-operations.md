@@ -916,7 +916,8 @@ through `amq wake check`, sender hold reports, and held-doorbell notices. The
 cause is `the pi bridge does not answer; mail waits until its turn ends or the
 seat restarts`. Read mail with `amq drain --me <seat> --for-turn` in that
 seat. A busy hold shows there too. The wake retries the bridge until pi
-finishes its turn.
+finishes its turn. The terminal path records `bridge_unloaded`, `no_bridge`,
+or `pi_exited` as its bypass branch.
 
 ## Dialog guard (pi prompts)
 

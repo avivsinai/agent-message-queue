@@ -309,13 +309,17 @@ can cause this.
 The CLI owns edit commands, wait flags, and exit codes in
 [amq wake config](cli.md#amq-wake-config). Machine edits take an exclusive
 lock. The machine file must be valid on its own over the built-in defaults.
-With `--machine` and no `--me`, the command opens no mailbox and creates a
-missing `~/.amq` with mode 0700. Each displayed setting names its
+With `--machine`, no `--me`, and no `AM_ME`, the command opens no mailbox.
+Otherwise those values resolve the agent whose wake `--wait` checks. A machine
+edit creates a missing `~/.amq` with mode 0700. Each displayed setting names its
 source as `default`, `machine`, or `file`, where `file` is the agent file.
 The `machine_file` block reports path, status, and error beside the agent
 `file` block. Refused-file rows show defaults, not the running wake's last
 applied settings. `unreported` means an older image, failed status write, or
 a resume that is still storing command-line settings. Restart the wake, or
 wait if it just resumed. Show and set never create the agent directory. A
-missing mailbox exits 3. The wake records state in `.wake.settings.applied`,
-not a message-consumption receipt.
+missing mailbox exits 3. `--wait` checks the recorded agent-file digest. It
+also checks the machine-file digest when that file exists. When a machine
+settings file exists but the running wake's applied record has no machine
+fields, the status is `unreported`. The wake records state in
+`.wake.settings.applied`, not a message-consumption receipt.
