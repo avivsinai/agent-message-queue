@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +13,14 @@ import (
 // problems NOT KNOWN: the caller says so instead of claiming health.
 func healthProblems(m Model, now time.Time) ([]Problem, error) {
 	if m.Stale {
-		return nil, CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt)
+		// A stale model never claims health, even when the publication is
+		// still inside the freshness window: the snapshot was already
+		// marked stale when it was built, so the problems of the live
+		// fleet are not known from it.
+		if err := CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("the board snapshot is stale; run amq-board sync first")
 	}
 	return Check(m, m.Config, now)
 }

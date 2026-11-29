@@ -99,6 +99,35 @@ func TestStalePageClaimsNoHealth(t *testing.T) {
 	}
 }
 
+// A stale model whose publication is still inside the freshness window
+// never claims health either: the stale mark was decided when the model
+// was built, so a nil freshness error inside the stale branch becomes a
+// stale error. Regression: CheckFreshness returned nil and the line said
+// "Fleet: no problems" from stale data.
+func TestStaleInsideWindowClaimsNoHealth(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	m := healthFixture(now)
+	m.PublishedAt = now.Add(-time.Minute)
+	// The reviewer's case: the model carries stale=true (decided when it
+	// was built) while the publication is still inside the window, so
+	// MarkStale would clear it; the faces must not consult it.
+	m.Stale = true
+	if line := HealthLine(m, now); line != "" {
+		t.Errorf("stale-inside-window model has a health line %q", line)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if strings.Contains(html, "Fleet: no problems") {
+		t.Error("stale-inside-window page claims health")
+	}
+	if !strings.Contains(html, "Problems are not known") {
+		t.Error("stale-inside-window page misses the not-known line")
+	}
+}
+
 // A refused check on a fresh model is also not known, on every face.
 func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -114,6 +143,40 @@ func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 	}
 	if !strings.Contains(html, "Problems are not known") {
 		t.Error("refused check misses the not-known line")
+	}
+}
+
+// The Floor's ruled DOM order: problems, then the seats, then the one
+// disclosure, then Plan limits and Fleet usage. Regression: the problems
+// sat inside the flex row of notes before the seats, so at 1440 the seats
+// fell below the fold.
+func TestHTMLFloorOrdersProblemsSeatsDisclosure(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	m := healthFixture(now)
+	m.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "slow"}, Liveness: "live"}}}}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	problems := strings.Index(html, `class="floor-problems"`)
+	seats := strings.Index(html, `<div class="floor-sessions">`)
+	disclosure := strings.Index(html, `<details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary>`)
+	limits := strings.Index(html, "<summary>Plan limits</summary>")
+	if problems < 0 || seats < 0 || disclosure < 0 {
+		t.Fatalf("Floor misses a block (problems %d, seats %d, disclosure %d)", problems, seats, disclosure)
+	}
+	if problems >= seats {
+		t.Errorf("the problems block is not before the seats (problems %d, seats %d)", problems, seats)
+	}
+	if seats >= disclosure {
+		t.Errorf("the seats are not before the disclosure (seats %d, disclosure %d)", seats, disclosure)
+	}
+	if limits >= 0 && limits < disclosure {
+		t.Error("Plan limits sits before the disclosure")
+	}
+	if !strings.Contains(html, "Quiet mailboxes") {
+		t.Error("the disclosure lacks the quiet-roster section")
 	}
 }
 

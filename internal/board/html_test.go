@@ -247,7 +247,7 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 
 // The Agents view lists sessions with a live wake or recent presence first
 // and folds the rest into one closed disclosure at its end.
-func TestHTMLAgentsFoldSessionsWithoutRecentPresence(t *testing.T) {
+func TestHTMLFloorFoldsQuietSessionsIntoTheDisclosure(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	m := Build(Input{Config: DefaultConfig(), Now: now})
 	m.Roster = []RosterSession{
@@ -259,9 +259,9 @@ func TestHTMLAgentsFoldSessionsWithoutRecentPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	live, fold, quiet := strings.Index(html, "<h2>s2</h2>"), strings.Index(html, `<details class="context-block quiet-sessions"><summary>1 session without recent presence</summary>`), strings.Index(html, "<h2>s1</h2>")
+	live, fold, quiet := strings.Index(html, "<h2>s2</h2>"), strings.Index(html, "Quiet mailboxes"), strings.Index(html, "<h2>s1</h2>")
 	if live < 0 || fold < 0 || live >= fold || fold >= quiet {
-		t.Errorf("Agents does not list the live session first and fold the quiet one after it (live %d, fold %d, quiet %d)", live, fold, quiet)
+		t.Errorf("the Floor lists the live session first and folds the quiet one into the disclosure (live %d, fold %d, quiet %d)", live, fold, quiet)
 	}
 }
 

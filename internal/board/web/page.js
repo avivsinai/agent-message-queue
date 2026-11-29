@@ -293,6 +293,8 @@
     // snapshot; it does not render or dismiss a pending pane.
     staleNode.hidden = !old;
     staleNode.textContent = old ? "STALE: published " + ageText(seconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
+    var health = document.querySelector(".fleet-health");
+    if (health) { health.hidden = old; }
   }
   tick(); window.setInterval(tick, 30000);
   if (!live) { return; }

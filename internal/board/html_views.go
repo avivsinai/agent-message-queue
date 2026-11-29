@@ -1,8 +1,6 @@
 package board
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"strconv"
 	"strings"
 	"time"
@@ -221,9 +219,8 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		}
 		sum := summarizeStation(st, cards, m.Config, now)
 		key := st.Session + "/" + st.Handle
-		hash := sha256.Sum256([]byte(key))
 		ps := pageStation{
-			ID: "station-" + base64.RawURLEncoding.EncodeToString(hash[:12]), Key: clean(key),
+			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(st.Session), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
