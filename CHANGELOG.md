@@ -8,6 +8,23 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.179.0](https://github.com/avivsinai/agent-message-queue/compare/v0.178.0...v0.179.0) (2026-11-29)
+
+
+### Features
+
+* **board:** a decision record for the owner - record and overrule; a one-way door always waits ([#1708](https://github.com/avivsinai/agent-message-queue/issues/1708)) ([6334e44](https://github.com/avivsinai/agent-message-queue/commit/6334e44db6f502721496e9ee5c06d4143e229783))
+* **board:** a seat that waits on a permission prompt is shown to the owner ([#1704](https://github.com/avivsinai/agent-message-queue/issues/1704)) ([1f29262](https://github.com/avivsinai/agent-message-queue/commit/1f29262510bf368c60f9408e04ddafbae24d953a))
+* **board:** a task, its pull request and its issue are one card ([#1706](https://github.com/avivsinai/agent-message-queue/issues/1706)) ([a5807c1](https://github.com/avivsinai/agent-message-queue/commit/a5807c1527f838e3181392b22f84ff201afd6ec4))
+* **board:** fleet health on every view and the Floor lists the problems ([1d3478a](https://github.com/avivsinai/agent-message-queue/commit/1d3478aa521738dd07f1282f9afdc40fbb0d5ba4))
+* **board:** fleet health on every view and the Floor lists the problems check finds ([#1707](https://github.com/avivsinai/agent-message-queue/issues/1707)) ([1d3478a](https://github.com/avivsinai/agent-message-queue/commit/1d3478aa521738dd07f1282f9afdc40fbb0d5ba4))
+* **board:** the cost of doorbell-started turns ([#1696](https://github.com/avivsinai/agent-message-queue/issues/1696)) ([30fac11](https://github.com/avivsinai/agent-message-queue/commit/30fac11c6581c8e058c904c5c404520fe9b58ceb))
+
+
+### Bug Fixes
+
+* **board:** a seat's usage is tied to its own sessions for Codex and pi ([#1705](https://github.com/avivsinai/agent-message-queue/issues/1705)) ([861e6fb](https://github.com/avivsinai/agent-message-queue/commit/861e6fbbf7272e8cab7c48f761f896fdb25c2432))
+
 ## [0.178.0](https://github.com/avivsinai/agent-message-queue/compare/v0.177.0...v0.178.0) (2026-11-29)
 
 
