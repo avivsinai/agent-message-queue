@@ -383,3 +383,25 @@ Disable upgrade notifications for one command or the environment:
 amq --no-update-check ...
 export AMQ_NO_UPDATE_CHECK=1
 ```
+
+### Hooks after an upgrade
+
+Upgrading the package does not rewrite hook entries; each config file is read
+at event time and keeps the command it has. After `brew upgrade amq`, run the
+installer for each hook kind you use. Each installer rewrites only the entries
+AMQ owns, in place; your other hooks are untouched, and nothing runs twice.
+
+```sh
+amq coop install-hooks --harness claude    # and --harness codex if you co-op in Codex
+amq wake install-dialog-hook --harness all # dialog guard: Claude Code, Codex, Cursor
+amq-remote doctor --fix                    # AMQ Remote Stop/permission/prompt hooks
+amq-keepalive install-hook                 # keepalive SessionStart hooks
+```
+
+`amq-keepalive install-hook` accepts `--agent claude`, `--agent codex`, or the
+default both. In Codex, open `/hooks` once afterwards and approve the AMQ
+entries again: their command trust hash changed with the rewrite, and Codex
+runs them only in a chat opened after that approval. `amq launch` and
+`amq upgrade` never touch hooks; `amq-remote attach` only reports the
+repair command when the Stop hook is missing. Rewritten commands stay silent
+(exit 0, no output) when the AMQ binary is briefly missing during an upgrade.
