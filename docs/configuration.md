@@ -185,8 +185,10 @@ and triggers another trust prompt.
 
 Checks and moves are independent for launch trust and keepalive. Fix and rerun
 the part that the command's per-part JSON results report as refused; exit 6
-can accompany a completed move of the other part. Each part refuses before
-that part changes anything. Binary version checks read the file on `PATH`
+can accompany a completed move of the other part. Preflight blockers prevent
+that part from starting; a failure while applying a part can leave completed
+steps in place. Use that part's status and completed-step list to guide the
+rerun. Binary version checks read the file on `PATH`
 without executing it; an unreadable version refuses. Any amq-keepalive or
 amq-remote process, at any version, blocks the move, as do a loaded service,
 a held lock, a mismatched supervisor plist or symlink, a lower-floor executable
