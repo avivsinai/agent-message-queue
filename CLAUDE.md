@@ -26,7 +26,7 @@ worktrees, dependency scheduling, task decomposition, and PR landing.
 ## Release Rules
 
 Full release, signing, secret, and recovery procedures live in
-[docs/release.md](docs/release.md). Five rules every session must obey:
+[docs/release.md](docs/release.md). Four rules every session must obey:
 
 - Request releases only through `scripts/release.sh X.Y.Z`; Release Please
   alone updates the changelog and version metadata.
@@ -35,8 +35,6 @@ Full release, signing, secret, and recovery procedures live in
   skill/plugin metadata.
 - PR titles use `type(scope): description` (squash merge drives release notes;
   use `BEGIN_COMMIT_OVERRIDE` for multiple entries).
-- Keep `io.github.avivsinai.<binary>` identifiers and never add a re-sign step
-  to the Homebrew formula.
 
 ## Operational Constraints
 

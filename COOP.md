@@ -454,17 +454,13 @@ amq reply --id "$review_id" --kind review_response --body @verdict.md
 ```
 
 **Lead.** Drain the verdict. Send findings to the builder and request another
-review if the head changes. Each finding names its origin (new, there before
-the change, or brought in by a fix) and the size of its remedy; a remedy
-larger than the change it protects is a design question, not a finding. The
-next round reviews only the fix diff and attacks what the fix changed; after
-two rounds of fixes, a third round never starts — the lead decides between
-shipping with a named known limit, a smaller scope, or a decision record or
-question by the door rule. When the lead will act against the owner's words,
-it writes the decision record first, then acts. The authorized merger
-compares the current head with the reviewed head, confirms required checks
-and approvals on that revision, then merges through the project's normal
-process. Record the resulting revision and observed outcome.
+review if the head changes. How each finding is framed, how the next round
+reviews and how a decision record covers acting against the owner's words are
+covered by the lead skill's
+[Review and done](skills/amq-lead/SKILL.md#review-and-done). The
+authorized merger compares the current head with the reviewed head, confirms
+required checks and approvals on that revision, then merges through the
+project's normal process. Record the resulting revision and observed outcome.
 
 At the end of a reporting period, run `amq-board sync` and
 `amq-board retro --since 14d`. Read time to first reply, time to closure
@@ -517,15 +513,12 @@ Replace `<message-id>` with the ID returned by `list` or `drain`. When a live
 wake is already running, drain after its notification rather than blocking in a
 second consumer.
 
-Use `--follow-up 30m` on a send or reply to get one notice in the sender's
-inbox when the time passes. A follow-up needs one recipient. For a todo,
-question or review request, the reply that closes it cancels the timer. A
-progress reply leaves it armed. For any other message, any reply from the
-recipient cancels it. A live wake, the wait hook, or the next `drain`,
-`read` or `monitor` checks the timer. The recipient sees the due time in
-drain output as `Reply by:`. `--reminder-notify passive` makes the notice an
-advisory one that never starts a turn; the default `wake` suits a deadline
-that needs the sender to act.
+Use `--follow-up 30m` on a send or reply to arm a reminder clock. The
+[`--follow-up` semantics](skills/amq-cli/references/message-format.md#follow-up-and-news-clocks)
+live under the message format reference, including when the clock cancels and
+who watches it. `--reminder-notify passive` makes the notice an advisory one
+that never starts a turn; the default `wake` suits a deadline that needs the
+sender to act.
 
 Use `watch` only when no live wake is delivering notifications:
 
