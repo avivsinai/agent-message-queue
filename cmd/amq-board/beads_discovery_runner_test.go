@@ -17,6 +17,7 @@ func TestBeadsDiscoveryReadsStructuredNoHomeError(t *testing.T) {
 		t.Skip("requires POSIX process execution")
 	}
 	dir := t.TempDir()
+	t.Setenv("PATH", dir)
 	program := "#!/bin/sh\nprintf '%s\\n' '{\"error\":\"no_beads_directory\",\"path\":\"/scratch/project\"}'\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(dir, "bd"), []byte(program), 0700); err != nil {
 		t.Fatal(err)
