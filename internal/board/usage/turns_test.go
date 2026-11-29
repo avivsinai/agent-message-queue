@@ -146,8 +146,11 @@ func TestWakePromptMatcherTakesOnlyTheWakeLine(t *testing.T) {
 		"AMQ messages may be pending; run amq drain --include-body",
 		// The harness's own Stop-hook feedback envelope, as a live
 		// transcript records it: the wake's line rides after the command
-		// quote's colon.
+		// quote's colon. The command name is quoted free text, not a list
+		// the matcher holds: "Stop", "SessionStart:startup" and
+		// "SessionStart:compact" are all seen in the wild.
 		"<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": : AMQ doorbell run amq drain --include-body then act on it\n\n</system-reminder>",
+		"<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"SessionStart:compact\": : AMQ doorbell run amq drain --for-turn then act on actionable mail\n\n</system-reminder>",
 	}
 	no := []string{
 		"",
