@@ -373,6 +373,9 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .card-meta { display: flex; flex-wrap: wrap; gap: .125rem .75rem; margin-top: .375rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 .card-meta > span { min-width: 0; overflow-wrap: anywhere; }
 .card-meta > .c-owner { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-facts { display: flex; flex-wrap: wrap; gap: .125rem .75rem; margin-top: .25rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; font-variant-numeric: tabular-nums; }
+.card-facts > .card-fact, .card-facts > li { min-width: 0; overflow-wrap: anywhere; list-style: none; }
+.card-partof, .card-facts ~ .card-partof { margin-top: .25rem; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 .pr { color: var(--ink); font-variant-numeric: tabular-nums; }
 .ci { color: var(--muted); white-space: nowrap; }
 .ci::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .3125rem; border-radius: 50%; vertical-align: .0625rem; border: 1.5px solid currentColor; }
@@ -405,6 +408,16 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .state-rules { padding-left: 1.25rem; max-width: 66ch; }
 .state-rules li + li { margin-top: .375rem; }
 .dormant ul { columns: 14rem; column-gap: 2rem; }
+/* Fleet health: the masthead line and the Floor's problem rows take the
+   same warning ink as the stalled plate and the overdue words; the quiet
+   state and the not-known note stay in the muted ink. */
+.fleet-health { font-size: .875rem; }
+.fleet-health a { color: var(--muted); font-weight: 600; }
+.fleet-health.has-problems a { color: var(--warning); }
+.floor-problems { list-style: none; padding: 0; margin: 0; display: grid; gap: .375rem; max-width: 66ch; }
+.floor-problems .problem-kind { color: var(--warning); font-weight: 650; }
+.floor-problems-note { color: var(--muted); }
+.floor-no-problems { color: var(--muted); }
 .floor-sessions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2rem 2.5rem; }
 .floor-session { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .floor-session-head { display: flex; align-items: baseline; gap: .75rem; padding-bottom: .75rem; font-size: 1.125rem; }

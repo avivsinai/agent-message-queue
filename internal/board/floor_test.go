@@ -308,6 +308,16 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 	piUnlisted := &UsageView{Accounts: []AccountUsage{
 		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}, Unlisted: true},
 	}}
+	// x36b.14: a provider can read several homes; the Floor checks every
+	// account of that provider rather than stopping at the first.
+	piTwoHomesListed := &UsageView{Accounts: []AccountUsage{
+		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}},
+		{Key: "pi:~/.other-pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{"pi-abc"}},
+	}}
+	piTwoHomesSecondPartial := &UsageView{Accounts: []AccountUsage{
+		{Key: "pi:~/.pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}},
+		{Key: "pi:~/.other-pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}, Unlisted: true},
+	}}
 	noListing := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}
 	for _, tc := range []struct {
 		name  string
@@ -366,6 +376,18 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 				return a
 			}(), "", partial,
 			"The codex usage read failed in this snapshot.",
+		},
+		{
+			"a: id listed in second home of the provider", piReady, "", piTwoHomesListed,
+			"Its session has no usage rows yet.",
+		},
+		{
+			"a hedged: second home of the provider was partial", func() RosterAgent {
+				a := piReady
+				a.ReadySessionID = "pi-gone"
+				return a
+			}(), "", piTwoHomesSecondPartial,
+			"The pi usage read was partial; this session may be among the files it did not read.",
 		},
 		{
 			"a snapshot with no listing proves no reason", piReady, "", noListing,

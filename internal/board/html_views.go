@@ -1,8 +1,6 @@
 package board
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"strconv"
 	"strings"
 	"time"
@@ -116,6 +114,8 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	sum := summarizeFlow(c, now)
 	s.Stage, s.StageID, s.StageAge = c.Stage.Title(), string(c.Stage), clean(sum.Age)
 	s.PR, s.CI, s.CIText = clean(sum.PR), string(c.CI), sum.CI
+	s.Facts = c.Facts
+	s.PartOf = partOfWords(c)
 	s.NamesBead = clean(sum.Names)
 	s.NeedsYou = sum.NeedsYou
 	s.Owner = clean(sum.Owner)
@@ -143,9 +143,15 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 }
 
 type pageFloor struct {
-	Counts           []pageCount
-	Summary, Dormant string
-	Coverage         pageGaps
+	Counts   []pageCount
+	Summary  string
+	Dormant  string
+	Problems []pageProblem
+	// ProblemsNote carries the not-known line when the problems cannot be
+	// read off this model (a stale snapshot, a refused check); empty when
+	// the rows above are the whole truth.
+	ProblemsNote string
+	Coverage     pageGaps
 	// Unreachable is one sentence per requester project the board cannot
 	// answer, above the state rules like the other coverage notes.
 	Unreachable []string
@@ -162,6 +168,10 @@ type pageFloor struct {
 }
 
 type pageCount struct{ State, Glyph, Text string }
+
+type pageProblem struct {
+	Kind, KindLabel, Text, SeatID string
+}
 
 type pageFloorSession struct {
 	Name, Count string
@@ -205,6 +215,12 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for _, u := range m.UnreachableRequesters {
 		f.Unreachable = append(f.Unreachable, unreachableRequesterSentence(u))
 	}
+	for _, p := range floorProblems(m, now, &f.ProblemsNote) {
+		f.Problems = append(f.Problems, pageProblem{
+			Kind: string(p.Kind), KindLabel: problemLabel(p.Kind), Text: clean(p.Text),
+			SeatID: seatPlateID(m, p),
+		})
+	}
 	cards := m.FlowCards()
 	for _, st := range m.Stations {
 		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(st.Session) {
@@ -212,9 +228,8 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		}
 		sum := summarizeStation(st, cards, m.Config, now)
 		key := st.Session + "/" + st.Handle
-		hash := sha256.Sum256([]byte(key))
 		ps := pageStation{
-			ID: "station-" + base64.RawURLEncoding.EncodeToString(hash[:12]), Key: clean(key),
+			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(st.Session), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,

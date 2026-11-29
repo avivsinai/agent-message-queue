@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"slices"
 	"sort"
 	"strconv"
@@ -650,33 +652,46 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 		}
 		return "No session of this seat was found in the folders the board reads."
 	}
-	// The provider's own account in this snapshot. Absent means the read
-	// produced no account for this harness: its read failed.
-	var acct *AccountUsage
+	// Every account of the seat's provider in this snapshot (a provider can
+	// read several homes). Absent means the read produced no account for
+	// this harness: its read failed.
+	found, anyListed, idListed, anyUnlisted := false, false, false, false
 	for i := range u.Accounts {
-		if u.Accounts[i].Harness == provider {
-			acct = &u.Accounts[i]
-			break
+		acct := u.Accounts[i]
+		if acct.Harness != provider {
+			continue
+		}
+		found = true
+		if !acct.Listed {
+			continue
+		}
+		anyListed = true
+		if acct.Unlisted {
+			anyUnlisted = true
+		}
+		if a.HasReadyRecord && slices.Contains(acct.ListedIDs, id) {
+			idListed = true
 		}
 	}
-	if acct == nil {
+	if !found {
 		return "The " + provider + " usage read failed in this snapshot."
 	}
 	// A snapshot written before listings were carried (the Listed field
-	// absent) proves no reason; say only what the mail facts say.
-	if !acct.Listed {
+	// absent on every account) proves no reason; say only what the mail
+	// facts say.
+	if !anyListed {
 		return ""
 	}
 	if a.HasReadyRecord {
 		// Reason (a): a ready record once mapped a native session file to
-		// this seat. The read listing that id with no usage rows means the
-		// session simply has no rows yet; the id absent from the listed
-		// ids means the file left every folder the board reads — unless
-		// the listing itself was partial, which only hedges.
-		if slices.Contains(acct.ListedIDs, id) {
+		// this seat. Any read home listing that id with no usage rows means
+		// the session simply has no rows yet; the id absent from every
+		// listed home means the file left every folder the board reads —
+		// unless any listing for the provider was partial, which hedges.
+		if idListed {
 			return "Its session has no usage rows yet."
 		}
-		if acct.Unlisted {
+		if anyUnlisted {
 			return "The " + provider + " usage read was partial; this session may be among the files it did not read."
 		}
 		return "The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes." + provider + " in the user board file."
@@ -860,6 +875,13 @@ type stationSummary struct {
 	// May is the seat's may-wait note from an unconfirmed prompt marker
 	// that another state rule outranked: the plate shows it in its notes.
 	May string
+}
+
+// stationPlateID is the DOM id of a station's plate on the page, from the
+// same hash buildFloorPage uses; both faces must never drift.
+func stationPlateID(session, handle string) string {
+	hash := sha256.Sum256([]byte(session + "/" + handle))
+	return "station-" + base64.RawURLEncoding.EncodeToString(hash[:12])
 }
 
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {

@@ -36,9 +36,6 @@ func StalenessText(m Model) string {
 		return "STALE: published at an unknown time. Every number below is from then. Run amq-board sync."
 	}
 	age := age(published)
-	if published >= time.Hour && published < 48*time.Hour {
-		age = fmt.Sprintf("%dh", int(published.Hours()))
-	}
 	return fmt.Sprintf("STALE: published %s ago (%s). Every number below is from then. Run amq-board sync.", age, m.PublishedAt.UTC().Format(time.RFC3339))
 }
 

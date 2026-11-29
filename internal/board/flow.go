@@ -2,6 +2,7 @@ package board
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -87,16 +88,20 @@ type StageView struct {
 const shippedShown = 12
 
 // flowStage is the stage table, first match wins. fact is the card's
-// authority fact; linked are the forge items that are the same work (for a
-// forge-only card, the item itself). It reports false when the card is not
-// on Flow: finished work with no recorded close time inside the window and
-// no open pull request. The time is the deciding fact's since; zero means
-// unknown.
+// authority fact; linked are the card's other members, however each joined
+// (a relation, a Bead: body line, an external_ref). The stage reads ALL
+// members of the group: an open pull request holds the card In review
+// whatever the bead says (work that is not merged is not shipped); with no
+// open PR and at least one merged PR the card is Shipped; otherwise the
+// bead's own stage. It reports false when the card is not on Flow:
+// finished work with no recorded close time inside the window and no open
+// pull request. The time is the deciding fact's since; zero means unknown.
 func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Time, bool) {
 	var review, draft *Item
 	var shipped time.Time
-	for i := range linked {
-		it := &linked[i]
+	members := append([]Item{fact}, linked...)
+	for i := range members {
+		it := &members[i]
 		if it.State == StateDone {
 			if t := closeTime(*it); !t.IsZero() && !t.Before(shippedAfter) && t.After(shipped) {
 				shipped = t
@@ -113,28 +118,44 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Ti
 			draft = it
 		}
 	}
-	if fact.State == StateDone {
-		if t := closeTime(fact); !t.IsZero() && !t.Before(shippedAfter) && t.After(shipped) {
-			shipped = t
-		}
-	}
 	switch {
 	case review != nil:
 		return StageInReview, review.Reason.Since, true
-	case fact.State == StateBlocked:
-		return StageBlocked, fact.Reason.Since, true
-	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
-		return StageInProgress, fact.Reason.Since, true
 	case draft != nil:
 		return StageInProgress, draft.Reason.Since, true
 	case !shipped.IsZero():
 		return StageShipped, shipped, true
+	case fact.State == StateBlocked:
+		return StageBlocked, fact.Reason.Since, true
+	case fact.State == StateActive && ForgeType(fact) != ForgePullRequest:
+		return StageInProgress, fact.Reason.Since, true
 	case fact.State == StateDone:
 		return "", time.Time{}, false
 	case fact.State == StateQueued:
 		return StageReady, fact.Reason.Since, true
 	}
 	return StageBacklog, fact.Reason.Since, true
+}
+
+// itemsHave reports whether items already holds ref; refsHave the same for
+// a ref slice. A member can reach a card twice (a relation on the fact and
+// its own claim); the card lists it once.
+func itemsHave(items []Item, ref Ref) bool {
+	for _, it := range items {
+		if it.Ref == ref {
+			return true
+		}
+	}
+	return false
+}
+
+func refsHave(refs []Ref, ref Ref) bool {
+	for _, r := range refs {
+		if r == ref {
+			return true
+		}
+	}
+	return false
 }
 
 // openedAt is when the first open pull request among items was created, or
@@ -192,7 +213,74 @@ func evidenceValue(it Item, field string) string {
 	return ""
 }
 
+// evidenceAt returns a recorded fact's time; zero when the card does not
+// carry the field.
+func evidenceAt(it Item, field string) time.Time {
+	for _, e := range it.Evidence {
+		if e.Field == field {
+			return e.At
+		}
+	}
+	return time.Time{}
+}
+
 // ciOf reads a pull request's checks rollup.
+// cardFacts names each forge member of a one-card group in Link order:
+// a merged pull request is
+// "PR #1664 ● CI green", an open one carries its review or check words,
+// an issue is "Issue #1660". The tracker item is the card itself and
+// speaks in the title, so it never gets a fact line.
+func cardFacts(items []Item, now time.Time) []string {
+	facts := []string{}
+	for _, it := range items {
+		if it.Ref.Kind != RefForge {
+			continue
+		}
+		switch ForgeType(it) {
+		case ForgePullRequest:
+			facts = append(facts, factLine(it, "PR", now))
+		case ForgeIssue:
+			facts = append(facts, factLine(it, "Issue", now))
+		}
+	}
+	return facts
+}
+
+// factLine renders one forge member: the kind word, the number, and the
+// state words the item already carries. An open issue carries its age by
+// the one duration helper; a pull request's age is the card's own line.
+func factLine(it Item, kind string, now time.Time) string {
+	_, n, ok := strings.Cut(it.Ref.ID, "#")
+	if !ok {
+		return kind
+	}
+	line := kind + " #" + n
+	if kind == "Issue" && it.State != StateDone {
+		if created := evidenceAt(it, "createdAt"); !created.IsZero() {
+			line += " · open " + age(now.Sub(created))
+		}
+	}
+	switch {
+	case it.State == StateDone:
+		line += " ● merged"
+	case evidenceValue(it, "reviewDecision") == "APPROVED":
+		line += " ● approved"
+	case evidenceValue(it, "reviewDecision") == "CHANGES_REQUESTED":
+		line += " ● changes requested"
+	case evidenceValue(it, "reviewDecision") == "REVIEW_REQUIRED":
+		line += " ● review requested"
+	}
+	switch evidenceValue(it, "checks") {
+	case "SUCCESS":
+		line += " ● CI green"
+	case "FAILURE", "ERROR":
+		line += " ● CI red"
+	case "PENDING", "EXPECTED":
+		line += " ● CI running"
+	}
+	return line
+}
+
 func ciOf(pr Item) CI {
 	switch evidenceValue(pr, "checks") {
 	case "SUCCESS":
@@ -223,6 +311,12 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			return
 		}
 		fact := c.Items[0]
+		// An epic that has children is not a card on Flow (RATIFIED: epics are
+		// not cards); its children carry "Part of". An epic with no children is
+		// a card like any task.
+		if isEpicCard(*c) && epicHasChildren(m, c.Items[0].Ref) {
+			return
+		}
 		var linked []Item
 		seen := map[Ref]bool{}
 		for _, it := range c.Items {
@@ -235,6 +329,15 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 				linked = append(linked, f)
 			}
 		}
+		// Every card item beyond the authority fact is a member however it
+		// joined (a relation on the fact, a Bead: body line of its own).
+		// The same member can appear twice when both hold; dedup by ref.
+		for _, it := range c.Items[1:] {
+			if !seen[it.Ref] {
+				seen[it.Ref] = true
+				linked = append(linked, it)
+			}
+		}
 		sort.Slice(linked, func(i, j int) bool { return linked[i].Ref.ID < linked[j].Ref.ID })
 		stage, since, ok := flowStage(fact, linked, shippedAfter)
 		if !ok {
@@ -242,13 +345,33 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		for _, f := range linked {
 			claimed[f.Ref] = true
-			c.Items = append(c.Items, f)
-			c.Refs = append(c.Refs, f.Ref)
+			if f.Ref != fact.Ref && !itemsHave(c.Items, f.Ref) {
+				c.Items = append(c.Items, f)
+			}
+			if !refsHave(c.Refs, f.Ref) {
+				c.Refs = append(c.Refs, f.Ref)
+			}
 			if ForgeType(f) == ForgePullRequest {
 				if a, ok := OpenPR(f.Ref); ok {
 					c.Actions = append(c.Actions, a)
 				}
 			}
+		}
+		// A joined card's owner is the tracker owner; a PR author's identity
+		// names the push, it does not own the work.
+		if len(c.Owners) > 1 {
+			c.Owners = []Owner{c.Owners[0]}
+			marks := c.Marks[:0]
+			for _, mk := range c.Marks {
+				if mk != "owners disagree" {
+					marks = append(marks, mk)
+				}
+			}
+			c.Marks = marks
+		}
+		c.Facts = cardFacts(c.Items[1:], in.Now)
+		if line := contestedWords(*c); line != "" {
+			c.Facts = append(c.Facts, line)
 		}
 		c.Stage, c.StageSince = stage, since
 		c.OpenedAt = openedAt(c.Items)
@@ -310,8 +433,12 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 			c.CI = ciOf(it)
 		}
 		c.Flags = cardFlags(c)
+		if line := contestedWords(c); line != "" {
+			c.Facts = append(c.Facts, line)
+		}
 		m.Forge = append(m.Forge, c)
 	}
+	attachEpics(m)
 	sort.Slice(m.Forge, func(i, j int) bool { return m.Forge[i].ID < m.Forge[j].ID })
 	for i := range m.Forge {
 		byStage[m.Forge[i].Stage] = append(byStage[m.Forge[i].Stage], &m.Forge[i])
@@ -331,6 +458,132 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		m.Flow = append(m.Flow, v)
 	}
+}
+
+// contestedWords is the one contested-claim line for every face: a same-work
+// target a second bead claims joins neither, and the claiming card says so.
+func contestedWords(c Card) string {
+	if len(c.Contested) < 2 {
+		return ""
+	}
+	ids := make([]string, 0, len(c.Contested))
+	for _, r := range c.Contested {
+		ids = append(ids, r.ID)
+	}
+	return "Names two tasks: " + strings.Join(ids, ", ") + "; joined to neither."
+}
+
+// partOfWords is the one epic line for every face: the child card says
+// "Part of: <title> (<d> of <t> done)"; empty when the card is no child.
+func partOfWords(c Card) string {
+	if c.Epic == nil {
+		return ""
+	}
+	return "Part of: " + c.Epic.Title + " (" + strconv.Itoa(c.Epic.Done) + " of " + strconv.Itoa(c.Epic.Of) + " done)"
+}
+
+// attachEpics names each card's parent epic: an epic is not a card, so a
+// child
+// says "Part of: <title> (<d> of <t> done)". The counts come from the
+// snapshot's bead items: Of counts the parent's child beads, Done the
+// closed ones; a child outside the snapshot is simply not counted.
+func attachEpics(m *Model) {
+	// One pass over every card's bead items: each parent epic's title,
+	// child count, and done count; then each child card names its epic.
+	// The counts come from the snapshot's cards: Of counts the epic's
+	// child beads in the snapshot, Done the closed ones; a child outside
+	// the snapshot is not counted.
+	type epic struct {
+		done int
+		of   int
+	}
+	epics := map[Ref]*epic{}
+	titles := map[Ref]string{}
+	visit := func(cards []Card, count bool) {
+		for i := range cards {
+			for _, it := range cards[i].Items {
+				if it.Ref.Kind == RefBead && titles[it.Ref] == "" {
+					titles[it.Ref] = it.Title
+				}
+				if !count || it.Ref.Kind != RefBead {
+					continue
+				}
+				for _, r := range it.Relations {
+					if r.Kind != RelationRelated || r.Basis != "parent-child" {
+						continue
+					}
+					e := epics[r.To]
+					if e == nil {
+						e = &epic{}
+						epics[r.To] = e
+					}
+					e.of++
+					if it.State == StateDone {
+						e.done++
+					}
+				}
+			}
+		}
+	}
+	visit(m.Historical, true)
+	for i := range m.Columns {
+		visit(m.Columns[i].Cards, true)
+	}
+	visit(m.Forge, true)
+	if len(epics) == 0 {
+		return
+	}
+	attach := func(cards []Card) {
+		for i := range cards {
+			c := &cards[i]
+			for _, it := range c.Items {
+				if it.Ref.Kind != RefBead {
+					continue
+				}
+				for _, r := range it.Relations {
+					if r.Kind != RelationRelated || r.Basis != "parent-child" {
+						continue
+					}
+					if e := epics[r.To]; e != nil && c.Epic == nil {
+						title := titles[r.To]
+						if title == "" {
+							title = r.To.ID
+						}
+						c.Epic = &EpicRef{ID: r.To.ID, Title: title, Done: e.done, Of: e.of}
+					}
+				}
+			}
+		}
+	}
+	for i := range m.Columns {
+		attach(m.Columns[i].Cards)
+	}
+	attach(m.Historical)
+	attach(m.Forge)
+}
+
+// isEpicCard says whether the card's authority bead is an epic issue.
+func isEpicCard(c Card) bool {
+	return isEpic(c)
+}
+
+// epicHasChildren says whether any card's bead names ref as its parent.
+func epicHasChildren(m *Model, epic Ref) bool {
+	for i := range m.Columns {
+		for _, c := range m.Columns[i].Cards {
+			for _, it := range c.Items {
+				if it.Ref.Kind != RefBead {
+					continue
+				}
+				for _, r := range it.Relations {
+					if r.Kind == RelationRelated && r.Basis == "parent-child" && r.To == epic {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // cardFlags says who must act next: Needs you when an open item of the card
@@ -406,7 +659,7 @@ func summarizeFlow(c Card, now time.Time) flowSummary {
 	if len(c.Owners) > 0 {
 		var names []string
 		for _, o := range c.Owners {
-			names = append(names, ownerLabel(o, nil))
+			names = append(names, personWords(o))
 		}
 		s.Owner = strings.Join(names, ", ")
 	}

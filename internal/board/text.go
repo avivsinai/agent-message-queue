@@ -110,7 +110,6 @@ func needsYou(m Model) ownerAttention {
 			line += " · task " + clean(it.ID)
 		case it.From != "":
 			line += " · from " + clean(it.From)
-
 		}
 		if !it.Since.IsZero() {
 			line += " · " + age(time.Since(it.Since)) + itemUnconfirmedNote(it)
@@ -240,7 +239,11 @@ func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
 		count := attention.columnCount(c)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
-	fmt.Fprintf(b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), m.GeneratedAt.Format(time.RFC3339))
+	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
+	if health := HealthLine(m, m.GeneratedAt); health != "" {
+		header += " · " + health
+	}
+	fmt.Fprintf(b, "%s · generated %s\n", header, m.GeneratedAt.Format(time.RFC3339))
 }
 
 func writeSourceLine(b *strings.Builder, m Model) {
@@ -345,7 +348,7 @@ func WriteText(w io.Writer, m Model) error {
 			for _, card := range shown {
 				who := "no owner"
 				if len(card.Owners) > 0 {
-					who = "owner " + ownerLabel(card.Owners[0], live)
+					who = "owner " + personWords(card.Owners[0])
 				}
 				since := "age unknown"
 				if !card.Reason.Since.IsZero() {
@@ -465,6 +468,12 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 				flags += "◆ Needs you · "
 			}
 			fmt.Fprintf(b, "    %s%s\n", flags, clean(strings.Join(parts, " · ")))
+			for _, line := range c.Facts {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
+			if line := partOfWords(c); line != "" {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}
@@ -477,6 +486,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 // harness, why, current work, inbox, self-report, and limit; then the
 // dormant mailboxes.
 func writeFloor(b *strings.Builder, m Model, now time.Time) {
+	var problemsNote string
 	if m.Stations == nil {
 		return
 	}
@@ -487,6 +497,14 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
 	for _, u := range m.UnreachableRequesters {
 		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
+	}
+	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
+		b.WriteString("  problems:\n")
+		for _, p := range problems {
+			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
+		}
+	} else if problemsNote != "" {
+		b.WriteString("  " + problemsNote + "\n")
 	}
 	cards := m.FlowCards()
 	session := ""
@@ -565,7 +583,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	fmt.Fprintf(b, "    %s %s%s\n", clean(c.Reason.Text), since, checked)
 	var who []string
 	for _, o := range c.Owners {
-		who = append(who, "owner "+ownerLabel(o, live))
+		who = append(who, "owner "+personWords(o))
 	}
 	if len(c.Owners) == 0 {
 		who = append(who, "no owner")
@@ -800,12 +818,29 @@ func tokenLabel(t Token) string {
 	return label + " (" + strings.Join(notes, ", ") + ")"
 }
 
+// personWords is the one name for a person on a card face (bead
+// the words the source recorded
+// for a push ("your account", "contributor") stand; the owner words "you"
+// and "not mapped:" never name who pushed a pull request.
+func personWords(o Owner) string {
+	if o.Kind == OwnerContributor {
+		return "contributor"
+	}
+	switch o.Display {
+	case "your account", "contributor":
+		return o.Display
+	}
+	return ownerLabel(o, nil)
+}
+
 func ownerLabel(o Owner, live map[[2]string]string) string {
 	switch o.Kind {
 	case OwnerHuman:
 		return "you"
 	case OwnerNone:
 		return "nobody"
+	case OwnerContributor:
+		return "contributor"
 	case OwnerUnmapped:
 		return "not mapped: " + o.Display
 	}

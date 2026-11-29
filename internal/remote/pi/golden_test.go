@@ -45,9 +45,9 @@ func TestGoldenExtensionVector(t *testing.T) {
 	live := bd.liveness(fixedNow)
 	// Bead agent-message-queue-611.60: the reference bridge's session id is
 	// the native session id a relay share pins. The reference bridge is
-	// revision 7 (revision 6 plus the wake doorbell exchange).
-	if !live.live || live.pid != 4242 || live.gen != "golden-generation" || live.revision != 7 || live.sessionID != "pi-session-1" {
-		t.Fatalf("liveness = %+v, want live pid 4242 generation golden-generation revision 7 session pi-session-1", live)
+	// revision 8 (revision 7 plus optional session_file in bridge.liveness).
+	if !live.live || live.pid != 4242 || live.gen != "golden-generation" || live.revision != 8 || live.sessionID != "pi-session-1" {
+		t.Fatalf("liveness = %+v, want live pid 4242 generation golden-generation revision 8 session pi-session-1", live)
 	}
 	if !live.doorbell {
 		t.Fatalf("liveness = %+v, want the doorbell capability", live)

@@ -376,6 +376,36 @@ func TestInboxReviewRowCarriesTitleAndAge(t *testing.T) {
 	}
 }
 
+// The author's words on a review row (bead agent-message-queue-sfci, design
+// row anatomy F1): the owner words are "you" only for the owner of the work.
+// A review row says who pushed the PR: "pushed from your account" for the
+// viewer's own PR, "pushed by a contributor" for an outside author.
+func TestInboxReviewRowSaysWhoPushedThePullRequest(t *testing.T) {
+	now := requestNow
+	for author, want := range map[string]string{
+		"your account": "pushed from your account",
+		"contributor":  "pushed by contributor",
+	} {
+		ref, _ := GitHubRepoRef("acme/app", 1664)
+		pr := Item{Ref: ref, Title: "fix(wake): cancel a peer doorbell", State: StateNeedsHuman,
+			WaitsOn: []Owner{{Kind: OwnerHuman, Display: "owner"}},
+			Reason:  Reason{Field: "reviewRequests", Text: "your review requested", Since: now.Add(-15 * time.Hour)},
+			Evidence: []Evidence{
+				{Field: "type", Value: ForgePullRequest, Text: "PR #1664", URL: "https://github.com/acme/app/pull/1664"},
+				{Field: "author", Value: author, Text: "some-login"},
+			}}
+		s := requestSnapshot()
+		s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+		m := s.Project(DefaultConfig(), now, "test")
+		if len(m.Inbox.Items) != 1 {
+			t.Fatalf("inbox items = %+v, want the flagged PR", m.Inbox.Items)
+		}
+		if got := m.Inbox.Items[0].From; got != want {
+			t.Errorf("author %q reads %q, want %q", author, got, want)
+		}
+	}
+}
+
 // The field defect (2026-11-06): a session sat 8 hours on an unanswered
 // prompt and the board showed nothing. A seat whose doctor dialog object
 // waits past dialog_wait is one blocking Inbox item with no answer command

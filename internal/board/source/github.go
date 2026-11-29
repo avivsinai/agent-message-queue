@@ -343,7 +343,7 @@ func GitHubQueryArgv(repos []string) []string {
     issues(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
       totalCount
       pageInfo { hasNextPage }
-      nodes { number title body url updatedAt assignees(first: 5) { nodes { login } } }
+      nodes { number title body url createdAt updatedAt assignees(first: 5) { nodes { login } } }
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -503,6 +503,7 @@ type ghIssue struct {
 	Title     string `json:"title"`
 	Body      string `json:"body"`
 	URL       string `json:"url"`
+	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 	ClosedAt  string `json:"closedAt"`
 	// StateReason is COMPLETED or NOT_PLANNED on a closed issue.
@@ -758,11 +759,33 @@ type githubMapper struct {
 	attention map[board.Ref]bool
 }
 
+// ownerWords is the one name for a person on a face: the viewer reads
+// "your account", never "you"; an outside login reads "contributor"; an
+// unknown login reads "contributor" too. A mapped agent or a listed human
+// keeps
+// its own owner.
+func (m githubMapper) ownerWords(login string) string {
+	o := m.owner(login)
+	switch o.Kind {
+	case board.OwnerHuman:
+		if login != "" && strings.EqualFold(login, m.viewer) {
+			return "your account"
+		}
+		return o.Display
+	case board.OwnerContributor:
+		return "contributor"
+	}
+	return o.Display
+}
+
+// owner maps a login. An outside login is a contributor, not an unmapped
+// owner: a person the forge names is a person on every face, and only a
+// tracker assignee the roster cannot resolve reads "not mapped:".
 func (m githubMapper) owner(login string) board.Owner {
 	l := strings.ToLower(login)
 	switch l {
 	case "":
-		return board.Owner{Kind: board.OwnerUnmapped, Display: "ghost"}
+		return board.Owner{Kind: board.OwnerContributor, Display: "ghost"}
 	case m.viewer:
 		return board.Owner{Kind: board.OwnerHuman, Display: login}
 	}
@@ -774,7 +797,7 @@ func (m githubMapper) owner(login string) board.Owner {
 	if handle, ok := m.g.Identities[l]; ok {
 		return board.Owner{Kind: board.OwnerAgent, Handle: handle, Display: login}
 	}
-	return board.Owner{Kind: board.OwnerUnmapped, Display: login}
+	return board.Owner{Kind: board.OwnerContributor, Display: login}
 }
 
 func httpsGitHubURL(u string) string {
@@ -797,6 +820,11 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 		author = pr.Author.Login
 	}
 	authorOwner := m.owner(author)
+	// The author's words: one function for every face (ruling B). The
+	// login stays in the sheet.
+	if w := m.ownerWords(author); w != authorOwner.Display {
+		authorOwner = board.Owner{Kind: authorOwner.Kind, Display: w}
+	}
 	url := httpsGitHubURL(pr.URL)
 	decision := ""
 	if pr.ReviewDecision != nil {
@@ -822,6 +850,12 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 		if value != "" {
 			it.Evidence = append(it.Evidence, board.Evidence{Field: field, Value: value, At: updated})
 		}
+	}
+	if author != "" {
+		// The author's words travel as evidence so every face reads them
+		// without re-resolving the viewer: "your account" or "contributor",
+		// else the mapped display.
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "author", Value: authorOwner.Display, Text: author, At: updated})
 	}
 	fact("reviewDecision", decision)
 	fact("mergeable", pr.Mergeable)
@@ -911,7 +945,53 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 			it.Mentions = append(it.Mentions, board.Mention{Token: tok, Basis: src.basis})
 		}
 	}
+	// A body line that is exactly "Bead: <id>" claims the same work. One
+	// bead named joins it; two
+	// different lines make the claim ambiguous and join nothing, and the
+	// side sheet says why. A bare mention above stays a names note.
+	first, second := beadTrailer(body)
+	switch {
+	case first != "" && second == "":
+		if ref, ok := board.Bead(first); ok {
+			it.Relations = append(it.Relations, board.Relation{Kind: board.RelationSameWork, To: ref, Basis: "pr_trailer"})
+		}
+	case first != "" && second != "":
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "bead_trailer", Value: "refused", Text: "Bead: lines name " + first + " and " + second + "; two different beads join nothing.", At: updated})
+		for _, id := range []string{first, second} {
+			if ref, ok := board.Bead(id); ok {
+				it.Relations = append(it.Relations, board.Relation{Kind: board.RelationRelated, To: ref, Basis: "pr_trailer"})
+			}
+		}
+	}
 	return it, true
+}
+
+// beadTrailer reads the pull request body's "Bead: <id>" lines: the WHOLE
+// line at column 0; only a trailing CR or trailing spaces are ignored
+// (ruling C). A line with leading spaces does not join. A line inside a
+// fenced code block is read like any other line. It returns the first two distinct bead ids named, in body
+// order; ids that are not bead id shapes are not named.
+func beadTrailer(body string) (string, string) {
+	first, second := "", ""
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		named, ok := strings.CutPrefix(line, "Bead: ")
+		if !ok {
+			continue
+		}
+		named = strings.TrimSpace(named)
+		if _, valid := board.Bead(named); !valid || named == first || named == second {
+			continue
+		}
+		if first == "" {
+			first = named
+		} else if second == "" {
+			second = named
+		} else {
+			return first, second
+		}
+	}
+	return first, second
 }
 
 func (m githubMapper) issue(slug string, is ghIssue) (board.Item, bool) {
@@ -930,6 +1010,11 @@ func (m githubMapper) issue(slug string, is ghIssue) (board.Item, bool) {
 		UpdatedAt:  updated,
 		Structural: true,
 		Evidence:   []board.Evidence{{Field: "type", Value: board.ForgeIssue, Text: "issue #" + strconv.Itoa(is.Number), At: updated, URL: httpsGitHubURL(is.URL)}},
+	}
+	if is.CreatedAt != "" {
+		if created, err := time.Parse(time.RFC3339, is.CreatedAt); err == nil {
+			it.Evidence = append(it.Evidence, board.Evidence{Field: "createdAt", Value: is.CreatedAt, At: created})
+		}
 	}
 	if is.ClosedAt != "" {
 		closed, _ := time.Parse(time.RFC3339, is.ClosedAt)
