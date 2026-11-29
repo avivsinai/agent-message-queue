@@ -74,6 +74,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	}
 	model := state.Project(cfg.Board, at, version)
 	if err != nil {
+		// A degraded answer is not a cached generation. The probe must not
+		// retain its error bytes once the publication recovers; force the
+		// next request to reload instead of serving the degraded page.
+		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
 	} else {
 		c.state, c.cfg = state, cfg.Board

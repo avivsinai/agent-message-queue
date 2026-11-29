@@ -116,11 +116,6 @@ type Snapshot struct {
 	// generation that pruned it. The file goes once neither the base snapshot
 	// nor its backup can name the message.
 	RetiredEvidence map[string]uint64 `json:"retired_evidence,omitempty"`
-	// AcquisitionFingerprint is the fingerprint of the acquisition this
-	// generation was published from (fingerprint.go). An acquisition whose
-	// fingerprint matches it, and whose publication is young enough to
-	// stay fresh without a heartbeat, commits nothing.
-	AcquisitionFingerprint string `json:"acquisition_fingerprint,omitempty"`
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
 	newBase bool
@@ -525,7 +520,12 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 }
 
 func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
+	// Same retry contract as CommitState: after an interleaved old-version
+	// writer publishes once, this update replays on the new state.
 	_, err := s.updateState(ctx, change)
+	if errors.Is(err, errPublishedConcurrently) {
+		_, err = s.updateState(ctx, change)
+	}
 	return err
 }
 

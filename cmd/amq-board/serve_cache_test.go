@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -65,6 +66,68 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if after.Generation == initial.Generation {
 		t.Fatalf("new publication missed: still generation %d", after.Generation)
 	}
+}
+
+// Gate review, 2026-11-29: an error publication must not remain after the
+// failure clears in the same bucket; retained degraded bytes are not fresh.
+func TestServeReadRecoversWithinClockBucket(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
+		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
+	l.ReadRequests()
+	l.Refresh(ctx, false)
+	h := l.Handler("token", "host")
+	get := func() board.Model {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
+		var m board.Model
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	writePending := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(); !hasDegradedBoardSource(m) {
+		t.Fatal("interrupted publication was not shown as degraded")
+	}
+	if err := os.Remove(writePending); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(); hasDegradedBoardSource(m) {
+		t.Fatal("degraded bytes remained cached after the publication recovered")
+	}
+}
+
+func hasDegradedBoardSource(m board.Model) bool {
+	for _, s := range m.Sources {
+		if s.Name == "board-state" && s.Status == board.StatusDegraded {
+			return true
+		}
+	}
+	return false
 }
 
 // Review, 2026-11-29: serve's cached model kept a stale unread age and missed
