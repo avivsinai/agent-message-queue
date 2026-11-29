@@ -609,7 +609,9 @@ decimal, never rounded) when the window holds
 cache reads. pi records no cache reads, so a pi seat shows no share. It is a
 measured fact, not advice: no threshold, no forecast. A pi
 seat joins through its live bridge's `session_id`, so its spend and last
-activity attach to the seat. To read a pi home outside `~/.pi`, add
+activity attach to the seat. A seat's record that names its session file is
+read with no setting; `usage.homes` is the way for a harness that writes no
+such record. To read a pi home outside `~/.pi`, add
 `{"usage":{"homes":{"pi":["~/other-home"]}}}` to `~/.amq/board.json`.
 A request that names a current card's bead ID appears on that card as
 related context, with a count and the newest request's thread command. Text

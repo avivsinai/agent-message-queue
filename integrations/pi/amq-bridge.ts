@@ -20,8 +20,9 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // to show the fixed doorbell as a visible custom message that starts one
 // turn. The bridge claims one exclusive decision file per attempt, shows
 // the line, and publishes the matching message_start as the acceptance
-// result. The wake sends no mail content on this path.
-export const BRIDGE_REVISION = 7;
+// result. The wake sends no mail content on this path. Revision 8 adds the
+// optional session_file path in bridge.liveness (omitted when unavailable).
+export const BRIDGE_REVISION = 8;
 // GRANT_REVISION is the lowest request bridge_revision that may carry
 // granted: true.
 const GRANT_REVISION = 6;
@@ -1647,6 +1648,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		doorbell: true,
 		gate: gates(b) || undefined,
 		session_id: sessionIdOf(b.ctx) || undefined,
+		session_file: sessionFileOf(b.ctx) || undefined,
 		activity: ACTIVITY_VERSION,
 		upgrade: b.upgrade || undefined,
 	});
@@ -1784,6 +1786,18 @@ function sessionIdOf(ctx: ExtensionContext): string {
 		// ReadonlySessionManager.getSessionId: pi session-manager.d.ts:178,246.
 		const id = ctx.sessionManager.getSessionId();
 		return SESSION_ID.test(id) ? id : "";
+	} catch {
+		return "";
+	}
+}
+
+// sessionFileOf is the absolute path of pi's current session file, or "" when
+// pi runs in memory or the session manager returns none.
+function sessionFileOf(ctx: ExtensionContext): string {
+	try {
+		const sm = ctx.sessionManager as { getSessionFile?: () => string | undefined };
+		const file = sm.getSessionFile?.();
+		return typeof file === "string" && path.isAbsolute(file) ? file : "";
 	} catch {
 		return "";
 	}

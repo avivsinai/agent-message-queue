@@ -35,6 +35,10 @@ const (
 	OwnerAgent    OwnerKind = "agent"
 	OwnerUnmapped OwnerKind = "unmapped"
 	OwnerNone     OwnerKind = "none"
+	// OwnerContributor names a forge author no identity maps: a push by an
+	// outside account is a person on every face ("contributor", "your
+	// account"), never an unmapped tracker assignee.
+	OwnerContributor OwnerKind = "contributor"
 )
 
 // RelationKind separates the one relation that merges cards from references
@@ -262,12 +266,13 @@ type Gate struct {
 // agent of a session (amq session list --json conversations[]). State is
 // ready, revoked, or uncertain; nothing in it is inferred from a cwd.
 type Conversation struct {
-	Session  string `json:"session"`
-	Handle   string `json:"handle"`
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Source   string `json:"source"`
+	Session     string `json:"session"`
+	Handle      string `json:"handle"`
+	Provider    string `json:"provider"`
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Source      string `json:"source"`
+	SessionFile string `json:"session_file,omitempty"`
 }
 
 // AMQContext is what the AMQ source learns about the project itself.
