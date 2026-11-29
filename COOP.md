@@ -457,7 +457,7 @@ amq reply --id "$review_id" --kind review_response --body @verdict.md
 review if the head changes. How each finding is framed, how the next round
 reviews and how a decision record covers acting against the owner's words are
 covered by the lead skill's
-[How a review works](skills/amq-lead/SKILL.md#how-a-review-works). The
+[Review and done](skills/amq-lead/SKILL.md#review-and-done). The
 authorized merger compares the current head with the reviewed head, confirms
 required checks and approvals on that revision, then merges through the
 project's normal process. Record the resulting revision and observed outcome.
@@ -514,7 +514,7 @@ wake is already running, drain after its notification rather than blocking in a
 second consumer.
 
 Use `--follow-up 30m` on a send or reply to arm a reminder clock. The
-[`--follow-up` follow-up semantics](skills/amq-cli/references/message-format.md#follow-up-and-news-clocks)
+[`--follow-up` semantics](skills/amq-cli/references/message-format.md#follow-up-and-news-clocks)
 live under the message format reference, including when the clock cancels and
 who watches it. `--reminder-notify passive` makes the notice an advisory one
 that never starts a turn; the default `wake` suits a deadline that needs the

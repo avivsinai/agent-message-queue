@@ -189,9 +189,11 @@ The body of a ruling says what you decided, why, and how to undo it.
 
 Decide two-way doors yourself and record them; ask one-way doors and wait.
 The [decision record and door vocabulary](references/message-format.md#decision-for-the-owner)
-lives in the message format reference: the member shape to emit, the
-no-batching rule, the overrule path. Preview: the members of
-`context.decision` and `context.task_ref` can change in a minor release.
+(member shape, `door`, `decided`, `undo`, `task_ref`, the no-batching rule)
+lives in the message format reference; the [overrule path and the
+"Decided without you" lane](../../cmd/amq-board/README.md#inbox) live in the
+board README. Preview: the members of `context.decision` and
+`context.task_ref` can change in a minor release.
 
 The follow-up time is the default time: the board shows it on the card, and
 when it passes with no answer you get one notice. Read the thread first: an
