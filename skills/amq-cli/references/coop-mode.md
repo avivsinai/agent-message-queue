@@ -89,7 +89,8 @@ with options and a recommendation; message kinds and flags are in
   Grok shows no signal for its approval prompt, and Cursor prompts before a
   tool call can run no hook; a doorbell then can answer the prompt.
 - For zero terminal injection, use `amq wake --inject-mode none` or
-  `amq coop exec --require-wake --wake-inject-mode none <agent>`.
+  `amq coop exec --require-wake --wake-inject-mode none <agent>`; this mode
+  rejects `--inject-via`, `--inject-arg`, and `--inject-cmd`.
 - A new wake with `--baseline-existing` (added by `coop exec`) notifies only for
   later arrivals; a reused live wake is not re-baselined. `wake repair` instead
   preserves the dead generation's suppression floor for downtime arrivals.

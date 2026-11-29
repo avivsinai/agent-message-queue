@@ -347,7 +347,8 @@ supervisor rather than treating AMQ itself as a daemon.
 and fresh activity; none proves consumption. The wake replacement check and
 its capability outcomes, including `binary_dir_gone`, are in
 [Wake operations: inspect before mutation](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md#inspect-before-mutation).
-Never kill a live raw wake from a non-TTY process.
+Never kill a live raw wake from a non-TTY process, and never replace
+full-strength input delivery with an attention-only fallback.
 
 Resume-eligible `coop exec` wakes automatically observe their stable
 AMQ launch symlink and adopt a strictly newer semantic version at a fully
