@@ -77,53 +77,10 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
-	last := initial
-	// The decoded snapshot is reusable only while its generation holds.
-	// The model is projected with the current time on every refresh.
-	cachedGeneration, cachedState := initial.Generation, initial
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
-		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
-			var (
-				state board.Snapshot
-				err   error
-			)
-			generation, probeErr := store.PublishedGeneration(ctx)
-			switch {
-			case probeErr == nil && generation == cachedGeneration:
-				state = cachedState
-			default:
-				if probeErr != nil {
-					logf("snapshot generation not probed: %v", probeErr)
-					if errors.Is(probeErr, board.ErrProjectChanged) {
-						stop()
-					}
-				}
-				var (
-					state board.Snapshot
-					err   error
-				)
-				state, err = store.ReadContext(ctx)
-				if err != nil {
-					logf("snapshot not reloaded: %v", err)
-					if errors.Is(err, board.ErrProjectChanged) {
-						stop()
-					}
-				} else {
-					cachedGeneration, cachedState = state.Generation, state
-				}
-			}
-			if err == nil {
-				last = state
-			}
-			model := last.Project(cfg.Board, time.Now(), version)
-			if err != nil {
-				model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
-			}
-			return model
-		},
+		Build: serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, state: initial}, time.Now, logf, stop),
 	}
-
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board: could not initialize action authority")
