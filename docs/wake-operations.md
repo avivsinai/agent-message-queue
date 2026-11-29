@@ -710,10 +710,14 @@ event as missing only when that release supports it.
   Unknown or newer releases, unreadable or unproven state, `session` mode,
   arguments AMQ cannot classify, or a `--profile` launch fail closed to a
   marker. Only the named launch can release it: an embedded seat's
-  `UserPromptSubmit` hook proves its process and environment; an unproven
-  daemon launch runs embedded until no screen can show. The trust record is
-  shared across terminals, so another terminal's prompt cannot release it. A
-  turn-level open never replaces the startup marker under the marker lock.
+  `UserPromptSubmit` hook proves its own `AM_ROOT` and `AM_ME`, not a thread
+  identity record, and proves that its process descends from this launch;
+  an unproven daemon launch runs embedded until no screen can show. The trust
+  record is shared across terminals, so another terminal's client or prompt
+  cannot release it. A turn-level open never replaces the startup marker under
+  the marker lock. A `Stop`, `Interrupt` or session event never releases a
+  Codex Startup marker, because a daemon turn admitted before this terminal
+  started sends them.
 
   For a resume or fork whose launch directory differs from the recorded thread
   directory, the compatibility checks above determine whether the seat needs
