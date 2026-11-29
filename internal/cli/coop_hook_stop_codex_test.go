@@ -232,7 +232,7 @@ func TestCodexCoopStopInstallsAlongsideTheWaiter(t *testing.T) {
 		}
 	}
 	install()
-	gate := `[ -n "${AM_ME-}" ] || [ -d ` + shellQuote(threads) + ` ] || exit 0; ` + shellQuote(bin) + ` --no-update-check coop hook `
+	gate := `[ -n "${AM_ME-}" ] || [ -d ` + shellQuote(threads) + ` ] || exit 0; [ ! -x ` + shellQuote(bin) + ` ] || ` + shellQuote(bin) + ` --no-update-check coop hook `
 	want := []struct {
 		event, command string
 		timeout        int

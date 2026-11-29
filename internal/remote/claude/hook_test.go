@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,6 +87,21 @@ func TestStopHookBoundSessionAppendsUntilUnsubscribe(t *testing.T) {
 	}
 }
 
+// Regression: agent-message-queue-rnbw. The prompt hook's binary vanished
+// during a package upgrade. Its open binding gate printed a shell error and
+// exited nonzero.
+// Gate tests do not cover the real prompt command with its binary absent.
+func TestPromptHookIsSilentWithAMissingBinary(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AMQ_REMOTE_BINDING", filepath.Join(home, "binding.json"))
+	cmd := exec.Command("/bin/sh", "-c", promptHookCommand(home, filepath.Join(home, "amq-remote")))
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "AMQ_REMOTE_BINDING=" + filepath.Join(home, "binding.json")}
+	out, err := cmd.CombinedOutput()
+	if err != nil || len(out) != 0 {
+		t.Fatalf("prompt hook with no binary: %v, output %q; want a quiet exit 0", err, out)
+	}
+}
+
 // Regression: #855, the installed hook is a matcher group whose
 // nested command runs the quoted amq-remote binary (the marker is an env
 // assignment in front of it, not the command word).
@@ -100,7 +116,7 @@ func TestInstalledStopHookShapeAndCommandWord(t *testing.T) {
 		t.Fatalf("Stop chain = %+v, want one group with one hook", groups)
 	}
 	cmd := groups[0].Hooks[0].Command
-	if !strings.HasPrefix(cmd, stopHookMarker) || !strings.HasSuffix(cmd, ` || exec '/opt/amq bin/amq-remote' claude stop-hook`) {
+	if !strings.HasPrefix(cmd, stopHookMarker) || !strings.HasSuffix(cmd, ` || [ ! -x '/opt/amq bin/amq-remote' ] || exec '/opt/amq bin/amq-remote' claude stop-hook`) {
 		t.Fatalf("command = %q, want the marker first and the quoted binary exec'd last", cmd)
 	}
 	// A second install of the same hook is a no-op.
@@ -383,7 +399,7 @@ func TestInstallApprovalHookBesideStopHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmds, err := hookfile.InstalledCommands(SettingsPath(home), permissionSpec)
-	if err != nil || len(cmds) != 1 || !strings.HasSuffix(cmds[0], ` || exec '/opt/amq-remote' claude permission-hook`) {
+	if err != nil || len(cmds) != 1 || !strings.HasSuffix(cmds[0], ` || [ ! -x '/opt/amq-remote' ] || exec '/opt/amq-remote' claude permission-hook`) {
 		t.Fatalf("approval hook commands = %q, %v", cmds, err)
 	}
 	if groups, _ := hookfile.MarkedGroups(SettingsPath(home), permissionSpec); len(groups) != 1 || !strings.Contains(string(groups[0]), `"timeout":86400`) {
@@ -413,6 +429,21 @@ func TestInstallApprovalHookBesideStopHook(t *testing.T) {
 		}
 		if form, err := c.form(old, SettingsPath(old)); err != nil || form != HookFormStale {
 			t.Fatalf("0.132.0 %s form = %q, %v; want stale", c.spec.Event, form, err)
+		}
+	}
+	for _, c := range []struct {
+		optin func(string) (bool, error)
+		home  string
+		form  func(string, string) (string, error)
+	}{
+		{func(settings string) (bool, error) { return OptInStopHook(old, settings, "/opt/amq-remote") }, old, StopHookForm},
+		{func(settings string) (bool, error) { return OptInPermissionHook(old, settings, "/opt/amq-remote") }, old, PermissionHookForm},
+	} {
+		if _, err := c.optin(SettingsPath(c.home)); err != nil {
+			t.Fatal(err)
+		}
+		if form, err := c.form(c.home, SettingsPath(c.home)); err != nil || form != HookFormCurrent {
+			t.Fatalf("reinstalled old owned form = %q, %v; want current", form, err)
 		}
 	}
 	if err := OptOutHook(SettingsPath(home), HookApproval); err != nil {
