@@ -166,10 +166,10 @@ type Card struct {
 	Related          []Token           `json:"related"`
 	// Contested names the same-work targets a second bead claims too: the
 	// join is refused and the card says so in words (design 4.3).
-	Contested        []Ref             `json:"contested,omitempty"`
-	Actions          []Action          `json:"actions"`
-	Items            []Item            `json:"items"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	Contested []Ref     `json:"contested,omitempty"`
+	Actions   []Action  `json:"actions"`
+	Items     []Item    `json:"items"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Stage, StageSince, Flags and CI are the card's Flow facts; see flow.go.
 	Stage      Stage     `json:"stage,omitempty"`
 	StageSince time.Time `json:"stage_since,omitzero"`

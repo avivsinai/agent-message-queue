@@ -89,7 +89,7 @@ func TestPullRequestOnlyCardNeverSaysNotMapped(t *testing.T) {
 	})
 	r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
 		"bd --readonly --sandbox list --json --all --limit 0": bd,
-		"gh api graphql":                                      gh,
+		"gh api graphql": gh,
 	}}
 	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
 	card := cardsByRef(m)["bead:demo-pr34"]
@@ -130,14 +130,14 @@ func TestContestedPullRequestSaysItInWords(t *testing.T) {
 		r0["closed"] = empty()
 		r0["issues"] = map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
 			map[string]any{"number": 90, "title": "Shared PR work", "body": "x",
-				"url": "https://github.com/octo-org/demo/issues/90",
+				"url":       "https://github.com/octo-org/demo/issues/90",
 				"createdAt": "2026-10-19T09:00:00Z", "updatedAt": "2026-10-21T09:00:00Z",
 				"assignees": map[string]any{"nodes": []any{}}},
 		}}
 	})
 	r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
 		"bd --readonly --sandbox list --json --all --limit 0": bd,
-		"gh api graphql":                                      gh,
+		"gh api graphql": gh,
 	}}
 	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
 	want := "Names two tasks: "
@@ -217,14 +217,14 @@ func TestTextFacePrintsPartOfAndIssueAge(t *testing.T) {
 		r0["closed"] = empty()
 		r0["issues"] = map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
 			map[string]any{"number": 80, "title": "Issue eighty", "body": "x",
-				"url": "https://github.com/octo-org/demo/issues/80",
+				"url":       "https://github.com/octo-org/demo/issues/80",
 				"createdAt": "2026-10-19T09:00:00Z", "updatedAt": "2026-10-21T09:00:00Z",
 				"assignees": map[string]any{"nodes": []any{}}},
 		}}
 	})
 	r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
 		"bd --readonly --sandbox list --json --all --limit 0": bd,
-		"gh api graphql":                                      gh,
+		"gh api graphql": gh,
 	}}
 	t.Logf("BD OUT: %s", bd(""))
 	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
