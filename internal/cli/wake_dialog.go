@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"os"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -105,10 +107,14 @@ func holdWakeForDialog(
 	state wakeDialogState,
 	readErr error,
 	output wakePayload,
-	pending int,
+	files map[string]os.FileInfo,
 ) error {
+	pending := len(files)
 	now := cfg.wakeDoorbellNow()
 	cause := cfg.dialogHoldCause()
+	if err := cfg.offerHeldHook(cause, files); err != nil {
+		_ = writeWakeDiagnostic(cfg, "amq wake: held hook delivery unavailable: %v\n", err)
+	}
 	// A new marker is a new hold: its notice is due at once, not on the
 	// ladder the earlier marker left, even when the wake never saw the busy
 	// turn between them; a new busy turn stays quiet for its first
@@ -156,6 +162,8 @@ func holdWakeForDialog(
 // no marker exists; busy marks a harness turn in progress (an agy working
 // marker) rather than a dialog that waits for the person.
 type wakeDialogHoldCause struct {
+	session      string
+	host         *launch.HolderIdentity
 	noticeReason func() string
 	marker       bool
 	busy         bool

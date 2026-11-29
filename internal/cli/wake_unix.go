@@ -2269,6 +2269,15 @@ func runWakeWithLoop(args []string, loop wakeLoopFunc) (returnErr error) {
 		defer func() { _ = s.terminalAuthority.Close() }()
 	}
 	cfg := s.newLoopConfig()
+	// Adopt any possibly submitted files before a restart can ring existing mail.
+	if _, err := os.Lstat(filepath.Join(fsq.AgentBase(cfg.root, cfg.me), heldHookFile)); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		if err := cfg.finishHeldHook(); err != nil {
+			return err
+		}
+	}
 	cfg.native, err = newWakeClaudeNative(s, &cfg)
 	if err != nil {
 		return err
