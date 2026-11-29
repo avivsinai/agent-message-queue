@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -146,15 +147,6 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		inbox.Items = append(inbox.Items, it)
 	}
-	slices.SortStableFunc(inbox.Items, func(a, b OwnerItem) int {
-		if a.Blocking != b.Blocking {
-			if a.Blocking {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
-	})
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
@@ -194,7 +186,77 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 			inbox.OldMail = &om
 		}
 	}
+	for _, rs := range m.Roster {
+		for _, a := range rs.Agents {
+			if d := dialogOwnerItem(a, m.GeneratedAt, cfg); d != nil {
+				inbox.Items = append(inbox.Items, *d)
+			}
+		}
+	}
+	// One order rule for every item kind: blocking first, then oldest.
+	slices.SortStableFunc(inbox.Items, func(a, b OwnerItem) int {
+		if a.Blocking != b.Blocking {
+			if a.Blocking {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
+	})
 	m.Inbox = inbox
+}
+
+// dialogOwnerItem is one seat's waiting prompt as an owner item, blocking
+// when the prompt is open past the dialog_wait setting (the one threshold
+// the floor check shares): only a person at that terminal can answer it, so
+// no answer command exists. An unconfirmed marker (older than the wake's
+// quiet hold) reads "may still wait" and never blocks: the marker's age is
+// not proof the prompt closed, and its item leaves at the same age at which
+// an unanswered obligation leaves. A seat with no dialog object (an older
+// amq binary) or with state none or not_assessed gives no item.
+func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
+	d := a.Dialog
+	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
+		return nil
+	}
+	since := time.Time{}
+	if t, err := time.Parse(time.RFC3339, d.OpenedAt); err == nil {
+		since = t
+	}
+	blocking := d.State == "open" && !since.IsZero() && now.Sub(since) > cfg.DialogWait
+	if !since.IsZero() && now.Sub(since) <= cfg.DialogWait {
+		// One threshold for both states on both faces: an item only past
+		// dialog_wait, the same threshold the check problem uses. A fresh
+		// unconfirmed marker may still wait, but it has not waited long
+		// enough to earn the owner's Inbox.
+		return nil
+	}
+	what := dialogguard.Bracket(d.What)
+	unconfirmed := d.State == "unconfirmed"
+	// An unconfirmed item is a may: it leaves the Inbox at the same age at
+	// which an unanswered obligation leaves, and the Floor keeps the fact.
+	if unconfirmed && !since.IsZero() && now.Sub(since) > cfg.obligationMaxAge() {
+		return nil
+	}
+	title := a.Handle + " may still wait on a prompt"
+	summary := "Its terminal may still show a prompt" + what + ". Only someone at that terminal can answer it; the marker's age is not proof it closed."
+	if !unconfirmed {
+		title = a.Handle + " waits on a prompt"
+		summary = "Its terminal shows a permission prompt" + what + ". Only someone at that terminal can answer it."
+	}
+	it := OwnerItem{
+		ID:       "dialog/" + a.Session + "/" + a.Handle,
+		Kind:     "prompt",
+		Title:    title,
+		Summary:  summary,
+		From:     a.Session,
+		Since:    since,
+		Blocking: blocking,
+	}
+	if check, ok := WakeCheck(a.Session, a.Handle); ok {
+		it.Read = &check
+	}
+	return &it
 }
 
 // obligationMaxAgeString is the mail split age as a duration string, for the

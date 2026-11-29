@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -24,17 +25,34 @@ const (
 	StationNotMeasured StationState = "not_measured"
 	StationOff         StationState = "off"
 	StationUnknown     StationState = "unknown"
+	// StationDialog is a seat whose terminal shows a prompt a person must
+	// answer: the owner acts, so it sorts with the alarms.
+	StationDialog StationState = "waits_on_dialog"
+	// StationDialogMay is a seat whose terminal holds an older prompt
+	// marker that was never proven closed: a may, not a fact, so it reads
+	// in the neutral tone and never blocks.
+	StationDialogMay StationState = "may_wait_on_prompt"
 	// stationDormant folds a mailbox into the dormant count; it is never a
 	// station's state.
 	stationDormant StationState = "dormant"
 )
 
 // StationStates is the Floor's order: the rule order of the state table.
-var StationStates = []StationState{StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationUnknown}
+// The rule order, first match wins. The confirmed prompt is the first
+// row: a seat whose terminal shows a prompt is not read by any later
+// rule. The may wait is the last row of all: it replaces only the states
+// that say the seat reads nothing (Off, Not measured, Quiet, Unknown);
+// a Limit reached, a Stalled or a Working seat keeps its state and the
+// may note stays in its plate notes.
+var StationStates = []StationState{StationDialog, StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationDialogMay, StationUnknown}
 
 // Title is the state word.
 func (s StationState) Title() string {
 	switch s {
+	case StationDialog:
+		return "Waits on a prompt"
+	case StationDialogMay:
+		return "May wait on a prompt"
 	case StationLimit:
 		return "Limit reached"
 	case StationStalled:
@@ -56,6 +74,10 @@ func (s StationState) Title() string {
 // Glyph is the state's shape, shown beside its word.
 func (s StationState) Glyph() string {
 	switch s {
+	case StationDialog:
+		return "◆"
+	case StationDialogMay:
+		return "◇"
 	case StationLimit:
 		return "■"
 	case StationStalled:
@@ -136,6 +158,30 @@ type Station struct {
 	Limit     *usage.Limit `json:"limit,omitempty"`
 	LimitNote string       `json:"limit_note,omitempty"`
 	Spend5h   *Usage       `json:"spend_5h,omitempty"`
+	// Dialog is the seat's measured prompt state from doctor --ops (the
+	// RosterEntry's dialog object), dated by the marker's own opened_at. It
+	// drives the Waits-on-a-prompt state, which outranks the other state
+	// rules: a seat held at a prompt is not stalled, whatever its mail says.
+	Dialog *SeatDialog `json:"dialog,omitempty"`
+	// DialogMay is the may-wait note of an unconfirmed prompt marker: a
+	// state that was not proven closed. The plate shows it in its notes
+	// only when another state rule won; the may_wait_on_prompt state reads
+	// it when nothing else applies.
+	DialogMay string `json:"dialog_may,omitempty"`
+}
+
+// SeatDialog is one seat's waiting prompt, as doctor --ops dated it.
+type SeatDialog struct {
+	// State is open or unconfirmed; nil Station.Dialog or any other value
+	// means the dialog was not measured.
+	State string `json:"state"`
+	// OpenedAt is the waiting prompt marker's own opened_at (the instant
+	// the prompt showed), parsed from the doctor object; zero when the
+	// marker names none.
+	OpenedAt time.Time `json:"opened_at,omitzero"`
+	// What names the tool or prompt kind; empty when the marker names
+	// none. No marker carries command text.
+	What string `json:"what,omitempty"`
 }
 
 // StationWake is the seat's wake as presence and doctor report it.
@@ -335,6 +381,40 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	known := !last.IsZero()
 	recent := known && now.Sub(last) < cfg.LivenessWindow
 	staleActivity := known && now.Sub(last) > cfg.StaleAfter
+	// The dialog is dated by the marker's own opened_at, as parsed and
+	// never derived from a read time: the incident key and the item's age
+	// come from the marker, so one prompt syncs once, not once per read.
+	// A seat with a dialog on record is never folded out as dormant: an
+	// open or unconfirmed prompt is a station by itself.
+	if a.Dialog != nil {
+		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What}
+		if a.Dialog.OpenedAt != "" {
+			if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
+				d.OpenedAt = t
+			}
+		}
+		st.Dialog = d
+		if d.State == "open" {
+			// The table's first row: a confirmed prompt outranks every
+			// other state rule.
+			st.State = StationDialog
+			why := "its terminal shows a prompt" + dialogguard.Bracket(d.What)
+			if !d.OpenedAt.IsZero() {
+				why += ", opened " + age(now.Sub(d.OpenedAt)) + " ago"
+			}
+			st.StateWhy = why
+			return st
+		}
+		if d.State == "unconfirmed" {
+			// A may, not a fact. The note stays on the plate whatever the
+			// state rules read; at the table's end the may row replaces
+			// the states that say the seat reads nothing.
+			st.DialogMay = "may still show a prompt" + dialogguard.Bracket(d.What)
+			if !d.OpenedAt.IsZero() {
+				st.DialogMay += ", opened " + age(now.Sub(d.OpenedAt)) + " ago, not confirmed"
+			}
+		}
+	}
 	// Rule 3 reads the newest usage record alone.
 	workRecent := st.WorkMeasured && !st.WorkActivity.IsZero() && now.Sub(st.WorkActivity) < cfg.LivenessWindow
 	// Rule 4 reads every fact with a time: usage, sent mail, read receipt.
@@ -354,7 +434,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		st.OldestUnreadAgeSeconds = oldest.Seconds()
 	}
 	freshMail := a.Counted && a.UnreadCount > 0 && oldest < cfg.StaleAfter && !staleActivity
-	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail {
+	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
 		st.State = stationDormant
 		return st
 	}
@@ -409,6 +489,17 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	default:
 		// Measured, not Working: its newest usage says when it last worked.
 		st.State, st.StateWhy = StationQuiet, quietWhy(st, now, cfg)
+	}
+	// A may wait is the table's last row: only the states that say the
+	// seat reads nothing lose to it — Off, Not measured, Quiet, Unknown —
+	// never a Limit reached, a Stalled, a Working seat or a confirmed
+	// prompt, and its note keeps the facts.
+	switch st.State {
+	case StationOff, StationNotMeasured, StationQuiet, StationUnknown:
+		if st.DialogMay != "" {
+			st.State, st.StateWhy = StationDialogMay, st.DialogMay
+			st.DialogMay = ""
+		}
 	}
 	return st
 }
@@ -779,6 +870,9 @@ func floorCounts(m Model) (states []string, dormant string) {
 // cleaned for display.
 type stationSummary struct {
 	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, Older, Limit, Spend string
+	// May is the seat's may-wait note from an unconfirmed prompt marker
+	// that another state rule outranked: the plate shows it in its notes.
+	May string
 }
 
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {
@@ -837,5 +931,6 @@ func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Ti
 	if st.Spend5h != nil {
 		s.Spend = clean(spendLine([]Usage{*st.Spend5h}, now, false))
 	}
+	s.May = clean(st.DialogMay)
 	return s
 }
