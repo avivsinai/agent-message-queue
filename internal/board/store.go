@@ -990,20 +990,12 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
 		return ErrProjectChanged
 	}
-	if a.NotifierHandle != "" {
-		// The observer handle rides the snapshot, after the project-identity
-		// check: a commit refused for another project must not store it.
-		// Views fold it out of the seats on every projection, and the value
-		// may change across restarts of the same store.
-		if err := s.update(ctx, func(state *Snapshot) error { state.NotifierHandle = a.NotifierHandle; return nil }); err != nil {
-			return err
-		}
-	}
 	s.ProjectID = a.ProjectID
-	// A new base between staging and publication can remove the staged
-	// evidence; staging once more recovers it. A 0.176.0 writer can publish
-	// between this writer's commit-lock read and its swap; one retry from a
-	// fresh read folds that publication in instead of reverting it.
+	// The observer handle rides the main update, after the project-identity
+	// check: a commit refused for another project must not store it, and the
+	// separate update it once had made every commit publish twice. Views
+	// fold it out of the seats on every projection, and the value may change
+	// across restarts of the same store.
 	err := s.commit(ctx, a)
 	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
 		err = s.commit(ctx, a)
@@ -1038,6 +1030,10 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 	}
 	stopped := false
 	err := s.update(ctx, func(state *Snapshot) error {
+		// The observer handle rides this update; see Commit.
+		if a.NotifierHandle != "" {
+			state.NotifierHandle = a.NotifierHandle
+		}
 		for _, nr := range a.Input.Results {
 			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.Items) > 0 {
 				return errors.New("beads facts require a bound source store")
