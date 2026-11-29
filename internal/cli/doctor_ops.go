@@ -109,6 +109,10 @@ type opsAgent struct {
 	DoorbellParked       bool                     `json:"doorbell_parked,omitempty"`
 	DoorbellAttempts     uint                     `json:"doorbell_attempts,omitempty"`
 	NotificationAttempts []opsNotificationAttempt `json:"notification_attempts,omitempty"`
+	// Dialog is the seat's harness dialog state, read through the wake's
+	// own dialog reader; see doctor_ops_dialog_unix.go. Absent on builds
+	// without the dialog reader.
+	Dialog *opsAgentDialog `json:"dialog,omitempty"`
 }
 
 type opsNotificationAttempt struct {
@@ -309,6 +313,7 @@ func runOpsChecksWithSchema(
 			agent.PresenceStatus = "unknown"
 		}
 		agent.PresenceSource = resolvePresenceSource(root, handle, recentActivity)
+		agent.Dialog = opsAgentDialogFor(&agent, root, handle, now)
 		agent.NotificationAttempts, err = readOpsNotificationAttempts(root, handle)
 		if err != nil {
 			result.Hints = append(result.Hints, opsHint{

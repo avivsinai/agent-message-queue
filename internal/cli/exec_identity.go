@@ -8,16 +8,17 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// recordExecIdentity records, before coop exec becomes a Claude Code
+// recordExecIdentity records, before coop exec becomes a Claude Code or Codex
 // process, the pid and start it will keep and the AMQ identity in env, so a
-// reader can join Claude's per-process session file to the handle exactly.
-// A failure only warns: the harness still starts.
+// reader can join per-process harness state or prove a hook runs under that
+// launch. A failure only warns: the harness still starts.
 func recordExecIdentity(binaryPath string, env []string) {
-	if launch.ProviderForExecutable(binaryPath) != launch.ClaudeProvider {
+	provider := launch.ProviderForExecutable(binaryPath)
+	if provider != launch.ClaudeProvider && provider != launch.CodexProvider {
 		return
 	}
-	if err := publishExecIdentity(launch.ClaudeProvider, env); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "amq: warning: could not record the Claude session's AMQ identity: %v\n", err)
+	if err := publishExecIdentity(provider, env); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "amq: warning: could not record the %s session's AMQ identity: %v\n", provider, err)
 	}
 }
 

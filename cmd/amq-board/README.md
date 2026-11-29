@@ -76,6 +76,13 @@ scan mailboxes itself or fall back to a different source.
 - `account_near_cap`: a harness account's freshest cap reading shows 90 percent or more of a cap used. A reading stays current until its future reset time; without one, its timestamp must be within the 15-minute limit bound. It needs no mapped worker and no card. Codex reports the pre-limit figures; Claude Code and pi report nothing before the limit, so they give no line.
 - `ready_not_started`: a seat with nothing in progress is idle or off and has ready work assigned.
 - `in_progress_not_worked`: a card is in progress longer than the liveness window, and its owner's last observed work (a usage record, or presence when no wake is live) is older than that window. Sent and read mail do not count as work. A seat with no observed work is not listed.
+- `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a person
+  must answer at that terminal. An open prompt (or an unconfirmed marker past
+  `dialog_wait`) reads this way; an unconfirmed marker is a may and says so.
+  The prompt markers are the Claude Code permission and question dialogs,
+  the Codex permission requests, the pi prompts, the agy permission and
+  auth screens, and the coop exec Startup markers of Claude Code, Codex and
+  Cursor (the trust, update or hook-review screens before the first turn).
 - `reply_overdue` covers overdue agent replies, owner questions and owner rulings. For owner questions and rulings the sender reads the thread before taking the default or closing the ruling. Owner todos and review requests stay under Needs you.
 
 An unclosed request older than `obligation_max_age` (14 days by default) expires, as in `amq thread open`. It leaves Needs you and the overdue check. Set `obligation_max_age` to `0` to disable expiry.
@@ -263,7 +270,11 @@ The Inbox is what waits on the owner, by one rule:
    `amq thread open`, opened within `obligation_max_age` (14 days by default);
 2. a card under Needs you: a bead of type `decision` that is open, or in
    progress with a human assignee, or work whose blocker or blocked state
-   needs a human.
+   needs a human;
+3. a seat whose terminal holds a prompt marker past `dialog_wait`: an open
+   prompt blocks; an unconfirmed marker reads "may still wait" and does not
+   block, and leaves the Inbox at the same age at which an unanswered
+   request expires.
 
 Nothing else is an item. Needs you in the text headline and section, the
 Flow strip, the pane's `waiting_total`, and the Requests headline count these
@@ -458,7 +469,9 @@ are a separate owner-adopted surface.
 
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings include
 `sources`, `humans`, `forges`, `providers`, `liveness_window`, `stale_after`,
-`ready_grace` (default `15m`), `shipped_window` (default `7d`), `obligation_max_age`, and user-only `usage`. Sync and serve reload configuration;
+`ready_grace` (default `15m`), `dialog_wait` (default `3m`: how long a prompt marker waits before the
+blocking Inbox row and the floor problem appear),
+`shipped_window` (default `7d`), `obligation_max_age`, and user-only `usage`. Sync and serve reload configuration;
 a refused edit keeps the last good value. Source identity is restart-only.
 Usage collection can be disabled with `{"usage":{"enabled":false}}`. Enabled
 usage reads numeric harness usage facts; Codex plan limits use its installed
@@ -596,7 +609,9 @@ decimal, never rounded) when the window holds
 cache reads. pi records no cache reads, so a pi seat shows no share. It is a
 measured fact, not advice: no threshold, no forecast. A pi
 seat joins through its live bridge's `session_id`, so its spend and last
-activity attach to the seat. To read a pi home outside `~/.pi`, add
+activity attach to the seat. A seat's record that names its session file is
+read with no setting; `usage.homes` is the way for a harness that writes no
+such record. To read a pi home outside `~/.pi`, add
 `{"usage":{"homes":{"pi":["~/other-home"]}}}` to `~/.amq/board.json`.
 A request that names a current card's bead ID appears on that card as
 related context, with a count and the newest request's thread command. Text

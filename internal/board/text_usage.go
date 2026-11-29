@@ -130,11 +130,11 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		if len(handles[name]) > 1 {
 			name = st.key.Session + "/" + name
 		}
-		parts = append(parts, name+" "+costFigure(st.cost)+costOrMore(st.cost))
+		parts = append(parts, name+" "+seatCostFigure(st.cost)+costOrMore(st.cost))
 	}
 	line := topJoin(parts)
 	if len(other) > 0 && others > 0 {
-		line = strings.TrimPrefix(line+" · other sessions ("+strconv.Itoa(others)+") "+costFigure(other[0]), " · ")
+		line = strings.TrimPrefix(line+" · other sessions ("+strconv.Itoa(others)+") "+seatCostFigure(other[0]), " · ")
 	}
 	if line != "" {
 		fmt.Fprintf(b, "  by seat, %s: %s\n", window, clean(line))
@@ -190,6 +190,20 @@ func topJoin(parts []string) string {
 		parts = append(parts[:costTop:costTop], strconv.Itoa(len(parts)-costTop)+" more")
 	}
 	return strings.Join(parts, " · ")
+}
+
+// seatCostFigure prints a seat row's cost: dollars when priced, or
+// "not priced" with its token count when the seat spent tokens on a model
+// with no price, never $0.00 as if free.
+func seatCostFigure(u Usage) string {
+	if u.Unknown == "" && u.CostUSD == nil && u.Unpriced+u.Fresh+u.CacheRead > 0 {
+		tokens := u.Unpriced
+		if tokens == 0 {
+			tokens = u.Fresh + u.CacheRead
+		}
+		return "not priced (" + si(tokens) + " tokens)"
+	}
+	return costFigure(u)
 }
 
 // costFigure is a row's dollars, or "no price" when it holds tokens and no

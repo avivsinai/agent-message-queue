@@ -168,11 +168,11 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	parents := map[string]string{}
 	child := map[string]bool{}
 	var facts codexAccount
-	for _, fl := range files {
+	for i := range files {
 		if b.spent() {
 			break
 		}
-		f, err := os.Open(fl.path)
+		f, err := openFile(&files[i])
 		if err != nil {
 			continue // unread: the totals say "at least"
 		}

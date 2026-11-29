@@ -190,7 +190,7 @@ func extOwnerOf(o extOwner) (board.Owner, bool) {
 			return board.Owner{}, false
 		}
 		return board.Owner{Kind: board.OwnerAgent, Handle: o.Handle, Session: o.Session, Display: o.Display}, true
-	case board.OwnerHuman, board.OwnerUnmapped, board.OwnerNone:
+	case board.OwnerHuman, board.OwnerUnmapped, board.OwnerNone, board.OwnerContributor:
 		return board.Owner{Kind: o.Kind, Display: o.Display}, true
 	}
 	return board.Owner{}, false

@@ -172,9 +172,9 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	var seatUsage []Usage
 	for _, s := range seats {
 		w, _ := windowOf(s.usage, longest.Window)
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil}
 		if w5, ok := windowOf(s.usage, usage.Window5h); ok {
-			row.Cost5h = clean(costFigure(w5))
+			row.Cost5h = clean(seatCostFigure(w5))
 			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			if !w5.LastAt.IsZero() && w5.LastContextTokens > 0 {
 				row.Context = si(w5.LastContextTokens) + ", " + age(now.Sub(w5.LastAt)) + " ago"
@@ -191,9 +191,9 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		w, _ := windowOf(a.Other, longest.Window)
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
-		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(costFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
+		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
 		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
-			row.Cost5h = clean(costFigure(w5))
+			row.Cost5h = clean(seatCostFigure(w5))
 			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			row.CacheShare, _ = cacheReadShare(w5)
 		}
