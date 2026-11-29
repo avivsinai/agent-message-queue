@@ -446,7 +446,7 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		{Session: "s1", Agents: []RosterAgent{open}},
 		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
 	}, Stations: []Station{station, mayStation}}
-	buildInbox(&m, nil, map[string]string{}, map[string]bool{}, DefaultConfig(), now, decidedWindow(DefaultConfig()))
+	buildInbox(&m, nil, nil, map[string]string{}, map[string]bool{}, DefaultConfig(), now, decidedWindow(DefaultConfig()))
 	var page strings.Builder
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)

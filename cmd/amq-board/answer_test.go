@@ -117,11 +117,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	store.ProjectID = state.ProjectID
 	f.store.ProjectID = state.ProjectID
-	history, messages, blobs := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
+	history, messages, blobs, answerReceipts := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
-	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, Evidence: blobs}
+	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {
 		t.Fatal(err)
 	}

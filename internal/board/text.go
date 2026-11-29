@@ -218,6 +218,20 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 		}
 	}
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
+	if len(inbox.Answered) > 0 {
+		fmt.Fprintf(b, "\nAnswered · last 12h\n")
+		for _, it := range inbox.Answered {
+			fmt.Fprintf(b, "  %s · answered %s: %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339), clean(it.Answer))
+			if it.ReadBy != "" {
+				fmt.Fprintf(b, "    read by %s at %s\n", clean(it.ReadBy), it.ReadAt.Format(time.RFC3339))
+			} else {
+				fmt.Fprintf(b, "    delivered, not read yet\n")
+			}
+			if it.Read != nil {
+				fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
+			}
+		}
+	}
 	if len(inbox.Decided) > 0 {
 		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
 		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]

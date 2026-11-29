@@ -92,14 +92,18 @@ type Snapshot struct {
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
-	UsageState      string             `json:"usage_state,omitempty"`
-	Tasks           map[string]Task    `json:"tasks"`
-	Anchors         map[string]string  `json:"admission_anchors"`
-	Aliases         map[string]string  `json:"aliases"`
-	Messages        map[string]Message `json:"messages"`
-	Dismissed       map[string]bool    `json:"dismissed"`
-	ActionCancelled map[string]bool    `json:"action_cancelled"`
-	Withdrawals     map[string]string  `json:"withdrawal_adoptions"`
+	UsageState string             `json:"usage_state,omitempty"`
+	Tasks      map[string]Task    `json:"tasks"`
+	Anchors    map[string]string  `json:"admission_anchors"`
+	Aliases    map[string]string  `json:"aliases"`
+	Messages   map[string]Message `json:"messages"`
+	// AnswerReceipts holds observed drained receipts of recent owner
+	// answers. The receipt time is a fact; the display window is computed
+	// when the snapshot is projected.
+	AnswerReceipts  map[string]AnswerReceipt `json:"answer_receipts,omitempty"`
+	Dismissed       map[string]bool          `json:"dismissed"`
+	ActionCancelled map[string]bool          `json:"action_cancelled"`
+	Withdrawals     map[string]string        `json:"withdrawal_adoptions"`
 	// RequestLabels are classifier opinions keyed by RequestLabelKey.
 	RequestLabels map[string]RequestLabel `json:"request_labels,omitempty"`
 	// PrunedIDs maps the id of each pruned message created at or after
@@ -139,6 +143,12 @@ type MessageCopy struct {
 	Root    string   `json:"root"`
 	Session string   `json:"session"`
 	Agents  []string `json:"agents"`
+}
+
+// AnswerReceipt is the asker's drained-receipt evidence for one owner answer.
+type AnswerReceipt struct {
+	Asker  string    `json:"asker"`
+	ReadAt time.Time `json:"read_at"`
 }
 
 type Message struct {
@@ -185,9 +195,10 @@ type Acquisition struct {
 	Usage          *UsageView
 	// UsageState is "off" when this acquisition's configuration turns the
 	// usage read off; see Snapshot.UsageState.
-	UsageState string
-	Messages   []Message
-	Evidence   [][]byte
+	UsageState     string
+	Messages       []Message
+	AnswerReceipts map[string]AnswerReceipt
+	Evidence       [][]byte
 }
 
 func NewStore(base, identity, hostID string) (Store, error) {
@@ -1062,6 +1073,7 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 			}
 			state.Messages[m.Key] = m
 		}
+		state.AnswerReceipts = a.AnswerReceipts
 		state.observeMessages(time.Now().UTC())
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
@@ -1514,7 +1526,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	sessionPaths, peers := amqRoutes(amqCtx)
 	buildFlow(&m, forge, input, observed)
 	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
-	buildInbox(&m, s.Messages, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+	buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	return m
 }
 

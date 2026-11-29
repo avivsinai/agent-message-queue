@@ -87,6 +87,19 @@ type DecidedRecord struct {
 	Read     *Action  `json:"read,omitempty"`
 }
 
+// AnsweredItem is one question the owner answered recently. It asks for
+// nothing and is separate from the owner's waiting items.
+type AnsweredItem struct {
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	From       string    `json:"from,omitempty"`
+	Answer     string    `json:"answer"`
+	AnsweredAt time.Time `json:"answered_at"`
+	ReadBy     string    `json:"read_by,omitempty"`
+	ReadAt     time.Time `json:"read_at,omitzero"`
+	Read       *Action   `json:"read,omitempty"`
+}
+
 // OwnerMail is the owner's unread mail in one session. It is never an item.
 type OwnerMail struct {
 	Session          string  `json:"session"`
@@ -109,11 +122,13 @@ type OwnerOldMail struct {
 
 // Inbox is the owner's queue: items, blocking first, then oldest first; the
 // decisions recorded without the owner inside the decided window, newest
-// first; then the mail lines, split at the obligation age into per-session
-// rows and one folded line for older mail.
+// first; a closed group of recently answered questions with their receipt
+// evidence; decisions taken without the owner; then mail lines, split at the
+// obligation age into per-session rows and one folded line for older mail.
 type Inbox struct {
-	Items   []OwnerItem     `json:"items"`
-	Decided []DecidedRecord `json:"decided,omitempty"`
+	Items    []OwnerItem     `json:"items"`
+	Answered []AnsweredItem  `json:"answered,omitempty"`
+	Decided  []DecidedRecord `json:"decided,omitempty"`
 	// DecidedWindow is the window the list was built with, so a face can
 	// label it without reading the configuration.
 	DecidedWindow time.Duration `json:"-"`
@@ -128,8 +143,9 @@ type Inbox struct {
 // question's options come from its opener's context.decision, parsed by the
 // rule send applies; an invalid or absent decision gives a plain item.
 // Decided records the messages that carry a taken option: a record asks for
-// nothing, so it never counts as waiting.
-func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
+// nothing, so it never counts as waiting. Answered questions are likewise
+// closed history, not another obligation.
+func buildInbox(m *Model, messages map[string]Message, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
 	inbox := Inbox{Items: []OwnerItem{}}
 	seenTasks := m.SeenTasks
 	if seenTasks == nil {
@@ -228,9 +244,56 @@ func buildInbox(m *Model, messages map[string]Message, sessionPaths map[string]s
 		}
 		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
 	})
+	inbox.Answered = answeredItems(messages, answerReceipts, now)
 	inbox.Decided = decidedRecords(messages, now, decidedWindow, peers, sessionPaths)
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
+}
+
+const answeredWindow = 12 * time.Hour
+
+// answeredItems pairs recent owner answers with their original questions.
+// Only the matching receipt in the asker's exact mailbox proves a read.
+func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time) []AnsweredItem {
+	cutoff := now.Add(-answeredWindow)
+	var out []AnsweredItem
+	for key, answer := range messages {
+		if answer.Kind != "answer" || answer.From != reservedHuman || len(answer.Refs) == 0 || len(answer.To) == 0 {
+			continue
+		}
+		answeredAt, err := time.Parse(time.RFC3339Nano, answer.Created)
+		if err != nil || answeredAt.Before(cutoff) || answeredAt.After(now) {
+			continue
+		}
+		question, ok := messages[answer.Namespace+"#"+answer.Refs[len(answer.Refs)-1]]
+		if !ok || question.Kind != "question" || !slices.Contains(question.To, reservedHuman) {
+			continue
+		}
+		it := AnsweredItem{ID: key, Title: cleanTitle(question.Subject), From: question.From, Answer: firstLine(answer.Body), AnsweredAt: answeredAt}
+		if it.Answer == "" {
+			it.Answer = "Decision taken; the original question holds its terms"
+		}
+		if _, ok, _ := readDecision(answer); ok {
+			// Abridged answers carry only the chosen option; preserve their
+			// complete exact block rather than dropping the stated reasons.
+			it.Answer = strings.TrimSpace(answer.Body)
+		}
+		if it.Title == "" {
+			it.Title = "Question answered"
+		}
+		if validThread(question.Thread) && !hasControl(question.Root) && !hasControl(question.Key) {
+			read := newAction("Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json", "--root", question.Root)
+			it.Read = &read
+		}
+		if receipt, ok := receipts[question.Key]; ok && receipt.Asker == answer.To[0] && !receipt.ReadAt.IsZero() && !receipt.ReadAt.Before(answeredAt) && !receipt.ReadAt.After(now) {
+			it.ReadBy, it.ReadAt = receipt.Asker, receipt.ReadAt
+		}
+		out = append(out, it)
+	}
+	slices.SortStableFunc(out, func(a, b AnsweredItem) int {
+		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
 }
 
 // foldOldMail moves mail whose oldest message is past the obligation age (the

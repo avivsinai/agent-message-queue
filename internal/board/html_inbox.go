@@ -16,6 +16,7 @@ type pageInbox struct {
 	Headline, More string
 	Count          int
 	Items          []pageInboxItem
+	Answered       []pageAnswered
 	Decided        []pageDecided
 	DecidedWindow  string
 	DecidedMore    []pageDecided
@@ -26,6 +27,16 @@ type pageInbox struct {
 	MaxAge  string
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
+}
+
+// pageAnswered is one closed-history row: the chosen words, when, and the
+// exact drained-receipt evidence when it exists.
+type pageAnswered struct {
+	ID, Title, Answer, From string
+	AnsweredAt              string
+	ReadStatus              string
+	ReadAt                  string
+	Read                    *Action
 }
 
 // pageDecided is one row of "Decided without you": what an agent chose, what
@@ -150,6 +161,15 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	if n := len(inbox.Items) - len(p.Items); n > 0 {
 		p.More = omittedLine(n, "item")
+	}
+	for _, it := range inbox.Answered {
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), Read: it.Read}
+		pa.ReadStatus = "delivered, not read yet"
+		if it.ReadBy != "" {
+			pa.ReadStatus = "read by " + clean(it.ReadBy)
+			pa.ReadAt = it.ReadAt.Format(time.RFC3339)
+		}
+		p.Answered = append(p.Answered, pa)
 	}
 	// The newest rows are open; the rest of the window sit in one closed
 	// disclosure, so the page holds every row of the window and stays short.
