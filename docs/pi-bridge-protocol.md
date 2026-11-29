@@ -268,7 +268,7 @@ nothing: it never decides a request outcome.
   "pid": 4242,
   "surface": "tui",
   "session_generation": "3f0c...",
-  "bridge_revision": 8,
+  "bridge_revision": 9,
   "doorbell": true,
   "gate": true,
   "session_id": "0199c0de-0000-7000-8000-000000000000",
@@ -582,25 +582,57 @@ the request is for, and a deadline.
   foreign-generation attestation releases it.
 
 The bridge claims only a request addressed to its own live generation and
-its own process, inside the deadline, when pi is idle with nothing
-pending; it rechecks its ownership and the decision immediately before it
-calls pi. A claim never crosses a session boundary.
+its own process, inside the deadline; it rechecks its ownership and the
+decision immediately before it calls pi. A claim never crosses a session
+boundary.
+
+## Bridge revision 9: busy doorbell queueing and never-type rule
+
+Revision 9 extends the wake doorbell exchange so a seat with a live bridge is
+never typed into: the bridge is its doorbell, whatever `--harness` the wake
+runs with.
+
+- **Busy claim and queue.** When `bridge.liveness` advertises revision 9 or
+  later, the wake includes `"bridge_revision": 9` in `doorbell/<attempt>.json`.
+  A revision-9 bridge claims the doorbell for its generation even while pi is
+  busy and queues it through pi's `sendMessage` API with
+  `{ triggerTurn: true, deliverAs: "followUp" }`, keeping the editor empty.
+- **One queued doorbell per generation.** The extension tracks at most one
+  queued, not-yet-started doorbell for the current generation. If another
+  cohort's ask arrives while a doorbell of this generation is already queued
+  and has not emitted its matching `message_start`, the bridge writes
+  `{"decision":"refused","reason":"doorbell already queued"}` without calling
+  `sendMessage` again; the wake holds without typing. The queued slot clears on
+  the matching `message_start` (which also closes any earlier open doorbell
+  turn attestation as `ended` before writing `running` for the new attempt), on
+  a synchronous `sendMessage` throw, on session shutdown or displacement, or
+  when pi aborts or settles idle with no pending messages without starting the
+  queued doorbell (publishing `accepted: false`).
+- **Uncertain bridge holds, never types.** When bridge state is uncertain while
+  the pi process is alive — stale or unreadable `bridge.liveness`, missing or
+  mismatched owner proof, a withdrawn ask, or a busy refusal from an older
+  bridge (revision 7 or 8) — the wake holds input with zero terminal writes.
+  The shared hold inspection derives the hold directly from on-disk
+  `bridge.liveness`, `doorbell/*`, `inbox/new/`, and `.wake.lock` and reports
+  it in `amq wake check`, to senders past ten minutes, and in held-doorbell
+  desktop notices (`the pi bridge does not answer; mail waits until its turn
+  ends or the seat restarts`; remedy: `amq drain --me <seat> --for-turn` in
+  that seat).
+- **Backward compatibility.** A revision-9 bridge keeps the revision-7/8 busy
+  refusal for an older wake whose `doorbell/<attempt>.json` omits
+  `bridge_revision` 9. A revision-9 wake talking to an older bridge (revision 7
+  or 8) keeps the older exchange except that busy refusals hold instead of
+  falling back to terminal typing.
+- **Terminal path and bypass audit.** The wake falls back to terminal typing
+  only when no bridge is loaded (`bridge.liveness` absent) or the pi process
+  has exited. Every pi-family terminal write logs one wake-log line and records
+  the same bypass reason (`branch`, `heartbeat_age`, `owner_proof`) in the
+  attempt ledger's `detail`.
 
 The wake side is one ask per wake tick: each ask re-proves the owner and
 the bridge generation, re-reads the mail, and publishes one new attempt
-with a fresh decision deadline. A busy refusal starts the cohort's busy
-bound at the first refusal; the bound is the wake's `input_max_hold`, and
-while it is open the wake types nothing and asks again on a later tick.
-While fresh liveness and a matching running turn record identify an earlier
-accepted turn, the wake holds even past this bound. The same hold applies
-when the wake wins withdrawal of an unanswered ask. It logs the first such
-withdrawal per accepted turn and rechecks on the busy schedule. At the
-first timeout recheck at or beyond `input_max_hold` from that withdrawal,
-the wake sends one attention-only notice for the waiting mail and keeps
-holding input. A zero bound gives the notice on the first withdrawal. The attempt ledger
-gets a row only for an actual presentation or delivery. When the evidence
-expires, the ordinary refusal bound or withdrawn-ask fallback applies. The
-terminal fallback starts with the full fixed line and logs its reason. A
+with a fresh decision deadline. The attempt ledger gets a row for each bridge
+presentation, bridge acceptance/failure result, or terminal write. A
 claim presents the cohort (the cadence and caps advance, the submit-only
 state stays false); the wake records the presentation in its attempt
 ledger and records the acceptance later, when the result file arrives on

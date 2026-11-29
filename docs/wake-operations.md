@@ -228,7 +228,8 @@ once, because it writes the markers; startup protection waits for the next
 launch.
 
 For a live typed doorbell, `amq wake check --me SEAT` names the oldest
-dialog hold, its cause, age, source (main session or child), what releases
+delivery hold (a `.wake.dialog` marker or an uncertain pi bridge with waiting
+mail), its cause, age, source (main session, child, or bridge), what releases
 it, and how the owner can read mail immediately. Both JSON schemas expose
 `delivery_hold`. Its `certainty` is `unconfirmed` when the guard still
 holds input but the evidence is uncertain. An unknown age omits
@@ -963,6 +964,25 @@ and gets the plain doorbell.
   prompt still open after 10 minutes. Another `blocked` kind changes
   nothing and is logged once. A plain launch removes a marker that a relay
   killed during a turn left.
+
+## pi bridge doorbell
+
+A seat whose mailbox holds a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
+revision 9) is never typed into, whatever `--harness` the wake runs with: the
+bridge is its doorbell. Idle or busy, the bridge claims the doorbell for its
+generation and queues it through pi's `followUp` API (at most one queued
+doorbell per generation), leaving the terminal editor empty. When bridge state
+is uncertain while the pi process is alive (stale heartbeat, missing or
+mismatched owner proof, withdrawn ask, or busy refusal from an older bridge),
+the wake holds input with zero terminal writes and exposes the hold through the
+shared delivery-hold inspection (`amq wake check`, senders past ten minutes,
+and held-doorbell desktop notices) with cause `the pi bridge does not answer;
+mail waits until its turn ends or the seat restarts` and remedy
+`amq drain --me <seat> --for-turn` in that seat. Only a pi-family seat with no
+bridge loaded or whose pi process has exited uses the terminal path, once per
+unchanged cohort, recording the bypass reason (`branch`, `heartbeat_age`,
+`owner_proof`) in the wake log and attempt ledger. See
+[the pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule).
 
 ## Dialog guard (pi prompts)
 
