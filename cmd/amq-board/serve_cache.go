@@ -3,48 +3,70 @@ package main
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-// serveSnapshot retains decoded facts while their generation holds. The
-// model is never cached: time is an input of every projection.
+// serveSnapshot retains decoded facts and a model while their generation,
+// clock bucket and configuration hold. Requests alone evaluate this cache;
+// each new 60-second bucket projects the retained facts at the current time.
 type serveSnapshot struct {
-	store      *board.Store
+	store *board.Store
+	now   func() time.Time
+
+	mu         sync.Mutex
 	generation uint64
+	bucket     int64
+	cfg        board.Config
 	state      board.Snapshot
+	model      board.Model
 }
 
 func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig, bool) board.Model {
 	return func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
-		state, err := cache.load(ctx)
-		if err != nil {
-			logf("snapshot not reloaded: %v", err)
-			if errors.Is(err, board.ErrProjectChanged) {
-				stop()
-			}
-		}
-		model := state.Project(cfg.Board, now(), version)
-		if err != nil {
-			model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
-		}
-		return model
+		cache.now = now
+		return cache.load(ctx, cfg, logf, stop)
 	}
 }
 
-func (c *serveSnapshot) load(ctx context.Context) (board.Snapshot, error) {
-	generation, err := c.store.PublishedGeneration(ctx)
-	if err == nil && generation == c.generation {
-		return c.state, nil
+func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
+	at := c.now()
+	bucket := at.Unix() / int64(board.ServeEvery/time.Second)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	generation, probeErr := c.store.PublishedGeneration(ctx)
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg {
+		return c.model
 	}
-	state, readErr := c.store.ReadContext(ctx)
-	if readErr != nil {
-		if err != nil {
-			readErr = errors.Join(err, readErr)
+	state, err := c.state, error(nil)
+	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
+		state, err = c.store.ReadContext(ctx)
+	}
+	if err != nil {
+		state = c.state
+		if probeErr != nil {
+			err = errors.Join(probeErr, err)
 		}
-		return c.state, readErr
+		logf("snapshot not reloaded: %v", err)
+		if errors.Is(err, board.ErrProjectChanged) {
+			stop()
+		}
+	} else if probeErr != nil {
+		logf("snapshot generation not probed: %v", probeErr)
+		if errors.Is(probeErr, board.ErrProjectChanged) {
+			stop()
+		}
 	}
-	c.generation, c.state = state.Generation, state
-	return state, nil
+	model := state.Project(cfg.Board, at, version)
+	if err != nil {
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
+	} else {
+		c.state, c.cfg = state, cfg.Board
+		if probeErr == nil {
+			c.generation, c.bucket, c.model = generation, bucket, model
+		}
+	}
+	return model
 }

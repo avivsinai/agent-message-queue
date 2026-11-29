@@ -104,14 +104,20 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 	}
 	var report NotifyReport
 	err := lock.WithExclusiveFileLockUntil(filepath.Join(plan.Store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
-		state, readErr := plan.Store.ReadContext(ctx)
+		var state Snapshot
+		var readErr error
 		if plan.Published != nil {
 			generation, err := plan.Store.PublishedGeneration(ctx)
-			if err == nil && generation == plan.Published.Generation {
-				state, readErr = *plan.Published, nil
-			} else if err != nil {
+			switch {
+			case err == nil && generation == plan.Published.Generation:
+				state = *plan.Published
+			case err == nil:
+				state, readErr = plan.Store.ReadContext(ctx)
+			default:
 				readErr = err
 			}
+		} else {
+			state, readErr = plan.Store.ReadContext(ctx)
 		}
 		report.State = state
 		if readErr == nil {

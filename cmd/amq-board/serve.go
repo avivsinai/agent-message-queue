@@ -87,6 +87,7 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
+	live.ReadRequests()
 	live.Refresh(ctx, false)
 	if ctx.Err() != nil {
 		return 0
@@ -111,11 +112,7 @@ func runServe(args []string) int {
 		logf("serve.json not written; local clients will not find this server: %v", err)
 	}
 
-	looped := make(chan struct{})
-	go func() {
-		defer close(looped)
-		live.Loop(ctx, board.ServeEvery)
-	}()
+	go func() { live.Loop(ctx, board.ServeEvery) }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	code := 0
@@ -125,13 +122,12 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		code = exitGeneral
 	}
-	// End the view: no new request and no new tick, then wait for the
-	// running refresh, whose commands the cancelled context kills.
+	// End the view: no new request, then wait for the running refresh,
+	// whose commands the cancelled context kills.
 	stop()
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shut)
-	<-looped
 	live.Wait()
 	removeServeFile(record.PID)
 	return code

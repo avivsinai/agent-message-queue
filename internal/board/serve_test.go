@@ -36,6 +36,7 @@ func liveFixture(t *testing.T, userPath string, logs *[]string, builds *int) *Li
 		},
 		Now:  func() time.Time { return now },
 		Logf: func(format string, args ...any) { *logs = append(*logs, format) },
+		Ctx:  context.Background(),
 	}
 }
 
@@ -214,6 +215,51 @@ func TestLivePressedRefreshEndsWithTheView(t *testing.T) {
 	l.Wait()
 	if !cancelled {
 		t.Fatal("the pressed refresh did not see the view end")
+	}
+}
+
+// The request-driven serve: a read rebuilds on a new generation or a later
+// clock bucket, and an unchanged key serves the retained bytes (x36b.16).
+func TestLiveRequestDrivenReadHonoursTheBuildKey(t *testing.T) {
+	const token, host = "0123456789abcdef0123456789abcdef", "127.0.0.1:4100"
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	ctx := context.Background()
+	l.ReadRequests()
+	l.Refresh(ctx, false)
+	h := l.Handler(token, host)
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+"/"+path, nil))
+		return rec
+	}
+	if rec := get("pane.json"); rec.Code != http.StatusOK || builds != 1 {
+		t.Fatalf("first read: code=%d builds=%d, want one served build", rec.Code, builds)
+	}
+	for i := 0; i < 5; i++ {
+		get("pane.json")
+		get("model.json")
+		get("")
+	}
+	if builds != 1 {
+		t.Fatalf("unchanged reads rebuilt: %d builds, want 1", builds)
+	}
+	l.mu.Lock()
+	l.model.Generation = 2
+	l.modelJSON = []byte(`{"generation":2}`)
+	l.mu.Unlock()
+	if rec := get("model.json"); builds != 2 {
+		t.Fatalf("new generation: builds=%d, want 2", builds)
+	} else if !bytes.Contains(rec.Body.Bytes(), []byte(`"generation": 1`)) {
+		t.Fatal("the rebuilt model did not replace the changed bytes")
+	}
+	// The first read of a later minute bucket re-projects the same facts.
+	now := l.Now().Add(6 * time.Minute)
+	l.Now = func() time.Time { return now }
+	get("pane.json")
+	if builds != 3 {
+		t.Fatalf("later bucket: builds=%d, want 3", builds)
 	}
 }
 
