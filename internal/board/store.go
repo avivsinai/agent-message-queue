@@ -60,6 +60,10 @@ func (e evidenceBoundError) Is(target error) bool { return target == errEvidence
 // recovers it.
 var errEvidenceSwept = errors.New("board evidence staged for this refresh was removed before publication; refresh again")
 
+// errPublishedConcurrently reports that another writer published while this
+// one held only the commit lock; the caller retries once from a fresh read.
+var errPublishedConcurrently = errors.New("board state published by another writer during this update; retrying")
+
 // Store is bound to the authenticated canonical base root for its lifetime.
 // It never repairs an existing store or restores a backup implicitly.
 type Store struct {
@@ -339,6 +343,9 @@ type document struct {
 	baseGeneration uint64
 	baseBytes      int64
 	journalBytes   int64
+	// generation is the effective published generation: the last journal
+	// record's, or the base's when the journal is empty or absent.
+	generation uint64
 }
 
 func (s Store) readDocument() (document, error) {
@@ -353,7 +360,7 @@ func (s Store) readDocument() (document, error) {
 	if err = json.Unmarshal(base, &head); err != nil {
 		return document{}, err
 	}
-	doc := document{data: base, baseSchema: head.Schema, baseGeneration: head.Generation, baseBytes: int64(len(base))}
+	doc := document{data: base, baseSchema: head.Schema, baseGeneration: head.Generation, baseBytes: int64(len(base)), generation: head.Generation}
 	journal, err := readBounded(filepath.Join(s.Dir, journalName), snapshotLimit)
 	if os.IsNotExist(err) {
 		return doc, nil
@@ -362,6 +369,7 @@ func (s Store) readDocument() (document, error) {
 	}
 	doc.journalBytes = int64(len(journal))
 	var records []journalRecord
+	var lastGeneration uint64
 	for rest := journal; len(rest) > 0; {
 		i := bytes.IndexByte(rest, '\n')
 		if i < 0 {
@@ -372,7 +380,11 @@ func (s Store) readDocument() (document, error) {
 			return document{}, fmt.Errorf("board journal record unreadable: %w", err)
 		}
 		records = append(records, r)
+		lastGeneration = r.Generation
 		rest = rest[i+1:]
+	}
+	if len(records) > 0 {
+		doc.generation = lastGeneration
 	}
 	if doc.data, err = replayJournal(base, head.Generation, records); err != nil {
 		return document{}, err
@@ -414,6 +426,19 @@ func (s Store) readPendingDocument() (document, error) {
 		return document{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
 	return doc, nil
+}
+
+// samePublishedDocument reports whether current, read at swap time, is still
+// the published document the caller's diff was computed from. Bytes and
+// effective generation both decide: prev.data is the effective published
+// bytes (base replayed through the journal) this writer read, and a same-
+// bytes publication still bumps the generation. An empty prev requires an
+// absent publication.
+func samePublishedDocument(current document, prev document) bool {
+	if prev.data == nil {
+		return current.data == nil && current.generation == 0
+	}
+	return current.data != nil && bytes.Equal(current.data, prev.data) && current.generation == prev.generation
 }
 
 // readParsed decodes and validates the document a reader already holds:
@@ -601,6 +626,11 @@ func (s Store) publish(state *Snapshot, prev document) error {
 // at every crash point snapshot.json with journal.jsonl, or the new base
 // alone, is the last published generation. The write-pending marker names
 // which publication was interrupted.
+//
+// The swap revalidates the published document against prev under the publish
+// lock: a 0.176.0 writer holds writer.lock for its whole update, so it can
+// publish between this writer's commit-lock read and this swap. Revalidating
+// here keeps such an interleaving from reverting the other writer's change.
 func (s Store) write(state *Snapshot, data []byte, prev document) error {
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
@@ -641,6 +671,20 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 	// take it SHARED only for this span, so every reader sees one committed
 	// pair of published bytes.
 	swapErr := s.withPublishSwap(context.Background(), func() error {
+		// Revalidate before the first durable step: if the published document
+		// moved past prev while this writer held only the commit lock, a swap
+		// now would revert that publication. Fail closed and let the caller
+		// retry from a fresh read. A first publication (empty prev) has
+		// nothing to revert; its directory is create-exclusive to this store.
+		if prev.data != nil {
+			current, err := s.readPendingDocument()
+			if err != nil {
+				return err
+			}
+			if !samePublishedDocument(current, prev) {
+				return errPublishedConcurrently
+			}
+		}
 		// A durable marker makes an interrupted or uncertain rename fail closed on
 		// the next writer. Readers never fall back to source reads or a backup.
 		marker := "journal append pending\n"
@@ -957,10 +1001,15 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	}
 	s.ProjectID = a.ProjectID
 	// A new base between staging and publication can remove the staged
-	// evidence; staging once more recovers it.
+	// evidence; staging once more recovers it. A 0.176.0 writer can publish
+	// between this writer's commit-lock read and its swap; one retry from a
+	// fresh read folds that publication in instead of reverting it.
 	err := s.commit(ctx, a)
-	if errors.Is(err, errEvidenceSwept) {
+	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
 		err = s.commit(ctx, a)
+	}
+	if errors.Is(err, errPublishedConcurrently) {
+		err = fmt.Errorf("board update still raced another writer after one retry: %w", err)
 	}
 	return err
 }

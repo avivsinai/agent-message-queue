@@ -113,3 +113,71 @@ func TestReaderDuringSwapSeesOneCommittedPair(t *testing.T) {
 		t.Fatalf("read after the swap: %v", err)
 	}
 }
+// A writer that read the published state under the commit lock, and then
+// watched another writer publish in between, refuses its own swap and lets
+// Commit retry: the other writer's change survives and the retried commit
+// publishes on top of it. On the pre-change code the swap went ahead and
+// reverted the other writer's task (x36b.16 round-2 review hole).
+func TestCommitRefusesStaleSwapAfterAConcurrentPublication(t *testing.T) {
+	ctx := context.Background()
+	store := newLockTestStore(t)
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	acq := func(alias string, title string) Acquisition {
+		return Acquisition{ProjectID: initial.ProjectID, Input: Input{Dir: store.BaseRoot, Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, Namespace: store.BaseRoot, Items: []Item{{Ref: Ref{Kind: "bead", ID: alias}, Namespace: store.BaseRoot, Title: title, Structural: true}}}}}}}
+	}
+
+	// Generation N+1: the base task, committed the new way.
+	if err = store.Commit(ctx, acq("zz-first-1", "from-first-writer")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new-style writer reads the published state under its commit lock.
+	var staleState Snapshot
+	var staleDoc document
+	if err = store.withCommitLock(ctx, func() error {
+		var err error
+		staleState, staleDoc, err = store.readUnlocked(ctx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second writer publishes generation N+2 while the first holds only
+	// its stale read: its change lands after staleState was captured.
+	if err = store.Commit(ctx, acq("zz-second-2", "from-second-writer")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The stale writer publishes its stale diff: the swap must refuse
+	// instead of reverting the second writer's task.
+	data, err := stamp(&staleState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.write(&staleState, data, staleDoc); !errors.Is(err, errPublishedConcurrently) {
+		t.Fatalf("stale swap: got %v, want errPublishedConcurrently", err)
+	}
+
+	// The stale writer's Commit retries from a fresh read: both tasks and
+	// the retried writer's own task survive, in one published generation.
+	if err = store.Commit(ctx, acq("zz-stale-3", "from-stale-writer")); err != nil {
+		t.Fatalf("commit after a concurrent publication: %v", err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"beads:" + store.BaseRoot + ":zz-second-2", "beads:" + store.BaseRoot + ":zz-stale-3"} {
+		id, ok := state.Aliases[alias]
+		if !ok {
+			t.Fatalf("alias %s missing after the retry", alias)
+		}
+		if _, ok = state.Tasks[id]; !ok {
+			t.Fatalf("task %s (%s) missing after the retry", id, alias)
+		}
+	}
+}
