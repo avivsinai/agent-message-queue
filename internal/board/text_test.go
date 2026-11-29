@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,12 @@ func TestTextBoundsSourceTitlesAndMarksInferredOwners(t *testing.T) {
 	}
 	model := Build(Input{Results: results, Config: DefaultConfig(), Now: time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)})
 	var out strings.Builder
-	if err := WriteText(&out, model); err != nil {
-		t.Fatal(err)
+	for _, col := range model.Columns {
+		for _, c := range col.Cards {
+			if err := WriteCardText(&out, model, c, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	text := out.String()
 	if strings.ContainsAny(text, "\x1b\r") || strings.Contains(text, "forged line") || !strings.Contains(text, "inferred (owner)") {
@@ -95,8 +100,12 @@ func TestTextShowsCardSummaryUnderTitle(t *testing.T) {
 	bead, _ := Bead("demo-a1")
 	m := Build(Input{Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, Items: []Item{{Ref: bead, Title: "Deliver", State: StateActive, Owner: Owner{Kind: OwnerAgent, Handle: "w"}, Evidence: []Evidence{{Field: FieldSummary, Text: "User outcome: the owner sees one line."}}}}}}}, Config: DefaultConfig(), Now: time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)})
 	var out strings.Builder
-	if err := WriteText(&out, m); err != nil {
-		t.Fatal(err)
+	for _, col := range m.Columns {
+		for _, card := range col.Cards {
+			if err := WriteCardText(&out, m, card, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if !strings.Contains(out.String(), "  * Deliver\n    The owner sees one line.\n") {
 		t.Fatalf("summary not under the title: %q", out.String())
@@ -189,5 +198,84 @@ func TestTextStartsWithSnapshotAge(t *testing.T) {
 	}
 	if err := CheckFreshness(Snapshot{PublishedAt: now}, DefaultConfig(), now.Add(-time.Second)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBoardFirstLookShowsEachAttentionCardOnce(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	m := Model{Project: "demo", Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now, Stations: []Station{},
+		Inbox:   Inbox{Items: []OwnerItem{{ID: "0", Title: "Owner approval"}}},
+		Sources: []SourceView{{Name: "tracker", Status: StatusDegraded}},
+	}
+	blocked := StageView{ID: StageBlocked, Title: "Blocked"}
+	for i := range 7 {
+		id := fmt.Sprint(i)
+		title := "Change " + id
+		if i == 0 {
+			title = "Owner approval"
+		}
+		m.Forge = append(m.Forge, Card{ID: id, Title: title})
+		blocked.CardIDs = append(blocked.CardIDs, id)
+	}
+	m.Flow = []StageView{blocked}
+	var out strings.Builder
+	if err := WriteText(&out, m); err != nil {
+		t.Fatal(err)
+	}
+	const last = "more: --view flow|floor|cost|requests|sources|next · --task ID · --json\n"
+	text := out.String()
+	tail := text
+	for _, part := range []string{"needs you 1", "== Inbox ==", "Owner approval", "== Floor ==", "== Flow ==", "Blocked 7", "Change 1", "Change 5", "+1 more", "No token usage", "sources: tracker degraded", last} {
+		var found bool
+		_, tail, found = strings.Cut(tail, part)
+		if !found {
+			t.Fatalf("missing or misplaced %q in %s", part, text)
+		}
+	}
+	if tail != "" || strings.Count(text, "Owner approval") != 1 || strings.Count(text, "\n== ") != 3 || strings.Contains(text, "Change 6") {
+		t.Fatalf("unexpected first look:\n%s", text)
+	}
+}
+
+// Independent x36b.17 terminal review: at 80 columns the overview wrapped
+// source titles and printed long answer commands among the owner rows.
+func TestBoardFirstLookFitsTerminalAndKeepsAnswersInInbox(t *testing.T) {
+	const columns = 80
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	title := "Choose " + strings.Repeat("界", 300)
+	command := "amq reply --id choice --body '" + strings.Repeat("answer ", 30) + "'"
+	m := Model{Project: "demo", Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now,
+		Inbox: Inbox{Items: []OwnerItem{{
+			Kind: "question", Title: title, From: "lead", Blocking: true, Since: now.Add(-time.Hour),
+			Answer: []Action{{Command: command}},
+		}}},
+	}
+	var terminal, pipe, detail strings.Builder
+	if err := writeOverview(&terminal, m, columns); err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(terminal.String(), "\n") {
+		// This fixture's CJK character occupies two cells.
+		if cells := utf8.RuneCountInString(line) + strings.Count(line, "界"); cells > columns {
+			t.Errorf("terminal row is %d cells: %q", cells, line)
+		}
+	}
+	if !strings.Contains(terminal.String(), "from lead · [blocking] · 1 h · Choose ") ||
+		!strings.Contains(terminal.String(), "界…\n") ||
+		!strings.Contains(terminal.String(), "details: amq-board --view inbox") {
+		t.Errorf("terminal overview lost the question or Inbox pointer:\n%s", terminal.String())
+	}
+	if err := WriteText(&pipe, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pipe.String(), title) || strings.Contains(pipe.String(), "amq reply") ||
+		strings.Contains(terminal.String(), "amq reply") {
+		t.Error("the default view must keep the whole piped title and leave the answer in the detail view")
+	}
+	if err := WriteViewText(&detail, m, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail.String(), "\n    answer: "+command+"\n") {
+		t.Error("the Inbox view lost the whole answer command on its own line")
 	}
 }

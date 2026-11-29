@@ -78,6 +78,8 @@ type Problem struct {
 	Account  string     `json:"account,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
+	// summary puts the reply deadline and subject ahead of routing detail.
+	summary string
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -235,10 +237,13 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 				owner = ask.Owner.Session + "/" + owner
 			}
 			problem.Text = fmt.Sprintf("%s owes a reply to %s for %s: %s", clean(owner), from, wait, subject)
+			problem.summary = fmt.Sprintf("%s · %s · %s · from %s", clean(owner), wait, subject, from)
 		case ask.Ruling:
-			problem.Text = fmt.Sprintf("a ruling passed its overrule time %s ago; %s reads the thread, then closes it: %s", wait, from, subject)
+			problem.Text = fmt.Sprintf("a ruling passed its overrule time %s ago; %s reads the thread, then takes the stated default: %s", wait, from, subject)
+			problem.summary = fmt.Sprintf("Owner ruling · %s · %s · from %s", wait, subject, from)
 		case ask.Kind == "question":
-			problem.Text = fmt.Sprintf("a question to the owner passed its default time %s ago; %s reads the thread, then takes the default: %s", wait, from, subject)
+			problem.Text = fmt.Sprintf("a question to the owner was due %s ago; %s reads the thread and follows up: %s", wait, from, subject)
+			problem.summary = fmt.Sprintf("Owner question · %s · %s · from %s", wait, subject, from)
 		default:
 			continue
 		}
@@ -276,8 +281,10 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if requesterUnreachable(ask, m.UnreachableRequesters) {
 			continue
 		}
+		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy))
 		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
-			Text: fmt.Sprintf("no reply seen from %s about %s: %s", participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy)))}
+			Text:    fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
+			summary: fmt.Sprintf("%s · %s · %s", owner, wait, subject)}
 		if !ask.Human {
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
 		}

@@ -293,7 +293,7 @@ func TestRequestsRenderFactsAndOpinionsSeparately(t *testing.T) {
 	if tasks := m.Requests.Recent[0].Tasks; len(tasks) != 1 || tasks[0].TaskID != "task-1" || tasks[0].State != StateDone {
 		t.Fatalf("bound task = %+v", tasks)
 	}
-	text, page := renderFaces(t, m)
+	text, page := renderFaces(t, m, "requests")
 	// The text row is one line now; the observations, the attributed opinion
 	// and their wording stay on the page.
 	for _, want := range []string{"1 recent request to agents has no direct reply observed"} {
@@ -375,10 +375,14 @@ func TestRequestTextRowCarriesTheDeadlineDistance(t *testing.T) {
 	pastDue := requestNow.Add(-20 * time.Minute)
 	past.ReplyBy = pastDue.Format(time.RFC3339)
 	plain := requestMessage("ask-plain", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
-	m := requestSnapshot(future, past, plain).Project(DefaultConfig(), requestNow, "test")
-	text, page := renderFaces(t, m)
+	// A scoped base-root recipient used to print "user in " on the request row.
+	base := requestMessage("base-question", "question", "work", "lead", []string{reservedHuman}, "", requestNow.Add(-time.Hour))
+	base.ReplyBy = future.ReplyBy
+	m := requestSnapshot(future, past, plain, base).Project(DefaultConfig(), requestNow, "test")
+	text, page := renderFaces(t, m, "requests")
 	due, _ := time.Parse(time.RFC3339, future.ReplyBy)
 	for _, want := range []string{
+		"question · subject base-question · from lead in base root → user in base root · 1 h ago · reply by " + clockWords(due),
 		"todo · subject ask-future · from lead in s1 → worker in s1 · 1 h ago · reply by " + clockWords(due) + " (in 7 d)",
 		"todo · subject ask-past · from lead in s1 → reviewer in s1 · 1 h ago · reply by " + clockWords(pastDue) + " (overdue 20 min)",
 		"todo · subject ask-plain · from lead in s1 → worker in s1 · 2 h ago\n",
@@ -412,27 +416,19 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	toOwner.ReplyBy = "2026-11-09T10:00:00Z"
 	toAgent := requestMessage("ask-agent", "review_request", "", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
 	m := requestSnapshot(toOwner, toAgent).Project(DefaultConfig(), requestNow, "test")
-	text, page := renderFaces(t, m)
-	// The HTML attention line counts the Inbox item; the Inbox row carries
-	// the ruling label and its default time (old format: "ruling · subject
-	// ask-owner · from lead in s1 · default at 2026-11-09T10:00:00Z"; the
-	// row moved into the Inbox and the clock reads "reply by").
+	text, page := renderFaces(t, m, "requests", "inbox")
 	if !strings.Contains(page, "1 thing waits on you in the Inbox") {
 		t.Error("the HTML attention line lacks the counted open ruling")
 	}
-	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 1 h · reply by 2026-11-09T10:00:00Z") {
-		t.Errorf("the Inbox row does not show its ruling and clock:\n%s", text)
-	}
-	if !strings.Contains(text, "    subject ask-owner · from lead in s1 · 27 d · reply by 2026-11-09T10:00:00Z") {
-		t.Errorf("the Needs you section does not repeat the ruling with its clock:\n%s", text)
+	due, _ := time.Parse(time.RFC3339, toOwner.ReplyBy)
+	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 1 h · default at "+clockWords(due)) {
+		t.Errorf("Inbox ruling lacks the default time: %s", text)
 	}
 	agents := "1 recent request to agents has no direct reply observed. Agents often answer with a new message instead of a reply, so this is their bookkeeping, not work for you."
 	if !strings.Contains(page, `<p class="request-note">`+agents+`</p>`) || !strings.Contains(text, "== Requests (outside task counts) ==\n  1 item waits on you in the Inbox\n    "+agents+"\n") {
 		t.Errorf("the Requests section does not keep the agents' count apart from the owner's")
 	}
-	if !strings.Contains(text, "== Needs you (") {
-		t.Errorf("the Needs you section is missing:\n%s", text)
-	}
+
 }
 
 // PR #1548 review: answering a shared question left the human listed while
@@ -461,11 +457,8 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	// row (old format: "question · subject pending · from lead in s1 · no
 	// default") and the count both faces read is the Inbox's item count.
 	text, html := renderFaces(t, m)
-	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "subject pending · from lead in s1 · 1 h") {
+	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "from lead in s1 · 1 h · subject pending") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
-	}
-	if !strings.Contains(text, "== Needs you (1) ==") || !strings.Contains(text, "    subject pending · from lead in s1 · 27 d") {
-		t.Errorf("the Needs you section does not keep the open question:\n%s", text)
 	}
 	if !strings.Contains(html, `1 thing waits on you in the Inbox`) {
 		t.Errorf("attention line missing:\n%s", cutNeedsYou(html))
@@ -484,9 +477,9 @@ func cutNeedsYou(html string) string {
 func renderedOwnerPanels(t *testing.T, m Model) []string {
 	t.Helper()
 	text, html := renderFaces(t, m)
-	_, section, found := strings.Cut(text, "== Needs you (")
+	_, section, found := strings.Cut(text, "== Inbox ==")
 	if !found {
-		t.Fatal("missing Needs you text section")
+		t.Fatal("missing Inbox text section")
 	}
 	section, _, _ = strings.Cut(section, "\n== ")
 	_, panel, found := strings.Cut(html, `id="needs-you"`)

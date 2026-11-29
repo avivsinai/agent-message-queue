@@ -193,7 +193,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 	}
 	html := page.String()
 	for _, want := range []string{"Fleet: 2 problems", "Stalled seat", "Reply overdue",
-		"takes the default", "Coverage, rules and quiet mailboxes", "floor-problems"} {
+		"reads the thread and follows up", "Coverage, rules and quiet mailboxes", "floor-problems"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("page misses %q", want)
 		}

@@ -19,6 +19,8 @@ not hold your turn open to wait.
 
 ## Ask the published board
 
+Start with `amq-board` for a first look. For one question, use its named view.
+
 | Lead question | Command |
 | --- | --- |
 | What waits on the owner? | `amq-board --view inbox --json` |
