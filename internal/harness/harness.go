@@ -21,6 +21,10 @@ const (
 	Grok   = "grok"
 	Pi     = "pi"
 	Agy    = "agy"
+	// Owner is a turn-opening prompt a person typed. Every turn-starting
+	// row that is neither a wake's line nor a row the harness wrote
+	// itself is one, slash commands included.
+	Owner = "owner"
 	// Other is any program not in the table. It gets generic behavior,
 	// never a guess from the handle or from argument text.
 	Other = "other"
@@ -35,6 +39,14 @@ const Doorbell = ": AMQ doorbell run amq drain --for-turn then act on actionable
 // Transcripts and queued prompts can still hold it.
 const LegacyDoorbell = ": AMQ doorbell run amq drain --include-body then act on it"
 
+// FallbackDoorbell is the notice an older wake loop types when it cannot
+// inject (internal/cli's emitScanFallback types it through the same
+// emit path as a doorbell).
+const FallbackDoorbell = "AMQ messages may be pending; run amq drain --include-body"
+
+// fallbackDoorbell is the matcher-local spelling.
+const fallbackDoorbell = FallbackDoorbell
+
 // IsDoorbell reports whether text, without surrounding space, is a doorbell.
 func IsDoorbell(text string) bool {
 	text = strings.TrimSpace(text)
@@ -46,6 +58,190 @@ func IsDoorbell(text string) bool {
 func StartsWithDoorbell(text string) bool {
 	text = strings.TrimSpace(text)
 	return strings.HasPrefix(text, Doorbell) || strings.HasPrefix(text, LegacyDoorbell)
+}
+
+// wakePrefixes are the lines a wake types, longest first. A prompt starts
+// a doorbell turn when, after wrappers come off, its text opens with one
+// of these; text after it is a queued prompt the wake was joined with, and
+// the turn is still the wake's.
+var wakePrefixes = []string{
+	Doorbell,
+	LegacyDoorbell,
+	": " + fallbackDoorbell,
+	fallbackDoorbell,
+}
+
+// wrapperTags are the envelope tags a delivery record wraps a typed line
+// (or a notice) in. A row fully wrapped in one of them strips to its
+// content, outermost first.
+var wrapperTags = []string{
+	"<cross-session-message",
+	"<task-notification>",
+	"<system-reminder>",
+}
+
+func wrapperClose(open string) string {
+	name := strings.TrimSuffix(open, ">")
+	if i := strings.IndexByte(name, ' '); i >= 0 {
+		name = name[:i]
+	}
+	return "</" + name[1:] + ">"
+}
+
+// stopHookFeedbackOpen is the fixed opening of a Claude Code Stop-hook
+// feedback row: the task-notification wrapper whose summary names the
+// feedback, then the system-reminder whose text names the blocking error.
+// The envelope is the harness's own; a person's prose never opens with it.
+const stopHookFeedbackOpen = "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \""
+
+// stopHookFeedback reports whether a row is the harness's own Stop-hook
+// feedback envelope, which opens with the fixed wrapper-and-reminder text.
+func stopHookFeedback(text string) bool {
+	return strings.HasPrefix(text, stopHookFeedbackOpen)
+}
+
+// wakeLineAfterCommandColon reports whether the unwrapped text holds a
+// wake line right after the envelope's command quote (\"...\": <line>).
+// The quote's colon is the last `\": ` in the row: the wake's line is the
+// envelope's payload, so it starts there and runs to the end of its line.
+func wakeLineAfterCommandColon(t string) bool {
+	i := strings.LastIndex(t, `": `)
+	if i < 0 {
+		return false
+	}
+	line := t[i+3:]
+	if n := strings.IndexByte(line, '\n'); n >= 0 {
+		line = line[:n]
+	}
+	for _, p := range wakePrefixes {
+		if strings.TrimSpace(line) == p {
+			return true
+		}
+	}
+	return false
+}
+
+// unwrapDelivery strips full-wrap envelope tags, outermost first, as far
+// as they go: a peer-delivered line rides in a cross-session-message
+// envelope, a hook-attached one in a task-notification or system-reminder
+// row. Text between wrappers is harness prose. A row that opens with an
+// unmatched wrapper of this kind is a note the harness wrote and unwraps
+// to itself; the caller classes it other.
+func unwrapDelivery(text string) string {
+	for range 16 {
+		t := strings.TrimSpace(text)
+		stripped := false
+		for _, open := range wrapperTags {
+			if !strings.HasPrefix(t, open) {
+				continue
+			}
+			close := wrapperClose(open)
+			if !strings.HasSuffix(t, close) {
+				// The wrapper does not close the row (a Stop-hook row
+				// opens with one unmatched tag): nothing here strips.
+				break
+			}
+			inner := t[len(open) : len(t)-len(close)]
+			if open == "<cross-session-message" {
+				// The envelope's open tag carries attributes and ends at
+				// its first '>', followed by one newline.
+				i := strings.IndexByte(inner, '>')
+				if i < 0 {
+					return t
+				}
+				inner = strings.TrimPrefix(inner[i+1:], "\n")
+			}
+			text = strings.TrimSuffix(strings.TrimPrefix(inner, "\n"), "\n")
+			stripped = true
+			break
+		}
+		if !stripped {
+			return t
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
+// startsWakeLine reports whether s opens with a line the wake delivers.
+func startsWakeLine(s string) bool {
+	for _, p := range wakePrefixes {
+		if strings.HasPrefix(s, p) {
+			// The fallback notice is a wake line only as its own
+			// sentence: a longer text that opens with it is the
+			// person's, who quoted the notice and went on.
+			if p == fallbackDoorbell && len(s) > len(p) && s[len(p)] != '\n' {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// WakeTurnClass classes the text of a turn-starting row: doorbell when the
+// wake's line opens it, after the known wrappers come off — a wake line as
+// the text's opening, on a line of its own, or right after a quoted key's
+// colon, which is how a Stop-hook delivery records it; other when no
+// person typed the row and the wake did not send it (a background task's
+// notice, a hook or harness row, an unmatched system tag); owner
+// otherwise — every typed row that is not the wake's, slash commands
+// ("<command-name>") included. One reader of any harness transcript hands
+// every turn-starting row's text here; the class it returns is the row's,
+// and no reader keeps the text.
+func WakeTurnClass(text string) string {
+	t := unwrapDelivery(text)
+	if t == "" {
+		return Other
+	}
+	if startsWakeLine(t) {
+		return Doorbell
+	}
+	// A Stop-hook delivery rides the harness's own hook-feedback envelope:
+	// <task-notification><summary>Stop hook feedback</summary>
+	// </task-notification><system-reminder>Stop hook blocking error from
+	// command "<hook>": <the wake's line>. Only that envelope makes a wake
+	// line count after the envelope's own prose; the wake's line follows
+	// the command quote's colon at its fixed place. A prompt that only
+	// QUOTES the wake's line inside its own prose (a transcript field
+	// "example": : AMQ doorbell ...) is still the person's.
+	if stopHookFeedback(text) && wakeLineAfterCommandColon(t) {
+		return Doorbell
+	}
+	// A row the harness or a hook delivered in a wrapper and that held
+	// no wake line is its notice: a finished task, a reminder, another
+	// agent's mail. No person typed it and the wake did not send it.
+	for _, open := range wrapperTags {
+		if strings.HasPrefix(strings.TrimSpace(text), open) {
+			return Other
+		}
+	}
+	if strings.HasPrefix(t, "<command-name>") {
+		// A slash command a person typed.
+		return Owner
+	}
+	if strings.HasPrefix(t, "Caveat:") {
+		// Claude Code's command caveats: the harness wrote them.
+		return Other
+	}
+	if strings.HasPrefix(t, "#") || strings.HasPrefix(t, "<environment_context>") {
+		// Codex's own injected rows are known fixed texts: the AGENTS
+		// instructions row and the environment context row. Any other
+		// "#" text is a person's Markdown heading: owner.
+		for _, open := range codexInjected {
+			if strings.HasPrefix(t, open) {
+				return Other
+			}
+		}
+	}
+	return Owner
+}
+
+// codexInjected are the fixed openings of the rows Codex's CLI writes
+// itself. A "#" or "<environment_context>" row that matches none is a
+// typed prompt.
+var codexInjected = []string{
+	"# AGENTS.md instructions for ",
+	"<environment_context>",
 }
 
 // ClaudeRewakeRingExit is the wait hook's ring result. The installed hook

@@ -113,6 +113,27 @@ type event struct {
 	Counts
 }
 
+// promptClass says who typed a turn's opening prompt. Empty is not a
+// prompt event. doorbell and owner carry the two TurnClass columns; other
+// is a turn-starting row no person typed and the wake did not send, which
+// no column counts. The values are the class names themselves.
+type promptClass string
+
+const (
+	promptOwner    promptClass = "owner"
+	promptDoorbell promptClass = "doorbell"
+	promptOther    promptClass = "other"
+)
+
+// prompt is one turn-starting row of a session: its time, who typed it,
+// and — for an other row — how many typed rows of the same turn it began.
+// The text is never kept: the class is decided inside the reader, from the
+// line the harness already holds in memory.
+type prompt struct {
+	at    time.Time
+	class promptClass
+}
+
 // Session is what one harness session (with its subagents or child
 // threads rolled up into it) spent inside the read span.
 type Session struct {
@@ -125,6 +146,10 @@ type Session struct {
 	// the reader was not checked against: that record is not counted, so
 	// the session's spend is unknown, or at least its counted events.
 	Unknown string
+	// prompts holds the typed prompts read for the session, in read order:
+	// each turn's opening prompt, owner- or doorbell-typed. It is empty for
+	// a session whose records hold no readable prompt rows.
+	prompts []prompt
 	events  []event
 }
 
@@ -798,6 +823,9 @@ func displayHome(home string) string {
 // Counted reports whether any record of the session was counted.
 func (s Session) Counted() bool { return len(s.events) > 0 }
 
+// HasPrompts reports whether the session's records held any typed prompt.
+func (s Session) HasPrompts() bool { return len(s.prompts) > 0 }
+
 // Totals sums events at or after from.
 func (s Session) Totals(from time.Time) (Counts, time.Time) {
 	var c Counts
@@ -840,6 +868,125 @@ func (s Session) Last() (Counts, time.Time) {
 		}
 	}
 	return last.Counts, last.at
+}
+
+// Turns is what the session's typed prompts and the responses between them
+// spent, from: doorbell turns and their cost, owner turns and their cost,
+// and the median cost of one turn of each class. A turn is one prompt and
+// every counted response of the session from that prompt's time up to the
+// next prompt's time; responses before the first prompt belong to no turn
+// and are counted in neither class. From is the oldest prompt read inside
+// the window, so a face can say what the figures cover; it is zero when
+// the session has no prompts. Turns is nil when the session has no prompt
+// events at all: an old record with no prompt rows is not measured, not
+// zero.
+func (s Session) Turns(from time.Time) *Turns {
+	if len(s.prompts) == 0 {
+		return nil
+	}
+	out := &Turns{}
+	sort.SliceStable(s.prompts, func(i, j int) bool { return s.prompts[i].at.Before(s.prompts[j].at) })
+	oldest := time.Time{}
+	// Sort events once: they arrive in file order, which is timestamp
+	// order in practice, and the single walk needs it.
+	sort.SliceStable(s.events, func(i, j int) bool { return s.events[i].at.Before(s.events[j].at) })
+	ei := 0
+	for i, p := range s.prompts {
+		if p.at.Before(from) {
+			continue
+		}
+		// From names what the two counted columns cover: an other row
+		// bounds turns but starts no figure, so it moves From no more
+		// than an uncounted response would.
+		if p.class != promptOther && oldest.IsZero() {
+			oldest = p.at
+		}
+		end := time.Time{}
+		if i+1 < len(s.prompts) {
+			end = s.prompts[i+1].at
+		}
+		var turn Turn
+		for ; ei < len(s.events); ei++ {
+			e := s.events[ei]
+			if e.at.Before(p.at) {
+				continue
+			}
+			if !end.IsZero() && !e.at.Before(end) {
+				break
+			}
+			turn.Counts = add(turn.Counts, e.Counts)
+		}
+		switch p.class {
+		case promptDoorbell:
+			out.Doorbell.Turns++
+			out.Doorbell.add(turn)
+			out.DoorbellTurns = append(out.DoorbellTurns, turn)
+		case promptOther:
+			out.OtherTurns++
+		default:
+			out.Owner.Turns++
+			out.Owner.add(turn)
+			out.OwnerTurns = append(out.OwnerTurns, turn)
+		}
+	}
+	if oldest.IsZero() {
+		return nil
+	}
+	out.From = oldest.UTC()
+	return out
+}
+
+// Turn is one turn-starting row and every counted response of the same
+// session from its time up to the next row's time.
+type Turn struct {
+	Counts
+}
+
+// Turns reports what a session's turns spent per class, over one window.
+// Doorbell turns are turns an AMQ wake line opened; owner turns are the
+// rest a person typed. OtherTurns counts turn-starting rows the harness
+// wrote itself (task notices, hook rows): they open turns whose spend
+// stays in Total, and neither column counts them. Total holds the class's
+// counts and cost. DoorbellMedian is the median cost of one doorbell turn,
+// over the turns that have a price, and DoorbellPriced how many of them
+// did. From is the oldest prompt read in the window: the figures cover
+// nothing before it.
+type Turns struct {
+	Doorbell TurnClass
+	Owner    TurnClass
+	// OtherTurns is the count of other turn-starting rows in the window.
+	OtherTurns int
+	// DoorbellTurns and OwnerTurns hold one entry per turn, its cost or
+	// nil where no response in the turn had a price, for the medians.
+	DoorbellTurns []Turn
+	OwnerTurns    []Turn
+	From          time.Time
+}
+
+// TurnClass is one prompt class's turns and what they spent.
+type TurnClass struct {
+	Turns int
+	Counts
+}
+
+// Median is the median cost of one turn of the class, over the turns with
+// a price; ok is false when none has one.
+func (c TurnClass) Median(turns []Turn) (float64, bool) {
+	var priced []float64
+	for _, t := range turns {
+		if t.Cost != nil {
+			priced = append(priced, *t.Cost)
+		}
+	}
+	if len(priced) == 0 {
+		return 0, false
+	}
+	sort.Float64s(priced)
+	return (priced[(len(priced)-1)/2] + priced[len(priced)/2]) / 2, true
+}
+
+func (t *TurnClass) add(turn Turn) {
+	t.Counts = add(t.Counts, turn.Counts)
 }
 
 func add(a, b Counts) Counts {

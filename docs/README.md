@@ -38,6 +38,8 @@ syntax comes from the [generated CLI reference](cli.md).
   contract between `amq-remote` and a linked server, with its
   [frame schema](../schemas/remote-link-v1.schema.json) and
   [golden fixtures](../testdata/link/README.md).
+- [Board guide](../cmd/amq-board/README.md) — publish a fleet board, read its
+  views, and run the owner's local corrections.
 - [Adapter contract](adapter-contract.md) — convert external events into messages.
 - [Launch API](launch-api.md) — version negotiation and prepare/apply integration.
 - [Extension metadata](adr-layer-extensions.md) — store layer-owned data without
@@ -58,6 +60,12 @@ syntax comes from the [generated CLI reference](cli.md).
   a capability requires the evidence stated in the compatibility reference.
   Point-in-time research records live under [research/](research/); they grade
   the evidence behind a row and are not current-truth statements.
+
+## Research (point in time)
+
+- [Claude Code socket capture](research/r0-03-cc-socket-wire-capture.md) — what was
+  true of Claude Code 2.1.278's cross-session socket; re-verify against the
+  installed build before relying on any claim.
 
 ## Contribute or configure an agent
 
