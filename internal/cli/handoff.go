@@ -180,7 +180,7 @@ func runHandoff(args []string) error {
 		reviewer.Session = mine.Session
 	}
 	if reviewer == mine {
-		return errors.New("the reviewer is you; hand off to another agent")
+		return UsageError("the reviewer is you; hand off to another agent")
 	}
 	if reviewer == ob.Requester {
 		return errors.New("the reviewer is the requester of this request; answer the request with amq reply")
