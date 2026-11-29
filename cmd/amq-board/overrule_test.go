@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +30,11 @@ func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("overrule = %q, want it to carry %q", cmd, want)
 		}
+	}
+	// The rendered command names the bare amq executable; bind it to the
+	// binary built for this test so no installed amq is needed on PATH.
+	for _, sub := range []string{"env", "reply"} {
+		cmd = strings.ReplaceAll(cmd, "amq "+sub, strconv.Quote(exe)+" "+sub)
 	}
 	c := exec.Command("/bin/sh", "-c", cmd)
 	c.Dir = f.projectDir
