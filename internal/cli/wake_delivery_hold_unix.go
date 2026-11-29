@@ -99,13 +99,30 @@ func hasPiBridgeOnDisk(agentBase string) bool {
 // readPiBridgeFacts + decidePiBridge function the wake uses over the same
 // on-disk facts (R10): inbox/new, bridge.liveness, doorbell/*, and .wake.lock.
 func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHold {
-	mailSince, hasMail := oldestUnreadInboxTime(root, handle)
-	if !hasMail {
+	unread, since := unreadInboxTimes(root, handle)
+	if len(unread) == 0 {
 		return nil
 	}
 	lock := inspectWakeLock(canonicalWakeRoot(root), handle)
 	owner := lock.Lock.Owner
 	facts := readPiBridgeFacts(root, handle, isPiIdentitySeat(root, handle), "", nil, owner, nil, now)
+	if ask := facts.CohortAsk; ask != nil {
+		doorbellDir := filepath.Join(fsq.AgentBase(root, handle), "extensions", "pi-bridge", "doorbell")
+		ids, _ := readWakePiBridgeCohort(doorbellDir, ask.AttemptID)
+		var oldest time.Time
+		for _, id := range ids {
+			if at, ok := unread[id]; ok && (oldest.IsZero() || at.Before(oldest)) {
+				oldest = at
+			}
+		}
+		if oldest.IsZero() {
+			// Keep independent process and heartbeat evidence. Only an ask
+			// for this unread mail can explain an attempt-specific hold.
+			facts.CohortAsk = nil
+		} else {
+			since = oldest
+		}
+	}
 	dec := decidePiBridge(facts)
 	held := false
 	switch dec.action {
@@ -118,10 +135,6 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	}
 	if !held {
 		return nil
-	}
-	since := mailSince
-	if facts.CohortAsk != nil && !facts.CohortAsk.ModTime.IsZero() && (since.IsZero() || facts.CohortAsk.ModTime.Before(since)) {
-		since = facts.CohortAsk.ModTime
 	}
 	h := wakeDeliveryHold{
 		Transport: "pi_bridge",
@@ -147,28 +160,28 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	return &h
 }
 
-func oldestUnreadInboxTime(root, handle string) (time.Time, bool) {
-	newDir := filepath.Join(fsq.AgentInboxNew(root, handle))
-	entries, err := os.ReadDir(newDir)
+func unreadInboxTimes(root, handle string) (map[string]time.Time, time.Time) {
+	entries, err := os.ReadDir(fsq.AgentInboxNew(root, handle))
 	if err != nil {
-		return time.Time{}, false
+		return nil, time.Time{}
 	}
+	times := make(map[string]time.Time)
 	var oldest time.Time
-	found := false
 	for _, entry := range entries {
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".md") {
+		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		if !found || info.ModTime().Before(oldest) {
-			oldest = info.ModTime()
-			found = true
+		at := info.ModTime()
+		times[strings.TrimSuffix(entry.Name(), ".md")] = at
+		if oldest.IsZero() || at.Before(oldest) {
+			oldest = at
 		}
 	}
-	return oldest, found
+	return times, oldest
 }
 
 // A handle and a version alone do not establish that a prompt belongs to a

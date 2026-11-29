@@ -22,7 +22,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,7 +158,6 @@ func piBridgeOwnerProofCheck(proc piBridgeProcessID, owner *wakeOwner) error {
 type piBridgeAskSnapshot struct {
 	AttemptID      string
 	Req            wakePiBridgeRequest
-	ModTime        time.Time
 	Expired        bool
 	RetryBusyDue   bool
 	ClaimLost      bool
@@ -566,7 +567,6 @@ func scanPiBridgeDoorbellDir(doorbellDir, cohortPrefix string, live wakePiBridge
 		return nil, nil, false
 	}
 	var newestCohortID, newestAnyID string
-	var newestCohortMod, newestAnyMod time.Time
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasSuffix(name, ".turn.json") {
@@ -585,28 +585,41 @@ func scanPiBridgeDoorbellDir(doorbellDir, cohortPrefix string, live wakePiBridge
 		if !wakePiBridgeAttemptShape(id) {
 			continue
 		}
-		var mod time.Time
-		if info, err := entry.Info(); err == nil {
-			mod = info.ModTime()
-		}
-		if id > newestAnyID {
+		if newerPiBridgeAttempt(id, newestAnyID) {
 			newestAnyID = id
-			newestAnyMod = mod
 		}
-		if (cohortPrefix == "" || strings.HasPrefix(id, cohortPrefix)) && id > newestCohortID {
-			newestCohortID = id
-			newestCohortMod = mod
+		if !strings.HasPrefix(id, cohortPrefix) || !newerPiBridgeAttempt(id, newestCohortID) {
+			continue
 		}
+		// Inspection observes the current generation across cohorts. Delivery
+		// still sees older claims for its exact cohort so it can retire them.
+		if cohortPrefix == "" && live.Generation != "" {
+			req := readWakePiBridgeRequest(doorbellDir, id)
+			if req.Generation != live.Generation || req.PID != live.PID || piBridgeClaimSuperseded(req, live) {
+				continue
+			}
+		}
+		newestCohortID = id
 	}
 	if newestAnyID != "" {
-		anyAsk = readPiBridgeAskSnapshot(doorbellDir, newestAnyID, newestAnyMod, now)
+		anyAsk = readPiBridgeAskSnapshot(doorbellDir, newestAnyID, now)
 	}
 	if newestCohortID == newestAnyID {
 		cohortAsk = anyAsk
 	} else if newestCohortID != "" {
-		cohortAsk = readPiBridgeAskSnapshot(doorbellDir, newestCohortID, newestCohortMod, now)
+		cohortAsk = readPiBridgeAskSnapshot(doorbellDir, newestCohortID, now)
 	}
 	return cohortAsk, anyAsk, runningTurn
+}
+
+// The suffix orders asks across cohorts. The prefix is a hash of message IDs.
+func newerPiBridgeAttempt(id, previous string) bool {
+	if previous == "" {
+		return true
+	}
+	serial, _ := strconv.ParseInt(id[strings.LastIndexByte(id, '-')+1:], 10, 64)
+	prior, _ := strconv.ParseInt(previous[strings.LastIndexByte(previous, '-')+1:], 10, 64)
+	return serial > prior || serial == prior && id > previous
 }
 
 func piBridgeTurnMatchesLive(file string, live wakePiBridgeLiveness, now time.Time) bool {
@@ -620,21 +633,25 @@ func piBridgeTurnMatchesLive(file string, live wakePiBridgeLiveness, now time.Ti
 	return now.Before(turn.UpdatedAt.Add(wakePiBridgeAskHold))
 }
 
-func readPiBridgeAskSnapshot(doorbellDir, attemptID string, mod time.Time, now time.Time) *piBridgeAskSnapshot {
-	snap := &piBridgeAskSnapshot{
-		AttemptID: attemptID,
-		ModTime:   mod,
+func readWakePiBridgeRequest(doorbellDir, attemptID string) wakePiBridgeRequest {
+	data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".json"))
+	if err != nil {
+		return wakePiBridgeRequest{}
 	}
-	if data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".json")); err == nil {
-		var req wakePiBridgeRequest
-		if json.Unmarshal(data, &req) == nil && req.Protocol == wakePiBridgeProtocol {
-			snap.Req = req
-			if deadline, err := time.Parse(time.RFC3339Nano, req.Deadline); err == nil {
-				snap.Expired = !now.Before(deadline)
-				snap.RetryBusyDue = !now.Before(deadline.Add(wakeDialogRecheck))
-				snap.ClaimLost = now.After(deadline.Add(wakePiBridgeAskHold))
-			}
-		}
+	var req wakePiBridgeRequest
+	if json.Unmarshal(data, &req) != nil || req.Protocol != wakePiBridgeProtocol || req.Op != "doorbell" || req.Attempt != attemptID {
+		return wakePiBridgeRequest{}
+	}
+	return req
+}
+
+func readPiBridgeAskSnapshot(doorbellDir, attemptID string, now time.Time) *piBridgeAskSnapshot {
+	req := readWakePiBridgeRequest(doorbellDir, attemptID)
+	snap := &piBridgeAskSnapshot{AttemptID: attemptID, Req: req}
+	if deadline, err := time.Parse(time.RFC3339Nano, req.Deadline); err == nil {
+		snap.Expired = !now.Before(deadline)
+		snap.RetryBusyDue = !now.Before(deadline.Add(wakeDialogRecheck))
+		snap.ClaimLost = now.After(deadline.Add(wakePiBridgeAskHold))
 	}
 	snap.Decision, snap.DecisionReason, snap.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
 	if _, err := os.Stat(filepath.Join(doorbellDir, attemptID+".result.json")); err == nil {
@@ -952,11 +969,14 @@ func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string,
 	return askOpen
 }
 
-// removeWakePiBridgeGroup retires one attempt group the wake has proven
-// dead: its claim can never produce evidence, so the files go and the
-// tracking maps forget it.
-func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]bool) {
-	for _, suffix := range []string{".json", ".decision.json", ".cohort.json", ".result.json", ".turn.json"} {
+// removeWakePiBridgeGroup retires an attempt whose request can no longer
+// produce evidence. Removal starts with the request and reports whether
+// it is gone. Only then can the decision and tracking data be forgotten.
+func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]bool) bool {
+	if err := os.Remove(filepath.Join(dir, attemptID+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	for _, suffix := range []string{".decision.json", ".cohort.json", ".result.json", ".turn.json"} {
 		_ = os.Remove(filepath.Join(dir, attemptID+suffix))
 	}
 	if seen != nil {
@@ -965,6 +985,7 @@ func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]b
 	if processed != nil {
 		delete(processed, attemptID)
 	}
+	return true
 }
 
 func (cfg *wakeConfig) clearPiBridgeHold() {
@@ -1159,7 +1180,8 @@ func readWakePiBridgeCohort(dir string, attemptID string) ([]string, error) {
 // groups and bounds them without a slot table. A group is proven finished
 // only by a readable decision: refused, failed, a withdrawn create, or a
 // claim whose result the ledger recorded; or by being a cohort record whose
-// request never published, since no result can name it. An undecided
+// request never published, since no result can name it. An expired refusal
+// also retires once a newer ask for the same bridge identity exists. An undecided
 // request and an unreadable decision stay: the ask still owes them a wake
 // action, and the retention cap never evicts an outstanding group.
 func pruneWakePiBridgeAttempts(dir string, seen map[string]bool, processed map[string]bool, now time.Time) {
@@ -1177,9 +1199,11 @@ func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, process
 		mod      time.Time
 		request  bool
 		finished bool
+		refused  bool
 	}
 	groups := map[string]*group{}
 	var order []string
+	hasRefusal := false
 	for _, entry := range entries {
 		name := entry.Name()
 		id := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, ".json"), ".decision"), ".result"), ".cohort"), ".turn")
@@ -1202,12 +1226,54 @@ func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, process
 			switch decision {
 			case "refused", "failed", "withdrawn":
 				g.finished = processed != nil && processed[id]
+				g.refused = decision == "refused"
+				hasRefusal = hasRefusal || g.refused
 			case "claimed":
 				g.finished = seen != nil && seen[id+".result.json"]
 			}
 		case name == id+".json":
 			g.request = true
 		}
+	}
+	if hasRefusal {
+		type generation struct {
+			id, processStart string
+			pid              int
+		}
+		newest := map[generation]string{}
+		requests := map[string]wakePiBridgeRequest{}
+		key := func(req wakePiBridgeRequest) generation {
+			return generation{req.Generation, req.ProcessStart, req.PID}
+		}
+		for _, id := range order {
+			if !groups[id].request {
+				continue
+			}
+			req := readWakePiBridgeRequest(dir, id)
+			if req.Generation == "" || req.PID <= 0 {
+				continue
+			}
+			requests[id] = req
+			if target := key(req); newerPiBridgeAttempt(id, newest[target]) {
+				newest[target] = id
+			}
+		}
+		// Retire a superseded refusal before its successor can be forgotten.
+		// The request stays ineligible for bridge claims after its deadline.
+		for id, req := range requests {
+			successor := newest[key(req)]
+			if !groups[id].refused || id == successor {
+				continue
+			}
+			deadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
+			if err != nil || now.UnixMilli() <= deadline.UnixMilli() || !removeWakePiBridgeGroup(dir, id, seen, processed) {
+				groups[id].finished = false
+				groups[successor].finished = false
+				continue
+			}
+			delete(groups, id)
+		}
+		order = slices.DeleteFunc(order, func(id string) bool { return groups[id] == nil })
 	}
 	// R10: when bridge.liveness is absent, keep the newest ask whose named
 	// process is still alive so both the wake and inspectWakeHolds retain its
@@ -1216,13 +1282,13 @@ func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, process
 	if keepNewestLiveProcess {
 		newestID := ""
 		for _, id := range order {
-			if groups[id].request && id > newestID {
+			if groups[id].request && newerPiBridgeAttempt(id, newestID) {
 				newestID = id
 			}
 		}
 		if newestID != "" {
-			snap := readPiBridgeAskSnapshot(dir, newestID, time.Time{}, now)
-			proc := piBridgeProcessID{PID: snap.Req.PID, ProcessStart: snap.Req.ProcessStart}
+			req := readWakePiBridgeRequest(dir, newestID)
+			proc := piBridgeProcessID{PID: req.PID, ProcessStart: req.ProcessStart}
 			if status, _ := inspectPiBridgeProcessAlive(proc); status == piBridgeProcessAlive || status == piBridgeProcessUnverified {
 				keepID = newestID
 			}
