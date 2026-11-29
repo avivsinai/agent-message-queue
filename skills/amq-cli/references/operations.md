@@ -207,8 +207,8 @@ declaration order—one lower row on tmux or up to two lower rows on Ghostty;
 `.amq/launch.local.json`, not in `.amq/launch.json`; `--launcher auto` walks
 that local preference, and an explicit `--launcher <name>` wins. Inside cmux (`CMUX_SURFACE_ID`) is preferred over
 inside Ghostty (`TERM_PROGRAM=ghostty`), which is preferred over inside Rex
-(`TERM_PROGRAM=rex`). Rex is available only on macOS from inside a Rex pane
-with API revision 24 or later. Setup lists cmux, Ghostty, and Rex as
+(`TERM_PROGRAM=rex`). Rex is a preview backend, available only on macOS from
+inside a Rex pane with API revision 24 or later. Setup lists cmux, Ghostty, and Rex as
 available only when Detect succeeds, not from LookPath alone. The
 `commands` backend prints complete `coop exec` commands and exits `6` because
 running them is the remaining operator action. Paste the emitted lines exactly,

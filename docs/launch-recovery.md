@@ -55,12 +55,24 @@ inside tmux against a healthy bound session on a server with no attached tmux
 clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
 exact `tmux attach-session` command.
 
-A Rex binding records the Rex server generation. Rex restores tabs and panes
-after a server restart with new programs, so the restored tab is a different
-backend context and `amq launch` reports `foreign_binding`.
+Rex is a preview backend. A Rex binding records the Rex server generation,
+and each change AMQ makes to a Rex layout checks that generation on the
+connection that makes the change. Rex restores tabs and panes after a server
+restart with new programs, so the restored tab is a different backend context
+and `amq launch` reports `foreign_binding`.
 `amq launch --launcher rex --rebind` starts a fresh generation; the operator
-closes the restored tab. Managed agents start with an empty `OSC7577_TOKEN`, so
-Rex program resume does not restart them outside AMQ.
+closes the restored tab.
+
+Rex recovery finds a journaled layout by its recorded tab and pane identities.
+A renamed tab, an added, moved or missing pane, or a changed generation returns
+`action_required` and preserves the journal. Rex Create has no partial result
+to roll back, and Rex Close closes only the panes the binding owns, never the
+tab.
+
+A managed Rex agent starts with an empty `OSC7577_TOKEN`, so programs in that
+environment send no authenticated program resume report. Rex session restore
+needs both a valid report and a matching rule, so it does not resume such a
+seat. AMQ leaves the server's own session-restore policy alone.
 
 If an operator chooses to abandon recovery evidence, first inspect the exact
 target without mutation:
@@ -216,6 +228,8 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
 new managed tmux panes after their foreground job exits. The default is false.
+Rex ignores the setting: a Rex pane stays open after its agent exits, and AMQ
+does not start the seat again in it.
 Each seat’s execution ticket records its pane, launch nonce and managed process.
 Existing layouts need this evidence before they can be recovered.
 

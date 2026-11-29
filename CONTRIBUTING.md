@@ -69,8 +69,9 @@ AMQ_WAKE_INPUT_GUARD_PTY_LIVE=1 go test ./internal/cli -run '^TestWakeInputGuard
 
 Read the selected test before running it. The tmux proof starts a private
 tmux server on its own socket and removes it. The Rex proof runs on macOS
-inside a pane of a scratch Rex session; it opens one tab in that session, runs
-a stub command in its two panes, and closes the tab. The terminal probes create
+inside a pane of a scratch Rex session; it opens one tab in that session,
+starts a stub command in its two panes, renames the tab, adds one pane of its
+own, and closes every pane it opened. The terminal probes create
 and close windows or workspaces; use a dedicated application instance with no concurrent
 users. The Claude check creates and resumes a scratch conversation. The agy check
 runs the installed `agy` with its own login, in a temporary directory, for two

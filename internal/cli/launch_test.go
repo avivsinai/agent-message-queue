@@ -223,3 +223,23 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 		t.Fatalf("untrusted launch wrote conversation state: %v", err)
 	}
 }
+
+type unavailableLauncher struct {
+	launch.Commands
+	reason string
+}
+
+func (u unavailableLauncher) Detect() launch.DetectResult {
+	profile := launch.RexProfile()
+	return launch.DetectResult{Profile: profile, Degradations: []launch.Degradation{{Capability: profile.Capabilities[0], Reason: u.reason}}}
+}
+
+// PR #1664 review: an explicit launcher that is unavailable reported only
+// launcher_not_available, with no reason.
+func TestLaunchNamesWhyExplicitLauncherIsUnavailable(t *testing.T) {
+	backends := map[string]launch.Backend{launch.LauncherRex: unavailableLauncher{reason: "rex CLI not found"}}
+	explicit := launch.ReconcileRequest{Launcher: launch.LauncherRex, Backends: backends}
+	if got := unavailableLauncherDetail(explicit, "launcher_not_available"); got != ": rex CLI not found" {
+		t.Fatalf("detail = %q", got)
+	}
+}

@@ -11,45 +11,70 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-type fakeRexBlock struct {
-	ID      string `json:"block_id"`
-	Label   string `json:"label"`
-	Creator string `json:"creator_name"`
-}
-
-type fakeRexLayer struct {
-	Kind   string         `json:"kind"`
-	Blocks []fakeRexBlock `json:"blocks"`
+// fakeRex models one Rex server behind the run seam: whoami, the inventory
+// script, and the guarded script with the methods the backend calls.
+type fakeRexPane struct {
+	ID          string
+	Label       string
+	Creator     string
+	Command     []string
+	Cwd         string
+	Interactive bool
+	KeptOnExit  bool
 }
 
 type fakeRexWindow struct {
-	ID     string         `json:"window_id"`
-	Label  string         `json:"label"`
-	Layers []fakeRexLayer `json:"layers"`
+	ID         string
+	Label      string
+	Panes      []fakeRexPane
+	Directions []string
+	Ratios     []float64
 }
 
 type fakeRexSession struct {
-	ID      string          `json:"session_id"`
-	Windows []fakeRexWindow `json:"windows"`
+	ID      string
+	Windows []*fakeRexWindow
 }
 
 type fakeRex struct {
-	t          *testing.T
-	instance   string
-	outside    bool
-	sessions   []fakeRexSession
-	calls      [][]string
-	seq        int
-	fail       string
-	failure    error
-	loginPolls int
-	polls      map[string]int
-	ready      map[string]bool
+	t        *testing.T
+	instance string
+	outside  bool
+	sessions []*fakeRexSession
+	// calls lists "whoami", "inventory", or "guarded <method>" in order.
+	calls         []string
+	seq           int
+	whoamiErr     error
+	inventoryErr  error
+	beforeGuarded func()
+	// lostReply performs the named method, then fails the call as a lost reply.
+	lostReply string
+	focused   string
+}
+
+type fakeRexLayoutNode struct {
+	Block *struct {
+		Flavor  string
+		Label   string
+		Options struct {
+			Command     []string
+			Cwd         string
+			Interactive bool
+			Exit        *struct {
+				OnCompletion *bool `json:"on_completion"`
+			}
+		}
+	}
+	Split *struct {
+		Direction string
+		Ratio     float64
+		Before    fakeRexLayoutNode
+		After     fakeRexLayoutNode
+	}
 }
 
 func (f *fakeRex) nextID(kind string) string {
@@ -62,172 +87,182 @@ func (f *fakeRex) emit(value any) (string, error) {
 	return string(raw), err
 }
 
-func (f *fakeRex) run(_ context.Context, args ...string) (string, error) {
+func (f *fakeRex) run(_ context.Context, stdin string, args ...string) (string, error) {
 	f.t.Helper()
-	if len(args) == 0 || slices.Contains(args, "--autostart=false") {
+	if slices.Contains(args, "--autostart=false") {
 		f.t.Fatalf("run seam must receive command args without runner flags: %v", args)
 	}
-	f.calls = append(f.calls, slices.Clone(args))
-	op := args[0]
-	if op == "window" || op == "block" {
-		op += " " + args[1]
-	}
-	if op == f.fail {
-		return "", f.failure
-	}
-	flag := func(name string) string {
-		for i, arg := range args {
-			if arg == name && i+1 < len(args) {
-				return args[i+1]
-			}
+	if reflect.DeepEqual(args, []string{"whoami", "--json"}) && stdin == "" {
+		f.calls = append(f.calls, "whoami")
+		if f.whoamiErr != nil {
+			return "", f.whoamiErr
 		}
-		return ""
-	}
-	assert := func(want ...string) {
-		f.t.Helper()
-		if !reflect.DeepEqual(args, want) {
-			f.t.Fatalf("rex args = %v, want %v", args, want)
-		}
-	}
-	session := flag("-s")
-	block := flag("-b")
-	switch op {
-	case "whoami":
-		assert("whoami", "--json")
-		value := map[string]any{"instance_id": f.instance, "api_revision": 24, "endpoint": "unix:/fake/rex", "host_id": "fake-host", "rex_version": "0.1.0-preview.25"}
+		value := map[string]any{"instance_id": f.instance, "api_revision": 24, "rex_version": "0.1.0-preview.25"}
 		if !f.outside {
-			value["session_id"], value["window_id"], value["block_id"] = f.sessions[0].ID, f.sessions[0].Windows[0].ID, f.sessions[0].Windows[0].Layers[0].Blocks[0].ID
+			first := f.sessions[0].Windows[0]
+			value["session_id"], value["window_id"], value["block_id"] = f.sessions[0].ID, first.ID, first.Panes[0].ID
 		}
 		return f.emit(value)
-	case "ls":
-		assert("ls", "--json")
-		sessions := make([]map[string]string, 0, len(f.sessions))
-		for _, s := range f.sessions {
-			sessions = append(sessions, map[string]string{"session_id": s.ID, "label": "existing"})
-		}
-		return f.emit(map[string]any{"sessions": sessions})
-	case "window ls":
-		assert("window", "ls", "-s", session, "--json")
-		for _, s := range f.sessions {
-			if s.ID == session {
-				return f.emit(s)
-			}
-		}
-	case "window new":
-		if len(args) != 9 {
-			f.t.Fatalf("window new args = %v", args)
-		}
-		assert("window", "new", "-s", session, args[4], "-c", args[6], "--focus=false", "--json")
-	case "split":
-		if len(args) != 12 {
-			f.t.Fatalf("split args = %v", args)
-		}
-		direction := args[5]
-		if direction != "--split=right" && direction != "--split=below" {
-			f.t.Fatalf("split direction = %q", direction)
-		}
-		assert("split", "-s", session, "-b", block, direction, "--focus=false", "-c", args[8], "--label", args[10], "--json")
-	case "block rename":
-		if len(args) != 6 {
-			f.t.Fatalf("block rename args = %v", args)
-		}
-		assert("block", "rename", "-s", session, args[4], args[5])
-		block = args[4]
-	case "block call":
-		assert("block", "call", "-s", session, "-b", block, "process")
-	case "send":
-		assert("send", "-s", session, "-b", block, "--", args[6])
-		for _, s := range f.sessions {
-			for _, w := range s.Windows {
-				if !strings.HasPrefix(w.Label, "amq-") {
-					continue
-				}
-				for _, l := range w.Layers {
-					for _, b := range l.Blocks {
-						if !f.ready[b.ID] {
-							f.t.Fatalf("send before every pane had a shell: %v", f.calls)
-						}
-					}
-				}
-			}
-		}
-	case "send-key":
-		assert("send-key", "-s", session, "-b", block, "enter")
-	case "focus", "block close":
-		if op == "focus" {
-			assert("focus", "-s", session, session)
-		} else {
-			assert("block", "close", "-s", session, session)
-		}
-		block = session
-	case "window close":
-		assert("window", "close", "-s", session, args[4])
-	default:
+	}
+	if len(args) != 6 || args[0] != "do" || args[1] != "-e" || args[3] != "--args" || args[4] != "-" || args[5] != "--json" {
 		f.t.Fatalf("unknown rex call: %v", args)
 	}
-	for si := range f.sessions {
-		s := &f.sessions[si]
-		if op == "window new" && s.ID == session {
-			w := fakeRexWindow{ID: f.nextID("window"), Label: args[4], Layers: []fakeRexLayer{{Kind: "tiled", Blocks: []fakeRexBlock{{ID: f.nextID("block"), Creator: rexTerminalCreator}}}}}
-			s.Windows = append(s.Windows, w)
-			return f.emit(map[string]any{"window_id": w.ID, "block_ids": []string{w.Layers[0].Blocks[0].ID}, "revision": 1})
+	switch args[2] {
+	case rexInventoryScript:
+		f.calls = append(f.calls, "inventory")
+		if f.inventoryErr != nil {
+			return "", f.inventoryErr
 		}
-		if op != "focus" && op != "block close" && s.ID != session {
-			continue
-		}
-		for wi := range s.Windows {
-			w := &s.Windows[wi]
-			if op == "window close" && w.ID == args[4] {
-				s.Windows = slices.Delete(s.Windows, wi, wi+1)
-				return "", nil
+		return f.emit(map[string]any{"instance_id": f.instance, "api_revision": 24, "sessions": f.views()})
+	case rexGuardedScript:
+		return f.guarded(stdin)
+	}
+	f.t.Fatalf("unknown rex script: %q", args[2])
+	return "", nil
+}
+
+func (f *fakeRex) views() []any {
+	views := make([]any, 0, len(f.sessions))
+	for _, s := range f.sessions {
+		windows := make([]any, 0, len(s.Windows))
+		for _, w := range s.Windows {
+			blocks := make([]any, 0, len(w.Panes))
+			for _, p := range w.Panes {
+				blocks = append(blocks, map[string]any{"block_id": p.ID, "label": p.Label, "creator_name": p.Creator, "flavor": p.Creator + ".shell"})
 			}
-			for li := range w.Layers {
-				l := &w.Layers[li]
-				for bi := range l.Blocks {
-					b := &l.Blocks[bi]
-					if b.ID != block {
-						continue
-					}
-					switch op {
-					case "split":
-						added := fakeRexBlock{ID: f.nextID("block"), Label: args[10], Creator: rexTerminalCreator}
-						l.Blocks = append(l.Blocks, added)
-						return f.emit(map[string]any{"anchor_id": block, "block_ids": []string{added.ID}, "split_ids": []string{f.nextID("split")}, "revision": 2})
-					case "block rename":
-						b.Label = args[5]
-					case "block call":
-						f.polls[block]++
-						name := "login"
-						if f.polls[block] > f.loginPolls {
-							name = "zsh"
-							f.ready[block] = true
-						}
-						return f.emit(map[string]any{"foreground": map[string]any{"pid": 123, "name": name}})
-					case "block close":
-						l.Blocks = slices.Delete(l.Blocks, bi, bi+1)
-						if len(l.Blocks) == 0 {
-							s.Windows = slices.Delete(s.Windows, wi, wi+1)
-						}
-					}
-					return "", nil
-				}
+			windows = append(windows, map[string]any{"window_id": w.ID, "label": w.Label, "layers": []any{map[string]any{"kind": "tiled", "blocks": blocks}}})
+		}
+		views = append(views, map[string]any{"session_id": s.ID, "label": "existing", "revision": 1, "windows": windows})
+	}
+	return views
+}
+
+func (f *fakeRex) guarded(stdin string) (string, error) {
+	f.t.Helper()
+	var call struct {
+		Instance string          `json:"instance"`
+		Session  string          `json:"session"`
+		Method   string          `json:"method"`
+		Params   json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(stdin), &call); err != nil {
+		f.t.Fatalf("guarded args %q: %v", stdin, err)
+	}
+	f.calls = append(f.calls, "guarded "+call.Method)
+	if f.beforeGuarded != nil {
+		f.beforeGuarded()
+		f.beforeGuarded = nil
+	}
+	if call.Instance != f.instance {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "generation"})
+	}
+	var session *fakeRexSession
+	for _, s := range f.sessions {
+		if s.ID == call.Session {
+			session = s
+		}
+	}
+	if session == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "session.attach: session not found (status=404 code=not_found)"})
+	}
+	var params struct {
+		SessionID   string            `json:"session_id"`
+		BlockID     string            `json:"block_id"`
+		WindowLabel string            `json:"window_label"`
+		Focus       *bool             `json:"focus"`
+		Layout      fakeRexLayoutNode `json:"layout"`
+	}
+	if err := json.Unmarshal(call.Params, &params); err != nil || params.SessionID != call.Session {
+		f.t.Fatalf("%s params %s: %v", call.Method, call.Params, err)
+	}
+	var result any
+	switch call.Method {
+	case "session.new_window":
+		if params.Focus == nil || *params.Focus {
+			f.t.Fatalf("session.new_window must not focus the new tab: %s", call.Params)
+		}
+		window := &fakeRexWindow{ID: f.nextID("window"), Label: params.WindowLabel}
+		f.addLayout(window, params.Layout)
+		session.Windows = append(session.Windows, window)
+		ids := make([]string, 0, len(window.Panes))
+		for _, p := range window.Panes {
+			ids = append(ids, p.ID)
+		}
+		result = map[string]any{"window_id": window.ID, "block_ids": ids, "revision": 2}
+	case "block.close":
+		if !f.removePane(session, params.BlockID) {
+			return f.emit(map[string]any{"instance_id": f.instance, "error": fmt.Sprintf(`block.close: stream response "control-6" failed: block not found: %s (status=404 code=not_found)`, params.BlockID)})
+		}
+		result = map[string]any{}
+	case "session.focus_block":
+		f.focused = params.BlockID
+		result = map[string]any{}
+	default:
+		f.t.Fatalf("unknown guarded method %q", call.Method)
+	}
+	if call.Method == f.lostReply {
+		return "", errors.New("rex do: signal: killed")
+	}
+	return f.emit(map[string]any{"instance_id": f.instance, "result": result})
+}
+
+func (f *fakeRex) addLayout(window *fakeRexWindow, node fakeRexLayoutNode) {
+	if node.Split != nil {
+		window.Directions = append(window.Directions, node.Split.Direction)
+		window.Ratios = append(window.Ratios, node.Split.Ratio)
+		f.addLayout(window, node.Split.Before)
+		f.addLayout(window, node.Split.After)
+		return
+	}
+	if node.Block == nil || node.Block.Flavor != rexTerminalCreator+".shell" {
+		f.t.Fatalf("layout node is not a terminal block: %#v", node)
+	}
+	exit := node.Block.Options.Exit
+	window.Panes = append(window.Panes, fakeRexPane{ID: f.nextID("block"), Label: node.Block.Label, Creator: rexTerminalCreator,
+		Command: node.Block.Options.Command, Cwd: node.Block.Options.Cwd, Interactive: node.Block.Options.Interactive,
+		KeptOnExit: exit != nil && exit.OnCompletion != nil && !*exit.OnCompletion})
+}
+
+func (f *fakeRex) removePane(session *fakeRexSession, id string) bool {
+	for wi, w := range session.Windows {
+		for pi, p := range w.Panes {
+			if p.ID != id {
+				continue
+			}
+			w.Panes = slices.Delete(w.Panes, pi, pi+1)
+			if len(w.Panes) == 0 {
+				session.Windows = slices.Delete(session.Windows, wi, wi+1)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// launched returns the one tab the backend created.
+func (f *fakeRex) launched() *fakeRexWindow {
+	f.t.Helper()
+	for _, s := range f.sessions {
+		for _, w := range s.Windows {
+			if strings.HasPrefix(w.Label, "amq-") {
+				return w
 			}
 		}
 	}
-	return "", fmt.Errorf("Error: target not found: %v", args)
+	f.t.Fatal("no launched rex tab")
+	return nil
 }
 
 func newFakeRexBackend(t *testing.T) (*RexBackend, *fakeRex) {
 	t.Helper()
-	f := &fakeRex{t: t, instance: "019c5a10-75d8-7eef-8db7-eeeeeeeeeeee", failure: errors.New("injected failure"), polls: make(map[string]int), ready: make(map[string]bool)}
+	f := &fakeRex{t: t, instance: "019c5a10-75d8-7eef-8db7-eeeeeeeeeeee"}
 	for range 2 {
-		f.sessions = append(f.sessions, fakeRexSession{ID: f.nextID("session"), Windows: []fakeRexWindow{{ID: f.nextID("window"), Label: "existing", Layers: []fakeRexLayer{{Kind: "tiled", Blocks: []fakeRexBlock{{ID: f.nextID("block"), Creator: rexTerminalCreator}, {ID: f.nextID("block"), Creator: "other.app"}}}}}}})
+		f.sessions = append(f.sessions, &fakeRexSession{ID: f.nextID("session"), Windows: []*fakeRexWindow{{ID: f.nextID("window"), Label: "existing",
+			Panes: []fakeRexPane{{ID: f.nextID("block"), Label: "shell", Creator: rexTerminalCreator}, {ID: f.nextID("block"), Label: "notes", Creator: "other.app"}}}}})
 	}
 	b := NewRexBackend("")
 	b.run = f.run
 	b.hostname = func() (string, error) { return "host.test", nil }
-	b.sleep = func(context.Context, time.Duration) error { return nil }
-	b.healthTimeout = time.Second
 	return b, f
 }
 
@@ -247,6 +282,33 @@ func rexCreateRequest(t *testing.T) CreateRequest {
 		}}}
 }
 
+// rexJournal is the journal of req's launch. A created journal carries the
+// binding; an intent journal carries it as the candidate, or nothing.
+func rexJournal(t *testing.T, req CreateRequest, binding *BindingRecord, phase JournalPhase) LaunchJournal {
+	t.Helper()
+	journal := LaunchJournal{Phase: phase, ProjectIdentity: req.ProjectRoot, Session: req.Session, Plan: req.Plan,
+		LaunchNonce: req.Plan.Agents[0].LaunchNonce, HostIdentity: "host.test", InstanceIdentity: rexInstancePrefix + "019c5a10-75d8-7eef-8db7-eeeeeeeeeeee",
+		Backend: LauncherRex, Profile: RexProfile().Identity()}
+	if binding != nil {
+		journal.HostIdentity, journal.InstanceIdentity, journal.Placement = binding.HostIdentity, binding.InstanceIdentity, binding.Placement
+		if phase == JournalCreated {
+			journal.Binding = binding
+		} else {
+			journal.CandidateBinding = binding
+		}
+	}
+	var err error
+	journal.RootIdentity, err = canonicalIdentity(req.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.RootPhysical, err = fsq.StableTreeIdentityInfo(req.Root.FileInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return journal
+}
+
 func TestRexBackendLifecycleAndRecovery(t *testing.T) {
 	b, f := newFakeRexBackend(t)
 	req := rexCreateRequest(t)
@@ -257,23 +319,28 @@ func TestRexBackendLifecycleAndRecovery(t *testing.T) {
 	if err := detect.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	var persisted []BindingRecord
+	req.PersistCandidate = func(binding BindingRecord) error {
+		persisted = append(persisted, binding)
+		return nil
+	}
 	created, err := b.Create(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Outcome != OutcomeCreated || len(created.Binding.Resources.Resources) != 3 {
+	if created.Outcome != OutcomeCreated || len(created.Binding.Resources.Resources) != 3 || created.Binding.InstanceIdentity != detect.InstanceIdentity {
 		t.Fatalf("Create = %#v", created)
 	}
-	windowID, nonce, err := parseRexWindowResource(created.Binding)
-	if err != nil || nonce != req.Plan.Agents[0].LaunchNonce {
-		t.Fatalf("window resource = %q, %q, %v", windowID, nonce, err)
+	if len(persisted) != 1 || !reflect.DeepEqual(persisted[0], created.Binding) {
+		t.Fatalf("persisted candidates = %#v", persisted)
 	}
-	blocks, err := rexBoundBlocks(created.Binding)
-	if err != nil || len(blocks) != 2 {
-		t.Fatalf("pane resources = %v, %v", blocks, err)
+	tab := f.launched()
+	if tab.Panes[0].Label != "claude" || tab.Panes[1].Label != "codex" || !reflect.DeepEqual(tab.Directions, []string{"horizontal"}) || !reflect.DeepEqual(tab.Ratios, []float64{0.5}) {
+		t.Fatalf("tab = %#v", tab)
 	}
 	for i, agent := range req.Plan.Agents {
-		if created.Binding.Resources.Resources[i+1] != (ResourceIdentity{OpaqueID: rexBlockPrefix + blocks[i], Agent: agent.Handle}) {
+		want := ResourceIdentity{OpaqueID: rexBlockPrefix + strings.TrimPrefix(tab.Panes[i].ID, "block:"), Agent: agent.Handle}
+		if created.Binding.Resources.Resources[i+1] != want {
 			t.Fatalf("resources = %#v", created.Binding.Resources)
 		}
 	}
@@ -282,25 +349,11 @@ func TestRexBackendLifecycleAndRecovery(t *testing.T) {
 		t.Fatalf("Inspect = %#v, %v", inspected, err)
 	}
 	focused, err := b.Focus(FocusRequest{Binding: created.Binding, Root: req.Root})
-	if err != nil || focused.Outcome != OutcomeAttached {
-		t.Fatalf("Focus = %#v, %v", focused, err)
-	}
-	if !reflect.DeepEqual(f.calls[len(f.calls)-1], []string{"focus", "-s", "block:" + blocks[0], "block:" + blocks[0]}) {
-		t.Fatalf("focus call = %v", f.calls[len(f.calls)-1])
-	}
-	journal := LaunchJournal{Phase: JournalCreated, ProjectIdentity: req.ProjectRoot, Session: req.Session, Plan: req.Plan,
-		LaunchNonce: nonce, HostIdentity: detect.HostIdentity, InstanceIdentity: detect.InstanceIdentity, Backend: LauncherRex,
-		Profile: detect.Profile.Identity(), Binding: &created.Binding, Placement: created.Binding.Placement}
-	journal.RootIdentity, err = canonicalIdentity(req.Root.Base())
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal.RootPhysical, err = fsq.StableTreeIdentityInfo(req.Root.FileInfo())
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || focused.Outcome != OutcomeAttached || f.focused != tab.Panes[0].ID {
+		t.Fatalf("Focus = %#v, %v; focused %q", focused, err, f.focused)
 	}
 	f.outside = true
-	reclaimed, err := b.Reclaim(ReclaimRequest{Context: context.Background(), Journal: journal, Root: req.Root})
+	reclaimed, err := b.Reclaim(ReclaimRequest{Context: context.Background(), Journal: rexJournal(t, req, &created.Binding, JournalCreated), Root: req.Root})
 	if err != nil || reclaimed.Status != ReclaimAdoptable || !reflect.DeepEqual(reclaimed.Binding, created.Binding) {
 		t.Fatalf("Reclaim = %#v, %v; want binding %#v", reclaimed, err, created.Binding)
 	}
@@ -312,57 +365,39 @@ func TestRexBackendLifecycleAndRecovery(t *testing.T) {
 	if err != nil || inspected.Status != InspectAbsent {
 		t.Fatalf("Inspect after close = %#v, %v", inspected, err)
 	}
-	if len(f.sessions[0].Windows) != 1 || len(f.sessions[1].Windows) != 1 {
+	if len(f.sessions[0].Windows) != 1 || len(f.sessions[1].Windows) != 1 || len(f.sessions[0].Windows[0].Panes) != 2 {
 		t.Fatalf("close changed unrelated windows: %#v", f.sessions)
 	}
 }
 
-func TestRexCreateSendsExactLineAfterHealthGate(t *testing.T) {
+func TestRexCreateStartsEachPaneWithItsExactArgv(t *testing.T) {
 	b, f := newFakeRexBackend(t)
-	f.loginPolls = 2
 	req := rexCreateRequest(t)
+	req.Plan.Agents[0].Argv = []string{"claude", "--model", "a b", "q'uo\"te", "$HOME;x"}
 	req.Plan.Agents[0].EnvOverlay = map[string]string{rexResumeTokenEnv: "inherited", "EXAMPLE": "two words"}
 	original := cloneEnv(req.Plan.Agents[0].EnvOverlay)
-	created, err := b.Create(req)
-	if err != nil {
+	if _, err := b.Create(req); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(req.Plan.Agents[0].EnvOverlay, original) || req.Plan.Agents[1].EnvOverlay != nil {
 		t.Fatalf("Create changed plan env: %#v", req.Plan.Agents)
 	}
-	req.AMQPath, err = filepath.EvalSymlinks(req.AMQPath)
+	amq, err := filepath.EvalSymlinks(req.AMQPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks, err := rexBoundBlocks(created.Binding)
-	if err != nil {
-		t.Fatal(err)
+	root := req.Root.Base()
+	want := [][]string{
+		{"/usr/bin/env", "AMQ_INTERNAL_LAUNCH_NONCE=019c5a10-75d8-7eef-8db7-5ee77f70e7a5", "EXAMPLE=two words", "OSC7577_TOKEN=",
+			amq, "coop", "exec", "--root", root, "--me", "claude", "claude", "--", "--model", "a b", "q'uo\"te", "$HOME;x"},
+		{"/usr/bin/env", "AMQ_INTERNAL_LAUNCH_NONCE=019c5a10-75d8-7eef-8db7-5ee77f70e7a5", "OSC7577_TOKEN=",
+			amq, "coop", "exec", "--root", root, "--me", "codex", "codex"},
 	}
-	sent := 0
-	for i, call := range f.calls {
-		if call[0] != "send" {
-			continue
+	tab := f.launched()
+	for i, pane := range tab.Panes {
+		if !reflect.DeepEqual(pane.Command, want[i]) || pane.Cwd != req.ProjectRoot || !pane.Interactive || !pane.KeptOnExit {
+			t.Fatalf("pane %d = %#v, want command %q in %s, kept after exit", i, pane, want[i], req.ProjectRoot)
 		}
-		agent := req.Plan.Agents[sent]
-		agent.EnvOverlay = cloneEnv(agent.EnvOverlay)
-		if agent.EnvOverlay == nil {
-			agent.EnvOverlay = make(map[string]string)
-		}
-		agent.EnvOverlay[rexResumeTokenEnv] = ""
-		want := agentCommand(req, agent)
-		if call[6] != want || !strings.Contains(want, "OSC7577_TOKEN=''") || call[4] != "block:"+blocks[sent] {
-			t.Fatalf("send = %v, want line %q", call, want)
-		}
-		if i+1 >= len(f.calls) || !reflect.DeepEqual(f.calls[i+1], []string{"send-key", "-s", f.sessions[0].ID, "-b", "block:" + blocks[sent], "enter"}) {
-			t.Fatalf("send not followed by enter: %v", f.calls[i:])
-		}
-		if f.polls["block:"+blocks[sent]] != 3 {
-			t.Fatalf("health polls = %v", f.polls)
-		}
-		sent++
-	}
-	if sent != 2 {
-		t.Fatalf("sent %d lines, want 2", sent)
 	}
 }
 
@@ -390,12 +425,12 @@ func TestRexListErrorIsUnknownNotAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.fail = "ls"
+	f.inventoryErr = errors.New("injected failure")
 	inspected, err := b.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || inspected.Status != InspectUnknown || !inspected.ActionRequired {
 		t.Fatalf("Inspect = %#v, %v", inspected, err)
 	}
-	f.fail = ""
+	f.inventoryErr = nil
 	inspected, err = b.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || inspected.Status != InspectPresent {
 		t.Fatalf("Inspect after listing recovers = %#v, %v", inspected, err)
@@ -414,7 +449,20 @@ func TestRexDetectUnavailableOutsidePane(t *testing.T) {
 	}
 }
 
-func TestRexPlacementRowsSplitsBelow(t *testing.T) {
+// PR #1664 review: a failed probe reported unavailable with no reason.
+func TestRexDetectExplainsFailedProbe(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	f.whoamiErr = errors.New("rex CLI not found")
+	detect := b.Detect()
+	if detect.Available || len(detect.Degradations) != len(RexProfile().Capabilities) || detect.Degradations[0].Reason != "rex CLI not found" {
+		t.Fatalf("Detect = %#v", detect)
+	}
+	if err := detect.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRexPlacementRowsSplitsVertical(t *testing.T) {
 	b, f := newFakeRexBackend(t)
 	req := rexCreateRequest(t)
 	req.Placement = &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutRows}
@@ -422,66 +470,133 @@ func TestRexPlacementRowsSplitsBelow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	splits := 0
-	for _, call := range f.calls {
-		if call[0] == "split" {
-			splits++
-			if !slices.Contains(call, "--split=below") {
-				t.Fatalf("rows split = %v", call)
-			}
-		}
-	}
-	if splits != 1 || created.Binding.Placement.Effective != *req.Placement {
-		t.Fatalf("splits=%d placement=%#v", splits, created.Binding.Placement)
+	if tab := f.launched(); !reflect.DeepEqual(tab.Directions, []string{"vertical"}) || created.Binding.Placement.Effective != *req.Placement {
+		t.Fatalf("directions=%v placement=%#v", tab.Directions, created.Binding.Placement)
 	}
 }
 
-func TestRexPlacementStaggersBetweenSplits(t *testing.T) {
+func TestRexPlacementMainPutsTheFirstSeatOnTop(t *testing.T) {
 	b, f := newFakeRexBackend(t)
 	req := rexCreateRequest(t)
-	req.Placement = &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutColumns, StaggerMS: 250}
-	var delays []time.Duration
-	b.sleep = func(_ context.Context, delay time.Duration) error {
-		delays = append(delays, delay)
-		if last := f.calls[len(f.calls)-1]; last[0] != "block" || last[1] != "rename" {
-			t.Fatalf("stagger not before split: %v", f.calls)
-		}
-		return nil
-	}
+	req.Placement = &Placement{Layout: PlacementLayoutMain}
 	if _, err := b.Create(req); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(delays, []time.Duration{250 * time.Millisecond}) {
-		t.Fatalf("stagger sleeps = %v", delays)
+	if tab := f.launched(); !reflect.DeepEqual(tab.Directions, []string{"vertical"}) || tab.Panes[0].Label != "claude" {
+		t.Fatalf("directions=%v panes=%#v", tab.Directions, tab.Panes)
+	}
+	node := rexMainLayout([]rexLayoutBlock{{Label: "lead"}, {Label: "a"}, {Label: "b"}})
+	if node.Split == nil || node.Split.Direction != "vertical" || node.Split.Ratio != 0.5 || node.Split.Before.Block.Label != "lead" ||
+		node.Split.After.Split == nil || node.Split.After.Split.Direction != "horizontal" {
+		t.Fatalf("main layout = %#v", node.Split)
 	}
 }
 
-func TestRexCrashAfterWindowIsUncertain(t *testing.T) {
-	for _, stage := range []string{"split", "send-key"} {
-		t.Run(stage, func(t *testing.T) {
+func TestRexPlacementStaggerIsUnsupported(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	req.Placement = &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutColumns, StaggerMS: 250}
+	_, err := b.Create(req)
+	var definite *DefinitePreCreateError
+	if !errors.As(err, &definite) || !strings.Contains(err.Error(), PlacementUnsupportedReason) || len(f.calls) != 0 {
+		t.Fatalf("Create error = %v, calls %v", err, f.calls)
+	}
+}
+
+// PR #1664 review: Reclaim found the layout by tab label and read a renamed
+// tab as absent. It must recover by the recorded identities.
+func TestRexReclaimByRecordedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		candidate bool
+		mutate    func(f *fakeRex, tab *fakeRexWindow)
+		want      ReclaimStatus
+	}{
+		{name: "exact match", candidate: true, mutate: func(*fakeRex, *fakeRexWindow) {}, want: ReclaimAdoptable},
+		{name: "renamed tab", candidate: true, mutate: func(_ *fakeRex, tab *fakeRexWindow) { tab.Label = "renamed" }, want: ReclaimUnknown},
+		{name: "extra pane", candidate: true, mutate: func(f *fakeRex, tab *fakeRexWindow) {
+			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.nextID("block"), Label: "shell", Creator: rexTerminalCreator})
+		}, want: ReclaimIncomplete},
+		{name: "missing pane", candidate: true, mutate: func(_ *fakeRex, tab *fakeRexWindow) { tab.Panes = tab.Panes[:1] }, want: ReclaimIncomplete},
+		{name: "changed generation", candidate: true, mutate: func(f *fakeRex, _ *fakeRexWindow) { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }, want: ReclaimForeign},
+		{name: "everything gone", candidate: true, mutate: func(f *fakeRex, _ *fakeRexWindow) { f.sessions[0].Windows = f.sessions[0].Windows[:1] }, want: ReclaimAbsent},
+		{name: "intent with same-label tab", mutate: func(*fakeRex, *fakeRexWindow) {}, want: ReclaimForeign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			b, f := newFakeRexBackend(t)
-			f.fail = stage
 			req := rexCreateRequest(t)
-			_, err := b.Create(req)
-			var definite *DefinitePreCreateError
-			if !errors.Is(err, f.failure) || errors.As(err, &definite) {
-				t.Fatalf("Create error = %v, want uncertain cause", err)
+			created, err := b.Create(req)
+			if err != nil {
+				t.Fatal(err)
 			}
-			wantWindows := 1
-			if stage == "split" {
-				if !strings.Contains(err.Error(), "closed orphan rex window") {
-					t.Fatalf("missing orphan reconciliation evidence: %v", err)
-				}
-			} else {
-				wantWindows = 2
-				if strings.Contains(err.Error(), "orphan") {
-					t.Fatalf("reconciled window after input: %v", err)
-				}
+			var candidate *BindingRecord
+			if tc.candidate {
+				candidate = &created.Binding
 			}
-			if len(f.sessions[0].Windows) != wantWindows {
-				t.Fatalf("windows=%#v, want %d", f.sessions[0].Windows, wantWindows)
+			tc.mutate(f, f.launched())
+			reclaimed, err := b.Reclaim(ReclaimRequest{Context: context.Background(), Journal: rexJournal(t, req, candidate, JournalIntent), Root: req.Root})
+			if err != nil || reclaimed.Status != tc.want || reclaimed.Evidence == "" {
+				t.Fatalf("Reclaim = %#v, %v; want %s", reclaimed, err, tc.want)
+			}
+			if tc.want == ReclaimAdoptable && !reflect.DeepEqual(reclaimed.Binding, created.Binding) {
+				t.Fatalf("adopted binding = %#v, want candidate %#v", reclaimed.Binding, created.Binding)
+			}
+			if tc.candidate && tc.want != ReclaimAbsent && !reflect.DeepEqual(reclaimed.Resources, created.Binding.Resources.Resources) {
+				t.Fatalf("evidence resources = %#v", reclaimed.Resources)
 			}
 		})
+	}
+}
+
+// PR #1664 review: a tab can gain a user's own pane, so Close must close only
+// the exact owned panes and never the tab.
+func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	created, err := b.Create(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := f.launched()
+	user := fakeRexPane{ID: f.nextID("block"), Label: "mine", Creator: rexTerminalCreator}
+	tab.Panes = append(tab.Panes, user)
+	f.calls = nil
+	closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
+	if err != nil || closed.Outcome != OutcomeClosed {
+		t.Fatalf("Close = %#v, %v", closed, err)
+	}
+	if !reflect.DeepEqual(tab.Panes, []fakeRexPane{user}) || f.launched() != tab {
+		t.Fatalf("tab after close = %#v", tab)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"inventory", "guarded block.close", "guarded block.close", "inventory"}) {
+		t.Fatalf("close calls = %v", f.calls)
+	}
+}
+
+// PR #1664 review: the generation was checked before a mutation, not at it.
+// A restart between the probe and creation must create nothing.
+func TestRexGenerationChangeBeforeCreateCreatesNothing(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	f.beforeGuarded = func() { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }
+	_, err := b.Create(rexCreateRequest(t))
+	var definite *DefinitePreCreateError
+	if !errors.As(err, &definite) || len(f.sessions[0].Windows) != 1 {
+		t.Fatalf("Create error = %v, windows %#v", err, f.sessions[0].Windows)
+	}
+}
+
+// PR #1664 review: a failed creation closed the whole window as a rollback.
+// It must leave every resource and return an uncertain error.
+func TestRexFailedCreateIsUncertainWithoutCleanup(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	f.lostReply = "session.new_window"
+	_, err := b.Create(rexCreateRequest(t))
+	var definite *DefinitePreCreateError
+	if err == nil || errors.As(err, &definite) {
+		t.Fatalf("Create error = %v, want uncertain", err)
+	}
+	if f.calls[len(f.calls)-1] != "guarded session.new_window" || len(f.launched().Panes) != 2 {
+		t.Fatalf("calls %v after failed creation", f.calls)
 	}
 }
 

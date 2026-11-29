@@ -93,6 +93,7 @@ func TestMainEmptyTargetResolvesToBackendLegacyDefault(t *testing.T) {
 	}{
 		{LauncherGhostty, PlacementTargetNewWindow, "", PlacementLayoutMain},
 		{LauncherTMux, PlacementTargetSession, "", PlacementLayoutMain},
+		{LauncherRex, PlacementTargetNewWindow, "", PlacementLayoutMain},
 		{LauncherCMux, PlacementTargetCurrentWindow, PlacementFallbackReason, PlacementLayoutColumns},
 	}
 	for _, tt := range tests {
