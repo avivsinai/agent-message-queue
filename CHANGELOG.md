@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.183.0](https://github.com/avivsinai/agent-message-queue/compare/v0.182.0...v0.183.0) (2026-11-29)
+
+
+### Bug Fixes
+
+* **board:** an unchanged watch pass writes nothing ([#1736](https://github.com/avivsinai/agent-message-queue/issues/1736)) ([d0c7fd8](https://github.com/avivsinai/agent-message-queue/commit/d0c7fd88652bbb4cff2da34ece92b335c441a680))
+* **board:** the decider is a root and a handle ([#1732](https://github.com/avivsinai/agent-message-queue/issues/1732)) ([c7dc69f](https://github.com/avivsinai/agent-message-queue/commit/c7dc69f540414d72010caef5baaf66757ed58ee4))
+* **board:** the page says each thing once and in order ([#1734](https://github.com/avivsinai/agent-message-queue/issues/1734)) ([34d6a0c](https://github.com/avivsinai/agent-message-queue/commit/34d6a0cd64c7322b0c48d08610da4924f0426f08))
+
 ## [0.182.0](https://github.com/avivsinai/agent-message-queue/compare/v0.181.0...v0.182.0) (2026-11-29)
 
 
