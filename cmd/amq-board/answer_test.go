@@ -27,6 +27,7 @@ type answerFixture struct {
 	model       board.Model
 	log         bytes.Buffer
 	key, opener string
+	rootDir     string
 	// projectDir is the scratch project directory the fixture runs its amq
 	// commands in; tests exec printed commands there instead of the
 	// package directory, which sits below a checkout with an .amqrc.
@@ -45,7 +46,7 @@ func buildAnswerCLI(t *testing.T) string {
 	return exe
 }
 
-func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, opts ...func(*answerFixture)) *answerFixture {
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -79,14 +80,22 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		return out
 	}
 	f.run("init", "--root", base, "--agents", "asker,user,worker")
-	f.run("session", "create", "owner")
-	f.run("session", "create", "source")
+	f.rootDir = filepath.Join(base, "source")
+	if baseMode {
+		f.rootDir = base
+	} else {
+		f.run("session", "create", "owner")
+		f.run("session", "create", "source")
+	}
 	var sent struct{ ID string }
 	var openerArgs []string
 	if decision {
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
 	} else {
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+	}
+	if baseMode {
+		openerArgs = append([]string{"send"}, openerArgs[5:]...)
 	}
 	raw := f.run(openerArgs...)
 	if err := json.Unmarshal(raw, &sent); err != nil {
@@ -97,7 +106,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	for _, opt := range opts {
 		opt(f)
 	}
-	f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
+	if !baseMode {
+		f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
+	}
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
 		t.Fatal(err)
@@ -144,14 +155,14 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 // decision record addressed to the owner.
 func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, "", true)
+	return newAnswerFixtureMode(t, exe, "", true, false)
 }
 
 // newAnswerFixture builds the fixture, letting a test edit the mailboxes
 // after the opener is sent and before the board first reads them.
 func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, replyStartedURL, false, opts...)
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false, false, opts...)
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -171,7 +182,7 @@ func (f *answerFixture) serve(r *http.Request) *httptest.ResponseRecorder {
 
 func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 	t.Helper()
-	raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--id", "publish", "--agents", "asker", "--include-body", "--json")
+	raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
 	var entries []thread.Entry
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		t.Fatal(err)
@@ -237,7 +248,7 @@ func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
 		t.Fatalf("overrule status %d: %+v", w.Code, result)
 	}
-	raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--id", "publish", "--agents", "asker", "--include-body", "--json")
+	raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
 	var entries []thread.Entry
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		t.Fatal(err)
@@ -257,6 +268,56 @@ func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
 	}
 	if second := f.serve(f.request(good)); second.Code != 409 {
 		t.Fatalf("second click: HTTP %d, want 409", second.Code)
+	}
+}
+
+// Acceptance of agent-message-queue-x36b.20: a base-root decision had no
+// overrule, and ordinary owner answers shared the missing requester route.
+func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	for _, decision := range []bool{false, true} {
+		t.Run(map[bool]string{false: "answer", true: "overrule"}[decision], func(t *testing.T) {
+			f := newAnswerFixtureMode(t, exe, "", decision, true)
+			action, option := "answer", "Later"
+			if decision {
+				action, option = "overrule", "Today"
+				if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].NoOverrule != "" {
+					t.Fatalf("base record has no overrule: %+v", f.model.Inbox.Decided)
+				}
+			}
+			good := `{"action":"` + action + `","item":"$ITEM","option":"` + option + `"}`
+			req := f.request(good)
+			req.Header.Del("X-AMQ-Write-Token")
+			if w := f.serve(req); w.Code != 403 {
+				t.Fatalf("missing token HTTP %d", w.Code)
+			}
+			if w := f.serve(f.request(good)); w.Code != 200 {
+				t.Fatalf("%s HTTP %d: %s", action, w.Code, w.Body.String())
+			}
+			var replies []thread.Entry
+			if decision {
+				var entries []thread.Entry
+				raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
+				if err := json.Unmarshal(raw, &entries); err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range entries {
+					if e.Kind == "todo" {
+						replies = append(replies, e)
+					}
+				}
+			} else {
+				replies = f.answers(t)
+			}
+			if len(replies) != 1 || replies[0].Thread != "publish" || !slices.Equal(replies[0].Refs, []string{f.opener}) {
+				t.Fatalf("base-root replies %+v", replies)
+			}
+			if decision {
+				if w := f.serve(f.request(good)); w.Code != 409 {
+					t.Fatalf("second overrule HTTP %d", w.Code)
+				}
+			}
+		})
 	}
 }
 

@@ -117,14 +117,16 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	// Project and peers only enrich the rest; without them the read goes on,
 	// degraded, because cross-project answer actions need the peer set.
 	var env struct {
-		Project string            `json:"project"`
-		Peers   map[string]string `json:"peers"`
+		BaseRoot string            `json:"base_root"`
+		Project  string            `json:"project"`
+		Peers    map[string]string `json:"peers"`
 	}
 	if c.EnvErr != nil {
 		fail("env failed: %s", errLine(c.EnvErr))
 	} else if err := json.Unmarshal(c.Env, &env); err != nil {
 		fail("env output unreadable: %v", err)
 	} else {
+		res.AMQ.BaseRoot = env.BaseRoot
 		res.AMQ.Project = env.Project
 		for p := range env.Peers {
 			res.AMQ.Peers = append(res.AMQ.Peers, p)

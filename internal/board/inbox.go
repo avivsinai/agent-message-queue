@@ -481,8 +481,8 @@ func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool
 	if len(notTaken) == 0 {
 		return nil, nil, ""
 	}
-	if m.From == "" || m.Session == "" {
-		return nil, nil, "the record's sender or session is unknown"
+	if m.From == "" {
+		return nil, nil, "the record's sender is unknown"
 	}
 	root := sessionPaths[m.Session]
 	if root == "" {

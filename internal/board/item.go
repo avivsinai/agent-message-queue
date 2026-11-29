@@ -277,8 +277,11 @@ type Conversation struct {
 
 // AMQContext is what the AMQ source learns about the project itself.
 type AMQContext struct {
-	Project string   `json:"project,omitempty"`
-	Peers   []string `json:"peers,omitempty"`
+	// BaseRoot names the base mailbox, whose empty session key separates it
+	// from a named session. The action route re-verifies its committed identity.
+	BaseRoot string   `json:"base_root,omitempty"`
+	Project  string   `json:"project,omitempty"`
+	Peers    []string `json:"peers,omitempty"`
 	// PeerRootsGone names configured peers whose base root directory does
 	// not exist: the source proves absence with its own stat, never by
 	// reading the peer's state.
