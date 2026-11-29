@@ -216,10 +216,18 @@
     var row = button.closest(".strip");
     var details = row && row.querySelector(".item-details");
     if (details) { details.open = true; }
-    var scope = row || button.closest(".cmd") || button.closest(".sheet");
+    // The Flow face and its sheet are two regions of one card, not two
+    // commands. The fallback reaches the matching text in that same sheet.
+    var card = button.closest(".card-sheet");
+    if (card) { card.open = true; }
+    var scope = card || row || button.closest(".cmd") || button.closest(".sheet");
     var field = scope && Array.prototype.slice.call(scope.querySelectorAll("textarea")).find(function (node) { return node.value === command; });
     button.classList.add("is-failed");
-    if (field) { field.focus(); field.select(); say("Copy unavailable. The command is selected for manual copying."); }
+    if (field) {
+      // Opening a sheet focuses Close on its toggle event. Select the
+      // command after that event, not before it takes the focus back.
+      window.setTimeout(function () { field.focus({preventScroll:true}); field.select(); say("Copy unavailable. The command is selected for manual copying."); }, 0);
+    }
     else { say("Copy unavailable. Open Details and select the command manually."); }
   }
   document.addEventListener("click", function (event) {

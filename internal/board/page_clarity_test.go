@@ -177,6 +177,9 @@ func TestPageClaritySurface(t *testing.T) {
 		`.pr .ci`,
 		`.secondary-nav:has(a[aria-current="page"])`,
 		`.station[class].is-stale`,
+		`var card = button.closest(".card-sheet");`,
+		`if (card) { card.open = true; }`,
+		`var scope = card || row || button.closest(".cmd") || button.closest(".sheet");`,
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(html), ""), strings.Join(strings.Fields(want), "")) {
 			t.Errorf("presentation rule missing: %s", want)
