@@ -22,7 +22,13 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // the line, and publishes the matching message_start as the acceptance
 // result. The wake sends no mail content on this path. Revision 8 adds the
 // optional session_file path in bridge.liveness (omitted when unavailable).
-export const BRIDGE_REVISION = 8;
+// Revision 9 allows a busy serving pi to claim and queue a wake doorbell via
+// pi's followUp delivery (at most one queued doorbell per generation) when the
+// wake request asks with bridge_revision >= 9.
+export const BRIDGE_REVISION = 9;
+// DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
+// asks the bridge to claim and queue a doorbell while pi is busy.
+const DOORBELL_BUSY_REVISION = 9;
 // GRANT_REVISION is the lowest request bridge_revision that may carry
 // granted: true.
 const GRANT_REVISION = 6;
@@ -175,11 +181,12 @@ type Bridge = {
 	// revisionNoticeShown limits the old-adapter notice to once per runtime.
 	revisionNoticeShown: boolean;
 	// doorbell is the state of the wake doorbell exchange: claimed holds each
-	// claimed attempt awaiting its matching message_start, done the attempts
-	// decided or seen expired, so a poll never re-examines them. turn is the
-	// accepted attempt whose model turn is running, mirrored to its turn
-	// attestation file the wake reads for the busy hold.
-	doorbell: { claimed: Map<string, number>; done: Set<string>; turn: string; agentEnded: boolean };
+	// claimed attempt awaiting its matching message_start, queued names the
+	// single queued-not-yet-started doorbell of this generation (at most one),
+	// done holds the attempts decided or seen expired so a poll never
+	// re-examines them, and turn is the accepted attempt whose model turn is
+	// running, mirrored to its turn attestation file the wake reads.
+	doorbell: { claimed: Map<string, number>; queued: { attempt: string; queuedAt: number } | null; done: Set<string>; turn: string; agentEnded: boolean };
 	ownerNotice: { shown: boolean };
 	displaced: (b: Bridge) => void;
 	// sessionId is pi's own session id; "" disables activity records.
@@ -660,6 +667,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// acceptance never arrived waits for the wake's deadline, and a new
 		// generation cannot service its predecessor's request.
 		if (bridge) {
+			bridge.doorbell.queued = null;
 			bridge.doorbell.claimed.clear();
 			// The same for a running attestation: this process may open a
 			// new session (a fresh generation), and the old turn is over.
@@ -718,7 +726,14 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 						dm.content === DOORBELL_LINE
 					) {
 						b.doorbell.claimed.delete(attempt);
+						if (b.doorbell.queued?.attempt === attempt) b.doorbell.queued = null;
 						b.doorbell.done.add(attempt);
+						// A followUp doorbell queued during an earlier doorbell turn
+						// starts inside the same agent loop before agent_end/agent_settled:
+						// close the earlier doorbell turn before opening this one.
+						if (b.doorbell.turn && b.doorbell.turn !== attempt) {
+							writeDoorbellTurn(b, b.doorbell.turn, "ended");
+						}
 						b.doorbell.turn = attempt;
 						b.doorbell.agentEnded = false;
 						writeDoorbellTurn(b, attempt, "running");
@@ -796,6 +811,13 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (b?.doorbell.turn) {
 			writeDoorbellTurn(b, b.doorbell.turn, "ended");
 			b.doorbell.turn = "";
+		}
+		if (b?.doorbell.queued && event.aborted && !b.ctx.hasPendingMessages()) {
+			const dropped = b.doorbell.queued.attempt;
+			b.doorbell.queued = null;
+			b.doorbell.claimed.delete(dropped);
+			b.doorbell.done.add(dropped);
+			publishDoorbellResult(b.dir, dropped, { accepted: false, reason: "pi aborted before starting the queued doorbell" });
 		}
 		const f = active();
 		// A settle before the request started belongs to other work. It is
@@ -954,7 +976,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		displaced,
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
-		doorbell: { claimed: new Map(), done: new Set(), turn: "", agentEnded: false },
+		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
 		turn: "",
 		turns: 0,
@@ -1089,6 +1111,16 @@ function scanSafely(pi: ExtensionAPI, b: Bridge): void {
 // acceptance waits for the wake's deadline, like any claim the bridge lost.
 function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 	const dir = path.join(b.dir, "doorbell");
+	// If a queued followUp doorbell was dropped (e.g. run aborted or settled
+	// idle with nothing pending past START_GRACE_MS), clear the slot and
+	// publish a failed result so the generation is not wedged.
+	if (b.doorbell.queued && !b.deliver && Date.now() - b.doorbell.queued.queuedAt > START_GRACE_MS && b.ctx.isIdle() && !b.ctx.hasPendingMessages()) {
+		const dropped = b.doorbell.queued.attempt;
+		b.doorbell.queued = null;
+		b.doorbell.claimed.delete(dropped);
+		b.doorbell.done.add(dropped);
+		publishDoorbellResult(b.dir, dropped, { accepted: false, reason: "pi is idle and never started the queued doorbell" });
+	}
 	let names: string[];
 	try {
 		names = fs.readdirSync(dir);
@@ -1097,10 +1129,10 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 	}
 	if (b.doorbell.done.size > DOORBELL_DONE_MAX) b.doorbell.done.clear();
 	for (const name of names.sort()) {
-		if (!name.endsWith(".json") || name.endsWith(".decision.json") || name.endsWith(".result.json") || name.endsWith(".cohort.json")) continue;
+		if (!name.endsWith(".json") || name.endsWith(".decision.json") || name.endsWith(".result.json") || name.endsWith(".cohort.json") || name.endsWith(".turn.json")) continue;
 		const attempt = name.slice(0, -5);
 		if (!DOORBELL_ATTEMPT.test(attempt) || b.doorbell.claimed.has(attempt) || b.doorbell.done.has(attempt)) continue;
-		let rec: { protocol?: unknown; op?: unknown; attempt?: unknown; generation?: unknown; pid?: unknown; deadline?: unknown };
+		let rec: { protocol?: unknown; op?: unknown; attempt?: unknown; generation?: unknown; pid?: unknown; deadline?: unknown; bridge_revision?: unknown };
 		try {
 			rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
 		} catch {
@@ -1120,23 +1152,37 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		}
 		const decision = readDoorbellDecision(dir, attempt);
 		if (decision) {
-			if (decision.decision === "claimed" && decision.generation === b.generation) {
-				b.doorbell.claimed.set(attempt, Date.now()); // claimed by an earlier poll of this runtime
+			if (decision.decision === "claimed" && decision.generation === b.generation && !exists(path.join(dir, `${attempt}.result.json`))) {
+				const now = Date.now();
+				b.doorbell.claimed.set(attempt, now); // claimed by an earlier poll of this runtime
+				if (!b.doorbell.queued) b.doorbell.queued = { attempt, queuedAt: now };
 			} else {
-				b.doorbell.done.add(attempt); // withdrawn, refused, or another generation's
+				b.doorbell.done.add(attempt); // withdrawn, refused, completed, or another generation's
 			}
 			continue;
 		}
-		// Busy refusal first: a busy pi gets nothing, and the refusal is
-		// final for the attempt.
-		const busy = busyReason(b);
-		if (busy) {
-			writeDoorbellDecision(b, attempt, { decision: "refused", reason: busy });
+		// Revision 9 wakes ask to claim and queue a doorbell via pi's followUp
+		// delivery even while pi is busy (at most one queued doorbell per
+		// generation). Older wakes omit bridge_revision >= 9 and keep the
+		// pre-revision-9 busy refusal so they never receive an unexpected busy
+		// claim.
+		const allowBusy = typeof rec.bridge_revision === "number" && rec.bridge_revision >= DOORBELL_BUSY_REVISION && !b.deliver;
+		if (!allowBusy) {
+			const busy = busyReason(b);
+			if (busy) {
+				writeDoorbellDecision(b, attempt, { decision: "refused", reason: busy });
+				b.doorbell.done.add(attempt);
+				continue;
+			}
+		} else if (b.doorbell.queued) {
+			writeDoorbellDecision(b, attempt, { decision: "refused", reason: "doorbell already queued" });
 			b.doorbell.done.add(attempt);
 			continue;
 		}
 		if (!writeDoorbellDecision(b, attempt, { decision: "claimed" })) continue; // the wake withdrew first
-		b.doorbell.claimed.set(attempt, Date.now());
+		const now = Date.now();
+		b.doorbell.claimed.set(attempt, now);
+		b.doorbell.queued = { attempt, queuedAt: now };
 		try {
 			pi.sendMessage(
 				{ customType: "amq-doorbell", content: DOORBELL_LINE, display: true, details: { attempt, generation: b.generation } },
@@ -1148,6 +1194,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 			// match it, and the bridge publishes a result that says so. The
 			// wake keeps its presented view; the reminder cadence covers a
 			// doorbell that did not start a turn.
+			if (b.doorbell.queued?.attempt === attempt) b.doorbell.queued = null;
 			b.doorbell.claimed.delete(attempt);
 			b.doorbell.done.add(attempt);
 			publishDoorbellResult(b.dir, attempt, { accepted: false, reason: `sendMessage: ${String(err)}` });
