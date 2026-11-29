@@ -277,8 +277,12 @@ type Conversation struct {
 
 // AMQContext is what the AMQ source learns about the project itself.
 type AMQContext struct {
-	Project       string         `json:"project,omitempty"`
-	Peers         []string       `json:"peers,omitempty"`
+	Project string   `json:"project,omitempty"`
+	Peers   []string `json:"peers,omitempty"`
+	// PeerRootsGone names configured peers whose base root directory does
+	// not exist: the source proves absence with its own stat, never by
+	// reading the peer's state.
+	PeerRootsGone []string       `json:"peer_roots_gone,omitempty"`
 	Sessions      []SessionInfo  `json:"sessions"`
 	Gates         []Gate         `json:"gates,omitempty"`
 	Conversations []Conversation `json:"conversations,omitempty"`

@@ -6,10 +6,23 @@ import (
 	"os"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// routeRefusal rewrites the peer-not-configured routing refusal with its one
+// remedy and the project's obligation expiry, under the not-found exit code:
+// the peer entry is a resource this project's .amqrc does not have. Every
+// other route error keeps its own shape.
+func routeRefusal(err error) error {
+	if pec, ok := route.PeerNotConfigured(err); ok {
+		return exitcode.NotFoundError("%s", pec.Message(thread.DefaultObligationMaxAge))
+	}
+	return err
+}
 
 type routeExplainResult struct {
 	SchemaVersion int  `json:"schema_version"`

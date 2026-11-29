@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -127,8 +128,12 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		res.AMQ.Project = env.Project
 		for p := range env.Peers {
 			res.AMQ.Peers = append(res.AMQ.Peers, p)
+			if info, err := os.Stat(env.Peers[p]); err != nil || !info.IsDir() {
+				res.AMQ.PeerRootsGone = append(res.AMQ.PeerRootsGone, p)
+			}
 		}
 		sort.Strings(res.AMQ.Peers)
+		sort.Strings(res.AMQ.PeerRootsGone)
 	}
 
 	if c.SessionErr != nil {

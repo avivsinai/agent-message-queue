@@ -2,6 +2,7 @@ package board
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
@@ -28,6 +29,53 @@ type Ask struct {
 	// question is the message of an open question to the owner handle; the
 	// record of which decisions the asks carry reads it.
 	question *Message
+}
+
+// UnreachableRequester is one requester project the board cannot answer:
+// the project is not a peer of this one (RootGone false), or its configured
+// base root directory is gone. Count is the open asks whose requester sits
+// in that project. Such an ask is never overdue; the fact shows once per
+// project on the Requests view and the Floor.
+type UnreachableRequester struct {
+	Project  string `json:"project"`
+	Count    int    `json:"count"`
+	RootGone bool   `json:"root_gone,omitempty"`
+}
+
+// unreachableRequesters groups a project's open asks by requester project
+// that this project cannot route to: the project is absent from the peers
+// map, or is a peer whose base root directory does not exist. Peers is the
+// configured peer set of this project; gone names its peers whose root is
+// missing.
+func unreachableRequesters(asks []Ask, peers map[string]bool, gone map[string]bool) []UnreachableRequester {
+	index := map[string]*UnreachableRequester{}
+	order := []string{}
+	for i := range asks {
+		project := asks[i].From.Project
+		if project == "" || peers[project] && !gone[project] {
+			continue
+		}
+		if _, ok := index[project]; !ok {
+			index[project] = &UnreachableRequester{Project: project, RootGone: gone[project]}
+			order = append(order, project)
+		}
+		index[project].Count++
+	}
+	slices.Sort(order)
+	out := make([]UnreachableRequester, 0, len(order))
+	for _, p := range order {
+		out = append(out, *index[p])
+	}
+	return out
+}
+
+// unreachableRequesterSentence is the one sentence both faces render: the
+// Requests view line and the Floor's coverage line.
+func unreachableRequesterSentence(u UnreachableRequester) string {
+	if u.RootGone {
+		return fmt.Sprintf("%s from %s cannot be answered: its queue root is gone.", pluralize(u.Count, "request"), u.Project)
+	}
+	return fmt.Sprintf("%s from %s cannot be answered: it is not a peer of this project.", pluralize(u.Count, "request"), u.Project)
 }
 
 // obligationMaxAge is the one parse of the mail-expiry setting: the ask

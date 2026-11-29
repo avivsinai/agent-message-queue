@@ -1538,6 +1538,13 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		}
 	}
 	sessionPaths, peers := amqRoutes(amqCtx)
+	gone := map[string]bool{}
+	if amqCtx != nil {
+		for _, p := range amqCtx.PeerRootsGone {
+			gone[p] = true
+		}
+	}
+	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, observed)
 	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
 	buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
