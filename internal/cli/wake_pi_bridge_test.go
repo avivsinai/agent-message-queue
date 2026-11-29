@@ -25,12 +25,13 @@ import (
 )
 
 type wakePiBridgeHarness struct {
-	t        *testing.T
-	root     string
-	now      time.Time
-	cfg      *wakeConfig
-	injected []string
-	proofErr error
+	t         *testing.T
+	root      string
+	now       time.Time
+	cfg       *wakeConfig
+	injected  []string
+	proofErr  error
+	ownerDead bool
 	// pending is one stable pending-file identity for the whole harness:
 	// a real inbox file keeps its identity between scans, and a fresh
 	// fabricated mtime per deliver would look like an in-place
@@ -39,8 +40,9 @@ type wakePiBridgeHarness struct {
 	live    *wakePiBridgeLiveness
 	// bridgeDecision is what the simulated bridge writes when respond()
 	// runs: "claimed", "refused", "garbage" (an unreadable decision file),
-	// or "" (no answer).
+	// or "" (no answer). bridgeReason overrides the refusal reason when set.
 	bridgeDecision string
+	bridgeReason   string
 }
 
 func newWakePiBridgeHarness(t *testing.T) *wakePiBridgeHarness {
@@ -56,12 +58,42 @@ func newWakePiBridgeHarness(t *testing.T) *wakePiBridgeHarness {
 		return 0, true, nil
 	})
 	stubRawInjectSleep(t)
+	const (
+		harnessOwnerStart = "4242.000000000"
+		harnessBootID     = "11111111-1111-1111-1111-111111111111"
+	)
 	h := &wakePiBridgeHarness{t: t, root: root, now: time.Unix(1_800_000_000, 0)}
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		if pid == 4242 {
+			if h.ownerDead {
+				return wakeProcessInfo{PID: pid, Running: false}
+			}
+			return wakeProcessInfo{
+				PID:        pid,
+				Running:    true,
+				StartToken: harnessOwnerStart,
+				BootID:     harnessBootID,
+				Executable: "amq",
+			}
+		}
+		return inspectWakeProcessPlatform(pid)
+	})
+	owner := &wakeOwner{PID: 4242, ProcessStart: harnessOwnerStart, BootID: harnessBootID}
+	writeWakeLockForTest(t, root, "codex", wakeLock{
+		PID:          4242,
+		TTY:          "/dev/ttys005",
+		Started:      h.now.UTC().Format(time.RFC3339),
+		ProcessStart: harnessOwnerStart,
+		BootID:       harnessBootID,
+		Executable:   "amq",
+		WakeMode:     wakeInjectModePaste,
+		Generation:   "pi-bridge-harness",
+	})
 	h.cfg = &wakeConfig{
 		me:             "codex",
 		root:           root,
 		session:        "s",
-		wakeOwner:      &wakeOwner{PID: 4242},
+		wakeOwner:      owner,
 		injectMode:     wakeInjectModePaste,
 		retryUntil:     wakeRetryUntilInjected,
 		settings:       wakeSettings{},
@@ -121,11 +153,15 @@ func (h *wakePiBridgeHarness) respond() {
 		}
 		return
 	}
+	reason := h.bridgeReason
+	if reason == "" {
+		reason = "pi is busy with other work"
+	}
 	payload, err := json.Marshal(wakePiBridgeDecision{
 		Protocol: wakePiBridgeProtocol,
 		Attempt:  attemptID,
 		Decision: h.bridgeDecision,
-		Reason:   "pi is busy with other work",
+		Reason:   reason,
 	})
 	if err != nil {
 		h.t.Fatal(err)
@@ -255,10 +291,10 @@ func (h *wakePiBridgeHarness) fullLineTyped() bool {
 	return len(got) == 2 && strings.Contains(got[0], coopWakeDoorbell)
 }
 
-// TestWakePiBridgeNoCapableBridgeTakesTodaysPath: no fresh live capable
-// record (absent, wrong surface, no doorbell capability) or an owner proof
-// failure leaves the delivery to the terminal exactly as before, and the
-// wake publishes nothing under doorbell/.
+// TestWakePiBridgeNoCapableBridgeTakesTodaysPath: with no bridge loaded
+// (absent, wrong surface, no doorbell capability) the terminal path runs and
+// publishes nothing under doorbell/. An owner proof failure while a capable
+// bridge heartbeat is present holds by R2 instead of typing.
 func TestWakePiBridgeNoCapableBridgeTakesTodaysPath(t *testing.T) {
 	for name, setup := range map[string]func(*wakePiBridgeHarness){
 		"absent": func(h *wakePiBridgeHarness) {},
@@ -268,7 +304,6 @@ func TestWakePiBridgeNoCapableBridgeTakesTodaysPath(t *testing.T) {
 		"no capability": func(h *wakePiBridgeHarness) {
 			h.live = &wakePiBridgeLiveness{PID: 4242, Generation: "gen-1", Surface: "tui"}
 		},
-		"owner proof": func(h *wakePiBridgeHarness) { h.capableBridge(); h.proofErr = os.ErrPermission },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newWakePiBridgeHarness(t)
@@ -283,6 +318,19 @@ func TestWakePiBridgeNoCapableBridgeTakesTodaysPath(t *testing.T) {
 			}
 		})
 	}
+	t.Run("owner proof holds by R2", func(t *testing.T) {
+		h := newWakePiBridgeHarness(t)
+		h.capableBridge()
+		h.proofErr = os.ErrPermission
+		h.deliverPending()
+		h.deliver()
+		if names := h.publishedRequests(); len(names) != 0 {
+			t.Fatalf("bridge requests published: %v", names)
+		}
+		if got := h.typedChunks(); len(got) != 0 {
+			t.Fatalf("owner proof failure typed into terminal: %q", got)
+		}
+	})
 }
 
 // TestWakePiBridgeClaimPresentsWithoutSubmitOnly: a claimed attempt types
@@ -330,64 +378,43 @@ func TestWakePiBridgeClaimPresentsWithoutSubmitOnly(t *testing.T) {
 	}
 }
 
-// TestWakePiBridgeBusyBoundHoldsAcrossTicksThenFallsBack is the live-row
-// regression: one ask per tick, so a busy seat types nothing while the
-// input_max_hold bound (measured from the cohort's first refusal) is open,
-// however many ticks it takes; past the bound the terminal path runs and
-// its first write is the full fixed line.
-func TestWakePiBridgeBusyBoundHoldsAcrossTicksThenFallsBack(t *testing.T) {
-	h := newWakePiBridgeHarness(t)
-	h.capableBridge()
-	h.cfg.settings.inputMaxHold = 15 * time.Second
-	h.bridgeDecision = "refused"
-	h.deliverPending()
-	h.deliver() // the publish ask; the refusal lands between ticks
-	h.respond()
-	for i := 0; i < 8; i++ {
+// TestWakePiBridgeBusyRefusalHoldsAcrossTicks (hgwz R1/R2): a live bridge
+// that refuses busy never falls back to terminal typing, even past
+// input_max_hold or with input_max_hold == 0.
+func TestWakePiBridgeBusyRefusalHoldsAcrossTicks(t *testing.T) {
+	for _, hold := range []time.Duration{15 * time.Second, 0} {
+		h := newWakePiBridgeHarness(t)
+		h.capableBridge()
+		h.cfg.settings.inputMaxHold = hold
+		h.bridgeDecision = "refused"
+		h.deliverPending()
 		h.deliver()
-		if got := h.typedChunks(); len(got) != 0 {
-			t.Fatalf("a busy hold typed at tick %d: %q", i, got)
-		}
 		h.respond()
-		h.advance(2 * time.Second)
-	}
-	// 16s after the first refusal the bound is over: the fallback runs.
-	h.deliver()
-	if !h.fullLineTyped() {
-		t.Fatal("the fallback did not write the full fixed line once the busy bound passed")
-	}
-}
-
-// TestWakePiBridgeZeroHoldFallsBackAtOnce: with input_max_hold 0 one busy
-// refusal is enough for the immediate terminal fallback.
-func TestWakePiBridgeZeroHoldFallsBackAtOnce(t *testing.T) {
-	h := newWakePiBridgeHarness(t)
-	h.capableBridge()
-	h.cfg.settings.inputMaxHold = 0
-	h.bridgeDecision = "refused"
-	h.deliverPending()
-	h.deliver()
-	h.respond()
-	h.deliver()
-
-	if !h.fullLineTyped() {
-		t.Fatal("a zero hold did not fall back at once")
+		for i := 0; i < 9; i++ {
+			h.deliver()
+			if got := h.typedChunks(); len(got) != 0 {
+				t.Fatalf("hold=%s: live bridge busy refusal typed at tick %d: %q", hold, i, got)
+			}
+			h.respond()
+			h.advance(2 * time.Second)
+		}
 	}
 }
 
-// TestWakePiBridgeDeadlineWithdrawsAndFallsBack: with no decision by the
-// request deadline, the wake's exclusive create of withdrawn succeeds, and
-// the terminal path types the full fixed line.
-func TestWakePiBridgeDeadlineWithdrawsAndFallsBack(t *testing.T) {
+// TestWakePiBridgeDeadlineWithdrawsAndHoldsWhileAliveThenFallsBackOnExit:
+// with no decision by the request deadline, the wake's exclusive create of
+// withdrawn settles the attempt. While pi is alive it holds (R2); if pi has
+// exited, the terminal path runs with the full fixed line (R3).
+func TestWakePiBridgeDeadlineWithdrawsAndHoldsWhileAliveThenFallsBackOnExit(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.capableBridge()
 	h.deliverPending()
 	h.deliver() // the publish ask
 	h.advance(3 * time.Second)
-	h.deliver() // the deadline tick: the withdrawn create is the authority
+	h.deliver() // deadline tick: withdrawn create wins, pi still alive -> hold (R2)
 
-	if !h.fullLineTyped() {
-		t.Fatal("fallback wrote something other than the full fixed line then the submit")
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("withdrawn ask typed while pi alive: %q", got)
 	}
 	dir := filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell")
 	entries, err := os.ReadDir(dir)
@@ -413,6 +440,20 @@ func TestWakePiBridgeDeadlineWithdrawsAndFallsBack(t *testing.T) {
 	}
 	if withdrawn == 0 {
 		t.Fatal("the wake did not withdraw its attempt")
+	}
+
+	// Once pi exits (replaced by a shell), a withdrawn ask authorizes the
+	// terminal path with the full fixed line.
+	h2 := newWakePiBridgeHarness(t)
+	h2.capableBridge()
+	h2.deliverPending()
+	h2.deliver()
+	h2.live = nil
+	h2.ownerDead = true
+	h2.advance(3 * time.Second)
+	h2.deliver()
+	if !h2.fullLineTyped() {
+		t.Fatalf("exited pi did not fall back with full fixed line: %q", h2.typedChunks())
 	}
 }
 
@@ -507,11 +548,11 @@ func TestWakePiBridgeClaimThenLaterReminderFallsBackWithFullLine(t *testing.T) {
 		t.Fatalf("the claim typed into the terminal: %q", got)
 	}
 
-	// Later reminder: the bridge is gone. The unresolved claim is not
-	// evidence of non-delivery, so this pass retires it and holds; the
-	// next pass finds no claim and no fresh bridge, and the terminal
-	// fallback owns the full line.
+	// Later reminder: pi exited and the bridge is gone. The unresolved claim
+	// is retired first; the next pass sees pi exited and uses the terminal
+	// path with the full fixed line (never submit-only).
 	h.live = nil
+	h.ownerDead = true
 	h.bridgeDecision = ""
 	h.advance(10*time.Minute + 5*time.Second)
 	h.deliver()
@@ -972,10 +1013,11 @@ func TestWakePiBridgeClaimedAskHoldsThroughASlowTurn(t *testing.T) {
 	unanswered := strings.TrimSuffix(asks[0], ".json")
 	ledger := h.ledgerLog()
 	h.cfg.settings.inputMaxHold = 6 * time.Second
-	// The 03wb review observed a new diagnostic on every withdrawal and
-	// no attention notice even after the busy bound.
-	const holdLine = "pi turn running; doorbell held, nothing typed"
-	for i, want := range []struct{ hold, attention int }{{1, 0}, {0, 1}, {0, 0}} {
+	// R2: the first withdrawal logs the hold once and presents one attention
+	// notice on the shared heldNotice ladder; repeated withdrawals inside the
+	// 30s attention period emit neither duplicate hold logs nor duplicate notices.
+	const holdLine = "pi bridge uncertain; doorbell held, nothing typed"
+	for i, want := range []struct{ hold, attention int }{{1, 1}, {0, 0}, {0, 0}} {
 		if i > 0 {
 			h.advance(3 * time.Second)
 			h.deliver() // publish another ask for the same held turn
@@ -1027,7 +1069,10 @@ func TestWakePiBridgeClaimedAskHoldsThroughASlowTurn(t *testing.T) {
 // work, with the message still unread — follows the configured
 // input_max_hold and the terminal fallback runs, exactly as without any
 // acceptance.
-func TestWakePiBridgeEndedTurnFollowsTheRatifiedBusyBound(t *testing.T) {
+// TestWakePiBridgeEndedTurnStillNeverTypesIntoLiveBridge (hgwz R1/R2): once
+// pi attests the doorbell's turn ended, a later busy refusal on a live bridge
+// still holds via R2 and never falls back to terminal typing.
+func TestWakePiBridgeEndedTurnStillNeverTypesIntoLiveBridge(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.capableBridge()
 	h.cfg.settings.inputMaxHold = 15 * time.Second
@@ -1040,31 +1085,22 @@ func TestWakePiBridgeEndedTurnFollowsTheRatifiedBusyBound(t *testing.T) {
 	h.writeBridgeTurn(attemptA, "running")
 	h.deliver() // rows recorded, cadence advanced
 
-	// The doorbell's turn ends without draining; pi then starts unrelated
-	// work and refuses every re-ask.
+	// The doorbell's turn ends without draining; pi starts unrelated work and
+	// refuses every re-ask. Even past input_max_hold, nothing is typed.
 	h.writeBridgeTurn(attemptA, "ended")
 	h.bridgeDecision = "refused"
 	h.advance(5 * time.Second)
-	h.deliver() // the ladder's base: publish B
-	if got := len(h.publishedRequests()); got != 1 {
-		t.Fatalf("asks on disk %v, want the ladder-paced re-ask", got)
-	}
-	h.respond() // pi refuses: unrelated work
+	h.deliver()
+	h.respond()
 	h.advance(2 * time.Second)
-	h.deliver() // the attestation says ended: the busy clock starts
+	h.deliver()
+	h.advance(20 * time.Second)
+	h.deliver()
+	h.respond()
+	h.advance(2 * time.Second)
+	h.deliver()
 	if got := h.typedChunks(); len(got) != 0 {
-		t.Fatalf("the busy bound typed early: %q", got)
-	}
-
-	// The full input_max_hold passes: the next refusal reconciles past the
-	// bound and the ratified fallback owns the doorbell.
-	h.advance(15 * time.Second)
-	h.deliver() // the bound is over; the wake asks once more
-	h.respond() // pi still refuses
-	h.advance(2 * time.Second)
-	h.deliver() // the refusal reconciles past the expired bound
-	if !h.fullLineTyped() {
-		t.Fatalf("the ended turn did not release the busy bound: %q", h.typedChunks())
+		t.Fatalf("ended turn + busy live bridge typed into terminal: %q", got)
 	}
 }
 
@@ -1108,10 +1144,10 @@ func TestWakePiBridgeTurnFileRetirement(t *testing.T) {
 	}
 }
 
-// TestWakePiBridgeForeignTurnRecordDoesNotHold: a running attestation that
-// names another pi process — a replacement after a crash — is not evidence
-// for this process's busy hold; the ratified busy bound owns the refusal.
-func TestWakePiBridgeForeignTurnRecordDoesNotHold(t *testing.T) {
+// TestWakePiBridgeForeignTurnRecordDoesNotHoldRunningTurn: a running
+// attestation that names an older generation is ignored by piBridgeTurnHoldsBusy,
+// while the replacement live bridge still holds by R2 instead of typing.
+func TestWakePiBridgeForeignTurnRecordDoesNotHoldRunningTurn(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.capableBridge()
 	h.bridgeDecision = "claimed"
@@ -1123,23 +1159,28 @@ func TestWakePiBridgeForeignTurnRecordDoesNotHold(t *testing.T) {
 	h.writeBridgeTurn(attemptA, "running")
 	h.deliver() // rows recorded, cadence advanced
 
-	// pi crashes; a replacement generation serves the same seat and refuses.
+	// A replacement generation serves the same seat and refuses busy: the
+	// old generation's turn record does not match, so it enters R2 hold (not
+	// silent running-turn hold), and still types nothing into the live bridge.
 	h.live.Generation = "gen-2"
 	h.bridgeDecision = "refused"
 	h.advance(5 * time.Second)
-	h.deliver() // the ladder's base: publish B
-	h.respond() // the replacement refuses
+	h.deliver() // publish B
+	h.respond() // replacement refuses
 	h.advance(2 * time.Second)
-	h.deliver() // the attestation names gen-1: no hold, the bound owns it
-	if !h.fullLineTyped() {
-		t.Fatalf("a foreign-generation running record held the busy bound: %q", h.typedChunks())
+	h.deliver()
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("replacement live bridge typed into terminal: %q", got)
+	}
+	if !h.cfg.piBridgeHoldActive {
+		t.Fatal("expected R2 hold active when foreign-generation turn attestation no longer matches")
 	}
 }
 
 // TestWakePiBridgeStaleLivenessReleasesTheClaim: a claim whose bridge goes
-// away holds through the heartbeat's noise, then releases to the terminal
-// fallback with the full line, and the dead claim's files are retired so
-// later mail can ask again.
+// away holds through heartbeat noise, then retires the dead claim group. While
+// pi is alive it stays in an R2 hold; once pi exits, the terminal path owns
+// the full fixed line.
 func TestWakePiBridgeStaleLivenessReleasesTheClaim(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.capableBridge()
@@ -1150,27 +1191,35 @@ func TestWakePiBridgeStaleLivenessReleasesTheClaim(t *testing.T) {
 	h.deliver() // presented
 
 	h.advance(5 * time.Second) // the ladder's base: the held claim is read again
-	h.live = nil
+	h.live = &wakePiBridgeLiveness{PID: 4242, Generation: "gen-1", Surface: "tui", Doorbell: true, State: piBridgeLivenessStale, Age: 6 * time.Second}
 	h.deliver() // one stale read is heartbeat noise: hold
 	if got := h.typedChunks(); len(got) != 0 {
 		t.Fatalf("a single stale heartbeat typed the terminal: %q", got)
 	}
 
 	h.advance(11 * time.Second)
-	h.deliver() // the staleness persisted: the claim retires, the cadence owns the reminder
+	h.live.Age = 17 * time.Second
+	h.deliver() // staleness persisted: dead claim retires, stays held while pi alive
 	if got := h.typedChunks(); len(got) != 0 {
-		t.Fatalf("the retired claim typed into the terminal: %q", got)
+		t.Fatalf("the retired claim typed into the terminal while pi alive: %q", got)
 	}
 	if got := h.doorbellDirFileCount(); got != 0 {
 		t.Fatalf("the dead claim's group was not retired: %d files remain", got)
 	}
 
-	// The next pass issues a fresh ask and the bridge stays gone; once the
-	// ask's own deadline passes unanswered, the terminal fallback owns the
-	// doorbell again.
+	// Next pass with pi still alive: still held by R2 (zero terminal writes).
 	h.advance(11 * time.Second)
+	h.live.Age = 28 * time.Second
+	h.deliver()
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("stale bridge with live pi typed into terminal: %q", got)
+	}
+
+	// Once pi exits, the next pass uses the terminal path with the full line.
+	h.ownerDead = true
+	h.advance(5 * time.Second)
 	h.deliver()
 	if !h.fullLineTyped() {
-		t.Fatalf("the terminal fallback did not own the full line: %q", h.typedChunks())
+		t.Fatalf("exited pi did not fall back with full line: %q", h.typedChunks())
 	}
 }

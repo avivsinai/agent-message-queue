@@ -53,7 +53,7 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 		t.Errorf("a record is not a waiting item, got %d", len(m.Inbox.Items))
 	}
 	var text strings.Builder
-	if err := WriteText(&text, m); err != nil {
+	if err := WriteViewText(&text, m, "inbox"); err != nil {
 		t.Fatal(err)
 	}
 	out := text.String()
@@ -61,6 +61,13 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("text lacks %q:\n%s", want, out)
 		}
+	}
+	text.Reset()
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if out := text.String(); !strings.Contains(out, "Decided without you · 1 in the last") || strings.Contains(out, "amq reply") {
+		t.Errorf("overview should count decisions and leave commands in the Inbox view:\n%s", out)
 	}
 }
 
@@ -146,7 +153,7 @@ func TestInboxDecidedRowShowsOwnerReplyInsteadOfOverrule(t *testing.T) {
 		t.Fatalf("a replied record still offers overrule: %+v", rec.Overrule)
 	}
 	var text strings.Builder
-	if err := WriteText(&text, m); err != nil {
+	if err := WriteViewText(&text, m, "inbox"); err != nil {
 		t.Fatal(err)
 	}
 	out := text.String()
@@ -183,7 +190,7 @@ func TestInboxDecidedRowNamesWhyNoOverrule(t *testing.T) {
 		t.Fatalf("no_overrule = %q, want the route's reason", rec.NoOverrule)
 	}
 	var text strings.Builder
-	if err := WriteText(&text, m); err != nil {
+	if err := WriteViewText(&text, m, "inbox"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(text.String(), "no overrule command: "+rec.NoOverrule) {
@@ -279,7 +286,7 @@ func TestInboxNotValidDecisionKeepsItemWithoutOptions(t *testing.T) {
 		t.Fatalf("no answer = %q, want the not-valid line", it.NoAnswer)
 	}
 	var text strings.Builder
-	if err := WriteText(&text, m); err != nil {
+	if err := WriteViewText(&text, m, "inbox"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(text.String(), "not valid") || !strings.Contains(text.String(), "Answer in the thread") {
@@ -304,7 +311,7 @@ func TestNotValidSentenceIsOneLineOnBothFaces(t *testing.T) {
 		t.Fatalf("no answer = %q, want the one sentence %q", it.NoAnswer, want)
 	}
 	var text strings.Builder
-	if err := WriteText(&text, m); err != nil {
+	if err := WriteViewText(&text, m, "inbox"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(text.String(), want) {

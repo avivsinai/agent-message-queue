@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+)
+
+// serveSnapshot retains decoded facts and a model while their generation,
+// clock bucket and configuration hold. Requests alone evaluate this cache;
+// each new 60-second bucket projects the retained facts at the current time.
+type serveSnapshot struct {
+	store *board.Store
+	now   func() time.Time
+
+	mu         sync.Mutex
+	generation uint64
+	bucket     int64
+	cfg        board.Config
+	state      board.Snapshot
+	model      board.Model
+}
+
+func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig, bool) board.Model {
+	return func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+		cache.now = now
+		return cache.load(ctx, cfg, logf, stop)
+	}
+}
+
+// ready probes the publication even when a read occurs in the cached bucket.
+// A failed probe cannot establish that retained bytes are current.
+func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation uint64, bucket int64) bool {
+	current, err := c.store.PublishedGeneration(ctx)
+	if err != nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at := c.now()
+	return current == generation && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && cfg == c.cfg
+}
+
+func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
+	at := c.now()
+	bucket := at.Unix() / int64(board.ServeEvery/time.Second)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	generation, probeErr := c.store.PublishedGeneration(ctx)
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg {
+		return c.model
+	}
+	state, err := c.state, error(nil)
+	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
+		state, err = c.store.ReadContext(ctx)
+	}
+	if err != nil {
+		state = c.state
+		if probeErr != nil {
+			err = errors.Join(probeErr, err)
+		}
+		logf("snapshot not reloaded: %v", err)
+		if errors.Is(err, board.ErrProjectChanged) {
+			stop()
+		}
+	} else if probeErr != nil {
+		logf("snapshot generation not probed: %v", probeErr)
+		if errors.Is(probeErr, board.ErrProjectChanged) {
+			stop()
+		}
+	}
+	model := state.Project(cfg.Board, at, version)
+	if err != nil {
+		// A degraded answer is not a cached generation. The probe must not
+		// retain its error bytes once the publication recovers; force the
+		// next request to reload instead of serving the degraded page.
+		c.generation = 0
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
+	} else {
+		c.state, c.cfg = state, cfg.Board
+		if probeErr == nil {
+			c.generation, c.bucket, c.model = generation, bucket, model
+		}
+	}
+	return model
+}

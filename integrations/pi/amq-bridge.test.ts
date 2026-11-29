@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, registerAmqBridge } from "./amq-bridge.ts";
+
+mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
+	assert.equal(command, "amq");
+	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
+	return JSON.stringify("12345.000000000");
+});
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -1090,7 +1097,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 8);
+		assert.equal(live.bridge_revision, 9);
 		assert.equal("session_file" in live, false);
 
 		h.publish(REF, "remote task", h.generation(), { bridge_revision: 3, origin: { carrier: "link", name: "example" } });
@@ -2140,17 +2147,99 @@ test("an accepted doorbell attests its turn running until the turn ends", async 
 	}
 });
 
-test("a busy seat refuses the doorbell before dispatch and sends nothing", async () => {
+test("a busy seat refuses an older wake's doorbell (no revision 9) before dispatch and sends nothing", async () => {
 	const h = harness();
 	await h.start();
 	try {
 		h.state.idle = false;
 		doorbell(h, "attempt-2");
-		await h.waitFor(() => doorbellDecision(h, "attempt-1") !== null);
+		await h.waitFor(() => doorbellDecision(h, "attempt-2") !== null);
 		assert.equal(doorbellDecision(h, "attempt-2")?.decision, "refused");
 		assert.ok(String(doorbellDecision(h, "attempt-2")?.reason).length > 0);
 		assert.deepEqual(h.customSent, []);
 		assert.deepEqual(h.sent, []);
+	} finally {
+		await h.done();
+	}
+});
+
+// hgwz (R1, revision 9): a busy pi claims a revision-9 doorbell and queues it
+// with pi's own followUp API without typing; at most one queued doorbell per
+// generation until its message_start fires or the queued turn aborts/drops.
+test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generation", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		h.state.idle = false;
+		doorbell(h, "attempt-busy-1", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "attempt-busy-1") !== null);
+		assert.equal(doorbellDecision(h, "attempt-busy-1")?.decision, "claimed");
+		assert.equal(h.customSent.length, 1);
+		assert.deepEqual(h.customSent[0].content, {
+			customType: "amq-doorbell",
+			content: DOORBELL_LINE,
+			display: true,
+			details: { attempt: "attempt-busy-1", generation: h.generation() },
+		});
+		assert.deepEqual(h.customSent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+		assert.deepEqual(h.sent, []);
+
+		// A second cohort while the first doorbell is still queued and not
+		// started adds nothing: refused as already queued, zero second sendMessage.
+		doorbell(h, "attempt-busy-2", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "attempt-busy-2") !== null);
+		assert.equal(doorbellDecision(h, "attempt-busy-2")?.decision, "refused");
+		assert.match(String(doorbellDecision(h, "attempt-busy-2")?.reason), /queued/i);
+		assert.equal(h.customSent.length, 1);
+
+		// Acceptance arrives when pi starts the queued custom message; turn
+		// attestation begins running and the queued slot clears.
+		await h.emit("message_start", doorbellMessageStart("attempt-busy-1", h.generation()));
+		const res1 = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-busy-1.result.json"), "utf8"));
+		assert.equal(res1.accepted, true);
+		const turn1 = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-busy-1.turn.json"), "utf8"));
+		assert.equal(turn1.phase, "running");
+
+		// Now that attempt-busy-1 has started (still busy in its turn), a new
+		// cohort can queue one follow-up doorbell; when its message_start fires
+		// before agent_end, the earlier doorbell turn closes "ended".
+		doorbell(h, "attempt-busy-3", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "attempt-busy-3") !== null);
+		assert.equal(doorbellDecision(h, "attempt-busy-3")?.decision, "claimed");
+		assert.equal(h.customSent.length, 2);
+		await h.emit("message_start", doorbellMessageStart("attempt-busy-3", h.generation()));
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-busy-1.turn.json"), "utf8")).phase, "ended");
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-busy-3.turn.json"), "utf8")).phase, "running");
+	} finally {
+		await h.done();
+	}
+});
+
+// hgwz (R1, revision 9): if a queued doorbell's run aborts with nothing
+// pending before message_start, the queued slot clears and publishes a failed
+// result so the generation is not wedged.
+test("hgwz: an aborted run clears a queued doorbell that never started", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		h.state.idle = false;
+		doorbell(h, "attempt-abort-1", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "attempt-abort-1") !== null);
+		assert.equal(doorbellDecision(h, "attempt-abort-1")?.decision, "claimed");
+		assert.equal(h.customSent.length, 1);
+
+		h.state.idle = true;
+		h.state.pending = false;
+		await h.emit("agent_settled", { aborted: true });
+		const res = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-abort-1.result.json"), "utf8"));
+		assert.equal(res.accepted, false);
+
+		// A fresh ask can now be claimed and queued.
+		h.state.idle = false;
+		doorbell(h, "attempt-abort-2", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "attempt-abort-2") !== null);
+		assert.equal(doorbellDecision(h, "attempt-abort-2")?.decision, "claimed");
+		assert.equal(h.customSent.length, 2);
 	} finally {
 		await h.done();
 	}
@@ -2241,7 +2330,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 8);
+		assert.equal(live.bridge_revision, 9);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";

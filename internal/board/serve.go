@@ -12,13 +12,27 @@ import (
 	"time"
 )
 
-// ServeEvery is how often a live view rebuilds the model from the published
-// snapshot. A view reads no source; `amq-board sync --watch` acquires them.
+// ServeEvery is the clock bucket of a live view: requests inside one bucket
+// serve the retained page, and the first request of a later bucket rebuilds
+// clock-bound values from the published facts. A view reads no source;
+// `amq-board sync --watch` acquires them.
 const ServeEvery = 60 * time.Second
 
 // ManualEvery is the least time between two forced refreshes: a press of
 // refresh within it of the last forced one is coalesced into that one.
 const ManualEvery = 60 * time.Second
+
+// buildKey identifies what the retained bytes depend on: the published
+// facts, the configuration, and the minute bucket that ages clock-bound
+// values. An unchanged key means a request reuses the bytes as they are.
+// Force is not part of it: a press of refresh always re-encodes, because
+// only a forced run re-reads the configuration into a forced model. The
+// clock bucket moves within a minute of facts, as ServeEvery names it.
+type buildKey struct {
+	generation uint64
+	bucket     int64
+	config     Config
+}
 
 // Live is the state of `amq-board serve`: the last built model, its JSON and
 // page bytes, and the configuration it was built from. At most one refresh
@@ -37,8 +51,12 @@ type Live struct {
 	// published snapshot here and reads no source. force is true for a
 	// press of refresh.
 	Build func(ctx context.Context, cfg FileConfig, force bool) Model
-	Now   func() time.Time
-	Logf  func(format string, args ...any)
+	// ReadyBytes probes whether retained page/model/pane bytes still match
+	// the current publication, configuration and clock bucket. Nil preserves
+	// explicit Refresh behavior.
+	ReadyBytes func(ctx context.Context, cfg Config, generation uint64, bucket int64) bool
+	Now        func() time.Time
+	Logf       func(format string, args ...any)
 	// Ctx is the life of the view. A refresh that a press starts runs under
 	// it, so its reads end when the view ends.
 	Ctx context.Context
@@ -51,6 +69,9 @@ type Live struct {
 	modelJSON []byte
 	paneJSON  []byte
 	page      []byte
+	key       buildKey
+	haveKey   bool
+	onRequest bool
 
 	// Touched only by the one running refresh.
 	started  bool
@@ -95,19 +116,10 @@ func (l *Live) Wait() {
 	l.active.Wait()
 }
 
-// Loop refreshes every interval until ctx ends. A tick that finds a refresh
-// running is skipped, not queued.
-func (l *Live) Loop(ctx context.Context, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			l.Refresh(ctx, false)
-		}
-	}
+// Loop waits for requests. ReadRequests enables a build on each read route;
+// an idle server has no ticker and does no work.
+func (l *Live) Loop(ctx context.Context, _ time.Duration) {
+	<-ctx.Done()
 }
 
 func (l *Live) begin(force bool) bool {
@@ -124,6 +136,33 @@ func (l *Live) begin(force bool) bool {
 	return true
 }
 
+// ReadRequests makes each read of the page, model or pane probe the build
+// before it is served, through the same single-refresh gate as a press.
+// ReadyBytes probes the published generation on every request and serves the
+// retained bytes only while the generation, minute bucket and configuration
+// match. A request after a new generation or in a new bucket rebuilds once,
+// and concurrent readers join that one build. Hand-built Live values without
+// it keep explicit Refresh behavior.
+func (l *Live) ReadRequests() {
+	l.mu.Lock()
+	l.onRequest = true
+	l.mu.Unlock()
+}
+
+// beforeRead rebuilds for a request when ReadRequests is on. It runs before
+// any route's readiness checks, so no byte of a stale page can be served.
+func (l *Live) beforeRead() {
+	l.mu.Lock()
+	drive := l.onRequest
+	l.mu.Unlock()
+	if !drive {
+		return
+	}
+	if !l.Refresh(l.Ctx, false) {
+		l.Wait()
+	}
+}
+
 func (l *Live) run(ctx context.Context, force bool) {
 	defer func() {
 		l.mu.Lock()
@@ -132,7 +171,16 @@ func (l *Live) run(ctx context.Context, force bool) {
 		l.active.Done()
 	}()
 	start := time.Now()
-	m := l.Build(ctx, l.ReloadConfig(), force)
+	cfg := l.ReloadConfig()
+	if !force && l.onRequest && l.ReadyBytes != nil {
+		l.mu.Lock()
+		key := l.key
+		l.mu.Unlock()
+		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) {
+			return
+		}
+	}
+	m := l.Build(ctx, cfg, force)
 	if ctx.Err() != nil {
 		// The view is ending; a model of cancelled reads is not kept.
 		return
@@ -157,6 +205,8 @@ func (l *Live) run(ctx context.Context, force bool) {
 	}
 	l.mu.Lock()
 	l.model, l.modelJSON, l.paneJSON, l.page = m, data, paneData, page.Bytes()
+	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), config: cfg.Board}
+	l.haveKey = true
 	l.mu.Unlock()
 	how := "refresh"
 	if force {
@@ -213,7 +263,8 @@ func set(xs []string) map[string]bool {
 // /<token>/refresh (a press of refresh), and POST /<token>/actions. A
 // path without the exact token is 404, a Host other than host (the address
 // the view listens on) is refused against DNS rebinding. Only an authenticated
-// action rechecks the original question and can send an answer.
+// action rechecks the original question and can send an answer. With
+// ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -236,6 +287,10 @@ func (l *Live) Handler(token, host string) http.Handler {
 		if r.Method != http.MethodGet {
 			h.Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		l.beforeRead()
+		if r.Context().Err() != nil {
 			return
 		}
 		if !slash {

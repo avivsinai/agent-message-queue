@@ -8,6 +8,23 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.180.0](https://github.com/avivsinai/agent-message-queue/compare/v0.179.0...v0.180.0) (2026-11-29)
+
+
+### Features
+
+* **board:** fit the default fleet view to the terminal ([#1716](https://github.com/avivsinai/agent-message-queue/issues/1716)) ([c722f49](https://github.com/avivsinai/agent-message-queue/commit/c722f49f062910ba198529e39531ba0ff571939a))
+* **board:** overrule a recorded decision from the live page ([#1715](https://github.com/avivsinai/agent-message-queue/issues/1715)) ([1b1d384](https://github.com/avivsinai/agent-message-queue/commit/1b1d384491eb44dbbdf9b682351d374bd2aa8594))
+* **board:** record read evidence for recent answers ([#1713](https://github.com/avivsinai/agent-message-queue/issues/1713)) ([382f67c](https://github.com/avivsinai/agent-message-queue/commit/382f67c65292b3041e0d6bde84f7c5202d537251))
+
+
+### Bug Fixes
+
+* **board:** a read never waits on the snapshot writer; a running board is cheap ([#1719](https://github.com/avivsinai/agent-message-queue/issues/1719)) ([d98ef70](https://github.com/avivsinai/agent-message-queue/commit/d98ef708d85f985ca313a7d76e35025d65001ca1))
+* **board:** owner mail and commands behave across project configurations ([#1714](https://github.com/avivsinai/agent-message-queue/issues/1714)) ([3c727af](https://github.com/avivsinai/agent-message-queue/commit/3c727af8218ad309682a2abbbeb2da3e1b2dfbe7))
+* **route:** a request from a project nobody can reach says so ([#1709](https://github.com/avivsinai/agent-message-queue/issues/1709)) ([64569e2](https://github.com/avivsinai/agent-message-queue/commit/64569e2feb6e7c758d0e73f1cd76e6039d685884))
+* **wake:** deliver Pi doorbells through the live bridge ([#1722](https://github.com/avivsinai/agent-message-queue/issues/1722)) ([93d595e](https://github.com/avivsinai/agent-message-queue/commit/93d595ea4edc5cd08ebeb0263e8b6396dbf868bd))
+
 ## [0.179.0](https://github.com/avivsinai/agent-message-queue/compare/v0.178.0...v0.179.0) (2026-11-29)
 
 
