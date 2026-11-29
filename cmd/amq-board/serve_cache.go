@@ -21,6 +21,7 @@ type serveSnapshot struct {
 	bucket     int64
 	cfg        board.Config
 	state      board.Snapshot
+	memo       *board.RequestMemo
 	model      board.Model
 }
 
@@ -57,7 +58,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
 		state, err = c.store.ReadContext(ctx)
 		if err == nil {
-			state.EnsureRequestMemo()
+			c.memo = board.NewRequestMemo()
 		}
 	}
 	if err != nil {
@@ -75,7 +76,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			stop()
 		}
 	}
-	model := state.ProjectFresh(cfg.Board, at, version, c.store.Freshness())
+	model := state.ProjectFreshCached(cfg.Board, at, version, c.store.Freshness(), c.memo)
 	if err != nil {
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the
