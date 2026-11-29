@@ -98,6 +98,9 @@ func needsYou(m Model) ownerAttention {
 			break
 		}
 		line := cleanTitle(it.Title)
+		if it.Door != "" {
+			line = "[One-way door] " + line
+		}
 		if it.Blocking {
 			line = "[blocking] " + line
 		}
@@ -149,6 +152,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		line := cleanTitle(it.Title)
+		if it.Door != "" {
+			line = "[One-way door] " + line
+		}
 		if it.Blocking {
 			line = "[blocking] " + line
 		}
@@ -183,6 +189,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 				text += ": " + clean(o.Summary)
 			}
 			fmt.Fprintf(b, "    %s\n", text)
+			if o.Label == it.Recommended && it.Why != "" {
+				fmt.Fprintf(b, "    Why recommended: %s\n", clean(it.Why))
+			}
 		}
 		if it.IfLater != "" {
 			fmt.Fprintf(b, "    if later: %s\n", clean(it.IfLater))
@@ -202,13 +211,75 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			answered = true
 		}
 		if it.NoAnswer != "" {
-			fmt.Fprintf(b, "    no answer command: %s\n", clean(it.NoAnswer))
+			fmt.Fprintf(b, "    %s\n", clean(it.NoAnswer))
 		}
 		if !answered && it.Read != nil {
 			fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
 		}
 	}
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
+	if len(inbox.Answered) > 0 {
+		fmt.Fprintf(b, "\nAnswered · last 12h\n")
+		for _, it := range inbox.Answered {
+			fmt.Fprintf(b, "  %s · answered %s: %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339), clean(it.Answer))
+			if it.ReadBy != "" {
+				fmt.Fprintf(b, "    read by %s at %s\n", clean(it.ReadBy), it.ReadAt.Format(time.RFC3339))
+			} else {
+				fmt.Fprintf(b, "    delivered, not read yet\n")
+			}
+			if it.Read != nil {
+				fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
+			}
+		}
+	}
+	if len(inbox.Decided) > 0 {
+		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
+		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+		for _, rec := range shownDecided {
+			line := cleanTitle(rec.Title)
+			if rec.From != "" {
+				line = fmt.Sprintf("%s chose \"%s\"", clean(rec.From), clean(rec.Decided))
+				if line2 := cleanTitle(rec.Title); line2 != "" {
+					line = line2 + " · " + line
+				}
+			}
+			if !rec.Since.IsZero() {
+				line += " · " + age(now.Sub(rec.Since))
+			}
+			fmt.Fprintf(b, "  %s\n", line)
+			if len(rec.NotTaken) > 0 {
+				quoted := make([]string, len(rec.NotTaken))
+				for i, o := range rec.NotTaken {
+					quoted[i] = fmt.Sprintf("%q", clean(o))
+				}
+				fmt.Fprintf(b, "    Not chosen: %s.\n", strings.Join(quoted, ", "))
+			}
+			if rec.Undo != "" {
+				fmt.Fprintf(b, "    To undo: %s\n", clean(rec.Undo))
+			}
+			if rec.TaskRef != "" {
+				fmt.Fprintf(b, "    Task: %s\n", clean(rec.TaskRef))
+			}
+			if rec.Replied != "" {
+				fmt.Fprintf(b, "    You replied%s: %s\n", repliedAge(rec.RepliedAge), clean(rec.Replied))
+			}
+			for _, a := range rec.Overrule {
+				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+			}
+			if rec.Replied == "" && rec.NoOverrule != "" {
+				fmt.Fprintf(b, "    no overrule command: %s\n", clean(rec.NoOverrule))
+			}
+			if rec.Read != nil {
+				fmt.Fprintf(b, "    read: %s\n", rec.Read.Command)
+			}
+		}
+		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
+			fmt.Fprintf(b, "  %d more: amq-board --json\n", n)
+		}
+	}
+	if len(inbox.Decided) > 0 && len(inbox.Mail) > 0 {
+		fmt.Fprintln(b)
+	}
 	for _, mail := range inbox.Mail {
 		line := fmt.Sprintf("mail: %s %d unread, oldest %s", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
 		if mail.Read != nil {
@@ -239,7 +310,11 @@ func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
 		count := attention.columnCount(c)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
-	fmt.Fprintf(b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), m.GeneratedAt.Format(time.RFC3339))
+	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
+	if health := HealthLine(m, m.GeneratedAt); health != "" {
+		header += " · " + health
+	}
+	fmt.Fprintf(b, "%s · generated %s\n", header, m.GeneratedAt.Format(time.RFC3339))
 }
 
 func writeSourceLine(b *strings.Builder, m Model) {
@@ -482,6 +557,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 // harness, why, current work, inbox, self-report, and limit; then the
 // dormant mailboxes.
 func writeFloor(b *strings.Builder, m Model, now time.Time) {
+	var problemsNote string
 	if m.Stations == nil {
 		return
 	}
@@ -490,6 +566,17 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	for _, u := range m.UnreachableRequesters {
+		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
+	}
+	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
+		b.WriteString("  problems:\n")
+		for _, p := range problems {
+			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
+		}
+	} else if problemsNote != "" {
+		b.WriteString("  " + problemsNote + "\n")
+	}
 	cards := m.FlowCards()
 	session := ""
 	for _, st := range m.Stations {
@@ -665,6 +752,9 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	fmt.Fprintf(b, "  %s\n", requestHeadline(m.Inbox, "in the Inbox"))
 	for _, note := range requestBookkeeping(v) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
+	}
+	for _, u := range m.UnreachableRequesters {
+		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
 	for _, g := range v.RecentGroups() {
@@ -1010,6 +1100,37 @@ func Sentence(text string) string {
 		return cut[:i] + "…"
 	}
 	return cut + "…"
+}
+
+// repliedAge suffixes a reply age the way the text view prints it: the
+// words age() gives, prefixed with a space (" 24 h ago").
+func repliedAge(age string) string {
+	if age == "" {
+		return ""
+	}
+	return " " + age + " ago"
+}
+
+// windowForPeople writes a configured window the way a person reads it:
+// under an hour in minutes, whole hours in hours, and two days and more in
+// exact days, else hours. The config check refuses a window under one
+// minute with the other non-positive values.
+func windowForPeople(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return ""
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + " min"
+	case d < 48*time.Hour:
+		if d%time.Hour == 0 {
+			return strconv.Itoa(int(d/time.Hour)) + " h"
+		}
+		return strconv.Itoa(int(d/time.Hour)) + " h " + strconv.Itoa(int((d%time.Hour)/time.Minute)) + " min"
+	case d%(24*time.Hour) == 0:
+		return strconv.Itoa(int(d/(24*time.Hour))) + " d"
+	default:
+		return strconv.Itoa(int(d/time.Hour)) + " h"
+	}
 }
 
 // WriteViewText uses the same section and coverage lines as the full board.

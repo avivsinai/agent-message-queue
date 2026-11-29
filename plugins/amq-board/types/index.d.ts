@@ -4,6 +4,8 @@ export type BoardStrip = {
   title: string
   reason: string
   age: string
+  /** Message, prompt or bead item, rather than a task. */
+  kind?: string
   command: string
 }
 

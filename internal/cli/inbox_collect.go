@@ -451,6 +451,7 @@ func readInboxItem(
 		item.Kind = header.Kind
 		item.Labels = header.Labels
 		item.Context = header.Context
+		item.ContextError = header.ContextError
 		item.FromProject = header.FromProject
 		item.ReplyProject = header.ReplyProject
 		item.ReplyBy = header.ReplyBy

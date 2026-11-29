@@ -311,7 +311,8 @@ and `arm64`. `amq-keepalive` is only a release asset.
 
 One machine agent per machine runs inside `amq-remote serve`; set it up
 once with a grant the owner signs in their own terminal. The owner reads
-and writes in the Buzz app. See [the machine agent setup](cmd/amq-remote/README.md#machine-agent).
+and writes in Buzz (see the [README remote-control section](README.md#remote-control)). See
+[the machine agent setup](cmd/amq-remote/README.md#machine-agent).
 
 To install a companion from its release asset, verify its entry in
 `checksums.txt` before you extract it. Asset names follow

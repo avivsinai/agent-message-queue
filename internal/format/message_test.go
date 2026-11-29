@@ -263,6 +263,43 @@ func TestReadHeader_Streaming(t *testing.T) {
 	}
 }
 
+// A stored message whose raw context repeats a key is refused on write by
+// ParseContextStrict, but the read decodes a map, so the repeat would fold
+// silently and two readers could see two decisions. The one place that
+// decodes a header from file bytes records the first repeated key path.
+func TestReadHeaderRecordsFirstDuplicateContextKey(t *testing.T) {
+	const front = "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z",`
+	const repeat = `"context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","decided":"B"}}}`
+	const tail = "\n---\nbody\n"
+	for _, tc := range []struct{ name, raw, want string }{
+		{"clean", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}` + "\n---\nbody\n", ""},
+		{"repeated decided", front + repeat + tail, "context.decision.decided"},
+		{"repeated subject outside context", "---json\n" + `{"schema":1,"id":"dup-subject","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","subject":"x","subject":"y","context":{"decision":{"decided":"A"}}}` + "\n---\nbody\n", ""},
+		// encoding/json matches a struct field case-insensitively and the
+		// last member wins, so more than one member it would consume makes
+		// the context ambiguous as a whole, and one member in another case
+		// is still the context the decoder fills Header.Context from.
+		{"two context members, second repeats", front + `"context":{},` + repeat + tail, "context"},
+		{"one member in another case, it repeats", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","Context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","decided":"B"}}}` + "\n---\nbody\n", "context.decision.decided"},
+		{"context and Context, both consumed", front + `"context":{},` + `"Context":{"decision":{"decided":"A"}},` + repeat + tail, "context"},
+		{"one Context member, clean", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","Context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}` + "\n---\nbody\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "msg.md")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			header, err := ReadHeaderFile(path)
+			if err != nil {
+				t.Fatalf("ReadHeaderFile: %v", err)
+			}
+			if header.ContextError != tc.want {
+				t.Fatalf("ContextError = %q, want %q", header.ContextError, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadHeaderFile(t *testing.T) {
 	msg := Message{
 		Header: Header{

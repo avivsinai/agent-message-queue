@@ -63,6 +63,13 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return refuse("update first: the published view is stale")
 	}
 	model := state.Project(cfg.Board, time.Now(), version)
+	// Resolve against the message, not the page: a stale page cannot
+	// answer a message whose decision block is not valid. The item key
+	// names the message directly, so the check runs before the question
+	// is resolved and names the real reason.
+	if why := board.CheckDecisionUsable(state.Messages[q.Item]); why != "" {
+		return refuse("its decision block is not valid: " + why)
+	}
 	plan, body, err := q.Select(model.Inbox)
 	if err != nil {
 		return refuse(err.Error())
@@ -86,10 +93,18 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if err != nil || route.Root != root || route.Session != o.OwnerSession || route.Me != thread.HumanHandle {
 		return refuse("owner mailbox route changed")
 	}
-	if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, plan); err != nil {
+	if q.Action != "overrule" {
+		if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, plan); err != nil {
+			return refuse(err.Error())
+		}
+	} else if err := source.CheckDecisionNotAnswered(ctx, env, plan, state.Messages[q.Item]); err != nil {
 		return refuse(err.Error())
 	}
 	runner := pinned.Run.(execRunner)
+	argv := plan.AnswerArgv()
+	if q.Action == "overrule" {
+		argv = plan.OverruleArgv()
+	}
 	if err := runner.amqValidate(ctx); err != nil {
 		return refuse("owner mailbox identity changed")
 	}
@@ -103,7 +118,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	// under the same lock even if the browser disconnects.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
-	raw, err := runner.WithInput(strings.NewReader(body)).Run(sendCtx, env.Dir, plan.AnswerArgv())
+	raw, err := runner.WithInput(strings.NewReader(body)).Run(sendCtx, env.Dir, argv)
 	var report struct {
 		ID, Thread string
 		To         []string

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -22,7 +24,7 @@ import (
 // published with its immutable content: it is carried with the currently
 // enumerated copies and not exported again, so each pass spends its bounds on
 // messages the snapshot lacks and every thread is reached in finite passes.
-func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id string) bool, held func(id string) (board.Message, bool)) (board.Result, []board.Message, [][]byte) {
+func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id string) bool, held func(id string) (board.Message, bool)) (board.Result, []board.Message, [][]byte, map[string]board.AnswerReceipt) {
 	ctx, cancel := context.WithTimeout(ctx, board.SourceTimeout)
 	defer cancel()
 	result := board.Result{Status: board.StatusOK, ObservedAt: env.Now(), Feeds: []board.Column{board.ColumnRequests}}
@@ -38,7 +40,7 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 	if err != nil {
 		result.ReadFailed = true
 		gap("history enumeration failed: " + errLine(err))
-		return result, nil, nil
+		return result, nil, nil, nil
 	}
 	var index struct {
 		Schema   string `json:"schema"`
@@ -61,7 +63,7 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 	if err = json.Unmarshal(raw, &index); err != nil || index.Schema != "amq/thread-list/v1" || filepath.Clean(index.BaseRoot) != base {
 		result.ReadFailed = true
 		gap("history enumeration schema or root not accepted")
-		return result, nil, nil
+		return result, nil, nil, nil
 	}
 	if !index.Coverage.Complete {
 		gap(fmt.Sprintf("history enumeration skipped %d records", len(index.Coverage.Skipped)))
@@ -224,7 +226,70 @@ acquire:
 		messages = append(messages, message)
 	}
 	sort.Slice(messages, func(i, j int) bool { return messages[i].Key < messages[j].Key })
-	return result, messages, blobs
+	return result, messages, blobs, readAnswerReceipts(ctx, env, messages)
+}
+
+// readAnswerReceipts looks up only the receipts that can change a recent
+// answered row. Each lookup uses the answer's exact message id and the
+// mailbox that received it; failure or another root means delivered only.
+func readAnswerReceipts(ctx context.Context, env board.Env, messages []board.Message) map[string]board.AnswerReceipt {
+	cutoff := env.Now().Add(-12 * time.Hour)
+	out := map[string]board.AnswerReceipt{}
+	questions := map[string]board.Message{}
+	for _, message := range messages {
+		questions[message.ID] = message
+	}
+	for _, message := range messages {
+		if message.Kind != "answer" || message.From != "user" || len(message.To) != 1 {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil || created.Before(cutoff) || len(message.Copies) == 0 || len(message.Refs) == 0 {
+			continue
+		}
+		question, ok := questions[message.Refs[len(message.Refs)-1]]
+		if !ok || question.Kind != "question" || !slices.Contains(question.To, "user") {
+			continue
+		}
+		questionKey := question.Key
+		messageID := message.ID
+		found := false
+		for _, copy := range message.Copies {
+			if !slices.Contains(copy.Agents, message.To[0]) {
+				continue
+			}
+			raw, err := env.Run.Run(ctx, env.Dir, []string{"amq", "receipts", "list", "--root", copy.Root, "--me", message.To[0], "--msg-id", messageID, "--stage", "drained", "--json"})
+			if err != nil {
+				continue
+			}
+			var result struct {
+				Receipts []struct {
+					MsgID     string `json:"msg_id"`
+					Sender    string `json:"sender"`
+					Consumer  string `json:"consumer"`
+					Stage     string `json:"stage"`
+					EmittedAt string `json:"emitted_at"`
+					Owed      bool   `json:"owed"`
+				}
+			}
+			if err := json.Unmarshal(raw, &result); err != nil {
+				continue
+			}
+			for _, r := range result.Receipts {
+				readAt, err := time.Parse(time.RFC3339Nano, r.EmittedAt)
+				if r.Owed || r.MsgID != messageID || r.Sender != message.From || r.Consumer != message.To[0] || r.Stage != "drained" || err != nil {
+					continue
+				}
+				out[questionKey] = board.AnswerReceipt{Asker: r.Consumer, ReadAt: readAt}
+				found = true
+				break
+			}
+			if found {
+				break
+			}
+		}
+	}
+	return out
 }
 
 // Bound both argument count and UTF-8 bytes below platform command-line limits.

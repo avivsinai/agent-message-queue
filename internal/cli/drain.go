@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
@@ -220,6 +221,11 @@ func writeDrainItemText(item inboxItem, includeBody bool) error {
 			labels = " --labels " + strings.Join(recipe.Labels, ",")
 		}
 		if err := writeStdout("  Close with: amq reply --id %s --kind %s%s --body @<file>\n", shellQuoteArg(item.ID), recipe.Kind, labels); err != nil {
+			return err
+		}
+	}
+	if item.ContextError != "" {
+		if err := writeStdout("  %s\n", format.ContextKeyRepeatsSentence(item.ContextError)); err != nil {
 			return err
 		}
 	}

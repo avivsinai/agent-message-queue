@@ -17,7 +17,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-type AnswerRequest struct{ Item, Option, Text string }
+type AnswerRequest struct {
+	Action, Item, Option, Text string
+}
 
 type AnswerResult struct {
 	Recipient   string `json:"recipient,omitempty"`
@@ -29,6 +31,9 @@ type AnswerResult struct {
 // Select resolves only projected, owner-addressed questions. Card actions and
 // commands in a client's request cannot authorize delivery.
 func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
+	if q.Action == "overrule" {
+		return q.selectOverrule(inbox)
+	}
 	var match *OwnerItem
 	for i := range inbox.Items {
 		item := &inbox.Items[i]
@@ -52,6 +57,31 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		}
 	}
 	return QuestionPlan{}, "", errors.New("answer does not match the current options")
+}
+
+// selectOverrule resolves a decided record's option not taken into its
+// reply plan. The body opens a todo the decider owes the owner.
+func (q AnswerRequest) selectOverrule(inbox Inbox) (QuestionPlan, string, error) {
+	var match *DecidedRecord
+	for i := range inbox.Decided {
+		rec := &inbox.Decided[i]
+		if rec.ID != q.Item {
+			continue
+		}
+		if match != nil || rec.OverrulePlan == nil || rec.Replied != "" {
+			return QuestionPlan{}, "", errors.New("item is not a unique open decided record")
+		}
+		match = rec
+	}
+	if match == nil {
+		return QuestionPlan{}, "", errors.New("the decision left the overrule window or was already answered")
+	}
+	for _, label := range match.NotTaken {
+		if label == q.Option {
+			return *match.OverrulePlan, "Overrule: choose " + label, nil
+		}
+	}
+	return QuestionPlan{}, "", errors.New("overrule does not match the options not taken")
 }
 
 type SubmitAnswer func(context.Context, AnswerRequest) AnswerResult
@@ -143,8 +173,18 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	if _, err := d.Token(); err != io.EOF {
 		return AnswerRequest{}, false
 	}
-	q := AnswerRequest{Item: fields["item"], Option: fields["option"], Text: fields["text"]}
-	return q, fields["action"] == "answer" && q.Item != "" && (q.Option != "") != (q.Text != "")
+	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"]}
+	if q.Item == "" {
+		return AnswerRequest{}, false
+	}
+	switch q.Action {
+	case "answer":
+		return q, (q.Option != "") != (q.Text != "")
+	case "overrule":
+		return q, q.Option != "" && q.Text == ""
+	default:
+		return AnswerRequest{}, false
+	}
 }
 
 // WithAnswerSnapshot serializes the published check and the caller's canonical
