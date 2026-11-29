@@ -376,10 +376,21 @@ allocates replacement IDs from a cache miss or automatically restores a backup.
 Restore a known complete extension only after reconciling acknowledged owner
 corrections; an older backup can lack cancellations.
 
-Source acquisition runs outside the lock. Publication reloads the latest state
-under the interprocess lock and retains owner corrections. Evidence is written
-and synchronized before the snapshot references it. The snapshot is synchronized,
-renamed, and its directory synchronized. Readers wait cancellably on the writer lock. An abandoned publication marker
+Source acquisition runs outside the lock. The watch compares each complete
+source read against the published facts. If they are equal, only the atomic
+`freshness.json` stamp advances: it names the confirmed generation and pass
+time. Unchanged requests, beads files and stopped-goal journals are read on
+each pass but are not published again. Read views apply that stamp to
+successful facts and advance a request's Recent/Older age with the read clock.
+A missing or mismatched stamp leaves the publication time visible as stale.
+Source read failures retain the last successful observation. Configured stops
+and near-limit usage accounts still revalidate their live state. A changed
+fact or cross-writer publication performs the normal publication path.
+
+Publication reloads the latest state under the interprocess lock and retains
+owner corrections. Evidence is written and synchronized before the snapshot
+references it. The snapshot is synchronized, renamed, and its directory
+synchronized. Readers never acquire the writer lock. An abandoned publication marker
 after lock acquisition requires recovery. An uncertain publication stops writes.
 Each publication appends its changes to `journal.jsonl` beside the snapshot, so
 a refresh writes what changed, not the whole history. When the journal reaches

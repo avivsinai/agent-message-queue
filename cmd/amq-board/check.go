@@ -52,13 +52,13 @@ func runCheckContext(ctx context.Context, args []string) int {
 	}
 	var recipients []string
 	if *notify == "" {
-		state, cfg, err := readPublishedSnapshot()
+		state, cfg, fresh, err := readPublishedSnapshot()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
 			return exitGeneral
 		}
 		now := time.Now()
-		model := state.Project(cfg.Board, now, version)
+		model := state.ProjectFresh(cfg.Board, now, version, fresh)
 		problems, err := board.Check(model, cfg.Board, now)
 		return writeCheck(*asJSON, now, model, problems, err)
 	}

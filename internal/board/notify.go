@@ -125,7 +125,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if plan.Now != nil {
 				now = plan.Now()
 			}
-			report.Model = state.Project(plan.Config, now, "notice")
+			report.Model = state.ProjectFresh(plan.Config, now, "notice", plan.Store.Freshness())
 			report.Problems, report.Err = Check(report.Model, plan.Config, report.Model.GeneratedAt)
 			report.Evaluated = true
 		}

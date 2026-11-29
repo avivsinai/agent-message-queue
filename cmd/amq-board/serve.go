@@ -77,6 +77,7 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
+	initial.EnsureRequestMemo()
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,

@@ -338,7 +338,7 @@ func messageTime(m Message) (time.Time, bool) {
 
 // request derives one request's observations, evidence digest and current
 // opinions.
-func (x requestIndex) request(key string, now time.Time) Request {
+func (x requestIndex) requestUncached(key string, now time.Time) Request {
 	m := x.s.Messages[key]
 	r := Request{Message: m, Summary: Sentence(m.Body), Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
 	r.ReplyBy = replyTime(m)
@@ -383,7 +383,7 @@ func (x requestIndex) request(key string, now time.Time) Request {
 		r.NoDirectReply = r.NoDirectReply || rec.unreplied()
 		r.Recipients = append(r.Recipients, rec)
 	}
-	r.EvidenceDigest = x.digest(r)
+	r.EvidenceDigest = x.s.requestMemo.digest(x.s.Generation, key, func() string { return x.digest(r) })
 	for _, label := range x.labels[key] {
 		if label.EvidenceDigest != r.EvidenceDigest {
 			continue
@@ -496,11 +496,13 @@ func (s Snapshot) RequestView(now time.Time) RequestView {
 }
 
 func (s Snapshot) requestView(now time.Time, open map[string]bool) RequestView {
-	x := newRequestIndex(s)
+	s.EnsureRequestMemo()
+	x := s.requestIndexFor()
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
-		r := x.request(key, now)
+		r := x.s.requestMemo.request(x, key, now)
 		r.Open = open[key]
+		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:
 			v.Recent = append(v.Recent, r)

@@ -31,7 +31,7 @@ func runRetro(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-board retro: --since needs a positive duration, got %q\n", *since)
 		return exitUsage
 	}
-	state, cfg, err := readPublishedSnapshot()
+	state, cfg, _, err := readPublishedSnapshot()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
