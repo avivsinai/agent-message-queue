@@ -104,7 +104,7 @@ Inbox and under Needs you until it is closed or 14 days old. The exact
 commands are in the amq-cli skill, "Ask the owner without stopping".
 
 - **A question** is one decision: the options with the cost of each, the one
-  you recommend, whether work waits on it, what happens if the answer comes
+  you recommend and why (`context.decision.why`), whether work waits on it, what happens if the answer comes
   late, and the default. Send it as `--kind question` to `user` with the
   options in `--context @decision.json` (the `context.decision` shape in the
   amq-cli message format), so the Inbox shows one card with one answer
@@ -113,6 +113,17 @@ commands are in the amq-cli skill, "Ask the owner without stopping".
   comes, read the thread first: an answer may have come. No answer: take the
   default, and close the question with a line that says it was a default,
   not the owner's decision.
+- **A two-way door** — a decision that can be undone — you decide yourself
+  and record: one message of kind `decision` whose `context.decision` carries
+  `decided` and `door: two-way`, with `task_ref: <task id>` beside the
+  decision at the top level of the context, before you act. The
+  board lists it under "Decided without you" for the decided window (24
+  hours) and the owner can overrule it with one reply, which reaches you as
+  an open todo. Never batch several decisions in one record.
+- **A one-way door** — an action that cannot be undone — waits for the
+  owner: a question with `door: one-way` (always blocking) and
+  `task_ref: <task id>` at the top level of the context. An agent never sends
+  `decided` on one; send and reply refuse it.
 - **A decision only the owner can make** is such a question or a bead of
   type `decision`, never a Backlog task: both wait on the owner in the Inbox.
 - **A ruling** is a question that you answer yourself first. Take it when
