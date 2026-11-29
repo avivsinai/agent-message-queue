@@ -621,7 +621,9 @@ event as missing only when that release supports it.
   dialog approves the tool call; only a hook or a transcript proof does. Each hold line in  `.wake.log` starts with the UTC time and names the marker's event, kind,
   harness, tool, age, and transcript state.
 
-- **Startup prompts.** Claude Code and Codex ask whether to trust a new
+### Startup prompts
+
+- **Marker creation.** Claude Code and Codex ask whether to trust a new
   directory before the session starts. Enter submits the selected answer.
   Codex can also show its update prompt first, whose default choice runs
   the upgrade. Startup holds apply only with the guard of that harness

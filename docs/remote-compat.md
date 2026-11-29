@@ -142,7 +142,7 @@ of its agent. ACP facts are from agentclientprotocol.com.
 
 #### Claude Code wake seams
 
-These wake-specific pins supplement the session adapter register below.
+These wake-specific pins supplement the session adapter register above.
 Operational marker and fail-closed rules remain in [Wake operations](wake-operations.md).
 
 | Surface | Supported releases and evidence | AMQ use |
@@ -150,6 +150,7 @@ Operational marker and fail-closed rules remain in [Wake operations](wake-operat
 | Co-op wait hook | Desktop-app sessions: `2.1.321` and later. Opted-in terminal sessions: `2.1.330` and later. Live proof covers macOS; terminal behavior on Linux and earlier versions is unverified. The desktop wait hook supports the chat on the supported releases. | The hook is the doorbell of a joined session with no typed wake. `claude -p` runs no waiter. |
 | Native wake socket | Fresh managed launches on macOS: `2.1.311` and later. | The opt-in `claude-native` injector uses the same session record and native dialog hooks; it never reads native auth keys. |
 | Wake dialog hook event coverage | The installer runs bounded `claude --version` from `PATH`. It installs `PostToolUseFailure` on `2.1.119` and later; before `2.1.101`, an unknown hook event made Claude ignore the settings file. It installs `SubagentStop` on `2.0.42` and later, the first release whose input names `agent_id`, per the Claude Code changelog. | An unreadable version omits these optional events. Doctor reports missing entries only for supported releases. |
+
 #### Claude identity compatibility
 
 `amq coop join` for a Claude desktop chat has observed its chat id preserved
@@ -176,7 +177,7 @@ operational invariants are in [Wake operations](wake-operations.md#startup-promp
 | Surface | Evidence and supported releases | Wake launch contract |
 | --- | --- | --- |
 | Update prompt cache | Verified on `0.145.0`, `0.161.0`, `0.163.0` and `0.164.0`: `$CODEX_HOME/version.json`, checked less than 19 hours ago, whose `latest_version` is not newer than installed, or is the dismissed version, rules out the screen. | On `0.145.0`, `0.161.0` and `0.163.0`, only this cache proof rules out the screen. Missing or unreadable cache gets the marker. |
-| Update prompt probe | `config/read` for the launch directory returns effective `check_for_update_on_startup` exactly `false`; `configRequirements/read` returns no requirements, or no `checkForUpdateOnStartup` true. Probe only releases reviewing hooks, from `0.164.0`. | An absent or true value, error, timeout or unreadable reply gets the marker. Coop exec does not edit `config.toml`. Daemon and own-app-server probe contexts use their actual configuration layers. |
+| Update prompt probe | `config/read` for the launch directory returns effective `check_for_update_on_startup` exactly `false`; `configRequirements/read` returns no requirements, or no `checkForUpdateOnStartup` true. The probe runs only on releases that review hooks (`0.164.0` and later). | An absent or true value, error, timeout or unreadable reply gets the marker. Coop exec does not edit `config.toml`. Daemon and own-app-server probe contexts use their actual configuration layers. |
 | Native hook review | `0.164.0` and later reviews new or changed hooks after directory trust, recording `hooks.state` separately from `[projects]`. Unknown and newer releases fail closed. | `hooks/list`, asked on the backend the TUI uses, lists every hook trusted or managed, or none. Managed seats use their daemon; other seats use a stdio `codex app-server` with their home, directory and full `-c`, `--enable`, `--disable` sequence. A `--profile` seat cannot prove it. |
 | Directory identity for probes | The physical working directory with symlinks resolved; a `-C` directory is resolved against it to its real path unless below a non-top-level symlink, which keeps its spelling. | A timeout (5 seconds), unreadable reply, untrusted/modified/missing/unknown hook state, unresolvable directory or unknown backend keeps the marker. The output stays out of AMQ diagnostics. |
 | Resume/fork directory | At `rust-v0.164.0`, `tui/src/session_resume.rs:35-43,84-141`: a `tui.resume_cwd` unset mode can ask when thread and launch directories differ. `-C`/`--cd` selects current. `tui/src/daemon_startup.rs:89-113`: any other `-c` takes a recorded daemon TUI off the daemon. | `config/read` includes the full launch option sequence and merges system, user and trusted-project layers. A proven unset mode becomes `-c tui.resume_cwd="current"` for an own-app-server seat, or `-C <launch directory>` for a daemon seat. `session`, unreadable mode, `--profile` and unclassifiable arguments keep the marker. |
