@@ -146,8 +146,11 @@ type pageFloor struct {
 	Counts           []pageCount
 	Summary, Dormant string
 	Coverage         pageGaps
-	DormantBy        []string
-	Sessions         []pageFloorSession
+	// Unreachable is one sentence per requester project the board cannot
+	// answer, above the state rules like the other coverage notes.
+	Unreachable []string
+	DormantBy   []string
+	Sessions    []pageFloorSession
 	// Agents folds the old Agents view in: the sessions with wake and
 	// presence observations, then the quiet ones under one disclosure.
 	Roster      []pageSession
@@ -198,6 +201,9 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	}
 	for _, d := range m.Dormant {
 		f.DormantBy = append(f.DormantBy, clean(d.Session)+": "+strconv.Itoa(d.Count))
+	}
+	for _, u := range m.UnreachableRequesters {
+		f.Unreachable = append(f.Unreachable, unreachableRequesterSentence(u))
 	}
 	cards := m.FlowCards()
 	for _, st := range m.Stations {

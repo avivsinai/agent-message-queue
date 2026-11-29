@@ -73,6 +73,12 @@ type Model struct {
 	Config              Config `json:"-"`
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
+	// UnreachableRequesters groups the asks whose requester project cannot
+	// be reached from this project: not a configured peer, or a peer whose
+	// base root is gone. One record per project, asks newest first. Such an
+	// ask is never overdue: nobody can answer it, so it is a fact on the
+	// Requests view and the Floor, not a check problem.
+	UnreachableRequesters []UnreachableRequester `json:"unreachable_requesters,omitempty"`
 	// SeenTasks holds the task references open questions name in
 	// context.task_ref, matched by exact equality; the Inbox fold and the
 	// decision_without_options rule share it.

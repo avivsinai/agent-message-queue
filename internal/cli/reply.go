@@ -214,7 +214,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 
 	routePlan, err := routeWalker().PlanDelivery(root, targetProject, targetSession, route.DeliveryOptions{})
 	if err != nil {
-		return err
+		return routeRefusal(err)
 	}
 	deliveryRoot = routePlan.DeliveryRoot
 	targetSession = routePlan.TargetSession

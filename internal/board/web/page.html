@@ -114,6 +114,7 @@
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
   <div class="flow-notes">
   {{template "coverage" .Coverage}}
+  {{range .Unreachable}}<p class="coverage-note">{{.}}</p>{{end}}
   <details class="stage-rules"><summary>How states are decided</summary><div class="detail-content">
     <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
     <ol class="state-rules">
