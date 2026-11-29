@@ -20,15 +20,16 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // to show the fixed doorbell as a visible custom message that starts one
 // turn. The bridge claims one exclusive decision file per attempt, shows
 // the line, and publishes the matching message_start as the acceptance
-// result. The wake sends no mail content on this path.
-export const BRIDGE_REVISION = 7;
+// result. The wake sends no mail content on this path. Revision 8 adds the
+// optional session_file path in bridge.liveness (omitted when unavailable).
+export const BRIDGE_REVISION = 8;
 // GRANT_REVISION is the lowest request bridge_revision that may carry
 // granted: true.
 const GRANT_REVISION = 6;
 // DOORBELL_LINE is the fixed visible line the bridge shows; it matches the
 // harness doorbell constant (internal/harness), so a reader of the
 // transcript sees the same text a typed doorbell leaves.
-export const DOORBELL_LINE = ": AMQ doorbell run amq drain --include-body then act on it";
+export const DOORBELL_LINE = ": AMQ doorbell run amq drain --for-turn then act on actionable mail";
 // DOORBELL_ATTEMPT bounds the attempt id the wake mints: one durable id per
 // pending cohort, lowercase alphanumerics and dashes.
 const DOORBELL_ATTEMPT = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -178,7 +179,7 @@ type Bridge = {
 	// decided or seen expired, so a poll never re-examines them. turn is the
 	// accepted attempt whose model turn is running, mirrored to its turn
 	// attestation file the wake reads for the busy hold.
-	doorbell: { claimed: Map<string, number>; done: Set<string>; turn: string };
+	doorbell: { claimed: Map<string, number>; done: Set<string>; turn: string; agentEnded: boolean };
 	ownerNotice: { shown: boolean };
 	displaced: (b: Bridge) => void;
 	// sessionId is pi's own session id; "" disables activity records.
@@ -719,6 +720,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 						b.doorbell.claimed.delete(attempt);
 						b.doorbell.done.add(attempt);
 						b.doorbell.turn = attempt;
+						b.doorbell.agentEnded = false;
 						writeDoorbellTurn(b, attempt, "running");
 						publishDoorbellResult(b.dir, attempt, { accepted: true });
 						return;
@@ -771,6 +773,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	activityHooks(pi, () => bridge);
 
 	pi.on("agent_end", (event) => {
+		// Keep the attempt for agent_settled to close. If settlement never
+		// arrives, its last running record ages out.
+		if (bridge?.doorbell.turn) bridge.doorbell.agentEnded = true;
 		const f = active();
 		if (!f?.started) return;
 		const last = [...event.messages].reverse().find((m) => (m as { role?: string }).role === "assistant");
@@ -949,7 +954,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		displaced,
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
-		doorbell: { claimed: new Map(), done: new Set(), turn: "" },
+		doorbell: { claimed: new Map(), done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
 		turn: "",
 		turns: 0,
@@ -962,7 +967,11 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 	};
 	writeLiveness(b, true);
 	closeOrphanedReceipts(b);
-	const beat = setInterval(() => owns(b) && writeLiveness(b, true), HEARTBEAT_MS);
+	const beat = setInterval(() => {
+		if (!owns(b)) return;
+		writeLiveness(b, true);
+		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running");
+	}, HEARTBEAT_MS);
 	const poll = setInterval(() => scanSafely(pi, b), POLL_MS);
 	beat.unref();
 	poll.unref();
@@ -1639,6 +1648,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		doorbell: true,
 		gate: gates(b) || undefined,
 		session_id: sessionIdOf(b.ctx) || undefined,
+		session_file: sessionFileOf(b.ctx) || undefined,
 		activity: ACTIVITY_VERSION,
 		upgrade: b.upgrade || undefined,
 	});
@@ -1781,6 +1791,18 @@ function sessionIdOf(ctx: ExtensionContext): string {
 	}
 }
 
+// sessionFileOf is the absolute path of pi's current session file, or "" when
+// pi runs in memory or the session manager returns none.
+function sessionFileOf(ctx: ExtensionContext): string {
+	try {
+		const sm = ctx.sessionManager as { getSessionFile?: () => string | undefined };
+		const file = sm.getSessionFile?.();
+		return typeof file === "string" && path.isAbsolute(file) ? file : "";
+	} catch {
+		return "";
+	}
+}
+
 type ActivityFields = { kind: string; id?: string; text?: string; tool?: string; status?: string };
 
 // appendActivity appends one record to activity/<session_id>.jsonl. The
@@ -1885,7 +1907,7 @@ function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 		// agent-loop.ts, before the continuation decision), so a tool call
 		// inside the doorbell's work is not its end: refresh the running
 		// attestation and end it only when the run settles.
-		if (b.doorbell.turn) {
+		if (b.doorbell.turn && !b.doorbell.agentEnded) {
 			writeDoorbellTurn(b, b.doorbell.turn, "running");
 		}
 		b.turn = "";

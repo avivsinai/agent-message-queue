@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,7 +49,11 @@ const (
 // the process which actually starts a command. It is evidence, not execution
 // authority: writes require the live launch lease and the matching handle lock.
 type ExecutionTicket struct {
-	Version int `json:"version"`
+	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
+	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
+	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
+	TmuxPane          *TmuxSeatProcess   `json:"tmux_pane,omitempty"`
+	Version           int                `json:"version"`
 
 	Handle             string      `json:"handle"`
 	LaunchNonce        string      `json:"launch_nonce"`
@@ -87,6 +92,9 @@ type ExecutionTicket struct {
 	Reason        string                   `json:"reason,omitempty"`
 	Execution     *PrepareExecutionOptions `json:"execution,omitempty"`
 	CallerContext map[string]string        `json:"caller_context,omitempty"`
+
+	// PiDispatchedAt starts this execution’s bounded bridge observation.
+	PiDispatchedAt *time.Time `json:"pi_dispatched_at,omitempty"`
 
 	// ProviderProcess is the process that execs a post-spawn capture provider,
 	// recorded at spawn_attempted. Only that process and its descendants may
@@ -233,6 +241,34 @@ func (ticket ExecutionTicket) Validate() error {
 	}
 	if !validUUID(ticket.LaunchNonce) {
 		return fmt.Errorf("launch nonce must be a UUID")
+	}
+	if issue := ticket.RecoveryIssue; issue != nil {
+		if ticket.RecoveryAttempt != nil || ticket.TmuxPane == nil || !validUUID(issue.PreviousGeneration) ||
+			issue.PreviousGeneration == ticket.LaunchNonce || issue.Detail == "" {
+			return errors.New("invalid tmux recovery outcome")
+		}
+	}
+	if a := ticket.RecoveryAttempt; a != nil {
+		if !ticket.RecoverExitedSeat || !validUUID(a.PreviousGeneration) || a.PreviousGeneration == ticket.LaunchNonce || !validDigest(a.Authority) {
+			return fmt.Errorf("invalid tmux recovery attempt")
+		}
+		if _, err := strconv.ParseUint(a.ExitedAt, 10, 64); err != nil {
+			return fmt.Errorf("invalid retained pane exit time")
+		}
+		if err := a.validateNeighbors(ticket.Handle); err != nil {
+			return err
+		}
+		if err := a.Previous.validate(); err != nil {
+			return err
+		}
+	}
+	if ticket.TmuxPane != nil {
+		if !ticket.RecoverExitedSeat {
+			return fmt.Errorf("unexpected tmux seat identity")
+		}
+		if err := ticket.TmuxPane.validate(); err != nil {
+			return err
+		}
 	}
 	if ticket.Mode != AdapterModeMint && ticket.Mode != AdapterModeCapture && ticket.Mode != AdapterModeUnsupported {
 		return fmt.Errorf("invalid execution mode %q", ticket.Mode)
@@ -767,6 +803,11 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 		}
 		return ticket, err
 	}
+	if ticket.RecoverExitedSeat {
+		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
+			return ticket, err
+		}
+	}
 	switch ticket.Mode {
 	case AdapterModeCapture:
 		if ticket.PreSpawnAcquire {
@@ -781,6 +822,9 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			ticket.ProviderProcess = &provider
 		})
 	case AdapterModeMint:
+		if ticket.PiAlias() != "" {
+			return dispatchPiAlias(root, lease, ticket)
+		}
 		if ticket.State == ExecutionPending {
 			ticket, err = CompareAndSwapExecutionTicket(root, lease, handle, ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted")
 			if err != nil {
@@ -797,19 +841,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			if record.LaunchNonce != nonce || !validUUID(ticket.ConversationID) {
 				return ticket, fmt.Errorf("pending conversation does not match execution generation")
 			}
-			// A mint ticket without a backend identity keeps the commands
-			// identity.
-			backend, profile := ticket.Backend, ticket.Profile
-			if backend == "" {
-				backend, profile = CommandsBackendName, CommandsProfile().Identity()
-			}
-			record.State = CaptureReady
-			record.Identity = ConversationIdentity{Provider: ticket.Provider, ID: ticket.ConversationID}
-			record.ExecutionEvidence = &ConversationExecutionEvidence{
-				Backend: backend, Profile: profile, Outcome: OutcomeCreated,
-				LaunchNonce: nonce, ConversationID: ticket.ConversationID,
-			}
-			record.Reason = ""
+			markMintReady(&record, ticket)
 			if err := WriteConversation(root, lease, record); err != nil {
 				return ticket, err
 			}
@@ -832,6 +864,23 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	default:
 		return ticket, fmt.Errorf("execution mode %q cannot acknowledge a provider process", ticket.Mode)
 	}
+}
+
+func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
+	// A mint ticket without a backend identity keeps the commands
+	// identity.
+	backend, profile := ticket.Backend, ticket.Profile
+	if backend == "" {
+		backend, profile = CommandsBackendName, CommandsProfile().Identity()
+	}
+	record.State = CaptureReady
+	record.Identity = ConversationIdentity{Provider: ticket.Provider, ID: ticket.ConversationID}
+	record.ExecutionEvidence = &ConversationExecutionEvidence{
+		Backend: backend, Profile: profile, Outcome: OutcomeCreated,
+		LaunchNonce: ticket.LaunchNonce, ConversationID: ticket.ConversationID,
+	}
+	record.Reason = ""
+	record.PiSession = nil
 }
 
 func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error) (ExecutionTicket, error) {
@@ -1244,14 +1293,15 @@ func RevertExecution(root *fsq.DeliveryRoot, handle, nonce string) (returnErr er
 		if loadErr != nil {
 			return loadErr
 		}
-		if record.State == CaptureReady && record.LaunchNonce == nonce && record.ExecutionEvidence != nil && record.ExecutionEvidence.LaunchNonce == nonce {
+		if record.LaunchNonce == nonce && (record.PiSession != nil || (record.State == CaptureReady && record.ExecutionEvidence != nil && record.ExecutionEvidence.LaunchNonce == nonce)) {
+			record.PiSession = nil
 			record.State, record.Identity, record.ExecutionEvidence, record.EvidenceRefs = CapturePending, ConversationIdentity{}, nil, nil
 			record.Reason = CaptureReason("spawn_failed")
 			if err := WriteConversation(root, lease, record); err != nil {
 				return err
 			}
 		}
-		_, err = CompareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed")
+		_, err = compareAndSwapExecutionTicket(root, lease, handle, ExecutionAcknowledged, ExecutionPending, "spawn_failed", func(ticket *ExecutionTicket) { ticket.ProviderProcess = nil })
 		return err
 	}
 	if ticket.Mode == AdapterModeUnsupported {

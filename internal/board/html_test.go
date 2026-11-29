@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // Design 9.1 and slice 6 (finding 15): source text reaches the page only
@@ -143,8 +144,8 @@ func TestHTMLEscapesHostileTextAndRoundTripsTheModel(t *testing.T) {
 	}
 }
 
-// Live board, 2026-10-25: a missing age repeated its label. The age label
-// appears once per rendering, including the Next and Requests views.
+// Live board, 2026-10-25: a missing age repeated its label. Every rendering
+// of the row reads the missing age once.
 func TestHTMLUnknownStateAgeReadsOnce(t *testing.T) {
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	ref, _ := Obligation("s1/alpha/demo")
@@ -161,8 +162,8 @@ func TestHTMLUnknownStateAgeReadsOnce(t *testing.T) {
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	if html := page.String(); strings.Contains(html, "Requested Requested") || strings.Count(html, "Requested unknown") != 2 {
-		t.Error(`the missing request age must read "Requested unknown" once in each view`)
+	if html := page.String(); strings.Contains(html, "Requested Requested") || strings.Contains(html, "unknown unknown") {
+		t.Error(`a missing age must not repeat its label in one rendering`)
 	}
 	if !strings.Contains(page.String(), `datetime="2026-10-25T11:00:00Z"`) {
 		t.Error("snapshot timestamp became the later view-render time")
@@ -200,10 +201,10 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 	if !strings.Contains(html, `<span class="cc">fix(board)</span> Coverage notes name real gaps`) {
 		t.Error("the title prefix is not a chip before the title")
 	}
-	// The Work row shows the summary in place of a reason that only restates
-	// the state.
+	// The card sheet shows the summary in place of a reason that only
+	// restates the state.
 	if !strings.Contains(html, `<p class="item-summary">Coverage notes name only the sources that missed records.</p>`) || strings.Contains(html, `<p class="item-reason">bead blocked</p>`) {
-		t.Error("the Work row does not replace the restated reason with its summary")
+		t.Error("the card sheet does not replace the restated reason with its summary")
 	}
 }
 
@@ -247,7 +248,7 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 
 // The Agents view lists sessions with a live wake or recent presence first
 // and folds the rest into one closed disclosure at its end.
-func TestHTMLAgentsFoldSessionsWithoutRecentPresence(t *testing.T) {
+func TestHTMLFloorFoldsQuietSessionsIntoTheDisclosure(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	m := Build(Input{Config: DefaultConfig(), Now: now})
 	m.Roster = []RosterSession{
@@ -259,9 +260,9 @@ func TestHTMLAgentsFoldSessionsWithoutRecentPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	live, fold, quiet := strings.Index(html, "<h2>s2</h2>"), strings.Index(html, `<details class="context-block quiet-sessions"><summary>1 session without recent presence</summary>`), strings.Index(html, "<h2>s1</h2>")
+	live, fold, quiet := strings.Index(html, "<h2>s2</h2>"), strings.Index(html, "Quiet mailboxes"), strings.Index(html, "<h2>s1</h2>")
 	if live < 0 || fold < 0 || live >= fold || fold >= quiet {
-		t.Errorf("Agents does not list the live session first and fold the quiet one after it (live %d, fold %d, quiet %d)", live, fold, quiet)
+		t.Errorf("the Floor lists the live session first and folds the quiet one into the disclosure (live %d, fold %d, quiet %d)", live, fold, quiet)
 	}
 }
 
@@ -358,5 +359,150 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	}
 	if !strings.Contains(html, "$225.00") || !strings.Contains(html, "75.0%") || !strings.Contains(html, "25.0%") {
 		t.Error("model rows lack their cost or share")
+	}
+}
+
+// Design slice 1 (bead x36b.9): the board has one navigation bar on every
+// view — Inbox with its count, Flow, Floor, Cost, then a closed More menu
+// holding the secondary destinations and Appearance. The old left rail with
+// its open More list and nav note is gone, and the footer says which writes
+// the page can do on the face being served.
+func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
+	m := Model{}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if strings.Count(html, `class="navigation"`) != 1 {
+		t.Fatalf("the page holds more than one navigation bar")
+	}
+	if strings.Contains(html, "primary-nav") || strings.Contains(html, "nav-note") {
+		t.Error("the navigation rail or its note is still on the page")
+	}
+	if strings.Contains(html, `<details class="secondary-nav" open>`) {
+		t.Error("the More menu does not start closed")
+	}
+	navStart := strings.Index(html, `</header>`)
+	navEnd := strings.Index(html, `<main id="content">`)
+	if navStart < 0 || navEnd < 0 || navEnd < navStart {
+		t.Fatal("the navigation bar does not sit between the header and the content")
+	}
+	bar := html[navStart:navEnd]
+	for _, link := range []string{"inbox", "flow", "floor", "cost", "requests", "history", "sources"} {
+		if !strings.Contains(bar, `data-view-link="`+link+`"`) {
+			t.Errorf("the bar does not link the %s view", link)
+		}
+	}
+	for _, link := range []string{"next", "work", "backlog", "older-requests", "agents"} {
+		if strings.Contains(html, `data-view-link="`+link+`"`) || strings.Contains(html, "view-"+link) {
+			t.Errorf("the removed %s view still has a link or a section", link)
+		}
+	}
+	if !strings.Contains(bar, `id="appearance"`) {
+		t.Error("Appearance is not in the More menu")
+	}
+	var live strings.Builder
+	if err := WriteLiveHTML(&live, Model{}); err != nil {
+		t.Fatal(err)
+	}
+	liveHTML := live.String()
+	if !strings.Contains(liveHTML, "Answers you choose here are sent as you. Nothing else is run by this page.") {
+		t.Error("the live footer does not say what the served page sends")
+	}
+	if !strings.Contains(html, "Commands are copied, never run by this page.") {
+		t.Error("the static footer does not say the page only copies")
+	}
+}
+
+// Builder rule for the prompt wait: one page render executes the template
+// with an open-prompt item, an unconfirmed item and a Floor seat in the
+// Waits-on-a-prompt state, so the row's markup and the state word are
+// exercised together, not by eye.
+func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	open := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "stuck", ValidHandle: true, Counted: true, Harness: harness.Claude,
+		Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"},
+	}}
+	unconfirmed := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s2", Handle: "dim", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	station := Station{
+		Session: "s1", Handle: "stuck", Harness: harness.Claude, Counted: true,
+		State: StationDialog, StateWhy: "its terminal shows a prompt (Bash), opened 10 min ago",
+		Dialog: &SeatDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute), What: "Bash"},
+		Wake:   StationWake{Live: true, Mode: "doorbell"},
+	}
+	// The may wait is its own plate: a neutral state with the may words.
+	mayStation := Station{
+		Session: "s2", Handle: "dim", Harness: harness.Pi, Counted: true,
+		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4 h ago, not confirmed",
+		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
+		Wake:   StationWake{Live: true},
+	}
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "s1", Agents: []RosterAgent{open}},
+		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
+	}, Stations: []Station{station, mayStation}}
+	buildInbox(&m, nil, map[string]string{}, map[string]bool{}, DefaultConfig(), now, decidedWindow(DefaultConfig()))
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	for _, want := range []string{
+		`aria-label="Inbox, 2 waiting"`,
+		"2 items wait on you, 1 blocks work.",
+		"stuck waits on a prompt",
+		"may still show a prompt (ui_prompt)",
+		"amq wake check --me stuck --session s1 --json",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("Inbox view lacks %q", want)
+		}
+	}
+	if !strings.Contains(html, "Waits on a prompt") || !strings.Contains(html, "opened 10 min ago") {
+		t.Errorf("Floor view lacks the waits-on-a-prompt state and its why")
+	}
+	if !strings.Contains(html, "May wait on a prompt") || !strings.Contains(html, "◇") {
+		t.Errorf("Floor view lacks the may-wait state and its glyph")
+	}
+}
+
+// P2-J, round three: the Floor page names each silent state with its own
+// word, carries the state reason and the older notes, and marks the
+// usage-off plate so a visitor reads why work is not measured.
+func TestHTMLFloorPageNamesTheSilentStates(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	unmeasured := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", PresenceStatus: "active", PresenceAgeSeconds: 30,
+	}}
+	quiet := unmeasured
+	quiet.Handle = "beta"
+	quiet.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-time.Hour)}}
+	off := unmeasured
+	off.Handle = "gamma"
+	off.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
+	m := Model{Config: cfg}
+	for _, a := range []RosterAgent{unmeasured, quiet, off} {
+		m.Stations = append(m.Stations, newStation(&m, a, false, now, cfg, now))
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	for _, want := range []string{
+		"Not measured", "Quiet", "Off",
+		"The usage read failed in this snapshot.",
+		"No mail activity seen.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("floor page misses %q", want)
+		}
 	}
 }

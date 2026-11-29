@@ -10,7 +10,9 @@ import (
 )
 
 // pageRequests is the Requests view: the headline and its qualifications,
-// Recent requests by addressee, then Undated; and the separate Older view.
+// Recent requests by addressee, then Undated. The old Older view is a
+// checkbox: IncludeRequestsWithOlder pulls the older rows into the same
+// groups.
 type pageRequests struct {
 	// Headline links to the Inbox view, which lists the items.
 	Headline                template.HTML
@@ -18,34 +20,48 @@ type pageRequests struct {
 	Notes                   []string
 	Coverage                pageGaps
 	RecentCount, OlderCount int
-	Groups                  []pageRequestGroup
-	Undated                 []pageRequest
-	Older                   []pageRequest
-	OlderMore, UndatedMore  string
+	// IncludeOlder is set by the page's "Include older than 14 days"
+	// checkbox; only then do the older requests join the groups.
+	IncludeOlder           bool
+	Groups                 []pageRequestGroup
+	Undated                []pageRequest
+	Older                  []pageRequest
+	OlderMore, UndatedMore string
 }
 
-// olderShown bounds the Older view and the Undated rows; viewLimit bounds the full rows and
-// repliedShown the compact rows of one addressee, so the page does not grow
-// with history. --json keeps every request.
+// olderShown bounds the checkbox's older rows and the Undated rows;
+// requestsShown bounds one addressee's rows before its Show-more note, so
+// the page does not grow with history. --json keeps every request.
 const (
-	olderShown   = 200
-	repliedShown = 5
+	olderShown    = 200
+	requestsShown = 5
+	// requestsDisclosed bounds the rows the closed disclosure holds, so one
+	// addressee's section stays bounded even when history runs long.
+	requestsDisclosed = 20
 )
 
 type pageRequestGroup struct {
 	ID, Addressee, Count, More string
 	Rows                       []pageRequest
+	// MoreRows are the next 20 rows after Rows, inside a closed
+	// disclosure on the page; search reads them because they stay in the
+	// document, and a matching row opens its disclosure.
+	MoreRows []pageRequest
 }
 
 // pageRequest is one request row. Facts are observations; Opinions are
 // attributed classifier labels, rendered apart from the facts. Only a Full
 // row carries Details: a request with a direct reply from every scoped
 // recipient stays compact, so the page does not grow with answered history.
+// ReplyBy reads "reply by 16:01 (in 11 min)" in the viewer's local time,
+// or "(overdue 20 min)" in warning ink once the time has passed.
 type pageRequest struct {
 	Full                                      bool
 	ID, Key, MessageID, Kind, Title, From, To string
 	Prefix, Summary                           string
 	Age, AgeAt, Deadline                      string
+	ReplyBy, ReplyByAt, ReplyIn               string
+	Overdue                                   bool
 	Facts                                     []requestFact
 	Opinions                                  []pageOpinion
 	Tasks, Mentions                           []string
@@ -78,23 +94,28 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 		p.Coverage = pageGaps{{Name: "amq-history", Status: "partly read", Gap: gap}}
 	}
 	named := askTasks(m.Columns)
-	for i, g := range recentGroups(v) {
+	rows := func(rs []Request, bay string) []pageRequest {
+		out := make([]pageRequest, 0, len(rs))
+		for _, r := range rs {
+			out = append(out, requestRow(r, bay, named, now))
+		}
+		return out
+	}
+	for i, g := range v.RecentGroups() {
 		group := pageRequestGroup{ID: "requests-" + strconv.Itoa(i), Addressee: clean(g.Addressee), Count: pluralize(len(g.Requests), "request")}
-		full, replied := 0, 0
-		for _, r := range g.Requests {
-			row := requestRow(r, group.ID, named, now)
-			if row.Full {
-				if full++; full > viewLimit {
-					continue
-				}
-			} else if replied++; replied > repliedShown {
-				continue
-			}
-			group.Rows = append(group.Rows, row)
+		all := rows(g.Requests, group.ID)
+		// Five rows stand open; the next 20 sit inside a closed disclosure
+		// so the page stays short while search still reads them, and
+		// --json keeps every request.
+		if len(all) > requestsShown+requestsDisclosed {
+			group.MoreRows = all[requestsShown : requestsShown+requestsDisclosed]
+			group.More = strconv.Itoa(len(all)-requestsShown-requestsDisclosed) + " more: amq-board --json has every record"
+			all = all[:requestsShown]
+		} else if len(all) > requestsShown {
+			group.MoreRows = all[requestsShown:]
+			all = all[:requestsShown]
 		}
-		if n := len(g.Requests) - len(group.Rows); n > 0 {
-			group.More = pluralize(n, "more request") + " for this addressee: amq-board --json"
-		}
+		group.Rows = all
 		p.Groups = append(p.Groups, group)
 	}
 	for _, r := range v.Undated[:min(len(v.Undated), olderShown)] {
@@ -121,9 +142,8 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 	for _, rec := range r.Recipients {
 		row.Full = row.Full || !rec.Scoped
 	}
-	if row.Deadline != "" {
-		row.Facts = append(row.Facts, requestFact{State: "default", Text: row.Deadline})
-	}
+	// The deadline words are said once, on the meta line; the fact list
+	// holds the observations only.
 	for _, f := range requestFacts(r) {
 		row.Facts = append(row.Facts, requestFact{f.State, clean(f.Text)})
 	}
@@ -182,6 +202,19 @@ func olderRow(r Request, now time.Time) pageRequest {
 		row.Age, row.AgeAt = age(now.Sub(at))+" ago", at.UTC().Format(time.RFC3339)
 	}
 	row.Deadline = strings.TrimPrefix(requestDeadline(r), " · ")
+	if !r.ReplyBy.IsZero() {
+		// The clock comes from the same server-side formatter as the
+		// header's snapshot time, zone word included, so a page opened on
+		// another machine cannot be misread; the distance is named once
+		// beside it and a past due says overdue in warning ink.
+		row.ReplyBy, row.ReplyByAt = clockWords(r.ReplyBy), r.ReplyBy.Format(time.RFC3339)
+		row.Overdue = r.ReplyBy.Before(now)
+		if r.ReplyBy.Before(now) {
+			row.ReplyIn = "overdue " + age(now.Sub(r.ReplyBy))
+		} else {
+			row.ReplyIn = "in " + age(r.ReplyBy.Sub(now))
+		}
+	}
 	if actions := messageActions(msg); len(actions) > 0 {
 		row.Read = &actions[0]
 	}

@@ -21,21 +21,51 @@ type pageCost struct {
 	ModelsEmpty   string
 	SeatsEmpty    string
 	HasUsage      bool
+	// Turns is the table of turns a mail alert started, one row per
+	// measured seat, and its muted line of what is not in it.
+	Turns      []pageTurnRow
+	TurnsEmpty string
+	TurnsNote  string
+	TurnsTotal *pageTurnTotal
+}
+
+// pageTurnRow is one seat's line of the turns table.
+type pageTurnRow struct {
+	Name, Meta string
+	Turns      string
+	Cost       string
+	Share      string
+	Median     string
+	Owner      string
+	OrMore     bool
+}
+
+// pageTurnTotal is the turns table's totals row: the sum over the seat
+// rows, what the table's figures cover.
+type pageTurnTotal struct {
+	Turns  string
+	Cost   string
+	Owner  string
+	OrMore bool
 }
 
 // pageCostRow is one table row. Meta is a seat row's session and harness
 // line. Share is the row's part of its table's priced total, empty for a row
-// with no price.
+// with no price. OrMore marks the row's cost a lower bound; the headline
+// said the uncertainty once, so the cell only adds the two words.
 type pageCostRow struct {
 	Name, Meta, Harness, Cost, Share string
 	Fresh, Cached, Output            string
 	Cost5h, Context, CacheShare      string
+	OrMore, OrMore5h                 bool
 	Other                            bool
 }
 
-// pageCostLimit is one account and its limits, one line each.
+// pageCostLimit is one account and its limits, one line each. Detail is the
+// account's home path, which is not a headline; the page puts it in Details.
 type pageCostLimit struct {
 	Account string
+	Detail  string
 	Lines   []pageLimitLine
 }
 
@@ -53,15 +83,20 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
 	var figures []string
-	priced := false
+	priced, partial := false, false
 	for _, w := range u.Fleet {
 		priced = priced || w.CostUSD != nil || w.Unknown != ""
+		partial = partial || w.Partial
 		// The unpriced tokens are named once, under the sentence.
 		w.Unpriced = 0
 		figures = append(figures, clean(costFigure(w))+" in "+fleetWindowPhrase(w.Window))
 	}
 	p.Headline = "No token spend in this snapshot has a price."
 	if priced {
+		if partial {
+			// The uncertainty is said once, in the sentence.
+			figures[0] = "at least " + figures[0]
+		}
 		p.Headline = "List-price equivalent: " + strings.Join(figures, ", ") + "."
 	}
 	note := "A subscription is not billed this way."
@@ -69,6 +104,24 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		note = "Prices as of " + clean(u.PricesAsOf) + ". " + note
 	}
 	p.Notes = append(p.Notes, note)
+	if partial {
+		// One muted note names the lower bounds for every figure marked
+		// "or more" below, with the harnesses whose files were not all read.
+		var names []string
+		seen := map[string]bool{}
+		for _, a := range u.Accounts {
+			if !a.Partial || seen[a.Harness] {
+				continue
+			}
+			seen[a.Harness] = true
+			names = append(names, harnessLabel(a.Harness))
+		}
+		note := "this snapshot did not read every session file"
+		if len(names) > 0 {
+			note = "this snapshot did not read every " + strings.Join(names, ", ") + " session file"
+		}
+		p.Notes = append(p.Notes, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
+	}
 	if n := longest.Unpriced; n > 0 {
 		p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
 	}
@@ -82,7 +135,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		models = append(models, w)
 		p.Models = append(p.Models, pageCostRow{
 			Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Cost: clean(costFigure(w)),
-			Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out),
+			Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out), OrMore: w.Partial && w.CostUSD != nil,
 		})
 	}
 	setShares(p.Models, models)
@@ -119,9 +172,10 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	var seatUsage []Usage
 	for _, s := range seats {
 		w, _ := windowOf(s.usage, longest.Window)
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(costFigure(w))}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil}
 		if w5, ok := windowOf(s.usage, usage.Window5h); ok {
-			row.Cost5h = clean(costFigure(w5))
+			row.Cost5h = clean(seatCostFigure(w5))
+			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			if !w5.LastAt.IsZero() && w5.LastContextTokens > 0 {
 				row.Context = si(w5.LastContextTokens) + ", " + age(now.Sub(w5.LastAt)) + " ago"
 			}
@@ -135,9 +189,12 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			continue
 		}
 		w, _ := windowOf(a.Other, longest.Window)
-		row := pageCostRow{Name: "Other sessions", Meta: otherCount(a) + " session" + plural(a.OtherSessions) + " · " + clean(accountName(a.Key)), Cost: clean(costFigure(w)), Other: true}
+		// The harness word stays in the row: accounts of different harnesses
+		// are otherwise indistinguishable lines of "N sessions".
+		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
 		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
-			row.Cost5h = clean(costFigure(w5))
+			row.Cost5h = clean(seatCostFigure(w5))
+			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			row.CacheShare, _ = cacheReadShare(w5)
 		}
 		p.Seats = append(p.Seats, row)
@@ -146,13 +203,14 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	setShares(p.Seats, seatUsage)
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
+	buildTurnsTable(&p, u)
 	for _, a := range u.Accounts {
-		pl := pageCostLimit{Account: clean(accountName(a.Key))}
+		pl := pageCostLimit{Account: clean(limitAccountName(a.Key)), Detail: clean(a.Key)}
 		if len(a.Limits) == 0 {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now)})
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
 		}
 		for _, l := range a.Limits {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{l}, now)), Reached: l.Kind == "reached" && !l.Past})
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{l}, now, a.Harness)), Reached: l.Kind == "reached" && !l.Past})
 		}
 		p.Limits = append(p.Limits, pl)
 	}
@@ -189,6 +247,21 @@ func windowOf(us []Usage, window string) (Usage, bool) {
 	return Usage{}, false
 }
 
+// limitAccountName names a limits account by its harness, which is what
+// the user knows; the home path is a detail, not a heading.
+func limitAccountName(key string) string {
+	harness, _, _ := strings.Cut(key, ":")
+	switch harness {
+	case usage.Claude:
+		return "Claude"
+	case usage.Codex:
+		return "Codex"
+	case usage.Pi:
+		return "pi"
+	}
+	return clean(harness)
+}
+
 // fleetWindowPhrase names a trailing fleet window in a sentence.
 func fleetWindowPhrase(w string) string {
 	if w == usage.Window5h {
@@ -213,4 +286,128 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// longestWindow names the longest window of the fleet, "7d" unless the
+// snapshot has none.
+func longestWindow(u *UsageView) string {
+	if len(u.Fleet) == 0 {
+		return usage.Window7d
+	}
+	return u.Fleet[len(u.Fleet)-1].Window
+}
+
+// buildTurnsTable writes the turns table: per seat, the turns a mail alert
+// started, their cost, their share of the seat's cost, the median cost of
+// one, and the turns the person started. A seat with usage rows and no
+// prompt events is named in the note, never shown as a zero.
+func buildTurnsTable(p *pageCost, u *UsageView) {
+	if len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
+		return
+	}
+	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+	// A seat's total cost for the share: the seat rows of the by-seat
+	// table, keyed the same way.
+	totals := map[string]float64{}
+	for _, a := range u.Accounts {
+		for _, wk := range a.Workers {
+			w, ok := windowOf(wk.Usage, longestWindow(u))
+			if !ok {
+				continue
+			}
+			k := wk.Session + "\x00" + wk.Handle
+			totals[k] += dollarsOf(w)
+		}
+	}
+	for _, st := range u.SeatTurns {
+		row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
+		row.Turns = strconv.Itoa(st.DoorbellTurns)
+		row.Cost = costOrNone(st.DoorbellCost)
+		// A figure is a lower bound when a turn had no priced response
+		// or a session of the seat was not measured.
+		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0
+		k := st.Session + "\x00" + st.Handle
+		if st.DoorbellCost != nil && totals[k] > 0 {
+			row.Share = shareWords(100 * *st.DoorbellCost / totals[k])
+		}
+		if st.DoorbellMedian != nil {
+			row.Median = dollars(*st.DoorbellMedian)
+		}
+		row.Owner = strconv.Itoa(st.OwnerTurns)
+		if st.OwnerCost != nil {
+			row.Owner += " · " + dollars(*st.OwnerCost)
+		}
+		p.Turns = append(p.Turns, row)
+	}
+	// The totals row: the sum over the seat rows, marked "or more" when
+	// any seat's figure is a lower bound.
+	if len(p.Turns) > 0 {
+		turns, cost, priced, anyOpen := 0, 0.0, false, false
+		owner := 0
+		for _, st := range u.SeatTurns {
+			turns += st.DoorbellTurns
+			owner += st.OwnerTurns
+			if st.DoorbellCost != nil {
+				cost += *st.DoorbellCost
+				priced = true
+			} else if st.DoorbellTurns > 0 {
+				anyOpen = true
+			}
+			if st.Unmeasured > 0 {
+				anyOpen = true
+			}
+		}
+		if turns > 0 {
+			tot := &pageTurnTotal{
+				Turns:  strconv.Itoa(turns),
+				Owner:  strconv.Itoa(owner),
+				OrMore: anyOpen,
+			}
+			if priced {
+				tot.Cost = dollars(cost)
+			} else {
+				tot.Cost = "none"
+			}
+			p.TurnsTotal = tot
+		}
+	}
+	// One muted line under the table: what it does not include.
+	var note []string
+	note = append(note, "A mail alert delivered by a hook into a running turn starts no turn and is not counted.")
+	var unmeasuredSeats []string
+	for _, st := range u.SeatTurns {
+		if st.Unmeasured > 0 {
+			unmeasuredSeats = append(unmeasuredSeats, st.Handle)
+		}
+	}
+	if len(unmeasuredSeats) > 0 {
+		note = append(note, "Not measured: sessions of "+strings.Join(unmeasuredSeats, ", ")+" whose records hold no prompt rows, so these figures are lower bounds.")
+	}
+	if len(u.TurnCoverage) > 0 {
+		var names []string
+		for _, h := range u.TurnCoverage {
+			names = append(names, harnessLabel(h))
+		}
+		note = append(note, "Not measured: sessions of no listed seat whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
+	}
+	if u.Fleet[len(u.Fleet)-1].Partial {
+		note = append(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.")
+	}
+	p.TurnsNote = strings.Join(note, " ")
+}
+
+// costOrNone prints a cost, or "none" for a class with no priced turn.
+func costOrNone(c *float64) string {
+	if c == nil {
+		return "none"
+	}
+	return dollars(*c)
+}
+
+// shareWords is a share of a seat's cost, one decimal.
+func shareWords(pct float64) string {
+	if pct >= 99.95 {
+		return "all"
+	}
+	return strconv.FormatFloat(pct, 'f', 1, 64) + "%"
 }

@@ -79,13 +79,8 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 	switch launch.ProviderForExecutable(binaryPath) {
 	case launch.ClaudeProvider:
 		// Print mode runs no interactive session and asks nothing.
-		for _, arg := range args {
-			if arg == "--" {
-				break
-			}
-			if arg == "-p" || arg == "--print" {
-				return "", "", startupTrustUnknown
-			}
+		if printMode(args) {
+			return "", "", startupTrustUnknown
 		}
 		harness, dir = launch.ClaudeProvider, wd
 	case launch.CodexProvider:
@@ -108,13 +103,8 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		}
 		harness, dir = launch.CodexProvider, codexLaunchDir(args, wd)
 	case launch.CursorProvider:
-		for _, arg := range args {
-			if arg == "--" {
-				break
-			}
-			if arg == "-p" || arg == "--print" {
-				return "", "", startupTrustUnknown
-			}
+		if printMode(args) {
+			return "", "", startupTrustUnknown
 		}
 		// Trust can be followed by MCP or sandbox prompts. Only the
 		// session-ready hook or a human submission releases this hold.
@@ -123,6 +113,19 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		return "", "", startupTrustUnknown
 	}
 	return harness, dir, readStartupTrust(harness, dir)
+}
+
+// Claude and Cursor both use -p or --print for noninteractive output.
+func printMode(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return false
+		case "-p", "--print":
+			return true
+		}
+	}
+	return false
 }
 
 func readStartupTrust(harness, dir string) startupTrust {
@@ -286,8 +289,9 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 		return decision, nil
 	}
 	_, selected, unresolved := codexResumeSelection(args)
+	facts, _ := harness.ForExecutable(binaryPath)
 	daemonCandidate := selected && !unresolved ||
-		named.enabled && coopNamedModeFor(binaryPath) == coopNamedModeTUI && !agentArgsPreventAutoNameFor(binaryPath, args)
+		named.enabled && facts.Naming == harness.NamingTUI && !agentArgsPreventAutoName(facts, args)
 	if daemonCandidate {
 		daemonArgs := pinCodexResumeLaunchDir(binaryPath, args, wd, true, resumeChoice)
 		if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, daemonArgs, true, true); err != nil {
@@ -768,19 +772,19 @@ func startupTrustFileStamp(harness string) string {
 }
 
 // codexStartupHoldHint reports a Codex Startup marker for handle that still
-// holds input (wakeStartupMarkerHolds, as the wake decides). Without a
+// holds input. Without a
 // Codex record of the answer the hold releases only through the Codex
 // dialog hook at the session's first turn; while it holds, the wake shows
 // the held-doorbell notice.
 func codexStartupHoldHint(root, handle string) (opsHint, bool) {
-	marker, raw, modTime, ok := readWakeStartupMarker(root, handle)
-	if !ok || marker.Harness != launch.CodexProvider || !wakeStartupMarkerHolds(raw, modTime, time.Now()) {
+	hold := inspectWakeHolds(root, handle, time.Now(), recipientHoldView).startup
+	if hold == nil || hold.Harness != launch.CodexProvider {
 		return opsHint{}, false
 	}
 	return opsHint{
 		Code:    "codex_trust_hold",
 		Status:  "warn",
-		Message: fmt.Sprintf("%s's doorbell is held: %s", handle, codexStartupHoldRelease(marker)),
+		Message: fmt.Sprintf("%s's doorbell is held: %s", handle, hold.Release),
 	}, true
 }
 
@@ -788,10 +792,6 @@ func codexStartupHoldHint(root, handle string) (opsHint, bool) {
 // Startup hold. coop exec writes the marker only while that hook is
 // installed and trusted.
 const codexStartupHookRelease = "the Codex dialog hook releases it at the first prompt typed in that Codex session"
-
-// codexStartupHoldRemedy is the fixed held-notice text that says what
-// releases a Codex Startup hold once its screen is answered.
-const codexStartupHoldRemedy = "a prompt typed there releases it"
 
 // codexStartupHoldRelease says why a Codex Startup marker holds the
 // doorbell, what releases it, and the remedy.
@@ -899,13 +899,8 @@ func withWakeStartupHold(source func(time.Time) (wakeDialogState, error), releas
 	}
 }
 
-// inspectWakeStartupHold reports the agent's Startup marker while it holds
-// input, or nil.
-func inspectWakeStartupHold(root, handle string, now time.Time) *wakeStartupHoldStatus {
-	marker, raw, modTime, ok := readWakeStartupMarker(root, handle)
-	if !ok || !wakeStartupMarkerHolds(raw, modTime, now) {
-		return nil
-	}
+// describeWakeStartupHold preserves the legacy startup_hold wire object.
+func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTime, now time.Time) *wakeStartupHoldStatus {
 	const held = "input stays held, and the wake shows the held-doorbell notice at once"
 	var release string
 	switch {
@@ -916,46 +911,34 @@ func inspectWakeStartupHold(root, handle string, now time.Time) *wakeStartupHold
 	case marker.Harness == "cursor":
 		release = "the doorbell rings once Cursor's sessionStart hook runs, a prompt is submitted there, or the session ends; " + held
 	default:
-		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s",
-			marker.Harness, held)
+		name := marker.Harness
+		if name == "" {
+			name = "the harness"
+		}
+		release = fmt.Sprintf("the doorbell rings once %s records that it trusts the directory, or when its SessionStart dialog hook runs; %s", name, held)
 	}
-	return &wakeStartupHoldStatus{
-		Harness: marker.Harness, Dir: marker.Cwd,
+	// The wake measures the hold from the marker file's mtime. Use that same
+	// instant for both the opening timestamp and the elapsed time.
+	hold := &wakeStartupHoldStatus{
+		Harness: marker.Harness, Dir: marker.Cwd, OpenedAt: modTime.UTC().Format(time.RFC3339Nano),
 		AgeSeconds: int64(now.Sub(modTime).Seconds()), Release: release,
 	}
-}
-
-// readWakeStartupMarker reads the agent's Startup marker through the dialog
-// entries reader, as the wake does: the single file, or the legacy entry a
-// Claude Code dialog moved it to. ok is false without a readable one.
-func readWakeStartupMarker(root, handle string) (marker wakeDialogMarker, raw []byte, modTime time.Time, ok bool) {
-	agentDir, err := openExistingWakeAgentDir(root, handle)
-	if err != nil {
-		return wakeDialogMarker{}, nil, time.Time{}, false
-	}
-	defer func() { _ = agentDir.Close() }()
-	entries, err := readWakeDialogEntriesInDir(agentDir)
-	if err != nil {
-		return wakeDialogMarker{}, nil, time.Time{}, false
-	}
-	for _, entry := range entries {
-		var candidate wakeDialogMarker
-		if entry.readErr == nil && entry.info != nil && json.Unmarshal(entry.raw, &candidate) == nil &&
-			candidate.Event == wakeDialogStartupEvent {
-			return candidate, entry.raw, entry.info.ModTime(), true
+	if now.Sub(modTime) >= wakeDialogQuietHold {
+		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
+		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
+		switch marker.Harness {
+		case harness.Claude, harness.Codex, harness.Cursor:
+			action = "Run amq wake install-dialog-hook --harness " + marker.Harness + "."
+			if marker.Harness == harness.Codex {
+				action += " Trust the installed AMQ hooks in /hooks."
+			}
+			where := "this session"
+			if session := resolveSessionName(root); validateSessionName(session) == nil {
+				where = "session " + session
+			}
+			action += " Restart the seat in " + where + " using its original amq coop exec command and the resume arguments for its conversation."
 		}
+		hold.Remedy = hold.summary(handle) + ". Look at its terminal and answer the prompt if one is open. If the terminal is ready, its startup hooks may not be reaching AMQ. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
 	}
-	return wakeDialogMarker{}, nil, time.Time{}, false
-}
-
-// wakeStartupMarkerHolds reports whether a Startup marker read as raw with
-// modTime holds input now, as the wake decides (wakeDialogSourceInDir): not
-// when its harness recorded the trust that closes it, and not once it no
-// longer proves an open dialog unless its harness's dialog guard is on.
-func wakeStartupMarkerHolds(raw []byte, modTime, now time.Time) bool {
-	if startupDialogClosed(raw, &startupDialogCache{}) {
-		return false
-	}
-	state, _ := classifyWakeDialogMarker(modTime, true, nil, now)
-	return state == wakeDialogOpen || dialogGuardEnabled(wakeDialogMarkerHarness(raw))
+	return hold
 }

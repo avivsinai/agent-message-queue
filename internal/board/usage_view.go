@@ -47,11 +47,53 @@ type Usage struct {
 type UsageView struct {
 	Fleet    []Usage        `json:"fleet"`
 	Accounts []AccountUsage `json:"accounts"`
+	// SeatTurns holds, largest doorbell cost first, the seats whose
+	// sessions have prompt events, for the 7 d window.
+	SeatTurns []SeatTurns `json:"seat_turns,omitempty"`
+	// TurnCoverage says what the seat-turn figures do not cover: the
+	// harnesses whose readers read no prompts for a seat that has usage
+	// rows, and nothing else. Empty when every measured seat is covered.
+	TurnCoverage []string `json:"turn_coverage,omitempty"`
 	// FleetModels is the fleet's spend per harness and model over the
 	// trailing windows.
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// ListedIDs holds, per harness, the native session ids of the session
+	// files the read listed in its homes, whether or not any rows came
+	// back from them. Reason (a) compares a seat's ready record against
+	// this list; nil means the read ran but listed nothing.
+	ListedIDs map[string][]string `json:"listed_ids,omitempty"`
+}
+
+// SeatTurns is what one seat's turns spent, for the 7 d window: the turns
+// a mail alert started and their cost, the turns the person started and
+// their cost, and the median cost of one alert turn. PromptsSince is the
+// oldest prompt the reader has for the seat inside the window, so a face
+// can say what the figures cover. A seat's figures cover only the sessions
+// whose records hold prompt rows; when another session of the seat spent
+// without prompt rows, TurnCoverage names its harness once.
+type SeatTurns struct {
+	Session string `json:"session"`
+	Handle  string `json:"handle"`
+	// DoorbellTurns, OwnerTurns are the counts.
+	DoorbellTurns int `json:"doorbell_turns"`
+	OwnerTurns    int `json:"owner_turns"`
+	// DoorbellCost, OwnerCost are the classes' costs in US dollars.
+	DoorbellCost *float64 `json:"doorbell_cost,omitempty"`
+	OwnerCost    *float64 `json:"owner_cost,omitempty"`
+	// DoorbellMedian is the median cost of one doorbell turn, over the
+	// turns whose responses have a price.
+	DoorbellMedian *float64 `json:"doorbell_median_cost,omitempty"`
+	// PromptsSince is the oldest prompt read for the seat in the window.
+	PromptsSince time.Time `json:"prompts_since,omitzero"`
+	// UnmeasuredSessions is how many of the seat's sessions spent but
+	// read no prompt rows: the figures are lower bounds while it is
+	// above zero, as every partial figure of the Cost view is.
+	Unmeasured int `json:"unmeasured_sessions,omitempty"`
+	// UnmeasuredHarness names the harness of an unmeasured session, for
+	// the coverage note when no seat can carry it.
+	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -77,6 +119,18 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// ListedIDs holds the native session ids of the session files the read
+	// listed in this account's homes, whether or not rows came back from
+	// them; the Floor's not-measured reason (a) reads it.
+	ListedIDs []string `json:"listed_ids,omitempty"`
+	// Unlisted marks a listing that could not name every session file: an
+	// id absent from ListedIDs may still be among the files the read
+	// missed. It is reason (a)'s hedge.
+	Unlisted bool `json:"unlisted,omitempty"`
+	// Listed marks that the read listed this account's homes, even when it
+	// listed no file: an empty listing is a fact, an absent field means a
+	// snapshot written before listings were carried.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // WorkerUsage is one worker's spend on one account and the harness session
@@ -112,6 +166,28 @@ func UsageMapping(convs []Conversation) usage.Mapping {
 	return out
 }
 
+// UsageSessionFiles collects recorded session_file paths from ready seats,
+// keyed by provider, deduplicated in order.
+func UsageSessionFiles(convs []Conversation) map[string][]string {
+	var out map[string][]string
+	seen := map[[2]string]bool{}
+	for _, c := range convs {
+		if c.State != "ready" || c.Provider == "" || c.SessionFile == "" {
+			continue
+		}
+		k := [2]string{c.Provider, c.SessionFile}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[c.Provider] = append(out[c.Provider], c.SessionFile)
+	}
+	return out
+}
+
 // WithUsage adds the usage report to the model: per account limits, per
 // worker spend through mapping, the rest as the account's other sessions,
 // and the fleet total. Accounts align their windows to their own resets, so
@@ -125,9 +201,12 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	fleetAsOf := make([]time.Time, len(trailing))
 	fleetSpend := spendState{}
 	fleetPartial := false
+	seatUnmeasured := map[usage.RosterKey]bool{}
+	seatUnmeasuredHarness := map[usage.RosterKey]string{}
+	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
@@ -141,9 +220,28 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
 		for _, s := range a.Sessions {
+			// A session the read kept for its prompts but that counted no
+			// usage is not a session of the usage view: every count it
+			// joins is zero everywhere.
+			if !s.Counted() {
+				continue
+			}
 			models.add(s, windows, au.Partial)
 			fleetModels.add(s, trailing, au.Partial)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
+			if t := s.Turns(trailing[len(trailing)-1].from); mapped && t != nil {
+				if seatTurns[key] == nil {
+					seatTurns[key] = &usage.Turns{}
+				}
+				mergeTurns(seatTurns[key], t)
+			} else if mapped && s.Counted() && !s.HasPrompts() {
+				// A session that spent but read no prompt rows is not
+				// measured: named once in the coverage note. Spend with
+				// no worker behind it is the account's other sessions:
+				// no seat row, no turn row, no unmeasured mark.
+				seatUnmeasured[key] = true
+				seatUnmeasuredHarness[key] = a.Harness
+			}
 			if mapped {
 				w := workers[key]
 				if w == nil {
@@ -202,6 +300,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			au.Other = append(au.Other, makeUsage(win, other[i], otherAsOf[i], au.Partial, otherSpend.unknown()))
 		}
 		au.Models = models.view(windows)
+		au.ListedIDs = a.ListedIDs
 		fleetPartial = fleetPartial || au.Partial
 		view.Accounts = append(view.Accounts, au)
 	}
@@ -210,6 +309,12 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			view.Fleet = append(view.Fleet, makeUsage(win, fleet[i], fleetAsOf[i], fleetPartial, fleetSpend.unknown()))
 		}
 		view.FleetModels = fleetModels.view(trailing)
+		view.SeatTurns = seatTurnsView(seatTurns, seatUnmeasured, seatUnmeasuredHarness)
+		named := map[usage.RosterKey]bool{}
+		for key := range seatTurns {
+			named[key] = true
+		}
+		view.TurnCoverage = turnCoverage(seatUnmeasured, named, seatUnmeasuredHarness)
 	}
 	m.Usage = view
 	attachUsage(&m)
@@ -488,4 +593,87 @@ func earlier(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// mergeTurns folds one session's turns into a seat's running totals.
+func mergeTurns(into, from *usage.Turns) {
+	if into.From.IsZero() || from.From.Before(into.From) {
+		into.From = from.From
+	}
+	into.Doorbell.Turns += from.Doorbell.Turns
+	into.Doorbell.Counts = usage.Add(into.Doorbell.Counts, from.Doorbell.Counts)
+	into.Owner.Turns += from.Owner.Turns
+	into.Owner.Counts = usage.Add(into.Owner.Counts, from.Owner.Counts)
+	into.DoorbellTurns = append(into.DoorbellTurns, from.DoorbellTurns...)
+	into.OwnerTurns = append(into.OwnerTurns, from.OwnerTurns...)
+}
+
+// seatTurnsView writes the per-seat turn objects, largest doorbell cost
+// first. Only mapped seats appear: spend with no worker behind it is the
+// account's other sessions, not a seat.
+func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[usage.RosterKey]bool, harness map[usage.RosterKey]string) []SeatTurns {
+	var out []SeatTurns
+	for key, t := range seatTurns {
+		st := SeatTurns{
+			Session:       key.Session,
+			Handle:        key.Handle,
+			DoorbellTurns: t.Doorbell.Turns,
+			OwnerTurns:    t.Owner.Turns,
+			PromptsSince:  t.From,
+		}
+		if unmeasured[key] {
+			st.Unmeasured, st.UnmeasuredHarness = 1, harness[key]
+		}
+		if t.Doorbell.Cost != nil {
+			st.DoorbellCost = t.Doorbell.Cost
+		}
+		if t.Owner.Cost != nil {
+			st.OwnerCost = t.Owner.Cost
+		}
+		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
+			st.DoorbellMedian = &m
+		}
+		out = append(out, st)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := float64(0), float64(0)
+		if out[i].DoorbellCost != nil {
+			a = *out[i].DoorbellCost
+		}
+		if out[j].DoorbellCost != nil {
+			b = *out[j].DoorbellCost
+		}
+		if a != b {
+			return a > b
+		}
+		if out[i].Session != out[j].Session {
+			return out[i].Session < out[j].Session
+		}
+		return out[i].Handle < out[j].Handle
+	})
+	return out
+}
+
+// turnCoverage names the harnesses whose unmeasured sessions belong to no
+// seat the turns table has a row for: the figures cover nobody who could
+// be named. A seat with a row carries its own unmeasured mark.
+func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey]bool, harness map[usage.RosterKey]string) []string {
+	names := map[string]bool{}
+	for key := range unmeasured {
+		if !unmeasured[key] || named[key] {
+			continue
+		}
+		names[harness[key]] = true
+	}
+	var out []string
+	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi} {
+		if names[h] {
+			out = append(out, h)
+			delete(names, h)
+		}
+	}
+	for h := range names {
+		out = append(out, h)
+	}
+	return out
 }

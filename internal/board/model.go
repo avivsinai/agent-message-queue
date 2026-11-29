@@ -17,14 +17,29 @@ type Config struct {
 	ObligationMaxAge string
 	LivenessWindow   time.Duration
 	StaleAfter       time.Duration
+	// ReadyGrace is how long a ready card must wait with a seat before the
+	// check may read the seat neglecting it. Empty selects the default.
+	ReadyGrace time.Duration
 	// ShippedWindow is how long finished work stays in the Flow Shipped
 	// stage before it is only in History.
 	ShippedWindow time.Duration
+	// DecidedWindow is how long a recorded decision stays in the Inbox's
+	// "Decided without you" list, from its recorded creation time. Zero
+	// selects the default.
+	DecidedWindow time.Duration
+	// DialogWait is how long an open prompt marker must wait before the
+	// floor problem and the blocking Inbox row appear.
+	DialogWait time.Duration
 }
+
+// DialogWaitDefault is how long an open prompt marker must wait before the
+// floor problem and the blocking Inbox row appear; Config.DialogWait
+// overrides it and floor.go reads the config value.
+const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ShippedWindow: 7 * 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
 }
 
 // NamedResult is one source's read, in source order.
@@ -62,6 +77,10 @@ type Model struct {
 	Config              Config `json:"-"`
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
+	// SeenTasks holds the task references open questions name in
+	// context.task_ref, matched by exact equality; the Inbox fold and the
+	// decision_without_options rule share it.
+	SeenTasks map[string]bool `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Requests are the recorded request messages with their observations
@@ -79,6 +98,11 @@ type Model struct {
 	Roster      []RosterSession `json:"roster"`
 	RosterNote  string          `json:"roster_note,omitempty"`
 	Usage       *UsageView      `json:"usage,omitempty"`
+	// UsageState is "off" when the board configuration turns the usage
+	// read off; see Snapshot.UsageState. Any other value, including the
+	// empty string an older snapshot wrote, means nothing: the reasons
+	// read the usage view itself.
+	UsageState string `json:"usage_state,omitempty"`
 	// Flow is the lifecycle view: every current card in one stage. Its
 	// card IDs name cards in Columns, Historical (recently shipped), or
 	// Forge.
@@ -96,6 +120,13 @@ type Model struct {
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`
 }
+
+// What the usage read's configuration is. UsageOff is the board
+// configuration turning the usage read off; it is the only stored word.
+// A read that ran proves itself per provider through its view.
+const (
+	UsageOff = "off"
+)
 
 // SourceView is one token of the sources strip.
 type SourceView struct {
@@ -145,9 +176,12 @@ type Card struct {
 	Requester        *Owner            `json:"requester,omitempty"`
 	Marks            []string          `json:"marks"`
 	Related          []Token           `json:"related"`
-	Actions          []Action          `json:"actions"`
-	Items            []Item            `json:"items"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	// Contested names the same-work targets a second bead claims too: the
+	// join is refused and the card says so in words (design 4.3).
+	Contested []Ref     `json:"contested,omitempty"`
+	Actions   []Action  `json:"actions"`
+	Items     []Item    `json:"items"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Stage, StageSince, Flags and CI are the card's Flow facts; see flow.go.
 	Stage      Stage     `json:"stage,omitempty"`
 	StageSince time.Time `json:"stage_since,omitzero"`
@@ -156,10 +190,28 @@ type Card struct {
 	OpenedAt time.Time `json:"opened_at,omitzero"`
 	Flags    []Flag    `json:"flags,omitempty"`
 	CI       CI        `json:"ci,omitempty"`
-	stale    bool
+	// Facts are the card's per-member fact lines, one per forge member in
+	// Link order: "PR #1664 ● CI
+	// green", "Issue #1660". The tracker item IS the card and speaks in
+	// its own title; only its forge members speak here.
+	Facts []string `json:"facts,omitempty"`
+	// Epic is the card's parent epic when its bead carries one (bead
+	// an epic is not a card; the child
+	// says "Part of: <title> (<d> of <t> done)".
+	Epic  *EpicRef `json:"epic,omitempty"`
+	stale bool
 	// current is set for a task that is not cancelled and still reported,
 	// so recent finished work can reach Flow from History.
 	current bool
+}
+
+// EpicRef names one epic: its bead id, title, and how many of its child
+// beads in the snapshot are done.
+type EpicRef struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Done  int    `json:"done"`
+	Of    int    `json:"of"`
 }
 
 // RosterSession is one session's agents. Quiet agents are folded.
@@ -183,6 +235,17 @@ type RosterAgent struct {
 	// any of its sessions. A reached limit is account-wide, so a record
 	// after the limit was read shows the account served requests since.
 	AccountActiveAt time.Time `json:"account_active_at,omitzero"`
+	// HasReadyRecord is set when an AMQ record in the ready or revoked
+	// state ties a native session id to this seat. The usage mapping comes
+	// from exactly these records, so a seat with one and no usage row has
+	// its session file outside every folder the board reads - unless the
+	// read listed the id, which is reason (a) with no rows yet.
+	HasReadyRecord bool `json:"-"`
+	// ReadyProvider and ReadySessionID are the ready record's provider and
+	// native session id: the evidence reason (a) reads, whatever the
+	// roster's harness name says. Empty without HasReadyRecord.
+	ReadyProvider  string `json:"-"`
+	ReadySessionID string `json:"-"`
 }
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
@@ -275,6 +338,7 @@ func Build(in Input) Model {
 			continue
 		}
 		c := buildCard(g, col, idx, in, observed, threadSize, sessionPaths, peers)
+		c.current = true
 		byColumn[col] = append(byColumn[col], c)
 	}
 
@@ -291,7 +355,13 @@ func Build(in Input) Model {
 
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
 	m.Next = selectNext(m.Columns)
-	buildInbox(&m, nil, sessionPaths, peers)
+	m.SeenTasks = map[string]bool{}
+	buildInbox(&m, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
+	// Flow stages every current card, so a model built directly (tests, the
+	// acquire path) carries the same staged cards the publish path projects.
+	// The publish path strips forge items before Build and stages again in
+	// Project, which replaces this one.
+	buildFlow(&m, nil, in, observed)
 	return m
 }
 
@@ -323,6 +393,7 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 		WaitsOn:          placing.WaitsOn,
 		Items:            g.items,
 		Related:          g.tokens(in.Known, threadSize),
+		Contested:        g.contested,
 		Marks:            []string{},
 		Actions:          []Action{},
 	}
@@ -375,6 +446,8 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 	if len(c.Owners) > 1 {
 		c.Marks = append(c.Marks, "owners disagree")
 	}
+	// A tracker assignee the roster cannot resolve is worth a mark; a forge
+	// author no identity maps is a contributor, a person on every face.
 	for _, it := range g.items {
 		if it.Owner.Kind == OwnerUnmapped {
 			c.Marks = append(c.Marks, "assignee not mapped: "+it.Owner.Display)
@@ -416,7 +489,8 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 			continue
 		}
 		if it.Owner.Kind == OwnerHuman {
-			for _, a := range AnswerActions(o, peers) {
+			actions, _, _ := AnswerActions(o, peers, sessionPaths[o.OwnerSession])
+			for _, a := range actions {
 				add(a, true)
 			}
 		}
@@ -517,6 +591,12 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 	if ctx == nil {
 		return out
 	}
+	readyRecords := map[[2]string]Conversation{}
+	for _, c := range ctx.Conversations {
+		if (c.State == "ready" || c.State == "revoked") && c.ID != "" {
+			readyRecords[[2]string{c.Session, c.Handle}] = c
+		}
+	}
 	owes := map[[2]string]int{}
 	for _, it := range items {
 		if it.Obligation != nil && it.Owner.Handle != "" {
@@ -529,7 +609,11 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 			if e.Session != s.Name {
 				continue
 			}
-			a := RosterAgent{RosterEntry: e, Obligations: owes[[2]string{e.Session, e.Handle}]}
+			key := [2]string{e.Session, e.Handle}
+			a := RosterAgent{RosterEntry: e, Obligations: owes[key]}
+			if c, ok := readyRecords[key]; ok {
+				a.HasReadyRecord, a.ReadyProvider, a.ReadySessionID = true, c.Provider, c.ID
+			}
 			notifierLive, recentPresence := false, false
 			if !e.Human {
 				notifierLive = e.PresenceSource == "notifier_live"
@@ -546,7 +630,7 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 					}
 				}
 			}
-			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle {
+			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle || dialogHoldsSeat(e.Dialog) {
 				rs.Agents = append(rs.Agents, a)
 			} else {
 				rs.Quiet = append(rs.Quiet, a)

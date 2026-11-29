@@ -8,6 +8,101 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.179.0](https://github.com/avivsinai/agent-message-queue/compare/v0.178.0...v0.179.0) (2026-11-29)
+
+
+### Features
+
+* **board:** a decision record for the owner - record and overrule; a one-way door always waits ([#1708](https://github.com/avivsinai/agent-message-queue/issues/1708)) ([6334e44](https://github.com/avivsinai/agent-message-queue/commit/6334e44db6f502721496e9ee5c06d4143e229783))
+* **board:** a seat that waits on a permission prompt is shown to the owner ([#1704](https://github.com/avivsinai/agent-message-queue/issues/1704)) ([1f29262](https://github.com/avivsinai/agent-message-queue/commit/1f29262510bf368c60f9408e04ddafbae24d953a))
+* **board:** a task, its pull request and its issue are one card ([#1706](https://github.com/avivsinai/agent-message-queue/issues/1706)) ([a5807c1](https://github.com/avivsinai/agent-message-queue/commit/a5807c1527f838e3181392b22f84ff201afd6ec4))
+* **board:** fleet health on every view and the Floor lists the problems ([1d3478a](https://github.com/avivsinai/agent-message-queue/commit/1d3478aa521738dd07f1282f9afdc40fbb0d5ba4))
+* **board:** fleet health on every view and the Floor lists the problems check finds ([#1707](https://github.com/avivsinai/agent-message-queue/issues/1707)) ([1d3478a](https://github.com/avivsinai/agent-message-queue/commit/1d3478aa521738dd07f1282f9afdc40fbb0d5ba4))
+* **board:** the cost of doorbell-started turns ([#1696](https://github.com/avivsinai/agent-message-queue/issues/1696)) ([30fac11](https://github.com/avivsinai/agent-message-queue/commit/30fac11c6581c8e058c904c5c404520fe9b58ceb))
+
+
+### Bug Fixes
+
+* **board:** a seat's usage is tied to its own sessions for Codex and pi ([#1705](https://github.com/avivsinai/agent-message-queue/issues/1705)) ([861e6fb](https://github.com/avivsinai/agent-message-queue/commit/861e6fbbf7272e8cab7c48f761f896fdb25c2432))
+
+## [0.178.0](https://github.com/avivsinai/agent-message-queue/compare/v0.177.0...v0.178.0) (2026-11-29)
+
+
+### Features
+
+* **wake:** a held doorbell rings through the waiter hook, nothing is typed ([#1702](https://github.com/avivsinai/agent-message-queue/issues/1702)) ([684de6d](https://github.com/avivsinai/agent-message-queue/commit/684de6d379de222285fc1deab03eecceeb396497))
+
+## [0.177.0](https://github.com/avivsinai/agent-message-queue/compare/v0.176.0...v0.177.0) (2026-11-29)
+
+
+### Features
+
+* **board:** --view and --task give one short answer as text or JSON ([#1700](https://github.com/avivsinai/agent-message-queue/issues/1700)) ([cf2acbe](https://github.com/avivsinai/agent-message-queue/commit/cf2acbeca5cecc05ef2dd26179aee2ae581c7ae1))
+* **wake:** a held startup is named to senders and its owner ([#1695](https://github.com/avivsinai/agent-message-queue/issues/1695)) ([7db5131](https://github.com/avivsinai/agent-message-queue/commit/7db5131701591cc28f66484630de392c94cafaa2))
+
+
+### Bug Fixes
+
+* **board:** the Floor reads work from usage and names why a seat is not measured ([#1698](https://github.com/avivsinai/agent-message-queue/issues/1698)) ([18191a8](https://github.com/avivsinai/agent-message-queue/commit/18191a86a86f606c34f4666e5f43d28d99d6ea88))
+* **wake:** a held doorbell names its cause to senders and the owner ([#1699](https://github.com/avivsinai/agent-message-queue/issues/1699)) ([8f50c75](https://github.com/avivsinai/agent-message-queue/commit/8f50c757467d5d5fcc4c404a7f2a1669ee64bec4))
+
+## [0.176.0](https://github.com/avivsinai/agent-message-queue/compare/v0.175.0...v0.176.0) (2026-11-28)
+
+
+### Features
+
+* **board:** cost says its uncertainty once, Requests are short, five views are gone ([#1692](https://github.com/avivsinai/agent-message-queue/issues/1692)) ([c278b6d](https://github.com/avivsinai/agent-message-queue/commit/c278b6d5cac5769724d1c202bb38ffc9f5ede42d))
+* **board:** everything that waits on the owner is in the Inbox and counted once ([#1681](https://github.com/avivsinai/agent-message-queue/issues/1681)) ([88cf49a](https://github.com/avivsinai/agent-message-queue/commit/88cf49ababfb6afc673ac4cf5585260208deaeb5))
+* **board:** retro says how long work waited on the owner ([#1693](https://github.com/avivsinai/agent-message-queue/issues/1693)) ([a0b2270](https://github.com/avivsinai/agent-message-queue/commit/a0b2270044c05c17c4cd9ccf27552ad1cd3d489f))
+* **launch:** amq launch resumes retained dead tmux seats in their panes ([#1691](https://github.com/avivsinai/agent-message-queue/issues/1691)) ([f6215c8](https://github.com/avivsinai/agent-message-queue/commit/f6215c829b823d885b201158a0f04e171f9876e6))
+
+## [0.175.0](https://github.com/avivsinai/agent-message-queue/compare/v0.174.0...v0.175.0) (2026-11-28)
+
+
+### Features
+
+* **board:** answer an owner question from the served board page ([#1684](https://github.com/avivsinai/agent-message-queue/issues/1684)) ([5b74eed](https://github.com/avivsinai/agent-message-queue/commit/5b74eed37a5721226b7e240a335bf536679092d1))
+* **board:** one navigation bar in the same place on every view ([#1683](https://github.com/avivsinai/agent-message-queue/issues/1683)) ([1a120aa](https://github.com/avivsinai/agent-message-queue/commit/1a120aa3423b795505d6bae1963ee985ce52614d))
+* **coop:** a user can declare a renamed program as a build of a known harness ([#1685](https://github.com/avivsinai/agent-message-queue/issues/1685)) ([f37de13](https://github.com/avivsinai/agent-message-queue/commit/f37de1320acddc461a385f4630dd846a862c338e))
+
+
+### Bug Fixes
+
+* **coop:** a Cursor seat is named on the chat that coop exec created for it ([#1687](https://github.com/avivsinai/agent-message-queue/issues/1687)) ([a9bced6](https://github.com/avivsinai/agent-message-queue/commit/a9bced6e1978c5d4cd8f1b1b0802530df3524692))
+* **launch:** each Claude seat in one launch gets its own session id ([#1686](https://github.com/avivsinai/agent-message-queue/issues/1686)) ([1b72a25](https://github.com/avivsinai/agent-message-queue/commit/1b72a253b8f9c81905a7f513810094d2bf765124))
+
+## [0.174.0](https://github.com/avivsinai/agent-message-queue/compare/v0.173.0...v0.174.0) (2026-11-28)
+
+
+### Features
+
+* **doctor:** the ops view counts unread mail that can start a turn and passive mail ([#1677](https://github.com/avivsinai/agent-message-queue/issues/1677)) ([62202ad](https://github.com/avivsinai/agent-message-queue/commit/62202ad9963ea10c037ed118e875df1b39e0d2ad))
+* **drain:** --for-turn reads actionable mail in full and passive mail as a digest ([#1676](https://github.com/avivsinai/agent-message-queue/issues/1676)) ([2095b3f](https://github.com/avivsinai/agent-message-queue/commit/2095b3f34ef80a750ceed2e817d8f92d0a6e0c45))
+* **send:** a reminder notice chooses wake or passive ([#1678](https://github.com/avivsinai/agent-message-queue/issues/1678)) ([5480ece](https://github.com/avivsinai/agent-message-queue/commit/5480ecebe84686f4e1ffdfb10cae95baa66f4897))
+
+
+### Bug Fixes
+
+* **wake:** a doorbell is held, not typed, while a pi turn runs and its bridge answers late ([#1679](https://github.com/avivsinai/agent-message-queue/issues/1679)) ([2f1004f](https://github.com/avivsinai/agent-message-queue/commit/2f1004fda04c44f68fe0f064d7e3c2139b6e792e))
+
+## [0.173.0](https://github.com/avivsinai/agent-message-queue/compare/v0.172.0...v0.173.0) (2026-11-28)
+
+
+### Features
+
+* **board:** the board installs as a login service for a project ([#1671](https://github.com/avivsinai/agent-message-queue/issues/1671)) ([2ae50b6](https://github.com/avivsinai/agent-message-queue/commit/2ae50b6ada5ac8674236a56cf5b15e3eba6b9b1a))
+* **board:** the owner's Inbox lists what waits on the owner, with the options of a decision ([#1667](https://github.com/avivsinai/agent-message-queue/issues/1667)) ([695e893](https://github.com/avivsinai/agent-message-queue/commit/695e8936927659502374db1f198854ab3f2f0b1a))
+* **board:** the page has Inbox and Cost views and four primary destinations ([#1670](https://github.com/avivsinai/agent-message-queue/issues/1670)) ([ea552a9](https://github.com/avivsinai/agent-message-queue/commit/ea552a9fc22869ff6812eeb08b468ffe8afd6979))
+* **board:** usage is counted per model and priced at list prices ([#1666](https://github.com/avivsinai/agent-message-queue/issues/1666)) ([6264af4](https://github.com/avivsinai/agent-message-queue/commit/6264af40da128c58ee9b7a6fc53229f1af11e675))
+* **remote:** a link revoke names the grant it ends ([#1672](https://github.com/avivsinai/agent-message-queue/issues/1672)) ([5014abe](https://github.com/avivsinai/agent-message-queue/commit/5014abe87e6629ab24aebcda9db80e1e53d05b8a))
+
+
+### Bug Fixes
+
+* **board:** seat states use the seat's own mail activity, for every harness ([#1668](https://github.com/avivsinai/agent-message-queue/issues/1668)) ([debaf02](https://github.com/avivsinai/agent-message-queue/commit/debaf0249fb6f4ee045bd64e604680bdc02c22aa))
+* **board:** the page header, coverage notice and view headings are consistent ([#1665](https://github.com/avivsinai/agent-message-queue/issues/1665)) ([dcba070](https://github.com/avivsinai/agent-message-queue/commit/dcba070ab827439b06da82410989bdae160a4574))
+* **wake:** a peer doorbell is cancelled when its mail was drained before dispatch ([#1674](https://github.com/avivsinai/agent-message-queue/issues/1674)) ([593097d](https://github.com/avivsinai/agent-message-queue/commit/593097db7cf77101fa56f063ccec9e02087853e5))
+
 ## [0.172.0](https://github.com/avivsinai/agent-message-queue/compare/v0.171.1...v0.172.0) (2026-11-27)
 
 

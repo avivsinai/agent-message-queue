@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -136,6 +137,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		if _, err := exec.LookPath("tmux"); err != nil {
 			t.Skip("tmux is not installed")
 		}
+		testenv.LeaveCallerTmux(t)
 		fixture := newPublicLaunchE2EFixture(t, binDir, launch.LauncherTMux)
 		intent := fixture.intent(launchapi.ResumePolicyFresh, false)
 		intent.Participants[0].Execution = &launchapi.ExecutionOptionsV1{Wake: launchapi.WakeOptionsV1{
@@ -169,7 +171,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 			t.Fatalf("tmux Apply = %#v", applied)
 		}
 		// CI run 40430733603: the child replaces its ticket before exec.
-		waitForProviderLog(t, fixture.providerLog, "--session-id ")
+		waitForProviderLog(t, fixture.providerLog, socketDir, "--session-id ")
 		rootIdentity, err := fsq.SnapshotDeliveryRoot(fixture.sessionRoot)
 		if err != nil {
 			t.Fatal(err)
@@ -622,7 +624,11 @@ exec "$@"
 	if claudeNonce == "" {
 		t.Fatal("emitted Claude command omitted managed launch nonce")
 	}
-	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--session-id", claudeNonce}
+	sessionID := commandArgValue(commands["claude"].Argv, "--session-id")
+	if sessionID == "" || sessionID == claudeNonce {
+		t.Fatalf("emitted Claude session ID %q, launch nonce %q", sessionID, claudeNonce)
+	}
+	wantWrapperArgv := []string{"--profile", "lead", claudeProvider, "--allowedTools", "Read", "--session-id", sessionID}
 	gotWrapperArgv := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
 	if !slices.Equal(gotWrapperArgv, wantWrapperArgv) {
 		t.Fatalf("real wrapper argv = %#v, want %#v", gotWrapperArgv, wantWrapperArgv)

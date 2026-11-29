@@ -39,10 +39,12 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	waitTimeoutFlag := fs.Duration("wait-timeout", 120*time.Second, "Timeout for --wait-for")
 	followUpFlag := fs.Duration("follow-up", 0, followUpHelp)
 	newsWithinFlag := fs.Duration("news-within", 0, newsWithinHelp)
+	reminderNotifyFlag := fs.String("reminder-notify", "", "Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION source pin")
 
 	usage := usageWithFlags(fs, "amq reply --me <agent> --id <msg_id> [options]",
 		"Reply to a message with automatic thread/refs handling.",
+		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
@@ -88,6 +90,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateNotify(*notifyFlag, priority); err != nil {
 		return err
 	}
+	if err := validateReminderNotify(*reminderNotifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
+	}
 
 	waitFor := strings.TrimSpace(*waitForFlag)
 	if waitFor != "" {
@@ -109,8 +114,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err := format.ParseDecision(context); err != nil {
-		return UsageError("%v", err)
+	if err := validateDecisionContext(context); err != nil {
+		return err
+	}
+	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
 	}
 
 	// Pin the source tree before reading the original. Its contents determine
@@ -346,6 +354,13 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			kind = originalMsg.Header.Kind
 		}
 	}
+	notify := *notifyFlag
+	if format.IsDecisionRecord(context) {
+		notify = format.NotifyPassive
+	}
+	if err := validateDecisionEnvelope(context, kind, labels, priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
+	}
 
 	sourceSession := ""
 	if targetProject != "" || targetSession != "" {
@@ -387,6 +402,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		waitTimeout:          *waitTimeoutFlag,
 		followUp:             *followUpFlag,
 		newsWithin:           *newsWithinFlag,
+		reminderNotify:       *reminderNotifyFlag,
 		json:                 common.JSON,
 		displaySession:       targetDisplay,
 		sourceSessionDisplay: session,

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -352,5 +355,151 @@ func TestCodexTurnOpenKeepsAStartupMarker(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(marker); err != nil || string(raw) != startup {
 		t.Fatalf("Startup marker after an older turn's open and Stop = %q, %v", raw, err)
+	}
+}
+
+// Bead agent-message-queue-x36b.14: an embedded Codex seat started via coop exec
+// had no thread binding until a hook observed its live session_id. Both the
+// Startup-release receiver (wake dialog --harness codex close) and coop hook
+// codex-prompt publish the live thread once per launch when authenticated and
+// running under the recorded launch, and refuse unauthenticated or foreign calls.
+func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := secureTempDirForTest(t)
+	if err := runInit([]string{"--root", base, "--agents", "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "s1")
+	if err := runInit([]string{"--root", root, "--agents", "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	env := buildCoopExecEnvironment(nil, root, "codex", "s1")
+	id := launch.IdentityFromEnv(env)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUnix, err := launch.ProcessStartUnix(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearSendMailboxTestEnv(t)
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	for k, v := range id.Env() {
+		t.Setenv(k, v)
+	}
+
+	const threadStartup = "019a165a-5f6d-7270-bb60-671490b46ea1"
+	const threadPrompt = "019a165a-5f6d-7270-bb60-671490b46ea2"
+	const threadRefused = "019a165a-5f6d-7270-bb60-671490b46ea3"
+
+	// 1. Startup-release seam publishes the live thread with marker.Launch proof.
+	raw, err := json.Marshal(wakeDialogMarker{
+		Schema: 1, Event: wakeDialogStartupEvent, Harness: launch.CodexProvider,
+		Kind: wakeStartupKindReview, Cwd: "/work", Launch: &self,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(fsq.AgentBase(root, "codex"), wakeDialogFileName)
+	if err := os.WriteFile(marker, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inStartup := `{"session_id":"` + threadStartup + `","hook_event_name":"UserPromptSubmit"}`
+	if err := runWakeDialog([]string{"--harness", "codex", "close"}, strings.NewReader(inStartup)); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me)
+	if err != nil || !ok || got != threadStartup {
+		t.Fatalf("after Startup release: holder=(%q,%v,%v), want %q", got, ok, err, threadStartup)
+	}
+
+	// 2. Prompt seam refuses without a recorded Codex exec launch.
+	var buf bytes.Buffer
+	inRefused := `{"session_id":"` + threadRefused + `","prompt":"hello"}`
+	if err := runCoopPromptCodex(strings.NewReader(inRefused), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadStartup {
+		t.Fatalf("without exec record: holder=(%q,%v,%v), want %q", got, ok, err, threadStartup)
+	}
+
+	// 3. Record Codex exec launch for this process; prompt seam publishes once for a new thread.
+	if err := execidentity.Publish(execidentity.Record{
+		Harness: launch.CodexProvider, Holder: self, StartUnix: startUnix,
+		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
+		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inPrompt := `{"session_id":"` + threadPrompt + `","prompt":"hello"}`
+	if err := runCoopPromptCodex(strings.NewReader(inPrompt), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("after codex-prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
+	}
+	bindingsBefore, err := codexidentity.Bindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Repeat prompt for the same thread must not publish again.
+	if err := runCoopPromptCodex(strings.NewReader(inPrompt), &buf); err != nil {
+		t.Fatal(err)
+	}
+	bindingsAfter, err := codexidentity.Bindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bindingsAfter) != len(bindingsBefore) {
+		t.Fatalf("repeat codex-prompt published again: %d -> %d bindings", len(bindingsBefore), len(bindingsAfter))
+	}
+
+	// 4. Child/subagent thread (agent_id set) must never repoint the seat's main thread.
+	const threadChild = "019a165a-5f6d-7270-bb60-671490b46ea4"
+	inChild := `{"session_id":"` + threadChild + `","agent_id":"sub-1","prompt":"child work"}`
+	if err := runCoopPromptCodex(strings.NewReader(inChild), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("after child thread prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
+	}
+
+	// 5. Adopted identity at the Startup seam must never publish (even when
+	// the process descends from marker.Launch and adopts a thread record).
+	const threadAdopted = "019a165a-5f6d-7270-bb60-671490b46ea5"
+	if err := os.WriteFile(marker, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range identityEnvKeys {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	if err := runWakeDialog([]string{"--harness", "codex", "close"}, strings.NewReader(`{"session_id":"`+threadPrompt+`","hook_event_name":"UserPromptSubmit"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("adopted identity released Startup marker: %v", err)
+	}
+	publishCodexLaunchThread(false, threadAdopted, "", "", &self)
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("adopted identity at Startup seam published: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
+	}
+
+	// 6. Unauthenticated env (missing AM_ROOT_ID) refuses to publish.
+	for k, v := range id.Env() {
+		t.Setenv(k, v)
+	}
+	t.Setenv(envRootID, "")
+	if err := runCoopPromptCodex(strings.NewReader(inRefused), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("without root token: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 }

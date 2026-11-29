@@ -13,6 +13,16 @@ import (
 	"unicode/utf8"
 )
 
+// itemUnconfirmedNote is an unconfirmed prompt item's meta note: the
+// marker's age is not proof the prompt closed, and the item says so
+// wherever its age shows.
+func itemUnconfirmedNote(it OwnerItem) string {
+	if it.Kind == "prompt" && !it.Blocking {
+		return " · not confirmed"
+	}
+	return ""
+}
+
 func kindWord(kind string, ruling bool) string {
 	if ruling {
 		return "ruling"
@@ -20,8 +30,11 @@ func kindWord(kind string, ruling bool) string {
 	return strings.ReplaceAll(kind, "_", " ")
 }
 
-// deadlineSuffix includes its separator so an untimed agent request adds no text.
-func deadlineSuffix(kind string, human bool, due time.Time) string {
+// deadlineSuffix includes its separator so an untimed agent request adds no
+// text. The time reads in the viewer's local clock at minutes precision and
+// the words name the distance once, the same words the page prints: a future
+// due says "(in 11m)", a past due "(overdue 20m)".
+func deadlineSuffix(kind string, human bool, due time.Time, now time.Time) string {
 	takesDefault := human && (kind == "question" || kind == "ruling")
 	if due.IsZero() {
 		if takesDefault {
@@ -33,20 +46,40 @@ func deadlineSuffix(kind string, human bool, due time.Time) string {
 	if takesDefault {
 		prefix = " · default at "
 	}
-	return prefix + due.UTC().Format(time.RFC3339)
+	suffix := prefix + clockWords(due)
+	if !now.IsZero() {
+		if due.Before(now) {
+			suffix += " (overdue " + age(now.Sub(due)) + ")"
+		} else {
+			suffix += " (in " + age(due.Sub(now)) + ")"
+		}
+	}
+	return suffix
+}
+
+// clockWords is the one server-side formatter for a deadline clock on the
+// page: the header's snapshot-time format, so a page opened on another
+// machine reads the same zone word and cannot misread the due time.
+func clockWords(t time.Time) string {
+	return t.Local().Format("Jan 2, 15:04 MST")
 }
 
 func requestDeadline(r Request) string {
-	human := slices.Contains(r.Message.To, reservedHuman)
-	return deadlineSuffix(kindWord(r.Message.Kind, r.Ruling), human, r.ReplyBy)
+	return requestDeadlineAt(r, time.Time{})
 }
 
-// ownerAttention holds the waiting cards and a bounded display of human asks.
+func requestDeadlineAt(r Request, now time.Time) string {
+	human := slices.Contains(r.Message.To, reservedHuman)
+	return deadlineSuffix(kindWord(r.Message.Kind, r.Ruling), human, r.ReplyBy, now)
+}
+
+// needsYou reads the Inbox: its item count is the one "needs you" number,
+// and its rows are the first items in the Inbox's order (blocking first,
+// then oldest).
 type ownerAttention struct {
-	cards []Card
+	count int
 	rows  []string
 	more  string
-	count int
 }
 
 func (v ownerAttention) columnCount(c ColumnView) int {
@@ -58,26 +91,39 @@ func (v ownerAttention) columnCount(c ColumnView) int {
 
 func needsYou(m Model) ownerAttention {
 	var view ownerAttention
-	for _, col := range m.Columns {
-		if col.ID == ColumnWaiting {
-			view.cards = col.Cards
+	view.count = len(m.Inbox.Items)
+	for _, it := range m.Inbox.Items {
+		if len(view.rows) >= viewLimit {
+			view.more = omittedLine(view.count-len(view.rows), "item")
 			break
 		}
-	}
-	human := 0
-	for _, a := range m.Asks {
-		if !a.Human {
-			continue
+		line := cleanTitle(it.Title)
+		if it.Door != "" {
+			line = "[One-way door] " + line
 		}
-		human++
-		if human <= viewLimit {
-			kind := kindWord(a.Kind, a.Ruling)
-			view.rows = append(view.rows, clean(kind)+" · "+cleanTitle(a.Subject)+" · from "+clean(participantLabel(a.From))+deadlineSuffix(kind, true, a.ReplyBy))
+		if it.Blocking {
+			line = "[blocking] " + line
 		}
-	}
-	view.count = len(m.Inbox.Items)
-	if human > viewLimit {
-		view.more = omittedLine(human-viewLimit, "open request")
+		switch {
+		case it.Bead != "":
+			line += " · bead " + clean(it.Bead)
+		case it.Kind == "review_request":
+			line += " · review " + clean(it.ID)
+		case it.Kind == "task":
+			line += " · task " + clean(it.ID)
+		case it.From != "":
+			line += " · from " + clean(it.From)
+		}
+		if !it.Since.IsZero() {
+			line += " · " + age(time.Since(it.Since)) + itemUnconfirmedNote(it)
+		}
+		if it.ReplyBy != nil {
+			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
+			if it.ReplyBy.Before(m.GeneratedAt) {
+				line += " (overdue)"
+			}
+		}
+		view.rows = append(view.rows, line)
 	}
 	return view
 }
@@ -106,6 +152,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		line := cleanTitle(it.Title)
+		if it.Door != "" {
+			line = "[One-way door] " + line
+		}
 		if it.Blocking {
 			line = "[blocking] " + line
 		}
@@ -118,7 +167,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			line += " · from " + clean(it.From)
 		}
 		if !it.Since.IsZero() {
-			line += " · " + age(now.Sub(it.Since))
+			line += " · " + age(now.Sub(it.Since)) + itemUnconfirmedNote(it)
 		}
 		if it.ReplyBy != nil {
 			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
@@ -140,6 +189,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 				text += ": " + clean(o.Summary)
 			}
 			fmt.Fprintf(b, "    %s\n", text)
+			if o.Label == it.Recommended && it.Why != "" {
+				fmt.Fprintf(b, "    Why recommended: %s\n", clean(it.Why))
+			}
 		}
 		if it.IfLater != "" {
 			fmt.Fprintf(b, "    if later: %s\n", clean(it.IfLater))
@@ -159,13 +211,61 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			answered = true
 		}
 		if it.NoAnswer != "" {
-			fmt.Fprintf(b, "    no answer command: %s\n", clean(it.NoAnswer))
+			fmt.Fprintf(b, "    %s\n", clean(it.NoAnswer))
 		}
 		if !answered && it.Read != nil {
 			fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
 		}
 	}
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
+	if len(inbox.Decided) > 0 {
+		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
+		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+		for _, rec := range shownDecided {
+			line := cleanTitle(rec.Title)
+			if rec.From != "" {
+				line = fmt.Sprintf("%s chose \"%s\"", clean(rec.From), clean(rec.Decided))
+				if line2 := cleanTitle(rec.Title); line2 != "" {
+					line = line2 + " · " + line
+				}
+			}
+			if !rec.Since.IsZero() {
+				line += " · " + age(now.Sub(rec.Since))
+			}
+			fmt.Fprintf(b, "  %s\n", line)
+			if len(rec.NotTaken) > 0 {
+				quoted := make([]string, len(rec.NotTaken))
+				for i, o := range rec.NotTaken {
+					quoted[i] = fmt.Sprintf("%q", clean(o))
+				}
+				fmt.Fprintf(b, "    Not chosen: %s.\n", strings.Join(quoted, ", "))
+			}
+			if rec.Undo != "" {
+				fmt.Fprintf(b, "    To undo: %s\n", clean(rec.Undo))
+			}
+			if rec.TaskRef != "" {
+				fmt.Fprintf(b, "    Task: %s\n", clean(rec.TaskRef))
+			}
+			if rec.Replied != "" {
+				fmt.Fprintf(b, "    You replied%s: %s\n", repliedAge(rec.RepliedAge), clean(rec.Replied))
+			}
+			for _, a := range rec.Overrule {
+				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+			}
+			if rec.Replied == "" && rec.NoOverrule != "" {
+				fmt.Fprintf(b, "    no overrule command: %s\n", clean(rec.NoOverrule))
+			}
+			if rec.Read != nil {
+				fmt.Fprintf(b, "    read: %s\n", rec.Read.Command)
+			}
+		}
+		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
+			fmt.Fprintf(b, "  %d more: amq-board --json\n", n)
+		}
+	}
+	if len(inbox.Decided) > 0 && len(inbox.Mail) > 0 {
+		fmt.Fprintln(b)
+	}
 	for _, mail := range inbox.Mail {
 		line := fmt.Sprintf("mail: %s %d unread, oldest %s", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
 		if mail.Read != nil {
@@ -173,15 +273,14 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 		}
 		fmt.Fprintf(b, "  %s\n", line)
 	}
+	if om := inbox.OldMail; om != nil {
+		fmt.Fprintf(b, "  mail older than the obligation age: %d unread in %d sessions, oldest %s\n", om.Unread, om.Sessions, age(seconds(om.OldestAgeSeconds)))
+	}
 }
 
 func optionLetter(i int) string { return string(rune('A' + i)) }
 
-// WriteText renders the model for a terminal, in the page's order: header,
-// sources, Waiting on you, the other columns, roster, footer.
-func WriteText(w io.Writer, m Model) error {
-	var b strings.Builder
-	now := m.GeneratedAt
+func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
 	// One stale predicate: the model computes Stale and the age once, and
 	// every face prints from those two fields.
 	if m.Stale {
@@ -192,14 +291,19 @@ func WriteText(w io.Writer, m Model) error {
 	if project == "" {
 		project = m.Dir
 	}
-	attention := needsYou(m)
 	var counts []string
 	for _, c := range m.Columns {
 		count := attention.columnCount(c)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
-	fmt.Fprintf(&b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), now.Format(time.RFC3339))
+	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
+	if health := HealthLine(m, m.GeneratedAt); health != "" {
+		header += " · " + health
+	}
+	fmt.Fprintf(b, "%s · generated %s\n", header, m.GeneratedAt.Format(time.RFC3339))
+}
 
+func writeSourceLine(b *strings.Builder, m Model) {
 	var strip []string
 	for _, s := range m.Sources {
 		tok := s.Name + " " + string(s.Status)
@@ -207,33 +311,41 @@ func WriteText(w io.Writer, m Model) error {
 			tok += " (partial)"
 		}
 		if !s.ObservedAt.IsZero() {
-			tok += " " + age(now.Sub(s.ObservedAt)) + " ago"
+			tok += " " + age(m.GeneratedAt.Sub(s.ObservedAt)) + " ago"
 		}
 		strip = append(strip, tok)
 	}
-	fmt.Fprintf(&b, "sources: %s\n", strings.Join(strip, " · "))
+	fmt.Fprintf(b, "sources: %s\n", strings.Join(strip, " · "))
+}
+
+func writeSources(b *strings.Builder, m Model) {
+	writeSourceLine(b, m)
 	for _, s := range m.Sources {
 		switch {
 		case s.Status == StatusDegraded || s.Status == StatusUnavailable:
-			fmt.Fprintf(&b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s).Gap)
+			fmt.Fprintf(b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s).Gap)
 		case s.Partial && s.Coverage.Detail != "":
-			fmt.Fprintf(&b, "  %s not assessed: %s\n", s.Name, clean(s.Coverage.Detail))
+			fmt.Fprintf(b, "  %s not assessed: %s\n", s.Name, clean(s.Coverage.Detail))
 		}
 		if s.Coverage.Scope != "" {
-			fmt.Fprintf(&b, "  %s reads: %s\n", s.Name, clean(s.Coverage.Scope))
+			fmt.Fprintf(b, "  %s reads: %s\n", s.Name, clean(s.Coverage.Scope))
 		}
 	}
-	writeUsage(&b, m)
+}
 
+func rosterLiveness(m Model) map[[2]string]string {
 	live := map[[2]string]string{}
 	for _, rs := range m.Roster {
 		for _, a := range append(append([]RosterAgent{}, rs.Agents...), rs.Quiet...) {
 			live[[2]string{a.Session, a.Handle}] = a.Liveness
 		}
 	}
+	return live
+}
 
-	writeInbox(&b, m.Inbox, now)
-
+func writeNext(b *strings.Builder, m Model) {
+	// The Next block stays in text: lead agents read the terminal face,
+	// though the page no longer carries a Next view.
 	if len(m.Next) > 0 {
 		b.WriteString("\n== Next ==\n")
 		byID := map[string]Card{}
@@ -246,13 +358,26 @@ func WriteText(w io.Writer, m Model) error {
 			if i == 5 {
 				break
 			}
-			fmt.Fprintf(&b, "  %s: %s\n", clean(next.Reason), cleanTitle(byID[next.CardID].Title))
+			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(byID[next.CardID].Title))
 			if actions := byID[next.CardID].Actions; len(actions) > 0 {
-				fmt.Fprintf(&b, "    copy command: %s\n", actions[0].Command)
+				fmt.Fprintf(b, "    copy command: %s\n", actions[0].Command)
 			}
 		}
 	}
+}
 
+// WriteText renders the model for a terminal, in the page's order: header,
+// sources, Waiting on you, the other columns, roster, footer.
+func WriteText(w io.Writer, m Model) error {
+	var b strings.Builder
+	now := m.GeneratedAt
+	attention := needsYou(m)
+	writeHeader(&b, m, attention)
+	writeSources(&b, m)
+	writeUsage(&b, m)
+	live := rosterLiveness(m)
+	writeInbox(&b, m.Inbox, now)
+	writeNext(&b, m)
 	writeFlow(&b, m, now)
 	writeFloor(&b, m, now)
 
@@ -260,9 +385,9 @@ func WriteText(w io.Writer, m Model) error {
 		count := attention.columnCount(c)
 		fmt.Fprintf(&b, "\n== %s (%d) ==\n", c.Title, count)
 		if c.ID == ColumnWaiting {
-			for _, g := range m.Gates {
-				fmt.Fprintf(&b, "  %s: %d unread for user (oldest %s)\n", g.Session, g.OpenCount, age(seconds(g.OldestAgeSeconds)))
-			}
+			// Mail is said once: newer mail per session in the Inbox
+			// section, old mail as the folded line there. Nothing about
+			// mail here.
 			for _, line := range attention.rows {
 				fmt.Fprintf(&b, "    %s\n", line)
 			}
@@ -273,33 +398,59 @@ func WriteText(w io.Writer, m Model) error {
 		if count == 0 {
 			fmt.Fprintf(&b, "  %s\n", clean(c.Empty))
 		}
-		for _, card := range c.Cards {
+		// Backlog is a parking list: one line per card names it, its
+		// owner and its age; the full fact sheet stays in --json.
+		if c.ID == ColumnUnclaimed {
+			shown := c.Cards[:min(len(c.Cards), textRowsShown)]
+			for _, card := range shown {
+				who := "no owner"
+				if len(card.Owners) > 0 {
+					who = "owner " + personWords(card.Owners[0])
+				}
+				since := "age unknown"
+				if !card.Reason.Since.IsZero() {
+					since = age(now.Sub(card.Reason.Since)) + " ago"
+				}
+				fmt.Fprintf(&b, "  * %s · %s · %s\n", cleanTitle(card.Title), clean(who), since)
+			}
+			writeJSONHasEvery(&b, len(c.Cards)-len(shown), c.Title+" card")
+			continue
+		}
+		shown := c.Cards[:min(len(c.Cards), textRowsShown)]
+		for _, card := range shown {
 			writeCard(&b, card, now, live)
 		}
+		writeJSONHasEvery(&b, len(c.Cards)-len(shown), c.Title+" card")
 	}
 
-	b.WriteString("\n== Suggestions — AMQ quality not yet measured ==\n")
-	fmt.Fprintf(&b, "  %s: %s\n", clean(m.SuggestionDiagnostic.Status), clean(m.SuggestionDiagnostic.Detail))
-	for _, p := range m.Suggestions {
-		fmt.Fprintf(&b, "  %s: %s\n    exact quote: %s\n    selected IDs: %s\n", clean(p.ID), clean(p.Unit.MessageKey), clean(p.Unit.Quote), strings.Join(p.Selected, ", "))
-		for _, c := range p.Choices {
-			fmt.Fprintf(&b, "    %s: %s %s %s\n", clean(c.ID), clean(c.Kind), clean(c.TaskID), clean(c.Role))
+	if len(m.Suggestions) > 0 {
+		b.WriteString("\n== Suggestions — AMQ quality not yet measured ==\n")
+		fmt.Fprintf(&b, "  %s: %s\n", clean(m.SuggestionDiagnostic.Status), clean(m.SuggestionDiagnostic.Detail))
+		for _, p := range m.Suggestions[:min(len(m.Suggestions), textRowsShown)] {
+			fmt.Fprintf(&b, "  %s: %s\n    exact quote: %s\n    selected IDs: %s\n", clean(p.ID), clean(p.Unit.MessageKey), clean(p.Unit.Quote), strings.Join(p.Selected, ", "))
+			for _, c := range p.Choices {
+				fmt.Fprintf(&b, "    %s: %s %s %s\n", clean(c.ID), clean(c.Kind), clean(c.TaskID), clean(c.Role))
+			}
+			for _, a := range p.Commands {
+				fmt.Fprintf(&b, "    %s: %s\n", clean(a.Label), clean(a.Command))
+			}
 		}
-		for _, a := range p.Commands {
-			fmt.Fprintf(&b, "    %s: %s\n", clean(a.Label), clean(a.Command))
-		}
+		writeJSONHasEvery(&b, len(m.Suggestions)-min(len(m.Suggestions), textRowsShown), "suggestion")
 	}
+	// History prints one line per card: closed work needs its name and
+	// age, not its full fact sheet. --json keeps every field.
 	fmt.Fprintf(&b, "\n== Historical tasks (%d, outside current work counts) ==\n", len(m.Historical))
-	historical := newestCards(m.Historical)
+	historical := newestCards(m.Historical)[:min(len(m.Historical), textRowsShown)]
 	for _, card := range historical {
-		writeCard(&b, card, now, live)
+		fmt.Fprintf(&b, "  * %s\n", cleanTitle(card.Title))
 	}
-	writeOmitted(&b, len(m.Historical)-len(historical), "older historical task")
+	writeJSONHasEvery(&b, len(m.Historical)-len(historical), "older historical task")
 	writeRequests(&b, m, now)
 	b.WriteString("\n== Roster ==\n")
 	if m.RosterNote != "" {
 		fmt.Fprintf(&b, "  %s\n", clean(m.RosterNote))
 	}
+	rosterShown := 0
 	for _, rs := range m.Roster {
 		fmt.Fprintf(&b, "  %s:", rs.Session)
 		if len(rs.Agents) == 0 {
@@ -307,6 +458,10 @@ func WriteText(w io.Writer, m Model) error {
 		}
 		b.WriteString("\n")
 		for _, a := range rs.Agents {
+			if rosterShown >= textRowsShown {
+				continue
+			}
+			rosterShown++
 			fmt.Fprintf(&b, "    %s\n", clean(chip(a)))
 			if u := usageLine(a, now); u != "" {
 				fmt.Fprintf(&b, "      %s\n", u)
@@ -329,6 +484,11 @@ func WriteText(w io.Writer, m Model) error {
 			fmt.Fprintf(&b, "    %s\n", line)
 		}
 	}
+	rosterTotal := 0
+	for _, rs := range m.Roster {
+		rosterTotal += len(rs.Agents)
+	}
+	writeJSONHasEvery(&b, rosterTotal-rosterShown, "agent")
 
 	fmt.Fprintf(&b, "\nregenerate: amq-board · %s\n", m.Version)
 	_, err := io.WriteString(w, b.String())
@@ -365,6 +525,12 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 				flags += "◆ Needs you · "
 			}
 			fmt.Fprintf(b, "    %s%s\n", flags, clean(strings.Join(parts, " · ")))
+			for _, line := range c.Facts {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
+			if line := partOfWords(c); line != "" {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}
@@ -377,6 +543,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 // harness, why, current work, inbox, self-report, and limit; then the
 // dormant mailboxes.
 func writeFloor(b *strings.Builder, m Model, now time.Time) {
+	var problemsNote string
 	if m.Stations == nil {
 		return
 	}
@@ -385,6 +552,14 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
+		b.WriteString("  problems:\n")
+		for _, p := range problems {
+			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
+		}
+	} else if problemsNote != "" {
+		b.WriteString("  " + problemsNote + "\n")
+	}
 	cards := m.FlowCards()
 	session := ""
 	for _, st := range m.Stations {
@@ -392,12 +567,14 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 			session = st.Session
 			fmt.Fprintf(b, "  %s\n", clean(session))
 		}
-		f := summarizeStation(st, cards, now)
+		f := summarizeStation(st, cards, m.Config, now)
 		parts := []string{st.State.Glyph() + " " + st.State.Title(), clean(st.Handle)}
 		if f.Harness != "" {
 			parts = append(parts, f.Harness)
 		}
-		parts = append(parts, clean(st.StateWhy))
+		if why := clean(st.StateWhy); why != "" {
+			parts = append(parts, why)
+		}
 		work := "now: " + f.Now
 		if f.NowStage != "" {
 			work += " (" + f.NowStage + ")"
@@ -414,6 +591,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		}
 		if f.Status != "" {
 			parts = append(parts, "status “"+f.Status+"”")
+		}
+		if f.Older != "" {
+			parts = append(parts, "older notes: "+f.Older)
 		}
 		if f.Limit != "" {
 			parts = append(parts, f.Limit)
@@ -457,7 +637,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	fmt.Fprintf(b, "    %s %s%s\n", clean(c.Reason.Text), since, checked)
 	var who []string
 	for _, o := range c.Owners {
-		who = append(who, "owner "+ownerLabel(o, live))
+		who = append(who, "owner "+personWords(o))
 	}
 	if len(c.Owners) == 0 {
 		who = append(who, "no owner")
@@ -484,11 +664,11 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 			fmt.Fprintf(b, "    %s: %s\n", asks[0].Action.Label+" of the newest request", asks[0].Action.Command)
 		}
 	}
-	for _, fact := range c.SourceFacts {
+	// One source fact and one command name where a card came from; the
+	// rest stay in --json, so a card costs a fixed few lines.
+	if len(c.SourceFacts) > 0 {
+		fact := c.SourceFacts[0]
 		fmt.Fprintf(b, "    source %s: %s; %s\n", clean(fact.Alias), clean(string(fact.Fact.State)), cleanTitle(fact.Fact.Title))
-	}
-	for _, alias := range c.Aliases {
-		fmt.Fprintf(b, "    alias: %s\n", clean(alias))
 	}
 	for _, attachment := range c.Attachments {
 		state := "attached"
@@ -499,6 +679,18 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	}
 	for _, a := range c.Actions {
 		fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+	}
+}
+
+// textRowsShown bounds the long sections of the default text view
+// (History, Requests, Suggestions, Roster): a count plus the newest rows,
+// then one pointer to --json, so a terminal read stays a few screens.
+const textRowsShown = 5
+
+// writeJSONHasEvery prints the one pointer line after a bounded section.
+func writeJSONHasEvery(b *strings.Builder, hidden int, noun string) {
+	if hidden > 0 {
+		fmt.Fprintf(b, "  %s not shown; %s\n", pluralize(hidden, noun), "amq-board --json has every record")
 	}
 }
 
@@ -527,10 +719,16 @@ func newestCards(cards []Card) []Card {
 	return out[:min(len(out), viewLimit)]
 }
 
+// ShownRequests returns the requests displayed for one addressee.
+func (g RequestGroup) ShownRequests() []Request {
+	return g.Requests[:min(len(g.Requests), textRowsShown)]
+}
+
 // writeRequests prints the request headline, then Recent requests by
-// addressee with their observations and attributed opinions, at most
-// viewLimit per addressee and no message bodies; then the Older and
-// Undated counts.
+// addressee, the newest five each on one line (title · from → to · age ·
+// the deadline words when a deadline exists), each addressee's count of the
+// rest, and the Older and Undated counts; --json has every record and its
+// commands.
 func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	v := m.Requests
 	fmt.Fprintf(b, "\n== Requests (outside task counts) ==\n")
@@ -539,21 +737,26 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
-	named := askTasks(m.Columns)
-	for _, g := range recentGroups(v) {
+	for _, g := range v.RecentGroups() {
 		fmt.Fprintf(b, "  %s (%d)\n", clean(g.Addressee), len(g.Requests))
-		shown := g.Requests[:min(len(g.Requests), viewLimit)]
+		shown := g.ShownRequests()
 		for _, r := range shown {
-			writeRequest(b, r, named, now)
+			fmt.Fprintf(b, "    %s\n", requestLine(r, now))
 		}
-		writeOmitted(b, len(g.Requests)-len(shown), "request")
+		if rest := len(g.Requests) - len(shown); rest > 0 {
+			fmt.Fprintf(b, "      %s\n", omittedLine(rest, "request"))
+		}
 	}
+	writeJSONHasEvery(b, 0, "record")
 	if n := len(v.Older) + len(v.Undated); n > 0 {
-		fmt.Fprintf(b, "  %s not listed; the page's Older requests view and %s\n", pluralize(n, "older or undated request"), jsonPointer)
+		fmt.Fprintf(b, "  %s not listed; %s\n", pluralize(n, "older or undated request"), jsonPointer)
 	}
 }
 
-func writeRequest(b *strings.Builder, r Request, named map[string][]Card, now time.Time) {
+// requestLine reads one line: kind and subject, sender → recipients, the
+// age, and the deadline words when a deadline exists. The observations,
+// opinions, and commands of the row stay on the page and in --json.
+func requestLine(r Request, now time.Time) string {
 	m := r.Message
 	when := "time unknown"
 	if at, ok := messageTime(m); ok {
@@ -563,29 +766,16 @@ func writeRequest(b *strings.Builder, r Request, named map[string][]Card, now ti
 	if r.Sender != nil {
 		from = participantLabel(*r.Sender)
 	}
-	fmt.Fprintf(b, "    %s · %s · from %s · %s%s\n", clean(kindWord(m.Kind, r.Ruling)), cleanTitle(m.Subject), clean(from), when, requestDeadline(r))
-	for _, fact := range requestFacts(r) {
-		fmt.Fprintf(b, "      %s\n", clean(fact.Text))
-	}
-	for _, t := range r.Tasks {
-		fmt.Fprintf(b, "      task: %s (%s) · %s · recorded %s\n", cleanTitle(t.Title), clean(t.TaskID), t.Binding, clean(string(t.State)))
-	}
-	for _, card := range named[m.Key] {
-		fmt.Fprintf(b, "      mentions task: %s (%s)\n", cleanTitle(card.Title), clean(card.ID))
-	}
-	for _, o := range r.Opinions {
-		line := "opinion: " + opinionText(o)
-		if o.Quote != nil {
-			line += ": “" + o.Quote.Text + "”"
-			if src := quoteSource(o, now); src != "" {
-				line += " (" + src + ")"
-			}
+	to := make([]string, 0, len(r.Recipients))
+	for _, rec := range r.Recipients {
+		if rec.Scoped {
+			to = append(to, rec.participant().Handle+" in "+rec.Session)
+		} else {
+			to = append(to, rec.Handle+" (scope unknown)")
 		}
-		fmt.Fprintf(b, "      %s\n", cleanTitle(line))
 	}
-	if actions := messageActions(m); len(actions) > 0 {
-		fmt.Fprintf(b, "      %s: %s\n", actions[0].Label, actions[0].Command)
-	}
+	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(strings.Join(to, ", ")) + " · " + when
+	return line + deadlineSuffix(kindWord(m.Kind, r.Ruling), slices.Contains(m.To, reservedHuman), r.ReplyBy, now)
 }
 
 // splitRelated separates the requests that name a card from its other
@@ -679,12 +869,29 @@ func tokenLabel(t Token) string {
 	return label + " (" + strings.Join(notes, ", ") + ")"
 }
 
+// personWords is the one name for a person on a card face (bead
+// the words the source recorded
+// for a push ("your account", "contributor") stand; the owner words "you"
+// and "not mapped:" never name who pushed a pull request.
+func personWords(o Owner) string {
+	if o.Kind == OwnerContributor {
+		return "contributor"
+	}
+	switch o.Display {
+	case "your account", "contributor":
+		return o.Display
+	}
+	return ownerLabel(o, nil)
+}
+
 func ownerLabel(o Owner, live map[[2]string]string) string {
 	switch o.Kind {
 	case OwnerHuman:
 		return "you"
 	case OwnerNone:
 		return "nobody"
+	case OwnerContributor:
+		return "contributor"
 	case OwnerUnmapped:
 		return "not mapped: " + o.Display
 	}
@@ -769,13 +976,13 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 func age(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "<1m"
+		return "<1 min"
 	case d < time.Hour:
-		return strconv.Itoa(int(d/time.Minute)) + "m"
+		return strconv.Itoa(int(d/time.Minute)) + " min"
 	case d < 48*time.Hour:
-		return strconv.Itoa(int(d/time.Hour)) + "h"
+		return strconv.Itoa(int(d/time.Hour)) + " h"
 	}
-	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	return strconv.Itoa(int(d/(24*time.Hour))) + " d"
 }
 
 // SentenceLimit bounds a one-sentence summary in runes.
@@ -873,4 +1080,81 @@ func Sentence(text string) string {
 		return cut[:i] + "…"
 	}
 	return cut + "…"
+}
+
+// repliedAge suffixes a reply age the way the text view prints it: the
+// words age() gives, prefixed with a space (" 24 h ago").
+func repliedAge(age string) string {
+	if age == "" {
+		return ""
+	}
+	return " " + age + " ago"
+}
+
+// windowForPeople writes a configured window the way a person reads it:
+// under an hour in minutes, whole hours in hours, and two days and more in
+// exact days, else hours. The config check refuses a window under one
+// minute with the other non-positive values.
+func windowForPeople(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return ""
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + " min"
+	case d < 48*time.Hour:
+		if d%time.Hour == 0 {
+			return strconv.Itoa(int(d/time.Hour)) + " h"
+		}
+		return strconv.Itoa(int(d/time.Hour)) + " h " + strconv.Itoa(int((d%time.Hour)/time.Minute)) + " min"
+	case d%(24*time.Hour) == 0:
+		return strconv.Itoa(int(d/(24*time.Hour))) + " d"
+	default:
+		return strconv.Itoa(int(d/time.Hour)) + " h"
+	}
+}
+
+// WriteViewText uses the same section and coverage lines as the full board.
+func WriteViewText(w io.Writer, m Model, view string) error {
+	var b strings.Builder
+	writeHeader(&b, m, needsYou(m))
+	if view != "sources" && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
+		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
+		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
+	}) {
+		writeSourceLine(&b, m)
+	}
+	switch view {
+	case "inbox":
+		writeInbox(&b, m.Inbox, m.GeneratedAt)
+	case "flow":
+		writeFlow(&b, m, m.GeneratedAt)
+	case "floor":
+		writeFloor(&b, m, m.GeneratedAt)
+	case "cost":
+		writeUsage(&b, m)
+	case "requests":
+		writeRequests(&b, m, m.GeneratedAt)
+	case "sources":
+		writeSources(&b, m)
+	case "next":
+		writeNext(&b, m)
+	default:
+		return fmt.Errorf("unknown board view %q", view)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// WriteCardText prints the full text view's fact sheet for one task.
+func WriteCardText(w io.Writer, m Model, c Card, redirectedFrom string) error {
+	var b strings.Builder
+	if m.Stale {
+		b.WriteString(StalenessText(m) + "\n")
+	}
+	if redirectedFrom != "" {
+		fmt.Fprintf(&b, "Redirected %q to %q\n", redirectedFrom, c.ID)
+	}
+	writeCard(&b, c, m.GeneratedAt, rosterLiveness(m))
+	_, err := io.WriteString(w, b.String())
+	return err
 }

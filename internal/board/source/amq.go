@@ -6,7 +6,9 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -86,6 +88,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	// row and is a coverage gap; only a failed or unreadable command
 	// degrades the source.
 	var uncounted []string
+	var droppedSessionFiles []string
 	defer func() {
 		res.Detail = strings.Join(problems, "; ")
 		if n := len(uncounted); n > 0 {
@@ -94,6 +97,14 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 				noun = "mailboxes"
 			}
 			note := fmt.Sprintf("%d %s not counted: %s", n, noun, strings.Join(uncounted, ", "))
+			res.Coverage.Skipped += n
+			if res.Coverage.Detail != "" {
+				note = res.Coverage.Detail + "; " + note
+			}
+			res.Coverage.Detail = note
+		}
+		if n := len(droppedSessionFiles); n > 0 {
+			note := fmt.Sprintf("%d session_file dropped (exceeds %d bytes): %s", n, maxSessionFileBytes, strings.Join(droppedSessionFiles, ", "))
 			res.Coverage.Skipped += n
 			if res.Coverage.Detail != "" {
 				note = res.Coverage.Detail + "; " + note
@@ -134,6 +145,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	for _, s := range sessions {
 		res.AMQ.Sessions = append(res.AMQ.Sessions, s.SessionInfo)
 		res.AMQ.Conversations = append(res.AMQ.Conversations, s.conversations...)
+		droppedSessionFiles = append(droppedSessionFiles, s.droppedSessionFiles...)
 	}
 
 	who := map[[2]string]whoAgent{}
@@ -191,6 +203,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			}
 			if w.Identity != nil {
 				e.Harness = w.Identity.Harness
+				e.StartedAt = startedAt(w.Identity, c.ObservedAt)
 			}
 			if w.Active {
 				e.PresenceStatus = "active"
@@ -214,10 +227,15 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	return res
 }
 
+// maxSessionFileBytes bounds a recorded session_file path before it is stored
+// in the snapshot.
+const maxSessionFileBytes = 4096
+
 type sessionRow struct {
 	board.SessionInfo
-	agents        []string
-	conversations []board.Conversation
+	agents              []string
+	conversations       []board.Conversation
+	droppedSessionFiles []string
 }
 
 func parseSessionList(data []byte) ([]sessionRow, error) {
@@ -228,11 +246,12 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			Kind          string   `json:"kind"`
 			Agents        []string `json:"agents"`
 			Conversations []struct {
-				Handle   string `json:"handle"`
-				Provider string `json:"provider"`
-				ID       string `json:"id"`
-				State    string `json:"state"`
-				Source   string `json:"source"`
+				Handle      string `json:"handle"`
+				Provider    string `json:"provider"`
+				ID          string `json:"id"`
+				State       string `json:"state"`
+				Source      string `json:"source"`
+				SessionFile string `json:"session_file"`
 			} `json:"conversations"`
 		} `json:"sessions"`
 	}
@@ -249,8 +268,13 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			if fsq.ValidateHandle(c.Handle) != nil || c.ID == "" {
 				continue
 			}
+			sessionFile := c.SessionFile
+			if len(sessionFile) > maxSessionFileBytes {
+				sessionFile = ""
+				row.droppedSessionFiles = append(row.droppedSessionFiles, s.Name+"/"+c.Handle)
+			}
 			row.conversations = append(row.conversations, board.Conversation{
-				Session: s.Name, Handle: c.Handle, Provider: c.Provider, ID: c.ID, State: c.State, Source: c.Source,
+				Session: s.Name, Handle: c.Handle, Provider: c.Provider, ID: c.ID, State: c.State, Source: c.Source, SessionFile: sessionFile,
 			})
 		}
 		sessions = append(sessions, row)
@@ -272,7 +296,23 @@ type whoAgent struct {
 // identity is the harness AMQ recorded for a mailbox (who and doctor
 // --ops).
 type identity struct {
-	Harness string `json:"harness"`
+	Harness    string `json:"harness"`
+	ObservedAt string `json:"observed_at"`
+}
+
+// startedAt is the identity record's observed time: when the seat was
+// started or attached, fixed from then on. A time ahead of the reader's
+// clock is no fact. The who path and doctor --ops carry it through the
+// same registration JSON.
+func startedAt(i *identity, observed time.Time) time.Time {
+	if i == nil || i.ObservedAt == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, i.ObservedAt)
+	if err != nil || t.After(observed) {
+		return time.Time{}
+	}
+	return t
 }
 
 func parseWho(data []byte) (map[[2]string]whoAgent, error) {
@@ -317,6 +357,13 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				LastSentAgeSeconds     *float64  `json:"last_sent_age_seconds"`
 				LastReadAgeSeconds     *float64  `json:"last_read_age_seconds"`
 				Identity               *identity `json:"identity"`
+				Dialog                 *struct {
+					State      string  `json:"state"`
+					OpenedAt   string  `json:"opened_at"`
+					AgeSeconds float64 `json:"age_seconds"`
+					Harness    string  `json:"harness"`
+					What       string  `json:"what"`
+				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
 				OpenCount            int     `json:"open_count"`
@@ -361,7 +408,20 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			LastReadAt:             agedFrom(observed, a.LastReadAgeSeconds),
 		})
 		if a.Identity != nil {
-			entries[len(entries)-1].Harness = a.Identity.Harness
+			e := &entries[len(entries)-1]
+			if e.Harness == "" {
+				e.Harness = a.Identity.Harness
+			}
+			e.StartedAt = startedAt(a.Identity, observed)
+		}
+		if a.Dialog != nil {
+			entries[len(entries)-1].Dialog = &board.RosterDialog{
+				State:      a.Dialog.State,
+				OpenedAt:   a.Dialog.OpenedAt,
+				AgeSeconds: a.Dialog.AgeSeconds,
+				Harness:    a.Dialog.Harness,
+				What:       a.Dialog.What,
+			}
 		}
 	}
 	var gate *board.Gate
@@ -395,6 +455,11 @@ type recipe struct {
 }
 
 type threadOpenDoc struct {
+	threadOpenRows
+	Coverage threadOpenCoverage `json:"coverage"`
+}
+
+type threadOpenRows struct {
 	Schema      string `json:"schema"`
 	Obligations []struct {
 		Key    string `json:"key"`
@@ -424,18 +489,19 @@ type threadOpenDoc struct {
 			Created string `json:"created"`
 		} `json:"last_activity"`
 	} `json:"obligations"`
-	Coverage struct {
-		AssessedSince     string            `json:"assessed_since"`
-		Skipped           []json.RawMessage `json:"skipped"`
-		UnresolvedLineage []json.RawMessage `json:"unresolved_lineage"`
-		Ambiguous         []json.RawMessage `json:"ambiguous"`
-		OutboundRouted    []struct {
-			Count int `json:"count"`
-		} `json:"outbound_routed"`
-		TruncatedByLimit struct {
-			Omitted int `json:"omitted"`
-		} `json:"truncated_by_limit"`
-	} `json:"coverage"`
+}
+
+type threadOpenCoverage struct {
+	AssessedSince     string              `json:"assessed_since"`
+	Skipped           []json.RawMessage   `json:"skipped"`
+	UnresolvedLineage []thread.Unresolved `json:"unresolved_lineage"`
+	Ambiguous         []thread.Ambiguous  `json:"ambiguous"`
+	OutboundRouted    []struct {
+		Count int `json:"count"`
+	} `json:"outbound_routed"`
+	TruncatedByLimit struct {
+		Omitted int `json:"omitted"`
+	} `json:"truncated_by_limit"`
 }
 
 func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) {
@@ -587,4 +653,67 @@ func errLine(err error) string {
 		s = s[:200] + "..."
 	}
 	return s
+}
+
+// CheckQuestionOpen uses the same reducer as a typed thread-open command.
+// Include the base and sibling sessions because a closing reply may live there.
+func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan board.QuestionPlan) error {
+	unverified := errors.New("the question's current state could not be verified")
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "open", "--all-sessions", "--include-base", "--owed-by", reservedHuman, "--kind", "question", "--max-age", "0", "--json"})
+	if err != nil {
+		return unverified
+	}
+	var doc struct {
+		threadOpenRows
+		BaseRoot string   `json:"base_root"`
+		Sessions []string `json:"sessions"`
+		Coverage struct {
+			threadOpenCoverage
+			Outcomes []struct {
+				OpenerID string      `json:"opener_id"`
+				OwedBy   participant `json:"owed_by"`
+				State    string      `json:"state"`
+			} `json:"action_outcomes"`
+		} `json:"coverage"`
+	}
+	if json.Unmarshal(data, &doc) != nil || doc.Schema != ThreadOpenSchema || doc.BaseRoot != base || !slices.Contains(doc.Sessions, plan.Obligation.OwnerSession) {
+		return unverified
+	}
+	c := doc.Coverage
+	if c.Skipped == nil || c.UnresolvedLineage == nil || c.Ambiguous == nil || len(c.Skipped) != 0 || c.TruncatedByLimit.Omitted != 0 {
+		return unverified
+	}
+	want := plan.Obligation
+	for _, missing := range c.UnresolvedLineage {
+		if missing.ID == want.OpenerID || missing.MissingRef == want.OpenerID ||
+			(missing.From == reservedHuman && missing.Session == want.OwnerSession) ||
+			(missing.From == want.Destination.Handle && missing.Session == want.Destination.Session) {
+			return unverified
+		}
+	}
+	count := 0
+	for _, o := range doc.Obligations {
+		if o.Opener.ID != want.OpenerID {
+			continue
+		}
+		if o.Opener.Kind != "question" || o.OwedBy.Handle != reservedHuman || o.OwedBy.Session != want.OwnerSession ||
+			o.OwedByKind != "human" || o.OwedBy.Project != "" || o.Thread != want.Thread || o.ReplyDestination == nil || board.Destination(*o.ReplyDestination) != *want.Destination {
+			return unverified
+		}
+		for _, gap := range c.Ambiguous {
+			if gap.ID == want.OpenerID || slices.Contains(gap.Candidates, o.Key) {
+				return unverified
+			}
+		}
+		count++
+	}
+	if count == 1 {
+		return nil
+	}
+	for _, outcome := range c.Outcomes {
+		if count == 0 && outcome.OpenerID == want.OpenerID && outcome.OwedBy.Handle == reservedHuman && outcome.OwedBy.Session == want.OwnerSession && outcome.State == "closed" {
+			return errors.New("this question was already answered")
+		}
+	}
+	return unverified
 }

@@ -45,6 +45,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
@@ -1338,7 +1339,7 @@ func (a *Attachment) SetNow(now func() time.Time) {
 // "" without a live bridge or a valid session_id, so the share is refused.
 func (a *Attachment) NativeSessionID() string {
 	live := a.dir.liveness(a.now())
-	if !live.live || !validSessionID(live.sessionID) {
+	if !live.live || !harness.ValidPiSessionID(live.sessionID) {
 		return ""
 	}
 	return live.sessionID
@@ -1348,17 +1349,45 @@ func (a *Attachment) NativeSessionID() string {
 // process, its pi session id ("" when it publishes none that is valid) and
 // the activity version it writes. ok is false without a live bridge.
 func LiveBridge(root, handle string, now time.Time) (pid int, sessionID string, activity int, ok bool) {
-	if fsq.ValidateHandle(handle) != nil {
-		return 0, "", 0, false
-	}
-	live := bridgeDir{dir: bridgePath(root, handle, piWire), names: piWire}.liveness(now)
+	live := liveBridgeForHandle(root, handle, now)
 	if !live.live {
 		return 0, "", 0, false
 	}
-	if validSessionID(live.sessionID) {
+	if harness.ValidPiSessionID(live.sessionID) {
 		sessionID = live.sessionID
 	}
 	return live.pid, sessionID, live.activity, true
+}
+
+// LiveSessionFile reads the absolute session_file path published by the live pi
+// bridge of handle under root, or "" when no live bridge publishes a path
+// within MaxSessionFileBytes.
+func LiveSessionFile(root, handle string, now time.Time) string {
+	live := liveBridgeForHandle(root, handle, now)
+	if !live.live || !filepath.IsAbs(live.sessionFile) || len(live.sessionFile) > MaxSessionFileBytes {
+		return ""
+	}
+	return live.sessionFile
+}
+
+// LiveSessionReport reads the session and publication time from one heartbeat.
+func LiveSessionReport(root, handle string, now time.Time) harness.PiSessionReport {
+	live := liveBridgeForHandle(root, handle, now)
+	if !live.live || !harness.ValidPiSessionID(live.sessionID) {
+		return harness.PiSessionReport{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, live.reportedAt)
+	if err != nil {
+		return harness.PiSessionReport{}
+	}
+	return harness.PiSessionReport{PID: live.pid, SessionID: live.sessionID, At: at}
+}
+
+func liveBridgeForHandle(root, handle string, now time.Time) livenessState {
+	if fsq.ValidateHandle(handle) != nil {
+		return livenessState{}
+	}
+	return bridgeDir{dir: bridgePath(root, handle, piWire), names: piWire}.liveness(now)
 }
 
 // AcknowledgeResult implements core.Attachment: releases the retained

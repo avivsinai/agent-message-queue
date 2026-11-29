@@ -262,6 +262,8 @@ Usage:
   amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]
 
 
+After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
   amq send --root .agent-mail --from-session cto --me alice --to bob --session qa --body "..."
@@ -306,6 +308,8 @@ Options:
         Target peer project name (delivers to a peer project's inbox)
   -refs string
         Comma-separated related message ids
+  -reminder-notify string
+        Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
@@ -593,7 +597,16 @@ presence.json. The presence refresh is best-effort: drain ignores its error.
 A due follow-up timer in follow-ups/ becomes a notice through inbox/tmp/
 into inbox/new/ before the drain, and the timer is removed.
 
+--for-turn takes urgent mail first, then other wake-eligible mail, then
+passive mail, and applies --limit to that order. Wake-eligible mail prints
+in full; each passive message prints as a digest with a preview of at most
+160 characters and the amq read command for the original, which stays in
+inbox/cur. It ends with the counts still unread. Every claimed message,
+passive or not, gets its drained receipt.
+
 Options:
+  -for-turn
+        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, and the remaining counts
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -include-body
@@ -656,6 +669,7 @@ Usage:
   amq reply --me <agent> --id <msg_id> [options]
 
 Reply to a message with automatic thread/refs handling.
+After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 To follow up on a sent cross-session message, use amq send --session instead.
@@ -693,6 +707,8 @@ Options:
         Notification intent: wake or passive (default wake)
   -priority string
         Message priority: urgent, normal, low
+  -reminder-notify string
+        Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
@@ -741,6 +757,8 @@ Options:
         One notice if the reviewer sends no reply about the review request within this time (e.g. 20m)
   -project string
         Reviewer's peer project, as on send
+  -reminder-notify string
+        Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string

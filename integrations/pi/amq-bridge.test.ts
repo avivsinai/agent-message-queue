@@ -1090,7 +1090,8 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 7);
+		assert.equal(live.bridge_revision, 8);
+		assert.equal("session_file" in live, false);
 
 		h.publish(REF, "remote task", h.generation(), { bridge_revision: 3, origin: { carrier: "link", name: "example" } });
 		await h.waitFor(() => handed.length === 1);
@@ -2097,12 +2098,13 @@ test("the doorbell is claimed, shown once as the visible custom message, and acc
 	}
 });
 
-test("an accepted doorbell attests its turn running until the turn ends", async () => {
+test("an accepted doorbell attests its turn running until the turn ends", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
 	const h = harness();
 	await h.start();
 	try {
 		doorbell(h, "attempt-turn");
-		await h.waitFor(() => doorbellDecision(h, "attempt-turn") !== null);
+		t.mock.timers.tick(250);
 		assert.equal(doorbellDecision(h, "attempt-turn")?.decision, "claimed");
 		await h.emit("message_start", doorbellMessageStart("attempt-turn", h.generation()));
 		const turnFile = path.join(h.dir, "doorbell", "attempt-turn.turn.json");
@@ -2111,6 +2113,11 @@ test("an accepted doorbell attests its turn running until the turn ends", async 
 		assert.equal(running.attempt, "attempt-turn");
 		assert.equal(running.generation, h.generation());
 		assert.ok(running.updatedAt.length > 0);
+		// 03wb: one tool call can outlast the turn stamp without an iteration ending.
+		t.mock.timers.tick(2000);
+		const heartbeat = JSON.parse(fs.readFileSync(turnFile, "utf8"));
+		assert.equal(heartbeat.phase, "running");
+		assert.ok(Date.parse(heartbeat.updatedAt) > Date.parse(running.updatedAt), "heartbeat must renew the running turn");
 		await h.emit("turn_end", {});
 		// pi emits turn_end per model/tool iteration: a tool call inside the
 		// doorbell's work refreshes the attestation and never ends it. The
@@ -2119,6 +2126,9 @@ test("an accepted doorbell attests its turn running until the turn ends", async 
 		const stillRunning = JSON.parse(fs.readFileSync(turnFile, "utf8"));
 		assert.equal(stillRunning.phase, "running");
 		assert.ok(Date.parse(stillRunning.updatedAt) >= Date.parse(running.updatedAt));
+		await h.emit("agent_end", { messages: [] });
+		t.mock.timers.tick(4000);
+		assert.deepEqual(JSON.parse(fs.readFileSync(turnFile, "utf8")), stillRunning, "heartbeat after agent_end must let the turn stamp expire");
 		await h.emit("agent_settled", { aborted: false });
 		const ended = JSON.parse(fs.readFileSync(turnFile, "utf8"));
 		assert.equal(ended.phase, "ended");
@@ -2219,6 +2229,30 @@ test("a mismatched doorbell message_start is not acceptance", async () => {
 		await h.emit("message_start", doorbellMessageStart("attempt-5", h.generation()));
 		const result = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-5.result.json"), "utf8"));
 		assert.equal(result.accepted, true);
+	} finally {
+		await h.done();
+	}
+});
+
+test("liveness publishes session_file when getSessionFile returns an absolute path and omits it otherwise", async () => {
+	const h = harness();
+	let sessionFile: string | undefined = "/tmp/pi-sessions/2026-11-28T00-00-00Z_pi-session-1.jsonl";
+	(h.ctx.sessionManager as unknown as { getSessionFile: () => string | undefined }).getSessionFile = () => sessionFile;
+	await h.start();
+	try {
+		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(live.bridge_revision, 8);
+		assert.equal(live.session_file, sessionFile);
+
+		sessionFile = "relative/path.jsonl";
+		await h.emit("session_start");
+		const rel = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal("session_file" in rel, false);
+
+		sessionFile = undefined;
+		await h.emit("session_start");
+		const undef = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal("session_file" in undef, false);
 	} finally {
 		await h.done();
 	}

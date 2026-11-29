@@ -12,12 +12,15 @@ import (
 // recorded is true when the wake's applied record for this generation
 // carries a doorbell value; only then is attended the wake's own value.
 type coopHookWakeObservation struct {
-	pid        int
-	generation string
-	baselineAt string
-	channel    wakeChannel
-	recorded   bool
-	attended   bool
+	heldHookPending bool
+	heldSession     string
+	mode            string
+	pid             int
+	generation      string
+	baselineAt      string
+	channel         wakeChannel
+	recorded        bool
+	attended        bool
 }
 
 // coopHookWakeBaseline returns the startup baseline of the live wake for
@@ -57,11 +60,14 @@ func observeCoopHookWake(root, me string, withBaseline bool) (coopHookWakeObserv
 		}
 		applied, _ := readWakeSettingsAppliedAt(dirfd, agentDir, inspection)
 		obs = coopHookWakeObservation{
-			channel:    publishedWakeChannel(applied.Doorbell, inspection.Lock.WakeMode),
-			recorded:   applied.Doorbell != "",
-			attended:   applied.Attended,
-			pid:        inspection.PID,
-			generation: inspection.Lock.Generation,
+			heldHookPending: applied.HeldHookPending,
+			heldSession:     applied.HeldSession,
+			mode:            inspection.Lock.WakeMode,
+			channel:         publishedWakeChannel(applied.Doorbell, inspection.Lock.WakeMode),
+			recorded:        applied.Doorbell != "",
+			attended:        applied.Attended,
+			pid:             inspection.PID,
+			generation:      inspection.Lock.Generation,
 		}
 		if withBaseline {
 			obs.baselineAt = observeWakeCheckBaselineAt(dirfd, agentDir, inspection)

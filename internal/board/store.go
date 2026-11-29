@@ -69,6 +69,10 @@ type Store struct {
 }
 
 type Snapshot struct {
+	// NotifierHandle is the handle floor notices are sent from
+	// (`amq-board sync --watch --as <handle>`). It is not a seat: the
+	// notifier's own sent mail is alarm traffic, not work evidence.
+	NotifierHandle    string                        `json:"notifier_handle,omitempty"`
 	HistoryBaseline   time.Time                     `json:"history_baseline,omitzero"`
 	Observations      map[string]MessageObservation `json:"message_observations,omitempty"`
 	Suggestions       SuggestionState               `json:"suggestions"`
@@ -85,13 +89,17 @@ type Snapshot struct {
 	PublishedAt       time.Time                     `json:"published_at"`
 	Input             Input                         `json:"input"`
 	Usage             *UsageView                    `json:"usage,omitempty"`
-	Tasks             map[string]Task               `json:"tasks"`
-	Anchors           map[string]string             `json:"admission_anchors"`
-	Aliases           map[string]string             `json:"aliases"`
-	Messages          map[string]Message            `json:"messages"`
-	Dismissed         map[string]bool               `json:"dismissed"`
-	ActionCancelled   map[string]bool               `json:"action_cancelled"`
-	Withdrawals       map[string]string             `json:"withdrawal_adoptions"`
+	// UsageState is "off" when the board configuration turns the usage
+	// read off; it is the only stored word. The not-measured reasons read
+	// the usage view itself, per provider.
+	UsageState      string             `json:"usage_state,omitempty"`
+	Tasks           map[string]Task    `json:"tasks"`
+	Anchors         map[string]string  `json:"admission_anchors"`
+	Aliases         map[string]string  `json:"aliases"`
+	Messages        map[string]Message `json:"messages"`
+	Dismissed       map[string]bool    `json:"dismissed"`
+	ActionCancelled map[string]bool    `json:"action_cancelled"`
+	Withdrawals     map[string]string  `json:"withdrawal_adoptions"`
 	// RequestLabels are classifier opinions keyed by RequestLabelKey.
 	RequestLabels map[string]RequestLabel `json:"request_labels,omitempty"`
 	// PrunedIDs maps the id of each pruned message created at or after
@@ -155,18 +163,31 @@ type Message struct {
 	ReplyProject string         `json:"reply_project,omitempty"`
 	FromProject  string         `json:"from_project,omitempty"`
 	Context      map[string]any `json:"context,omitempty"`
-	Created      string         `json:"created"`
-	EvidenceHash string         `json:"evidence_hash"`
+	// Notify is the message's delivery intent, wake or passive; empty is
+	// the wake default.
+	Notify string `json:"notify,omitempty"`
+	// ContextError records the first repeated context key the message's raw
+	// frontmatter held, empty when none; see thread.Entry.ContextError.
+	ContextError string `json:"context_error,omitempty"`
+	Created      string `json:"created"`
+	EvidenceHash string `json:"evidence_hash"`
 }
 
 // Acquisition is fetched without a store lock. Commit reloads the current
 // generation so an owner correction made during acquisition is retained.
 type Acquisition struct {
 	ProjectID string
-	Input     Input
-	Usage     *UsageView
-	Messages  []Message
-	Evidence  [][]byte
+	// NotifierHandle is the observer handle a watch sends floor notices
+	// from; empty when this run sends none. It is stored so projections
+	// keep the seat off the Floor.
+	NotifierHandle string
+	Input          Input
+	Usage          *UsageView
+	// UsageState is "off" when this acquisition's configuration turns the
+	// usage read off; see Snapshot.UsageState.
+	UsageState string
+	Messages   []Message
+	Evidence   [][]byte
 }
 
 func NewStore(base, identity, hostID string) (Store, error) {
@@ -852,6 +873,15 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
 		return ErrProjectChanged
 	}
+	if a.NotifierHandle != "" {
+		// The observer handle rides the snapshot, after the project-identity
+		// check: a commit refused for another project must not store it.
+		// Views fold it out of the seats on every projection, and the value
+		// may change across restarts of the same store.
+		if err := s.update(ctx, func(state *Snapshot) error { state.NotifierHandle = a.NotifierHandle; return nil }); err != nil {
+			return err
+		}
+	}
 	s.ProjectID = a.ProjectID
 	// A new base between staging and publication can remove the staged
 	// evidence; staging once more recovers it.
@@ -988,6 +1018,7 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 		a.Input.Known = known
 		state.Input = a.Input
 		state.Usage = a.Usage
+		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
 		var skipped []string
@@ -1313,6 +1344,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	}
 	m := Build(input)
 	m.Usage = s.Usage
+	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
 	m.PublishedAt = s.PublishedAt
@@ -1458,6 +1490,7 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 	}
 	open, asks := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
+	m.SeenTasks = seenTaskRefs(asks)
 	m.Requests = s.requestView(now, open)
 	var unattached []Message
 	for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
@@ -1479,9 +1512,9 @@ func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
 		}
 	}
 	sessionPaths, peers := amqRoutes(amqCtx)
-	buildInbox(&m, s.Messages, sessionPaths, peers)
 	buildFlow(&m, forge, input, observed)
-	buildFloor(&m, observed["amq"], cfg, now)
+	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
+	buildInbox(&m, s.Messages, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	return m
 }
 
@@ -1595,10 +1628,31 @@ func messageActions(message Message) []Action {
 	return []Action{newAction("Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json", "--root", message.Root)}
 }
 
+// OverruleActions builds the replies that reverse a recorded decision: one
+// routed reply per option not taken, through the one answer builder. The
+// route answers as the owner from the mailbox that received the record, in
+// the record's thread, referencing the record; kind todo makes the decider
+// owe the reversal. Keeping the decision needs no action.
+func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) []Action {
+	actions, _ := overruleActionsReasoned(m, notTaken, peers, sessionPaths)
+	return actions
+}
+
+// CheckDecisionUsable reports why the owner cannot answer or overrule m:
+// its decision block does not parse, disagrees with the message's envelope,
+// or carries a repeated context key. Empty when the block is usable.
+func CheckDecisionUsable(m Message) string {
+	_, ok, why := readDecision(m)
+	if ok {
+		return ""
+	}
+	return why
+}
+
 // MessageFromEntry preserves the complete exported source facts. Root/session
 // scope belongs to acquisition; the content itself remains immutable.
 func MessageFromEntry(base, root, session string, entry thread.Entry, hash string) Message {
-	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, EvidenceHash: hash}
+	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Notify: entry.Notify, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
 }
 
 func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
@@ -1644,6 +1698,10 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
 		// A snapshot written before the projection carried news_by has none.
 		if metadata.NewsBy == "" {
 			expectedMetadata.NewsBy = ""
+		}
+		// A snapshot written before the projection carried notify has none.
+		if metadata.Notify == "" {
+			expectedMetadata.Notify = ""
 		}
 		a, _ := json.Marshal(metadata)
 		b, _ := json.Marshal(expectedMetadata)

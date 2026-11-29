@@ -2,6 +2,7 @@ package cli
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,8 +202,10 @@ type wakeCheckResultV2 struct {
 	Health            wakeHealthDecision     `json:"health"`
 	RestartCapability string                 `json:"restart_capability"`
 	Action            wakeCheckActionV2      `json:"action"`
-	// StartupHold is an open trust-dialog hold coop exec placed.
-	StartupHold *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	// StartupHold describes a Startup marker that currently holds wake input.
+	StartupHold     *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	HookUncertainty string                 `json:"hook_delivery_uncertain,omitempty"`
+	DeliveryHold    *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
 }
 
 type wakeCheckPlatformV2 struct {
@@ -462,11 +465,19 @@ func wakeCheckOptionalInt(value int) *int {
 }
 
 // wakeStartupHoldStatus is how amq wake check reports an open Startup
-// marker: which harness's trust dialog it holds for, how long it has been
+// marker: which harness is starting, how long it has been
 // open, and what releases it.
 type wakeStartupHoldStatus struct {
 	Harness    string `json:"harness"`
 	Dir        string `json:"dir"`
 	AgeSeconds int64  `json:"age_seconds"`
+	OpenedAt   string `json:"opened_at,omitempty"`
 	Release    string `json:"release"`
+	Remedy     string `json:"remedy,omitempty"`
+
+	senderWarning string
+}
+
+func (hold wakeStartupHoldStatus) summary(handle string) string {
+	return fmt.Sprintf("%s has not reported that it started (%d min)", handle, max(hold.AgeSeconds, 0)/60)
 }

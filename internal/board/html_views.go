@@ -1,56 +1,15 @@
 package board
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// buildViews lists the secondary views the page keeps: History alone.
+// Next, Work and Backlog were slices of Flow and are gone; Requests has
+// its own section, and Sources and Suggestions render outside this list.
 func buildViews(m Model, now time.Time, live map[[2]string]string) []pageView {
-	views := []pageView{
-		{ID: "next", Title: "Next", Description: "Useful next actions from the available records.", Empty: "No next actions identified in the available data. Explore Backlog or Requests."},
-		{ID: "work", Title: "Work", Description: "Declared work and recorded blockers. Tracker state does not prove a worker is running.", Empty: "No work is marked started or blocked in the available data."},
-		{ID: "backlog", Title: "Backlog", Description: "Open work that has not started. Assignment alone does not mean work is underway.", Empty: "No queued work found in the available data."},
-	}
-	byID := map[string]pageStrip{}
-	for _, col := range m.Columns {
-		for _, card := range col.Cards {
-			s := buildStrip(card, now, live)
-			byID[card.ID] = s
-			i := 1
-			if col.ID == ColumnUnclaimed || col.ID == ColumnRequests {
-				i = 2
-			}
-			views[i].Strips = append(views[i].Strips, s)
-		}
-	}
-	for _, action := range m.Next {
-		if s, ok := byID[action.CardID]; ok {
-			// A Next reason is the tier of the card's column, which the
-			// state word already says; a summary takes its line.
-			s.Why = ""
-			if s.Summary == "" {
-				s.Why = clean(action.Reason)
-			}
-			views[0].Strips = append(views[0].Strips, s)
-		}
-	}
-	coverageColumns := [][]Column{
-		{ColumnWaiting, ColumnBlocked, ColumnUnclaimed, ColumnRequests},
-		{ColumnWaiting, ColumnInFlight, ColumnBlocked},
-		{ColumnUnclaimed},
-	}
-	for i := range views {
-		views[i].Coverage = coverageGaps(m.Sources, func(source SourceView) bool {
-			relevant := len(source.Feeds) == 0
-			for _, col := range coverageColumns[i] {
-				relevant = relevant || feeds(source.Feeds, col)
-			}
-			return relevant
-		})
-	}
 	history := pageView{ID: "history", Title: "History", Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
 	historical := newestCards(m.Historical)
 	if omitted := len(m.Historical) - len(historical); omitted > 0 {
@@ -59,7 +18,7 @@ func buildViews(m Model, now time.Time, live map[[2]string]string) []pageView {
 	for _, card := range historical {
 		history.Strips = append(history.Strips, buildStrip(card, now, live))
 	}
-	return append(views, history)
+	return []pageView{history}
 }
 
 // coverageGaps lists the sources a view rests on that were not fully read.
@@ -78,18 +37,23 @@ type pageFlow struct {
 	Legend   string
 	Coverage pageGaps
 	Stages   []pageStage
-	NeedsYou []pageStrip
-	// Gates are the unread messages for the owner, one line per session
-	// with its oldest age, kept apart from the cards.
-	Gates []string
-	// AskRows are the owner's open requests, each linking to its item in
-	// the Inbox view.
-	AskRows        []pageAsk
-	AskMore        string
-	AttentionCount int
+	// Attention is the one line that says what waits on the owner and
+	// links to the Inbox; it replaces the Needs you tiles and the unread
+	// gates.
+	Attention pageAttention
 }
 
-type pageAsk struct{ Text, Anchor string }
+// pageAttention is the Flow attention line: the same number as the Inbox
+// headline and the navigation count, plus the age of the oldest item.
+type pageAttention struct {
+	Count     int
+	Blocking  int
+	Oldest    string
+	InboxLink string
+	// View is the board view the link opens: every link to a view carries
+	// data-view-link so the navigation handler opens it at the top.
+	View string
+}
 
 type pageStage struct {
 	ID, Title, Empty, More string
@@ -106,13 +70,10 @@ var stageEmpty = map[Stage]string{
 	StageShipped:    "Nothing finished recently. Older work is in History.",
 }
 
-// buildFlowPage renders Flow: one column per stage, plus the attention strip
-// of cards that need the owner and the unread messages for the owner.
+// buildFlowPage renders Flow: one column per stage, with one attention line
+// that links to the Inbox, where what waits on the owner lives.
 func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
 	f := pageFlow{Legend: flowLegend}
-	for _, g := range m.Gates {
-		f.Gates = append(f.Gates, clean(g.Session)+": "+pluralize(g.OpenCount, "unread message")+", oldest "+age(seconds(g.OldestAgeSeconds)))
-	}
 	cards := m.FlowCards()
 	for _, v := range m.Flow {
 		st := pageStage{ID: string(v.ID), Title: v.Title, Count: len(v.CardIDs) + v.Omitted, Empty: stageEmpty[v.ID]}
@@ -127,20 +88,22 @@ func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink 
 		f.Stages = append(f.Stages, st)
 	}
 	attention := needsYou(m)
-	f.AskMore, f.AttentionCount = attention.more, attention.count
-	// needsYou words the first rows of the owner's asks in model order.
-	i := 0
-	for _, a := range m.Asks {
-		if !a.Human || i >= len(attention.rows) {
-			continue
+	f.Attention = pageAttention{Count: attention.count, InboxLink: inboxLink(""), View: "inbox"}
+	for _, it := range m.Inbox.Items {
+		if it.Blocking {
+			f.Attention.Blocking++
 		}
-		f.AskRows = append(f.AskRows, pageAsk{Text: attention.rows[i], Anchor: inboxLink(a.Key)})
-		i++
 	}
-	for _, c := range attention.cards {
-		s := flowStrip(c, now, live)
-		s.Anchor = inboxLink(c.ID)
-		f.NeedsYou = append(f.NeedsYou, s)
+	if len(m.Inbox.Items) > 0 {
+		oldest := m.Inbox.Items[0].Since
+		for _, it := range m.Inbox.Items {
+			if it.Since.Before(oldest) {
+				oldest = it.Since
+			}
+		}
+		if !oldest.IsZero() {
+			f.Attention.Oldest = age(now.Sub(oldest))
+		}
 	}
 	f.Coverage = coverageGaps(m.Sources, func(SourceView) bool { return true })
 	return f
@@ -151,6 +114,8 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	sum := summarizeFlow(c, now)
 	s.Stage, s.StageID, s.StageAge = c.Stage.Title(), string(c.Stage), clean(sum.Age)
 	s.PR, s.CI, s.CIText = clean(sum.PR), string(c.CI), sum.CI
+	s.Facts = c.Facts
+	s.PartOf = partOfWords(c)
 	s.NamesBead = clean(sum.Names)
 	s.NeedsYou = sum.NeedsYou
 	s.Owner = clean(sum.Owner)
@@ -178,14 +143,32 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 }
 
 type pageFloor struct {
-	Counts           []pageCount
-	Summary, Dormant string
-	Coverage         pageGaps
-	DormantBy        []string
-	Sessions         []pageFloorSession
+	Counts   []pageCount
+	Summary  string
+	Dormant  string
+	Problems []pageProblem
+	// ProblemsNote carries the not-known line when the problems cannot be
+	// read off this model (a stale snapshot, a refused check); empty when
+	// the rows above are the whole truth.
+	ProblemsNote string
+	Coverage     pageGaps
+	DormantBy    []string
+	Sessions     []pageFloorSession
+	// Agents folds the old Agents view in: the sessions with wake and
+	// presence observations, then the quiet ones under one disclosure.
+	Roster      []pageSession
+	QuietRoster []pageSession
+	QuietTitle  string
+	RosterNote  string
+	Fleet       string
+	Limits      []pageLimit
 }
 
 type pageCount struct{ State, Glyph, Text string }
+
+type pageProblem struct {
+	Kind, KindLabel, Text, SeatID string
+}
 
 type pageFloorSession struct {
 	Name, Count string
@@ -196,8 +179,9 @@ type pageStation struct {
 	ID, Key, State, Word, Glyph, Why                string
 	Handle, Session, Harness                        string
 	Now, NowStage, NowMore, Shared                  string
-	Says, Status, Inbox, Activity, Wake, WakeReason string
-	Foot, ActivitySource                            string
+	Says, Status, OlderNotes, Inbox, Activity, Wake string
+	WakeReason, Foot, ActivitySource                string
+	May                                             string
 	WakePresence                                    bool
 	Limit, LimitNote, Spend                         string
 	Work                                            []string
@@ -225,20 +209,26 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for _, d := range m.Dormant {
 		f.DormantBy = append(f.DormantBy, clean(d.Session)+": "+strconv.Itoa(d.Count))
 	}
+	for _, p := range floorProblems(m, now, &f.ProblemsNote) {
+		f.Problems = append(f.Problems, pageProblem{
+			Kind: string(p.Kind), KindLabel: problemLabel(p.Kind), Text: clean(p.Text),
+			SeatID: seatPlateID(m, p),
+		})
+	}
 	cards := m.FlowCards()
 	for _, st := range m.Stations {
 		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(st.Session) {
 			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(st.Session)})
 		}
-		sum := summarizeStation(st, cards, now)
+		sum := summarizeStation(st, cards, m.Config, now)
 		key := st.Session + "/" + st.Handle
-		hash := sha256.Sum256([]byte(key))
 		ps := pageStation{
-			ID: "station-" + base64.RawURLEncoding.EncodeToString(hash[:12]), Key: clean(key),
+			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(st.Session), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
-			Says: sum.Says, Status: sum.Status, Inbox: sum.Inbox, Activity: sum.Activity, Wake: sum.Wake,
+			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
+			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
 		}
 		ps.SharedN = st.HandleSessions

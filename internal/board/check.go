@@ -19,6 +19,15 @@ const (
 	ProblemNewsOverdue    ProblemKind = "news_overdue"
 	ProblemBoardStale     ProblemKind = "board_stale"
 	ProblemSourceFailed   ProblemKind = "source_failed"
+	// ProblemDecisionWithoutOptions: a decision task waits on the owner and
+	// no question carries its options, so the owner cannot decide. The
+	// notifier tells the lead once per task.
+	ProblemDecisionWithoutOptions ProblemKind = "decision_without_options"
+	// ProblemSeatWaitsOnDialog is a seat whose terminal shows a prompt a
+	// person must answer: an open prompt past DialogWait, or an unconfirmed
+	// marker past it too - the marker still exists, so the seat may still
+	// wait.
+	ProblemSeatWaitsOnDialog ProblemKind = "seat_waits_on_dialog"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -34,7 +43,13 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Account)
 	case ProblemSourceFailed:
 		parts = append(parts, p.Source)
-	case ProblemReadyNotBegun, ProblemNotWorked:
+	case ProblemSeatWaitsOnDialog:
+		// CardID is the marker's own opened_at as parsed, never derived
+		// from a read time: one prompt notices once; a later prompt on
+		// the same seat notices again. A marker with no opened_at shares
+		// the "unknown" key, so one incident covers it.
+		parts = append(parts, p.Session, p.Handle, p.CardID)
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
@@ -63,6 +78,27 @@ type Problem struct {
 	Account  string     `json:"account,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
+}
+
+// decisionOwnerItem says a decision task is the owner's to make: a human
+// assignee, or no assignee at all. An agent-owned decision is that agent's
+// work.
+func decisionOwnerItem(c Card) bool {
+	if len(c.Owners) == 0 {
+		return true
+	}
+	for _, o := range c.Owners {
+		if o.Kind == OwnerHuman {
+			return true
+		}
+	}
+	return false
+}
+
+// seenDecisionQuestions collects the task references open questions name in
+// context.task_ref; Check has no message map, so the model's asks carry it.
+func seenDecisionQuestions(m Model) map[string]bool {
+	return m.SeenTasks
 }
 
 // Check lists the floor problems of a projected model. It is pure.
@@ -106,6 +142,20 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if st.HandleSessions == 0 && st.Session != "" {
 			seat = st.Session + "/" + seat
 		}
+		if d := st.Dialog; d != nil && (d.State == "open" || d.State == "unconfirmed") {
+			if wait := now.Sub(d.OpenedAt); !d.OpenedAt.IsZero() && wait > cfg.DialogWait {
+				text := fmt.Sprintf("%s waits on a prompt, %s", seat, age(wait))
+				if d.State == "unconfirmed" {
+					text = fmt.Sprintf("%s may still wait on a prompt, opened %s ago, not confirmed", seat, age(wait))
+				}
+				add(st, ProblemSeatWaitsOnDialog, d.OpenedAt.UTC().Format(time.RFC3339), text)
+			} else if d.State == "unconfirmed" && d.OpenedAt.IsZero() {
+				// A marker with no opened_at (a corrupt one) shares one
+				// unknown key per seat, so it notices once, not again.
+				add(st, ProblemSeatWaitsOnDialog, "unknown",
+					fmt.Sprintf("%s may still wait on a prompt, opened at an unknown time, not confirmed", seat))
+			}
+		}
 		switch st.State {
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
@@ -118,16 +168,16 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 				}
 				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at its plan limit and owns %d current card(s), first: %s", seat, len(st.Now), title))
 			}
-		case StationIdle, StationOff:
-			// A free seat has no card in progress. Cards whose owner works
-			// need activity evidence to count as neglected.
+		case StationQuiet, StationOff, StationNotMeasured:
+			// A free seat has no card in progress. A seat whose work is not
+			// measured never reads as neglecting ready work; its unread-mail
+			// stall, above, is evidence by itself.
 			hasStarted := false
 			for _, id := range st.Now {
 				if row, ok := cards[id]; ok && row.card.Stage == StageInProgress {
 					hasStarted = true
 				}
 			}
-			state := string(st.State)
 			for _, id := range st.Now {
 				row, ok := cards[id]
 				if !ok {
@@ -137,8 +187,8 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 				title := card.Title
 				switch card.Stage {
 				case StageReady:
-					if !hasStarted {
-						add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work that is not started: %s", seat, state, title))
+					if st.WorkMeasured && !hasStarted && st.readyNeglected(*card, cfg.ReadyGrace, now) {
+						add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in that time: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), title))
 					}
 				case StageInProgress:
 					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow {
@@ -172,6 +222,30 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 			continue
 		}
 		problems = append(problems, problem)
+	}
+	for _, col := range m.Columns {
+		if col.ID != ColumnWaiting {
+			continue
+		}
+		for _, card := range col.Cards {
+			// One predicate with the Inbox fold: a question that names the
+			// task carries the decision, so there is nothing to raise. The
+			// problem is a decision the owner must make: only an owner item
+			// (human-assigned, or no assignee) qualifies; a decision an
+			// agent owns is that agent's work.
+			if !decisionOwnerItem(card) || !decisionNeedsOptions(card, seenDecisionQuestions(m)) {
+				continue
+			}
+			handle, session := "", ""
+			if len(card.Owners) > 0 {
+				handle = card.Owners[0].Handle
+				session = card.Owners[0].Session
+			}
+			problems = append(problems, Problem{
+				Kind: ProblemDecisionWithoutOptions, CardID: card.ID, Handle: handle, Session: session,
+				Text: fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
+			})
+		}
 	}
 	for _, ask := range m.Asks {
 		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {

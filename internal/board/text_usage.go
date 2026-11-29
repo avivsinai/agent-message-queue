@@ -26,7 +26,7 @@ func writeUsage(b *strings.Builder, m Model) {
 	}
 	b.WriteString("limits:\n")
 	for _, a := range u.Accounts {
-		fmt.Fprintf(b, "  %s: %s\n", accountName(a.Key), clean(limitsLine(a.Limits, now)))
+		fmt.Fprintf(b, "  %s: %s\n", accountName(a.Key), clean(limitsLine(a.Limits, now, a.Harness)))
 		other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
 		if a.Detail != "" {
 			other += " · " + a.Detail
@@ -53,9 +53,16 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	// The fleet's unpriced tokens are named once, for the longest window,
 	// which holds the shorter one's.
 	var fleet []string
+	fleetPartial := false
 	for _, w := range u.Fleet {
 		w.Unpriced = 0
+		fleetPartial = fleetPartial || w.Partial
 		fleet = append(fleet, windowName(w.Window)+" "+costFigure(w))
+	}
+	if fleetPartial && len(fleet) > 0 {
+		// The uncertainty is said once, in the fleet line; rows below say
+		// "or more" on their own.
+		fleet[0] = "at least " + fleet[0]
 	}
 	if n := u.Fleet[len(u.Fleet)-1].Unpriced; n > 0 {
 		fleet = append(fleet, si(n)+" tokens of an unpriced model not counted")
@@ -79,7 +86,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		if mu.Model == "" || len(harnesses[mu.Model]) > 1 {
 			name += " (" + mu.Harness + ")"
 		}
-		models = append(models, name+" "+costFigure(w)+" ("+si(w.CacheRead)+" cached, "+si(w.Out)+" out)")
+		models = append(models, name+" "+costFigure(w)+costOrMore(w)+" ("+si(w.CacheRead)+" cached, "+si(w.Out)+" out)")
 	}
 	if len(models) > 0 {
 		fmt.Fprintf(b, "  by model, %s: %s\n", window, clean(topJoin(models)))
@@ -123,15 +130,58 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		if len(handles[name]) > 1 {
 			name = st.key.Session + "/" + name
 		}
-		parts = append(parts, name+" "+costFigure(st.cost))
+		parts = append(parts, name+" "+seatCostFigure(st.cost)+costOrMore(st.cost))
 	}
 	line := topJoin(parts)
 	if len(other) > 0 && others > 0 {
-		line = strings.TrimPrefix(line+" · other sessions ("+strconv.Itoa(others)+") "+costFigure(other[0]), " · ")
+		line = strings.TrimPrefix(line+" · other sessions ("+strconv.Itoa(others)+") "+seatCostFigure(other[0]), " · ")
 	}
 	if line != "" {
 		fmt.Fprintf(b, "  by seat, %s: %s\n", window, clean(line))
 	}
+	writeTurnsLine(b, u, window)
+}
+
+// writeTurnsLine is the text face of the turns a mail alert started: one
+// line under the cost block, or nothing when no seat has prompt records.
+func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
+	if len(u.SeatTurns) == 0 {
+		return
+	}
+	turns, cost, priced := 0, 0.0, false
+	for _, st := range u.SeatTurns {
+		turns += st.DoorbellTurns
+		if st.DoorbellCost != nil {
+			cost += *st.DoorbellCost
+			priced = true
+		}
+	}
+	if turns == 0 {
+		return
+	}
+	var fleet float64
+	for _, w := range u.Fleet {
+		if w.Window == usage.Window7d && w.CostUSD != nil {
+			fleet = *w.CostUSD
+		}
+	}
+	line := fmt.Sprintf("alert turns, %s: %d turns %s", window, turns, dollars(cost))
+	if !priced {
+		line += " or more"
+	}
+	if fleet > 0 && priced {
+		line += fmt.Sprintf(" (%.1f%% of fleet)", 100*cost/fleet)
+	}
+	b.WriteString("  " + clean(line) + "\n")
+}
+
+// costOrMore marks a partial figure's lower bound after its dollars, for
+// rows under a headline that already said the uncertainty once.
+func costOrMore(u Usage) string {
+	if u.Partial && u.CostUSD != nil {
+		return " or more"
+	}
+	return ""
 }
 
 // topJoin joins the first costTop parts and counts the rest.
@@ -142,10 +192,25 @@ func topJoin(parts []string) string {
 	return strings.Join(parts, " · ")
 }
 
+// seatCostFigure prints a seat row's cost: dollars when priced, or
+// "not priced" with its token count when the seat spent tokens on a model
+// with no price, never $0.00 as if free.
+func seatCostFigure(u Usage) string {
+	if u.Unknown == "" && u.CostUSD == nil && u.Unpriced+u.Fresh+u.CacheRead > 0 {
+		tokens := u.Unpriced
+		if tokens == 0 {
+			tokens = u.Fresh + u.CacheRead
+		}
+		return "not priced (" + si(tokens) + " tokens)"
+	}
+	return costFigure(u)
+}
+
 // costFigure is a row's dollars, or "no price" when it holds tokens and no
 // cost (a model with no price, or a view stored before costs were kept). A
 // figure that leaves tokens out says so, and a kind other than the list
-// price is named.
+// price is named. Partial is a flag, not words: the faces say the
+// uncertainty once (a headline, or a note), never in every row.
 func costFigure(u Usage) string {
 	switch {
 	case u.Unknown != "":
@@ -156,9 +221,6 @@ func costFigure(u Usage) string {
 		return dollars(0)
 	}
 	f := dollars(*u.CostUSD)
-	if u.Partial {
-		f = "at least " + f
-	}
 	if u.CostKind != usage.ListPrice {
 		f += " " + u.CostKind
 	}
@@ -264,14 +326,7 @@ func cacheReadShare(u Usage) (string, bool) {
 
 // pastLimit names a reached limit the account spent tokens after.
 func pastLimit(l usage.Limit, now time.Time) string {
-	p := "limit reported"
-	if l.Name != "" {
-		p = limitName(l.Name) + " " + p
-	}
-	if !l.AsOf.IsZero() {
-		p += " " + age(now.Sub(l.AsOf)) + " ago"
-	}
-	return p + "; the account was active since then"
+	return limitFactSentence(l, "", now)
 }
 
 // spendLine prints each window's fresh and cached tokens. A seat's line
@@ -309,10 +364,11 @@ func spendLine(us []Usage, now time.Time, seat bool) string {
 	return strings.Join(parts, " · ")
 }
 
-// limitsLine prints an account's limits. Unknown is a word with its reason,
-// never a blank.
-// App-server readings are dated once, at the end.
-func limitsLine(ls []usage.Limit, now time.Time) string {
+// limitsLine prints an account's limits. Unknown is a word with its
+// reason, never a blank; the reason's raw words are mapped by
+// limitFactSentence. App-server readings are dated once, at the end. The
+// harness names the account in the unknown-windows sentence.
+func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 	var parts []string
 	var read time.Time
 	stale := false
@@ -354,11 +410,7 @@ func limitsLine(ls []usage.Limit, now time.Time) string {
 		case l.Kind == "reached" && l.Source == appServer:
 			parts = append(parts, bucket+strings.ReplaceAll(l.Name, "_", " "))
 		case l.Kind == "reached":
-			p := limitName(l.Name) + " limit reached"
-			if l.ResetsAt != nil {
-				p += ", resets " + l.ResetsAt.Local().Format("15:04")
-			}
-			parts = append(parts, p)
+			parts = append(parts, limitFactSentence(l, harness, now))
 		case l.Kind == "credits" && l.Source == appServer && l.Unlimited:
 			parts = append(parts, bucket+"unlimited credits")
 		case l.Kind == "credits" && l.Source == appServer:
@@ -366,7 +418,7 @@ func limitsLine(ls []usage.Limit, now time.Time) string {
 		case l.Kind == "credits":
 			parts = append(parts, credits(l.Balance)+" credits as of "+age(now.Sub(l.AsOf))+" ago")
 		default:
-			parts = append(parts, bucket+l.Reason)
+			parts = append(parts, bucket+limitFactSentence(l, harness, now))
 		}
 	}
 	if len(parts) == 0 {
@@ -380,6 +432,39 @@ func limitsLine(ls []usage.Limit, now time.Time) string {
 		parts = append(parts, p)
 	}
 	return strings.Join(parts, " · ")
+}
+
+// limitFactSentence maps one collector limit fact to its sentence at the
+// print layer; the collector's stored words are never changed. The raw
+// sources' words (a rollout's "windows not reported by this plan", the
+// app-server's "windows not reported in the app-server reply") name the
+// harness and its report. A reached limit in force names the limit and its
+// reset; a reached limit the account worked after is one sentence about the
+// report and the work since.
+func limitFactSentence(l usage.Limit, harness string, now time.Time) string {
+	switch {
+	case l.Kind == "unknown" && strings.Contains(l.Reason, "windows not reported"):
+		name := harness
+		if name == "" {
+			name = "The harness"
+		} else {
+			name = harnessLabel(name)
+		}
+		return name + " did not report its 5 h and weekly limits."
+	case l.Kind == "reached" && l.Past:
+		p := "A " + limitName(l.Name) + " limit was reported"
+		if !l.AsOf.IsZero() {
+			p += " " + age(now.Sub(l.AsOf)) + " ago"
+		}
+		return p + ". The account has worked since."
+	case l.Kind == "reached":
+		p := limitName(l.Name) + " limit reached"
+		if l.ResetsAt != nil {
+			p += ", resets " + resetTime(*l.ResetsAt, now)
+		}
+		return p
+	}
+	return clean(l.Reason)
 }
 
 // paceAhead is the elapsed percent of a plan window when the reading is

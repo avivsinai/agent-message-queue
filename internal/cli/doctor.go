@@ -196,6 +196,11 @@ func runDoctor(args []string) error {
 		decls := roster.For(root, opsDeclarationBase(root, baseRoot))
 		for i := range result.Mailboxes {
 			mailbox := &result.Mailboxes[i]
+			if reason := heldHookUncertainty(root, mailbox.Handle); reason != "" {
+				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: reason})
+			} else if hold := inspectWakeHolds(root, mailbox.Handle, time.Now(), recipientHoldView).delivery; hold != nil && hold.HookDelivery != "" {
+				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: mailbox.Handle + ": " + hold.HookDelivery})
+			}
 			registration := roster.ClassifyAt(decls, root, mailbox.Handle).JSON()
 			mailbox.RegistrationStatus = string(registration.RegistrationStatus)
 			mailbox.RegistrationDiagnostics = registration.RegistrationDiagnostics
@@ -348,6 +353,9 @@ func runDoctor(args []string) error {
 		}
 		for _, a := range result.Ops.Agents {
 			line := fmt.Sprintf("  %s: %d unread", a.Handle, a.UnreadCount)
+			if a.PassiveCount > 0 {
+				line += fmt.Sprintf(" (%d can start a turn, %d passive)", a.EligibleCount, a.PassiveCount)
+			}
 			if a.DLQCount > 0 {
 				line += fmt.Sprintf(", %d DLQ", a.DLQCount)
 			}
@@ -364,6 +372,7 @@ func runDoctor(args []string) error {
 					a.NotifierReason,
 				)
 			}
+			line += dialogRowNote(a, time.Now())
 			if err := writeStdoutLine(line); err != nil {
 				return err
 			}

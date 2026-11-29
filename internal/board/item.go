@@ -35,6 +35,10 @@ const (
 	OwnerAgent    OwnerKind = "agent"
 	OwnerUnmapped OwnerKind = "unmapped"
 	OwnerNone     OwnerKind = "none"
+	// OwnerContributor names a forge author no identity maps: a push by an
+	// outside account is a person on every face ("contributor", "your
+	// account"), never an unmapped tracker assignee.
+	OwnerContributor OwnerKind = "contributor"
 )
 
 // RelationKind separates the one relation that merges cards from references
@@ -207,11 +211,41 @@ type RosterEntry struct {
 	// Harness is the harness AMQ recorded for the mailbox's identity; empty
 	// when none is recorded.
 	Harness string `json:"harness,omitempty"`
+	// Dialog is the seat's prompt-dialog state as doctor --ops reported it
+	// (internal/cli's agentDialogState): state open, unconfirmed, none or
+	// not_assessed; OpenedAt dates the earliest waiting prompt marker and
+	// What names the tool or prompt kind. A seat with no dialog source is
+	// not_assessed, never none. Nil when doctor reported no dialog object
+	// (an older amq binary).
+	Dialog *RosterDialog `json:"dialog,omitempty"`
+	// StartedAt is when the seat's identity record was published (its
+	// start or attach observed time), read from doctor --ops registration
+	// JSON; zero when no record exists. It is fixed at start and never
+	// refreshed by a wake, so it is a fact, though not work.
+	StartedAt time.Time `json:"started_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`
 	// NoteAt dates the note itself, never the wake's LastSeen update.
 	NoteAt string `json:"note_at,omitempty"`
+}
+
+// RosterDialog is one seat's prompt-dialog facts from doctor --ops.
+type RosterDialog struct {
+	State      string  `json:"state"`
+	OpenedAt   string  `json:"opened_at,omitempty"`
+	AgeSeconds float64 `json:"age_seconds,omitempty"`
+	Harness    string  `json:"harness,omitempty"`
+	What       string  `json:"what,omitempty"`
+}
+
+// dialogHoldsSeat is the one predicate for "this dialog keeps a seat off
+// the dormant fold": only a dialog whose state is open or unconfirmed
+// does. The Floor's dormant row and the roster's quiet fold both read it,
+// so a seat with doctor's real object (none or not_assessed) folds out in
+// both places.
+func dialogHoldsSeat(d *RosterDialog) bool {
+	return d != nil && (d.State == "open" || d.State == "unconfirmed")
 }
 
 // SessionInfo is one AMQ session of the project.
@@ -232,12 +266,13 @@ type Gate struct {
 // agent of a session (amq session list --json conversations[]). State is
 // ready, revoked, or uncertain; nothing in it is inferred from a cwd.
 type Conversation struct {
-	Session  string `json:"session"`
-	Handle   string `json:"handle"`
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Source   string `json:"source"`
+	Session     string `json:"session"`
+	Handle      string `json:"handle"`
+	Provider    string `json:"provider"`
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Source      string `json:"source"`
+	SessionFile string `json:"session_file,omitempty"`
 }
 
 // AMQContext is what the AMQ source learns about the project itself.

@@ -387,6 +387,10 @@ func HolderOf(pid int) (HolderIdentity, error) {
 	return HolderIdentity{PID: proc.PID, ProcessStart: proc.StartToken, BootID: proc.BootID, PIDNamespace: pidNamespace()}, nil
 }
 
+func sameProcessHolder(a, b HolderIdentity) bool {
+	return a.PID == b.PID && a.PIDNamespace == b.PIDNamespace && a.ProcessStart != "" && a.ProcessStart == b.ProcessStart && CompareBootID(a.BootID, b.BootID) == BootIDMatch
+}
+
 // BootIDComparison is the outcome of comparing a recorded boot id with one
 // read now.
 type BootIDComparison int

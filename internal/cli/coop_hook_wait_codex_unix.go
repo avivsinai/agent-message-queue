@@ -82,16 +82,20 @@ func runCoopPromptCodex(stdin io.Reader, w io.Writer) error {
 	var in struct {
 		SessionID string `json:"session_id"`
 		Prompt    string `json:"prompt"`
+		AgentID   string `json:"agent_id"`
+		AgentType string `json:"agent_type"`
 	}
 	// Input the receiver cannot read whole, a prompt cut by the bound among
 	// it, names no chat and no prompt to speak for.
 	if json.NewDecoder(io.LimitReader(stdin, coopPromptInputLimit)).Decode(&in) != nil {
 		return nil
 	}
+	ownIdentity := hasOwnHookIdentity()
 	root, me, session, err := coopHookIdentity(in.SessionID)
 	if err != nil {
 		return nil
 	}
+	publishCodexLaunchThread(ownIdentity, in.SessionID, in.AgentID, in.AgentType, nil)
 	writeCoopPromptFor(w, in.Prompt, root, me, session)
 	return nil
 }
@@ -174,7 +178,7 @@ func codexWaiter(ctx context.Context, thread, codexHome string, held func() bool
 			// Codex shows a Stop hook's systemMessage at the next turn.
 			out, merr := json.Marshal(struct {
 				SystemMessage string `json:"systemMessage"`
-			}{fmt.Sprintf("AMQ could not ring this chat for new mail: %s. Run amq drain --include-body.", strings.TrimSuffix(err.Error(), "."))})
+			}{fmt.Sprintf("AMQ could not ring this chat for new mail: %s. Run amq drain --for-turn.", strings.TrimSuffix(err.Error(), "."))})
 			if merr == nil {
 				_ = writeStdout("%s\n", out)
 			}

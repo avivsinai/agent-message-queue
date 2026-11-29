@@ -29,6 +29,7 @@ type Record struct {
 	Handle     string `json:"handle"`
 	Harness    string `json:"harness"`
 	Wrapper    string `json:"wrapper,omitempty"`
+	UserAlias  string `json:"user_alias,omitempty"`
 	ObservedAt string `json:"observed_at"`
 }
 

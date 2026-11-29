@@ -67,7 +67,7 @@ const coopPromptInputLimit = 1 << 20
 // submitted prompt. The wake's own doorbell gets none: it already tells the
 // agent to drain.
 func writeCoopPromptFor(w io.Writer, prompt, root, me, session string) {
-	if strings.TrimSpace(prompt) == harness.Doorbell {
+	if harness.IsDoorbell(prompt) {
 		return
 	}
 	pending, err := coopStopPending(root, me)
@@ -89,7 +89,7 @@ func writeCoopPromptFor(w io.Writer, prompt, root, me, session string) {
 	_ = writeCoopHookJSON(w, map[string]any{
 		"hookSpecificOutput": map[string]string{
 			"hookEventName":     "UserPromptSubmit",
-			"additionalContext": fmt.Sprintf("You have %d unread AMQ message(s). Run amq drain --include-body. root=%s session=%s.", unread, root, session),
+			"additionalContext": fmt.Sprintf("You have %d unread AMQ message(s). Run amq drain --for-turn. root=%s session=%s.", unread, root, session),
 		},
 	})
 }
@@ -99,7 +99,8 @@ func writeCoopPromptFor(w io.Writer, prompt, root, me, session string) {
 // doorbell will announce. It writes its state only when the state changes.
 func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	var in struct {
-		StopHookActive bool `json:"stop_hook_active"`
+		StopHookActive bool   `json:"stop_hook_active"`
+		AgentID        string `json:"agent_id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&in); err != nil {
 		return nil
@@ -130,7 +131,17 @@ func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	// mail after its baseline.
 	attended := false
 	if len(pending) > 0 || len(old.NoticedIDs) > 0 {
-		attended = readSeatDoorbell(root, me).ringer == doorbellNone
+		seat := readSeatDoorbell(root, me)
+		if seat.heldHookPending {
+			pending = withoutSubmittedHeldMail(root, me, pending)
+		}
+		attended = seat.ringer == doorbellNone
+		if !attended && seat.heldSession != "" {
+			if in.AgentID == "" && !in.StopHookActive && claimMainStopMail(root, me, seat.heldSession, pending) {
+				return writeCoopHookJSON(w, map[string]string{"decision": "block", "reason": harness.Doorbell})
+			}
+			return nil
+		}
 	}
 	var baseline *time.Time
 	if len(pending) > 0 && !attended {
@@ -177,8 +188,13 @@ func writeCoopStopAttendedState(w io.Writer, pending []coopStopMessage, old coop
 	if len(fresh) == 0 {
 		return nil
 	}
-	return writeCoopHookJSON(w, map[string]string{"systemMessage": fmt.Sprintf(
-		"AMQ: %d unread message(s). Run amq drain --include-body.", len(pending))})
+	// A backlog of passive mail only informs: it is read at the next drain
+	// of a turn that runs anyway.
+	notice := fmt.Sprintf("AMQ: %d unread message(s). Run amq drain --for-turn.", len(pending))
+	if !slices.ContainsFunc(pending, func(msg coopStopMessage) bool { return msg.ID != "" && !msg.Passive }) {
+		notice = fmt.Sprintf("AMQ: %d passive message(s) wait. A turn drain (amq drain --for-turn) includes them as space permits.", len(pending))
+	}
+	return writeCoopHookJSON(w, map[string]string{"systemMessage": notice})
 }
 
 // decideCoopStopAttended is the attended-seat Stop state: noticed = the
@@ -283,7 +299,7 @@ func decideCoopStop(pending []coopStopMessage, baseline *time.Time, old coopStop
 		slices.Sort(next.BlockedIDs)
 		next.ChainBlocks++
 		return next, map[string]string{"decision": "block", "reason": fmt.Sprintf(
-			"You have %d pending AMQ message(s), including %d not previously reported. Drain before stopping. %s.",
+			"You have %d pending AMQ message(s), including %d not previously reported. Run amq drain --for-turn before stopping. %s.",
 			len(ids), len(fresh), where)}
 	}
 }

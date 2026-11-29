@@ -243,7 +243,8 @@ keeps one written by hand. A public intent cannot select `acp`.
 
 Each provider owns its conversation identity:
 
-- Claude Code and Grok Build mint session IDs from the launch nonce.
+- Claude Code mints a session ID per launch and handle. A retry uses the same ID.
+  Grok Build uses the launch nonce.
 - pi mints a session ID per seat, a UUID derived from the launch nonce and
   the handle, passed as `--session-id <id>`, and resumes with `--session-id <id>` in the same cwd. pi treats that flag as
   an exact session ID: it reopens the session when it exists and creates it
@@ -301,6 +302,16 @@ The registered launcher backends are `commands`, `tmux`, `cmux`, and
 - Selection still requires Detect Available.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+
+In the project declaration (`.amq/launch.json`), the optional top-level boolean
+`recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
+in declaration order and focuses the layout as usual when all seats are live
+and no recovery is pending. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+
+## After upgrading a Claude launch plan
+
+After upgrade, each saved Claude launch plan needs confirmation once more, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until someone confirms it.
+Prepare an older plan again before applying it because the `--prepare --json` placeholder for a fresh Claude seat’s `--session-id` is now `${conversation_id}`.
 
 ## Prepare and Apply
 

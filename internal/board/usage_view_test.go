@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,10 +60,11 @@ func TestFleetCountsTheTrailingWindows(t *testing.T) {
 
 // Observed on the live board 2026-11-02: the limits line read "7 d limit
 // reached, resets 05:00" and the chip "limit reached until 05:00" from a
-// rejection on Oct 30, after which the account spent ~3M fresh tokens.
+// rejection on Oct 30, after which the account spent ~3M fresh tokens. The
+// sentence names the report and the work since it (slice x36b.11 copy).
 func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	m, now := liveBoardUsage(t)
-	const want = "7 d limit reported 3d ago; the account was active since then"
+	const want = "A 7 d limit was reported 3 d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), accountName(m.Usage.Accounts[0].Key)+": "+want) {
@@ -82,6 +84,37 @@ func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), "other sessions in this project (at least 0)") {
 		t.Errorf("text does not mark the count a lower bound:\n%s", b.String())
+	}
+}
+
+// A session with prompts and no usage rows is not a session of the usage
+// view (review x36b.7 P2-K): it joined no count before, but it inflated
+// "other sessions (N)" and the seat's session list.
+func TestPromptOnlySessionIsNoUsageSession(t *testing.T) {
+	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	// One session: a typed prompt, then no assistant row.
+	path := home + "/projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","timestamp":"2026-10-22T10:00:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"content":"check the floor"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {home}}}, now, []string{"/work/demo"}, nil)
+	if len(rep.Accounts) == 0 || len(rep.Accounts[0].Sessions) != 1 {
+		t.Fatalf("read keeps %d sessions, want the prompt-only session read", len(rep.Accounts[0].Sessions))
+	}
+	view := WithUsage(Model{}, rep, usage.Mapping{})
+	if view.Usage == nil || len(view.Usage.Accounts) == 0 {
+		t.Fatal("no account usage")
+	}
+	au := view.Usage.Accounts[0]
+	if au.OtherSessions != 0 {
+		t.Errorf("other sessions = %d, want 0: a prompt-only session is not a usage session", au.OtherSessions)
+	}
+	if len(au.Workers) != 0 {
+		t.Errorf("workers = %d, want 0", len(au.Workers))
 	}
 }
 
@@ -105,9 +138,45 @@ func TestCodexWindowsAlignToReportedReset(t *testing.T) {
 func TestLimitsLineReadsPastAppServerLimitAsPast(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	l := usage.Limit{Kind: "reached", Name: "seven_day", Source: appServer, Past: true, AsOf: now.Add(-3 * 24 * time.Hour)}
-	got := limitsLine([]usage.Limit{l}, now)
-	if !strings.Contains(got, "limit reported 3d ago; the account was active since then") {
+	got := limitsLine([]usage.Limit{l}, now, "codex")
+	if !strings.Contains(got, "A 7 d limit was reported 3 d ago. The account has worked since.") {
 		t.Fatalf("limitsLine = %q, want the past form", got)
+	}
+}
+
+// A reached limit keeps its three wordings apart: one in force with its
+// reset, one the account worked after, and the plan that reported none.
+// Observed in the x36b.11 review: the in-force form printed the past
+// sentence, which said the account had worked since a limit it still sat on.
+func TestLimitFactSentenceKeepsTheReachedCasesApart(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	resets := now.Add(2 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		l    usage.Limit
+		want string
+	}{
+		{
+			name: "reached in force with its reset",
+			l:    usage.Limit{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-30 * time.Minute), Source: "transcript-rejection"},
+			want: "5 h limit reached, resets " + resets.Local().Format("15:04"),
+		},
+		{
+			name: "reached and worked after",
+			l:    usage.Limit{Kind: "reached", Name: "five_hour", Past: true, AsOf: now.Add(-12 * time.Minute)},
+			want: "A 5 h limit was reported 12 min ago. The account has worked since.",
+		},
+		{
+			name: "not reported",
+			l:    usage.Limit{Kind: "unknown", Source: "rollout", Reason: "windows not reported by this plan"},
+			want: "Codex did not report its 5 h and weekly limits.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := limitFactSentence(tc.l, usage.Codex, now); got != tc.want {
+				t.Errorf("limitFactSentence = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -132,18 +201,18 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 		{Window: usage.Window5h, In: 1294337, CacheRead: 38630586, Fresh: 1394337, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
 		{Window: usage.Window7d, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
 	}}
-	row(lead, "context 887.8K at 1h ago · cache reads 96.5% of 5 h")
+	row(lead, "context 887.8K at 1 h ago · cache reads 96.5% of 5 h")
 	// A pi seat records no cache reads: the context shows, the share does not.
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, In: 86359, Fresh: 87182, LastContextTokens: 86359, LastAt: now.Add(-2 * time.Minute)}}},
-		"context 86.4K at 2m ago")
+		"context 86.4K at 2 min ago")
 	// A near-total share truncates to one decimal instead of rounding up:
 	// only a genuinely zero fresh count prints 100.0 (field observation
 	// 2026-11-25: 99.96% rounded to 100.0 would overstate the share).
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 9996, Fresh: 4, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1h ago · cache reads 99.9% of 5 h")
+		"context 887.8K at 1 h ago · cache reads 99.9% of 5 h")
 	// Zero fresh with cache reads is genuinely 100.0.
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 1000, Fresh: 0, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1h ago · cache reads 100.0% of 5 h")
+		"context 887.8K at 1 h ago · cache reads 100.0% of 5 h")
 	// No counted response (no mapped session, or a pure output turn): no line.
 	row(RosterAgent{}, "")
 	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, LastContextTokens: 0, LastAt: now.Add(-time.Hour)}}}, "")
@@ -160,7 +229,7 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 	lines := strings.Split(out.String(), "\n")
 	for i, l := range lines {
 		if strings.Contains(l, "cache reads") && i > 0 && strings.Contains(lines[i-1], "5 h ") {
-			if l != "      context 887.8K at 1h ago · cache reads 99.9% of 5 h" {
+			if l != "      context 887.8K at 1 h ago · cache reads 99.9% of 5 h" {
 				t.Errorf("context line = %q, want its own indented line with the truncated 99.9 share", l)
 			}
 			return
@@ -182,7 +251,7 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 	}
 	html := page.String()
 	const spend = "5 h 1.4M fresh, 38.6M cached"
-	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1h ago · cache reads 96.5% of 5 h</p>") {
+	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1 h ago · cache reads 96.5% of 5 h</p>") {
 		t.Errorf("the context line is not its own paragraph after the spend line:\n%s", html)
 	}
 }
@@ -260,6 +329,132 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 	}
 }
 
+// x36b.14: a seat whose model has no price reads "not priced" with its
+// tokens in Cost (text and HTML), never $0.00 as if free.
+func TestUnpricedSeatReadsNotPricedWithTokens(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	const sid = "01a0bb0f-e4c5-7252-9ab1-9528fe62bdf1"
+	home := t.TempDir()
+	path := filepath.Join(home, "agent", "sessions", "--work-demo--", "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"custom-unpriced-model","usage":{"input":100000,"output":50000,"cacheRead":850000,"cacheWrite":0,"cost":{"total":0,"totalFromProvider":false}}}}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mapping := usage.Mapping{{Harness: usage.Pi, ID: sid}: {Session: "s1", Handle: "worker"}}
+	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Pi: {home}}}, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt: now,
+		Roster:      []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
+	}, rep, mapping)
+
+	var txt strings.Builder
+	writeUsage(&txt, m)
+	if !strings.Contains(txt.String(), "  by seat, 7 d: worker not priced (1.0M tokens)\n") {
+		t.Errorf("text cost block missing unpriced seat with tokens:\n%s", txt.String())
+	}
+	if strings.Contains(txt.String(), "worker $0.00") {
+		t.Errorf("text cost block priced unpriced seat at $0.00:\n%s", txt.String())
+	}
+	page := buildCostPage(m.Usage, now)
+	if len(page.Seats) != 1 || page.Seats[0].Cost != "not priced (1.0M tokens)" || page.Seats[0].Cost5h != "not priced (1.0M tokens)" {
+		t.Errorf("HTML cost seat row = %+v, want not priced (1.0M tokens)", page.Seats)
+	}
+}
+
+// Bead agent-message-queue-x36b.14: a renamed pi build whose home is not
+// configured in usage.homes is measured in Cost by seat when its ready
+// conversation carries session_file.
+func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	defaultPiHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamedHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sid = "019a165a-0000-7000-8000-0000000000aa"
+	dir := filepath.Join(renamedHome, "agent", "sessions", "--work-demo--")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := filepath.Join(dir, "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	lines := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":1000,"output":500,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.25,"totalFromProvider":true}}}}` + "\n"
+	if err := os.WriteFile(sessionFile, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	convs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: sid, State: "ready", Source: "pi-bridge", SessionFile: sessionFile}}
+	mapping := UsageMapping(convs)
+	rep := usage.Read(usage.Config{
+		Homes:        map[string][]string{usage.Pi: {defaultPiHome}},
+		SessionFiles: UsageSessionFiles(convs),
+	}, now, []string{"/work/demo"}, mapping)
+	m := WithUsage(Model{
+		GeneratedAt:   now,
+		Conversations: convs,
+		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
+	}, rep, mapping)
+	page := buildCostPage(m.Usage, now)
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "$1.25 provider-billed" {
+		t.Fatalf("Cost seats = %+v, want worker $1.25 provider-billed", page.Seats)
+	}
+
+	// Unsupported pi header version (including an object holding arbitrary text)
+	// reports one fixed diagnostic and never leaks file bytes into coverage,
+	// text, --json, or the HTML page.
+	const marker = "NEVER_LEAK_VERSION_MARKER_9876"
+	badSid := "019a165a-0000-7000-8000-0000000000bb"
+	badFile := filepath.Join(dir, "2026-11-28T11-01-00-000Z_"+badSid+".jsonl")
+	badLine := `{"type":"session","version":{"secret":"` + marker + `"},"id":"` + badSid + `","timestamp":"2026-11-28T11:01:00.000Z","cwd":"/work/demo"}` + "\n"
+	if err := os.WriteFile(badFile, []byte(badLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badConvs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: badSid, State: "ready", Source: "pi-bridge", SessionFile: badFile}}
+	badMap := UsageMapping(badConvs)
+	badRep := usage.Read(usage.Config{
+		Homes:        map[string][]string{usage.Pi: {defaultPiHome}},
+		SessionFiles: UsageSessionFiles(badConvs),
+	}, now, []string{"/work/demo"}, badMap)
+	if len(badRep.Accounts) != 1 || badRep.Accounts[0].Unverified != 1 {
+		t.Fatalf("bad version accounts = %+v, want 1 account with Unverified=1", badRep.Accounts)
+	}
+	if len(badRep.Accounts[0].Sessions) != 1 || badRep.Accounts[0].Sessions[0].Unknown != "pi session version is not verified" {
+		t.Fatalf("session Unknown = %+v, want fixed diagnostic", badRep.Accounts[0].Sessions)
+	}
+	badModel := WithUsage(Model{
+		GeneratedAt:   now,
+		Conversations: badConvs,
+		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
+	}, badRep, badMap)
+	var textOut, htmlOut strings.Builder
+	if err := WriteText(&textOut, badModel); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHTML(&htmlOut, badModel, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	jsonOut, err := json.Marshal(badModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{
+		"detail": badRep.Accounts[0].Detail,
+		"text":   textOut.String(),
+		"json":   string(jsonOut),
+		"html":   htmlOut.String(),
+	} {
+		if strings.Contains(out, marker) {
+			t.Errorf("%s leaked pi header version marker %q", name, marker)
+		}
+	}
+}
+
 // A plan window used faster than its clock says it is on pace to reach the
 // limit before the reset; a window used slower says nothing more (field,
 // 2026-11-26: the board had no burn rate for a known limit).
@@ -272,8 +467,124 @@ func TestWindowPaceNamesALimitReachedBeforeItsReset(t *testing.T) {
 		want bool
 	}{{62, true}, {30, false}} {
 		l := usage.Limit{Kind: "window", Name: "5h", UsedPercent: &tc.used, WindowMinutes: 300, ResetsAt: &resets, AsOf: now}
-		if got := limitsLine([]usage.Limit{l}, now); strings.Contains(got, "on pace") != tc.want || tc.want && !strings.Contains(got, pace) {
+		if got := limitsLine([]usage.Limit{l}, now, "codex"); strings.Contains(got, "on pace") != tc.want || tc.want && !strings.Contains(got, pace) {
 			t.Errorf("used %v%%: limitsLine = %q, want pace sentence %v", tc.used, got, tc.want)
 		}
+	}
+}
+
+// A partial snapshot said "at least" in the headline, every table cell and
+// every text row of the Cost view, and never explained itself. The
+// uncertainty is said once: "at least" in the headline sentence (text: the
+// fleet line), an "or more" mark per partial row, and one note naming the
+// lower bounds. F13 in the board design pass.
+func TestCostSaysItsUncertaintyOnce(t *testing.T) {
+	cost := 1.25
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	fleet := []Usage{
+		{Window: usage.Window5h, Fresh: 10, CostUSD: &cost, CostKind: usage.ListPrice, Partial: true},
+		{Window: usage.Window7d, Fresh: 20, CostUSD: &cost, CostKind: usage.ListPrice, Partial: true},
+	}
+	u := &UsageView{Fleet: fleet, FleetModels: []ModelUsage{{Model: "m", Harness: usage.Claude, Usage: fleet}}, Accounts: []AccountUsage{{
+		Key: "claude:~/.claude", Harness: usage.Claude, Partial: true,
+		Workers: []WorkerUsage{{Session: "s1", Handle: "w", Usage: fleet}},
+	}}}
+
+	page := buildCostPage(u, now)
+	if !strings.HasPrefix(page.Headline, "List-price equivalent: at least ") {
+		t.Fatalf("headline = %q, want it to say at least once", page.Headline)
+	}
+	if got := strings.Count(page.Headline, "at least"); got != 1 {
+		t.Fatalf("headline says at least %d times, want once: %q", got, page.Headline)
+	}
+	var lowerNote string
+	for _, n := range page.Notes {
+		if strings.Contains(n, "Lower bounds") {
+			lowerNote = n
+		}
+	}
+	if lowerNote == "" {
+		t.Fatalf("notes %v lack the one lower-bounds note", page.Notes)
+	}
+	for _, row := range append(append([]pageCostRow{}, page.Models...), page.Seats...) {
+		if !row.OrMore {
+			t.Fatalf("row %q is partial but has no or-more mark", row.Name)
+		}
+		if strings.Contains(row.Cost, "at least") {
+			t.Fatalf("cell %q says at least; the headline said it", row.Cost)
+		}
+	}
+
+	var b strings.Builder
+	writeCost(&b, u)
+	line := b.String()
+	if got := strings.Count(line, "at least"); got != 1 {
+		t.Fatalf("text cost block says at least %d times, want once:\n%s", got, line)
+	}
+	if !strings.Contains(line, "or more") {
+		t.Fatalf("text cost block lacks the row's or-more mark:\n%s", line)
+	}
+	if !strings.Contains(line, "fleet: at least 5 h ") {
+		t.Fatalf("text fleet line does not lead with its at-least words:\n%s", line)
+	}
+	for _, l := range strings.Split(line, "\n") {
+		if strings.Contains(l, "  fleet:") && strings.Count(l, "at least") != 1 {
+			t.Fatalf("fleet line says at least %d times, want once: %q", strings.Count(l, "at least"), l)
+		}
+	}
+}
+
+// The Cost view's turns table: one row per measured seat with its share of
+// the seat's cost, the note naming what is not measured, and no table when
+// no seat has prompt records.
+func TestCostPageShowsTheTurnsTable(t *testing.T) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	cost := func(f float64) *float64 { return &f }
+	since := time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC)
+	view := &UsageView{
+		Fleet: []Usage{{Window: usage.Window7d, CostUSD: cost(1.0)}},
+		Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Workers: []WorkerUsage{{
+			Session: "amit-pi5", Handle: "amit-pi5",
+			Usage: []Usage{{Window: usage.Window7d, CostUSD: cost(0.8)}},
+		}}}},
+		SeatTurns: []SeatTurns{{
+			Session: "amit-pi5", Handle: "amit-pi5",
+			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellMedian: cost(0.015),
+			OwnerTurns: 4, OwnerCost: cost(0.6), PromptsSince: since,
+		}},
+		TurnCoverage: []string{usage.Pi},
+	}
+	p := buildCostPage(view, now)
+	if len(p.Turns) != 1 {
+		t.Fatalf("turn rows = %d, want 1", len(p.Turns))
+	}
+	row := p.Turns[0]
+	if row.Name != "amit-pi5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
+		t.Fatalf("turn row = %+v", row)
+	}
+	if row.Share != "25.0%" {
+		t.Fatalf("share = %q, want 25.0%% (0.2 of the seat's 0.8)", row.Share)
+	}
+	if !strings.Contains(p.TurnsNote, "pi") || !strings.Contains(p.TurnsNote, "no prompt rows") {
+		t.Fatalf("note = %q, want pi named as not measured", p.TurnsNote)
+	}
+
+	view.SeatTurns, view.TurnCoverage = nil, nil
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 0 || p.TurnsNote != "" {
+		t.Fatalf("a view with no prompt records built a turns table: %+v", p)
+	}
+
+	// A seat with turns and another session that read no prompt rows keeps
+	// its row: its figures cover the sessions with prompts, and the note
+	// names what is out.
+	view.SeatTurns = []SeatTurns{{
+		Session: "amit-pi5", Handle: "amit-pi5",
+		DoorbellTurns: 12, DoorbellCost: cost(0.2), PromptsSince: since,
+	}}
+	view.TurnCoverage = []string{usage.Claude}
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "Claude Code") {
+		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
 	}
 }

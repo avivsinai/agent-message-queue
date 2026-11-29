@@ -143,8 +143,22 @@ func TestCleanupWakeQuarantineRemovesOldReloadSockets(t *testing.T) {
 	}
 	old := time.Now().Add(-2 * time.Hour)
 	// A unix socket path is limited to about 104 bytes, so bind in a short
-	// directory and rename the socket into the agent directory.
-	short, err := os.MkdirTemp("", "w")
+	// directory and rename the socket into the agent directory. The cli
+	// package's TestMain points TMPDIR into an isolated home under the
+	// caller's home, so a long home makes every TMPDIR path too long to
+	// bind; bind in a short standard root instead (agent-message-queue-qgb5).
+	// The socket is renamed out immediately and the directory is removed by
+	// the cleanup, so nothing is left in the shared temp directory.
+	bindRoot := ""
+	for _, candidate := range []string{"/tmp", "/var/tmp", os.TempDir()} {
+		info, err := os.Stat(candidate)
+		if err != nil || !info.IsDir() || len(filepath.Join(candidate, "w123456", "s")) > 90 {
+			continue
+		}
+		bindRoot = candidate
+		break
+	}
+	short, err := os.MkdirTemp(bindRoot, "w")
 	if err != nil {
 		t.Fatal(err)
 	}

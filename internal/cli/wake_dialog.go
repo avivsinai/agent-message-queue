@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"os"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -105,10 +107,14 @@ func holdWakeForDialog(
 	state wakeDialogState,
 	readErr error,
 	output wakePayload,
-	pending int,
+	files map[string]os.FileInfo,
 ) error {
+	pending := len(files)
 	now := cfg.wakeDoorbellNow()
 	cause := cfg.dialogHoldCause()
+	if err := cfg.offerHeldHook(cause, files); err != nil {
+		_ = writeWakeDiagnostic(cfg, "amq wake: held hook delivery unavailable: %v\n", err)
+	}
 	// A new marker is a new hold: its notice is due at once, not on the
 	// ladder the earlier marker left, even when the wake never saw the busy
 	// turn between them; a new busy turn stays quiet for its first
@@ -156,9 +162,11 @@ func holdWakeForDialog(
 // no marker exists; busy marks a harness turn in progress (an agy working
 // marker) rather than a dialog that waits for the person.
 type wakeDialogHoldCause struct {
-	reason string
-	marker bool
-	busy   bool
+	session      string
+	host         *launch.HolderIdentity
+	noticeReason func() string
+	marker       bool
+	busy         bool
 	// generation names the marker version (a hash of its bytes), or "".
 	generation string
 }
@@ -167,9 +175,9 @@ type wakeDialogHoldCause struct {
 // generic dialog.
 func (cfg *wakeConfig) dialogHoldCause() wakeDialogHoldCause {
 	if cfg.dialogHoldReason == nil {
-		return wakeDialogHoldCause{reason: wakeDialogGenericHoldReason, marker: true}
+		return wakeDialogHoldCause{marker: true}
 	}
-	return cfg.dialogHoldReason()
+	return cfg.dialogHoldReason(cfg.wakeDoorbellNow())
 }
 
 // presentWakeDialogHold shows a held doorbell to the owner: the desktop
@@ -197,7 +205,11 @@ func presentWakeDialogHold(cfg *wakeConfig, output wakePayload, pending int, cau
 	}
 	cfg.doorbell.recordHeldNotice(now)
 	if cfg.settings.heldNotice && cfg.desktopNotify != nil {
-		if err := cfg.desktopNotify(wakeDesktopNoticeTitle, wakeHeldNoticeBody(cfg.me, pending, cause.reason)); err != nil {
+		reason := wakeDialogGenericHoldReason
+		if cause.noticeReason != nil {
+			reason = cause.noticeReason()
+		}
+		if err := cfg.desktopNotify(wakeDesktopNoticeTitle, wakeHeldNoticeBody(cfg.me, pending, reason)); err != nil {
 			_ = writeWakeDiagnostic(cfg, "amq wake: held-doorbell desktop notice failed: %v\n", err)
 		}
 	}

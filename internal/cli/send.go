@@ -43,6 +43,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	waitTimeoutFlag := fs.Duration("wait-timeout", 120*time.Second, "Timeout for --wait-for (0 = wait forever)")
 	followUpFlag := fs.Duration("follow-up", 0, followUpHelp)
 	newsWithinFlag := fs.Duration("news-within", 0, newsWithinHelp)
+	reminderNotifyFlag := fs.String("reminder-notify", "", "Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)")
 
 	// Co-op mode flags
 	notifyFlag := fs.String("notify", "", "Notification intent: wake or passive (default wake)")
@@ -60,6 +61,8 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	projectFlag := fs.String("project", "", "Target peer project name (delivers to a peer project's inbox)")
 
 	usage := usageWithFlags(fs, "amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]",
+		"",
+		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"",
 		"Cross-session example:",
 		"  amq send --to codex --session auth --thread xsession/auth-review --body \"...\"",
@@ -444,12 +447,25 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := validateNotify(*notifyFlag, priority); err != nil {
 		return err
 	}
+	if err := validateReminderNotify(*reminderNotifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
+	}
 	context, err := parseContext(*contextFlag)
 	if err != nil {
 		return err
 	}
-	if _, _, err := format.ParseDecision(context); err != nil {
-		return UsageError("%v", err)
+	if err := validateDecisionContext(context); err != nil {
+		return err
+	}
+	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
+	}
+	notify := *notifyFlag
+	if format.IsDecisionRecord(context) {
+		notify = format.NotifyPassive
+	}
+	if err := validateDecisionEnvelope(context, kind, splitList(*labelsFlag), priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
+		return err
 	}
 
 	// Detect whether sender is inside a session (needed for reply_to and thread IDs).
@@ -552,6 +568,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		waitTimeout:              *waitTimeoutFlag,
 		followUp:                 *followUpFlag,
 		newsWithin:               *newsWithinFlag,
+		reminderNotify:           *reminderNotifyFlag,
 		waitTimeoutHint: fmt.Sprintf(" (delivery session %s, root %s); run %s to diagnose mailbox divergence",
 			targetDisplay, deliveryRoot, doctorRootCommandForOS(deliveryRoot, configAuthorityBaseRoot, runtime.GOOS, "--ops")),
 		json:                       common.JSON,

@@ -180,12 +180,12 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFreshTail := []string{"--session-id", testLaunchNonce}
+	wantFreshTail := []string{"--session-id", fresh.ConversationID}
 	if !reflect.DeepEqual(fresh.Argv[len(fresh.Argv)-2:], wantFreshTail) {
 		t.Fatalf("fresh argv = %q", fresh.Argv)
 	}
-	if fresh.AdapterMode != AdapterModeMint || fresh.ConversationID != testLaunchNonce ||
-		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgLaunchNonce {
+	if fresh.AdapterMode != AdapterModeMint || !validUUID(fresh.ConversationID) ||
+		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 
@@ -224,7 +224,7 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantUnnamed := []string{executable, "--model", "opus", "--session-id", testLaunchNonce}
+	wantUnnamed := []string{executable, "--model", "opus", "--session-id", unnamed.ConversationID}
 	if !slices.Equal(unnamed.Argv, wantUnnamed) {
 		t.Fatalf("unnamed fresh argv = %#v, want %#v", unnamed.Argv, wantUnnamed)
 	}
@@ -243,7 +243,7 @@ func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(named.Argv[len(named.Argv)-4:], []string{"--name", "session1/claude", "--session-id", testLaunchNonce}) {
+	if !reflect.DeepEqual(named.Argv[len(named.Argv)-4:], []string{"--name", "session1/claude", "--session-id", unnamed.ConversationID}) {
 		t.Fatalf("named fresh argv = %#v", named.Argv)
 	}
 	if countClaudeNameFlags(named.Argv) != 1 {
@@ -377,7 +377,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--session-id", fresh.ConversationID}) || !validUUID(fresh.ConversationID) {
+	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 	// #1188 review: two pi seats of one launch in one cwd got the same

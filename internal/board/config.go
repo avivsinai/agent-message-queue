@@ -80,8 +80,11 @@ type rawConfig struct {
 	} `json:"identities"`
 	LivenessWindow   *string `json:"liveness_window"`
 	StaleAfter       *string `json:"stale_after"`
+	ReadyGrace       *string `json:"ready_grace"`
 	ShippedWindow    *string `json:"shipped_window"`
+	DialogWait       *string `json:"dialog_wait"`
 	ObligationMaxAge *string `json:"obligation_max_age"`
+	DecidedWindow    *string `json:"decided_window"`
 	Sources          *struct {
 		Beads  *bool `json:"beads"`
 		GitHub *bool `json:"github"`
@@ -265,12 +268,21 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	}
 	setDuration("liveness_window", raw.LivenessWindow, &cfg.Board.LivenessWindow)
 	setDuration("stale_after", raw.StaleAfter, &cfg.Board.StaleAfter)
+	setDuration("ready_grace", raw.ReadyGrace, &cfg.Board.ReadyGrace)
 	setDuration("shipped_window", raw.ShippedWindow, &cfg.Board.ShippedWindow)
+	setDuration("dialog_wait", raw.DialogWait, &cfg.Board.DialogWait)
 	if v := raw.ObligationMaxAge; v != nil {
 		if _, err := ParseDuration(*v); err != nil {
 			warn("%s: obligation_max_age %q is not a duration; ignored", path, *v)
 		} else {
 			cfg.Board.ObligationMaxAge = *v
+		}
+	}
+	if v := raw.DecidedWindow; v != nil {
+		if d, err := ParseDuration(*v); err != nil || d < time.Minute {
+			warn("%s: decided_window %q is not a duration of one minute or more; ignored", path, *v)
+		} else {
+			cfg.Board.DecidedWindow = d
 		}
 	}
 	if s := raw.Sources; s != nil {

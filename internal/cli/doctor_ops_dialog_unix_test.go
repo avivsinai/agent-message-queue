@@ -1,0 +1,431 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+)
+
+// The board's prompt wait reads the per-agent dialog object of doctor
+// --ops: an open Claude Code permission marker reports state open with its
+// opened_at and tool, and a seat with no marker under a guardless harness
+// never reads none when nothing was measured.
+
+func TestRunOpsChecksReportsDialogState(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"alice"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	// The seat's identity names Claude Code, so its dialog state is measured.
+	rec := agentidentity.New("alice", harness.Claude, "", time.Now())
+	if err := os.WriteFile(agentidentity.Path(root, "alice"), func() []byte {
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An open permission marker, fresh by the wake's classification.
+	opened := time.Now().Add(-2 * time.Minute)
+	raw, err := json.Marshal(wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", SessionID: "s1", OpenedAt: opened.UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentBase(root, "alice"), wakeDialogFileName), append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(fsq.AgentBase(root, "alice"), wakeDialogFileName), opened, opened); err != nil {
+		t.Fatal(err)
+	}
+
+	result := runOpsChecks(root, "test_source", false)
+	if len(result.Agents) != 1 {
+		t.Fatalf("agents = %+v, want alice only", result.Agents)
+	}
+	d := result.Agents[0].Dialog
+	if d == nil {
+		t.Fatal("alice has no dialog object")
+	}
+	if d.State != "open" || d.What != "Bash" || d.Harness != harness.Claude {
+		t.Fatalf("dialog = %+v, want open with what Bash and harness claude", d)
+	}
+	if d.OpenedAt == "" || d.AgeSeconds == nil || *d.AgeSeconds < 0 {
+		t.Fatalf("dialog = %+v, want opened_at and a non-negative age", d)
+	}
+}
+
+// The rest of the state table, one row per ruling:
+//   - a marker 3 hours old reads unconfirmed, not none (the marker still
+//     exists, so the seat may still wait);
+//   - a hostile what (an escape, a newline, 3000 characters) reads absent
+//     in the JSON and says "a prompt" in the text row;
+//   - a guardless Claude Code seat with no marker reads not_assessed;
+//   - a pi seat with a live bridge reads none; without one, not_assessed;
+//   - an agy working marker at any age reads none (it proves the relay is
+//     on and hides nothing); an agy seat without a marker reads
+//     not_assessed.
+func TestRunOpsChecksDialogStateTable(t *testing.T) {
+	writeMarker := func(t *testing.T, root, handle string, marker wakeDialogMarker, mtime time.Time) {
+		t.Helper()
+		raw, err := json.Marshal(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentBase(root, handle), wakeDialogFileName)
+		if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seat := func(t *testing.T, root, handle, identity string) {
+		t.Helper()
+		if err := fsq.EnsureAgentDirs(root, handle); err != nil {
+			t.Fatal(err)
+		}
+		rec := agentidentity.New(handle, identity, "", time.Now())
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(agentidentity.Path(root, handle), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// guardOn installs the Claude Code dialog guard the way the wake's
+	// install command does, in a HOME whose settings the guard reads, and
+	// puts a fake claude binary on PATH for the version probe. The hooks'
+	// command names the test binary, which exists, so the binary check
+	// the guard makes passes.
+	guardClaudeOn := func(t *testing.T) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+		fakeClaudeOnPath(t, "2.1.310")
+		bin, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(dialogguard.InstalledClaudeVersion()))
+		if err := claude.InstallCommandHooks(home, hooks); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// guardCursorOn installs the Cursor dialog guard the same way: the
+	// hooks' command names the test binary, which exists, so the binary
+	// check the guard makes passes.
+	guardCursorOn := func(t *testing.T) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		bin, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hookfile.InstallCursorCommandHooksAt(filepath.Join(home, ".cursor", "hooks.json"), cursorDialogHooks(bin)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := func(t *testing.T) string {
+		t.Helper()
+		root := secureTempDirForTest(t)
+		if err := fsq.EnsureRootDirs(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"alice", "pi1", "agy1"}}, true); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	dialogOf := func(t *testing.T, root, handle string) *opsAgentDialog {
+		t.Helper()
+		result := runOpsChecks(root, "test_source", false)
+		for _, a := range result.Agents {
+			if a.Handle == handle {
+				return a.Dialog
+			}
+		}
+		t.Fatalf("no agent %s in %+v", handle, result.Agents)
+		return nil
+	}
+	now := time.Now()
+
+	t.Run("a marker three hours old reads unconfirmed", func(t *testing.T) {
+		root := seed(t)
+		guardClaudeOn(t)
+		seat(t, root, "alice", harness.Claude)
+		old := now.Add(-3 * time.Hour)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: "Bash", OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateUnconfirmed {
+			t.Fatalf("dialog = %+v, want state %q: a marker that still exists may still wait, never none", d, dialogStateUnconfirmed)
+		}
+	})
+
+	t.Run("a hostile what reads empty in the JSON and the row", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Claude)
+		hostile := "Bash\nrm -rf /\x1b]0;pwned\a" + strings.Repeat("x", 3000)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "PermissionRequest", Tool: hostile, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open", d)
+		}
+		if d.What != "" {
+			t.Fatalf("what = %q, want empty: the marker text is not a name", d.What)
+		}
+		// The text row takes the same check through dialogRowNote: a
+		// hostile what says "a prompt" with no bracket, never the marker
+		// text.
+		note := dialogRowNote(opsAgent{Dialog: &opsAgentDialog{State: dialogStateOpen, What: dialogName(hostile), OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}}, now)
+		if strings.Contains(note, "pwned") || strings.Contains(note, "\n") || strings.Contains(note, "(") {
+			t.Fatalf("text note carries the hostile tool text: %q", note)
+		}
+		if !strings.Contains(note, "dialog open, opened") {
+			t.Fatalf("text note = %q, want a prompt with its age", note)
+		}
+	})
+
+	t.Run("a guardless Claude Code seat with no marker reads not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Claude)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no fact the guard is on", d, dialogStateNotAssessed)
+		}
+	})
+
+	t.Run("a pi seat with a live bridge reads none, without one not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "pi1", harness.Pi)
+		d := dialogOf(t, root, "pi1")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no live bridge", d, dialogStateNotAssessed)
+		}
+		dir := filepath.Join(root, "agents", "pi1", "extensions", "pi-bridge")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		liveness := `{"protocol":"amq:pi-bridge:v1","live":true,"pid":1,"session_generation":"g1","surface":"tui","doorbell":true}`
+		if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), []byte(liveness), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d = dialogOf(t, root, "pi1")
+		if d == nil || d.State != dialogStateNone {
+			t.Fatalf("dialog = %+v, want %q behind a live bridge heartbeat", d, dialogStateNone)
+		}
+	})
+
+	t.Run("a Cursor seat: its Startup marker reads open, a guardless none reads not_assessed", func(t *testing.T) {
+		root := seed(t)
+		// The product's own spellings: coop exec records the identity
+		// harness from harness.ResolveInvocation (Cursor's CLI is "agent",
+		// with "cursor-agent" as its legacy executable) and coop_exec_trust
+		// writes the marker's harness as the stable name the hooks send.
+		seat(t, root, "alice", harness.Cursor)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no fact the guard is on", d, dialogStateNotAssessed)
+		}
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: the Cursor Startup marker is the trust prompt", d)
+		}
+		// A Cursor non-startup marker proves nothing: Cursor queues a
+		// prompt during an approval, so a tool-call marker says nothing
+		// about a dialog. With the guard off it is not a wait either.
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "preToolUse", Harness: harness.Cursor, Tool: "Bash", OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want not_assessed: a Cursor tool-call marker proves no prompt and the guard is off", d)
+		}
+	})
+
+	// A marker that is not a prompt marker never gives open or
+	// unconfirmed, whatever the guard says: with the source on it reads
+	// none (it proves the source works, like an agy working marker),
+	// with the source off not_assessed. Otherwise every Cursor tool
+	// call would raise a may-wait, an Inbox item and a check problem.
+	t.Run("a Cursor tool-call marker with the guard on reads none, never a may", func(t *testing.T) {
+		root := seed(t)
+		guardCursorOn(t)
+		seat(t, root, "alice", harness.Cursor)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: "preToolUse", Harness: harness.Cursor, Tool: "Shell", OpenedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNone {
+			t.Fatalf("dialog = %+v, want %q: a tool-call marker proves the source works and no prompt", d, dialogStateNone)
+		}
+		// Both recorded spellings name the same harness: the provider name
+		// launch.json stores and the stable name the hooks write.
+		if a, b := dialogHarnessName(launch.CursorProvider), dialogHarnessName(harness.Cursor); a != b || a != harness.Cursor {
+			t.Fatalf("dialogHarnessName(%q) = %q, dialogHarnessName(%q) = %q; one Cursor, one name", launch.CursorProvider, a, harness.Cursor, b)
+		}
+	})
+
+	// The board shows the WAKE's truth: the wake's own inspection holds a
+	// startup marker by its freshness alone (the wake's quiet hold), so a
+	// marker that ages out reads may still wait even though its launch is
+	// a live process — the launch proof is not part of the inspection, and
+	// a suspected gap goes to the wake, not to a board-side override.
+	t.Run("a Startup marker whose launch is a live process reads its age, never closed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Cursor)
+		self, err := launch.HolderOf(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := now.Add(-time.Minute)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &self, OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: the launch runs, the marker is fresh", d)
+		}
+		// Past the wake's quiet hold the marker reads unknown, and with
+		// no guard installed that reads closed at the recipient view: the
+		// seat is not measured. The wake's truth, not a board-side proof.
+		old := now.Add(-3 * time.Hour)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &self, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: the wake holds a guardless Cursor marker only while it is fresh", d, dialogStateNotAssessed)
+		}
+	})
+
+	// The board applies no holder inspection of its own: an unverified
+	// launch (a live pid with a start token the process state cannot
+	// confirm, an empty start token, a pid from another pid namespace)
+	// changes nothing here — the wake's freshness rule alone decides.
+	t.Run("a startup marker whose launch is unverified keeps its state", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Codex)
+		old := now.Add(-time.Minute)
+		// A pid that runs, recorded with an empty start token:
+		// classifyHolder cannot confirm the identity.
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Codex, Launch: &launch.HolderIdentity{PID: os.Getpid()}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: an unverified launch is not a gone proof", d)
+		}
+		// A recorded start token that matches nothing readable: without
+		// a boot id the mismatch reads unverified (the recorded token
+		// alone cannot prove a pid swap on this platform).
+		if state, why := launch.InspectHolder(launch.HolderIdentity{PID: os.Getpid(), ProcessStart: "amq-test-never-matches"}); state != launch.LeaseUnverified {
+			t.Fatalf("InspectHolder = %s (%s), fixture must be unverified, not %s", state, why, state)
+		}
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Codex, Launch: &launch.HolderIdentity{PID: os.Getpid(), ProcessStart: "amq-test-never-matches"}, OpenedAt: old.UTC().Format(time.RFC3339)}, old)
+		d = dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want open: an unprovable launch keeps the marker", d)
+		}
+	})
+
+	// The wake's inspection carries no launch-gone close: a Startup
+	// marker whose launch is proven dead still holds the wake's doorbell
+	// while it is fresh, so the board reports what the wake holds. (If
+	// the wake keeps holding past a proven-dead launch, that is a wake
+	// defect, filed there.)
+	t.Run("a Cursor startup marker with a dead launch still reads what the wake reads", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "alice", harness.Cursor)
+		fresh := now.Add(-time.Minute)
+		writeMarker(t, root, "alice", wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: harness.Cursor, Launch: &launch.HolderIdentity{PID: 999999999, ProcessStart: "1"}, OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
+		d := dialogOf(t, root, "alice")
+		if d == nil || d.State != dialogStateOpen {
+			t.Fatalf("dialog = %+v, want %q: the wake's inspection holds the fresh marker; the board reports it", d, dialogStateOpen)
+		}
+	})
+
+	t.Run("an agy working marker at any age reads none, no marker not_assessed", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "agy1", harness.Agy)
+		d := dialogOf(t, root, "agy1")
+		if d == nil || d.State != dialogStateNotAssessed {
+			t.Fatalf("dialog = %+v, want %q: no marker and no live relay fact", d, dialogStateNotAssessed)
+		}
+		// A fresh working marker (the wake's quiet hold still covers it):
+		// it proves the relay is on.
+		fresh := now.Add(-2 * time.Minute)
+		writeMarker(t, root, "agy1", wakeDialogMarker{Schema: 1, Event: "OSC7501", Harness: harness.Agy, Kind: "working", OpenedAt: fresh.UTC().Format(time.RFC3339)}, now.Add(-time.Minute))
+		d = dialogOf(t, root, "agy1")
+		if d == nil || d.State != dialogStateNone {
+			t.Fatalf("dialog = %+v, want %q: a working marker proves the relay is on while it is fresh", d, dialogStateNone)
+		}
+	})
+}
+
+// The Cursor seat a person started through coop exec: the Startup marker
+// holds the doorbell until Cursor's own sessionStart hook or a prompt
+// releases it. Its ready proof is the native acknowledgement file the
+// launched session's hook writes; a stale ready file matches nothing.
+func TestClaudeNativeReadyProof(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openExistingWakeAgentDir(root, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	holder := launch.HolderIdentity{PID: 4242, ProcessStart: "1"}
+	if claudeNativeReadyCloses(dir, "s1", holder) {
+		t.Fatal("no ready file yet: the acknowledgement is unavailable")
+	}
+	// The acknowledgement the launched session's own hook writes.
+	ready, err := json.Marshal(claudeNativeReady{Schema: 1, SessionID: "s1", Launch: holder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.withFD(func(fd int) error {
+		return writeWakeRepairMetadataAt(fd, dir, claudeNativeReadyName, "native startup acknowledgement", append(ready, '\n'), claudeNativeMetadataLimit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !claudeNativeReadyCloses(dir, "s1", holder) {
+		t.Fatal("the matching ready file is the wake's own close proof")
+	}
+	// A ready file of another launch proves nothing.
+	other, err := json.Marshal(claudeNativeReady{Schema: 1, SessionID: "s1", Launch: launch.HolderIdentity{PID: 7, ProcessStart: "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.withFD(func(fd int) error {
+		return writeWakeRepairMetadataAt(fd, dir, claudeNativeReadyName, "native startup acknowledgement", append(other, '\n'), claudeNativeMetadataLimit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The marker's holder (4242) reads no close out of a file that names
+	// another launch, and the other launch reads no close either until its
+	// own marker asks.
+	if claudeNativeReadyCloses(dir, "s1", holder) {
+		t.Fatal("another launch's ready file must not close this marker's holder")
+	}
+}

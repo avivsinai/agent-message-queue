@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,8 +77,8 @@ func newWakeClaudeNative(s *wakeStart, cfg *wakeConfig) (wakeNativeNotifier, err
 		return nil, err
 	}
 	if ticket.State != launch.ExecutionPending || ticket.ConversationID != s.nativeLaunch.SessionID ||
-		ticket.ConversationID != ticket.LaunchNonce || ticket.Provider != launch.ClaudeProvider ||
-		!launch.ClaudeNativeVersionSupported(ticket.ProviderVersion) || ticket.Mode != launch.AdapterModeMint || ticket.Wrapper != nil ||
+		!ticket.IsFreshClaudeLaunch() ||
+		!launch.ClaudeNativeVersionSupported(ticket.ProviderVersion) ||
 		ticket.Cwd != s.nativeLaunch.Cwd || ticket.Execution == nil || ticket.Execution.InjectorMode != wakeInjectModeClaudeNative {
 		return nil, fmt.Errorf("native launch does not match a fresh pending Claude ticket")
 	}
@@ -126,18 +125,6 @@ func newWakeClaudeNative(s *wakeStart, cfg *wakeConfig) (wakeNativeNotifier, err
 		return nil, err
 	}
 	return n, nil
-}
-
-func decodeClaudeNativeMetadata(raw []byte, value any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
-		return err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("native metadata has trailing content")
-	}
-	return nil
 }
 
 func (n *claudeNativeNotifier) readState(value *claudeNativeAttempt) (bool, error) {
@@ -215,19 +202,11 @@ func (n *claudeNativeNotifier) save() error {
 
 func (n *claudeNativeNotifier) ready() error {
 	return n.dir.withFD(func(fd int) error {
-		raw, _, exists, err := readWakeRepairMetadataAt(fd, claudeNativeReadyName, "native startup acknowledgement", filepath.Join(n.dir.path, claudeNativeReadyName), claudeNativeMetadataLimit)
-		if err != nil {
-			return err
-		}
-		if !exists {
+		// The same proof doctor reads as the startup marker's close
+		// (claudeNativeReadyCloses): a ready file of another launch, or
+		// none at all, keeps the hold.
+		if !claudeNativeReadyCloses(n.dir, n.binding.SessionID, n.binding.Launch) {
 			return fmt.Errorf("native startup acknowledgement unavailable; installed dialog hooks are required")
-		}
-		var ready claudeNativeReady
-		if err := decodeClaudeNativeMetadata(raw, &ready); err != nil {
-			return err
-		}
-		if ready.Schema != 1 || ready.SessionID != n.binding.SessionID || ready.Launch != n.binding.Launch {
-			return fmt.Errorf("native startup acknowledgement belongs to another launch")
 		}
 		// Every marker, the single file or each open dialog's entry, must
 		// allow native delivery.

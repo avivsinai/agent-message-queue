@@ -16,24 +16,72 @@ type pageInbox struct {
 	Headline, More string
 	Count          int
 	Items          []pageInboxItem
+	Decided        []pageDecided
+	DecidedWindow  string
+	DecidedMore    []pageDecided
 	Mail           []pageMail
+	// OldMail is the unread mail older than the mail split age, folded to
+	// one line; MaxAge names that age.
+	OldMail *pageOldMail
+	MaxAge  string
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
 }
 
+// pageDecided is one row of "Decided without you": what an agent chose, what
+// it did not, how to undo it, and one overrule command per option not taken.
+type pageDecided struct {
+	ID, Title, Summary, From string
+	Chose, NotChosen         string
+	Age, AgeAt               string
+	Undo, TaskRef            string
+	Replied, RepliedAge      string
+	NoOverrule               string
+	Buttons                  []pageButton
+	Commands                 []Action
+}
+
+// pageOldMail is the folded line for unread mail older than the split age;
+// Rows holds one row per old session with its read command.
+type pageOldMail struct {
+	Sessions, Unread int
+	Oldest           string
+	Rows             []pageOldMailRow
+}
+
+// pageOldMailRow is one old session's folded mail line.
+type pageOldMailRow struct {
+	Session string
+	Unread  int
+	Oldest  string
+	Read    *Action
+}
+
 type pageInboxItem struct {
+	QuestionKey, CheckThread   string
 	ID, Prefix, Title, Summary string
 	Kind, From                 string
 	Age, AgeAt                 string
 	ReplyBy, ReplyByAt         string
 	Overdue, Blocking          bool
-	Options                    []pageOption
-	IfLater                    string
+	// Door carries the one-way-door mark: the page prints "One-way door"
+	// beside the title, because the go the owner chooses cannot be undone.
+	Door string
+	// Unconfirmed marks an unconfirmed prompt item: its age is not proof
+	// the prompt closed, and the meta line says "not confirmed".
+	Unconfirmed bool
+	// Link is the URL the owner acts through (a pull request's web page);
+	// the row shows "Open pull request" instead of copy buttons.
+	Link    string
+	Options []pageOption
+	IfLater string
 	// Buttons are the visible copy actions: one per option, the recommended
 	// first, then the free answer; a request without answers shows its read
 	// command instead.
 	Buttons  []pageButton
 	NoAnswer string
+	// Notes are facts the Details show as text, never links.
+	Notes []Action
 	// Commands are every command of the item as selectable fields, so a
 	// failed copy has a field to select.
 	Commands []Action
@@ -42,6 +90,7 @@ type pageInboxItem struct {
 type pageOption struct {
 	Label, Summary string
 	Recommended    bool
+	Why            string
 	Pros, Cons     []string
 }
 
@@ -57,6 +106,33 @@ type pageMail struct {
 func inboxAnchor(id string) string {
 	sum := sha256.Sum256([]byte(id))
 	return "inbox-" + base64.RawURLEncoding.EncodeToString(sum[:12])
+}
+
+// decidedViewLimit bounds the "Decided without you" group: the newest rows,
+// then one line for the rest.
+const decidedViewLimit = 10
+
+func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
+	pd := pageDecided{ID: inboxAnchor("decided/" + rec.ID), Title: cleanTitle(rec.Title), Summary: clean(rec.Summary), From: clean(rec.From), Chose: clean(rec.Decided), Undo: clean(rec.Undo), TaskRef: clean(rec.TaskRef), Replied: clean(rec.Replied), RepliedAge: clean(rec.RepliedAge), NoOverrule: clean(rec.NoOverrule)}
+	if pd.Title == "" {
+		pd.Title = pd.From + " decided"
+	}
+	if !rec.Since.IsZero() {
+		pd.Age, pd.AgeAt = age(now.Sub(rec.Since))+" ago", rec.Since.Format(time.RFC3339)
+	}
+	var notChosen []string
+	for _, label := range rec.NotTaken {
+		notChosen = append(notChosen, "\""+clean(label)+"\"")
+	}
+	pd.NotChosen = strings.Join(notChosen, ", ")
+	for _, a := range rec.Overrule {
+		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
+		pd.Commands = append(pd.Commands, a)
+	}
+	if rec.Read != nil {
+		pd.Commands = append(pd.Commands, *rec.Read)
+	}
+	return pd
 }
 
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
@@ -75,6 +151,16 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	if n := len(inbox.Items) - len(p.Items); n > 0 {
 		p.More = omittedLine(n, "item")
 	}
+	// The newest rows are open; the rest of the window sit in one closed
+	// disclosure, so the page holds every row of the window and stays short.
+	p.DecidedWindow = decidedWindowFor(inbox)
+	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+	for _, rec := range shownDecided {
+		p.Decided = append(p.Decided, buildDecidedPage(rec, now))
+	}
+	for _, rec := range inbox.Decided[len(p.Decided):] {
+		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
+	}
 	if n := len(inbox.Items); n > 0 {
 		p.Headline = pluralize(n, "item") + map[bool]string{true: " waits", false: " wait"}[n == 1] + " on you"
 		if blocking > 0 {
@@ -86,6 +172,19 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(mail.Session), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 		p.Mail = append(p.Mail, pm)
 	}
+	if inbox.OldMail != nil {
+		om := &pageOldMail{
+			Sessions: inbox.OldMail.Sessions,
+			Unread:   inbox.OldMail.Unread,
+			Oldest:   age(seconds(inbox.OldMail.OldestAgeSeconds)),
+		}
+		for _, mail := range inbox.OldMail.Rows {
+			row := pageOldMailRow{Session: clean(mail.Session), Unread: mail.Unread, Oldest: age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
+			om.Rows = append(om.Rows, row)
+		}
+		p.OldMail = om
+	}
+	p.MaxAge = inbox.MaxAge
 	return p
 }
 
@@ -99,7 +198,11 @@ func (p pageInbox) link(id string) string {
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
-	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer)}
+	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
+	if it.question != nil && it.Read != nil {
+		pi.QuestionKey = it.ID
+		pi.CheckThread = it.Read.Command
+	}
 	pi.Prefix, pi.Title = commitPrefix(cleanTitle(it.Title))
 	if pi.Title == "" {
 		pi.Title = clean(it.ID)
@@ -112,6 +215,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if !it.Since.IsZero() {
 		pi.Age, pi.AgeAt = age(now.Sub(it.Since))+" ago", it.Since.Format(time.RFC3339)
 	}
+	pi.Unconfirmed = it.Kind == "prompt" && !it.Blocking
 	if it.ReplyBy != nil {
 		pi.ReplyBy, pi.ReplyByAt = it.ReplyBy.Local().Format("Jan 2, 15:04 MST"), it.ReplyBy.Format(time.RFC3339)
 		pi.Overdue = it.ReplyBy.Before(now)
@@ -137,8 +241,11 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			ordered = append(ordered, o)
 		}
 	}
-	for _, o := range it.Options {
+	for _, o := range ordered {
 		po := pageOption{Label: clean(o.Label), Summary: clean(o.Summary), Recommended: o.Label == it.Recommended}
+		if po.Recommended {
+			po.Why = clean(it.Why)
+		}
 		for _, s := range o.Pros {
 			po.Pros = append(po.Pros, clean(s))
 		}
@@ -162,8 +269,12 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Commands = append(pi.Commands, a)
 	}
 	pi.Commands = append(pi.Commands, acknowledge...)
+	pi.Notes = it.Notes
+	if it.Link != "" {
+		pi.Link = it.Link
+	}
 	if it.Read != nil {
-		if len(pi.Buttons) == 0 {
+		if len(pi.Buttons) == 0 && pi.Link == "" {
 			pi.Buttons = append(pi.Buttons, pageButton{Label: "Copy " + clean(it.Read.Label), Command: it.Read.Command})
 		}
 		pi.Commands = append(pi.Commands, *it.Read)

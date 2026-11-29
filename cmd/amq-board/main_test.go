@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +24,28 @@ const floodEnv = "AMQ_BOARD_TEST_FLOOD"
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
+	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
+		if notify := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); notify != "" && os.Args[1] == "reply" {
+			client := http.Client{Timeout: 5 * time.Second}
+			resp, err := client.Get(notify)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			_ = resp.Body.Close()
+		}
+		cmd := exec.Command(amq, os.Args[1:]...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				os.Exit(exit.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv(floodEnv) == "1" {
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
 		os.Exit(0)

@@ -117,6 +117,12 @@ Send or reply with `--notify passive` for mail the recipient can read on
 their next turn. It has no notification deadline and never rings or blocks
 Stop, including through hook fallback. It still counts on a natural prompt
 and is included in ordinary drains. Missing intent uses wake eligibility.
+The doorbell line is `: AMQ doorbell run amq drain --for-turn then act on
+actionable mail`. `amq drain --for-turn` gives urgent mail first, then other
+wake-eligible mail in full, then a digest of each passive message; a passive
+remainder never asks for another turn. The prompt hook and the session
+mirror also recognize the line an older wake or hook types, `: AMQ doorbell
+run amq drain --include-body then act on it`.
 Upgrade all live wake and hook binaries before sending passive mail.
 
 ## Hold by priority
@@ -221,6 +227,22 @@ aged marker at the next recheck. A hook installed after launch holds at
 once, because it writes the markers; startup protection waits for the next
 launch.
 
+For a live typed doorbell, `amq wake check --me SEAT` names the oldest
+dialog hold, its cause, age, source (main session or child), what releases
+it, and how the owner can read mail immediately. Both JSON schemas expose
+`delivery_hold`. Its `certainty` is `unconfirmed` when the guard still
+holds input but the evidence is uncertain. An unknown age omits
+`opened_at` and `age_seconds`. The notification loop has its own health
+status. A seat with the hook doorbell can report a held typed fallback
+while the hook channel remains enabled. Startup also retains its `startup_hold` object. The pre-marker
+launch pipe synchronizes one launch until it publishes its decision or
+exits and is outside the dialog inspection.
+
+Local send and reply report a hold after ten minutes, and follow-up and
+news notices include the cause observed for a recipient in the same queue.
+A sender can direct the owner to `amq wake check --me SEAT`. The held
+desktop notice names the cause and age on its existing attention cadence.
+
 The guard does not change hold by priority, urgent and interrupt delivery,
 the bounded wait while the person types (at most 15 seconds, then attention
 only and a retry), or the opt-in `claude-native` injector.
@@ -263,6 +285,21 @@ A seat with no wake reads the setting with `amq wake config`.
 
 ## Hook doorbell
 
+When a Claude permission request holds terminal input, the wake can offer
+wake-eligible mail to a hook of the same Claude process and session. An armed
+waiter can return the doorbell after the main turn ends. Without a waiter, the
+main Stop hook can return it at a turn end while the offer is live. Passive
+mail and attended seats keep their existing policy. The hook records the
+physical inbox file before returning its doorbell. If the hook disappears,
+the file stays unread and the wake suppresses terminal replay. A replacement
+file has its own delivery. Only the recipient's drain receipt proves ingestion.
+
+If the held seat has no waiter, `amq wake check --me <seat>` and `amq doctor`
+show the owner's recovery action. On a supported Claude terminal with the
+co-op hooks installed, `amq wake config --me <seat> --hook-doorbell=true`
+enables the waiter at a subsequent SessionStart or Stop. To read the mail
+immediately in the held session, run `amq drain --me <seat> --for-turn`.
+
 On a Claude Code terminal with the co-op hooks installed, run
 `amq wake config --hook-doorbell=true` to let the hook wake the session
 when mail arrives. A fresh session can receive mail before its first prompt,
@@ -276,7 +313,7 @@ announced the message yet, or when a hook announced it less than 2 minutes
 ago: the waiter rang for it, or the turn-end hook reported it. When no
 waiter runs, mail that arrives during a turn that a ring started waits for
 that turn's end, at most 2 minutes after the ring: the waiter that starts
-at the turn's end rings it. In every other case the wake types the
+at the turn's end rings it. For an unheld cohort, the wake otherwise types the
 doorbell when the usual delivery guards allow it. This also covers a
 missing or stopped hook, and an unread file whose header cannot be read
 (only a drain resolves it, by moving it to the dead-letter queue).
@@ -587,9 +624,9 @@ supports it.
   harness, tool, age, and transcript state.
 
 - **Startup prompts.** Claude Code and Codex ask whether to trust a new
-  directory before the session starts, and Enter at that dialog ends the
-  session. Codex can also show its update prompt first, whose default choice
-  runs the upgrade. Startup holds apply only with the guard of that harness
+  directory before the session starts. Enter submits the selected answer.
+  Codex can also show its update prompt first, whose default choice runs
+  the upgrade. Startup holds apply only with the guard of that harness
   on; a plain launch gets no `Startup` marker, runs no Codex probe, and keeps
   a Codex seat on the daemon. With the guard on, before it execs either
   harness, `amq coop exec` reads
@@ -632,6 +669,24 @@ supports it.
   `startup_hold`, and `amq doctor --ops` as `codex_trust_hold` for Codex:
   the harness, the directory, how long it has been open, and what releases
   it.
+
+  **If a seat still has a Startup hold after ten minutes**, check its
+  terminal and answer any prompt there. For Codex, Cursor, and native Claude Code, only
+  evidence from that launch releases its Startup hold. An enabled guard never releases a hold because of
+  its age, since Enter on a trust screen can accept trust for the user. After
+  ten minutes the hold and warning persist only with that harness's dialog
+  guard installed and enabled. Without the guard, the seat gets its doorbell.
+
+  If the terminal is ready, restore the dialog hooks with
+  `amq wake install-dialog-hook --harness claude`, `--harness codex` or
+  `--harness cursor`, as printed by `amq wake check --me SEAT`. In Codex,
+  also trust the installed hooks in `/hooks`. End the old seat and start it
+  in the same session with its original `amq coop exec` command. Keep its
+  conversation resume arguments to continue the same conversation.
+  If the relaunch reports a stale owner-bound wake, the owner can inspect
+  `amq wake check --me SEAT --json` and follow its `next_action` for that claim.
+  To read mail immediately in that session, run `amq drain --me SEAT --for-turn`.
+  Pi and agy use their own prompt events and do not create this Startup hold.
 
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker releases only through the dialog hook's first-turn close.

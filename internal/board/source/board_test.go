@@ -205,8 +205,12 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 			t.Error("unassigned blocked work appears in Next without a named blocker")
 		}
 	}
-	if i := slices.IndexFunc(m.Inbox.Items, func(it board.OwnerItem) bool { return it.ID == "bead:demo-b11" }); i < 0 || m.Inbox.Items[i].Kind != "bead" || m.Inbox.Items[i].Read == nil {
-		t.Errorf("the decision bead is not an Inbox item with its show-bead command: %+v", m.Inbox.Items)
+	// A decision bead that no question names is a decision row that says
+	// the options have not been sent; the row keeps its show command and
+	// the tracker kind stays "bead".
+	i := slices.IndexFunc(m.Inbox.Items, func(it board.OwnerItem) bool { return it.ID == "bead:demo-b11" })
+	if i < 0 || m.Inbox.Items[i].Kind != "bead" || m.Inbox.Items[i].Read == nil || m.Inbox.Items[i].Summary != "The options have not been sent yet." {
+		t.Errorf("the decision bead is not an Inbox decision row without options: %+v", m.Inbox.Items)
 	}
 	if _, ok := cards["bead:demo-b9"]; ok {
 		t.Error("deferred bead is shown on the columns")
@@ -234,7 +238,7 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 	// Pro finding 4: the complete action answers T5 in s1, where the
 	// requester is, with --kind from completion; a todo completes with
 	// --labels done, and acknowledge is a separate command.
-	if got := actionCommand(cards[refT5], "complete"); got != "amq send --session s1 --me user --to alpha --thread p2p/alpha__user --refs 2026-10-22T08-00-00.000Z_pid101_aa11bb22 --kind answer --body -" {
+	if got := actionCommand(cards[refT5], "complete"); got != `(amq_context="$(amq env --root /fixture/.agent-mail/s2 --me user --shell sh)" && eval "$amq_context" && amq reply --me user --id 2026-10-22T08-00-00.000Z_pid101_aa11bb22 --kind answer --body -)` {
 		t.Errorf("T5 complete = %q", got)
 	}
 	if got := actionCommand(cards[refTodo], "complete"); !strings.Contains(got, "--kind status --labels done --body -") {
@@ -375,7 +379,7 @@ func TestBoardSourceDefects(t *testing.T) {
 				`"thread": "p2p/alpha__user"`, `"thread": "\"$USER\""`)},
 			check: func(t *testing.T, m board.Model) {
 				cards := cardsByRef(m)
-				if got := actionCommand(cards[refT5], "complete"); !strings.Contains(got, `--thread '"$USER"'`) {
+				if got := actionCommand(cards[refT5], "show thread"); !strings.Contains(got, `--id '"$USER"'`) {
 					t.Errorf("T5 complete = %q", got)
 				}
 				if got := actionCommand(cards["bead:demo-b5"], "claim"); !strings.HasSuffix(got, `--assignee "$USER"`) {

@@ -66,8 +66,9 @@ type PlannedInitialInput struct {
 // Plan is the public, backend-independent execution contract. Nonce and
 // ConversationID are per-launch values and are deliberately not trusted.
 type Plan struct {
-	Version int         `json:"version"`
-	Agents  []AgentPlan `json:"agents"`
+	RecoverExitedSeats bool        `json:"recover_exited_seats,omitempty"`
+	Version            int         `json:"version"`
+	Agents             []AgentPlan `json:"agents"`
 }
 
 type AgentPlan struct {
@@ -313,9 +314,10 @@ func (p Plan) semanticDigest(allowEmpty, trustProjection bool) (string, error) {
 	}
 	slices.SortFunc(agents, func(a, b staticAgentPlan) int { return strings.Compare(a.Handle, b.Handle) })
 	canonical, err := json.Marshal(struct {
-		Version int               `json:"version"`
-		Agents  []staticAgentPlan `json:"agents"`
-	}{Version: p.Version, Agents: agents})
+		RecoverExitedSeats bool              `json:"recover_exited_seats,omitempty"`
+		Version            int               `json:"version"`
+		Agents             []staticAgentPlan `json:"agents"`
+	}{RecoverExitedSeats: p.RecoverExitedSeats, Version: p.Version, Agents: agents})
 	if err != nil {
 		return "", err
 	}

@@ -36,7 +36,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 		{
 			name:   "windows and credits",
 			r:      facts.Result{Windows: windows, Money: balance(facts.Some("209.7055460214615"))},
-			want:   "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets + " · 209.7 credits · read 1m ago",
+			want:   "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets + " · 209.7 credits · read 1 min ago",
 			status: facts.StatusFresh,
 		},
 		{
@@ -44,7 +44,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 			// "balance": null printed " credits" with no number.
 			name:   "null balance",
 			r:      facts.Result{Windows: windows, Money: balance(facts.Field[string]{Presence: facts.Null})},
-			want:   "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets + " · credit balance not reported in the app-server reply · read 1m ago",
+			want:   "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets + " · credit balance not reported in the app-server reply · read 1 min ago",
 			status: facts.StatusFresh,
 		},
 		{
@@ -54,7 +54,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 			r: facts.Result{Windows: windows, Money: balance(facts.Some("209.7055460214615")),
 				Failures: []facts.Fact[facts.Failure]{{Account: acct, Evidence: ev,
 					Value: facts.Failure{Code: facts.FailTimeout, Detail: "command timed out"}}}},
-			want:   "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets + " · 209.7 credits · last app-server read failed (command timed out) · read 1m ago",
+			want:   "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets + " · 209.7 credits · last app-server read failed (command timed out) · read 1 min ago",
 			status: facts.StatusPartial,
 		},
 		{
@@ -69,7 +69,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 					Amount: facts.Some("12.5"), Limit: facts.Field[string]{Presence: facts.Null}}},
 			}},
 			want: "5 h 37% used, resets " + resets + " · weekly 12% used, resets " + resets +
-				" · other credit balance not reported in the app-server reply · spend cap not reported in the app-server reply · 3.0 credits as of 1h ago · read 1m ago",
+				" · other credit balance not reported in the app-server reply · spend cap not reported in the app-server reply · 3.0 credits as of 1 h ago · read 1 min ago",
 			status: facts.StatusFresh,
 		},
 	} {
@@ -82,7 +82,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 				},
 			}}}
 			got := WithPlanLimits(rep, tc.r, now).Accounts[0].Limits
-			if line := limitsLine(got, now); line != tc.want {
+			if line := limitsLine(got, now, "codex"); line != tc.want {
 				t.Fatalf("strip = %q\nwant    %q", line, tc.want)
 			}
 			for _, l := range got {

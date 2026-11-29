@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/fsnotify/fsnotify"
 )
@@ -776,7 +779,7 @@ func (l *wakeLoop) attemptNotification() error {
 
 func (l *wakeLoop) emitScanFallback() error {
 	if err := emitWakeAttention(&l.cfg, wakePayload{
-		text:       "AMQ messages may be pending; run amq drain --include-body",
+		text:       harness.FallbackDoorbell,
 		provenance: wakePayloadSystemFixed,
 	}); err != nil {
 		return err
@@ -789,6 +792,12 @@ func (l *wakeLoop) emitScanFallback() error {
 // run is the event loop. It returns nil on a stop or shutdown signal and the
 // first fatal error otherwise.
 func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
+	if nonce := os.Getenv(envPiConfirmationNonce); nonce != "" && l.cfg.wakeOwner != nil && l.cfg.harness == "pi" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*launch.PiConfirmationWindow)
+		defer cancel()
+		owner := l.cfg.wakeOwner
+		go observePiSession(ctx, l.cfg.root, l.cfg.me, nonce, launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID))
+	}
 	for {
 		if l.fatalWatcherErr != nil {
 			return l.fatalWatcherErr

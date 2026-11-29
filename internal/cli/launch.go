@@ -173,12 +173,15 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if err != nil {
 		return ActionRequiredError("open launch trust store: %v", err)
 	}
-	adapters := launchAdapters(cfg)
+	adapters, err := launchAdapters(cfg)
+	if err != nil {
+		return WithExitCode(ExitUsage, err)
+	}
 	host, _ := launchHostname()
 	request := launch.ReconcileRequest{
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Launcher: strings.TrimSpace(*launcherFlag), Preferences: local.LauncherPreference,
-		Backends: launchBackends(), Adapters: adapters,
+		Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
 		TrustStore: trust, Fresh: *freshFlag, AllowFreshFallback: *allowFreshFlag,
 		ResumeOnly: options.resumeOnly, Rebind: *rebindFlag, HostIdentity: host,
 	}
@@ -237,14 +240,18 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 }
 
-func defaultLaunchAdapters(cfg launch.ProjectConfig) map[string]launch.HarnessAdapter {
+func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 	adapters := make(map[string]launch.HarnessAdapter, len(cfg.Agents))
 	for _, agent := range cfg.Agents {
 		if agent.Adapter == launch.ACPProvider {
 			adapters[agent.Adapter] = launch.NewACPAdapter(launchAMQPath())
 			continue
 		}
-		switch launch.ProviderForExecutable(agent.Adapter) {
+		provider, err := launch.ManagedProvider(agent.Adapter)
+		if err != nil {
+			return nil, err
+		}
+		switch provider {
 		case launch.ClaudeProvider:
 			adapters[agent.Adapter] = launch.NewClaudeAdapter(agent.Command[0])
 		case launch.CodexProvider:
@@ -257,7 +264,7 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) map[string]launch.HarnessAd
 			adapters[agent.Adapter] = launch.NewPiAdapter(agent.Command[0])
 		}
 	}
-	return adapters
+	return adapters, nil
 }
 
 func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
@@ -272,6 +279,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 	for _, agent := range result.Agents {
 		if err := writeStdout("  %s: %s", agent.Handle, agent.ConversationDisposition); err != nil {
 			return err
+		}
+		if agent.RecoveredPane != "" {
+			if err := writeStdout(" pane %s, conversation %s", agent.RecoveredPane, agent.ResumedID); err != nil {
+				return err
+			}
 		}
 		if agent.Reason != "" {
 			if err := writeStdout(" (%s)", agent.Reason); err != nil {
