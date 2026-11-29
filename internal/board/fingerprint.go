@@ -181,6 +181,15 @@ func (s Store) publishedHeartbeat(ctx context.Context) (string, time.Time, uint6
 	return head.AcquisitionFingerprint, head.PublishedAt, head.Generation, nil
 }
 
+// PublishedGeneration reports the effective published generation with one
+// base read, one journal replay and a tiny unmarshal — no full parse and
+// no evidence walk. Serve uses it to keep the last parsed snapshot while
+// the published bytes stay put.
+func (s Store) PublishedGeneration(ctx context.Context) (uint64, error) {
+	_, _, generation, err := s.publishedHeartbeat(ctx)
+	return generation, err
+}
+
 // unchangedAcquisition reports whether the acquisition's fingerprint
 // matches the published one and the published generation is young enough
 // to skip: true lets Commit end the pass without a commit.

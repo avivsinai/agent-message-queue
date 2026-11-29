@@ -78,16 +78,40 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	last := initial
+	// The published bytes change only when the watch commits, so the parsed
+	// snapshot is keyed on the effective generation: an unchanged board
+	// skips the full read, journal replay, message parse and evidence walk
+	// on every refresh. The probe is one base read and a tiny unmarshal.
+	cachedGeneration, cachedState := initial.Generation, initial
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
-			state, err := store.ReadContext(ctx)
-			if err != nil {
-				logf("snapshot not reloaded: %v", err)
-				if errors.Is(err, board.ErrProjectChanged) {
-					stop()
+			var (
+				state board.Snapshot
+				err   error
+			)
+			generation, probeErr := store.PublishedGeneration(ctx)
+			switch {
+			case probeErr == nil && generation == cachedGeneration:
+				state = cachedState
+			default:
+				if probeErr != nil {
+					logf("snapshot generation not probed: %v", probeErr)
+					if errors.Is(probeErr, board.ErrProjectChanged) {
+						stop()
+					}
 				}
-			} else {
+				state, err = store.ReadContext(ctx)
+				if err != nil {
+					logf("snapshot not reloaded: %v", err)
+					if errors.Is(err, board.ErrProjectChanged) {
+						stop()
+					}
+				} else {
+					cachedGeneration, cachedState = state.Generation, state
+				}
+			}
+			if err == nil {
 				last = state
 			}
 			model := last.Project(cfg.Board, time.Now(), version)
