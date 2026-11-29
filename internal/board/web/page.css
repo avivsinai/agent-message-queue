@@ -306,7 +306,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* Needs you: one tile per card with its own age; unread mail and requests
    follow on a quiet line, apart from the cards. */
 .attention { margin-bottom: 1rem; }
-.attention-head { display: flex; align-items: baseline; gap: .75rem; font-size: 1.125rem; }
+.attention-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; font-size: 1.125rem; }
 .attention-head .flag { font-size: 1.125rem; }
 .attention-head .stage-count { margin-left: 0; font-size: 1rem; }
 .attention-empty { margin-top: .5rem; color: var(--muted); }

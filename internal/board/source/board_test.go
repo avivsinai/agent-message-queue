@@ -64,6 +64,9 @@ func (f fakeRunner) Run(_ context.Context, _ string, argv []string) ([]byte, err
 	if key == "bd --readonly --sandbox info --json" {
 		return fmt.Appendf(nil, `{"database_path":%q}`, f.beadsBackend()), nil
 	}
+	if key == "bd --readonly --sandbox where --json" {
+		return []byte(fmt.Sprintf(`{"database_path":%q}`, f.beadsBackend())), nil
+	}
 	name, ok := f.outputs[key]
 	if !ok {
 		f.t.Errorf("unexpected command: %s", key)

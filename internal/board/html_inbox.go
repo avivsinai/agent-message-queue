@@ -16,6 +16,7 @@ type pageInbox struct {
 	Headline, More string
 	Count          int
 	Items          []pageInboxItem
+	Answered       []pageAnswered
 	Decided        []pageDecided
 	DecidedWindow  string
 	DecidedMore    []pageDecided
@@ -28,6 +29,16 @@ type pageInbox struct {
 	shown map[string]bool
 }
 
+// pageAnswered is one closed-history row: the chosen words, when, and the
+// exact drained-receipt evidence when it exists.
+type pageAnswered struct {
+	ID, Title, Answer, From string
+	AnsweredAt              string
+	ReadStatus              string
+	ReadAt                  string
+	Read                    *Action
+}
+
 // pageDecided is one row of "Decided without you": what an agent chose, what
 // it did not, how to undo it, and one overrule command per option not taken.
 type pageDecided struct {
@@ -35,10 +46,15 @@ type pageDecided struct {
 	Chose, NotChosen         string
 	Age, AgeAt               string
 	Undo, TaskRef            string
+	Options                  []string
 	Replied, RepliedAge      string
 	NoOverrule               string
 	Buttons                  []pageButton
 	Commands                 []Action
+	CheckThread              string
+	// OverruleKey is the record key the live page posts. It carries no
+	// route: the served action resolves the record again.
+	OverruleKey string
 }
 
 // pageOldMail is the folded line for unread mail older than the split age;
@@ -122,14 +138,19 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 	}
 	var notChosen []string
 	for _, label := range rec.NotTaken {
+		pd.Options = append(pd.Options, clean(label))
 		notChosen = append(notChosen, "\""+clean(label)+"\"")
 	}
 	pd.NotChosen = strings.Join(notChosen, ", ")
+	if len(rec.Overrule) > 0 {
+		pd.OverruleKey = rec.ID
+	}
 	for _, a := range rec.Overrule {
 		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
 		pd.Commands = append(pd.Commands, a)
 	}
 	if rec.Read != nil {
+		pd.CheckThread = rec.Read.Command
 		pd.Commands = append(pd.Commands, *rec.Read)
 	}
 	return pd
@@ -150,6 +171,15 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	if n := len(inbox.Items) - len(p.Items); n > 0 {
 		p.More = omittedLine(n, "item")
+	}
+	for _, it := range inbox.Answered {
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), Read: it.Read}
+		pa.ReadStatus = "delivered, not read yet"
+		if it.ReadBy != "" {
+			pa.ReadStatus = "read by " + clean(it.ReadBy)
+			pa.ReadAt = it.ReadAt.Format(time.RFC3339)
+		}
+		p.Answered = append(p.Answered, pa)
 	}
 	// The newest rows are open; the rest of the window sit in one closed
 	// disclosure, so the page holds every row of the window and stays short.

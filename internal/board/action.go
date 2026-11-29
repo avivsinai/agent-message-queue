@@ -158,7 +158,11 @@ func (p QuestionPlan) reply(kind string) []string {
 	return []string{"amq", "reply", "--me", reservedHuman, "--id", p.Obligation.OpenerID, "--kind", kind, "--body", "-"}
 }
 
-func (p QuestionPlan) AnswerArgv() []string { return append(p.reply(format.KindAnswer), "--json") }
+func (p QuestionPlan) AnswerArgv() []string   { return p.argv(format.KindAnswer) }
+func (p QuestionPlan) OverruleArgv() []string { return p.argv(format.KindTodo) }
+func (p QuestionPlan) argv(kind string) []string {
+	return append(p.reply(kind), "--json")
+}
 
 func (p QuestionPlan) copy(label, kind, option string) Action {
 	a := newOwnerAction(label, p.reply(kind)...)

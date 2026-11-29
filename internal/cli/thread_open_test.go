@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestThreadOpenListsOpenObligations(t *testing.T) {
@@ -719,4 +720,44 @@ func runThreadOpenJSON(t *testing.T, base string, extra ...string) threadOpenRes
 		t.Fatalf("unmarshal: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
 	}
 	return result
+}
+
+// thread open marks an ask whose requester project cannot be routed to from
+// this project: the project is not a peer in .amqrc, or its configured base
+// root directory is gone. Field report 2026-11-29: requests from a project
+// with no peer entry listed with no sign nobody could answer them.
+func TestThreadOpenMarksRequesterUnreachable(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "mail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := `{"project": "here", "root": "` + filepath.Join(base, "mail") + `", "peers": {"gonepeer": "` + filepath.Join(base, "missing") + `"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(base, ".amqrc"), []byte(rc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, peers, gone := threadOpenPeerFacts(base)
+	if !peers["gonepeer"] || !gone["gonepeer"] {
+		t.Fatalf("peers = %v gone = %v, want gonepeer configured and gone", peers, gone)
+	}
+	ob := &thread.Obligation{Opener: &thread.Entry{From: "lead", Kind: "question"}, Owner: thread.Participant{Handle: "worker"}}
+	ob.Requester = thread.Participant{Project: "officelab", Handle: "lead"}
+	if !requesterUnreachable(ob, "here", peers, gone) {
+		t.Fatal("a non-peer requester must be unreachable")
+	}
+	ob.Requester = thread.Participant{Project: "gonepeer", Handle: "lead"}
+	if !requesterUnreachable(ob, "here", peers, gone) {
+		t.Fatal("a peer whose queue root is gone must be unreachable")
+	}
+	ob.Requester = thread.Participant{Project: "here", Handle: "lead"}
+	if requesterUnreachable(ob, "here", peers, gone) {
+		t.Fatal("this project's own requests are reachable")
+	}
+	delete(gone, "gonepeer")
+	if requesterUnreachable(ob, "here", peers, gone) {
+		t.Fatal("a peer whose base root exists is reachable")
+	}
+	ob.Requester = thread.Participant{}
+	if requesterUnreachable(ob, "here", peers, gone) {
+		t.Fatal("a requester with no project is never unreachable")
+	}
 }

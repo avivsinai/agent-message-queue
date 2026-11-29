@@ -117,11 +117,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	store.ProjectID = state.ProjectID
 	f.store.ProjectID = state.ProjectID
-	history, messages, blobs := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
+	history, messages, blobs, answerReceipts := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
-	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, Evidence: blobs}
+	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +224,85 @@ func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
 	})
 }
 
+// An overrule is a todo on the original decision, delivered to its decider.
+// A second click resolves the same record under the action lock and refuses.
+func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Replied != "" {
+		t.Fatalf("decided fixture = %+v", f.model.Inbox.Decided)
+	}
+	const good = `{"action":"overrule","item":"$ITEM","option":"Today"}`
+	w := f.serve(f.request(good))
+	var result board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
+		t.Fatalf("overrule status %d: %+v", w.Code, result)
+	}
+	raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--id", "publish", "--agents", "asker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	var todos []thread.Entry
+	for _, e := range entries {
+		if e.Kind == "todo" {
+			todos = append(todos, e)
+		}
+	}
+	if len(todos) != 1 {
+		t.Fatalf("delivered %d todos", len(todos))
+	}
+	e := todos[0]
+	if result.Recipient != "asker" || result.ID != e.ID || e.From != "user" || !slices.Equal(e.To, []string{"asker"}) || e.Thread != "publish" || !slices.Equal(e.Refs, []string{f.opener}) || strings.TrimSuffix(e.Body, "\n") != "Overrule: choose Today" {
+		t.Fatalf("result %+v, delivered %+v", result, e)
+	}
+	if second := f.serve(f.request(good)); second.Code != 409 {
+		t.Fatalf("second click: HTTP %d, want 409", second.Code)
+	}
+}
+
+// A served overrule resolves against a decided record, never a command or an
+// option a stale page offers. The shared protocol refusal table above covers
+// origins, tokens, malformed bodies and request size for both action kinds.
+func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	for _, tc := range []struct{ name, body string }{
+		{"unknown record", `{"action":"overrule","item":"missing","option":"Today"}`},
+		{"taken option", `{"action":"overrule","item":"$ITEM","option":"Later"}`},
+		{"unknown option", `{"action":"overrule","item":"$ITEM","option":"Tomorrow"}`},
+		{"question is not a record", `{"action":"overrule","item":"$FOREIGN","option":"Today"}`},
+		{"record is not a question", `{"action":"answer","item":"$ITEM","option":"Today"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := f.serve(f.request(tc.body))
+			if w.Code != 409 {
+				t.Fatalf("HTTP %d, want 409: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("refusals delivered %d replies", got)
+	}
+}
+
+// The page renders live controls only with authority and keeps the copy
+// commands as its static fallback.
+func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	page := f.serve(httptest.NewRequest("GET", "http://"+actionHost+"/read/", nil)).Body.String()
+	for _, want := range []string{`data-overrule="` + f.key + `"`, `data-overrule-option="Today"`, "Overrule: choose Today"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("live page lacks %q", want)
+		}
+	}
+	var static bytes.Buffer
+	if err := board.WriteHTML(&static, f.model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(static.String(), "data-overrule=") || !strings.Contains(static.String(), "Copy overrule: Today") {
+		t.Fatal("static page lost its copy fallback or gained live authority")
+	}
+}
+
 func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 	exe := buildAnswerCLI(t)
 	f := newAnswerFixture(t, exe, "")
@@ -241,7 +320,8 @@ func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 		{"missing token", good, func(r *http.Request) { r.Header.Del("X-AMQ-Write-Token") }, 403},
 		{"old token", good, func(r *http.Request) { r.Header.Set("X-AMQ-Write-Token", "previous") }, 403},
 		{"content type", good, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 415},
-		{"unknown action", strings.Replace(good, "answer", "overrule", 1), nil, 400},
+		{"unknown action", strings.Replace(good, `"answer"`, `"cancel"`, 1), nil, 400},
+		{"overrule without an option", `{"action":"overrule","item":"$ITEM","text":"Today"}`, nil, 400},
 		{"malformed", "{", nil, 400},
 		{"additional field", strings.TrimSuffix(good, "}") + `,"argv":[]}`, nil, 400},
 		{"duplicate", strings.TrimSuffix(good, "}") + `,"option":"Later"}`, nil, 400},
@@ -254,7 +334,7 @@ func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 		{"invalid option", strings.Replace(good, "Later", "later", 1), nil, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := f.request(tc.body)
+			r := f.request(strings.Replace(tc.body, "$FOREIGN", foreignQuestion(t, f), 1))
 			if tc.change != nil {
 				tc.change(r)
 			}

@@ -218,6 +218,20 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 		}
 	}
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
+	if len(inbox.Answered) > 0 {
+		fmt.Fprintf(b, "\nAnswered · last 12h\n")
+		for _, it := range inbox.Answered {
+			fmt.Fprintf(b, "  %s · answered %s: %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339), clean(it.Answer))
+			if it.ReadBy != "" {
+				fmt.Fprintf(b, "    read by %s at %s\n", clean(it.ReadBy), it.ReadAt.Format(time.RFC3339))
+			} else {
+				fmt.Fprintf(b, "    delivered, not read yet\n")
+			}
+			if it.Read != nil {
+				fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
+			}
+		}
+	}
 	if len(inbox.Decided) > 0 {
 		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
 		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
@@ -552,6 +566,9 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	for _, u := range m.UnreachableRequesters {
+		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
+	}
 	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
 		b.WriteString("  problems:\n")
 		for _, p := range problems {
@@ -735,6 +752,9 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	fmt.Fprintf(b, "  %s\n", requestHeadline(m.Inbox, "in the Inbox"))
 	for _, note := range requestBookkeeping(v) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
+	}
+	for _, u := range m.UnreachableRequesters {
+		fmt.Fprintf(b, "  %s\n", clean(unreachableRequesterSentence(u)))
 	}
 	fmt.Fprintf(b, "  recent (%d days) %d · older %d · undated %d\n", int(RequestWindow/(24*time.Hour)), len(v.Recent), len(v.Older), len(v.Undated))
 	for _, g := range v.RecentGroups() {

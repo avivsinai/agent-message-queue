@@ -151,12 +151,9 @@ agent to check its inbox; it is not evidence that the agent read or completed
 the request. See [routing](docs/session-routing.md) and
 [message tracing](docs/trace.md) for those contracts.
 
-Optional [priority holds](docs/wake-operations.md#hold-by-priority) can delay
-the first notification for routine mail while urgent mail skips the hold. Wake
-[live settings](docs/wake-operations.md#live-settings) have a machine default
-for this user (`amq wake config --machine --hold-normal 5m`) and per-agent
-overrides; use `amq wake config --me <handle> --hold-normal 5m` to change a
-running wake.
+Optional [priority holds](docs/wake-operations.md#hold-by-priority) and
+[live wake settings](docs/wake-operations.md#live-settings) let you batch
+routine mail without restarting a running wake (`amq wake config`).
 
 AMQ is for local agent coordination, not a distributed broker. The optional
 [bridge companion](cmd/amq-bridge/README.md) exchanges messages between hosts;
@@ -182,12 +179,13 @@ and the trust model are in that README.
 | Install, update, or use another platform | [Installation](INSTALL.md) |
 | Run agent pairs, isolate sessions, or supervise notifications | [Co-op operations](COOP.md) |
 | Batch routine wake notifications by priority | [Wake operations](docs/wake-operations.md#hold-by-priority) |
+| Inspect fleet work, stalled seats, and spend | [Board guide](cmd/amq-board/README.md) |
 | Look up a command or flag | [CLI reference](docs/cli.md) |
 | Diagnose delivery or wake problems | [Wake operations](docs/wake-operations.md) · [Trace](docs/trace.md) |
 | Attach to a running harness session | [amq-remote](cmd/amq-remote/README.md) |
 | Build an integration or understand the design | [Documentation index](docs/README.md) |
+| Contribute as a human or coding agent | [Contributing](CONTRIBUTING.md) · [CLAUDE.md](CLAUDE.md) |
 | Understand the trust model | [Security](SECURITY.md) |
-| Contribute code, or set up a coding agent on this repo | [Contributing](CONTRIBUTING.md) · [CLAUDE.md](CLAUDE.md) |
 
 <a id="extension-metadata"></a>
 

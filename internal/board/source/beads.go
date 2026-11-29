@@ -31,6 +31,22 @@ func (Beads) Discover(env board.Env) (bool, string) {
 	if _, err := env.LookPath("bd"); err != nil {
 		return false, "bd not on PATH"
 	}
+	// bd owns database discovery: a sibling worktree and its main checkout
+	// answer the same way, and an unrelated ancestor .beads is not ours to find.
+	// Its structured no-database answer makes the unknown-directory exit distinct
+	// from a database that exists but cannot be read.
+	ctx, cancel := context.WithTimeout(context.Background(), board.SourceTimeout)
+	defer cancel()
+	raw, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "where", "--json"})
+	if err == nil {
+		return true, ""
+	}
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &answer) == nil && answer.Error == "no_beads_directory" {
+		return false, "no beads home in this project"
+	}
 	return true, ""
 }
 

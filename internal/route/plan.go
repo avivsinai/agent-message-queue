@@ -273,8 +273,12 @@ func federationSourceOwnershipError(result AmqrcFile, sourceRoot, configuredRoot
 // ErrPeerRootUnreachable, so the carrier retries instead of dead-lettering.
 // ResolveSessionRoot and the peer planner report absence as ExitNotFound;
 // malformed names and unknown projects are other error kinds and stay
-// permanent.
+// permanent. A peer that is not configured is permanent too: no retry
+// routes the message, so its refusal never joins the transient wrap.
 func retryableRouteError(err error) error {
+	if _, ok := PeerNotConfigured(err); ok {
+		return err
+	}
 	if errors.Is(err, ErrPeerRootUnreachable) {
 		return err
 	}
