@@ -14,7 +14,7 @@ func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	oldAnswer := requestMessage("old-answer", "answer", "p2p/lead__user", reservedHuman, []string{"lead"}, "owner", requestNow.Add(-13*time.Hour), "old-ask")
 	state := requestSnapshot(question, answer, oldQuestion, oldAnswer)
 	state.AnswerReceipts = map[string]AnswerReceipt{
-		"/base#ask": {Asker: "lead", ReadAt: requestNow.Add(-time.Hour)},
+		"/base#answer": {Asker: "lead", ReadAt: requestNow.Add(-time.Hour)},
 	}
 	m := state.Project(DefaultConfig(), requestNow, "test")
 	if len(m.Inbox.Items) != 0 {
