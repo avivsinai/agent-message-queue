@@ -46,7 +46,7 @@ func buildAnswerCLI(t *testing.T) string {
 	return exe
 }
 
-func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, opts ...func(*answerFixture)) *answerFixture {
+func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, decisionRecipients string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -90,7 +90,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	var sent struct{ ID string }
 	var openerArgs []string
 	if decision {
-		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+		recipients := decisionRecipients
+		if recipients == "" {
+			recipients = "user"
+		}
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
 	} else {
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
 	}
@@ -153,16 +157,26 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 
 // newDecisionRecordFixture is newAnswerFixture with the opener sent as a
 // decision record addressed to the owner.
+func withSiblingStatus(f *answerFixture) {
+	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+	f.run("send", "--root", ownerRoot, "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Status for a different session's asker")
+}
+
 func newDecisionRecordFixture(t *testing.T, exe string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, "", true, false, opts...)
+	return newAnswerFixtureMode(t, exe, "", true, false, "", opts...)
+}
+
+func newMultiRecipientDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
+	t.Helper()
+	return newAnswerFixtureMode(t, exe, "", true, false, "user,asker", withSiblingStatus)
 }
 
 // newAnswerFixture builds the fixture, letting a test edit the mailboxes
 // after the opener is sent and before the board first reads them.
 func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, replyStartedURL, false, false, opts...)
+	return newAnswerFixtureMode(t, exe, replyStartedURL, false, false, "", opts...)
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -277,7 +291,7 @@ func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
 	exe := buildAnswerCLI(t)
 	for _, decision := range []bool{false, true} {
 		t.Run(map[bool]string{false: "answer", true: "overrule"}[decision], func(t *testing.T) {
-			f := newAnswerFixtureMode(t, exe, "", decision, true)
+			f := newAnswerFixtureMode(t, exe, "", decision, true, "")
 			action, option := "answer", "Later"
 			if decision {
 				action, option = "overrule", "Today"
@@ -325,20 +339,20 @@ func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
 // 1715_sibling_handle_in_same_thread: a same-named decider in the owner's
 // session did not hold this decision in its own mailbox.
 func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
-	exe := buildAnswerCLI(t)
-	f := newDecisionRecordFixture(t, exe, func(f *answerFixture) {
-		ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
-		f.run("send", "--root", ownerRoot, "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Status for a different session's asker")
-	})
+	f := newMultiRecipientDecisionRecordFixture(t, buildAnswerCLI(t))
 	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
 	hasRecord := func(e thread.Entry) bool { return e.ID == f.opener }
-	if slices.ContainsFunc(auditEntries(t, f, ownerRoot, "asker"), hasRecord) ||
+	if !slices.ContainsFunc(auditEntries(t, f, ownerRoot, "asker"), hasRecord) ||
 		!slices.ContainsFunc(auditEntries(t, f, f.rootDir, "asker"), hasRecord) {
-		t.Fatal("fixture did not isolate the decision to the decider's mailbox")
+		t.Fatal("fixture did not share the exact decision with the same-named sibling")
 	}
 	w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
 	if w.Code != 200 || len(auditTodos(t, f, f.rootDir)) != 1 || len(auditTodos(t, f, ownerRoot)) != 0 {
 		t.Fatalf("valid overrule failed or widened: HTTP %d %s", w.Code, w.Body.String())
+	}
+	w = f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+	if w.Code != http.StatusConflict || len(auditTodos(t, f, f.rootDir)) != 1 {
+		t.Fatalf("stale page delivered again: HTTP %d %s", w.Code, w.Body.String())
 	}
 }
 
