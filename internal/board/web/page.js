@@ -322,7 +322,7 @@
       var copies = row.querySelector(".owner-actions");
       if (copies) { copies.hidden = true; }
       if (row.dataset.overrule) {
-        row.querySelectorAll("details .copy").forEach(function (node) { node.hidden = true; });
+        row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
       }
       row.querySelector(".answer-controls").hidden = false;
       row.querySelectorAll("[data-option], [data-overrule-option]").forEach(function (node) { node.hidden = false; });
@@ -380,7 +380,7 @@
       if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
       var option = button.dataset.overruleOption;
       if (!navigator.onLine) {
-        result(row, "Not sent: the board server did not answer. Nothing was sent.", "The copy commands above remain available.", true);
+        result(row, "Not sent: the board server did not answer. Nothing was sent.", "Details has the copy commands.", true);
         return;
       }
       row.dataset.delivery = "sending";
@@ -405,7 +405,7 @@
         } else if (response.status >= 400 && response.status < 500 && reply.reason) {
           delete row.dataset.delivery;
           disable(row, false);
-          result(row, "Not sent: " + reply.reason + ".", "The copy commands above remain available.", true);
+          result(row, "Not sent: " + reply.reason + ".", "Details has the copy commands.", true);
         } else { uncertain(); }
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
