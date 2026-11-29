@@ -132,7 +132,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
-	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
+	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Known: map[string]string{"fresh-123": "open"}, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "beads", Result: board.Result{Status: board.StatusOK, Namespace: filepath.Join(dir, ".beads"), ObservedAt: time.Now(), Items: []board.Item{{Ref: board.Ref{Kind: board.RefBead, ID: "fresh-123"}, Title: "A task", Structural: true}}}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {
 		t.Fatal(err)
 	}
