@@ -1519,6 +1519,10 @@ func (s Snapshot) ProjectFresh(cfg Config, now time.Time, version string, fresh 
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness) Model {
 	s = s.projectionSnapshot()
 	input := s.Input
+	measurements := make(map[string]time.Time, len(input.Results))
+	for _, result := range input.Results {
+		measurements[result.Name] = result.Result.ObservedAt
+	}
 	input.Results = append([]NamedResult(nil), s.Input.Results...)
 	input.Config = cfg
 	input.Now = now
@@ -1537,11 +1541,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		s = s.projectionSnapshot()
 		input = s.Input
 	}
+	// The supplied map is one source's actual read time. Stamped Sources
+	// describe a completed pass, not a reset of these measured ages.
 	var forge []Item
-	observed := map[string]time.Time{}
 	for i := range input.Results {
 		nr := input.Results[i]
-		observed[nr.Name] = nr.Result.ObservedAt
 		for _, it := range nr.Result.Items {
 			if it.Ref.Kind == RefForge {
 				it.Source = nr.Name
@@ -1560,6 +1564,8 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	if hasStamp {
 		m.PublishedAt = fresh.At
 	}
+	m.GeneratedAt = now
+
 	MarkStale(&m)
 	for i := range m.Columns {
 		m.Columns[i].Cards = []Card{}
@@ -1736,8 +1742,8 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		}
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
-	buildFlow(&m, forge, input, observed)
-	buildFloor(&m, observed["amq"], cfg, now, s.NotifierHandle)
+	buildFlow(&m, forge, input, measurements)
+	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	return m
 }
@@ -1852,15 +1858,26 @@ func projectUsage(view *UsageView, now time.Time) *UsageView {
 	}
 	out := *view
 	out.Fleet = projectUsageRows(view.Fleet, now)
+	out.FleetModels = projectModelUsage(view.FleetModels, now)
 	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
 	for i := range out.Accounts {
 		a := &out.Accounts[i]
 		a.Other = projectUsageRows(a.Other, now)
+		a.Models = projectModelUsage(a.Models, now)
+		a.Workers = append([]WorkerUsage(nil), a.Workers...)
 		for j := range a.Workers {
 			a.Workers[j].Usage = projectUsageRows(a.Workers[j].Usage, now)
 		}
 	}
 	return &out
+}
+
+func projectModelUsage(models []ModelUsage, now time.Time) []ModelUsage {
+	out := append([]ModelUsage(nil), models...)
+	for i := range out {
+		out[i].Usage = projectUsageRows(out[i].Usage, now)
+	}
+	return out
 }
 
 func projectUsageRows(rows []Usage, now time.Time) []Usage {

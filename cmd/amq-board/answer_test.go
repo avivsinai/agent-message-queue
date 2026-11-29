@@ -371,6 +371,33 @@ func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 // A served overrule resolves against a decided record, never a command or an
 // option a stale page offers. The shared protocol refusal table above covers
 // origins, tokens, malformed bodies and request size for both action kinds.
+// Store-gate review: a live quiet-watch stamp authorizes the same fresh read
+// the page offers, not a new answer on missing or foreign evidence.
+func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshAt := state.PublishedAt.Add(31 * time.Minute)
+	runner := f.env.Run.(execRunner)
+	runner.amqValidate = func(context.Context) error { return nil }
+	f.env.Run = runner
+	f.env.Now = func() time.Time { return freshAt }
+	ctx := t.Context()
+	request := board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}
+	versionMatches := func(context.Context) bool { return true }
+	if result := submitAnswer(ctx, f.store, f.env, state, request, versionMatches); result.Reason != "update first: the published view is stale" || len(f.answers(t)) != 0 {
+		t.Fatalf("missing stamp did not refuse: %+v", result)
+	}
+	if err := f.store.WriteFreshness(state, freshAt); err != nil {
+		t.Fatal(err)
+	}
+	if result := submitAnswer(ctx, f.store, f.env, state, request, versionMatches); result.Reason != "" || result.ID == "" || result.Recipient != "asker" || len(f.answers(t)) != 1 {
+		t.Fatalf("a matching completed pass did not deliver: %+v", result)
+	}
+}
+
 func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	for _, tc := range []struct{ name, body string }{

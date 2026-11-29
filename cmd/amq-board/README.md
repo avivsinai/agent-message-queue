@@ -570,10 +570,13 @@ corrections; an older backup can lack cancellations.
 
 Source acquisition runs outside the lock. The watch compares each complete
 source read against the published facts. If they are equal, only the atomic
-`freshness.json` stamp advances: it names the confirmed generation and pass
+`freshness.json` stamp advances: it is mode `0600` and contains
+`{"generation":N,"at":"RFC3339"}`, naming the confirmed generation and pass
 time. Unchanged requests, beads files and stopped-goal journals are read on
 each pass but are not published again. Read views apply that stamp to
-successful facts and advance a request's Recent/Older age with the read clock.
+successful facts and advance a request's Recent/Older age and the floor's
+deadline clock. Unread and presence ages still count forward from their last
+actual AMQ measurement, rather than being reset by a completed-pass stamp.
 A missing or mismatched stamp leaves the publication time visible as stale.
 Source read failures retain the last successful observation. Configured stops
 and near-limit usage accounts still revalidate their live state. A changed

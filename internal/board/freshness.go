@@ -18,10 +18,20 @@ func FreshnessWindow(cfg Config) time.Duration {
 // read-only views instead expose the same verdict and continue as history.
 // Sources are never read or retried here.
 func CheckFreshness(s Snapshot, cfg Config, now time.Time) error {
-	if s.PublishedAt.IsZero() {
+	return checkFreshnessAt(s.PublishedAt, cfg, now)
+}
+
+// CheckFreshnessAt applies the generation-bound completed-pass stamp to the
+// same publication guard. A missing or foreign stamp proves nothing new.
+func CheckFreshnessAt(s Snapshot, cfg Config, now time.Time, fresh Freshness) error {
+	return checkFreshnessAt(s.SourceObservedAt(fresh), cfg, now)
+}
+
+func checkFreshnessAt(published time.Time, cfg Config, now time.Time) error {
+	if published.IsZero() {
 		return fmt.Errorf("the board has no published snapshot; run amq-board sync --init")
 	}
-	if elapsed := now.Sub(s.PublishedAt); elapsed > FreshnessWindow(cfg) {
+	if elapsed := now.Sub(published); elapsed > FreshnessWindow(cfg) {
 		return fmt.Errorf("the board snapshot is %s old; run amq-board sync first", age(elapsed))
 	}
 	return nil

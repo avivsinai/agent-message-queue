@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"sort"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // Facts are what sources said, not what a pass did. The digest excludes a
@@ -129,6 +131,7 @@ func usageFacts(view *UsageView) *UsageView {
 	for i := range out.Accounts {
 		a := &out.Accounts[i]
 		a.Other = usageRowsFacts(a.Other)
+		a.Limits = append([]usage.Limit(nil), a.Limits...)
 		for i := range a.Limits {
 			// App-server limit samples use a periodic observation
 			// clock. Reached/balance events from native records carry

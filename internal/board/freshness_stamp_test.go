@@ -73,6 +73,9 @@ func TestNotifyUnchangedPublicationUsesCurrentClock(t *testing.T) {
 	}
 	plan.Published = &state
 	plan.Now = func() time.Time { return start.Add(31 * time.Minute) }
+	if err := store.WriteFreshness(state, plan.Now()); err != nil {
+		t.Fatal(err)
+	}
 	report := Notify(context.Background(), plan)
 	if report.Err != nil {
 		t.Fatal(report.Err)
