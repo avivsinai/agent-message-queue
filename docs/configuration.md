@@ -247,3 +247,75 @@ copy that AMQ never replaces; it is removed only when no process of this user
 runs it. If the store cannot be used, the process reports it once and runs
 from the installed image. `amq doctor --ops` and `amq wake check` count a wake
 that runs a store copy of the current binary as current.
+
+## Wake settings files
+
+The agent settings file is `<root>/agents/<handle>/.wake.settings`, and the
+machine file is `~/.amq/wake.settings`. Both contain canonical JSON:
+
+```json
+{"schema":1,"settings":{"hold_normal":"5m0s","hold_low":"30m0s"}}
+```
+
+An absent key has its default. Durations are Go duration strings. The agent
+file must belong to the current user and have mode 0600. The machine file and
+its home follow [the per-user trust rules](#the-per-user-home). A wake refuses
+an unknown key, newer schema, invalid value, or unsafe file. A refused agent
+file never changes running settings. Use [amq wake config](cli.md#amq-wake-config)
+instead of editing either file by hand. Keep mode 0600 after a hand edit.
+
+Identity and transport belong to a wake for its process lifetime: `--me`,
+`--root`, `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
+`--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. After
+[inspecting the wake](wake-operations.md#inspect-before-mutation), restart it
+from its owning terminal or supervisor to change these values. The
+`hook_doorbell` key enables the [hook doorbell](wake-operations.md#hook-doorbell).
+
+`held_notice` defaults to true. False stops new desktop notices for
+[dialog-held doorbells](wake-operations.md#dialog-guard-claude-code) at the
+next held attempt. The terminal attention floor stays. `self_upgrade` defaults
+to true. False stops new candidates at the next 30-second maintenance tick. An
+already published replacement finishes. True cannot enable a wake started with
+`--no-self-upgrade` or `AMQ_WAKE_NO_SELF_UPGRADE=1`. Restart that wake.
+Schema-2 `wake check` reports the decision under `self_upgrade`.
+
+A fresh `amq wake` with explicit policy flags writes those keys, including a
+value equal to the default. A self-upgrade or `amq wake restart` ignores these
+argv flags when the file exists. When the file is absent, resume seeds it once
+from argv. Resume never exits because of the file. Repair, `coop exec`, and
+keepalive pass no policy flags and start fresh on the stored file. A start that
+loses the lock or adopts a live wake writes nothing. A fresh start with explicit
+flags refuses an invalid or unwritable file. Without those flags it runs with
+defaults, logs the error, and records `refused`. A self-upgrade or restart stays
+refused for its generation while preflight refuses the file. Fix the file, then
+request `amq wake restart`.
+
+Each key resolves independently: the agent file, the machine file, then the
+built-in default. An agent value, including one equal to the default, pins its
+key against the machine layer. Every running wake checks both files at each
+inbox scan and every 2 seconds. A hold change is rescanned then. Other keys
+apply at their next use. An armed debounce timer keeps its duration. The new
+debounce applies at the next inbox event.
+
+A refused machine file never blocks start or upgrade. A running wake keeps its
+last good machine settings and reports `refused` once. `amq wake config` shows
+values without that layer. Start and resume skip the layer because start has
+no last good value. A self-upgrade can therefore change effective settings.
+Resume preflight does not read the machine file. If the machine layer is valid
+alone but the merge with the agent file is invalid, that wake skips the machine
+layer and the applied record names the merge error. Interrupt-key dependencies
+can cause this.
+
+The CLI owns edit commands, wait flags, and exit codes in
+[amq wake config](cli.md#amq-wake-config). Machine edits take an exclusive
+lock. The machine file must be valid on its own over the built-in defaults.
+With `--machine` and no `--me`, the command opens no mailbox and creates a
+missing `~/.amq` with mode 0700. Each displayed setting names its
+source as `default`, `machine`, or `file`, where `file` is the agent file.
+The `machine_file` block reports path, status, and error beside the agent
+`file` block. Refused-file rows show defaults, not the running wake's last
+applied settings. `unreported` means an older image, failed status write, or
+a resume that is still storing command-line settings. Restart the wake, or
+wait if it just resumed. Show and set never create the agent directory. A
+missing mailbox exits 3. The wake records state in `.wake.settings.applied`,
+not a message-consumption receipt.
