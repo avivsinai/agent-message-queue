@@ -120,7 +120,7 @@ func renderClarityPageBetween(t *testing.T, maximum, answerAge, readAge time.Dur
 	answer.Body = "Take the second option"
 	state := requestSnapshot(question, answer)
 	state.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "s-24", OpenCount: 1, OldestAgeSeconds: maximum.Seconds()}}
-	state.AnswerReceipts = map[string]AnswerReceipt{"/base#ask": {Asker: "lead", ReadAt: requestNow.Add(-readAge)}}
+	state.AnswerReceipts = map[string]AnswerReceipt{"/base#answer": {Asker: "lead", ReadAt: requestNow.Add(-readAge)}}
 	cfg := DefaultConfig()
 	cfg.ObligationMaxAge = "336h"
 	m := state.Project(cfg, requestNow, "test")
