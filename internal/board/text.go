@@ -13,6 +13,16 @@ import (
 	"unicode/utf8"
 )
 
+// itemUnconfirmedNote is an unconfirmed prompt item's meta note: the
+// marker's age is not proof the prompt closed, and the item says so
+// wherever its age shows.
+func itemUnconfirmedNote(it OwnerItem) string {
+	if it.Kind == "prompt" && !it.Blocking {
+		return " · not confirmed"
+	}
+	return ""
+}
+
 func kindWord(kind string, ruling bool) string {
 	if ruling {
 		return "ruling"
@@ -103,10 +113,9 @@ func needsYou(m Model) ownerAttention {
 			line += " · task " + clean(it.ID)
 		case it.From != "":
 			line += " · from " + clean(it.From)
-
 		}
 		if !it.Since.IsZero() {
-			line += " · " + age(time.Since(it.Since))
+			line += " · " + age(time.Since(it.Since)) + itemUnconfirmedNote(it)
 		}
 		if it.ReplyBy != nil {
 			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
@@ -158,7 +167,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			line += " · from " + clean(it.From)
 		}
 		if !it.Since.IsZero() {
-			line += " · " + age(now.Sub(it.Since))
+			line += " · " + age(now.Sub(it.Since)) + itemUnconfirmedNote(it)
 		}
 		if it.ReplyBy != nil {
 			line += " · reply by " + it.ReplyBy.UTC().Format(time.RFC3339)
@@ -392,7 +401,7 @@ func WriteText(w io.Writer, m Model) error {
 			for _, card := range shown {
 				who := "no owner"
 				if len(card.Owners) > 0 {
-					who = "owner " + ownerLabel(card.Owners[0], live)
+					who = "owner " + personWords(card.Owners[0])
 				}
 				since := "age unknown"
 				if !card.Reason.Since.IsZero() {
@@ -512,6 +521,12 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 				flags += "◆ Needs you · "
 			}
 			fmt.Fprintf(b, "    %s%s\n", flags, clean(strings.Join(parts, " · ")))
+			for _, line := range c.Facts {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
+			if line := partOfWords(c); line != "" {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}
@@ -609,7 +624,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	fmt.Fprintf(b, "    %s %s%s\n", clean(c.Reason.Text), since, checked)
 	var who []string
 	for _, o := range c.Owners {
-		who = append(who, "owner "+ownerLabel(o, live))
+		who = append(who, "owner "+personWords(o))
 	}
 	if len(c.Owners) == 0 {
 		who = append(who, "no owner")
@@ -841,12 +856,29 @@ func tokenLabel(t Token) string {
 	return label + " (" + strings.Join(notes, ", ") + ")"
 }
 
+// personWords is the one name for a person on a card face (bead
+// the words the source recorded
+// for a push ("your account", "contributor") stand; the owner words "you"
+// and "not mapped:" never name who pushed a pull request.
+func personWords(o Owner) string {
+	if o.Kind == OwnerContributor {
+		return "contributor"
+	}
+	switch o.Display {
+	case "your account", "contributor":
+		return o.Display
+	}
+	return ownerLabel(o, nil)
+}
+
 func ownerLabel(o Owner, live map[[2]string]string) string {
 	switch o.Kind {
 	case OwnerHuman:
 		return "you"
 	case OwnerNone:
 		return "nobody"
+	case OwnerContributor:
+		return "contributor"
 	case OwnerUnmapped:
 		return "not mapped: " + o.Display
 	}

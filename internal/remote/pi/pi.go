@@ -1359,6 +1359,17 @@ func LiveBridge(root, handle string, now time.Time) (pid int, sessionID string, 
 	return live.pid, sessionID, live.activity, true
 }
 
+// LiveSessionFile reads the absolute session_file path published by the live pi
+// bridge of handle under root, or "" when no live bridge publishes a path
+// within MaxSessionFileBytes.
+func LiveSessionFile(root, handle string, now time.Time) string {
+	live := liveBridgeForHandle(root, handle, now)
+	if !live.live || !filepath.IsAbs(live.sessionFile) || len(live.sessionFile) > MaxSessionFileBytes {
+		return ""
+	}
+	return live.sessionFile
+}
+
 // LiveSessionReport reads the session and publication time from one heartbeat.
 func LiveSessionReport(root, handle string, now time.Time) harness.PiSessionReport {
 	live := liveBridgeForHandle(root, handle, now)

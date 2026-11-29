@@ -27,11 +27,19 @@ type Config struct {
 	// "Decided without you" list, from its recorded creation time. Zero
 	// selects the default.
 	DecidedWindow time.Duration
+	// DialogWait is how long an open prompt marker must wait before the
+	// floor problem and the blocking Inbox row appear.
+	DialogWait time.Duration
 }
+
+// DialogWaitDefault is how long an open prompt marker must wait before the
+// floor problem and the blocking Inbox row appear; Config.DialogWait
+// overrides it and floor.go reads the config value.
+const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DecidedWindow: 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
 }
 
 // NamedResult is one source's read, in source order.
@@ -168,9 +176,12 @@ type Card struct {
 	Requester        *Owner            `json:"requester,omitempty"`
 	Marks            []string          `json:"marks"`
 	Related          []Token           `json:"related"`
-	Actions          []Action          `json:"actions"`
-	Items            []Item            `json:"items"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	// Contested names the same-work targets a second bead claims too: the
+	// join is refused and the card says so in words (design 4.3).
+	Contested []Ref     `json:"contested,omitempty"`
+	Actions   []Action  `json:"actions"`
+	Items     []Item    `json:"items"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Stage, StageSince, Flags and CI are the card's Flow facts; see flow.go.
 	Stage      Stage     `json:"stage,omitempty"`
 	StageSince time.Time `json:"stage_since,omitzero"`
@@ -179,10 +190,28 @@ type Card struct {
 	OpenedAt time.Time `json:"opened_at,omitzero"`
 	Flags    []Flag    `json:"flags,omitempty"`
 	CI       CI        `json:"ci,omitempty"`
-	stale    bool
+	// Facts are the card's per-member fact lines, one per forge member in
+	// Link order: "PR #1664 ● CI
+	// green", "Issue #1660". The tracker item IS the card and speaks in
+	// its own title; only its forge members speak here.
+	Facts []string `json:"facts,omitempty"`
+	// Epic is the card's parent epic when its bead carries one (bead
+	// an epic is not a card; the child
+	// says "Part of: <title> (<d> of <t> done)".
+	Epic  *EpicRef `json:"epic,omitempty"`
+	stale bool
 	// current is set for a task that is not cancelled and still reported,
 	// so recent finished work can reach Flow from History.
 	current bool
+}
+
+// EpicRef names one epic: its bead id, title, and how many of its child
+// beads in the snapshot are done.
+type EpicRef struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Done  int    `json:"done"`
+	Of    int    `json:"of"`
 }
 
 // RosterSession is one session's agents. Quiet agents are folded.
@@ -364,6 +393,7 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 		WaitsOn:          placing.WaitsOn,
 		Items:            g.items,
 		Related:          g.tokens(in.Known, threadSize),
+		Contested:        g.contested,
 		Marks:            []string{},
 		Actions:          []Action{},
 	}
@@ -416,6 +446,8 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 	if len(c.Owners) > 1 {
 		c.Marks = append(c.Marks, "owners disagree")
 	}
+	// A tracker assignee the roster cannot resolve is worth a mark; a forge
+	// author no identity maps is a contributor, a person on every face.
 	for _, it := range g.items {
 		if it.Owner.Kind == OwnerUnmapped {
 			c.Marks = append(c.Marks, "assignee not mapped: "+it.Owner.Display)
@@ -598,7 +630,7 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 					}
 				}
 			}
-			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle {
+			if notifierLive || recentPresence || e.UnreadCount > 0 || e.DLQCount > 0 || e.CountError != "" || a.Obligations > 0 || !e.ValidHandle || dialogHoldsSeat(e.Dialog) {
 				rs.Agents = append(rs.Agents, a)
 			} else {
 				rs.Quiet = append(rs.Quiet, a)

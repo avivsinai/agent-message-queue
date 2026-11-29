@@ -74,7 +74,7 @@ func TestSnapshotAgingReachesTextJSONPaneAndHTML(t *testing.T) {
 	if err := WriteText(&text, m); err != nil {
 		t.Fatal(err)
 	}
-	wanted := "STALE: published 40h ago (2026-11-23T20:00:00Z). Every number below is from then. Run amq-board sync."
+	wanted := "STALE: published 40 h ago (2026-11-23T20:00:00Z). Every number below is from then. Run amq-board sync."
 	if first, _, _ := strings.Cut(text.String(), "\n"); first != wanted {
 		t.Fatalf("text face first line: %q", first)
 	}

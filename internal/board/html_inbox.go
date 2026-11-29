@@ -67,6 +67,9 @@ type pageInboxItem struct {
 	// Door carries the one-way-door mark: the page prints "One-way door"
 	// beside the title, because the go the owner chooses cannot be undone.
 	Door string
+	// Unconfirmed marks an unconfirmed prompt item: its age is not proof
+	// the prompt closed, and the meta line says "not confirmed".
+	Unconfirmed bool
 	// Link is the URL the owner acts through (a pull request's web page);
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
@@ -212,6 +215,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if !it.Since.IsZero() {
 		pi.Age, pi.AgeAt = age(now.Sub(it.Since))+" ago", it.Since.Format(time.RFC3339)
 	}
+	pi.Unconfirmed = it.Kind == "prompt" && !it.Blocking
 	if it.ReplyBy != nil {
 		pi.ReplyBy, pi.ReplyByAt = it.ReplyBy.Local().Format("Jan 2, 15:04 MST"), it.ReplyBy.Format(time.RFC3339)
 		pi.Overdue = it.ReplyBy.Before(now)

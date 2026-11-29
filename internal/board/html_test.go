@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // Design 9.1 and slice 6 (finding 15): source text reaches the page only
@@ -411,6 +412,62 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	}
 	if !strings.Contains(html, "Commands are copied, never run by this page.") {
 		t.Error("the static footer does not say the page only copies")
+	}
+}
+
+// Builder rule for the prompt wait: one page render executes the template
+// with an open-prompt item, an unconfirmed item and a Floor seat in the
+// Waits-on-a-prompt state, so the row's markup and the state word are
+// exercised together, not by eye.
+func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	open := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "stuck", ValidHandle: true, Counted: true, Harness: harness.Claude,
+		Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"},
+	}}
+	unconfirmed := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s2", Handle: "dim", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	station := Station{
+		Session: "s1", Handle: "stuck", Harness: harness.Claude, Counted: true,
+		State: StationDialog, StateWhy: "its terminal shows a prompt (Bash), opened 10 min ago",
+		Dialog: &SeatDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute), What: "Bash"},
+		Wake:   StationWake{Live: true, Mode: "doorbell"},
+	}
+	// The may wait is its own plate: a neutral state with the may words.
+	mayStation := Station{
+		Session: "s2", Handle: "dim", Harness: harness.Pi, Counted: true,
+		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4 h ago, not confirmed",
+		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
+		Wake:   StationWake{Live: true},
+	}
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "s1", Agents: []RosterAgent{open}},
+		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
+	}, Stations: []Station{station, mayStation}}
+	buildInbox(&m, nil, map[string]string{}, map[string]bool{}, DefaultConfig(), now, decidedWindow(DefaultConfig()))
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	for _, want := range []string{
+		`aria-label="Inbox, 2 waiting"`,
+		"2 items wait on you, 1 blocks work.",
+		"stuck waits on a prompt",
+		"may still show a prompt (ui_prompt)",
+		"amq wake check --me stuck --session s1 --json",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("Inbox view lacks %q", want)
+		}
+	}
+	if !strings.Contains(html, "Waits on a prompt") || !strings.Contains(html, "opened 10 min ago") {
+		t.Errorf("Floor view lacks the waits-on-a-prompt state and its why")
+	}
+	if !strings.Contains(html, "May wait on a prompt") || !strings.Contains(html, "◇") {
+		t.Errorf("Floor view lacks the may-wait state and its glyph")
 	}
 }
 
