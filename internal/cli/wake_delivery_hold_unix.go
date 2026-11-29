@@ -109,7 +109,7 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	dec := decidePiBridge(facts)
 	held := false
 	switch dec.action {
-	case piBridgeActionUncertainHold:
+	case piBridgeActionUncertainHold, piBridgeActionRetryBusy:
 		held = true
 	case piBridgeActionWithdrawAsk:
 		held = facts.ProcessStatus == piBridgeProcessAlive
@@ -133,6 +133,11 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 		Cause:     wakePiBridgeUncertainCause,
 		Release:   "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
 		Remedy:    "Run in that seat: amq drain --me " + handle + " --for-turn",
+	}
+	if dec.branch == "bridge_busy" {
+		h.Event = "bridge_busy"
+		h.Cause = wakePiBridgeLegacyBusyReason
+		h.Release = "After Pi finishes its current turn, the wake retries the bridge."
 	}
 	if !since.IsZero() && !since.After(now.Add(wakeDialogRecheck)) {
 		age := max(int64(now.Sub(since).Seconds()), 0)

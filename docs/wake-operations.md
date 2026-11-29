@@ -971,13 +971,17 @@ A seat whose mailbox holds a live pi bridge (`extensions/pi-bridge/bridge.livene
 revision 9) is never typed into, whatever `--harness` the wake runs with: the
 bridge is its doorbell. One process-liveness predicate decides whether the
 bridge's named process is running: a bridge record whose process has exited is
-history (non-pi harnesses type normally). Idle or busy, a live bridge claims the
+history (non-pi harnesses type normally). An ownerless wake asks the bridge
+serving its mailbox. A wake with a recorded owner verifies that process's
+identity before asking. Idle or busy, a revision-9 bridge claims the
 doorbell for its generation and queues it through pi's `followUp` API (at most
 one queued doorbell per generation), leaving the terminal editor empty; a
 verified live heartbeat with a newer generation supersedes an older unstarted
-claim immediately. When bridge state is uncertain while the pi process is alive
-(stale, absent, or unreadable heartbeat, missing or mismatched owner proof,
-withdrawn ask, or busy refusal from an older bridge), the wake holds input with
+claim immediately. Older bridges can refuse an ask while busy. The wake
+shows the busy hold in `amq wake check` and retries the bridge until pi finishes
+its turn. When bridge state is uncertain while the pi process is alive
+(stale, absent, or unreadable heartbeat, failed proof of a recorded owner,
+or withdrawn ask), the wake holds input with
 zero terminal writes and shares the exact same on-disk decision with
 delivery-hold inspection (`amq wake check`, senders past ten minutes, and
 held-doorbell desktop notices) with cause `the pi bridge does not answer; mail

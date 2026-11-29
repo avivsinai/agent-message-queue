@@ -355,11 +355,12 @@ func TestHgwzDecisionProcessAlivePredicateAndShutdownBound(t *testing.T) {
 		wantBranch string
 	}{
 		{
-			name: "missing owner proof with live bridge holds",
+			name: "owner record with failed proof holds",
 			facts: piBridgeFacts{
+				OwnerBound:    true,
 				Liveness:      liveRec,
 				ProcessStatus: piBridgeProcessAlive,
-				OwnerProofErr: errors.New("no wake owner"),
+				OwnerProofErr: errors.New("owner start identity unavailable"),
 			},
 			wantAction: piBridgeActionUncertainHold,
 			wantBranch: "owner_proof_failed",
@@ -370,7 +371,6 @@ func TestHgwzDecisionProcessAlivePredicateAndShutdownBound(t *testing.T) {
 				Liveness:      liveRec,
 				CohortAsk:     &piBridgeAskSnapshot{AttemptID: "doorbell-a", Req: wakePiBridgeRequest{PID: 4242, Generation: "g1"}, Decision: "withdrawn", DecisionExists: true},
 				ProcessStatus: piBridgeProcessAlive,
-				OwnerProofErr: errors.New("no wake owner"),
 				RunningTurn:   true,
 			},
 			wantAction: piBridgeActionUncertainHold,
@@ -553,12 +553,13 @@ func TestHgwzDecisionNewerGenerationSupersedesClaim(t *testing.T) {
 		{
 			name: "unverified newer generation does not supersede claim",
 			facts: piBridgeFacts{
+				OwnerBound:    true,
 				Liveness:      wakePiBridgeLiveness{PID: 4242, Generation: "gen-2", Surface: "tui", Doorbell: true, State: piBridgeLivenessLive},
 				CohortAsk:     claim,
 				ProcessStatus: piBridgeProcessAlive,
 				OwnerProofErr: errors.New("owner mismatch"),
 			},
-			wantAction: piBridgeActionPresentClaim,
+			wantAction: piBridgeActionUncertainHold,
 		},
 		{
 			name: "verified replacement pid supersedes claim at once",
@@ -577,6 +578,17 @@ func TestHgwzDecisionNewerGenerationSupersedesClaim(t *testing.T) {
 				t.Fatalf("decidePiBridge = %v, want %v", got.action, tc.wantAction)
 			}
 		})
+	}
+}
+
+// hgwz review finding: an ownerless wake held mail even though a live
+// bridge served its mailbox.
+func TestHgwzOwnerlessWakeAsksItsMailboxBridge(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
+	facts := readPiBridgeFacts(h.root, h.cfg.me, false, "", nil, nil, nil, h.now)
+	if got := decidePiBridge(facts); got.action != piBridgeActionPublishAsk || got.branch != "bridge_by_mailbox" {
+		t.Fatalf("ownerless live bridge = %+v, want publication by mailbox", got)
 	}
 }
 
@@ -612,7 +624,8 @@ func TestHgwzHeartbeatOwnsProcessIdentity(t *testing.T) {
 				token = []string{tc.token}
 			}
 			writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "new-generation", 9, true, h.now, token...)
-			facts := readPiBridgeFacts(h.root, h.cfg.me, true, wakePiBridgeAttemptPrefix(ids), nil, nil, nil, h.now)
+			owner := &wakeOwner{PID: 4243}
+			facts := readPiBridgeFacts(h.root, h.cfg.me, true, wakePiBridgeAttemptPrefix(ids), nil, owner, nil, h.now)
 			if got := decidePiBridge(facts); got.action != tc.want {
 				t.Fatalf("terminal decision = %+v, want action %d", got, tc.want)
 			}

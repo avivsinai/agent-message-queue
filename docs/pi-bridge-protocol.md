@@ -299,8 +299,8 @@ separate from `bridge_revision`, which names the request rules. `gate: true`
 a granted task's tool calls; it is absent when the extension cannot (see
 [Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell:
 true` (revision 7) says that the extension serves the wake doorbell exchange
-(below); the wake still checks `surface`, the owner process and the
-generation itself before it asks. `session_file` (revision 8, optional) is the
+(below). The wake checks the surface and the live bridge process before it asks
+the recorded generation. `session_file` (revision 8, optional) is the
 absolute path pi's session manager reports for the current session's `.jsonl`
 file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
@@ -616,14 +616,16 @@ runs with.
   a synchronous `sendMessage` throw, on session shutdown or displacement, or
   when pi aborts or settles idle with no pending messages without starting the
   queued doorbell (publishing `accepted: false`).
+- **Mailbox and owner.** An ownerless wake asks the live bridge serving its
+  root and handle and logs `branch=bridge_by_mailbox`. A wake with a recorded
+  owner verifies that process's identity before asking the bridge.
 - **Uncertain bridge holds, never types.** One predicate checks whether the
   process named by `bridge.liveness` (or, after `bridge.liveness` disappears,
   the last ask's copy of that identity in `doorbell/<attempt>.json`) is still
   running. A present token must match the process at that pid. A record whose process has
   exited is history (non-pi seats type normally). While the named process is
-  alive, uncertain bridge state — stale, absent, or unreadable `bridge.liveness`,
-  missing or mismatched owner proof, a withdrawn ask, or a busy refusal from an
-  older bridge (revision 7 or 8) — holds input with zero terminal writes. Both
+  alive, a stale, absent, or unreadable `bridge.liveness`, failed proof of a
+  recorded owner, or a withdrawn ask holds input with zero terminal writes. Both
   the wake's delivery decision and the shared hold inspection call the same
   decision function over on-disk `bridge.liveness`, `doorbell/*`, `inbox/new/`,
   and `.wake.lock`, exposing every held state in `amq wake check`, to senders
@@ -645,8 +647,8 @@ runs with.
 - **Backward compatibility.** A revision-9 bridge keeps the revision-7/8 busy
   refusal for an older wake whose `doorbell/<attempt>.json` omits
   `bridge_revision` 9. A revision-9 wake talking to an older bridge (revision 7
-  or 8) keeps the older exchange except that busy refusals hold instead of
-  falling back to terminal typing.
+  or 8) holds on a busy refusal and retries the bridge until pi finishes
+  its turn. `amq wake check` shows the busy hold.
 - **Terminal path and bypass audit.** The wake falls back to terminal typing
   only when no bridge is loaded (`bridge.liveness` absent with no live process
   in `doorbell/`), after a clean bridge shutdown passes its reload wait
@@ -656,8 +658,8 @@ runs with.
   reason (`branch`, `heartbeat_age`, `owner_proof`) in
   the attempt ledger's `detail`.
 
-The wake side is one ask per wake tick: each ask re-proves the owner and
-the bridge generation, re-reads the mail, and publishes one new attempt
+The wake side is one ask per wake tick. Each ask verifies the bridge
+generation and any recorded owner, re-reads the mail, and publishes one new attempt
 with a fresh decision deadline. The attempt ledger gets a row for each bridge
 presentation, bridge acceptance/failure result, or terminal write. A
 claim presents the cohort (the cadence and caps advance, the submit-only
