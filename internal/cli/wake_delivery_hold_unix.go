@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
@@ -18,10 +19,16 @@ import (
 )
 
 // inspectWakeHolds reads the same versioned entries and closure evidence as
-// the wake. No file is retired by an inspection.
+// the wake, plus any active pi-bridge uncertain hold derived from existing
+// on-disk bridge state (bridge.liveness, doorbell/*, inbox/new, .wake.lock).
+// No file is written or retired by an inspection.
 func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wakeHoldInspection {
 	var out wakeHoldInspection
-	if _, err := os.Lstat(filepath.Join(fsq.AgentBase(root, handle), wakeDialogFileName)); errors.Is(err, os.ErrNotExist) {
+	base := fsq.AgentBase(root, handle)
+	_, dialogErr := os.Lstat(filepath.Join(base, wakeDialogFileName))
+	hasDialog := !errors.Is(dialogErr, os.ErrNotExist)
+	hasBridge := hasPiBridgeOnDisk(base)
+	if !hasDialog && !hasBridge {
 		return out
 	}
 	dir, err := openExistingWakeAgentDir(root, handle)
@@ -35,36 +42,133 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 		settings, _ := coopWaitSettings(root, handle, wakeSettingsLayers{})
 		typed = !settings.attended
 	}
-	entries, err := readWakeDialogEntriesInDir(dir)
-	if err != nil {
-		entries = []wakeDialogEntry{{readErr: err}}
-	}
-	if len(entries) == 0 {
-		return out
-	}
-	name := ""
-	for _, entry := range entries {
-		if entry.readErr != nil || wakeDialogMarkerHarness(entry.raw) == "" {
-			if identity, err := agentidentity.Read(root, handle); err == nil {
-				name = identity.Harness
+	if hasDialog {
+		entries, err := readWakeDialogEntriesInDir(dir)
+		if err != nil {
+			entries = []wakeDialogEntry{{readErr: err}}
+		}
+		if len(entries) > 0 {
+			name := ""
+			for _, entry := range entries {
+				if entry.readErr != nil || wakeDialogMarkerHarness(entry.raw) == "" {
+					if identity, err := agentidentity.Read(root, handle); err == nil {
+						name = identity.Harness
+					}
+					break
+				}
 			}
-			break
+			out = inspectWakeDialogEntries(entries, name, root, handle, now, view)
+			if !typed {
+				out.delivery = nil
+			} else if out.delivery != nil && seat.channel == wakeChannelHook {
+				out.delivery.Transport = "typed_fallback"
+			}
+			if view == recipientHoldView && out.delivery != nil && out.delivery.Harness == harness.Claude && !coopWaitRuns(root, handle) {
+				out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Read the mail now: amq drain --me " + handle + " --for-turn."
+				if out.delivery.Event == "PermissionRequest" && (seat.mode == wakeInjectModeRaw || seat.mode == wakeInjectModePaste) && !seat.attended && seat.channel == wakeChannelTyped && terminalSupportsHeldHook(entries) {
+					out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Arm the terminal waiter with amq wake config --me " + handle + " --hook-doorbell=true and end a turn in that session."
+				}
+			}
 		}
 	}
-	out = inspectWakeDialogEntries(entries, name, root, handle, now, view)
-	if !typed {
-		out.delivery = nil
-	} else if out.delivery != nil && seat.channel == wakeChannelHook {
-		out.delivery.Transport = "typed_fallback"
-	}
-	if view == recipientHoldView && out.delivery != nil && out.delivery.Harness == harness.Claude && !coopWaitRuns(root, handle) {
-		out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Read the mail now: amq drain --me " + handle + " --for-turn."
-		if out.delivery.Event == "PermissionRequest" && (seat.mode == wakeInjectModeRaw || seat.mode == wakeInjectModePaste) && !seat.attended && seat.channel == wakeChannelTyped && terminalSupportsHeldHook(entries) {
-			out.delivery.HookDelivery = "The held doorbell cannot be delivered without typing. Arm the terminal waiter with amq wake config --me " + handle + " --hook-doorbell=true and end a turn in that session."
+	if hasBridge && typed {
+		if ph := inspectWakePiBridgeHold(root, handle, now); ph != nil {
+			if out.delivery == nil || (ph.AgeSeconds != nil && (out.delivery.AgeSeconds == nil || *ph.AgeSeconds > *out.delivery.AgeSeconds)) {
+				out.delivery = ph
+			}
 		}
 	}
 	out.startupWarning = !seat.live
 	return out
+}
+
+// hasPiBridgeOnDisk reports whether any on-disk pi-bridge evidence exists
+// (either bridge.liveness or a doorbell directory with asks).
+func hasPiBridgeOnDisk(agentBase string) bool {
+	piDir := filepath.Join(agentBase, "extensions", "pi-bridge")
+	if _, err := os.Lstat(filepath.Join(piDir, "bridge.liveness")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(piDir, "doorbell")); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return false
+}
+
+// inspectWakePiBridgeHold derives an active pi-bridge hold by calling the same
+// readPiBridgeFacts + decidePiBridge function the wake uses over the same
+// on-disk facts (R10): inbox/new, bridge.liveness, doorbell/*, and .wake.lock.
+func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHold {
+	mailSince, hasMail := oldestUnreadInboxTime(root, handle)
+	if !hasMail {
+		return nil
+	}
+	lock := inspectWakeLock(canonicalWakeRoot(root), handle)
+	owner := lock.Lock.Owner
+	facts := readPiBridgeFacts(root, handle, isPiIdentitySeat(root, handle), "", nil, owner, nil, now)
+	dec := decidePiBridge(facts)
+	held := false
+	switch dec.action {
+	case piBridgeActionUncertainHold, piBridgeActionRetryBusy:
+		held = true
+	case piBridgeActionWithdrawAsk:
+		held = facts.ProcessStatus == piBridgeProcessAlive
+	case piBridgeActionRetireLostClaim:
+		held = facts.ProcessStatus == piBridgeProcessAlive
+	}
+	if !held {
+		return nil
+	}
+	since := mailSince
+	if facts.CohortAsk != nil && !facts.CohortAsk.ModTime.IsZero() && (since.IsZero() || facts.CohortAsk.ModTime.Before(since)) {
+		since = facts.CohortAsk.ModTime
+	}
+	h := wakeDeliveryHold{
+		Transport: "pi_bridge",
+		Harness:   harness.Pi,
+		Event:     "bridge_uncertain",
+		Kind:      "pi_bridge",
+		Source:    "bridge",
+		Certainty: "open",
+		Cause:     wakePiBridgeUncertainCause,
+		Release:   "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
+		Remedy:    "Run in that seat: amq drain --me " + handle + " --for-turn",
+	}
+	if dec.branch == "bridge_busy" {
+		h.Event = "bridge_busy"
+		h.Cause = wakePiBridgeLegacyBusyReason
+		h.Release = "After Pi finishes its current turn, the wake retries the bridge."
+	}
+	if !since.IsZero() && !since.After(now.Add(wakeDialogRecheck)) {
+		age := max(int64(now.Sub(since).Seconds()), 0)
+		h.AgeSeconds = &age
+		h.OpenedAt = since.UTC().Format(time.RFC3339Nano)
+	}
+	return &h
+}
+
+func oldestUnreadInboxTime(root, handle string) (time.Time, bool) {
+	newDir := filepath.Join(fsq.AgentInboxNew(root, handle))
+	entries, err := os.ReadDir(newDir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var oldest time.Time
+	found := false
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if !found || info.ModTime().Before(oldest) {
+			oldest = info.ModTime()
+			found = true
+		}
+	}
+	return oldest, found
 }
 
 // A handle and a version alone do not establish that a prompt belongs to a

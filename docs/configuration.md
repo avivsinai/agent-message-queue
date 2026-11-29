@@ -150,99 +150,73 @@ keeps its credential in the user scope, in
 
 ## Launch trust state
 
-Launch trust state lives in `~/.amq/state/launch`. The legacy platform state
-directory (`<legacy>` below) is `$XDG_STATE_HOME/amq`, else the user config
-directory on macOS and Windows, else `~/.local/state/amq`.
+Launch trust lives in `~/.amq/state/launch`, keyed by the canonical path and
+file ID of the project and session root. While the legacy platform directory
+`<legacy>/launch` exists, it is authoritative and `~/.amq/state/launch` is
+inert, so old and new binaries share one record set. `<legacy>` is
+`$XDG_STATE_HOME/amq`, else the user configuration directory on macOS and
+Windows, else `~/.local/state/amq`. `XDG_STATE_HOME` does not move `~/.amq`.
 
-- A trust record is keyed by the canonical path and file ID of the project
-  and session root, not by the device number that a reboot reassigns. Records
-  that an older AMQ keyed by device number are neither read nor deleted, so
-  the first launch after that upgrade asks for trust once.
-- When `<legacy>/launch` exists, launch trust stays in the legacy directory,
-  so every `amq` binary reads and writes the same trust records.
-- `XDG_STATE_HOME` only locates the legacy directory. It does not move
-  `~/.amq/state`.
-- `amq doctor --migrate-home` moves `<legacy>/launch` to
-  `~/.amq/state/launch` in one rename, so launches keep their trust. Use
-  `--dry-run` to see the move first. First upgrade or remove every `amq`
-  below the migration version floor (`migrateHomeVersionFloor` in
-  `internal/cli/doctor_migrate_home.go`): a binary below it writes
-  `<legacy>/launch` again. The command reads the version of each `amq` on
-  `PATH` without running it, and refuses (exit 6) when one is below the floor
-  or its version cannot be read. It also
-  refuses when `~/.amq/state/launch` already exists, or when the two
-  directories are on different filesystems. A refusal changes nothing.
-- The command moves the `<legacy>` that its own `XDG_STATE_HOME` selects.
-  Programs that embed the `launchapi` package cannot be checked. One built
-  below the floor asks for trust again and recreates `<legacy>/launch`.
-- Do not delete `<legacy>/launch` by hand. If `~/.amq/state/launch` also
-  exists, its older trust records become active again without a new confirm.
-- When both exist, `<legacy>/launch` is authoritative and
-  `~/.amq/state/launch` is inert. Find the binary or program below the floor
-  that wrote `<legacy>/launch`, remove
-  `~/.amq/state/launch` (the only effect is a new trust prompt for the
-  projects it holds), and run `amq doctor --migrate-home` again. Never
-  remove `<legacy>/launch`.
-- An `amq launch` that runs during the migration can recreate
-  `<legacy>/launch`. The next `--migrate-home` then refuses with
-  `both_exist`, and the safe fix is the same: remove `~/.amq/state/launch`
-  (the cost is new trust prompts for the moved projects). To avoid this,
-  run the migration while no launch runs.
+Old records keyed by device number are neither read nor deleted: a reboot can
+renumber a device, so the first new launch asks for trust once. Running
+`amq doctor --migrate-home` moves `<legacy>/launch` to `~/.amq/state/launch`
+in one rename; `--dry-run` shows the plan first. See
+[Migration safety](#migration-safety).
+
+## Migration safety
+
+`amq doctor --migrate-home` also moves the keepalive home. Check the dry run,
+stop the supervisor without uninstalling it, stop amq-remote and every
+keepalive process, and upgrade or remove every binary the dry run names:
+
+```sh
+launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-keepalive
+launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-remote
+amq doctor --migrate-home --dry-run
+amq doctor --migrate-home
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist
+```
+
+On Linux use `systemctl --user stop|start amq-remote.service`; restart a
+keepalive supervisor with no `--registry`, or with
+`--registry ~/.amq/keepalive/registry.json`. Programs embedding `launchapi`
+cannot be checked: one below the version floor recreates the legacy directory
+and triggers another trust prompt.
+
+Checks and moves are independent for launch trust and keepalive. Fix and rerun
+the part that the command's per-part JSON results report as refused; exit 6
+can accompany a completed move of the other part. Preflight blockers prevent
+that part from starting; a failure while applying a part can leave completed
+steps in place. Use that part's status and completed-step list to guide the
+rerun. Binary version checks read the file on `PATH`
+without executing it; an unreadable version refuses. Any amq-keepalive or
+amq-remote process, at any version, blocks the move, as do a loaded service,
+a held lock, a mismatched supervisor plist or symlink, a lower-floor executable
+on `PATH` or in a service or hook, or a move across filesystems. An interrupted
+move resumes on rerun; a recreated registry is removed only when it is empty
+and no process holds its lock files. If both launch directories exist, remove
+only `~/.amq/state/launch` and migrate again, accepting new trust prompts for
+the projects it holds; never delete `<legacy>/launch`. Avoid launches during
+migration because an old process can recreate that conflict.
 
 ## Keepalive home
 
-`amq-keepalive` keeps its registry, hook script, hook log, and adapter state
-in `~/.amq/keepalive`.
+`amq-keepalive` keeps its registry, hook script, hook log and adapter state in
+`~/.amq/keepalive`. The legacy `~/.amq-keepalive` remains authoritative until
+`amq doctor --migrate-home` moves it in one rename, as described in
+[Migration safety](#migration-safety). A symlink or non-directory at either
+path is refused. If both exist, every default-path command refuses until one
+is removed; a supervisor explicitly started with `--registry` keeps its own
+path.
 
-- When the legacy `~/.amq-keepalive` exists, keepalive uses it, so every
-  binary shares one registry.
-- When both `~/.amq-keepalive` and `~/.amq/keepalive` exist, every command
-  that uses the default path refuses until you remove one. Usually a binary
-  below the version floor recreated `~/.amq-keepalive`, and the error tells
-  you to remove it.
-  A supervisor started with `--registry` continues to use that path.
-- A symlink or a non-directory at either path is refused.
-- `amq doctor --migrate-home` moves `~/.amq-keepalive` to `~/.amq/keepalive`
-  in one rename. Then it changes `--registry` in the supervisor plist,
-  changes the AMQ SessionStart hooks in `$CLAUDE_CONFIG_DIR/settings.json`
-  (default `~/.claude/settings.json`) and `$CODEX_HOME/hooks.json` (default
-  `~/.codex/hooks.json`) that run the moved script, and bootstraps the
-  supervisor job again. It bootstraps the job only when it moves the home or
-  rewrites the plist; otherwise it prints the command to start it. Registered
-  agents and their wakes do not change.
-  Use `--dry-run` to see the plan and every blocker first.
-- Before you run it:
-  1. Stop the supervisor job and keep its plist:
-     `launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-keepalive`.
-     Do not run `amq-keepalive uninstall`, because it removes the plist.
-  2. Stop the amq-remote login service
-     (`launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-remote`, or
-     `systemctl --user stop amq-remote.service`), and every other
-     `amq-keepalive` or `amq-remote` process.
-  3. Upgrade or remove each binary that the dry run names.
-- After it: start the amq-remote login service again
-  (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist`,
-  or `systemctl --user start amq-remote.service`). On Linux, start your own
-  supervisor again with no `--registry`, or with
-  `--registry ~/.amq/keepalive/registry.json`.
-- The command refuses (exit 6) while any `amq-keepalive` or `amq-remote`
-  process runs, whatever its version: a running one may hold the legacy path
-  and create it again. It also refuses while the supervisor job or the
-  amq-remote login service is loaded, or while an `up` or inject lock is held.
-  It refuses when an `amq`, `amq-keepalive` or `amq-remote` below the
-  version floor can run: on `PATH`, in the plist (with the plist's `PATH`), in a hook, as a
-  wake's injector, or as the amq-remote login service. It refuses when
-  another launchd or systemd user unit names `~/.amq-keepalive`, and when the
-  supervisor plist is a symlink or differs from what
-  `amq-keepalive install-launchd` writes (the rewrite would drop the change).
-  A refusal changes nothing.
-- An interrupted run is finished by running the command again. If a process
-  created `~/.amq-keepalive` again during the move, a rerun removes it when
-  it holds only a registry with no rows and lock files that no process
-  holds: `registry.json.lock`, `registry.json.registration.lock`,
-  `registry.json.up-*.lock`, `.selfupgrade.lock` and
-  `claude-print/*/inject.lock`. Otherwise the command refuses and names what
-  it holds.
+The migration rewrites `--registry` in the supervisor plist and the
+SessionStart hooks in `$CLAUDE_CONFIG_DIR/settings.json` (default
+`~/.claude/settings.json`) and `$CODEX_HOME/hooks.json` (default
+`~/.codex/hooks.json`). An installed, stopped supervisor is bootstrapped only
+when the home moved or the plist was rewritten. Otherwise the command prints any needed manual start
+instruction. Registered seats and their wakes do not change. Follow that
+instruction and start amq-remote again after the move, without running
+`amq-keepalive uninstall` first because that removes the plist.
 
 ## Darwin wake restart stages
 

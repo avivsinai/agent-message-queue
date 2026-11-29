@@ -228,7 +228,8 @@ once, because it writes the markers; startup protection waits for the next
 launch.
 
 For a live typed doorbell, `amq wake check --me SEAT` names the oldest
-dialog hold, its cause, age, source (main session or child), what releases
+delivery hold (a `.wake.dialog` marker or an uncertain pi bridge with waiting
+mail), its cause, age, source (main session, child, or bridge), what releases
 it, and how the owner can read mail immediately. Both JSON schemas expose
 `delivery_hold`. Its `certainty` is `unconfirmed` when the guard still
 holds input but the evidence is uncertain. An unknown age omits
@@ -338,10 +339,9 @@ published (`typed`, `hook` or `none`) and `waiter_live` reports the lock.
 With no live wake, `doorbell` is absent (schema 1) or null (schema 2). A
 drain receipt records consumption.
 
-The terminal hook has been observed on macOS with Claude Code 2.1.330.
-The desktop app uses its existing wait hook on 2.1.321 and later.
-`claude -p` never runs the waiter. The terminal behavior is unverified on
-Linux, earlier terminal versions, and Codex.
+Supported releases and verification live in
+[Claude wake seams](remote-compat.md#claude-code-wake-seams). `claude -p` never
+runs the waiter.
 
 ## Input guard (macOS)
 
@@ -417,8 +417,9 @@ Labeled urgent interrupts keep their own immediate path.
 ### Native delivery
 
 The opt-in `claude-native` injector sends the fixed AMQ doorbell through the
-launched Claude process's own inbox socket. It supports fresh managed Claude
-Code 2.1.311 or later launches on macOS, without a wrapper. Its session record is
+launched Claude process's own inbox socket. It supports fresh managed launches on the releases named in
+[Claude wake seams](remote-compat.md#claude-code-wake-seams), without a wrapper.
+Its session record is
 read from the launch's Claude configuration directory ($CLAUDE_CONFIG_DIR, else
 ~/.claude). Set the participant's
 `execution.require_wake` to `true` and
@@ -458,14 +459,11 @@ Running it again keeps current entries and replaces older forms;
 the change through the settings watcher; if `/hooks` does not list the
 entries, restart the session. `amq doctor` warns when `~/.claude` exists and
 the hook is missing, runs an amq binary that is gone, or has an older form.
-The installer reads `claude --version` from the `claude` on `PATH`, with
-bounded output and a time limit, and adds `PostToolUseFailure` only for
-Claude Code 2.1.119 or later, because before 2.1.101 an unknown hook event
-made Claude Code ignore the whole settings file, and `SubagentStop` only for
-2.0.42 or later, the first version whose `SubagentStop` input names its
-`agent_id` per the Claude Code changelog. With no readable version it leaves
-those events out. Doctor counts an event as missing only when that version
-supports it.
+The installer reads the harness version with bounded output and a time limit,
+and installs only the events that release supports. The version gates and
+compatibility evidence are in [Claude wake seams](remote-compat.md#claude-code-wake-seams).
+With no readable version it leaves the optional events out. Doctor counts an
+event as missing only when that release supports it.
 
 - **Marker.** The hooks run `amq wake dialog open|close`. Claude Code can
   show several dialogs at once, the main thread's and each subagent's, so
@@ -623,7 +621,9 @@ supports it.
   dialog approves the tool call; only a hook or a transcript proof does. Each hold line in  `.wake.log` starts with the UTC time and names the marker's event, kind,
   harness, tool, age, and transcript state.
 
-- **Startup prompts.** Claude Code and Codex ask whether to trust a new
+### Startup prompts
+
+- **Marker creation.** Claude Code and Codex ask whether to trust a new
   directory before the session starts. Enter submits the selected answer.
   Codex can also show its update prompt first, whose default choice runs
   the upgrade. Startup holds apply only with the guard of that harness
@@ -690,94 +690,45 @@ supports it.
 
   Codex's "Not now" on the update prompt records nothing, so an update
   prompt marker releases only through the dialog hook's first-turn close.
-  coop exec and `amq launch` start a Codex seat that carries AMQ's `-c`
-  identity overrides with `-c check_for_update_on_startup=false`. Codex
-  shows the prompt only when that setting is in effect, a legacy managed
-  configuration layer ranks above `-c`, and managed or cloud requirements
-  can pin the setting on, so the flag alone is not evidence. The update
-  prompt is ruled out in either of two ways. In the probe below, Codex's
-  `config/read` for the launch directory returns an effective
-  `check_for_update_on_startup` of exactly `false`, and its
-  `configRequirements/read` returns no requirements, or requirements whose
-  `checkForUpdateOnStartup` is absent, null or false; an absent or true
-  value, an error, a timeout or an unreadable reply proves nothing. Or, on
-  the verified releases `0.145.0`, `0.161.0`, `0.163.0`, and `0.164.0`,
-  `$CODEX_HOME/version.json` was checked less than 19 hours ago and its
-  `latest_version` is not newer than the installed version, or is the
-  dismissed version. Otherwise the seat gets an update prompt marker, and
-  anything missing or unreadable keeps the hold until the dialog hook runs
-  at the first turn. An `amq launch` daemon seat names the daemon with an
-  explicit `--remote`, carries the `-c` too, and gets no marker: launch
-  admits it on its daemon before Codex starts. A coop exec seat on the
-  managed daemon carries no `-c` override,
-  so there the effective value comes from the configuration files: setting
+  Coop exec and `amq launch` start a Codex seat that carries AMQ's `-c`
+  identity overrides with `-c check_for_update_on_startup=false`. Codex shows
+  the prompt only when a legacy managed configuration layer or managed/cloud
+  requirement overrides it, so the flag alone is not evidence. AMQ does not
+  edit `config.toml`. An `amq launch` daemon seat names the daemon with an
+  explicit `--remote`, carries the `-c` too, and gets no marker: launch admits
+  it on its daemon before Codex starts. A coop exec daemon seat needs the
+  effective setting from its configuration files instead; setting
   `check_for_update_on_startup = false` in `$CODEX_HOME/config.toml`
   (default `~/.codex/config.toml`) releases a daemon seat too, when no
-  managed layer or requirement turns it on. The probe runs only for
-  releases that review hooks (below), so on `0.145.0`, `0.161.0` and
-  `0.163.0` only the version cache rules the prompt out. AMQ does not edit
-  `config.toml`.
+  managed layer or requirement turns it on.
 
-  Directory trust and native hook review are separate startup screens.
-  Codex `0.164.0` and later reviews new or changed hooks after its trust
-  screen and before the session starts, and records that review in
-  `[hooks.state]`, apart from `[projects]`. For every release other than
-  the verified releases before `0.164.0`, an unknown or newer one included,
-  coop exec writes no `Startup` marker only when all three are ruled out:
-  the update prompt (as above), the directory trust (Codex records that it trusts the
-  directory), and the hook review. The hook review is ruled out only when
-  Codex's own `hooks/list` for the launch directory, spelled as the TUI
-  spells it (the physical working directory with symlinks resolved; a
-  `-C` directory resolved against it to its real path, unless it lies below
-  a symlink that is not at the top level, which keeps the given spelling),
-  asked on the backend the TUI uses, lists every hook as trusted or
-  managed, or none (Codex
-  reviews only untrusted and modified hooks): the managed daemon for
-  a seat on the daemon, or a stdio `codex app-server` started with the
-  seat's `CODEX_HOME`, directory, and `-c`, `--enable` and `--disable`
-  options for any other seat. The probe is bounded to 5 seconds, and its
-  output stays out of AMQ diagnostics. An error, a timeout, an unreadable
-  reply, an untrusted, modified, missing or unknown trust status, a working
-  directory AMQ cannot resolve, a `--profile` seat, or a backend AMQ
-  cannot tell writes the marker. A marker written for such a release
-  releases only through the dialog hook's `UserPromptSubmit` close: the trust
-  record never releases it, and the recheck does not probe again. A
-  turn-level open (a Codex `PermissionRequest`, for example from an older
-  daemon turn) never replaces a Codex `Startup` marker; the replacement
-  reads the marker under the marker lock. The marker records the launch
-  process (the pid coop exec execs into Codex, with its
-  start time). A `UserPromptSubmit` releases it only when the hook's
-  `AM_ROOT` and `AM_ME` come from its own environment, not from a thread
-  identity record, and the hook process descends from that launch process.
-  An embedded Codex runs hooks as its own children, so a prompt typed in the
-  seat matches; a prompt from another client of the thread does not. A
-  `Stop`, `Interrupt` or session event never releases a Codex `Startup`
-  marker, because a daemon turn admitted before this terminal started sends
-  them.
-  `codex app-server` refuses `--profile`, and `-c profile=<name>` selects a
-  legacy `[profiles]` table rather than the profile file `--profile` loads,
-  so a `--profile` seat cannot be probed and gets the marker.
+  The version-specific checks of the update cache, directory trust, native hook
+  review and resume directory are in
+  [Codex wake launch compatibility](remote-compat.md#codex-wake-launch-compatibility).
+  Directory trust and native hook review are separate startup screens. Coop
+  exec asks Codex's own bounded probes when available and resolves each screen
+  without changing its configuration. A seat starts with no `Startup` marker
+  only when all three—the update prompt, trust and hook review—are ruled out.
+  Unknown or newer releases, unreadable or unproven state, `session` mode,
+  arguments AMQ cannot classify, or a `--profile` launch fail closed to a
+  marker. Only the named launch can release it: an embedded seat's
+  `UserPromptSubmit` hook proves its own `AM_ROOT` and `AM_ME`, not a thread
+  identity record, and proves that its process descends from this launch;
+  an unproven daemon launch runs embedded until no screen can show. The trust
+  record is shared across terminals, so another terminal's client or prompt
+  cannot release it. A turn-level open never replaces the startup marker under
+  the marker lock. A `Stop`, `Interrupt` or session event never releases a
+  Codex Startup marker, because a daemon turn admitted before this terminal
+  started sends them.
 
-  A `codex resume` or `codex fork` launch asks which directory to resume in
-  when the resume mode (`tui.resume_cwd`) is unset and the thread's recorded
-  directory differs from the launch directory, and Enter picks one
-  (tui/src/session_resume.rs:35-43 and 84-141 at rust-v0.164.0). A
-  `-C`/`--cd` makes the mode current. Otherwise coop exec reads the
-  effective mode only from the launch-time probe's `config/read`, which runs
-  with the seat's whole `-c`, `--enable` and `--disable` sequence (Codex
-  applies it in order, the last one winning) and merges the system, user and
-  trusted project layers; a `--profile` seat cannot be probed. Only when
-  that mode is proven
-  unset does it set the current mode: a seat that runs its own app-server
-  gets `-c tui.resume_cwd="current"`, and a recorded seat on the Codex
-  daemon gets `-C <launch directory>`, because any other `-c` override
-  would take its TUI off the daemon (tui/src/daemon_startup.rs:89-113). A
-  set mode is kept. With `session` Codex resumes in the thread's own
-  directory, whose trust and hooks AMQ does not check, and a mode AMQ cannot
-  read (a `--profile`, or a `config/read` that fails) may still ask, so in
-  both cases coop exec writes a `Startup` marker. So it does for arguments
-  AMQ cannot classify, which may be a resume or fork; `-i`/`--image` takes
-  one or more values up to the next option, as Codex reads it.
+  For a resume or fork whose launch directory differs from the recorded thread
+  directory, the compatibility checks above determine whether the seat needs
+  a directory prompt. Coop exec preserves the effective resume mode. An unset
+  mode becomes current only when AMQ proves it, using the seat's own app-server
+  current-mode override or the daemon seat's launch directory. A mode AMQ
+  cannot read, an unclassifiable set of arguments, or a thread-directory mode
+  whose trust or hooks AMQ did not check, holds for the same launch's proof.
+  `-i`/`--image` takes one or more values before the next option.
 
   A seat on the Codex daemon runs its hooks in the daemon, not under its
   launch, so no prompt hook could release its `Startup` marker. coop exec
@@ -790,13 +741,9 @@ supports it.
   Codex asks `Continue anyway? [y/N]` before its TUI starts, where the
   doorbell's Enter answers No; coop exec refuses every Codex launch there
   with a usage error that names the remedy (set `TERM` to the terminal's
-  type), except help, version, and the subcommands that run no interactive
-  TUI (cli/src/main.rs at rust-v0.164.0: `exec`, `review`, `login`,
-  `logout`, `mcp`, `plugin`, `app-server`, `remote-control`, `app`,
-  `completion`, `update`, `doctor`, `sandbox`, `debug`, `execpolicy`,
-  `apply`, `queue`, `archive`, `delete`, `unarchive`, `migrate-rollouts`,
-  `migrate-nfs-db`, `responses-api-proxy`, `stdio-to-uds`, `exec-server`,
-  `features`, `tcp-tunnel`). An option AMQ does not classify, such as
+  type), except help, version, and the command modes listed in
+  [Codex wake launch compatibility](remote-compat.md#codex-wake-launch-compatibility).
+  An option AMQ does not classify, such as
   `-i`, refuses too. A managed launch gets the same check, with the
   provider, arguments and environment overlay of its execution ticket.
 
@@ -963,6 +910,36 @@ and gets the plain doorbell.
   prompt still open after 10 minutes. Another `blocked` kind changes
   nothing and is logged once. A plain launch removes a marker that a relay
   killed during a turn left.
+
+## pi bridge doorbell
+
+A seat whose mailbox holds a live pi bridge (`extensions/pi-bridge/bridge.liveness`,
+revision 9) is never typed into, whatever `--harness` the wake runs with: the
+bridge is its doorbell. One process-liveness predicate decides whether the
+bridge's named process is running: a bridge record whose process has exited is
+history (non-pi harnesses type normally). An ownerless wake asks the bridge
+serving its mailbox. A wake with a recorded owner verifies that process's
+identity before asking. Idle or busy, a revision-9 bridge claims the
+doorbell for its generation and queues it through pi's `followUp` API (at most
+one queued doorbell per generation), leaving the terminal editor empty; a
+verified live heartbeat with a newer generation supersedes an older unstarted
+claim immediately. Older bridges can refuse an ask while busy. The wake
+shows the busy hold in `amq wake check` and retries the bridge until pi finishes
+its turn. When bridge state is uncertain while the pi process is alive
+(stale, absent, or unreadable heartbeat, failed proof of a recorded owner,
+or withdrawn ask), the wake holds input with
+zero terminal writes and shares the exact same on-disk decision with
+delivery-hold inspection (`amq wake check`, senders past ten minutes, and
+held-doorbell desktop notices) with cause `the pi bridge does not answer; mail
+waits until its turn ends or the seat restarts` and remedy
+`amq drain --me <seat> --for-turn` in that seat. A clean bridge shutdown
+(`live=false`) while the pi process stays alive holds for one heartbeat bound
+(`5s`) for a reload, then takes the terminal path once per unchanged cohort with
+bypass reason `bridge_unloaded`; a seat with no bridge loaded (`no_bridge`) or
+an exited pi process (`pi_exited`) uses the same once-per-cohort terminal path,
+recording `branch`, `heartbeat_age`, and `owner_proof` in both the wake log and
+attempt ledger. See
+[the pi bridge protocol](pi-bridge-protocol.md#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule).
 
 ## Dialog guard (pi prompts)
 

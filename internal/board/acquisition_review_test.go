@@ -1,0 +1,101 @@
+package board
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+func acquisitionTestInput(home string, at time.Time) Input {
+	item := Item{Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Namespace: home, Title: "Deliver task", State: StateActive, Structural: true, UpdatedAt: at}
+	return Input{Dir: home, Results: []NamedResult{{Name: "codex-goals", Result: Result{Status: StatusOK, Items: []Item{item}, NativeScopes: map[string]NativeScope{home: {Complete: true}}, Roster: []RosterEntry{{Handle: "worker", PresenceSource: "notifier_live", LastSentAt: at, OldestUnreadAgeSeconds: 300}}}}}}
+}
+
+func acquisitionTestStore(t *testing.T) (Store, string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, initial.ProjectID
+}
+
+// Review, 2026-11-29: fingerprint normalization erased source timestamps and
+// wake evidence on an ordinary first commit, and suppressed a limit change.
+func TestAcquisitionPublishesFactsAndChangedLimits(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	at := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	input := acquisitionTestInput(t.TempDir(), at)
+	low := 10.0
+	committed, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{{Name: "5h", UsedPercent: &low}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := committed.Input.Results[0].Result
+	if !r.Roster[0].LastSentAt.Equal(at) || r.Roster[0].PresenceSource != "notifier_live" || r.Roster[0].OldestUnreadAgeSeconds != 300 {
+		t.Fatalf("published roster lost clock or wake evidence: %+v", r.Roster[0])
+	}
+	facts := committed.Catalogue()
+	if len(facts) != 1 || len(facts[0].Facts) != 1 {
+		t.Fatalf("committed source facts = %+v", facts)
+	}
+	if got := facts[0].Facts[0].Fact.UpdatedAt; !got.Equal(at) {
+		t.Fatalf("source fact update time = %v, want %v", got, at)
+	}
+	high := 99.0
+	after, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{{Name: "5h", UsedPercent: &high}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Generation != committed.Generation+1 {
+		t.Fatalf("changed limit generation = %d, want %d", after.Generation, committed.Generation+1)
+	}
+	if got := *after.Usage.Accounts[0].Limits[0].UsedPercent; got != high {
+		t.Fatalf("published limit = %.0f, want %.0f", got, high)
+	}
+}
+
+// Review, 2026-11-29: a quiet watch skipped its floor check, so a stalled seat
+// was discovered only by the later heartbeat instead of the next pass.
+func TestNextQuietPassReportsAStalledSeatAtTheCurrentTime(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	start := time.Now().UTC().Add(-time.Second)
+	input := acquisitionTestInput(t.TempDir(), start)
+	input.Results = append(input.Results, NamedResult{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: start, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "sample", Path: store.BaseRoot}}}, Roster: []RosterEntry{{Handle: "worker", Session: "sample", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 1500, LastSentAt: start.Add(-time.Hour), PresenceSource: "notifier_live"}}}})
+	state, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := Notify(context.Background(), NotifyPlan{Sender: "floor", Recipients: []string{"lead"}, Session: "sample", Roster: []RosterEntry{{Handle: "floor", Session: "sample", ValidHandle: true}, {Handle: "lead", Session: "sample", ValidHandle: true}}, Store: store, Config: DefaultConfig(), Published: &state, Now: func() time.Time { return start.Add(6 * time.Minute) }})
+	if report.Err != nil {
+		t.Fatal(report.Err)
+	}
+	found := false
+	for _, problem := range report.Problems {
+		if problem.Kind == ProblemSeatStalled && problem.Handle == "worker" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("next quiet pass did not report the stalled seat: %+v", report)
+	}
+}

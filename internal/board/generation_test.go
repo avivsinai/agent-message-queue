@@ -1,0 +1,66 @@
+package board
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// Gate review, 2026-11-29: a generation probe returned the same number for
+// a different project's replacement store and validated retained bytes
+// instead of refusing ErrProjectChanged.
+func TestPublishedGenerationRejectsProjectReplacement(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	initial, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: acquisitionTestInput(t.TempDir(), time.Now())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.ProjectID = initial.ProjectID
+	// Move the current store aside, then install a different store with
+	// its own identity and first generation in the same directory.
+	moved := store.Dir + ".moved"
+	if err := os.Rename(store.Dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishedGeneration(context.Background()); !errors.Is(err, ErrProjectChanged) {
+		t.Fatalf("project replacement probe = %v, want ErrProjectChanged", err)
+	}
+}
+
+// Gate review, 2026-11-29: a probe must not treat a different host id as
+// the same publication, even when the generation is unchanged.
+func TestPublishedGenerationRejectsChangedHost(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	initial, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: acquisitionTestInput(t.TempDir(), time.Now())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.ProjectID = initial.ProjectID
+	path := filepath.Join(store.Dir, "snapshot.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["host_id"] = "another-host"
+	replace, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(replace, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishedGeneration(context.Background()); err == nil || errors.Is(err, ErrProjectChanged) {
+		t.Fatalf("host replacement probe = %v, want invalid board identity", err)
+	}
+}

@@ -15,7 +15,7 @@
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
   var saved = {};
   try { saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}"); } catch (e) { /* storage is optional */ }
-  var current = "flow";
+  var current;
   var allNext = saved.allNext === true;
 
   function say(text) { if (announce) { announce.textContent = text; } }

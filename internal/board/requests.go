@@ -619,6 +619,18 @@ func (v RequestView) RecentGroups() []RequestGroup {
 	return out
 }
 
+func requestRecipients(r Request) string {
+	var to []string
+	for _, rec := range r.Recipients {
+		if rec.Scoped {
+			to = append(to, participantLabel(rec.participant()))
+		} else {
+			to = append(to, rec.Handle+" (scope unknown)")
+		}
+	}
+	return strings.Join(to, ", ")
+}
+
 func participantLabel(p Participant) string {
 	s := p.Handle + " in "
 	if p.Session == "" {

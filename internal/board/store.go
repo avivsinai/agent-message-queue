@@ -60,6 +60,10 @@ func (e evidenceBoundError) Is(target error) bool { return target == errEvidence
 // recovers it.
 var errEvidenceSwept = errors.New("board evidence staged for this refresh was removed before publication; refresh again")
 
+// errPublishedConcurrently reports that another writer published while this
+// one held only the commit lock; the caller retries once from a fresh read.
+var errPublishedConcurrently = errors.New("board state published by another writer during this update; retrying")
+
 // Store is bound to the authenticated canonical base root for its lifetime.
 // It never repairs an existing store or restores a backup implicitly.
 type Store struct {
@@ -247,7 +251,7 @@ func (s Store) Init(ctx context.Context) error {
 	if err := fsq.SyncDir(parent); err != nil {
 		return err
 	}
-	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+	return s.withCommitLock(ctx, func() error {
 		project, err := randomID("project-")
 		if err != nil {
 			return err
@@ -309,6 +313,16 @@ func (s Store) Read() (Snapshot, error) {
 	return s.ReadContext(ctx)
 }
 
+// ReadContext returns the published state. It takes the publish lock
+// (writer.lock, SHARED) only to read the published bytes into memory, then
+// releases and parses them. Writers hold writer.lock EXCLUSIVE only around
+// the byte swap and commit.lock (exclusive) for their whole update, so a
+// reader waits only for a swap, never for source reads, evidence hashing or
+// diffing. The bytes it reads are one committed pair: a writer holds the
+// exclusive publish lock across the swap, so no reader sees a new base with
+// an old journal or the reverse. Every mixed-version pairing stays safe
+// because a 0.176.0 binary takes writer.lock exclusive for its whole update,
+// which includes the swap this change narrowed to a window inside it.
 func (s Store) ReadContext(ctx context.Context) (Snapshot, error) {
 	var state Snapshot
 	if err := s.validateIdentity(ctx); err != nil {
@@ -317,7 +331,8 @@ func (s Store) ReadContext(ctx context.Context) (Snapshot, error) {
 	if err := s.safeDirectory(); err != nil {
 		return state, err
 	}
-	err := lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+	var doc document
+	err := lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -325,9 +340,15 @@ func (s Store) ReadContext(ctx context.Context) (Snapshot, error) {
 		if err = s.validateIdentity(ctx); err != nil {
 			return err
 		}
-		state, _, err = s.readUnlocked(ctx)
+		// readPendingDocument fail-closes on the write-pending marker and
+		// reads the published bytes; parsing happens after the lock below.
+		doc, err = s.readPendingDocument()
 		return err
 	})
+	if err != nil {
+		return state, err
+	}
+	state, err = s.readParsed(ctx, doc)
 	return state, err
 }
 
@@ -339,6 +360,9 @@ type document struct {
 	baseGeneration uint64
 	baseBytes      int64
 	journalBytes   int64
+	// generation is the effective published generation: the last journal
+	// record's, or the base's when the journal is empty or absent.
+	generation uint64
 }
 
 func (s Store) readDocument() (document, error) {
@@ -353,7 +377,7 @@ func (s Store) readDocument() (document, error) {
 	if err = json.Unmarshal(base, &head); err != nil {
 		return document{}, err
 	}
-	doc := document{data: base, baseSchema: head.Schema, baseGeneration: head.Generation, baseBytes: int64(len(base))}
+	doc := document{data: base, baseSchema: head.Schema, baseGeneration: head.Generation, baseBytes: int64(len(base)), generation: head.Generation}
 	journal, err := readBounded(filepath.Join(s.Dir, journalName), snapshotLimit)
 	if os.IsNotExist(err) {
 		return doc, nil
@@ -362,6 +386,7 @@ func (s Store) readDocument() (document, error) {
 	}
 	doc.journalBytes = int64(len(journal))
 	var records []journalRecord
+	var lastGeneration uint64
 	for rest := journal; len(rest) > 0; {
 		i := bytes.IndexByte(rest, '\n')
 		if i < 0 {
@@ -372,7 +397,11 @@ func (s Store) readDocument() (document, error) {
 			return document{}, fmt.Errorf("board journal record unreadable: %w", err)
 		}
 		records = append(records, r)
+		lastGeneration = r.Generation
 		rest = rest[i+1:]
+	}
+	if len(records) > 0 {
+		doc.generation = lastGeneration
 	}
 	if doc.data, err = replayJournal(base, head.Generation, records); err != nil {
 		return document{}, err
@@ -383,6 +412,8 @@ func (s Store) readDocument() (document, error) {
 	return doc, nil
 }
 
+// readUnlocked reads and fully verifies the published state, including the
+// evidence walk. Callers hold the commit or publish lock as appropriate.
 func (s Store) readUnlocked(ctx context.Context) (Snapshot, document, error) {
 	var state Snapshot
 	if err := s.safeDirectory(); err != nil {
@@ -395,85 +426,135 @@ func (s Store) readUnlocked(ctx context.Context) (Snapshot, document, error) {
 	if err != nil {
 		return state, document{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
-	if err = json.Unmarshal(doc.data, &state); err != nil {
-		return state, document{}, fmt.Errorf("board snapshot recovery required: %w", err)
+	state, err = s.readParsed(ctx, doc)
+	return state, doc, err
+}
+
+// readPendingDocument checks the interrupted-publication marker and reads the
+// published bytes under the caller's publish lock. No parse here: the marker
+// plus one committed pair of files is the whole publication contract.
+func (s Store) readPendingDocument() (document, error) {
+	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
+		return document{}, errors.New("board publication interrupted; recovery required")
+	}
+	doc, err := s.readDocument()
+	if err != nil {
+		return document{}, fmt.Errorf("board snapshot recovery required: %w", err)
+	}
+	return doc, nil
+}
+
+// samePublishedDocument reports whether current, read at swap time, is still
+// the published document the caller's diff was computed from. Bytes and
+// effective generation both decide: prev.data is the effective published
+// bytes (base replayed through the journal) this writer read, and a same-
+// bytes publication still bumps the generation. An empty prev requires an
+// absent publication.
+func samePublishedDocument(current document, prev document) bool {
+	if prev.data == nil {
+		return current.data == nil && current.generation == 0
+	}
+	return current.data != nil && bytes.Equal(current.data, prev.data) && current.generation == prev.generation
+}
+
+// readParsed decodes and validates the document a reader already holds:
+// schema, migrations, identity, and the snapshot's own maps. It verifies and
+// restores referenced evidence after the caller releases the publish lock.
+func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
+	var state Snapshot
+	if err := s.safeDirectory(); err != nil {
+		return state, err
+	}
+	if err := json.Unmarshal(doc.data, &state); err != nil {
+		return state, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
 	if state.Schema == legacySnapshotSchema {
 		if err := state.migrateLegacy(doc.data); err != nil {
-			return Snapshot{}, document{}, err
+			return state, err
 		}
 	}
 	if state.Schema == v2SnapshotSchema {
 		state.Schema = SnapshotSchema
 	}
 	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || state.Messages == nil || state.Dismissed == nil || state.ActionCancelled == nil || state.Withdrawals == nil || state.Facts == nil {
-		return Snapshot{}, document{}, errors.New("board identity or state invalid; recovery required")
+		return state, errors.New("board identity or state invalid; recovery required")
 	}
 	// A reboot can renumber the base root's device; the next publish records
 	// the current token.
 	state.BaseRootID = s.BaseRootID
 	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
-		return Snapshot{}, document{}, ErrProjectChanged
+		return state, ErrProjectChanged
 	}
 	if state.ClaudeLists == nil {
 		state.ClaudeLists = map[string]ClaudeListBinding{}
 	}
 	for key, binding := range state.ClaudeLists {
 		if key != ClaudeListKey(binding.Home, binding.List) || binding.Revision == "" {
-			return Snapshot{}, document{}, errors.New("claude list binding invalid; recovery required")
+			return state, errors.New("claude list binding invalid; recovery required")
 		}
 	}
 	for anchor, id := range state.Anchors {
 		if _, ok := state.Tasks[id]; !ok || anchor == "" {
-			return Snapshot{}, document{}, errors.New("board admission identity invalid; recovery required")
+			return state, errors.New("board admission identity invalid; recovery required")
 		}
 	}
 	for alias, id := range state.Aliases {
 		if _, ok := state.Tasks[id]; !ok || alias == "" {
-			return Snapshot{}, document{}, errors.New("board alias identity invalid; recovery required")
+			return state, errors.New("board alias identity invalid; recovery required")
 		}
 	}
 	for id, task := range state.Tasks {
 		if task.ID != id || task.Title == "" || task.Authority == "" {
-			return Snapshot{}, document{}, errors.New("board task identity invalid; recovery required")
+			return state, errors.New("board task identity invalid; recovery required")
 		}
 		for _, key := range task.Attachments {
 			if _, ok := state.Messages[key]; !ok {
-				return Snapshot{}, document{}, errors.New("board attachment missing; recovery required")
+				return state, errors.New("board attachment missing; recovery required")
 			}
 		}
 	}
 	for key, msg := range state.Messages {
 		if key != msg.Key || msg.ID == "" || msg.Root == "" {
-			return Snapshot{}, document{}, errors.New("board message identity invalid; recovery required")
+			return state, errors.New("board message identity invalid; recovery required")
 		}
 	}
 	for key, label := range state.RequestLabels {
 		if key != RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier) {
-			return Snapshot{}, document{}, errors.New("board request label identity invalid; recovery required")
+			return state, errors.New("board request label identity invalid; recovery required")
 		}
 	}
 	if err := state.validateIdentityRecords(); err != nil {
-		return Snapshot{}, document{}, err
+		return state, err
 	}
 	state.hydrateAuthorities()
 	if err := s.verifyMessages(ctx, &state); err != nil {
-		return Snapshot{}, document{}, err
+		return state, err
 	}
 	if err := state.validateModelBindings(); err != nil {
-		return Snapshot{}, document{}, err
+		return state, err
 	}
-	return state, doc, nil
+	return state, nil
 }
 
 func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
+	// Same retry contract as CommitState: after an interleaved old-version
+	// writer publishes once, this update replays on the new state.
+	_, err := s.updateState(ctx, change)
+	if errors.Is(err, errPublishedConcurrently) {
+		_, err = s.updateState(ctx, change)
+	}
+	return err
+}
+
+// updateState returns the snapshot it published.
+func (s Store) updateState(ctx context.Context, change func(*Snapshot) error) (published Snapshot, err error) {
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return published, ctx.Err()
 	}
 	if err := s.safeDirectory(); err != nil {
-		return err
+		return published, err
 	}
-	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+	err = s.withCommitLock(ctx, func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -517,8 +598,34 @@ func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
 			}
 			return errSnapshotBound
 		}
-		return s.write(&state, data, doc)
+		if err := s.write(&state, data, doc); err != nil {
+			return err
+		}
+		published = state
+		return nil
 	})
+	return published, err
+}
+
+// withCommitLock runs fn holding the commit lock (commit.lock, EXCLUSIVE).
+// New binaries serialize their whole update on it: source reads, evidence
+// staging checks, diff and fsync stay outside every reader's way. The
+// publish lock (writer.lock) is taken EXCLUSIVE only inside write, around
+// the byte swap. A 0.176.0 binary takes writer.lock exclusive for its whole
+// update, which strictly contains this swap window, so every old-new pair
+// still excludes: old writer vs new reader (shared) and old writer vs new
+// writer (commit lock held by the new writer while it needs the publish
+// lock) are safe, and the only contention a reader waits on is a swap.
+func (s Store) withCommitLock(ctx context.Context, fn func() error) error {
+	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "commit.lock"), func() bool { return ctx.Err() != nil }, fn)
+}
+
+// withPublishSwap runs fn holding the publish lock (writer.lock, EXCLUSIVE).
+// It wraps only the byte swap of a publication; readers hold writer.lock
+// SHARED while they copy the published bytes, so a reader that overlaps this
+// window waits for it and reads one committed pair.
+func (s Store) withPublishSwap(ctx context.Context, fn func() error) error {
+	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, fn)
 }
 
 // stamp gives state its next generation and publication time and returns
@@ -548,6 +655,11 @@ func (s Store) publish(state *Snapshot, prev document) error {
 // at every crash point snapshot.json with journal.jsonl, or the new base
 // alone, is the last published generation. The write-pending marker names
 // which publication was interrupted.
+//
+// The swap revalidates the published document against prev under the publish
+// lock: a 0.176.0 writer holds writer.lock for its whole update, so it can
+// publish between this writer's commit-lock read and this swap. Revalidating
+// here keeps such an interleaving from reverting the other writer's change.
 func (s Store) write(state *Snapshot, data []byte, prev document) error {
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
@@ -584,37 +696,60 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 			return err
 		}
 	}
-	// A durable marker makes an interrupted or uncertain rename fail closed on
-	// the next writer. Readers never fall back to source reads or a backup.
-	marker := "journal append pending\n"
-	if compact {
-		marker = fmt.Sprintf("new base pending: generation %d\n", state.Generation)
-	}
-	if _, err := s.writeFile("write-pending", []byte(marker), 0o600); err != nil {
-		return err
-	}
-	if compact {
-		if err := s.keepBackup(); err != nil {
+	// The swap runs under the publish lock (writer.lock, EXCLUSIVE): readers
+	// take it SHARED only for this span, so every reader sees one committed
+	// pair of published bytes.
+	swapErr := s.withPublishSwap(context.Background(), func() error {
+		// Revalidate before the first durable step: if the published document
+		// moved past prev while this writer held only the commit lock, a swap
+		// now would revert that publication. Fail closed and let the caller
+		// retry from a fresh read. A first publication (empty prev) has
+		// nothing to revert; its directory is create-exclusive to this store.
+		if prev.data != nil {
+			current, err := s.readPendingDocument()
+			if err != nil {
+				return err
+			}
+			if !samePublishedDocument(current, prev) {
+				return errPublishedConcurrently
+			}
+		}
+		// A durable marker makes an interrupted or uncertain rename fail closed on
+		// the next writer. Readers never fall back to source reads or a backup.
+		marker := "journal append pending\n"
+		if compact {
+			marker = fmt.Sprintf("new base pending: generation %d\n", state.Generation)
+		}
+		if _, err := s.writeFile("write-pending", []byte(marker), 0o600); err != nil {
 			return err
 		}
-		if _, err := s.writeFile("snapshot.json", append(data, '\n'), 0o600); err != nil {
+		if compact {
+			if err := s.keepBackup(); err != nil {
+				return err
+			}
+			if _, err := s.writeFile("snapshot.json", append(data, '\n'), 0o600); err != nil {
+				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+			}
+			if err := os.Remove(filepath.Join(s.Dir, journalName)); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+			}
+		} else if err := s.appendJournal(record); err != nil {
 			return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
 		}
-		if err := os.Remove(filepath.Join(s.Dir, journalName)); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+		if err := fsq.SyncDir(s.Dir); err != nil {
+			return err
 		}
-	} else if err := s.appendJournal(record); err != nil {
-		return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
-	}
-	if err := fsq.SyncDir(s.Dir); err != nil {
-		return err
-	}
-	if err := os.Remove(filepath.Join(s.Dir, "write-pending")); err != nil {
-		return err
-	}
-	if err := fsq.SyncDir(s.Dir); err != nil {
-		_, _ = s.writeFile("write-pending", []byte("durability uncertain\n"), 0o600)
-		return fmt.Errorf("board durability uncertain; stop writes: %w", err)
+		if err := os.Remove(filepath.Join(s.Dir, "write-pending")); err != nil {
+			return err
+		}
+		if err := fsq.SyncDir(s.Dir); err != nil {
+			_, _ = s.writeFile("write-pending", []byte("durability uncertain\n"), 0o600)
+			return fmt.Errorf("board durability uncertain; stop writes: %w", err)
+		}
+		return nil
+	})
+	if swapErr != nil {
+		return swapErr
 	}
 	if compact {
 		// Leftover evidence is immutable and safe, so a crash or a failed
@@ -878,55 +1013,62 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 }
 
 func (s Store) Commit(ctx context.Context, a Acquisition) error {
-	if a.ProjectID == "" {
-		return errors.New("acquisition requires the published project identity captured before source reads")
-	}
-	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
-		return ErrProjectChanged
-	}
-	if a.NotifierHandle != "" {
-		// The observer handle rides the snapshot, after the project-identity
-		// check: a commit refused for another project must not store it.
-		// Views fold it out of the seats on every projection, and the value
-		// may change across restarts of the same store.
-		if err := s.update(ctx, func(state *Snapshot) error { state.NotifierHandle = a.NotifierHandle; return nil }); err != nil {
-			return err
-		}
-	}
-	s.ProjectID = a.ProjectID
-	// A new base between staging and publication can remove the staged
-	// evidence; staging once more recovers it.
-	err := s.commit(ctx, a)
-	if errors.Is(err, errEvidenceSwept) {
-		err = s.commit(ctx, a)
-	}
+	_, err := s.CommitState(ctx, a)
 	return err
 }
 
-func (s Store) commit(ctx context.Context, a Acquisition) error {
+// CommitState publishes an acquisition and returns its committed snapshot.
+func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error) {
+	if a.ProjectID == "" {
+		return Snapshot{}, errors.New("acquisition requires the published project identity captured before source reads")
+	}
+	if s.ProjectID != "" && s.ProjectID != a.ProjectID {
+		return Snapshot{}, ErrProjectChanged
+	}
+	s.ProjectID = a.ProjectID
+	// The observer handle rides the main update, after the project-identity
+	// check: a commit refused for another project must not store it, and the
+	// separate update it once had made every commit publish twice. Views
+	// fold it out of the seats on every projection, and the value may change
+	// across restarts of the same store.
+	state, err := s.commit(ctx, a)
+	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
+		state, err = s.commit(ctx, a)
+	}
+	if errors.Is(err, errPublishedConcurrently) {
+		return Snapshot{}, errors.New("another writer published during this commit; run the command again")
+	}
+	return state, err
+}
+
+func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
 	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages)
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
 		// still past the bound after it is pressure.
 		unnamed, err := s.holdsUnnamedEvidence(ctx, staged)
 		if err != nil {
-			return err
+			return Snapshot{}, err
 		}
 		if unnamed {
 			if err := s.update(ctx, func(state *Snapshot) error {
 				state.newBase = true
 				return nil
 			}); err != nil {
-				return err
+				return Snapshot{}, err
 			}
 			_, stageErr = s.stageEvidence(ctx, a.Evidence, a.Messages)
 		}
 	}
 	if stageErr != nil && !errors.Is(stageErr, errEvidenceBound) {
-		return stageErr
+		return Snapshot{}, stageErr
 	}
 	stopped := false
-	err := s.update(ctx, func(state *Snapshot) error {
+	state, err := s.updateState(ctx, func(state *Snapshot) error {
+		// The observer handle rides this update; see Commit.
+		if a.NotifierHandle != "" {
+			state.NotifierHandle = a.NotifierHandle
+		}
 		for _, nr := range a.Input.Results {
 			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.Items) > 0 {
 				return errors.New("beads facts require a bound source store")
@@ -1178,9 +1320,9 @@ func (s Store) commit(ctx context.Context, a Acquisition) error {
 		return nil
 	})
 	if err == nil && stopped {
-		return errEvidenceBound
+		return state, errEvidenceBound
 	}
-	return err
+	return state, err
 }
 
 // storedItems is the part of a result's items that a published state keeps:

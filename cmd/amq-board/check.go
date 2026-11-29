@@ -99,18 +99,18 @@ func notifyFloor(ctx context.Context, observer string, recipients []string) (boa
 	if err != nil {
 		return board.NotifyReport{}, err
 	}
-	return floorNotice(ctx, store, env, session, cfg.Board, observer, recipients), nil
+	return floorNotice(ctx, store, env, session, cfg.Board, observer, recipients, nil), nil
 }
 
 // floorNotice evaluates and delivers after its caller resolves the command
 // context. A watch reuses its own store and configuration instead of reading
 // the project and user files a second time on every pass.
-func floorNotice(ctx context.Context, store board.Store, env board.Env, session string, cfg board.Config, observer string, recipients []string) board.NotifyReport {
+func floorNotice(ctx context.Context, store board.Store, env board.Env, session string, cfg board.Config, observer string, recipients []string, published *board.Snapshot) board.NotifyReport {
 	roster, err := notifyRoster(ctx, env)
 	if err != nil {
 		return board.NotifyReport{Err: fmt.Errorf("resolve floor handles: %w", err)}
 	}
-	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg})
+	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published})
 }
 
 // floorStep builds the watch loop's floor step. With no recipients it
@@ -119,7 +119,11 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 	if len(recipients) == 0 {
 		return nil
 	}
-	return &floorNotifier{report: func(ctx context.Context) (board.NotifyReport, error) {
+	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error) (board.NotifyReport, error) {
+		var published *board.Snapshot
+		if passErr == nil {
+			published = &state
+		}
 		if err := run.env.Run.(execRunner).amqValidate(ctx); err != nil {
 			return board.NotifyReport{}, err
 		}
@@ -127,7 +131,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, err
 		}
-		return floorNotice(ctx, run.store, run.env, bc.Session, run.loader.ReloadConfig().Board, observer, recipients), nil
+		return floorNotice(ctx, run.store, run.env, bc.Session, run.loader.ReloadConfig().Board, observer, recipients, published), nil
 	}, log: log}
 }
 
@@ -136,13 +140,13 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 // the watch loop; its state is separate from the pass error. Its log is the
 // watch loop's writer.
 type floorNotifier struct {
-	report func(context.Context) (board.NotifyReport, error)
+	report func(context.Context, board.Snapshot, error) (board.NotifyReport, error)
 	log    io.Writer
 	last   string
 }
 
-func (f *floorNotifier) pass(ctx context.Context) {
-	report, err := f.report(ctx)
+func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr error) {
+	report, err := f.report(ctx, state, passErr)
 	var text string
 	prefix := "amq-board: floor notification: "
 	switch {

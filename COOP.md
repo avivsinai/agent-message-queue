@@ -142,19 +142,18 @@ Limits:
 
 - `amq coop join` and `amq coop leave` run on macOS and Linux. Native Windows
   refuses them.
-- The wait hook runs in desktop-app sessions on Claude Code 2.1.321 and
-  later, and in opted-in terminal sessions on 2.1.330 and later. Live proof
-  covers macOS. Print mode (`claude -p`) exits the hook immediately.
+- The wait hook has version-specific support and evidence; see
+  [Claude wake seams](docs/remote-compat.md#claude-code-wake-seams). Print mode
+  (`claude -p`) exits the hook immediately.
 - A session has a doorbell only while its Claude Code process runs and the
   session has ended a turn after the join. Claude Code ends the hook after
   its timeout of 7 days, so a session with no turn for 7 days has no doorbell
   until its next turn.
 - `/clear` in the desktop app ends the chat's Claude Code process, and the
   next prompt starts one. Mail that arrives in between waits unread; the new
-  session reports it at its start and the wait hook rings for it. The chat
-  keeping its handle across `/clear` is proven with the desktop app's Claude
-  Code 2.1.321 run outside the app; inside the app only the chat id staying
-  the same was measured.
+  session reports it at its start and the wait hook rings for it. Handle
+  persistence evidence is in
+  [Claude identity compatibility](docs/remote-compat.md#claude-identity-compatibility).
 - A chat that joined with amq 0.141.0 has no handle after an upgrade, because
   that release bound the Claude session id. Join again.
 - The hook entries must be the ones the `amq` on the session's `PATH`
@@ -211,8 +210,8 @@ amq coop leave                           # release the handle
 
 Limits of the Codex wait hook:
 
-- It needs Codex 0.148 or newer; an older Codex skips an async hook with a
-  warning.
+- Support starts at the release recorded in
+  [Codex wake wait-hook support](docs/remote-compat.md#codex-wake-wait-hook-support).
 - Codex runs a hook only after you approve it, and only in a chat opened
   after that. A changed entry (another `amq` path, a new release that changes
   the command) needs approval again.
@@ -560,113 +559,42 @@ amq coop exec --require-wake --wake-inject-mode none claude
 ```
 
 `none` never writes terminal input. The default wake rings a plain doorbell:
-text and Enter, with no holds, hooks, or screen reading, on every harness and
-terminal, so it can activate a permission or approval dialog; input deferral
-reduces collisions but cannot detect an idle dialog. The dialog guard is
-opt-in per harness, and `amq coop exec` prints `dialog guard: plain` or
-`dialog guard: proper (<harness>)`; see
-[Plain doorbell and the opt-in dialog guard](docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard).
-For Claude Code, `amq wake install-dialog-hook` holds the doorbell while
-AskUserQuestion, ExitPlanMode, or a permission dialog is open; see
-[Dialog guard](docs/wake-operations.md#dialog-guard-claude-code) for the
-dialogs it cannot see. Use `none` when zero synthetic input is required.
-Removing Enter or sanitizing payload text does not prevent single-key approval
-shortcuts. With the input guard on (`amq wake config --input-guard=true`; it
-is off by default), every owner-bound raw or paste seat on macOS remembers
-the read time after the wake's own write: no subsequent read type at once; later
-input shows a notice until the configured stale interval (default 30
-seconds, zero to keep holding). The full doorbell, never a bare Enter, is the
-reminder after later input. Before the wake's first own write, quiet input
-deferral decides. Claude Code's and Cursor CLI's submit hooks add proof that the editor was
-emptied. [Input guard](docs/wake-operations.md#input-guard-macos). Urgent
-interrupts bypass input deferral; when input remains active through
-`--input-max-hold`, wake emits an out-of-band notice instead of injecting.
-Unavailable input sampling remains best-effort. On an attended seat
-(`amq wake config --attended=true`; it is off by default) the wake never
-writes to the terminal's input, whatever transport it would otherwise use:
-the person reads the notice, and the model learns of the mail at the
-person's next prompt. The input guard is not needed there, because nothing
-is typed into the terminal anyway. `attended` needs a wake of this release
-or newer: upgrade and restart every wake, then confirm with
-`amq wake check --json`.
+text and Enter on every harness and terminal, with no holds or screen reading,
+so it can activate an approval dialog. See
+[Wake operations](docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard)
+for the opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
+prints which dialog guard a seat uses; choose `none` when no synthetic input
+is permitted. On an attended seat the person reads the notice and mentions
+the mail at the next prompt; nothing is typed into the terminal. Only the
+harness's documented, version-checked guard can reduce dialog collisions;
+attended mode needs a wake of this release or newer.
 
-agy runs no hooks with Google Cloud sign-in, so by default it gets the plain
-doorbell: a doorbell can answer its permission prompt, and doorbells typed
-during a turn can use up the attempt budget. When you set
-`AGY_CLI_OSC7501=on`, `amq coop exec agy` runs agy on a pseudo-terminal,
-stays as its terminal, asks for brief status messages
-(`AGY_CLI_OSC7501_MESSAGES=brief` unless set), and holds the doorbell while
-agy reports a permission or sign-in prompt or a running turn. The doorbell
-rings once, within 2 seconds after agy reports the turn done or idle.
-
-For Cursor, `amq wake install-dialog-hook --harness cursor` holds the
-doorbell from each tool call of an `amq coop exec cursor-agent` seat to the
-end of that turn, so a doorbell never answers "Run this command?" (Enter
-selects "Run (once)"). Cursor reads hooks only when a session starts, and it
-runs no hook for prompts it shows before any tool call: ask-question, mode
-switch, web search, and image approval. A doorbell can answer those; see
-[Dialog guard](docs/wake-operations.md#dialog-guard-cursor-approvals). Grok
-has no hook for its approval prompt, so `amq coop exec grok` keeps the full
-doorbell, and a doorbell that arrives while Grok asks for approval can answer
-it. That is a known limit.
+COOP does not duplicate harness-version limits or command flags. The
+[compatibility manifest](docs/remote-compat.md) states the tested seams;
+the generated [CLI reference](docs/cli.md) and
+[wake settings](docs/configuration.md#hot-reload) own the commands and configuration.
 
 ### Supervisor recipes
 
-AMQ remains daemon-free. Let the operating system supervise the CLI process.
-Keep notification and consumption separate: `wake` notifies; `monitor` drains
-and emits receipts.
-
-For systemd, use separate services and an absolute root:
+AMQ stays daemon-free, and notification and consumption stay separate:
+`wake` notifies; `monitor` drains and emits receipts. Supervise the two
+processes separately, with an absolute queue root and owner-only logs:
 
 ```ini
+# systemd -- the monitor unit changes only ExecStart.
 [Service]
 Environment=AM_ROOT=/absolute/path/to/shared/.agent-mail/collab
 ExecStart=/usr/local/bin/amq wake --me claude --inject-mode none --bell
 Restart=always
 RestartSec=2
+# ExecStart=/usr/local/bin/amq monitor --me claude --timeout 0 --include-body --json
 ```
 
-The consumer uses the same environment with:
-
-```ini
-ExecStart=/usr/local/bin/amq monitor --me claude --timeout 0 --include-body --json
-```
-
-For launchd, put equivalent absolute arguments in `ProgramArguments`, enable
-`KeepAlive`, and use separate plists for `wake` and `monitor`:
-
-```xml
-<key>ProgramArguments</key>
-<array>
-  <string>/usr/local/bin/amq</string>
-  <string>wake</string>
-  <string>--root</string><string>/absolute/path/to/shared/.agent-mail/collab</string>
-  <string>--me</string><string>claude</string>
-  <string>--inject-mode</string><string>none</string>
-</array>
-<key>KeepAlive</key><true/>
-<key>ThrottleInterval</key><integer>2</integer>
-```
-
-For the consumer plist, replace the command arguments after the executable with
-`monitor --root <absolute-root> --me claude --timeout 0 --include-body --json`.
-Route output to supervisor-managed logs and secure the unit for the mailbox
-owner.
-
-On macOS, `amq-keepalive` reattaches wake delivery to registered Ghostty or cmux
-targets through a user LaunchAgent. It does not parse mailbox or wake state;
-the core `amq` CLI owns those operations. See
-[docs/amq-keepalive.md](docs/amq-keepalive.md).
-
-```sh
-go build ./cmd/amq-keepalive
-./amq-keepalive attach --adapter ghostty --me claude
-./amq-keepalive install-launchd
-./amq-keepalive doctor
-```
-
-Platform limits for `coop exec`, `wake`, and terminal supervision are in the
-[platform capability matrix](INSTALL.md#platform-capability-matrix).
+For launchd, use the same absolute arguments in `ProgramArguments`, one
+plist for `wake` and one for `monitor`, enable `KeepAlive`, and throttle
+restarts. On macOS, supervise Ghostty or cmux seats with `amq-keepalive`;
+see [the companion install and operations guide](docs/amq-keepalive.md).
+Platform limits live in the [capability matrix](INSTALL.md#platform-capability-matrix).
 
 ## Message format and spec workflow
 

@@ -350,15 +350,9 @@ func TestBoardSourceDefects(t *testing.T) {
 				if s := source_(m, "amq"); s.Status != board.StatusOK || !s.Partial || s.ReadFailed || !strings.Contains(s.Coverage.Detail, "1 mailbox not counted: s1/alpha") {
 					t.Errorf("amq source = %s partial=%v %q", s.Status, s.Partial, s.Coverage.Detail)
 				}
-				if a, ok := rosterAgent(m, "s1", "alpha"); !ok || a.Counted {
-					t.Errorf("s1/alpha found=%v counted=%v", ok, a.Counted)
-				}
-				var b strings.Builder
-				if err := board.WriteText(&b, m); err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(b.String(), "alpha · live · not counted: open inbox/new: permission denied") {
-					t.Errorf("roster text lacks the count error:\n%s", b.String())
+				const countError = "open inbox/new: permission denied"
+				if a, ok := rosterAgent(m, "s1", "alpha"); !ok || a.Counted || a.CountError != countError {
+					t.Errorf("s1/alpha found=%v counted=%v count error=%q", ok, a.Counted, a.CountError)
 				}
 			},
 		},

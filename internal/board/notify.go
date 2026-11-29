@@ -24,6 +24,8 @@ type InputRunner interface {
 
 // NotifyPlan carries an independently resolved live route and the snapshot's
 // store. Sender and Recipients are explicit handles, not ambient seats.
+// Published may hold a just-committed snapshot; Notify uses it only while the
+// published generation still matches.
 type NotifyPlan struct {
 	Sender, Session string
 	Recipients      []string
@@ -31,6 +33,8 @@ type NotifyPlan struct {
 	Env             Env
 	Store           Store
 	Config          Config
+	Published       *Snapshot
+	Now             func() time.Time
 }
 
 type NotifyReport struct {
@@ -100,10 +104,28 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 	}
 	var report NotifyReport
 	err := lock.WithExclusiveFileLockUntil(filepath.Join(plan.Store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
-		state, readErr := plan.Store.ReadContext(ctx)
+		var state Snapshot
+		var readErr error
+		if plan.Published != nil {
+			generation, err := plan.Store.PublishedGeneration(ctx)
+			switch {
+			case err == nil && generation == plan.Published.Generation:
+				state = *plan.Published
+			case err == nil:
+				state, readErr = plan.Store.ReadContext(ctx)
+			default:
+				readErr = err
+			}
+		} else {
+			state, readErr = plan.Store.ReadContext(ctx)
+		}
 		report.State = state
 		if readErr == nil {
-			report.Model = state.Project(plan.Config, time.Now(), "notice")
+			now := time.Now()
+			if plan.Now != nil {
+				now = plan.Now()
+			}
+			report.Model = state.Project(plan.Config, now, "notice")
 			report.Problems, report.Err = Check(report.Model, plan.Config, report.Model.GeneratedAt)
 			report.Evaluated = true
 		}
