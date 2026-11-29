@@ -174,7 +174,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 
 func optionLetter(i int) string { return string(rune('A' + i)) }
 
-func writeHeader(b *strings.Builder, m Model) {
+func writeHeader(b *strings.Builder, m Model, counts []string) {
 	// One stale predicate: the model computes Stale and the age once, and
 	// every face prints from those two fields.
 	if m.Stale {
@@ -184,11 +184,6 @@ func writeHeader(b *strings.Builder, m Model) {
 	project := m.Project
 	if project == "" {
 		project = m.Dir
-	}
-	counts := []string{fmt.Sprintf("needs you %d", len(m.Inbox.Items))}
-	for _, id := range []Stage{StageInProgress, StageInReview, StageBlocked, StageReady} {
-		v := flowStageView(m.Flow, id)
-		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(id.Title()), len(v.CardIDs)+v.Omitted))
 	}
 	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
 	if health := HealthLine(m, m.GeneratedAt); health != "" {
@@ -263,7 +258,12 @@ func writeNext(b *strings.Builder, m Model) {
 // WriteText prints the owner's first look at the published board.
 func WriteText(w io.Writer, m Model) error {
 	var b strings.Builder
-	writeHeader(&b, m)
+	counts := []string{fmt.Sprintf("needs you %d", len(m.Inbox.Items))}
+	for _, id := range []Stage{StageInProgress, StageInReview, StageBlocked, StageReady} {
+		v := flowStageView(m.Flow, id)
+		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(id.Title()), len(v.CardIDs)+v.Omitted))
+	}
+	writeHeader(&b, m, counts)
 	writeInbox(&b, m.Inbox, m.GeneratedAt)
 	writeFloor(&b, m, m.GeneratedAt)
 	writeFlowOverview(&b, m)
@@ -884,7 +884,15 @@ func Sentence(text string) string {
 // WriteViewText uses the same section and coverage lines as the full board.
 func WriteViewText(w io.Writer, m Model, view string) error {
 	var b strings.Builder
-	writeHeader(&b, m)
+	counts := make([]string, 0, len(m.Columns))
+	for _, c := range m.Columns {
+		count := len(c.Cards)
+		if c.ID == ColumnWaiting {
+			count = len(m.Inbox.Items)
+		}
+		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
+	}
+	writeHeader(&b, m, counts)
 	if view != "sources" && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
 		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
 		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
