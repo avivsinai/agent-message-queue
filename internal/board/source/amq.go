@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -734,46 +733,19 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.QuestionPlan, record board.Message) error {
 	want := plan.Obligation
 	sender := want.Destination.Handle
-	senderSession := ""
-	if record.ReplyTo != "" {
-		parsed, session, err := route.ParseReplyTo(record.ReplyTo, true)
-		if err != nil || parsed != sender {
+	var err error
+	root := plan.Root
+	if record.ReplyProject != "" || record.ReplyTo != "" {
+		// Explicit route wins over a recipient copy. The immutable original
+		// ID must still exist at the project, session and handle it names.
+		root, sender, err = (route.Walker{}).ResolveReplyRoute(plan.Root, record.ReplyProject, record.ReplyTo)
+		if err != nil || sender != want.Destination.Handle {
 			return errors.New("the decision's current state could not be verified")
-		}
-		senderSession = session
-	}
-	root := ""
-	if record.ReplyProject != "" {
-		// None of the local project's copy roots can name a peer project.
-		// Resolve the same original route as AMQ's reply, then prove the
-		// immutable record exists in that exact project root and mailbox.
-		resolved, handle, err := (route.Walker{}).ResolveReplyRoute(plan.Root, record.ReplyProject, record.ReplyTo)
-		if err != nil || handle != sender {
-			return errors.New("the decision's current state could not be verified")
-		}
-		root = resolved
-	} else {
-		for _, copy := range record.Copies {
-			if copy.Root == "" || copy.Session != senderSession || !slices.Contains(copy.Agents, sender) {
-				continue
-			}
-			if root != "" && root != copy.Root {
-				return errors.New("the decision's current state could not be verified")
-			}
-			root = copy.Root
-		}
-		if root == "" {
-			return errors.New("the decision's current state could not be verified")
-		}
-		if record.ReplyTo != "" {
-			resolvedRoot, handle, err := (route.Walker{}).ResolveReplyRoute(plan.Root, record.ReplyProject, record.ReplyTo)
-			if err != nil || handle != sender || filepath.Clean(resolvedRoot) != filepath.Clean(root) {
-				return errors.New("the decision's current state could not be verified")
-			}
 		}
 	}
-	// Verify the immutable record exists in this exact root and handle before
-	// reading its live thread for an owner response to that same record.
+	if root == "" || sender == "" {
+		return errors.New("the decision's current state could not be verified")
+	}
 	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", sender, "--message-ids", want.OpenerID, "--json"})
 	if err != nil {
 		return errors.New("the decision's current state could not be verified")
