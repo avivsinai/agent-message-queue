@@ -138,18 +138,9 @@ func piBridgeOwnerProofCheck(proc piBridgeProcessID, owner *wakeOwner) error {
 	if proc.ProcessStart != "" && owner.ProcessStart != "" && proc.ProcessStart != owner.ProcessStart {
 		return fmt.Errorf("bridge and wake owner pid %d have different start identities", proc.PID)
 	}
-	info := inspectWakeProcess(owner.PID)
-	if info.InspectError != nil {
-		return fmt.Errorf("wake owner pid %d unverified: %v", owner.PID, info.InspectError)
-	}
-	if !info.Running {
-		return fmt.Errorf("wake owner pid %d is not running", owner.PID)
-	}
-	if owner.BootID != "" && info.BootID != "" && launch.CompareBootID(owner.BootID, info.BootID) == launch.BootIDMismatch {
-		return fmt.Errorf("wake owner pid %d is from a prior boot", owner.PID)
-	}
-	if owner.ProcessStart != "" && info.StartToken != "" && info.StartToken != owner.ProcessStart {
-		return fmt.Errorf("wake owner pid %d start identity changed", owner.PID)
+	holder := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
+	if state, why := launch.InspectHolder(holder); state != launch.LeaseValid {
+		return fmt.Errorf("wake owner pid %d is no longer that process: %s", owner.PID, why)
 	}
 	return nil
 }

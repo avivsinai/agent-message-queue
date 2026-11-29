@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen string, rev int, live bool, mod time.Time, processStart ...string) {
@@ -626,7 +627,12 @@ func TestPiBridgeDoesNotAcceptReusedPIDAsOwner(t *testing.T) {
 	h.cfg.harness = harness.Pi
 	h.cfg.piBridgeLivenessRead = nil
 	h.cfg.piBridgeOwnerProof = nil
-	owner := h.cfg.wakeOwner
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID}
+	h.cfg.wakeOwner = owner
 	const bridgeStart = "4241.000000000"
 	writePiBridgeLivenessFile(t, h.root, h.cfg.me, owner.PID, "gen-1", 9, true, h.now, bridgeStart)
 
@@ -684,7 +690,6 @@ func TestHgwzStaleClaimHoldUsesHeartbeatAge(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.cfg.harness = harness.Pi
 	h.cfg.piBridgeLivenessRead = nil
-	h.cfg.piBridgeOwnerProof = nil
 	h.now = time.Now()
 	clearSendMailboxTestEnv(t)
 	if err := runInit([]string{"--root", h.root, "--agents", "peer,codex"}); err != nil {
@@ -698,6 +703,9 @@ func TestHgwzStaleClaimHoldUsesHeartbeatAge(t *testing.T) {
 	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "same", 9, true, h.now)
 	h.deliverPending()
 	h.presentViaBridge()
+	if asks := h.publishedRequests(); len(asks) != 1 {
+		t.Fatalf("expected one claimed bridge ask before staleness, got %v", asks)
+	}
 	h.advance(12 * time.Second)
 	h.deliver()
 	seen := inspectWakeHolds(h.root, h.cfg.me, h.now, recipientHoldView).delivery != nil
