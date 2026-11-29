@@ -292,6 +292,8 @@ amq-remote share --session work --bundle bundle.json --target codex-work \
 amq-remote up
 ```
 
+`--target` and `--relay` are set together: one without the other is an error.
+
 1. `share` mints the body key and prints one preimage per kind for a new
    window. Add `--enable buzz-profile` for [presence](#presence-in-buzz-desktop).
 2. `amq-owner-sign` checks each printed preimage against the body and
