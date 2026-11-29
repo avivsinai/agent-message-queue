@@ -3,6 +3,7 @@
 // extension side of it. The adapter writes requests/; this extension writes
 // receipts/, events/, and bridge.liveness.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import childProcess from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -150,6 +151,7 @@ type Bridge = {
 	upgrade: string;
 	ctx: ExtensionContext;
 	generation: string;
+	processStart?: string;
 	surface: string;
 	timers: ReturnType<typeof setInterval>[];
 	handled: Set<string>;
@@ -959,6 +961,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		upgrade: options.upgrade ?? "",
 		ctx,
 		generation,
+		processStart: readProcessStart(),
 		surface: ctx.mode,
 		timers: [],
 		handled: new Set(),
@@ -1681,12 +1684,26 @@ function linkNew(dir: string, file: string, body: string): void {
 	}
 }
 
+function readProcessStart(): string | undefined {
+	try {
+		const output = childProcess.execFileSync("amq", ["coop", "parent-start", "--json"], {
+			encoding: "utf8", timeout: 1000, maxBuffer: 1024, stdio: ["ignore", "pipe", "ignore"],
+		});
+		const token: unknown = JSON.parse(output);
+		if (typeof token === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(token)) return token;
+	} catch {
+		// A bridge can still publish a heartbeat without the optional token.
+	}
+	return undefined;
+}
+
 function writeLiveness(b: Bridge, live: boolean): void {
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
 		live,
 		at: new Date().toISOString(),
 		pid: process.pid,
+		process_start: b.processStart,
 		surface: b.surface,
 		session_generation: b.generation,
 		bridge_revision: BRIDGE_REVISION,

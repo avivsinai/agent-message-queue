@@ -105,11 +105,7 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	}
 	lock := inspectWakeLock(canonicalWakeRoot(root), handle)
 	owner := lock.Lock.Owner
-	facts := readPiBridgeFacts(root, handle, isPiIdentitySeat(root, handle), "", nil, owner, nil, false, now)
-	if facts.CohortAsk != nil && !facts.CohortAsk.HasResult && facts.CohortAsk.Decision == "claimed" &&
-		facts.Liveness.State == piBridgeLivenessStale && facts.Liveness.Age >= wakePiBridgeStaleRelease {
-		facts.StaleReleased = true
-	}
+	facts := readPiBridgeFacts(root, handle, isPiIdentitySeat(root, handle), "", nil, owner, nil, now)
 	dec := decidePiBridge(facts)
 	held := false
 	switch dec.action {

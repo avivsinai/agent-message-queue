@@ -85,7 +85,6 @@ type wakeConfig struct {
 	piBridgeOwnerProof            func(pid int) error                              // proves the bridge pid is the wake owner process; nil = the real proof
 	piBridgeResultsSeen           map[string]bool                                  // doorbell result files the attempt ledger already recorded
 	piBridgeAttemptsProcessed     map[string]bool                                  // doorbell attempts whose decision this wake already acted on
-	piBridgeLiveStaleSince        map[string]time.Time                             // the first stale liveness read per cohort, which releases an issued ask only after it persists
 	piBridgeCadenceDone           map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
 	piBridgeHoldActive            bool                                             // true while R2 holds input for an uncertain/unanswering pi bridge
 	piBridgeHoldReason            string                                           // last logged R2 hold reason, so repeated ticks do not spam stderr
@@ -1043,7 +1042,6 @@ func deliverWithNotificationLedger(
 			}
 		}
 		defer func() { cfg.onNotificationAttemptStart = previousAttemptStart }()
-		cfg.lastPiBridgeBypassDetail = ""
 		deliverErr := deliverNewMessageNotification(cfg, notice, deferForInput, pending)
 		if !attempted {
 			return deliverErr
@@ -1071,11 +1069,14 @@ func deliverWithNotificationLedger(
 		switch {
 		case deliverErr == nil, errors.Is(deliverErr, errWakeRescueSkipped):
 			outcome = notificationattempt.OutcomeWritten
-		case errors.Is(deliverErr, errWakeDoorbellStale):
+		case errors.Is(deliverErr, errWakeDoorbellStale), errors.Is(deliverErr, errWakePiBridgeWriteHeld):
 			outcome = notificationattempt.StateCancelled
 		}
 		if resultErr := writer.Result(prepared, outcome, detail); resultErr != nil && cfg.debug {
 			_, _ = fmt.Fprintf(os.Stderr, "amq wake [debug]: persist notification attempt result: %v\n", resultErr)
+		}
+		if errors.Is(deliverErr, errWakePiBridgeWriteHeld) {
+			return nil
 		}
 		return deliverErr
 	}
@@ -1292,6 +1293,7 @@ func deliverNewMessageNotification(
 	deferForInput bool,
 	pending wakePendingMessages,
 ) error {
+	cfg.lastPiBridgeBypassDetail = ""
 	currentPending := pending.eligible
 	// Doorbell results are evidence that arrives later and is recorded on
 	// ordinary ticks; the delivery path collects too, before any early
@@ -1412,15 +1414,10 @@ func deliverNewMessageNotification(
 		return cfg.holdPiBridgeUncertain(notice.output, currentPending, bridge.reason, cfg.wakeDoorbellNow())
 	case wakePiBridgeTerminalAllowed:
 		cfg.clearPiBridgeHold()
-		cfg.lastPiBridgeBypassDetail = bridge.reason
-		if bridge.reason != "" {
-			_ = writeWakeDiagnostic(cfg, "amq wake: pi bridge not used (%s); using terminal doorbell\n", bridge.reason)
-		}
 	case wakePiBridgeNotApplicable:
 		// Non-pi harness or unsupported transport: unchanged.
 	}
 	forceFullLine := bridge.fullLine
-	piTerminalPath := bridge.outcome == wakePiBridgeTerminalAllowed
 	guardedReminder := reminder && cfg.guardedInputEnabled() && !cfg.inputGuard.lastOwnRead.IsZero()
 	// A harness released from its trust dialog by its trust record alone
 	// may not accept input yet, so a write then does not confirm the
@@ -1447,6 +1444,11 @@ func deliverNewMessageNotification(
 		}
 		notice.submitOnly = plan.submitOnly && !forceFullLine
 		deliveryErr := deliverWakeNotification(cfg, notice, deferForInput)
+		if errors.Is(deliveryErr, errWakePiBridgeWriteHeld) {
+			cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
+			persistWakeDoorbellStatusBestEffort(cfg)
+			return deliveryErr
+		}
 		if isWakeInputDemotionBlocked(deliveryErr) {
 			return enterWakeInputRecovery(cfg, currentPending, deliveryErr)
 		}
@@ -1480,7 +1482,7 @@ func deliverNewMessageNotification(
 				currentPending,
 				deliveryErr,
 			)
-			if (guardedReminder || piTerminalPath) && wakeInputAttemptConfirmed(cfg, deliveryErr) {
+			if (guardedReminder || cfg.lastPiBridgeBypassDetail != "") && wakeInputAttemptConfirmed(cfg, deliveryErr) {
 				// A guarded reminder is a second full doorbell, and a busy
 				// agent takes it as one more message. One recovers a first
 				// doorbell the editor did not take; more would only repeat it.
@@ -2102,6 +2104,9 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 	if isWakeDispatchRefusal(injectErr) {
 		return injectErr
 	}
+	if errors.Is(injectErr, errWakePiBridgeWriteHeld) {
+		return injectErr
+	}
 	if errors.Is(injectErr, errWakeInputHeld) {
 		return deliverWakeTransientAttention(cfg, notice.output, nil)
 	}
@@ -2424,8 +2429,19 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
 	if err != nil || !allowed {
 		return false, err
 	}
+	var bridgeBypass string
+	defer func() {
+		if bridgeBypass != "" && cfg.lastPiBridgeBypassDetail == "" {
+			cfg.lastPiBridgeBypassDetail = bridgeBypass
+			_ = writeWakeDiagnostic(cfg, "amq wake: pi bridge not used (%s); using terminal doorbell\n", bridgeBypass)
+		}
+	}()
 	beforeInput := func() error {
 		if err := cfg.checkPeerDispatch(); err != nil {
+			return err
+		}
+		var err error
+		if bridgeBypass, err = cfg.checkPiBridgeTerminalWrite(); err != nil {
 			return err
 		}
 		if cfg.inputGuard != nil {
@@ -2435,7 +2451,7 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string) (bool, error) {
 	}
 	if cfg.terminalWrite != nil {
 		if err := cfg.terminalWrite(chunk, beforeInput); err != nil {
-			if isWakeDispatchRefusal(err) {
+			if isWakeDispatchRefusal(err) || errors.Is(err, errWakePiBridgeWriteHeld) {
 				return false, err
 			}
 			if isWakeTerminalControlStopped(err) {

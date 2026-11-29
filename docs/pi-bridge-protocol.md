@@ -305,6 +305,14 @@ absolute path pi's session manager reports for the current session's `.jsonl`
 file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
 
+
+A revision 9 bridge can also publish `process_start`, the opaque native
+start token of its pid. It runs `amq coop parent-start --json` once when the
+bridge starts. If the command fails, the bridge omits the field and the wake
+checks only whether the pid is running. The heartbeat's pid, token when
+present, and generation identify one process. Another generation's ask
+supplies no identity for that heartbeat.
+
 ## Bridge revision
 
 The protocol string names the file formats; `bridge_revision` names the
@@ -610,8 +618,8 @@ runs with.
   queued doorbell (publishing `accepted: false`).
 - **Uncertain bridge holds, never types.** One predicate checks whether the
   process named by `bridge.liveness` (or, after `bridge.liveness` disappears,
-  the process identity stamped into `doorbell/<attempt>.json` as `pid`,
-  `process_start`, and `boot_id`) is still running. A record whose process has
+  the last ask's copy of that identity in `doorbell/<attempt>.json`) is still
+  running. A present token must match the process at that pid. A record whose process has
   exited is history (non-pi seats type normally). While the named process is
   alive, uncertain bridge state — stale, absent, or unreadable `bridge.liveness`,
   missing or mismatched owner proof, a withdrawn ask, or a busy refusal from an
@@ -630,7 +638,8 @@ runs with.
   `bridge_unloaded` in both the wake log and attempt ledger.
 - **Newer generation supersedes older claims.** A claim belongs to one process
   identity and one session generation. Same-generation claims stay protected
-  until their result arrives or the 10-minute ask hold elapses; a verified live
+  until their result arrives, the 10-minute ask hold elapses, or the
+  heartbeat is at least 10 seconds old. A verified live
   heartbeat with a newer generation or process supersedes the older unstarted
   claim and asks the new generation immediately.
 - **Backward compatibility.** A revision-9 bridge keeps the revision-7/8 busy
@@ -642,8 +651,9 @@ runs with.
   only when no bridge is loaded (`bridge.liveness` absent with no live process
   in `doorbell/`), after a clean bridge shutdown passes its reload wait
   (`bridge_unloaded`), or when the bridge's named pi process has exited
-  (`pi_exited`). Every pi-family terminal write logs one wake-log line and
-  records the same bypass reason (`branch`, `heartbeat_age`, `owner_proof`) in
+  (`pi_exited`). The wake rechecks those conditions before each terminal
+  chunk. A pi-family terminal attempt logs its bypass and records the same
+  reason (`branch`, `heartbeat_age`, `owner_proof`) in
   the attempt ledger's `detail`.
 
 The wake side is one ask per wake tick: each ask re-proves the owner and

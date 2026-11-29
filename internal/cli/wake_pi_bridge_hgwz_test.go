@@ -15,13 +15,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
-func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen string, rev int, live bool, mod time.Time) {
+func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen string, rev int, live bool, mod time.Time, processStart ...string) {
 	t.Helper()
 	dir := filepath.Join(root, "agents", me, "extensions", "pi-bridge")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := json.Marshal(map[string]any{
+	record := map[string]any{
 		"protocol":           wakePiBridgeProtocol,
 		"live":               live,
 		"at":                 mod.UTC().Format(time.RFC3339Nano),
@@ -30,7 +30,11 @@ func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen strin
 		"session_generation": gen,
 		"bridge_revision":    rev,
 		"doorbell":           true,
-	})
+	}
+	if len(processStart) > 0 {
+		record["process_start"] = processStart[0]
+	}
+	payload, err := json.Marshal(record)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,5 +576,107 @@ func TestHgwzDecisionNewerGenerationSupersedesClaim(t *testing.T) {
 				t.Fatalf("decidePiBridge = %v, want %v", got.action, tc.wantAction)
 			}
 		})
+	}
+}
+
+// hgwz review finding: a live heartbeat could be mistaken for a dead process
+// after inheriting the start identity of an older ask at the same PID.
+func TestHgwzHeartbeatOwnsProcessIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, token string
+		want        piBridgeAction
+	}{
+		{"no start token", "", piBridgeActionUncertainHold},
+		{"matching start token", "4242.000000000", piBridgeActionUncertainHold},
+		{"different start token", "old-process", piBridgeActionTerminalAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakePiBridgeHarness(t)
+			dir := filepath.Join(h.root, "agents", h.cfg.me, "extensions", "pi-bridge")
+			doorbell := filepath.Join(dir, "doorbell")
+			if err := os.MkdirAll(doorbell, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{"m1"}
+			previous := wakePiBridgeRequest{Protocol: wakePiBridgeProtocol, Op: "doorbell", PID: 4242,
+				Generation: "old-generation", ProcessStart: "old-process", Attempt: wakePiBridgeAttemptID(ids, h.now)}
+			if err := publishWakePiBridgeRequest(dir, previous, nil); err != nil {
+				t.Fatal(err)
+			}
+			if created, err := writeWakePiBridgeWithdrawn(dir, previous.Attempt); err != nil || !created {
+				t.Fatalf("withdraw old ask: created=%t err=%v", created, err)
+			}
+			var token []string
+			if tc.token != "" {
+				token = []string{tc.token}
+			}
+			writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "new-generation", 9, true, h.now, token...)
+			facts := readPiBridgeFacts(h.root, h.cfg.me, true, wakePiBridgeAttemptPrefix(ids), nil, nil, nil, h.now)
+			if got := decidePiBridge(facts); got.action != tc.want {
+				t.Fatalf("terminal decision = %+v, want action %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// hgwz review finding: a bridge can reload after a terminal bypass is
+// selected and before that attempt writes its next chunk.
+func TestHgwzReloadIsCheckedAtEachTerminalWrite(t *testing.T) {
+	for _, chunksBeforeReload := range []int{0, 1} {
+		h := newWakePiBridgeHarness(t)
+		h.cfg.harness = harness.Pi
+		h.cfg.piBridgeLivenessRead = nil
+		h.cfg.piBridgeOwnerProof = nil
+		writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "unloaded", 9, false, h.now.Add(-10*time.Second))
+		reload := func() {
+			writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "new-generation", 9, true, h.now)
+		}
+		if chunksBeforeReload == 0 {
+			h.cfg.onNotificationAttemptStart = reload
+		} else {
+			h.cfg.terminalWrite = checkedTerminalWriter(func(text string) error {
+				h.injected = append(h.injected, text)
+				if len(h.injected) == chunksBeforeReload {
+					reload()
+				}
+				return nil
+			})
+		}
+		h.deliverPending()
+		pending := wakePendingMessages{eligible: h.pendingFiles(), physical: h.pendingFiles()}
+		if err := deliverWithNotificationLedger(h.cfg, h.cfg.cohortIDs, peerWakeNotification("mail"), false, pending); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(h.typedChunks()); got != chunksBeforeReload {
+			t.Errorf("reload after %d chunks let %d chunks through", chunksBeforeReload, got)
+		}
+	}
+}
+
+// hgwz review finding: a claimed ask with an old heartbeat looked uncertain
+// to inspection before the wake reached its separate in-memory deadline.
+func TestHgwzStaleClaimHoldUsesHeartbeatAge(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.cfg.piBridgeLivenessRead = nil
+	h.cfg.piBridgeOwnerProof = nil
+	h.now = time.Now()
+	clearSendMailboxTestEnv(t)
+	if err := runInit([]string{"--root", h.root, "--agents", "peer,codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSend([]string{"--root", h.root, "--me", "peer", "--to", "codex", "--kind", "todo", "--subject", "Fixture", "--body", "Fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	h.capableBridge()
+	h.bridgeDecision = "claimed"
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "same", 9, true, h.now)
+	h.deliverPending()
+	h.presentViaBridge()
+	h.advance(12 * time.Second)
+	h.deliver()
+	seen := inspectWakeHolds(h.root, h.cfg.me, h.now, recipientHoldView).delivery != nil
+	if !h.cfg.piBridgeHoldActive || !seen {
+		t.Fatalf("delivery hold=%t and inspection hold=%t; want both", h.cfg.piBridgeHoldActive, seen)
 	}
 }

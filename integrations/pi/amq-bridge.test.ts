@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, registerAmqBridge } from "./amq-bridge.ts";
+
+mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
+	assert.equal(command, "amq");
+	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
+	return JSON.stringify("12345.000000000");
+});
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
