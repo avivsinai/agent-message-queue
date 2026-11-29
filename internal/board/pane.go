@@ -125,7 +125,7 @@ func ProjectPane(model Model) PaneModel {
 			p.Waiting = append(p.Waiting, strip)
 			continue
 		}
-		strip := PaneStrip{ID: paneText(it.ID, 256), Kind: it.Kind, Title: paneText(it.Title, 160), Summary: paneText(it.Summary, 160), Reason: "", Since: it.Since, Blocking: it.Blocking}
+		strip := PaneStrip{ID: inboxAnchor(it.ID), Kind: it.Kind, Title: paneText(it.Title, 160), Summary: paneText(it.Summary, 160), Reason: "", Since: it.Since, Blocking: it.Blocking}
 		if it.Read != nil && paneCommand(it.Read.Command) {
 			strip.Command = it.Read.Command
 		}

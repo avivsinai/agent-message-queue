@@ -133,6 +133,7 @@ function parseModel(text: string): BoardModel | undefined {
   }
   if (!count(total) || total !== model.current_total || model.waiting.length + model.waiting_omitted !== model.waiting_total) return undefined
   for (const strip of model.waiting) {
+    if (!strip) return undefined
     const identifier = strip.task_id ?? strip.id
     if (!strip || typeof identifier !== 'string' || identifier === '' || Array.from(identifier).length > 256 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(identifier) || typeof strip.title !== 'string' || typeof strip.reason !== 'string' || typeof strip.since !== 'string' || !Number.isFinite(Date.parse(strip.since)) || !validCommand(strip.command)) return undefined
   }

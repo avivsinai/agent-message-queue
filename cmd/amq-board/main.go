@@ -470,6 +470,12 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("%s: %w", argv[0], ctxErr)
 		}
+		// Structured JSON errors such as bd's no_beads_directory belong to
+		// stdout and may be the only stdout even when the command fails.
+		// Timeouts and bounded-output failures have already been excluded.
+		if len(stderr.buf) == 0 {
+			return stdout.buf, err
+		}
 		// Tools print warnings before the error; the last line is the cause.
 		lines := strings.Split(strings.TrimSpace(string(stderr.buf)), "\n")
 		if msg := strings.TrimSpace(lines[len(lines)-1]); msg != "" {

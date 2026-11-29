@@ -39,8 +39,8 @@ func TestPaneWaitingIsTheInboxUpToTheCap(t *testing.T) {
 	if first.Command != read.Command {
 		t.Fatalf("first row command = %q, want the Inbox's read command %q", first.Command, read.Command)
 	}
-	if first.ID != q.ID || first.TaskID != "" {
-		t.Fatalf("question row ID = %q task_id = %q, want Inbox id and no message key in task_id", first.ID, first.TaskID)
+	if first.ID != inboxAnchor(q.ID) || first.TaskID != "" {
+		t.Fatalf("question row ID = %q task_id = %q, want the page's Inbox anchor and no message key in task_id", first.ID, first.TaskID)
 	}
 	card := p.Waiting[1]
 	if card.TaskID != "bead-1" || card.Stage != StageBlocked || card.Reason != "waiting for tests" || card.Command != "bd show bead-1" {

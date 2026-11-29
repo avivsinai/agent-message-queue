@@ -46,6 +46,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if os.Getenv("AMQ_BOARD_TEST_BD_NO_HOME") == "1" {
+		fmt.Println(`{"error":"no_beads_directory","path":"/scratch/project"}`)
+		os.Exit(1)
+	}
 	if os.Getenv(floodEnv) == "1" {
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
 		os.Exit(0)
