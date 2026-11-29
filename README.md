@@ -74,7 +74,8 @@ In the repository where the agents will work:
 amq setup
 ```
 
-Select the agents and launcher, then confirm the preview. Setup writes the
+Select the agents and launcher (how AMQ places the agents in a terminal),
+then confirm the preview. Setup writes the
 project configuration and creates the default session and its mailboxes.
 An agent's handle is its harness name (`claude`, `codex`) unless you enter
 `handle=harness`, for example `reviewer=claude`. Only the handle goes into the
@@ -113,6 +114,9 @@ wake. The recipient can still get them with `amq drain --include-body`.
 <a id="messaging"></a>
 
 ### 5. Exchange a message
+
+Run the message commands from the two agent shells: the original terminal
+where you ran `amq launch` has no agent identity.
 
 Ask Claude to run this command through its shell tool:
 
