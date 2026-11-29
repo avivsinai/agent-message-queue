@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // A question to the owner that carries context.decision is one Inbox item
@@ -371,5 +373,189 @@ func TestInboxReviewRowCarriesTitleAndAge(t *testing.T) {
 	page := buildInboxPage(m.Inbox, now)
 	if len(page.Items) != 1 || page.Items[0].Age == "" {
 		t.Fatalf("the review row has no age: %+v", page.Items)
+	}
+}
+
+// The author's words on a review row (bead agent-message-queue-sfci, design
+// row anatomy F1): the owner words are "you" only for the owner of the work.
+// A review row says who pushed the PR: "pushed from your account" for the
+// viewer's own PR, "pushed by a contributor" for an outside author.
+func TestInboxReviewRowSaysWhoPushedThePullRequest(t *testing.T) {
+	now := requestNow
+	for author, want := range map[string]string{
+		"your account": "pushed from your account",
+		"contributor":  "pushed by contributor",
+	} {
+		ref, _ := GitHubRepoRef("acme/app", 1664)
+		pr := Item{Ref: ref, Title: "fix(wake): cancel a peer doorbell", State: StateNeedsHuman,
+			WaitsOn: []Owner{{Kind: OwnerHuman, Display: "owner"}},
+			Reason:  Reason{Field: "reviewRequests", Text: "your review requested", Since: now.Add(-15 * time.Hour)},
+			Evidence: []Evidence{
+				{Field: "type", Value: ForgePullRequest, Text: "PR #1664", URL: "https://github.com/acme/app/pull/1664"},
+				{Field: "author", Value: author, Text: "some-login"},
+			}}
+		s := requestSnapshot()
+		s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+		m := s.Project(DefaultConfig(), now, "test")
+		if len(m.Inbox.Items) != 1 {
+			t.Fatalf("inbox items = %+v, want the flagged PR", m.Inbox.Items)
+		}
+		if got := m.Inbox.Items[0].From; got != want {
+			t.Errorf("author %q reads %q, want %q", author, got, want)
+		}
+	}
+}
+
+// The field defect (2026-11-06): a session sat 8 hours on an unanswered
+// prompt and the board showed nothing. A seat whose doctor dialog object
+// waits past dialog_wait is one blocking Inbox item with no answer command
+// and the wake check as Details; a marker older than the wake's quiet hold
+// reads may still wait and never blocks, because its age is not proof the
+// prompt closed. A seat with no dialog object gives no item.
+func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
+	s := requestSnapshot()
+	s.Input.Results[0].Result.AMQ = &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/q/s1"}}}
+	s.Input.Results[0].Result.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "open", OpenedAt: requestNow.Add(-5 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"},
+	}}
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
+	}
+	it := m.Inbox.Items[0]
+	if !it.Blocking || it.Title != "worker waits on a prompt" || it.Kind != "prompt" || it.Since.IsZero() {
+		t.Fatalf("item = %+v, want blocking worker waits on a prompt with the marker's age", it)
+	}
+	if !strings.Contains(it.Summary, "permission prompt (Bash)") || !strings.Contains(it.Summary, "Only someone at that terminal") {
+		t.Fatalf("summary = %q", it.Summary)
+	}
+	if len(it.Answer) != 0 || it.NoAnswer != "" {
+		t.Fatalf("answers = %+v, no_answer %q; a prompt has no answer command", it.Answer, it.NoAnswer)
+	}
+	if it.Read == nil || it.Read.Command != "amq wake check --me worker --session s1 --json" {
+		t.Fatalf("read = %+v, want the wake check command", it.Read)
+	}
+
+	// A marker older than the wake's quiet hold is unconfirmed: the item
+	// stays, non-blocking, and says the wait is not confirmed.
+	s.Input.Results[0].Result.Roster[0].Dialog.State = "unconfirmed"
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-3 * time.Hour).Format(time.RFC3339)
+	m = s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one unconfirmed item that does not block", m.Inbox.Items)
+	}
+	if !strings.Contains(m.Inbox.Items[0].Summary, "may still show a prompt") {
+		t.Fatalf("summary = %q, want may still wait", m.Inbox.Items[0].Summary)
+	}
+	if m.Inbox.Items[0].Title != "worker may still wait on a prompt" {
+		t.Fatalf("title = %q, want may still wait on a prompt", m.Inbox.Items[0].Title)
+	}
+
+	// Review round two: a blocking question, an ordinary question and an
+	// open prompt sort by the one rule - the blocking items first, oldest
+	// first, the prompt among them.
+	cfg := DefaultConfig()
+	cfg.DialogWait = 20 * time.Minute
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "open", OpenedAt: requestNow.Add(-12 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none: a 12-minute prompt under a 20-minute dialog_wait is under the one threshold", m.Inbox.Items)
+	}
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-25 * time.Minute).Format(time.RFC3339)
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 1 || !m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one blocking item past the shared threshold", m.Inbox.Items)
+	}
+
+	// One threshold for both states on both faces: an unconfirmed marker
+	// also earns its Inbox item only past dialog_wait, the same threshold
+	// the check problem uses. A 12-minute unconfirmed marker under a
+	// 20-minute dialog_wait stays out of the Inbox.
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "unconfirmed", OpenedAt: requestNow.Add(-12 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none: a 12-minute unconfirmed marker under a 20-minute dialog_wait is under the one threshold", m.Inbox.Items)
+	}
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-25 * time.Minute).Format(time.RFC3339)
+	m = s.Project(cfg, requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one non-blocking unconfirmed item past the shared threshold", m.Inbox.Items)
+	}
+
+	// No dialog object (an older amq binary) or a measured none: no item.
+	s.Input.Results[0].Result.Roster[0].Dialog = nil
+	if m := s.Project(DefaultConfig(), requestNow, "test"); len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none without a dialog object", m.Inbox.Items)
+	}
+}
+
+// The unconfirmed prompt item says "not confirmed" wherever its age shows:
+// the text row's meta and the page's item-meta line.
+func TestInboxUnconfirmedPromptMetaSaysNotConfirmed(t *testing.T) {
+	s := requestSnapshot()
+	s.Input.Results[0].Result.AMQ = &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/q/s1"}}}
+	s.Input.Results[0].Result.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: requestNow.Add(-3 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("items = %+v, want one", m.Inbox.Items)
+	}
+	// The text row.
+	var b strings.Builder
+	writeInbox(&b, m.Inbox, requestNow)
+	if line := b.String(); !strings.Contains(line, "may still wait on a prompt") ||
+		!strings.Contains(line, "3 h · not confirmed") {
+		t.Fatalf("text row = %q, want the age and the not-confirmed note", line)
+	}
+	// The page item.
+	pi := buildInboxItem(m.Inbox.Items[0], requestNow)
+	if !pi.Unconfirmed || !strings.Contains(pi.Age, "ago") {
+		t.Fatalf("page item = %+v, want the unconfirmed mark beside its age", pi)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), "not confirmed") {
+		t.Error("the page's item-meta lacks the not-confirmed note")
+	}
+	// A confirmed prompt item does not carry the note.
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "open", OpenedAt: requestNow.Add(-10 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	m = s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || !m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want one blocking", m.Inbox.Items)
+	}
+	if itemUnconfirmedNote(m.Inbox.Items[0]) != "" {
+		t.Error("a confirmed prompt item says not confirmed")
+	}
+}
+
+// The unconfirmed prompt item leaves the Inbox at obligation_max_age, the
+// one mail-expiry window: an item a day inside the window stays, one past
+// it is gone. A wrong change here (dropping the condition) fails the
+// second half.
+func TestInboxUnconfirmedPromptLeavesAtObligationMaxAge(t *testing.T) {
+	s := requestSnapshot()
+	s.Input.Results[0].Result.AMQ = &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/q/s1"}}}
+	s.Input.Results[0].Result.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: requestNow.Add(-13 * 24 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
+	}}
+	cfg := DefaultConfig()
+	if m := s.Project(cfg, requestNow, "test"); len(m.Inbox.Items) != 1 {
+		t.Fatalf("items = %+v, want the 13-day unconfirmed item inside the %s window", m.Inbox.Items, cfg.obligationMaxAge())
+	}
+	s.Input.Results[0].Result.Roster[0].Dialog.OpenedAt = requestNow.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+	if m := s.Project(cfg, requestNow, "test"); len(m.Inbox.Items) != 0 {
+		t.Fatalf("items = %+v, want none past the obligation window", m.Inbox.Items)
+	}
+	// A confirmed prompt is not on the mail-expiry clock: its wait is a
+	// fact, and it blocks until someone answers it.
+	s.Input.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "open", OpenedAt: requestNow.Add(-15 * 24 * time.Hour).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"}
+	if m := s.Project(cfg, requestNow, "test"); len(m.Inbox.Items) != 1 || !m.Inbox.Items[0].Blocking {
+		t.Fatalf("items = %+v, want the confirmed prompt still blocking", m.Inbox.Items)
 	}
 }

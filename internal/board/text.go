@@ -13,6 +13,16 @@ import (
 	"unicode/utf8"
 )
 
+// itemUnconfirmedNote is an unconfirmed prompt item's meta note: the
+// marker's age is not proof the prompt closed, and the item says so
+// wherever its age shows.
+func itemUnconfirmedNote(it OwnerItem) string {
+	if it.Kind == "prompt" && !it.Blocking {
+		return " · not confirmed"
+	}
+	return ""
+}
+
 func kindWord(kind string, ruling bool) string {
 	if ruling {
 		return "ruling"
@@ -105,7 +115,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time) {
 			line += " · from " + clean(it.From)
 		}
 		if !it.Since.IsZero() {
-			line += " · " + age(now.Sub(it.Since))
+			line += " · " + age(now.Sub(it.Since)) + itemUnconfirmedNote(it)
 		}
 		if it.ReplyBy != nil {
 			line += deadlineSuffix(kindWord(it.Kind, it.ruling), true, *it.ReplyBy, now)
@@ -180,7 +190,11 @@ func writeHeader(b *strings.Builder, m Model) {
 		v := flowStageView(m.Flow, id)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(id.Title()), len(v.CardIDs)+v.Omitted))
 	}
-	fmt.Fprintf(b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), m.GeneratedAt.Format(time.RFC3339))
+	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
+	if health := HealthLine(m, m.GeneratedAt); health != "" {
+		header += " · " + health
+	}
+	fmt.Fprintf(b, "%s · generated %s\n", header, m.GeneratedAt.Format(time.RFC3339))
 }
 
 func writeSourceLine(b *strings.Builder, m Model) {
@@ -333,6 +347,12 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 		for _, id := range v.CardIDs {
 			c := cards[id]
 			fmt.Fprintf(b, "    %s\n", flowCardLine(c, now))
+			for _, line := range c.Facts {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
+			if line := partOfWords(c); line != "" {
+				fmt.Fprintf(b, "      %s\n", clean(line))
+			}
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", clean(c.Summary))
 			}
@@ -368,6 +388,7 @@ func flowCardLine(c Card, now time.Time) string {
 // harness, why, current work, inbox, self-report, and limit; then the
 // dormant mailboxes.
 func writeFloor(b *strings.Builder, m Model, now time.Time) {
+	var problemsNote string
 	if m.Stations == nil {
 		return
 	}
@@ -376,6 +397,14 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
+		b.WriteString("  problems:\n")
+		for _, p := range problems {
+			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
+		}
+	} else if problemsNote != "" {
+		b.WriteString("  " + problemsNote + "\n")
+	}
 	cards := m.FlowCards()
 	session := ""
 	for _, st := range m.Stations {
@@ -453,7 +482,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	fmt.Fprintf(b, "    %s %s%s\n", clean(c.Reason.Text), since, checked)
 	var who []string
 	for _, o := range c.Owners {
-		who = append(who, "owner "+ownerLabel(o, live))
+		who = append(who, "owner "+personWords(o))
 	}
 	if len(c.Owners) == 0 {
 		who = append(who, "no owner")
@@ -667,12 +696,29 @@ func tokenLabel(t Token) string {
 	return label + " (" + strings.Join(notes, ", ") + ")"
 }
 
+// personWords is the one name for a person on a card face (bead
+// the words the source recorded
+// for a push ("your account", "contributor") stand; the owner words "you"
+// and "not mapped:" never name who pushed a pull request.
+func personWords(o Owner) string {
+	if o.Kind == OwnerContributor {
+		return "contributor"
+	}
+	switch o.Display {
+	case "your account", "contributor":
+		return o.Display
+	}
+	return ownerLabel(o, nil)
+}
+
 func ownerLabel(o Owner, live map[[2]string]string) string {
 	switch o.Kind {
 	case OwnerHuman:
 		return "you"
 	case OwnerNone:
 		return "nobody"
+	case OwnerContributor:
+		return "contributor"
 	case OwnerUnmapped:
 		return "not mapped: " + o.Display
 	}

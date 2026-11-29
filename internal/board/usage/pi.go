@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -56,11 +55,12 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 	sessions := map[string]*Session{}
 	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}}
 	var unknown string
-	for _, fl := range files {
+	for i := range files {
 		if b.spent() {
 			break
 		}
-		f, err := os.Open(fl.path)
+		fl := &files[i]
+		f, err := openFile(fl)
 		if err != nil {
 			continue // unread: the totals say "at least"
 		}
@@ -166,13 +166,15 @@ func readPiSession(f *os.File, path string, since time.Time, eligible Eligible, 
 	if !eligible(h.Cwd) {
 		return readDone
 	}
-	if v := string(h.Version); v != strconv.Itoa(piFormat) {
+	if string(h.Version) != strconv.Itoa(piFormat) {
 		s := sessions[h.ID]
 		if s == nil {
 			s = &Session{Harness: Pi, ID: h.ID}
 			sessions[h.ID] = s
 		}
-		s.Unknown = unsupported("pi session format", strings.Trim(v, `"`))
+		// Never echo the file's own version bytes into any output; an
+		// unsupported or non-integer version reports one fixed diagnostic.
+		s.Unknown = "pi session version is not verified"
 		if *unknown == "" {
 			*unknown = s.Unknown
 		}

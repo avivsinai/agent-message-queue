@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.178.0](https://github.com/avivsinai/agent-message-queue/compare/v0.177.0...v0.178.0) (2026-11-29)
+
+
+### Features
+
+* **wake:** a held doorbell rings through the waiter hook, nothing is typed ([#1702](https://github.com/avivsinai/agent-message-queue/issues/1702)) ([684de6d](https://github.com/avivsinai/agent-message-queue/commit/684de6d379de222285fc1deab03eecceeb396497))
+
 ## [0.177.0](https://github.com/avivsinai/agent-message-queue/compare/v0.176.0...v0.177.0) (2026-11-29)
 
 

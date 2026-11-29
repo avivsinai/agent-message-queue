@@ -541,3 +541,152 @@ func TestUserPricesOverrideTheShippedTable(t *testing.T) {
 		})
 	}
 }
+
+// x36b.14: Codex and pi session files put a time prefix before the native
+// session id while Claude Code does not. Both ListedIDs and read-priority
+// mapping must extract the same native id from each real filename form.
+func TestSessionFileIDMatchesListedIDsAndMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		harness string
+		relPath string
+		wantID  string
+	}{
+		{
+			name:    "claude session",
+			harness: Claude,
+			relPath: "projects/-work-demo/ed079f80-c4bc.jsonl",
+			wantID:  "ed079f80-c4bc",
+		},
+		{
+			name:    "claude subagent maps to owning session",
+			harness: Claude,
+			relPath: "projects/-work-demo/ed079f80-c4bc/subagents/agent-a1b2.jsonl",
+			wantID:  "ed079f80-c4bc",
+		},
+		{
+			name:    "codex timestamped rollout",
+			harness: Codex,
+			relPath: "sessions/2026/11/28/rollout-2026-11-28T14-51-08-01a22235-9c37.jsonl",
+			wantID:  "01a22235-9c37",
+		},
+		{
+			name:    "codex untimestamped rollout",
+			harness: Codex,
+			relPath: "sessions/2026/11/28/rollout-thread-1.jsonl",
+			wantID:  "thread-1",
+		},
+		{
+			name:    "pi timestamped session",
+			harness: Pi,
+			relPath: "agent/sessions/--work-demo--/2026-09-19T19-06-21-253Z_01a0bb0f-e4c5.jsonl",
+			wantID:  "01a0bb0f-e4c5",
+		},
+		{
+			name:    "pi untimestamped session",
+			harness: Pi,
+			relPath: "agent/sessions/--work-demo--/pi-abc.jsonl",
+			wantID:  "pi-abc",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			full := filepath.Join(home, filepath.FromSlash(tc.relPath))
+			writeFile(t, full, "{}")
+			mapping := Mapping{{Harness: tc.harness, ID: tc.wantID}: {Session: "s1", Handle: "w"}}
+			if !mappedPath(tc.harness, full, mapping) {
+				t.Errorf("mappedPath(%q, %q) = false, want true for %q", tc.harness, tc.relPath, tc.wantID)
+			}
+			rep := Read(Config{Homes: map[string][]string{tc.harness: {home}}}, testNow, demoRoots, mapping)
+			if len(rep.Accounts) != 1 || len(rep.Accounts[0].ListedIDs) != 1 || rep.Accounts[0].ListedIDs[0] != tc.wantID {
+				t.Fatalf("ListedIDs = %v, want [%q]", rep.Accounts[0].ListedIDs, tc.wantID)
+			}
+		})
+	}
+}
+
+// Bead agent-message-queue-x36b.14: a renamed pi build whose home is not
+// configured in usage.homes is still measured when its ready seat records
+// session_file; unsafe paths (symlink, grandparent symlink, .. segment,
+// doubled separator, over-length, non-.jsonl, relative) fail closed with
+// a reason in the account coverage note.
+func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.T) {
+	realDir := func() string {
+		t.Helper()
+		d := t.TempDir()
+		r, err := filepath.EvalSymlinks(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	defaultPiHome := realDir()
+	unconfiguredBuildHome := realDir()
+	const sid = "01a0bb0f-e4c5-7000-8000-000000000001"
+	subDir := filepath.Join(unconfiguredBuildHome, "agent", "sessions", "--work-demo--")
+	recordedFile := filepath.Join(subDir, "2026-11-28T11-00-00-000Z_"+sid+".jsonl")
+	body := `{"type":"session","version":3,"id":"` + sid + `","timestamp":"2026-11-28T11:00:00.000Z","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"m1","timestamp":"2026-11-28T11:05:00.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":1200,"output":300,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.05,"totalFromProvider":true}}}}` + "\n"
+	writeFile(t, recordedFile, body)
+
+	linkPath := filepath.Join(unconfiguredBuildHome, "symlink.jsonl")
+	if err := os.Symlink(recordedFile, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	grandparentLink := filepath.Join(unconfiguredBuildHome, "gp-link")
+	if err := os.Symlink(filepath.Join(unconfiguredBuildHome, "agent"), grandparentLink); err != nil {
+		t.Fatal(err)
+	}
+	viaGrandparent := filepath.Join(grandparentLink, "sessions", "--work-demo--", filepath.Base(recordedFile))
+	dotDotPath := subDir + string(filepath.Separator) + ".." + string(filepath.Separator) + "--work-demo--" + string(filepath.Separator) + filepath.Base(recordedFile)
+	doubleSepPath := subDir + string(filepath.Separator) + string(filepath.Separator) + filepath.Base(recordedFile)
+	tooLongPath := filepath.Join(unconfiguredBuildHome, strings.Repeat("a", maxRecordedSessionFileBytes)+".jsonl")
+	nonJSONL := filepath.Join(unconfiguredBuildHome, "notes.txt")
+	writeFile(t, nonJSONL, body)
+
+	for _, tc := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{"grandparent symlink", viaGrandparent, "symlink in path"},
+		{"dotdot segment", dotDotPath, "path is not clean"},
+		{"doubled separator", doubleSepPath, "path is not clean"},
+		{"over length cap", tooLongPath, "path exceeds 4096 bytes"},
+		{"final symlink", linkPath, "symlink"},
+		{"non-jsonl", nonJSONL, "not a .jsonl file"},
+		{"relative", "relative/file.jsonl", "not an absolute path"},
+	} {
+		f, _, reason := openRecordedSessionFile(tc.path)
+		if f != nil {
+			_ = f.Close()
+		}
+		if reason != tc.want {
+			t.Errorf("%s: openRecordedSessionFile reason = %q, want %q", tc.name, reason, tc.want)
+		}
+	}
+
+	mapping := Mapping{{Harness: Pi, ID: sid}: {Session: "s1", Handle: "worker"}}
+	rep := Read(Config{
+		Homes: map[string][]string{Pi: {defaultPiHome}},
+		SessionFiles: map[string][]string{
+			Pi: {recordedFile, linkPath, viaGrandparent, dotDotPath, tooLongPath, nonJSONL, "relative/file.jsonl"},
+		},
+	}, testNow, demoRoots, mapping)
+	if len(rep.Accounts) != 1 {
+		t.Fatalf("accounts = %d, want 1", len(rep.Accounts))
+	}
+	acct := rep.Accounts[0]
+	if len(acct.Sessions) != 1 || acct.Sessions[0].ID != sid {
+		t.Fatalf("sessions = %+v, want [%s]", acct.Sessions, sid)
+	}
+	tot, _ := acct.Sessions[0].Totals(testNow.Add(-5 * time.Hour))
+	if tot.Fresh() != 1500 {
+		t.Fatalf("fresh tokens = %d, want 1500", tot.Fresh())
+	}
+	for _, want := range []string{"symlink", "symlink in path", "path is not clean", "path exceeds 4096 bytes", "not a .jsonl file", "not an absolute path"} {
+		if !strings.Contains(acct.Detail, want) {
+			t.Errorf("account Detail = %q, want reason %q", acct.Detail, want)
+		}
+	}
+}

@@ -48,6 +48,8 @@ type pageInboxItem struct {
 	Age, AgeAt                                 string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
 	Overdue, Blocking                          bool
+	// Unconfirmed means the prompt marker has no confirmed wait.
+	Unconfirmed bool
 	// Link is the URL the owner acts through (a pull request's web page);
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
@@ -155,6 +157,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if !it.Since.IsZero() {
 		pi.Age, pi.AgeAt = age(now.Sub(it.Since))+" ago", it.Since.Format(time.RFC3339)
 	}
+	pi.Unconfirmed = it.Kind == "prompt" && !it.Blocking
 	if it.ReplyBy != nil {
 		pi.ReplyBy, pi.ReplyByAt = clockWords(*it.ReplyBy), it.ReplyBy.Format(time.RFC3339)
 		pi.Overdue = it.ReplyBy.Before(now)
