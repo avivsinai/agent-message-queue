@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -21,16 +22,7 @@ import (
 func TestChildPermissionHoldNamesTheCauseToSenderAndOwner(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	clearSendMailboxTestEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-	bin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := claude.InstallCommandHooks(home, dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEvents)); err != nil {
-		t.Fatal(err)
-	}
+	home := installHeldSeatClaudeHooks(t)
 	if err := runInit([]string{"--root", h.root, "--agents", "alice,codex"}); err != nil {
 		t.Fatal(err)
 	}
@@ -52,10 +44,7 @@ func TestChildPermissionHoldNamesTheCauseToSenderAndOwner(t *testing.T) {
 	if err := os.Chtimes(path, opened, opened); err != nil {
 		t.Fatal(err)
 	}
-	writeWakeLockForTest(t, h.root, "codex", wakeLock{PID: 4242, TTY: "/dev/ttys005", Started: opened.UTC().Format(time.RFC3339), ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq", WakeMode: wakeInjectModeRaw, Generation: "typed-generation"})
-	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
-		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
-	})
+	setLiveTestWake(t, h, "typed-generation")
 	// The sender has its own home, without the recipient's dialog hooks.
 	senderHome := t.TempDir()
 	t.Setenv("HOME", senderHome)
@@ -127,6 +116,70 @@ func TestDialogHoldReleaseConditions(t *testing.T) {
 			h := describeDeliveryHold(m, wakeDialogOpen, now, now, "worker")
 			if h.Kind != tc.wantKind || !strings.Contains(h.Release, tc.wantRelease) {
 				t.Fatalf("hold = %+v", h)
+			}
+		})
+	}
+}
+
+func installHeldSeatClaudeHooks(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claude.InstallCommandHooks(home, dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEvents)); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func setLiveTestWake(t *testing.T, h *wakeHoldHarness, generation string) {
+	t.Helper()
+	writeWakeLockForTest(t, h.root, h.cfg.me, wakeLock{PID: 4242, TTY: "/dev/ttys005", Started: time.Now().UTC().Format(time.RFC3339), ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq", WakeMode: wakeInjectModeRaw, Generation: generation})
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+	})
+}
+
+// The hold review found that the owner lost an aged, unnamed Startup and that
+// missing marker fields left gaps in the description of corrupt and Startup holds.
+func TestHeldMarkerWithMissingNames(t *testing.T) {
+	installHeldSeatClaudeHooks(t)
+	for _, tc := range []struct{ name, raw, identity, harness, text string }{
+		{"missing harness reads the seat identity", `{"schema":1,"event":"Startup"}`, "claude", "claude", "Dialog: claude Startup, source main"},
+		{"corrupt marker", `{`, "claude", "claude", "Dialog: claude, source unknown"},
+		{"unknown startup harness", `{"schema":1,"event":"Startup"}`, "", "unknown", "a startup screen (harness unknown)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakeHoldHarness(t, wakeHoldPolicy{})
+			setLiveTestWake(t, h, "held-marker-generation")
+			if tc.identity != "" {
+				data, err := json.Marshal(agentidentity.New(h.cfg.me, tc.identity, "", time.Now()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(agentidentity.Path(h.root, h.cfg.me), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(fsq.AgentBase(h.root, h.cfg.me), wakeDialogFileName)
+			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-12 * time.Minute)
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+			hold := inspectWakeHolds(h.root, h.cfg.me, time.Now(), recipientHoldView).delivery
+			if hold == nil || hold.Harness != tc.harness {
+				t.Fatalf("delivery_hold = %+v", hold)
+			}
+			out, err := captureStdout(t, func() error { return runWakeCheck([]string{"--root", h.root, "--me", h.cfg.me}) })
+			if err != nil || !strings.Contains(out, tc.text) {
+				t.Errorf("wanted %q in wake check: %v\n%s", tc.text, err, out)
 			}
 		})
 	}

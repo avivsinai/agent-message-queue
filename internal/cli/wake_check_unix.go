@@ -46,8 +46,9 @@ type wakeCheckResult struct {
 	OperatorTerminalRequired bool   `json:"operator_terminal_required"`
 	NextAction               string `json:"next_action"`
 	// StartupHold describes a Startup marker that currently holds wake input.
-	StartupHold  *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
-	DeliveryHold *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
+	StartupHold     *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	HookUncertainty string                 `json:"hook_delivery_uncertain,omitempty"`
+	DeliveryHold    *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
 
 	// Doorbell is absent with no live wake.
 	Doorbell   wakeChannel `json:"doorbell,omitempty"`
@@ -136,18 +137,19 @@ func runWakeCheck(args []string) error {
 
 	decision := inspectWakeCheckDecision(root, me)
 	holds := inspectWakeHolds(root, me, time.Now(), recipientHoldView)
+	uncertainty := heldHookUncertainty(root, me)
 	if common.JSON {
 		if *jsonSchema == wakeCheckSchemaV2 {
 			result := renderWakeCheckV2(decision)
-			result.StartupHold, result.DeliveryHold = holds.startup, holds.delivery
+			result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
 			return writeJSON(os.Stdout, result)
 		}
 		result := renderWakeCheckV1(decision)
-		result.StartupHold, result.DeliveryHold = holds.startup, holds.delivery
+		result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
 		return writeJSON(os.Stdout, result)
 	}
 	result := renderWakeCheckV1(decision)
-	result.StartupHold, result.DeliveryHold = holds.startup, holds.delivery
+	result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
 	return writeWakeCheckText(result)
 }
 
@@ -1145,6 +1147,9 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		),
 		fmt.Sprintf("  Restart capability: %s", result.RestartCapability),
 	}
+	if result.HookUncertainty != "" {
+		lines = append(lines, "  "+result.HookUncertainty)
+	}
 	if hold := result.DeliveryHold; hold != nil {
 		status := "Live, delivery held"
 		if hold.Transport == "typed_fallback" {
@@ -1154,7 +1159,10 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		if hold.AgentID != "" {
 			source += " " + hold.AgentID
 		}
-		lines = append(lines, "  "+status+": "+hold.description(), fmt.Sprintf("  Dialog: %s %s, source %s, %s", hold.Harness, hold.Event, source, hold.Certainty), "  Release: "+hold.Release, "  "+hold.Remedy)
+		lines = append(lines, "  "+status+": "+hold.description(), fmt.Sprintf("  Dialog: %s, source %s, %s", hold.dialogName(), source, hold.Certainty), "  Release: "+hold.Release, "  "+hold.Remedy)
+		if hold.HookDelivery != "" {
+			lines = append(lines, "  "+hold.HookDelivery)
+		}
 	} else if hold := result.StartupHold; hold != nil {
 		lines = append(lines, fmt.Sprintf("  %s startup hold in %s, open %ds; %s", hold.Harness, hold.Dir, hold.AgeSeconds, hold.Release))
 		if hold.Remedy != "" {
