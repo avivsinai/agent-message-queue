@@ -434,11 +434,10 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 	if len(c.Owners) > 1 {
 		c.Marks = append(c.Marks, "owners disagree")
 	}
-	// An unmapped pull-request author is not a defect: the words "your
-	// account" / "contributor" already name the push on every face, and
-	// only a tracker assignee the roster cannot resolve is worth a mark.
+	// A tracker assignee the roster cannot resolve is worth a mark; a forge
+	// author no identity maps is a contributor, a person on every face.
 	for _, it := range g.items {
-		if it.Owner.Kind == OwnerUnmapped && ForgeType(it) != ForgePullRequest {
+		if it.Owner.Kind == OwnerUnmapped {
 			c.Marks = append(c.Marks, "assignee not mapped: "+it.Owner.Display)
 		}
 	}

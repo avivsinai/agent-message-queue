@@ -35,6 +35,10 @@ const (
 	OwnerAgent    OwnerKind = "agent"
 	OwnerUnmapped OwnerKind = "unmapped"
 	OwnerNone     OwnerKind = "none"
+	// OwnerContributor names a forge author no identity maps: a push by an
+	// outside account is a person on every face ("contributor", "your
+	// account"), never an unmapped tracker assignee.
+	OwnerContributor OwnerKind = "contributor"
 )
 
 // RelationKind separates the one relation that merges cards from references

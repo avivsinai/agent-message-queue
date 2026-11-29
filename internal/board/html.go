@@ -720,7 +720,8 @@ func restatesState(c Card) bool {
 }
 
 // faceOwners names owners for a card face: a person or agent by name, and an
-// unmapped assignee by its tracker name, marked unmapped.
+// unmapped tracker assignee by its tracker name, marked unmapped. A
+// contributor is a person, so it reads "contributor" with no mark.
 func faceOwners(owners []Owner) []pageOwner {
 	if len(owners) == 0 {
 		return []pageOwner{{Name: "no owner"}}

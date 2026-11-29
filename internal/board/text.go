@@ -794,6 +794,9 @@ func tokenLabel(t Token) string {
 // for a push ("your account", "contributor") stand; the owner words "you"
 // and "not mapped:" never name who pushed a pull request.
 func personWords(o Owner) string {
+	if o.Kind == OwnerContributor {
+		return "contributor"
+	}
 	switch o.Display {
 	case "your account", "contributor":
 		return o.Display
@@ -807,6 +810,8 @@ func ownerLabel(o Owner, live map[[2]string]string) string {
 		return "you"
 	case OwnerNone:
 		return "nobody"
+	case OwnerContributor:
+		return "contributor"
 	case OwnerUnmapped:
 		return "not mapped: " + o.Display
 	}

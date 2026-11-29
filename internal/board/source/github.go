@@ -772,17 +772,20 @@ func (m githubMapper) ownerWords(login string) string {
 			return "your account"
 		}
 		return o.Display
-	case board.OwnerUnmapped:
+	case board.OwnerContributor:
 		return "contributor"
 	}
 	return o.Display
 }
 
+// owner maps a login. An outside login is a contributor, not an unmapped
+// owner: a person the forge names is a person on every face, and only a
+// tracker assignee the roster cannot resolve reads "not mapped:".
 func (m githubMapper) owner(login string) board.Owner {
 	l := strings.ToLower(login)
 	switch l {
 	case "":
-		return board.Owner{Kind: board.OwnerUnmapped, Display: "ghost"}
+		return board.Owner{Kind: board.OwnerContributor, Display: "ghost"}
 	case m.viewer:
 		return board.Owner{Kind: board.OwnerHuman, Display: login}
 	}
@@ -794,7 +797,7 @@ func (m githubMapper) owner(login string) board.Owner {
 	if handle, ok := m.g.Identities[l]; ok {
 		return board.Owner{Kind: board.OwnerAgent, Handle: handle, Display: login}
 	}
-	return board.Owner{Kind: board.OwnerUnmapped, Display: login}
+	return board.Owner{Kind: board.OwnerContributor, Display: login}
 }
 
 func httpsGitHubURL(u string) string {

@@ -259,3 +259,65 @@ func TestTextFacePrintsPartOfAndIssueAge(t *testing.T) {
 		t.Errorf("card facts = %v, want the issue line with its age", card.Facts)
 	}
 }
+
+// The source owns point B: a pull request author no identity maps is a
+// contributor, a person on every face, never an unmapped owner. A PR-only
+// card (no claiming bead) from an outside login and one from the viewer's
+// login say "contributor" and "your account" through marks, text AND page;
+// "not mapped" appears nowhere.
+func TestPullRequestAuthorIsAContributorOnEveryFace(t *testing.T) {
+	gh := ghEdit(t, func(r0 map[string]any) {
+		empty := func() map[string]any {
+			return map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+		}
+		r0["pullRequests"] = map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
+			map[string]any{"number": 34, "title": "Outsider standalone", "body": "standalone PR with no bead",
+				"url": "https://github.com/octo-org/demo/pull/34",
+				"createdAt": "2026-10-20T09:00:00Z", "updatedAt": "2026-10-22T09:00:00Z",
+				"author": map[string]any{"login": "octo-outsider"}, "reviewDecision": nil},
+			map[string]any{"number": 35, "title": "Viewer standalone", "body": "standalone PR by the viewer",
+				"url": "https://github.com/octo-org/demo/pull/35",
+				"createdAt": "2026-10-20T09:00:00Z", "updatedAt": "2026-10-22T09:00:00Z",
+				"author": map[string]any{"login": "octo-owner"}, "reviewDecision": nil},
+		}}
+		r0["merged"] = empty()
+		r0["closed"] = empty()
+		r0["issues"] = empty()
+	})
+	bd := bdEdit(t, func(rows []map[string]any) []map[string]any {
+		return rows
+	})
+	r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
+		"bd --readonly --sandbox list --json --all --limit 0": bd,
+		"gh api graphql": gh,
+	}}
+	m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
+
+	text := textOf(t, m)
+	var page strings.Builder
+	if err := board.WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	jsonBytes, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, face := range []struct{ name, body string }{{"text", text}, {"page", page.String()}, {"model", string(jsonBytes)}} {
+		if strings.Contains(face.body, "not mapped") {
+			t.Errorf("the %s face says 'not mapped' for a PR author", face.name)
+		}
+		if !strings.Contains(face.body, "contributor") {
+			t.Errorf("the %s face never says 'contributor' for the outside author", face.name)
+		}
+		if !strings.Contains(face.body, "your account") {
+			t.Errorf("the %s face never says 'your account' for the viewer's authorship", face.name)
+		}
+	}
+	for i := range m.Forge {
+		for _, mk := range m.Forge[i].Marks {
+			if strings.Contains(mk, "not mapped") {
+				t.Errorf("PR-only card %s carries the mark %q", m.Forge[i].ID, mk)
+			}
+		}
+	}
+}
