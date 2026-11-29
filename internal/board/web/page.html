@@ -61,6 +61,19 @@
   <div class="empty"><h2>Nothing waits on you.</h2><p>Agents ask here when a decision is yours.</p></div>{{end}}
   </div>
   {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
+  {{if .Answered}}<details class="inbox-answered item-details">
+    <summary>Answered (last 12h) <span class="stage-count">{{len .Answered}}</span></summary>
+    <div class="detail-content work-list">{{range .Answered}}
+    <article class="strip answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}</div>
+        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAt}}</time>: {{.Answer}}</p>
+        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} at <time datetime="{{.ReadAt}}">{{.ReadAt}}</time>{{end}}.</p>
+      </div>
+      {{with .Read}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
+    </article>{{end}}
+    </div>
+  </details>{{end}}
   {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
     <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
     <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>

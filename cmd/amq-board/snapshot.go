@@ -264,12 +264,13 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
-	history, messages, evidence := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, func(id string) (board.Message, bool) {
+	history, messages, evidence, answerReceipts := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, func(id string) (board.Message, bool) {
 		m, ok := state.Messages[store.BaseRoot+"#"+id]
 		return m, ok
 	})
 	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
 	acquisition.Messages, acquisition.Evidence = messages, evidence
+	acquisition.AnswerReceipts = answerReceipts
 	if ctx.Err() == nil {
 		if err = runner.amqValidate(ctx); err != nil {
 			return board.Snapshot{}, err
