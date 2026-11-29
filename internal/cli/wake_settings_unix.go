@@ -374,18 +374,21 @@ func seedWakeSettingsFile(
 // within schema 1: an older reader decodes without them, and a sidecar
 // without them comes from an image that never reads the machine file.
 type wakeSettingsAppliedFile struct {
-	InputGuard    string `json:"input_guard,omitempty"`
-	Attended      bool   `json:"attended,omitempty"`
-	Schema        int    `json:"schema"`
-	Root          string `json:"root"`
-	Agent         string `json:"agent"`
-	Generation    string `json:"generation"`
-	Status        string `json:"status"`
-	Digest        string `json:"digest"`
-	Error         string `json:"error"`
-	MachineStatus string `json:"machine_status,omitempty"`
-	MachineDigest string `json:"machine_digest,omitempty"`
-	MachineError  string `json:"machine_error,omitempty"`
+	HeldHookOptIn   bool   `json:"held_hook_terminal_opt_in,omitempty"`
+	HeldHookPending bool   `json:"held_hook_pending,omitempty"`
+	HeldSession     string `json:"held_hook_session,omitempty"`
+	InputGuard      string `json:"input_guard,omitempty"`
+	Attended        bool   `json:"attended,omitempty"`
+	Schema          int    `json:"schema"`
+	Root            string `json:"root"`
+	Agent           string `json:"agent"`
+	Generation      string `json:"generation"`
+	Status          string `json:"status"`
+	Digest          string `json:"digest"`
+	Error           string `json:"error"`
+	MachineStatus   string `json:"machine_status,omitempty"`
+	MachineDigest   string `json:"machine_digest,omitempty"`
+	MachineError    string `json:"machine_error,omitempty"`
 
 	Doorbell wakeChannel `json:"doorbell,omitempty"`
 }
@@ -439,19 +442,22 @@ func recordWakeSettingsApplied(
 			return fmt.Errorf("wake changed before settings status publication")
 		}
 		applied := wakeSettingsAppliedFile{
-			Doorbell:      status.doorbell,
-			InputGuard:    status.inputGuard,
-			Attended:      status.attended,
-			Schema:        wakeSettingsSchemaV1,
-			Root:          inspection.Root,
-			Agent:         inspection.Agent,
-			Generation:    inspection.Lock.Generation,
-			Status:        status.status,
-			Digest:        status.digest,
-			Error:         status.err,
-			MachineStatus: status.machineStatus,
-			MachineDigest: status.machineDigest,
-			MachineError:  status.machineErr,
+			HeldHookOptIn:   status.heldHookOptIn,
+			HeldHookPending: status.heldHookPending,
+			HeldSession:     status.heldSession,
+			Doorbell:        status.doorbell,
+			InputGuard:      status.inputGuard,
+			Attended:        status.attended,
+			Schema:          wakeSettingsSchemaV1,
+			Root:            inspection.Root,
+			Agent:           inspection.Agent,
+			Generation:      inspection.Lock.Generation,
+			Status:          status.status,
+			Digest:          status.digest,
+			Error:           status.err,
+			MachineStatus:   status.machineStatus,
+			MachineDigest:   status.machineDigest,
+			MachineError:    status.machineErr,
 		}
 		if previous, exists := readWakeSettingsAppliedAt(dirfd, agentDir, inspection); exists && previous == applied {
 			return nil

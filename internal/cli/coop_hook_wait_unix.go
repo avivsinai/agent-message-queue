@@ -64,19 +64,23 @@ func runCoopWait(ctx context.Context) error {
 	if err != nil || root == "" || me == "" {
 		return nil
 	}
-	claude, ok := coopWaitAdmits(readSeatDoorbell(root, me).optIn)
-	if !ok {
+	claude, support, ok := coopWaitHost()
+	if !ok || (support.OptIn && !readSeatDoorbell(root, me).optIn) {
 		return nil
 	}
 	root = canonicalWakeRoot(root)
 	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
 		return nil
 	}
-	return waitCoopMail(ctx, root, me, claudeWaiter(os.Getenv(envClaudeSession), os.Getppid(), claude))
+	waiter := claudeWaiter(os.Getenv(envClaudeSession), os.Getppid(), claude)
+	waiter.requiresOptIn = support.OptIn
+	return waitCoopMail(ctx, root, me, waiter)
 }
 
 // coopWaiter is what one harness gives the wait loop.
 type coopWaiter struct {
+	requiresOptIn bool
+	claudeHost    launch.HolderIdentity
 	// session keys the rang record: what one session heard says nothing
 	// about another that takes the handle.
 	session string
@@ -98,9 +102,10 @@ type coopWaiter struct {
 // process is claude. Its ring is errCoopWaitRing.
 func claudeWaiter(claudeSession string, parent int, claude launch.HolderIdentity) coopWaiter {
 	return coopWaiter{
-		session: claudeSession,
-		parent:  parent,
-		held:    claudeBindingStillHeld,
+		claudeHost: claude,
+		session:    claudeSession,
+		parent:     parent,
+		held:       claudeBindingStillHeld,
 		gone: func() bool {
 			state, _ := launch.InspectHolder(claude)
 			return state == launch.LeaseStale
@@ -172,7 +177,8 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 		// The lock-bound half of the seat read is taken at every look; the
 		// settings files are read only when mail is unread.
 		wake := observeSeatWake(root, me)
-		if release != nil && wake.ringer(false) == doorbellHook {
+		held := w.claudeHost.PID != 0 && wake.live && wake.heldSession != "" && wake.heldSession == w.session && !wake.attended
+		if release != nil && (held || (wake.heldSession == "" && wake.ringer(false) == doorbellHook)) {
 			if now := time.Now(); now.Sub(promoted) >= coopWaitFollowUpEvery {
 				promoted = now
 				// The hook's stderr is the ring text, so a failure stays
@@ -181,6 +187,9 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 			}
 			wait = boundWait(wait, promoted.Add(coopWaitFollowUpEvery), time.Now())
 			pending, err := inbox.pending(root, me)
+			if wake.heldHookPending {
+				pending = withoutSubmittedHeldMail(root, me, pending)
+			}
 			if err == nil && len(pending) > 0 {
 				var settings wakeSettings
 				settings, layers = coopWaitSettings(root, me, layers)
@@ -189,7 +198,7 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 				var next time.Time
 				var urgent bool
 				due, next, urgent = decideCoopWait(pending, seen.ids, settings.holdPolicy(), now)
-				if wake.ringer(settings.attended) != doorbellHook {
+				if !held && wake.ringer(settings.attended) != doorbellHook {
 					due, next = nil, time.Time{}
 				}
 				if len(due) > 0 && !urgent && debounce.IsZero() {
@@ -207,6 +216,19 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 				case len(due) > 0:
 					// Ring only after the record is stored: a ring the next
 					// waiter cannot see would repeat at every turn end.
+					if held {
+						ok, err := claimHeldHook(root, me, wake, w.session, w.claudeHost, w.requiresOptIn, pending, due)
+						if err != nil {
+							return nil
+						}
+						if ok {
+							return errCoopWaitRing
+						}
+						if !events.wait(ctx, wait) {
+							return nil
+						}
+						continue
+					}
 					before, beforeErr := os.Lstat(statePath)
 					if err := writeCoopHookState(statePath, nextCoopWaitState(seen.rang, pending, due)); err != nil {
 						return nil
