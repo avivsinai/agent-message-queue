@@ -239,7 +239,11 @@ func writeHeader(b *strings.Builder, m Model, attention ownerAttention) {
 		count := attention.columnCount(c)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
-	fmt.Fprintf(b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), m.GeneratedAt.Format(time.RFC3339))
+	header := fmt.Sprintf("%s · %d session%s · %s", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "))
+	if health := HealthLine(m, m.GeneratedAt); health != "" {
+		header += " · " + health
+	}
+	fmt.Fprintf(b, "%s · generated %s\n", header, m.GeneratedAt.Format(time.RFC3339))
 }
 
 func writeSourceLine(b *strings.Builder, m Model) {
@@ -482,6 +486,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 // harness, why, current work, inbox, self-report, and limit; then the
 // dormant mailboxes.
 func writeFloor(b *strings.Builder, m Model, now time.Time) {
+	var problemsNote string
 	if m.Stations == nil {
 		return
 	}
@@ -490,6 +495,14 @@ func writeFloor(b *strings.Builder, m Model, now time.Time) {
 		states = []string{"no seat with recent evidence"}
 	}
 	fmt.Fprintf(b, "\n== Floor ==\n  %s\n", strings.Join(states, " · "))
+	if problems := floorProblems(m, now, &problemsNote); len(problems) > 0 {
+		b.WriteString("  problems:\n")
+		for _, p := range problems {
+			fmt.Fprintf(b, "    %s: %s\n", problemLabel(p.Kind), clean(p.Text))
+		}
+	} else if problemsNote != "" {
+		b.WriteString("  " + problemsNote + "\n")
+	}
 	cards := m.FlowCards()
 	session := ""
 	for _, st := range m.Stations {

@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"slices"
 	"sort"
 	"strconv"
@@ -873,6 +875,13 @@ type stationSummary struct {
 	// May is the seat's may-wait note from an unconfirmed prompt marker
 	// that another state rule outranked: the plate shows it in its notes.
 	May string
+}
+
+// stationPlateID is the DOM id of a station's plate on the page, from the
+// same hash buildFloorPage uses; both faces must never drift.
+func stationPlateID(session, handle string) string {
+	hash := sha256.Sum256([]byte(session + "/" + handle))
+	return "station-" + base64.RawURLEncoding.EncodeToString(hash[:12])
 }
 
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {
