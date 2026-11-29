@@ -36,6 +36,10 @@ time, freshness and project context of the full model.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | The full card from current work, history, or the forge. Exact card IDs take precedence over aliases, then references. Use a bead ID, a full forge reference, or a pull request or issue number (`#1664` or `1664`). An ambiguous selector exits 2 and lists the matching card IDs. A consolidated ID reports its destination and appears in JSON as `redirected_from`. A missing task exits 3. |
 
+The default view fits each row to the terminal width. It prints whole rows
+when redirected or piped. Use `--view inbox` or `--task ID` for full details
+and copyable commands.
+
 Views keep old publications readable as history. A publication past
 `liveness_window` or with no publication time starts text and HTML with the
 STALE sentence `Every number below is from then.` The specific publication age

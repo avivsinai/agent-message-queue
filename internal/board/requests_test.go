@@ -447,7 +447,7 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	// row (old format: "question · subject pending · from lead in s1 · no
 	// default") and the count both faces read is the Inbox's item count.
 	text, html := renderFaces(t, m)
-	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "subject pending · from lead in s1 · 1 h") {
+	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "from lead in s1 · 1 h · subject pending") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
 	}
 	if !strings.Contains(html, `1 thing waits on you in the Inbox`) {

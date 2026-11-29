@@ -222,7 +222,7 @@ func TestBoardFirstLookShowsEachAttentionCardOnce(t *testing.T) {
 	if err := WriteText(&out, m); err != nil {
 		t.Fatal(err)
 	}
-	const last = "more: amq-board --view inbox|flow|floor|cost|requests|sources|next · --task ID · --json\n"
+	const last = "more: --view flow|floor|cost|requests|sources|next · --task ID · --json\n"
 	text := out.String()
 	tail := text
 	for _, part := range []string{"needs you 1", "== Inbox ==", "Owner approval", "== Floor ==", "== Flow ==", "Blocked 7", "Change 1", "Change 5", "+1 more", "No token usage", "sources: tracker degraded", last} {
@@ -234,5 +234,48 @@ func TestBoardFirstLookShowsEachAttentionCardOnce(t *testing.T) {
 	}
 	if tail != "" || strings.Count(text, "Owner approval") != 1 || strings.Count(text, "\n== ") != 3 || strings.Contains(text, "Change 6") {
 		t.Fatalf("unexpected first look:\n%s", text)
+	}
+}
+
+// Independent x36b.17 terminal review: at 80 columns the overview wrapped
+// source titles and printed long answer commands among the owner rows.
+func TestBoardFirstLookFitsTerminalAndKeepsAnswersInInbox(t *testing.T) {
+	const columns = 80
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	title := "Choose " + strings.Repeat("界", 300)
+	command := "amq reply --id choice --body '" + strings.Repeat("answer ", 30) + "'"
+	m := Model{Project: "demo", Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now,
+		Inbox: Inbox{Items: []OwnerItem{{
+			Kind: "question", Title: title, From: "lead", Blocking: true, Since: now.Add(-time.Hour),
+			Answer: []Action{{Command: command}},
+		}}},
+	}
+	var terminal, pipe, detail strings.Builder
+	if err := writeOverview(&terminal, m, columns); err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(terminal.String(), "\n") {
+		// This fixture's CJK character occupies two cells.
+		if cells := utf8.RuneCountInString(line) + strings.Count(line, "界"); cells > columns {
+			t.Errorf("terminal row is %d cells: %q", cells, line)
+		}
+	}
+	if !strings.Contains(terminal.String(), "from lead · [blocking] · 1 h · Choose ") ||
+		!strings.Contains(terminal.String(), "界…\n") ||
+		!strings.Contains(terminal.String(), "details: amq-board --view inbox") {
+		t.Errorf("terminal overview lost the question or Inbox pointer:\n%s", terminal.String())
+	}
+	if err := WriteText(&pipe, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pipe.String(), title) || strings.Contains(pipe.String(), "amq reply") ||
+		strings.Contains(terminal.String(), "amq reply") {
+		t.Error("the default view must keep the whole piped title and leave the answer in the detail view")
+	}
+	if err := WriteViewText(&detail, m, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail.String(), "\n    answer: "+command+"\n") {
+		t.Error("the Inbox view lost the whole answer command on its own line")
 	}
 }
