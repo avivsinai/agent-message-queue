@@ -275,6 +275,14 @@ func TestReadHeaderRecordsFirstDuplicateContextKey(t *testing.T) {
 		{"clean", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}` + "\n---\nbody\n", ""},
 		{"repeated decided", front + repeat + tail, "context.decision.decided"},
 		{"repeated subject outside context", "---json\n" + `{"schema":1,"id":"dup-subject","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","subject":"x","subject":"y","context":{"decision":{"decided":"A"}}}` + "\n---\nbody\n", ""},
+		// encoding/json matches a struct field case-insensitively and the
+		// last member wins, so more than one member it would consume makes
+		// the context ambiguous as a whole, and one member in another case
+		// is still the context the decoder fills Header.Context from.
+		{"two context members, second repeats", front + `"context":{},` + repeat + tail, "context"},
+		{"one member in another case, it repeats", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","Context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","decided":"B"}}}` + "\n---\nbody\n", "context.decision.decided"},
+		{"context and Context, both consumed", front + `"context":{},` + `"Context":{"decision":{"decided":"A"}},` + repeat + tail, "context"},
+		{"one Context member, clean", "---json\n" + `{"schema":1,"id":"dup-key","from":"a","to":["b"],"created":"2025-01-01T00:00:00Z","Context":{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A"}}}` + "\n---\nbody\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "msg.md")

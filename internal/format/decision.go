@@ -267,11 +267,16 @@ func ParseContextStrict(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
-// FirstDuplicateContextKey walks raw header JSON, finds the raw context
-// member, and names the first repeated key's path inside it, empty when
-// the context is clean or absent. A duplicate of an unrelated envelope
-// key is not attributed to context. The read path records the fact on the
-// header it decodes; the write path refuses outright.
+// FirstDuplicateContextKey walks raw header JSON and names the first
+// repeated key's path inside the context the decoder would fill
+// Header.Context from, empty when the context is clean or absent. The
+// decoder matches a struct field case-insensitively and the last matching
+// member wins, so more than one member whose key equals "context" under
+// that matching makes the context ambiguous as a whole: the error names
+// "context" and no member is walked. Exactly one such member, in any
+// case, is walked for repeated keys as today. A duplicate of an unrelated
+// envelope key is not attributed to context. The read path records the
+// fact on the header it decodes; the write path refuses outright.
 func FirstDuplicateContextKey(headerBytes []byte) string {
 	dec := json.NewDecoder(bytes.NewReader(headerBytes))
 	tok, err := dec.Token()
@@ -281,28 +286,42 @@ func FirstDuplicateContextKey(headerBytes []byte) string {
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return ""
 	}
+	var contextPath string
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
 			return ""
 		}
 		key, _ := keyTok.(string)
-		if key != "context" {
-			// Skip the value without walking it.
-			var skip json.RawMessage
-			if err := dec.Decode(&skip); err != nil {
-				return ""
-			}
-			continue
+		isContext := strings.EqualFold(key, "context")
+		if isContext && contextPath != "" {
+			// A second member the decoder folds into Header.Context: which
+			// one won cannot be known from the raw bytes, so the context is
+			// ambiguous before any walk.
+			return "context"
+		}
+		if isContext {
+			contextPath = key
 		}
 		tok, err := dec.Token()
 		if err != nil {
 			return ""
 		}
 		if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+			// The context member is not an object: the decoder consumes
+			// nothing of it, so there is nothing to walk.
+			continue
+		}
+		if !isContext {
+			continue
+		}
+		if hit := firstDuplicatePath(dec, "context"); hit != "" {
+			return hit
+		}
+		// firstDuplicatePath consumed only the members; close the object.
+		if _, err := dec.Token(); err != nil {
 			return ""
 		}
-		return firstDuplicatePath(dec, "context")
 	}
 	return ""
 }
