@@ -272,6 +272,10 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
 			continue
 		}
+		// An unreachable requester is one fact, never an agent's news debt.
+		if requesterUnreachable(ask, m.UnreachableRequesters) {
+			continue
+		}
 		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
 			Text: fmt.Sprintf("no reply seen from %s about %s: %s", participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy)))}
 		if !ask.Human {

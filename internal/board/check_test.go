@@ -544,6 +544,55 @@ func TestCheckRequesterUnreachableIsNeverOverdue(t *testing.T) {
 	ask.ReplyProject = "officelab"
 	ask.ReplyTo = "reviewer@s1"
 	ask.ReplyBy = now.Add(-time.Hour).Format(time.RFC3339)
+	// Review of PR 1709: the news clock follows the reply clock in both
+	// unreachable states, and both return when the peer returns.
+	ask.NewsBy = ask.ReplyBy
+	for _, name := range []string{"missing peer", "configured peer with no root"} {
+		t.Run(name, func(t *testing.T) {
+			s := requestSnapshot(ask)
+			s.PublishedAt = now
+			for i := range s.Input.Results {
+				if s.Input.Results[i].Name != "amq" {
+					continue
+				}
+				if s.Input.Results[i].Result.AMQ == nil {
+					s.Input.Results[i].Result.AMQ = &AMQContext{}
+				}
+				if name == "missing peer" {
+					break
+				}
+				s.Input.Results[i].Result.AMQ.Peers = []string{"officelab"}
+				s.Input.Results[i].Result.AMQ.PeerRootsGone = []string{"officelab"}
+			}
+			check := func() []Problem {
+				m := s.Project(DefaultConfig(), now, "proj")
+				m.PublishedAt = now
+				problems, err := Check(m, DefaultConfig(), now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []Problem
+				for _, p := range problems {
+					if p.Kind == ProblemReplyOverdue || p.Kind == ProblemNewsOverdue {
+						out = append(out, p)
+					}
+				}
+				return out
+			}
+			if got := check(); len(got) != 0 {
+				t.Fatalf("unreachable requester raised %+v", got)
+			}
+			for i := range s.Input.Results {
+				if s.Input.Results[i].Name == "amq" {
+					s.Input.Results[i].Result.AMQ.Peers = []string{"officelab"}
+					s.Input.Results[i].Result.AMQ.PeerRootsGone = nil
+				}
+			}
+			if got := check(); len(got) != 2 {
+				t.Fatalf("reachable peer's clocks = %+v, want both restored", got)
+			}
+		})
+	}
 	m := requestSnapshot(ask).Project(DefaultConfig(), now, "proj")
 	if len(m.Asks) != 1 || m.Asks[0].From.Project != "officelab" {
 		t.Fatalf("asks = %+v, want one with requester project officelab", m.Asks)
@@ -555,7 +604,7 @@ func TestCheckRequesterUnreachableIsNeverOverdue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range got {
-		if p.Kind == ProblemReplyOverdue {
+		if p.Kind == ProblemReplyOverdue || p.Kind == ProblemNewsOverdue {
 			t.Fatalf("unreachable requester raised %s: %+v", p.Kind, p)
 		}
 	}
