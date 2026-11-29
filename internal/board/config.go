@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -156,18 +157,19 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		warn("%s: %v; using defaults", path, err)
 		return raw, false
 	}
-	anyOK := false
-	decode := func(key string, into any) bool {
-		raw, present := fields[key]
+	decode := func(key string, dst any) {
+		rawValue, present := fields[key]
 		if !present {
-			return false
+			return
 		}
-		if err := json.Unmarshal(raw, into); err != nil {
+		// A failed decode may modify its destination. Assign the field only
+		// after the entire value, including nested members, has parsed.
+		candidate := reflect.New(reflect.TypeOf(dst).Elem())
+		if err := json.Unmarshal(rawValue, candidate.Interface()); err != nil {
 			warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
-			return false
+			return
 		}
-		anyOK = true
-		return true
+		reflect.ValueOf(dst).Elem().Set(candidate.Elem())
 	}
 	decode("suggestions", &raw.Suggestions)
 	decode("humans", &raw.Humans)
@@ -179,7 +181,6 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 	decode("sources", &raw.Sources)
 	decode("forges", &raw.Forges)
 	decode("providers", &raw.Providers)
-	_ = anyOK
 	return raw, true
 }
 
