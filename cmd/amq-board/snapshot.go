@@ -262,22 +262,6 @@ func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 	return r.held, nil
 }
 
-// quietUsage holds when every current account is under 80% of its limits.
-// A crossing or account change restarts real limit/acquisition coverage.
-func quietUsage(view *board.UsageView) *board.UsageView {
-	if view == nil {
-		return nil
-	}
-	for _, account := range view.Accounts {
-		for _, limit := range account.Limits {
-			if limit.UsedPercent != nil && *limit.UsedPercent >= 80 {
-				return nil
-			}
-		}
-	}
-	return view
-}
-
 // pass acquires and publishes one generation and returns the published state.
 func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	env := r.env
@@ -295,7 +279,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	runner := env.Run.(execRunner)
 	opt := r.sourceOptions()
 	opt.claudeLists = state.ClaudeLists
-	opt.quietUsage = quietUsage(state.Usage)
 	if cfg.SourceGitHub && cfg.TokenOnce {
 		runner.ghToken, opt.ghAccount = r.token.get(ctx, newEnv(dir, runner), r.loader.Logf)
 	}

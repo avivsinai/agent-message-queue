@@ -16,7 +16,7 @@ func TestProjectFreshnessStampOnlyRefreshesSuccessfulReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := Input{Now: publishedAt, Results: []NamedResult{
-		{Name: "claude-tasks", Result: Result{Status: StatusOK, ObservedAt: publishedAt}},
+		{Name: "claude-tasks", Result: Result{Status: StatusOK, ObservedAt: publishedAt, Items: []Item{{Ref: Ref{Kind: "claude-task", ID: "task"}, Namespace: "list", Title: "A live task", State: StateActive, Structural: true, UpdatedAt: publishedAt.Add(-time.Hour)}}, NativeScopes: map[string]NativeScope{"list": {Complete: true}}}},
 		{Name: "amq", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: publishedAt}},
 	}}
 	state, err := store.CommitState(ctx, Acquisition{ProjectID: initial.ProjectID, Input: input})
@@ -28,6 +28,20 @@ func TestProjectFreshnessStampOnlyRefreshesSuccessfulReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := state.ProjectFresh(state.Input.Config, freshAt, "", store.Freshness())
+	found := false
+	for _, task := range fresh.Catalogue {
+		for _, fact := range task.Facts {
+			if fact.Alias == "claude-tasks:list:task" {
+				found = true
+				if !fact.ObservedAt.Equal(freshAt) {
+					t.Errorf("source fact observed_at=%s, want completed pass %s", fact.ObservedAt, freshAt)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("successful source fact was dropped: %+v", fresh.Catalogue)
+	}
 	for _, source := range fresh.Sources {
 		want := freshAt
 		if source.ReadFailed {

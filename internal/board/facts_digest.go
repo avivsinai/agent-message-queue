@@ -61,10 +61,11 @@ func DigestFacts(a Acquisition) string {
 		// ObservedAt is when we looked, not what we saw. Watch freshness
 		// is the stamp, not this timestamp.
 		r.ObservedAt = time.Time{}
-		// A stopped native reader's diagnostic vocabulary is not facts:
-		// availability and native scope completeness drive history checks.
-		switch nr.Name {
-		case "beads", "codex-goals", "claude-tasks":
+		// A healthy native goal reader reports its database's internal
+		// freshness in Detail. That derived clock is not native-goal facts.
+		// A stopped source's explanation stays: it may change with status
+		// and configuration, and the replacement Summary must publish.
+		if nr.Name == "codex-goals" && r.Status == StatusOK {
 			r.Detail = ""
 		}
 		r.Items = canonicalItems(r.Items)
@@ -109,6 +110,10 @@ func usageFacts(view *UsageView) *UsageView {
 	}
 	out := *view
 	out.Fleet = usageRowsFacts(view.Fleet)
+	out.FleetModels = append([]ModelUsage(nil), view.FleetModels...)
+	for i := range out.FleetModels {
+		out.FleetModels[i].Usage = usageRowsFacts(out.FleetModels[i].Usage)
+	}
 	if view.ListedIDs != nil {
 		out.ListedIDs = make(map[string][]string, len(view.ListedIDs))
 		for provider, ids := range view.ListedIDs {
@@ -120,6 +125,15 @@ func usageFacts(view *UsageView) *UsageView {
 	for i := range out.Accounts {
 		a := &out.Accounts[i]
 		a.Other = usageRowsFacts(a.Other)
+		for i := range a.Limits {
+			// A periodic limit sample's AsOf is the acquisition clock, like
+			// source ObservedAt. Used, budgets and resets remain evidence.
+			a.Limits[i].AsOf = time.Time{}
+		}
+		a.Models = append([]ModelUsage(nil), a.Models...)
+		for i := range a.Models {
+			a.Models[i].Usage = usageRowsFacts(a.Models[i].Usage)
+		}
 		a.Workers = append([]WorkerUsage(nil), a.Workers...)
 		for j := range a.Workers {
 			a.Workers[j].Usage = usageRowsFacts(a.Workers[j].Usage)
@@ -142,7 +156,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 // uses. Any change to the fact or projection leases bumps it: an older
 // generation cannot enter a new no-change algorithm with bytes it never
 // compared.
-const FactsDigestVersion = "v2"
+const FactsDigestVersion = "v3"
 
 // SameFacts reports whether a just-acquired result equals the published
 // one. Older markers stay on the always-commit compatibility branch until

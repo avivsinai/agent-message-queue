@@ -264,10 +264,6 @@ type sourceOptions struct {
 	// limits returns the Codex plan limit facts; nil reads none.
 	limits      limitsFunc
 	claudeLists map[string]board.ClaudeListBinding
-	// quietUsage is the previous usage fact, only when its limits are all
-	// below 80%. Token and prompt activity cannot change until that gate
-	// stops holding. All source reads still run in the pass.
-	quietUsage *board.UsageView
 }
 
 // acquireBoard reads every source cfg enables, under its own deadline, and
@@ -320,7 +316,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	// Plan limits are read beside the sources, so a due app-server run
 	// overlaps them instead of adding to the board's time.
 	var limits <-chan usagefacts.Result
-	if cfg.Usage.Enabled && opt.limits != nil && opt.quietUsage == nil {
+	if cfg.Usage.Enabled && opt.limits != nil {
 		ch := make(chan usagefacts.Result, 1)
 		homes := cfg.Usage.Config.Homes[boardusage.Codex]
 		go func() { ch <- opt.limits(ctx, homes) }()
@@ -332,11 +328,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	if !cfg.Usage.Enabled {
 		state = board.UsageOff
 	} else {
-		if opt.quietUsage != nil {
-			m.Usage = opt.quietUsage
-		} else {
-			m = withUsage(ctx, m, env, cfg.Usage, limits)
-		}
+		m = withUsage(ctx, m, env, cfg.Usage, limits)
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage, UsageState: state}
 }
