@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.182.0](https://github.com/avivsinai/agent-message-queue/compare/v0.181.0...v0.182.0) (2026-11-29)
+
+
+### Bug Fixes
+
+* **board:** read evidence stays with the exact answer ([#1728](https://github.com/avivsinai/agent-message-queue/issues/1728)) ([a4cf116](https://github.com/avivsinai/agent-message-queue/commit/a4cf1160b062e55b13af418fa19c39350e953730))
+* **wake:** scope Pi busy holds to current unread mail ([#1731](https://github.com/avivsinai/agent-message-queue/issues/1731)) ([7dba85e](https://github.com/avivsinai/agent-message-queue/commit/7dba85e1060f804cb78ac693bd214c976dc36370))
+
 ## [0.181.0](https://github.com/avivsinai/agent-message-queue/compare/v0.180.0...v0.181.0) (2026-11-29)
 
 
