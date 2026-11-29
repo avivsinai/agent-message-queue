@@ -153,9 +153,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 
 // newDecisionRecordFixture is newAnswerFixture with the opener sent as a
 // decision record addressed to the owner.
-func newDecisionRecordFixture(t *testing.T, exe string) *answerFixture {
+func newDecisionRecordFixture(t *testing.T, exe string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	return newAnswerFixtureMode(t, exe, "", true, false)
+	return newAnswerFixtureMode(t, exe, "", true, false, opts...)
 }
 
 // newAnswerFixture builds the fixture, letting a test edit the mailboxes
@@ -318,6 +318,27 @@ func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Acceptance of agent-message-queue-x36b.21, from the post-merge board audit
+// 1715_sibling_handle_in_same_thread: a same-named decider in the owner's
+// session did not hold this decision in its own mailbox.
+func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	f := newDecisionRecordFixture(t, exe, func(f *answerFixture) {
+		ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+		f.run("send", "--root", ownerRoot, "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Status for a different session's asker")
+	})
+	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+	hasRecord := func(e thread.Entry) bool { return e.ID == f.opener }
+	if slices.ContainsFunc(auditEntries(t, f, ownerRoot, "asker"), hasRecord) ||
+		!slices.ContainsFunc(auditEntries(t, f, f.rootDir, "asker"), hasRecord) {
+		t.Fatal("fixture did not isolate the decision to the decider's mailbox")
+	}
+	w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+	if w.Code != 200 || len(auditTodos(t, f, f.rootDir)) != 1 || len(auditTodos(t, f, ownerRoot)) != 0 {
+		t.Fatalf("valid overrule failed or widened: HTTP %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -527,4 +548,20 @@ func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("refused answer still delivered %d replies", got)
 	}
+}
+
+func auditTodos(t *testing.T, f *answerFixture, root string) []thread.Entry {
+	t.Helper()
+	entries := auditEntries(t, f, root, "asker")
+	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "todo" || len(e.Refs) != 1 || e.Refs[0] != f.opener })
+}
+
+func auditEntries(t *testing.T, f *answerFixture, root, agents string) []thread.Entry {
+	t.Helper()
+	var entries []thread.Entry
+	raw := f.run("thread", "--root", root, "--id", "publish", "--agents", agents, "--json")
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
 }

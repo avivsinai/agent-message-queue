@@ -731,35 +731,40 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 // prove delivery.
 func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.QuestionPlan, record board.Message) error {
 	want := plan.Obligation
-	root := ""
+	seen := map[string]bool{}
 	for _, copy := range record.Copies {
-		if slices.Contains(copy.Agents, want.Destination.Handle) {
-			root = copy.Root
-			break
+		if copy.Root == "" || !slices.Contains(copy.Agents, want.Destination.Handle) || seen[copy.Root] {
+			continue
 		}
-	}
-	if root == "" {
-		return errors.New("the decision's current state could not be verified")
-	}
-	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", root, "--id", want.Thread, "--agents", want.Destination.Handle, "--json"})
-	if err != nil {
-		return errors.New("the decision's current state could not be verified")
-	}
-	var entries []thread.Entry
-	if json.Unmarshal(data, &entries) != nil {
-		return errors.New("the decision's current state could not be verified")
-	}
-	found := false
-	for _, e := range entries {
-		if e.ID == want.OpenerID && e.From == want.Destination.Handle && e.Thread == want.Thread {
-			found = true
+		seen[copy.Root] = true
+		// A handle in this thread does not prove this mailbox has the record.
+		// Ask the exact candidate root for the record's immutable ID.
+		data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", copy.Root, "--id", want.Thread, "--agents", want.Destination.Handle, "--message-ids", want.OpenerID, "--json"})
+		if err != nil {
+			continue
 		}
-		if e.From == reservedHuman && slices.Contains(e.Refs, want.OpenerID) {
-			return errors.New("this decision was already answered")
+		var entries []thread.Entry
+		if json.Unmarshal(data, &entries) != nil || len(entries) != 1 ||
+			entries[0].ID != want.OpenerID || entries[0].From != want.Destination.Handle || entries[0].Thread != want.Thread {
+			continue
 		}
+		found := false
+		threadData, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", copy.Root, "--id", want.Thread, "--agents", want.Destination.Handle, "--json"})
+		if err != nil || json.Unmarshal(threadData, &entries) != nil {
+			return errors.New("the decision's current state could not be verified")
+		}
+		for _, e := range entries {
+			if e.ID == want.OpenerID && e.From == want.Destination.Handle && e.Thread == want.Thread {
+				found = true
+			}
+			if e.From == reservedHuman && slices.Contains(e.Refs, want.OpenerID) {
+				return errors.New("this decision was already answered")
+			}
+		}
+		if !found {
+			return errors.New("the decision's current state could not be verified")
+		}
+		return nil
 	}
-	if !found {
-		return errors.New("the decision's current state could not be verified")
-	}
-	return nil
+	return errors.New("the decision's current state could not be verified")
 }
