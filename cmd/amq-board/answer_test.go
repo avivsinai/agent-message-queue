@@ -342,6 +342,53 @@ func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
 	}
 }
 
+// Regression from the post-merge audit 1713_receipt_belongs_to_exact_answer,
+// agent-message-queue-x36b.22: only a receipt for the answer itself proves read.
+func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+	send := func(body string) string {
+		var result struct {
+			ID string `json:"id"`
+		}
+		raw := f.run("reply", "--root", ownerRoot, "--me", "user", "--id", f.opener, "--kind", "answer", "--body", body, "--json")
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.ID
+	}
+	first, second := send("Original answer"), send("Corrected answer")
+	f.run("read", "--session", "source", "--me", "asker", "--id", second, "--json")
+	var receipts struct {
+		Receipts []json.RawMessage `json:"receipts"`
+	}
+	raw := f.run("receipts", "list", "--root", f.rootDir, "--me", "asker", "--msg-id", first, "--stage", "drained", "--json")
+	if err := json.Unmarshal(raw, &receipts); err != nil || len(receipts.Receipts) != 0 {
+		t.Fatalf("first answer has a receipt in the fixture: %s (%v)", raw, err)
+	}
+	h, rows, blobs, answerReceipts := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
+	if h.Status != board.StatusOK {
+		t.Fatalf("history status %v: %+v", h.Status, h)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	next, err := f.store.CommitState(t.Context(), board.Acquisition{ProjectID: state.ProjectID, Input: board.Input{Dir: state.Input.Dir, Now: now, Results: []board.NamedResult{{Name: "amq-history", Result: h}}}, Messages: rows, AnswerReceipts: answerReceipts, Evidence: blobs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]board.AnsweredItem{}
+	for _, item := range next.Project(board.DefaultConfig(), now, "test").Inbox.Answered {
+		byID[item.ID] = item
+	}
+	base := filepath.Dir(f.rootDir)
+	if len(byID) != 2 || byID[base+"#"+first].ReadBy != "" || byID[base+"#"+second].ReadBy != "asker" {
+		t.Fatalf("read evidence did not stay with the answer it describes: %+v", byID)
+	}
+}
+
 // A served overrule resolves against a decided record, never a command or an
 // option a stale page offers. The shared protocol refusal table above covers
 // origins, tokens, malformed bodies and request size for both action kinds.
