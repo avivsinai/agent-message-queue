@@ -77,33 +77,19 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
-	last := initial
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
-		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
-			state, err := store.ReadContext(ctx)
-			if err != nil {
-				logf("snapshot not reloaded: %v", err)
-				if errors.Is(err, board.ErrProjectChanged) {
-					stop()
-				}
-			} else {
-				last = state
-			}
-			model := last.Project(cfg.Board, time.Now(), version)
-			if err != nil {
-				model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
-			}
-			return model
-		},
+		Build:      serveBuilder(cache, time.Now, logf, stop),
+		ReadyBytes: cache.ready,
 	}
-
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board: could not initialize action authority")
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
+	live.ReadRequests()
 	live.Refresh(ctx, false)
 	if ctx.Err() != nil {
 		return 0
@@ -128,11 +114,7 @@ func runServe(args []string) int {
 		logf("serve.json not written; local clients will not find this server: %v", err)
 	}
 
-	looped := make(chan struct{})
-	go func() {
-		defer close(looped)
-		live.Loop(ctx, board.ServeEvery)
-	}()
+	go func() { live.Loop(ctx, board.ServeEvery) }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	code := 0
@@ -142,13 +124,12 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		code = exitGeneral
 	}
-	// End the view: no new request and no new tick, then wait for the
-	// running refresh, whose commands the cancelled context kills.
+	// End the view: no new request, then wait for the running refresh,
+	// whose commands the cancelled context kills.
 	stop()
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shut)
-	<-looped
 	live.Wait()
 	removeServeFile(record.PID)
 	return code

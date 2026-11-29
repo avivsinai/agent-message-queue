@@ -1262,7 +1262,7 @@ func TestBoardAcceptsBaseRootRenumberedByReboot(t *testing.T) {
 	parts := strings.Split(identity, ":")
 	parts[2] = "fffe"
 	beforeReboot := strings.Join(parts, ":")
-	if err = lock.WithExclusiveFileLock(filepath.Join(store.Dir, "writer.lock"), func() error {
+	if err = lock.WithExclusiveFileLock(filepath.Join(store.Dir, "commit.lock"), func() error {
 		state, _, err := store.readUnlocked(ctx)
 		if err != nil {
 			return err
