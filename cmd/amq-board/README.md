@@ -1,7 +1,7 @@
 # amq-board
 
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
-passes reads sources; every view reads only the published snapshot. The board
+reads sources; every view reads only the published snapshot. The board
 never claims a process is running or has stopped; state words name evidence.
 
 Throughout this guide, **fleet** means the agents working in one project,
@@ -134,10 +134,9 @@ options with pros and cons, the recommended option, the
 `context.decision.why` reasons, whether it blocks, what happens if the
 answer comes late, and one copy command per option (the option label is
 the body). A free-text answer command follows. A question whose
-`context.decision` is malformed shows as a plain question; the floor
-raises `decision_without_options`. A question whose top-level
-`context.task_ref` names a task joins that task's card; a one-way-door
-task folds its own row into the question that names it.
+`context.decision` is malformed shows as a plain question. A question
+whose top-level `context.task_ref` names a task joins that task's card;
+a one-way-door task folds its own row into the question that names it.
 
 A request with no answer command says why (for example, the requester's
 project is missing from the configured peers). A past reply-by time is
@@ -168,19 +167,27 @@ changes, not liveness.
 
 The state is the first that matches:
 
+- **Waits on a prompt** (`waits_on_dialog`) — the seat's terminal shows
+  a permission prompt a person must answer there. Any open prompt reads
+  this way at once; `dialog_wait` is when the prompt becomes a blocking
+  Inbox item and a check problem, not a Floor threshold.
 - **Limit reached** — the account reports a reached limit whose reset is
   ahead, and neither the seat nor any session on the account was active
   after the limit was read.
 - **Stalled** — mail older than `liveness_window` waits and the last
   activity is older than that mail.
 - **Working** — measured activity inside `liveness_window`.
-- **Unknown** — the inbox was not counted, or mail waits with no observed
-  activity.
 - **Off** — no wake is live and no fact of any kind sits inside
   `liveness_window`.
 - **Not measured** — no usage record exists for the seat.
 - **Quiet** — the seat is measured and the newest usage record is older
   than `liveness_window`.
+- **Unknown** — the inbox was not counted, or mail waits with no observed
+  activity.
+- **May wait on a prompt** (`may_wait_on_prompt`) — an older prompt
+  marker was never proven closed. A may, not a fact: it does not block,
+  and it replaces Off, Not measured, Quiet and Unknown for an unconfirmed
+  marker.
 
 Activity is the newest of: the seat's last sent message, its last read
 of mail, its newest usage record, and presence last seen when no wake
@@ -296,8 +303,9 @@ An unclosed request older than `obligation_max_age` expires, as in
   ruling.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner.
-- `decision_without_options`: a question whose `context.decision` is
-  missing or malformed options.
+- `decision_without_options`: a decision task that waits on the owner
+  (human-assigned or unassigned) has no valid question that carries its
+  options: the owner cannot answer it.
 - `door_without_go`: a one-way-door task reached In review or Shipped
   with no answered question naming it (once per task).
 - `source_failed`: an applicable source's `read_failed` is true.
@@ -359,8 +367,8 @@ namespace plus message ID. A title match, thread membership or
 mentioned bead ID does not merge tasks or admit new work.
 
 `amq-board catalogue` inspects current, completed, cancelled and
-historical tasks together. `--task ID` resolves a copied ID after
-consolidation.
+historical tasks together; see the curation block below for its
+additional `--task ID` behavior after consolidation.
 
 ```sh
 amq-board admit --message '/canonical/base#message-id' --title 'Deliver an outcome'
@@ -467,9 +475,10 @@ Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
 Suggestions, History and Sources under More. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
-selectable command field. The live page reloads once per minute or
-when Refresh is pressed; a failed reload keeps the last rendered
-snapshot with a visible source error.
+selectable command field. The live page polls `pane.json` every
+15 seconds, switches the button from Refresh to Update when a newer
+publication exists, and reloads only when Update is clicked; a failed
+poll keeps the waiting update with a visible source error.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 4 KiB as `user` through a per-start token. The
@@ -503,6 +512,8 @@ poll reads a source or retries a failed provider.
 once and tries again each minute. With `--notify <handles> --as
 <observer>` it sends each new floor problem once after every pass. It
 ends on Ctrl-C or TERM, or when the project it serves was replaced.
+
+### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
 from the project directory to publish it every minute and send floor notices.
