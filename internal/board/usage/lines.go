@@ -79,26 +79,34 @@ var errBudget = errors.New("usage read budget spent")
 // budget. A line over maxLine is consumed and returned as nil with
 // errLineTooLong.
 func readLine(r *bufio.Reader, b *budget) ([]byte, error) {
+	// Fast path: the line sits in the reader's buffer, so ReadSlice
+	// returned it whole. The slice is valid only until the next read,
+	// which is fine: the caller consumes it before reading again. This
+	// spares the per-line copy and allocation a transcript scan would
+	// otherwise pay on every row.
+	chunk, err := r.ReadSlice('\n')
+	b.bytes -= int64(len(chunk))
+	if err == nil {
+		if len(chunk) > maxLine {
+			return nil, errLineTooLong
+		}
+		return bytes.TrimRight(chunk, "\r\n"), nil
+	}
 	var buf []byte
 	var n int64
 	tooLong := false
+	if len(chunk) > maxLine {
+		tooLong, buf = true, nil
+	} else {
+		buf = append(buf, chunk...)
+	}
+	n = int64(len(chunk))
 	for {
-		chunk, err := r.ReadSlice('\n')
-		n += int64(len(chunk))
-		b.bytes -= int64(len(chunk))
-		if !tooLong {
-			if len(buf)+len(chunk) > maxLine {
-				tooLong, buf = true, nil
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
 		switch {
 		case errors.Is(err, bufio.ErrBufferFull):
 			if b.spent() {
 				return nil, errBudget
 			}
-			continue
 		case err != nil && len(chunk) == 0 && n == 0:
 			return nil, err
 		case tooLong:
@@ -108,8 +116,19 @@ func readLine(r *bufio.Reader, b *budget) ([]byte, error) {
 				err = errors.Join(errLineTooLong, err)
 			}
 			return nil, err
+		default:
+			return bytes.TrimRight(buf, "\r\n"), err
 		}
-		return bytes.TrimRight(buf, "\r\n"), err
+		chunk, err = r.ReadSlice('\n')
+		n += int64(len(chunk))
+		b.bytes -= int64(len(chunk))
+		if !tooLong {
+			if len(buf)+len(chunk) > maxLine {
+				tooLong, buf = true, nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
 	}
 }
 
