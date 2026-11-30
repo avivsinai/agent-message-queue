@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 
 	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 )
@@ -13,6 +14,9 @@ func acquireAgyConversation(ticket ExecutionTicket) (CaptureEvidence, error) {
 	defer cancel()
 	event, err := agyidentity.Acquire(ctx, ticket.ProviderExecutable, ticket.Cwd)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return CaptureEvidence{}, agyidentity.AcquisitionDeadlineError(AgyInitEvidenceTimeout, err)
+		}
 		return CaptureEvidence{}, err
 	}
 	return newAgyInitEvidence(event, ticket.LaunchNonce, ticket.Handle, ticket.ProviderVersion)

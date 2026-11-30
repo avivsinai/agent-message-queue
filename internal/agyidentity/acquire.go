@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -23,19 +23,33 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	}
 	cmd := exec.Command(executable, StreamArgs()...)
 	cmd.Dir = cwd
-	cmd.Stderr = io.Discard
 	configureAcquireProcess(cmd)
 	stdout, writer, err := os.Pipe()
 	if err != nil {
 		return Event{}, err
 	}
-	defer func() { _ = stdout.Close() }()
-	cmd.Stdout = writer
+	// Wait closes parents after reaping; a lost-style descendant may keep
+	// the inherited descriptors open after its provider has completed.
+	var stdoutOnce, stderrOnce sync.Once
+	closeStdout := func() { stdoutOnce.Do(func() { _ = stdout.Close() }) }
+	defer closeStdout()
+	stderr, stderrWriter, errStderr := os.Pipe()
+	if errStderr != nil {
+		_ = writer.Close()
+		return Event{}, errStderr
+	}
+	closeStderr := func() { stderrOnce.Do(func() { _ = stderr.Close() }) }
+	defer closeStderr()
+	cmd.Stdout, cmd.Stderr = writer, stderrWriter
 	if err := cmd.Start(); err != nil {
 		_ = writer.Close()
+		_ = stderrWriter.Close()
 		return Event{}, err
 	}
 	_ = writer.Close()
+	_ = stderrWriter.Close()
+	stderrDone := make(chan string, 1)
+	go func() { stderrDone <- readProviderStderr(stderr) }()
 	streamCtx, stopScanner := context.WithCancel(ctx)
 	defer stopScanner()
 	stream := Read(streamCtx, stdout, false, nil)
@@ -62,8 +76,9 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 		}
 		waitDone <- processWait{state: state, err: err}
 	}()
-	_ = stdout.Close()
 	wait := waitForStopped(waitDone)
+	closeStdout()
+	closeStderr()
 
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
@@ -78,7 +93,7 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Event{}, errors.Join(ctxErr, stopErr, wait.err, inspectErr)
+		return Event{}, errors.Join(ctxErr, stopErr, wait.err, inspectErr, providerStderrError(<-stderrDone))
 	}
 	if stopErr != nil || inspectErr != nil {
 		return Event{}, errors.Join(stopErr, inspectErr)
