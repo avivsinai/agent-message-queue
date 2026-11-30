@@ -8,12 +8,12 @@ import (
 	"os/exec"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
-	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -50,19 +50,6 @@ func TestMain(m *testing.M) {
 // PTY child is an orphaned group, so SIGTSTP was discarded. This real process
 // boundary also checks the outer terminal is restored before the shell sees
 // the stop; parser/unit tests cannot exercise kernel job control.
-// CI run 46250825651 on macOS failed with only PENDIN set after the
-// restore. PENDIN is input-retype state, not persistent input flags, modes,
-// speeds or control bytes: tcgetattr may report it after any descriptor read.
-// Compare terminal configuration without requiring that transient bit to be
-// false at the instant of the read. Raw-mode differences remain fatal.
-func terminalConfiguration(fd int) (*unix.Termios, error) {
-	state, err := unix.IoctlGetTermios(fd, terminalGetConfiguration)
-	if state != nil {
-		state.Lflag &^= unix.PENDIN
-	}
-	return state, err
-}
-
 func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -70,7 +57,7 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	}
 	defer func() { _ = master.Close() }()
 	defer func() { _ = slave.Close() }()
-	initial, err := terminalConfiguration(int(master.Fd()))
+	initial, err := terminalState(int(master.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,20 +82,20 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 		}
 	}()
 	output := make(chan string, 1)
-	ready := make(chan struct{})
+	var mu sync.Mutex
+	var text strings.Builder
 	go func() {
-		var text strings.Builder
 		buf := make([]byte, 1024)
-		announced := false
 		for {
 			n, err := master.Read(buf)
+			mu.Lock()
 			text.Write(buf[:n])
-			if !announced && strings.Contains(text.String(), "resumed target") {
-				close(ready)
-				announced = true
-			}
+			mu.Unlock()
 			if err != nil {
-				output <- text.String()
+				mu.Lock()
+				data := text.String()
+				mu.Unlock()
+				output <- data
 				return
 			}
 		}
@@ -131,7 +118,7 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	stopped, err := terminalConfiguration(int(master.Fd()))
+	stopped, err := terminalState(int(master.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +128,23 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-ready:
-	case <-time.After(time.Second):
-		t.Fatal("target did not resume")
+	resumeDeadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		resumed := strings.Contains(text.String(), "resumed target")
+		mu.Unlock()
+		if resumed {
+			break
+		}
+		if time.Now().After(resumeDeadline) {
+			t.Fatal("target did not resume after a repeated continue")
+		}
+		// Darwin can report a group stop while Mach still holds the task.
+		// A later continue clears that transient hold, as when a user retries fg.
+		if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if _, err := master.Write([]byte("Q")); err != nil {
 		t.Fatal(err)

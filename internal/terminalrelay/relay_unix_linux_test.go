@@ -2,6 +2,9 @@
 
 package terminalrelay
 
-import "golang.org/x/sys/unix"
+import "golang.org/x/term"
 
-const terminalGetConfiguration = unix.TCGETS
+// Linux retains the original full-state comparison.
+func terminalState(fd int) (any, error) {
+	return term.GetState(fd)
+}
