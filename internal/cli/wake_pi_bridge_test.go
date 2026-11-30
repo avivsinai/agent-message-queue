@@ -16,10 +16,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 )
@@ -398,6 +400,78 @@ func TestWakePiBridgeBusyRefusalHoldsAcrossTicks(t *testing.T) {
 			h.respond()
 			h.advance(2 * time.Second)
 		}
+	}
+}
+
+// hgwz.1 follow-up on 0.183.0: changing heartbeat ages made the legacy
+// busy refusal repeat its diagnostic every time the wake retried. The
+// replacement cohort's accepted doorbell must close that original hold.
+func TestWakePiBridgeBusyHoldLogsOnlyTransitions(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.cfg.wakeOwner = nil
+	h.bridgeDecision = "refused"
+	inbox := fsq.AgentInboxNew(h.root, h.cfg.me)
+	mail := func(filename, id string) {
+		t.Helper()
+		message := format.Message{Header: format.Header{ID: id, From: "claude", Subject: id}}
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(inbox, filename), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := func() {
+		t.Helper()
+		if err := notifyNewMessages(h.cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mail("first.md", "m1")
+	mail("second.md", "m2")
+	log := captureWakeStderr(t, func() {
+		for i := 0; i < 9; i++ {
+			h.live.Age = time.Duration(i) * time.Millisecond
+			scan()
+			h.respond()
+			h.advance(2 * time.Second)
+		}
+	})
+	if got := strings.Count(log, "doorbell held, nothing typed"); got != 1 ||
+		!strings.Contains(log, "pi bridge busy; doorbell held") ||
+		strings.Count(log, "branch=bridge_by_mailbox") != 1 {
+		t.Fatalf("wake log = %q, want one mailbox route and one busy hold", log)
+	}
+
+	// Partial drain and new mail change the ask's cohort. Acceptance still
+	// covers the held messages that remain, even with a different attempt key.
+	if err := os.Remove(filepath.Join(inbox, "second.md")); err != nil {
+		t.Fatal(err)
+	}
+	mail("third.md", "m3")
+	before := h.publishedRequests()
+	scan()
+	var attempt string
+	for _, filename := range h.publishedRequests() {
+		if !slices.Contains(before, filename) {
+			attempt = strings.TrimSuffix(filename, ".json")
+			break
+		}
+	}
+	if attempt == "" {
+		t.Fatal("expected an ask for the changed cohort")
+	}
+	h.bridgeDecision = "claimed"
+	h.respond()
+	h.writeBridgeResult(attempt, true)
+	log = captureWakeStderr(t, func() {
+		scan()
+		scan()
+	})
+	if strings.Count(log, "pi bridge hold ended: delivered through the Pi bridge") != 1 {
+		t.Fatalf("wake log = %q, want one accepted-delivery closure", log)
 	}
 }
 
