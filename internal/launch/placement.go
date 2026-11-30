@@ -136,9 +136,22 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		}
 		// main is the one placement that resolves against the real renderer.
 		// cmux has no main-horizontal equivalent and keeps its usual columns.
-		if backend == LauncherCMux {
+		switch {
+		case backend == LauncherCMux:
 			preview.Effective.Layout = PlacementLayoutColumns
 			preview.ReasonCode = PlacementFallbackReason
+			preview.Supported = true
+		case backend == LauncherGhostty && preview.Effective.Target == PlacementTargetNewWindow:
+			preview.Supported = true
+		case backend == LauncherTMux && preview.Effective.Target != PlacementTargetCurrentWindow:
+			// The first declared seat can only get the top pane in a window we
+			// create. An existing current_window puts the launcher, not the
+			// first seat, in that top slot by definition; refuse early so
+			// Prepare and Create answer the same way.
+			preview.Supported = true
+		default:
+			preview.Supported = false
+			preview.ReasonCode = PlacementUnsupportedReason
 		}
 		return preview, nil
 	}
@@ -216,15 +229,8 @@ func resolveCreatePlacement(backend string, req CreateRequest) (PlacementPreview
 	if req.Placement != nil && !preview.Supported && req.Placement.Layout != PlacementLayoutMain {
 		return preview, placementError(PlacementUnsupportedReason)
 	}
-	if req.Placement != nil && req.Placement.Layout == PlacementLayoutMain {
-		// Judge renderability against the effective target (legacy default
-		// filled in by ResolvePlacement), not the caller's possibly empty
-		// requested target.
-		mainRenderable := (backend == LauncherGhostty && preview.Effective.Target == PlacementTargetNewWindow) ||
-			backend == LauncherTMux || preview.ReasonCode == PlacementFallbackReason
-		if !mainRenderable {
-			return preview, placementError(PlacementUnsupportedReason)
-		}
+	if req.Placement != nil && req.Placement.Layout == PlacementLayoutMain && !preview.Supported {
+		return preview, placementError(PlacementUnsupportedReason)
 	}
 	return preview, nil
 }

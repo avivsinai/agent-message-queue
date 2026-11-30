@@ -126,7 +126,9 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		return b.joinExistingSession(req, detect)
 	}
 	if req.Placement != nil {
-		switch req.Placement.Target {
+		// Dispatch on the resolved effective target so a main declaration that
+		// left the target empty routes through the backend's legacy default.
+		switch preview.Effective.Target {
 		case PlacementTargetSession:
 			return b.createSessionLayout(req, detect, preview)
 		case PlacementTargetNewWindow:

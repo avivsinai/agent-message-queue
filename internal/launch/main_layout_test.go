@@ -117,3 +117,38 @@ func TestTmuxMainSetsHeightAndNativeLayout(t *testing.T) {
 		t.Fatalf("main height not fixed at 50 percent: %#v", calls[0])
 	}
 }
+
+// TestMainResolveSetsSupportedForRoutablePairs covers the contract that
+// ResolvePlacement, the shared answer Prepare and Create use, reports the same
+// Supported flag Create uses to admit the request (codex review 2026-11-30).
+func TestMainResolveSetsSupportedForRoutablePairs(t *testing.T) {
+	tests := []struct {
+		name          string
+		backend       string
+		target        string
+		wantSupported bool
+		wantReason    string
+	}{
+		{"ghostty new_window", LauncherGhostty, PlacementTargetNewWindow, true, ""},
+		{"ghostty session", LauncherGhostty, PlacementTargetSession, false, PlacementUnsupportedReason},
+		{"ghostty current_window", LauncherGhostty, PlacementTargetCurrentWindow, false, PlacementUnsupportedReason},
+		{"tmux session", LauncherTMux, PlacementTargetSession, true, ""},
+		{"tmux new_window", LauncherTMux, PlacementTargetNewWindow, true, ""},
+		{"tmux current_window", LauncherTMux, PlacementTargetCurrentWindow, false, PlacementUnsupportedReason},
+		{"cmux current_window", LauncherCMux, PlacementTargetCurrentWindow, true, PlacementFallbackReason},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			preview, err := ResolvePlacement(tt.backend, &Placement{Target: tt.target, Layout: PlacementLayoutMain})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if preview.Supported != tt.wantSupported {
+				t.Fatalf("Supported = %v, want %v", preview.Supported, tt.wantSupported)
+			}
+			if preview.ReasonCode != tt.wantReason {
+				t.Fatalf("ReasonCode = %q, want %q", preview.ReasonCode, tt.wantReason)
+			}
+		})
+	}
+}
