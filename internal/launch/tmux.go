@@ -97,7 +97,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: err}
 	}
-	if req.Placement != nil && !preview.Supported {
+	if req.Placement != nil && !preview.Supported && req.Placement.Layout != PlacementLayoutMain {
 		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}
 	}
 	if err := validateCreate(req); err != nil {

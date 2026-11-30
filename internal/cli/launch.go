@@ -181,7 +181,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request := launch.ReconcileRequest{
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Launcher: strings.TrimSpace(*launcherFlag), Preferences: local.LauncherPreference,
-		Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
+		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
 		TrustStore: trust, Fresh: *freshFlag, AllowFreshFallback: *allowFreshFlag,
 		ResumeOnly: options.resumeOnly, Rebind: *rebindFlag, HostIdentity: host,
 	}
@@ -240,6 +240,13 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 }
 
+func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
+	if cfg.Layout.Type != launch.LayoutMain {
+		return nil
+	}
+	return &launch.Placement{Target: launch.PlacementTargetSession, Layout: launch.PlacementLayoutMain}
+}
+
 func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 	adapters := make(map[string]launch.HarnessAdapter, len(cfg.Agents))
 	for _, agent := range cfg.Agents {
@@ -274,6 +281,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 	if result.Backend != "" {
 		if err := writeStdout("Session %s: %s via %s\n", result.Session, result.Outcome, result.Backend); err != nil {
 			return err
+		}
+		if result.Placement.ReasonCode == launch.PlacementFallbackReason {
+			if err := writeStdout("Layout fallback: backend %s does not support main; using default columns\n", result.Backend); err != nil {
+				return err
+			}
 		}
 	}
 	for _, agent := range result.Agents {

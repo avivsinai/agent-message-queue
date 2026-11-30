@@ -97,7 +97,7 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 			}
 		}
 		return strconv.Itoa(count), nil
-	case "input-text", "send-key-enter", "focus-terminal":
+	case "input-text", "send-key-enter", "focus-terminal", "main-layout":
 		return "ok", nil
 	case "close-window":
 		kept := f.windows[:0]
@@ -569,5 +569,52 @@ func TestGhosttyPlacementStaggersBetweenSplits(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed < 250*time.Millisecond {
 		t.Fatalf("ghostty stagger elapsed %s, want at least 250ms", elapsed)
+	}
+}
+
+func TestGhosttyMainUsesDeclarationSplitTree(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	backend.cellQuery = func(id string) (TerminalSize, error) {
+		return TerminalSize{Row: 24, Col: 80}, nil
+	}
+	backend.cellResize = func(id string, size TerminalSize) error { return nil }
+	plan := ghosttyTestPlan(t.TempDir(), "019c5a10-75d8-7eef-8db7-5ee77f703000")
+	for i := 2; i < 6; i++ {
+		plan.Agents = append(plan.Agents, AgentPlan{
+			Handle: fmt.Sprintf("seat%d", i), Argv: []string{"/bin/sleep", "60"}, Cwd: plan.Agents[0].Cwd,
+			AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh, LaunchNonce: plan.Agents[0].LaunchNonce,
+			ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f703%03d", i),
+		})
+	}
+	created, err := backend.Create(CreateRequest{
+		ProjectRoot: plan.Agents[0].Cwd, Session: "collab", Root: tmuxTestRoot(t, "claude", "codex", "seat2", "seat3", "seat4", "seat5"), Plan: plan,
+		Placement: &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, call := range fake.ops() {
+		if call[0] == "split" {
+			got = append(got, call[1]+" "+call[3])
+		}
+	}
+	want := []string{
+		fake.windows[0].terminals[0] + " down",
+		fake.windows[0].terminals[1] + " right",
+		fake.windows[0].terminals[2] + " right",
+		fake.windows[0].terminals[1] + " down",
+		fake.windows[0].terminals[2] + " down",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("split tree = %#v, want %#v", got, want)
+	}
+	for i, agent := range plan.Agents {
+		if created.Binding.Resources.Resources[i+2].Agent != agent.Handle || !strings.HasSuffix(created.Binding.Resources.Resources[i+2].OpaqueID, fake.windows[0].terminals[i]) {
+			t.Fatalf("declaration order lost at %d: %#v", i, created.Binding.Resources.Resources)
+		}
+	}
+	if reason := created.Binding.Placement.ReasonCode; reason != "" {
+		t.Fatalf("native main fell back: %q", reason)
 	}
 }

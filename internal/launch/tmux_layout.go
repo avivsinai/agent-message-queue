@@ -243,6 +243,9 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, fmt.Errorf("select tmux layout: %w", err)
 	}
 	resources := append([]ResourceIdentity{{OpaqueID: tmuxSessionResource(sessionID, name)}}, panes...)
+	if err := b.applyMainLayout(ctx, windowID, req.Placement.Layout); err != nil {
+		return CreateResult{}, err
+	}
 	if issues := tmuxAgentInventoryIssues(resources, req.Plan, 1); len(issues) != 0 {
 		return CreateResult{}, fmt.Errorf("created tmux inventory differs from plan: %s", strings.Join(issues, ","))
 	}
@@ -295,6 +298,9 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, err
 	}
 	resources := append([]ResourceIdentity{{OpaqueID: tmuxWindowResource(windowID)}}, panes...)
+	if err := b.applyMainLayout(ctx, windowID, req.Placement.Layout); err != nil {
+		return CreateResult{}, err
+	}
 	return b.createdBinding(detect, first.LaunchNonce, resources, preview)
 }
 
@@ -335,7 +341,23 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 	if err != nil || !still {
 		return CreateResult{}, fmt.Errorf("create moved or destroyed launcher pane %s", launcher)
 	}
+	if err := b.applyMainLayout(ctx, launcher, req.Placement.Layout); err != nil {
+		return CreateResult{}, err
+	}
 	return b.createdBinding(detect, req.Plan.Agents[0].LaunchNonce, panes, preview)
+}
+
+func (b *TmuxBackend) applyMainLayout(ctx context.Context, target, layout string) error {
+	if layout != PlacementLayoutMain {
+		return nil
+	}
+	if _, err := b.run(ctx, b.args("set-window-option", "-t", target, "main-pane-height", "50%")...); err != nil {
+		return fmt.Errorf("tmux main pane height: %w", err)
+	}
+	if _, err := b.run(ctx, b.args("select-layout", "-t", target, tmuxSelectLayout(layout))...); err != nil {
+		return fmt.Errorf("tmux main layout: %w", err)
+	}
+	return nil
 }
 
 func (b *TmuxBackend) createdBinding(detect DetectResult, nonce string, resources []ResourceIdentity, preview PlacementPreview) (CreateResult, error) {

@@ -154,6 +154,7 @@ const (
 	PlacementColumns PlacementLayoutV1 = "columns"
 	PlacementRows    PlacementLayoutV1 = "rows"
 	PlacementTiled   PlacementLayoutV1 = "tiled"
+	PlacementMain    PlacementLayoutV1 = "main"
 )
 
 type PlacementV1 struct {

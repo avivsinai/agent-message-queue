@@ -16,6 +16,7 @@ const (
 	LocalConfigSchema   = 1
 	DefaultSessionName  = "collab"
 	LayoutColumns       = "columns"
+	LayoutMain          = "main"
 	LauncherCMux        = "cmux"
 	LauncherGhostty     = "ghostty"
 	LauncherTMux        = "tmux"
@@ -193,7 +194,7 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("agent %q: an acp seat runs amq-acp as its wrapper and takes no other", agent.Handle)
 		}
 	}
-	if cfg.Layout.Type != LayoutColumns {
+	if cfg.Layout.Type != LayoutColumns && cfg.Layout.Type != LayoutMain {
 		return fmt.Errorf("unsupported layout intent %q", cfg.Layout.Type)
 	}
 	return nil

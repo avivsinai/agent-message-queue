@@ -58,7 +58,13 @@ whitespace are different keys. The error carries the containing `Path` and,
 for a duplicate, the `Key`.
 
 The decoder accepts only the underscore placement target enum and the
-`columns|rows|tiled` layout enum. Clients translate their own placement
+`columns|rows|tiled|main` layout enum. The first declared seat in `main` gets a
+pane across the full width on top; the other seats share the area below as a
+grid of at most two rows, in declaration order, left to right. `main` is
+available in the project declaration as `layout.type` and from the public
+placement enum. cmux does not support it and uses its default columns layout
+with `layout_fallback` and one printed warning; the effective placement stays
+in the subject digest and the binding. Clients translate their own placement
 vocabulary before they prepare a request, for example `current-window` to
 `current_window`, `vertical` to `columns`, and `horizontal` to `rows`. These
 are client mappings, not decoder aliases.
