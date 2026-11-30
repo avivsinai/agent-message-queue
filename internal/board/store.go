@@ -484,15 +484,8 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 	if state.Schema == v2SnapshotSchema {
 		state.Schema = SnapshotSchema
 	}
-	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || state.Messages == nil || state.Dismissed == nil || state.ActionCancelled == nil {
+	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || state.Messages == nil || state.Dismissed == nil || state.ActionCancelled == nil || state.Withdrawals == nil || state.Facts == nil {
 		return state, errors.New("board identity or state invalid; recovery required")
-	}
-	// Older writers omitted empty optional maps; decode them empty.
-	if state.Withdrawals == nil {
-		state.Withdrawals = map[string]string{}
-	}
-	if state.Facts == nil {
-		state.Facts = map[string]AliasFact{}
 	}
 	// A reboot can renumber the base root's device; the next publish records
 	// the current token.

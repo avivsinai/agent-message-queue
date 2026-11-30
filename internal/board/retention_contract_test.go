@@ -2,10 +2,12 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,8 +44,8 @@ func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE}}"), []byte(base))
-		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE_ID}}"), []byte(identity))
+		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE}}"), fixtureJSONFragment(base))
+		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE_ID}}"), fixtureJSONFragment(identity))
 		if err = os.WriteFile(filepath.Join(store.Dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -82,6 +84,57 @@ func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
 	}
 	if strings.Contains(string(body), `"opinions"`) || strings.Contains(string(body), `"suggestions"`) {
 		t.Fatalf("retired suggestion or opinion field reached the published model: %s", body)
+	}
+}
+
+// fixtureJSONFragment returns the contents of a JSON string, without its
+// surrounding quotes, so substitution is safe inside any fixture string.
+func fixtureJSONFragment(value string) []byte {
+	quoted := strconv.QuoteToASCII(value)
+	return []byte(quoted[1 : len(quoted)-1])
+}
+
+// Codex served-snapshot review of 19d6def4: accepting missing required maps
+// turned a corrupt v3 publication into an empty history; both stay refused.
+func TestMissingRequiredSnapshotMapsRefused(t *testing.T) {
+	for _, field := range []string{"source_facts", "withdrawal_adoptions"} {
+		t.Run(field, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := fsq.StableTreeIdentity(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := NewStore(base, id, "host-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Init(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(store.Dir, "snapshot.json")
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var snapshot map[string]json.RawMessage
+			if err := json.Unmarshal(content, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			delete(snapshot, field)
+			content, err = json.Marshal(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := store.Read(); err == nil {
+				t.Fatalf("Store.Read accepted generation %d missing required map %s", result.Generation, field)
+			}
+		})
 	}
 }
 
