@@ -47,7 +47,12 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 	period, _ := board.ParseDuration(since)
 	// Retro reports measured history, not a deliberately historical view:
 	// over-age input refuses through check's binding.
-	if err := board.CheckFreshnessAt(state, cfg.Board, now, fresh); err != nil {
+	guard, stamp := state, fresh
+	if stamp.Generation == state.Generation && !stamp.At.IsZero() {
+		guard.PublishedAt = stamp.At
+		stamp = board.Freshness{}
+	}
+	if err := board.CheckFreshnessAt(guard, cfg.Board, now, stamp); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}

@@ -131,7 +131,14 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, err
 		}
-		return floorNotice(ctx, run.store, run.env, bc.Session, run.loader.ReloadConfig().Board, observer, recipients, published), nil
+		cfg := run.loader.ReloadConfig().Board
+		roster, err := notifyRoster(ctx, run.env)
+		if err != nil {
+			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
+		}
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: bc.Session, Store: run.store, Config: cfg, Published: published, Projected: func(state board.Snapshot, now time.Time) board.Model {
+			return state.ProjectFreshCached(cfg, now, "notice", run.store.Freshness(), run.memo)
+		}}), nil
 	}, log: log}
 }
 

@@ -35,6 +35,7 @@ type NotifyPlan struct {
 	Config          Config
 	Published       *Snapshot
 	Now             func() time.Time
+	Projected       func(Snapshot, time.Time) Model
 }
 
 type NotifyReport struct {
@@ -125,7 +126,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if plan.Now != nil {
 				now = plan.Now()
 			}
-			report.Model = state.ProjectFresh(plan.Config, now, "notice", plan.Store.Freshness())
+			if plan.Projected != nil {
+				report.Model = plan.Projected(state, now)
+			} else {
+				report.Model = state.ProjectFresh(plan.Config, now, "notice", plan.Store.Freshness())
+			}
 			report.Problems, report.Err = Check(report.Model, plan.Config, report.Model.GeneratedAt)
 			report.Evaluated = true
 		}

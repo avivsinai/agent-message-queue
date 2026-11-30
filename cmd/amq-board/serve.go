@@ -81,7 +81,7 @@ func runServe(args []string) int {
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build:      serveBuilder(cache, time.Now, logf, stop),
-		ReadyBytes: cache.ready,
+		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
 	}
 	live.WriteToken, err = randomToken()
 	if err != nil {

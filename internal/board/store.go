@@ -1530,22 +1530,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
+	// ProjectFresh does not reinterpret measured facts as new facts. Its
+	// matching stamp only confirms whether the persisted check ran here.
 	hasStamp := fresh.Generation == s.Generation && !fresh.At.IsZero()
-	if hasStamp {
-		for i := range input.Results {
-			r := &input.Results[i].Result
-			if r.Status == StatusOK || r.Status == StatusDegraded && !r.ReadFailed {
-				r.ObservedAt = fresh.At
-			}
-		}
-		// checkedAt must see the same completed pass, for both individual
-		// source facts and the Sources strip. Only this projection changes.
-		s.Input.Results = input.Results
-		s = s.projectionSnapshot()
-		input = s.Input
-	}
-	// The supplied map is one source's actual read time. Stamped Sources
-	// describe a completed pass, not a reset of these measured ages.
 	var forge []Item
 	for i := range input.Results {
 		nr := input.Results[i]
@@ -1566,7 +1553,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.Config = cfg
 	m.freshness = fresh
 	if hasStamp {
-		m.PublishedAt = fresh.At
+		m.ConfirmedAt = fresh.At
 	}
 	m.GeneratedAt = now
 

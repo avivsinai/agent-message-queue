@@ -49,6 +49,7 @@ type PaneModel struct {
 	Generation          uint64       `json:"generation"`
 	GeneratedAt         time.Time    `json:"generated_at"`
 	PublishedAt         time.Time    `json:"published_at"`
+	ConfirmedAt         time.Time    `json:"confirmed_at,omitempty"`
 	Stale               bool         `json:"stale"`
 	PublishedAgeSeconds int64        `json:"published_age_seconds"`
 	Dir                 string       `json:"dir"`
@@ -94,7 +95,7 @@ func paneCommand(command string) bool {
 
 // ProjectPane retains complete current counts while bounding display rows.
 func ProjectPane(model Model) PaneModel {
-	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, Dir: model.Dir, Project: paneText(model.Project, 160), Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
+	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, ConfirmedAt: model.ConfirmedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, Dir: model.Dir, Project: paneText(model.Project, 160), Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
 	// Needs you counts every Inbox item on every face, in its own order.
 	// card; every other Inbox row names its path-safe id, kind and reason.
 	p.WaitingTotal = len(model.Inbox.Items)

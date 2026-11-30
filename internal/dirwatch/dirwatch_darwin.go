@@ -31,7 +31,7 @@ func open(paths []string) (*Watcher, error) {
 			return nil, fmt.Errorf("watch %s: %w", path, err)
 		}
 		resources = append(resources, directoryFD{path, fd})
-		change := syscall.Kevent_t{Ident: uint64(fd), Filter: syscall.EVFILT_VNODE, Flags: syscall.EV_ADD | syscall.EV_ENABLE | syscall.EV_RECEIPT, Fflags: watchFlags, Udata: &watchFlagsUdata}
+		change := syscall.Kevent_t{Ident: uint64(fd), Filter: syscall.EVFILT_VNODE, Flags: syscall.EV_ADD | syscall.EV_ENABLE | syscall.EV_CLEAR | syscall.EV_RECEIPT, Fflags: watchFlags, Udata: &watchFlagsUdata}
 		var reply syscall.Kevent_t
 		n, registerErr := syscall.Kevent(kq, []syscall.Kevent_t{change}, []syscall.Kevent_t{reply}, nil)
 		if registerErr != nil || n != 1 || reply.Flags&syscall.EV_ERROR != 0 {

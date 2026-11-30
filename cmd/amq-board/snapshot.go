@@ -115,7 +115,7 @@ func runSync(args []string) int {
 	flags.SetOutput(log)
 	init := flags.Bool("init", false, "initialize the project store for the first time")
 	suggestions := flags.Bool("suggestions", false, "opt in to provisional suggestions with user-configured provider pins")
-	watch := flags.Bool("watch", false, "acquire and publish once per minute")
+	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
 	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
 	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
@@ -169,21 +169,11 @@ func runSync(args []string) int {
 	limits := &serveLimits{}
 	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
-	var floorPass func(context.Context, board.Snapshot, error)
-	if floor != nil {
-		floorPass = floor.pass
+	if *watch {
+		logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
+		return startEventScheduler(run, floor, logf, time.Now).await(ctx)
 	}
-	return watchLoop(ctx, *watch, run.pass, floorPass,
-		func(c context.Context) bool {
-			timer := time.NewTimer(time.Minute)
-			defer timer.Stop()
-			select {
-			case <-c.Done():
-				return false
-			case <-timer.C:
-				return true
-			}
-		}, log)
+	return watchLoop(ctx, false, run.pass, nil, func(context.Context) bool { return true }, log)
 }
 
 // watchRecipients validates the arguments both ways of starting a watch accept.
