@@ -27,6 +27,8 @@ func TestRemovedVerbsExitUsageWithReason(t *testing.T) {
 		"ignore-suggestion",
 		"cancel --scope task --task task-demo",
 		"reopen --scope task --task task-demo",
+		"cancel --scope=task --task task-demo",
+		"reopen -scope task --task task-demo",
 	}
 	for _, verb := range cases {
 		t.Run(verb, func(t *testing.T) {

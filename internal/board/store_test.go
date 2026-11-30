@@ -102,6 +102,11 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if _, err = store.Apply(ctx, OwnerAction{Kind: "admit", MessageKey: ask.Key}); err == nil {
 		t.Fatal("retired admit writer still creates task admissions")
 	}
+	for _, kind := range []string{"cancel", "reopen"} {
+		if _, err = store.Apply(ctx, OwnerAction{Kind: kind, Scope: "task", TaskID: nativeID}); err == nil {
+			t.Fatalf("retired %s writer still mutates a task", kind)
+		}
+	}
 	if firstOutcome == nativeID || secondOutcome == nativeID || firstOutcome == secondOutcome {
 		t.Fatal("stored anchors collided")
 	}
@@ -240,7 +245,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 		}
 	}
 	checkNativeAdmission(t, ctx)
-	checkLegacyIdentityMigration(t, store, ctx)
+	checkLegacyIdentityMigration(t, store, ctx, ask.Key)
 	// Snapshot capacity reserves room for a coverage-only publication and
 	// leaves all previously acknowledged corrections and IDs intact.
 	oversized := acquisition
@@ -619,7 +624,7 @@ func checkNativeAdmission(t *testing.T, ctx context.Context) {
 
 // The authority slice migrates the published v1 shape without replacing any
 // identity, cancellation, action disposition, attachment or native-list grant.
-func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context) {
+func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context, actionKey string) {
 	t.Helper()
 	if _, err := store.BindClaudeList(ctx, t.TempDir(), "migration-list", false); err != nil {
 		t.Fatal(err)
@@ -666,13 +671,18 @@ func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context
 	if migrated.Schema != SnapshotSchema || migrated.Generation != before.Generation || migrated.ProjectID != before.ProjectID || migrated.HostID != before.HostID || !reflect.DeepEqual(migrated.Tasks, before.Tasks) || !reflect.DeepEqual(migrated.Anchors, before.Anchors) || !reflect.DeepEqual(migrated.ActionCancelled, before.ActionCancelled) || !reflect.DeepEqual(migrated.Withdrawals, before.Withdrawals) || !reflect.DeepEqual(migrated.ClaudeLists, before.ClaudeLists) {
 		t.Fatal("v1 migration changed durable identity or owner decisions")
 	}
-	_ = migrated // retirement removed the task-scope cancel/reopen writer;
-	// migration still keeps the durable identity, owner decisions and adoptions.
+	if _, ok := migrated.Messages[actionKey]; !ok {
+		t.Fatal("legacy migration lost the action evidence needed for this check")
+	}
+	// v1 migration still persists a surviving write into the upgraded store.
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "action", MessageKey: actionKey}); err != nil {
+		t.Fatal(err)
+	}
 	upgraded, err := store.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if upgraded.Schema != SnapshotSchema || len(upgraded.Tasks) != len(before.Tasks) {
+	if upgraded.Schema != SnapshotSchema || len(upgraded.Tasks) != len(before.Tasks) || !upgraded.ActionCancelled[actionKey] {
 		t.Fatal("migration publication replaced tasks")
 	}
 }

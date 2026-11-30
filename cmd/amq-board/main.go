@@ -96,12 +96,6 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "amq-board: admit was removed in this release. Stored admitted tasks and authoritatively assigned native task owners stay readable. The CLI exits with code 2.")
 			return 2
 		case "cancel", "reopen":
-			for i := 1; i < len(args)-1; i++ {
-				if args[i] == "--scope" && args[i+1] == "task" {
-					fmt.Fprintln(os.Stderr, "amq-board: task-scope cancel/reopen was removed in this release. Stored task cancellations stay readable; --scope action remains. The CLI exits with code 2.")
-					return 2
-				}
-			}
 			return runOwner(args[0], args[1:])
 		case "attach", "detach", "dismiss", "bind-claude-list", "unbind-claude-list", "catalogue":
 			return runOwner(args[0], args[1:])

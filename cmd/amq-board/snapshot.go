@@ -352,7 +352,7 @@ func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
 	message := flags.String("message", "", "exact root#messageID from the published history")
-	scope := flags.String("scope", "", "task or action")
+	scope := flags.String("scope", "", "action for cancel/reopen")
 	home := flags.String("home", "", "canonical native home")
 	list := flags.String("list", "", "exact native task list ID")
 	bindingKey := flags.String("binding-key", "", "exact stored Claude list binding key for revocation")
@@ -362,11 +362,15 @@ func runOwner(kind string, args []string) int {
 		}
 		return exitUsage
 	}
+	if (kind == "cancel" || kind == "reopen") && *scope == "task" {
+		fmt.Fprintln(os.Stderr, "amq-board: task-scope cancel/reopen was removed in this release. Stored task cancellations stay readable; --scope action remains. The CLI exits with code 2.")
+		return exitUsage
+	}
 	if flags.NArg() != 0 {
 		return exitUsage
 	}
 	switch kind {
-	case "admit", "attach", "detach", "dismiss":
+	case "attach", "detach", "dismiss":
 		if *message == "" {
 			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the exact root#messageID the card shows\n", kind)
 			return exitUsage
