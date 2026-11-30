@@ -195,6 +195,18 @@ type InspectResult struct {
 	Status         InspectStatus `json:"status"`
 	Evidence       string        `json:"evidence"`
 	ActionRequired bool          `json:"action_required"`
+	// MissingSeats is empty unless the backend validated the binding,
+	// nonce, and host/instance context, and the live inventory is a strict
+	// subset of the bound fleet resources. Remedies derive only from that
+	// observation; other unknown states leave it empty.
+	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
+}
+
+// GhosttySeatEvidence identifies a bound seat that is absent from Ghostty's
+// inventory during a fully validated inspection.
+type GhosttySeatEvidence struct {
+	Handle   string `json:"handle"`
+	TabGroup string `json:"tab_group"`
 }
 
 type CloseRequest struct {
