@@ -29,7 +29,7 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 			run: func(t *testing.T) error {
 				return runBridge([]string{"ring", "grokbot", "--help"})
 			},
-			want: "amq-bridge ring leaves in the next release",
+			want: "amq-bridge ring is deprecated and will be removed",
 		},
 		{
 			// Every invocation warns, including the no-adapter usage
@@ -37,7 +37,7 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 			// the table's no-error check is skipped via wantRunErr.
 			name:       "ring without adapter",
 			run:        func(t *testing.T) error { return runRing([]string{}) },
-			want:       "amq-bridge ring leaves in the next release",
+			want:       "amq-bridge ring is deprecated and will be removed",
 			wantRunErr: "ring adapter is required",
 		},
 		{
@@ -100,7 +100,7 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 				}
 				return nil
 			},
-			want: "amq-bridge enqueue leaves in the next release for an unpinned destination",
+			want: "amq-bridge enqueue is deprecated and will be removed for an unpinned destination",
 		},
 		{
 			name: "rendezvous loop at start",
@@ -124,7 +124,7 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 				}
 				return nil
 			},
-			want:           "the amq-bridge HTTPS rendezvous loop leaves in the next release",
+			want:           "the amq-bridge HTTPS rendezvous loop is deprecated and will be removed",
 			wantDiagnostic: "amq-bridge: interval must be positive",
 		},
 	} {
@@ -156,7 +156,7 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 			if !strings.Contains(stderr, test.want) {
 				t.Fatalf("stderr = %q, want removal warning %q", stderr, test.want)
 			}
-			if strings.Count(stderr, "leaves in the next release") != 1 {
+			if strings.Count(stderr, "is deprecated and will be removed") != 1 {
 				t.Fatalf("warning must print once per process, got %q", stderr)
 			}
 		})

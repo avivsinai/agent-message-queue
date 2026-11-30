@@ -148,7 +148,7 @@ amq-bridge enqueue --config FILE --dest-alias host-b/agent
 
 When the destination host is a pinned v3 peer, `enqueue` signs a v3 record
 into `bridge/tx/<peer>/`. An unpinned destination falls back to the HTTPS spool
-`bridge/outbox/<handle>/new/`, which leaves in the next release; pin the peer
+`bridge/outbox/<handle>/new/`, which is deprecated and will be removed; pin the peer
 with `amq-bridge peer add` to keep using v3 peer exchange. Prompt-driven callers must not pass
 `--root`, `--rendezvous`, `--me`, `--spool`, or any extra argument. Use
 [`scripts/amq-bridge-bot-enqueue.sh`](../../scripts/amq-bridge-bot-enqueue.sh)
@@ -157,7 +157,7 @@ missing, symlinked, or non-0600 config before reading stdin.
 
 ## Wake ring
 
-`amq-bridge ring` leaves in the next release and has no replacement.
+`amq-bridge ring` is deprecated and will be removed; there is no replacement.
 
 It is a content-free doorbell. The contract is
 `adapter <handle> <pending>`: exit 0 accepted, nonzero deferred. The
@@ -176,7 +176,7 @@ change TTY `--baseline-existing`.
 ## Optional HTTPS courier
 
 The top-level `amq-bridge --rendezvous` loop and the unpinned
-`amq-bridge enqueue` HTTPS-spool fallback leave in the next release. Use the v3
+`amq-bridge enqueue` HTTPS-spool fallback are deprecated and will be removed. Use the v3
 peer exchange (`amq-bridge peer add`, pinned `enqueue`, `sync`, `listen`) or
 manual `amq-bridge apply-file` instead.
 

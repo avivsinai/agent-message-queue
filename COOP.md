@@ -302,7 +302,7 @@ amq doctor --ops
 ```
 
 The `amq integration symphony` (`init`, `emit`) and `amq integration kanban
-bridge` commands leave in the next release and have no replacement; emit
+bridge` commands are deprecated and will be removed; there is no replacement. Emit
 ordinary AMQ messages directly with `amq send` instead.
 
 See the public launch contract for typed launch requests and placement values:

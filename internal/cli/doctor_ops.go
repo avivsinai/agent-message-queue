@@ -1273,9 +1273,8 @@ func checkGlobalRootHint() []opsHint {
 	}}
 }
 
-// The kanban and symphony adapters leave in the next release (bead
-// agent-message-queue-32u3.g3), so doctor no longer promotes them: it stays
-// quiet unless a machine still carries their artifacts.
+// Doctor stays quiet about the deprecated kanban and symphony adapters unless
+// a machine still carries their artifacts.
 func checkKanbanRemovedHint() []opsHint {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:3484", 500*time.Millisecond)
 	if err != nil {
@@ -1285,7 +1284,7 @@ func checkKanbanRemovedHint() []opsHint {
 	return []opsHint{{
 		Code:    "kanban_detected",
 		Status:  "warn",
-		Message: "Cline Kanban appears to be running on 127.0.0.1:3484. The 'amq integration kanban bridge' adapter leaves in the next release.",
+		Message: "Cline Kanban appears to be running on 127.0.0.1:3484. The 'amq integration kanban bridge' adapter is deprecated and will be removed; there is no replacement.",
 	}}
 }
 
@@ -1304,7 +1303,7 @@ func checkSymphonyRemovedHint() []opsHint {
 		return []opsHint{{
 			Code:    "symphony_hooks_installed",
 			Status:  "warn",
-			Message: "WORKFLOW.md has AMQ integration hooks installed. The 'amq integration symphony' adapter leaves in the next release.",
+			Message: "WORKFLOW.md has AMQ integration hooks installed. The 'amq integration symphony' adapter is deprecated and will be removed; there is no replacement.",
 		}}
 	}
 	return nil
