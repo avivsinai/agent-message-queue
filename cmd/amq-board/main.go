@@ -47,17 +47,12 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board retro [--since DUR] [--json]
        amq-board admit --message KEY --title OUTCOME [--anchor ANCHOR]
        amq-board attach|detach --task ID --message KEY
-       amq-board move --from-task ID --task ID --message KEY
        amq-board dismiss --message KEY
        amq-board cancel|reopen --scope task --task ID
        amq-board cancel|reopen --scope action --message KEY
-       amq-board adopt --file FILE
        amq-board bind-claude-list|unbind-claude-list --home HOME --list LIST
        amq-board unbind-claude-list --binding-key KEY
        amq-board catalogue [--task ID]
-       amq-board consolidate --task ID --absorb ID --authority ALIAS|owner --generation N
-       amq-board move-alias --alias ALIAS --task ID --donor-authority ALIAS|owner --generation N
-           [--destination-authority ALIAS|owner] [--attachment ATTACHMENT]...
 
 Board views: ` + viewList + `.
 Views read the published project snapshot. Only sync reads sources.
@@ -82,6 +77,12 @@ func run(args []string) int {
 		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
 			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release. The CLI exits with code 2. There is no replacement command.")
 			return 2
+		case "consolidate", "move-alias", "adopt":
+			fmt.Fprintln(os.Stderr, "amq-board: this owner writer was removed in this release. Stored historical records remain readable. The CLI exits with code 2.")
+			return 2
+		case "move":
+			fmt.Fprintln(os.Stderr, "amq-board: move was removed in this release. Use detach on the source and attach on the destination. The CLI exits with code 2.")
+			return 2
 		case "retro":
 			return runRetro(args[1:])
 		case "check":
@@ -93,7 +94,7 @@ func run(args []string) int {
 			return 2
 		case "service":
 			return service(args[1:])
-		case "admit", "attach", "detach", "move", "dismiss", "cancel", "reopen", "adopt", "bind-claude-list", "unbind-claude-list", "consolidate", "move-alias", "catalogue":
+		case "admit", "attach", "detach", "dismiss", "cancel", "reopen", "bind-claude-list", "unbind-claude-list", "catalogue":
 			return runOwner(args[0], args[1:])
 		}
 	}
@@ -121,9 +122,11 @@ func run(args []string) int {
 	asPaneJSON := flags.Bool("pane-json", false, "print the bounded native-pane projection as JSON")
 	asJSON := flags.Bool("json", false, "print the board model as JSON")
 	showVersion := flags.Bool("version", false, "print the version")
-	refresh := flags.Bool("refresh", false, "accepted for compatibility; reads sources only through amq-board sync")
 	asHTML := flags.Bool("html", false, "print the board as one static HTML page")
 	out := flags.String("out", "", "with --html, write the page to this file")
+	flags.BoolFunc("refresh", "retired; use amq-board sync to acquire sources", func(string) error {
+		return errors.New("--refresh was removed in this release; use amq-board sync to acquire sources")
+	})
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -161,9 +164,6 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
 	printDeprecations(cfg)
-	if *refresh {
-		fmt.Fprintln(os.Stderr, "amq-board: --refresh is now a view reload; use amq-board sync to acquire sources")
-	}
 	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)

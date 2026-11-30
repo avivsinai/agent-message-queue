@@ -1355,7 +1355,7 @@ func storedItems(items []Item) []Item {
 
 // OwnerAction applies one exact local operator correction. Source reports
 // cannot clear cancellations or override these bindings.
-type OwnerAction struct{ Kind, TaskID, FromTaskID, MessageKey, Anchor, Title, Scope string }
+type OwnerAction struct{ Kind, TaskID, MessageKey, Anchor, Title, Scope string }
 
 func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 	id := a.TaskID
@@ -1363,13 +1363,6 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 		if id != "" {
 			var err error
 			id, err = state.ResolveTaskID(id)
-			if err != nil {
-				return err
-			}
-		}
-		if a.FromTaskID != "" {
-			var err error
-			a.FromTaskID, err = state.ResolveTaskID(a.FromTaskID)
 			if err != nil {
 				return err
 			}
@@ -1401,7 +1394,7 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			state.Anchors[anchor] = id
 			state.Tasks[id] = Task{ID: id, Title: a.Title, Authority: "operator", AdmissionAnchors: []string{anchor}, OwnerFact: Item{Title: a.Title, State: StateRequested, Owner: Owner{Kind: OwnerNone}, Structural: true, Source: "operator", UpdatedAt: time.Now().UTC(), Reason: Reason{Field: "admission", Text: "Explicitly admitted; next action needs owner assignment", Since: time.Now().UTC()}}, Attachments: []string{m.Key}}
 			state.Dismissed[m.Key] = false
-		case "attach", "detach", "move":
+		case "attach", "detach":
 			task, ok := state.Tasks[id]
 			if !ok {
 				return errors.New("task not found")
@@ -1427,29 +1420,6 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 				return task
 			}
 			transferWholeMessage := a.Kind == "attach"
-			if a.Kind == "move" {
-				from, ok := state.Tasks[a.FromTaskID]
-				if !ok || a.FromTaskID == id {
-					return errors.New("move needs a different existing --from-task")
-				}
-				hasBinding := false
-				for _, key := range from.Attachments {
-					if key == a.MessageKey {
-						hasBinding = true
-						transferWholeMessage = true
-					}
-				}
-				for _, b := range from.ModelAttachments {
-					if b.Unit.MessageKey == a.MessageKey {
-						hasBinding = true
-						task.ModelAttachments = appendModelAttachment(task.ModelAttachments, b)
-					}
-				}
-				if !hasBinding {
-					return errors.New("source task does not contain this attachment")
-				}
-				state.Tasks[a.FromTaskID] = remove(from)
-			}
 			if a.Kind == "detach" {
 				task = remove(task)
 			} else if transferWholeMessage {
@@ -1810,34 +1780,6 @@ func askNewer(a, b Message) bool {
 type Attachment struct {
 	Message   Message `json:"message"`
 	Cancelled bool    `json:"owner_cancelled"`
-}
-
-// WithdrawalAdoption names the exact target and the exact withdrawal. The
-// current local operator grants authority by explicitly importing this pair.
-type WithdrawalAdoption struct {
-	MessageKey    string `json:"message_key"`
-	WithdrawalKey string `json:"withdrawal_key"`
-}
-
-func (s Store) Adopt(ctx context.Context, entries []WithdrawalAdoption) error {
-	return s.update(ctx, func(state *Snapshot) error {
-		for _, entry := range entries {
-			if _, ok := state.Messages[entry.MessageKey]; !ok {
-				return fmt.Errorf("withdrawal target not found: %s", entry.MessageKey)
-			}
-			if _, ok := state.Messages[entry.WithdrawalKey]; !ok {
-				return fmt.Errorf("withdrawal evidence not found: %s", entry.WithdrawalKey)
-			}
-			if entry.MessageKey == entry.WithdrawalKey {
-				return errors.New("withdrawal evidence must differ from its target")
-			}
-		}
-		for _, entry := range entries {
-			state.ActionCancelled[entry.MessageKey] = true
-			state.Withdrawals[entry.MessageKey] = entry.WithdrawalKey
-		}
-		return nil
-	})
 }
 
 // projectUsage carries last measured tokens forward and puts their windows
