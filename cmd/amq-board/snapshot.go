@@ -30,6 +30,7 @@ func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness,
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
+	printDeprecations(cfg)
 	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Snapshot{}, cfg, board.Freshness{}, err
@@ -49,6 +50,7 @@ func checkNotifyContext(ctx context.Context) (board.Store, board.Env, board.File
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
+	printDeprecations(cfg)
 	store, env, err := resolveBoardContext(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Store{}, board.Env{}, cfg, "", err

@@ -1,11 +1,16 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // The three user-visible contracts the removal introduces, each as one
@@ -13,89 +18,104 @@ import (
 // compatibility surfaces remain load-bearing and need their own keepers
 // at the decoding boundary. agy review bead cb9.
 
-// A 0.183.0 snapshot still carries suggestion/label wire fields. Load must
-// decode without an error and without populating the live suggestion
-// surface. The compat shim keeps the JSON shape; the runtime ignores it.
+// A real 0.183.0 publication (Store.Suggest and PutRequestLabels produced it)
+// goes through Store.Read's actual journal, identity and evidence validation.
+// The remaining request is published, with no retired fields in the model.
 func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
-	base := t.TempDir()
-	// Hand-built minimal body of a 0.183.0-era snapshot. Keys that the
-	// runtime no longer reads are present to prove decode tolerates them.
-	legacy := map[string]any{
-		"generation":   42,
-		"base_root":    "/x/root",
-		"base_root_id": "id-" + base,
-		"project_id":   "proj",
-		"messages": map[string]any{
-			"/x/root#m1": map[string]any{"key": "/x/root#m1", "id": "m1", "namespace": "/x/root", "kind": "todo", "body": "fix the build"},
-		},
-		"tasks":            map[string]any{},
-		"facts":            map[string]any{},
-		"anchors":          map[string]any{},
-		"aliases":          map[string]string{},
-		"dismissed":        map[string]bool{},
-		"action_cancelled": map[string]bool{},
-		"withdrawals":      map[string]any{},
-		"request_labels": map[string]any{
-			"/x/root#m1": map[string]any{
-				"message_key":     "/x/root#m1",
-				"classifier":      "anthropic",
-				"value":           "done",
-				"evidence_digest": "d29hYQ==",
-				"quote":           map[string]any{"message_key": "/x/root#m1", "field": "body", "text": "fix the build"},
-			},
-		},
-		"suggestions": map[string]any{
-			"config":      map[string]any{"endpoint": "http://127.0.0.1:11434", "model": "qwen3.5:4b", "digest": strings.Repeat("a", 64)},
-			"fingerprint": "abc",
-			"proposals":   []any{},
-			"attempt":     map[string]any{"status": "ready"},
-		},
-		"suggestion_ignored": map[string]bool{"unit-00000000000000000000000000000000": true},
-		"suggestion_adopted": map[string]string{"unit-00000000000000000000000000000001": "demo-1"},
-	}
-	raw, err := json.Marshal(legacy)
+	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := decodeSnapshot(raw)
-	if err != nil {
-		t.Fatalf("legacy snapshot decode refused: %v", err)
-	}
-	if s.Generation != 42 {
-		t.Errorf("generation: %d, want 42", s.Generation)
-	}
-	if _, ok := s.RequestLabels["/x/root#m1"]; !ok {
-		t.Error("request_labels dropped on the floor; must still be present for old snapshots that already wrote them")
-	}
-	if s.Suggestions.Fingerprint != "abc" {
-		t.Errorf("Suggestions.Fingerprint: %q, want abc", s.Suggestions.Fingerprint)
-	}
-	// A new publication never re-emits the retired fields on JSON.
-	body, err := json.Marshal(s)
+	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var roundtrip map[string]any
-	if err = json.Unmarshal(body, &roundtrip); err != nil {
+	store, err := NewStore(base, identity, "host-fixture")
+	if err != nil {
 		t.Fatal(err)
 	}
-	// The Snapshot struct keeps the json tags so the wire shape stays as
-	// before. The fields being zero causes them to either omit
-	// (omitempty) or write the zero value with the same field name. The
-	// test asserts on the live reader invariants, not the zero-value
-	// projection: Model readers use buildSnapshotModel, which does not
-	// look at Suggestions. A round-trip that decodes back gives zero
-	// suggestions, i.e. nobody knows or cares what was on the wire.
-	var s2 Snapshot
-	if err := json.Unmarshal(body, &s2); err != nil {
-		t.Fatal("roundtrip retry failed")
+	if err = os.MkdirAll(store.Dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	_ = s2 // invariants above are the contract
+	for _, name := range []string{"snapshot.json"} {
+		data, readErr := os.ReadFile(filepath.Join("testdata", "v0.183.0-"+name))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE}}"), []byte(base))
+		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE_ID}}"), []byte(identity))
+		if err = os.WriteFile(filepath.Join(store.Dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evidences, err := os.ReadDir(filepath.Join("testdata", "v0.183.0-evidence"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Join(store.Dir, "evidence"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range evidences {
+		data, readErr := os.ReadFile(filepath.Join("testdata", "v0.183.0-evidence", file.Name()))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err = os.WriteFile(filepath.Join(store.Dir, "evidence", file.Name()), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := store.Read()
+	if err != nil {
+		t.Fatalf("legacy snapshot read refused: %v", err)
+	}
+	if len(s.RequestLabels) != 1 || s.Suggestions.Attempt.Status != "unavailable" {
+		t.Fatalf("legacy wire data lost before compatibility projection: labels=%d, status=%q", len(s.RequestLabels), s.Suggestions.Attempt.Status)
+	}
+	model := s.Project(DefaultConfig(), time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "test")
+	n := len(model.Requests.Recent) + len(model.Requests.Older) + len(model.Requests.Undated)
+	if n != 1 {
+		t.Fatalf("published request count = %d, want 1", n)
+	}
+	body, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `"opinions"`) || strings.Contains(string(body), `"suggestions"`) {
+		t.Fatalf("retired suggestion or opinion field reached the published model: %s", body)
+	}
 }
 
 // A 0.183.0 user board.json with a suggestions block warns once as a
 // Deprecation (non-fatal) and the rest of the configuration applies.
 // agy review bead cb9 contract (b).
+// Codex served-config review of 5e49fef9: an unparseable retired section
+// was decoded as a fatal validation error and kept a valid live edit out.
+func TestUnparseableSuggestionsValueDoesNotRefuseLiveEdit(t *testing.T) {
+	user := filepath.Join(t.TempDir(), "board.json")
+	write := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(user, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	live := &Live{
+		Load: func() (FileConfig, []string) { return LoadConfig(user, "") },
+		Logf: func(f string, args ...any) { logs = append(logs, fmt.Sprintf(f, args...)) },
+	}
+	write(`{"liveness_window":"45m"}`)
+	if got := live.ReloadConfig().Board.LivenessWindow; got != 45*time.Minute {
+		t.Fatalf("setup did not apply: %s", got)
+	}
+	write(`{"liveness_window":"60m","suggestions":{"model":false}}`)
+	if got := live.ReloadConfig().Board.LivenessWindow; got != time.Hour {
+		t.Errorf("live edit applied %s, want 1h", got)
+	}
+	if got := strings.Count(strings.Join(logs, "\n"), "suggestions were removed in this release"); got != 1 {
+		t.Errorf("retirement warnings = %d, want 1; logs = %v", got, logs)
+	}
+}
+
 func TestLegacySuggestionsBlockDoesNotRefuseConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	user := filepath.Join(dir, "board.json")
@@ -113,15 +133,4 @@ func TestLegacySuggestionsBlockDoesNotRefuseConfiguration(t *testing.T) {
 	if cfg.Board.LivenessWindow.String() != "45m0s" {
 		t.Errorf("liveness_window did not apply: got %v", cfg.Board.LivenessWindow)
 	}
-}
-
-// decodeSnapshot is the same path loadSnapshot uses: a bounded decoder
-// that errors out only on read failures, never on unrelated wire keys.
-func decodeSnapshot(raw []byte) (Snapshot, error) {
-	s := Snapshot{}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	if err := dec.Decode(&s); err != nil {
-		return Snapshot{}, err
-	}
-	return s, nil
 }

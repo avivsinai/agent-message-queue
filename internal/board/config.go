@@ -70,12 +70,10 @@ func DefaultFileConfig() FileConfig {
 }
 
 type rawConfig struct {
-	Suggestions *struct {
-		Endpoint string `json:"endpoint"`
-		Model    string `json:"model"`
-		Digest   string `json:"digest"`
-	} `json:"suggestions"`
-	Humans *struct {
+	// Suggestions is retired: only key presence is observed, never the
+	// value shape, so an unparseable retired section cannot refuse the rest.
+	HasSuggestions bool
+	Humans         *struct {
 		BeadsAssignees []string `json:"beads_assignees"`
 		GitHubLogins   []string `json:"github_logins"`
 	} `json:"humans"`
@@ -175,7 +173,9 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		}
 		reflect.ValueOf(dst).Elem().Set(candidate.Elem())
 	}
-	decode("suggestions", &raw.Suggestions)
+	if _, present := fields["suggestions"]; present {
+		raw.HasSuggestions = true
+	}
 	decode("humans", &raw.Humans)
 	decode("identities", &raw.Identities)
 	decode("liveness_window", &raw.LivenessWindow)
@@ -189,7 +189,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 }
 
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
-	if raw.Suggestions != nil {
+	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
 	if h := raw.Humans; h != nil {
@@ -246,7 +246,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 }
 
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
-	if raw.Suggestions != nil {
+	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
 	if raw.Humans != nil {

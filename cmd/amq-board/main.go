@@ -80,7 +80,7 @@ func run(args []string) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
-			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release; the configured task trackers (beads, GitHub) and amq thread settle carry the same facts without a model calling into the board state. The CLI exits with code 2. There is no replacement command.")
+			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release. The CLI exits with code 2. There is no replacement command.")
 			return 2
 		case "retro":
 			return runRetro(args[1:])
@@ -89,7 +89,7 @@ func run(args []string) int {
 		case "sync":
 			return runSync(args[1:])
 		case "classify":
-			fmt.Fprintln(os.Stderr, "amq-board: classify was removed in this release; the board's deterministic tracking (amq thread settle and beads) carries the same facts. The CLI exits with code 2. There is no replacement command.")
+			fmt.Fprintln(os.Stderr, "amq-board: classify was removed in this release. The CLI exits with code 2. There is no replacement command.")
 			return 2
 		case "service":
 			return service(args[1:])
@@ -160,6 +160,7 @@ func run(args []string) int {
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
+	printDeprecations(cfg)
 	if *refresh {
 		fmt.Fprintln(os.Stderr, "amq-board: --refresh is now a view reload; use amq-board sync to acquire sources")
 	}
@@ -214,6 +215,14 @@ func newEnv(dir string, run board.Runner) board.Env {
 			info, err := os.Stat(p)
 			return err == nil && info.IsDir()
 		},
+	}
+}
+
+// printDeprecations emits each retired-section notice once per process.
+// Live serve streams log theirs through Live.logDeprecations instead.
+func printDeprecations(cfg board.FileConfig) {
+	for _, d := range cfg.Deprecations {
+		fmt.Fprintln(os.Stderr, "amq-board: config: deprecated:", d)
 	}
 }
 

@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// Removed verbs must exit 2 with a clear reason that names the feature
-// removed and points at the deterministic replacement; there is no
-// silent no-op. The bead that landed is agent-message-queue-32u3; agy
-// review bead cb9 four-point contract covered here.
+// Removed verbs must exit 2 with the named removal reason and name no
+// other command to run; there is no silent no-op. The bead that landed
+// is agent-message-queue-32u3; agy review bead cb9 four-point contract
+// covered here.
 func TestRemovedVerbsExitUsageWithReason(t *testing.T) {
 	cases := []string{
 		"classify",
@@ -30,8 +30,10 @@ func TestRemovedVerbsExitUsageWithReason(t *testing.T) {
 			if !strings.Contains(stderr, "removed in this release") {
 				t.Errorf("%s: expected 'removed in this release', got %q", verb, stderr)
 			}
-			if !strings.Contains(stderr, "amq thread settle") && !strings.Contains(stderr, "beads") {
-				t.Errorf("%s: deterministic replacement not named, got %q", verb, stderr)
+			for _, named := range []string{"amq thread settle", "beads"} {
+				if strings.Contains(stderr, named) {
+					t.Errorf("%s: removal notice names %q, want no other command to run; got %q", verb, named, stderr)
+				}
 			}
 		})
 	}
