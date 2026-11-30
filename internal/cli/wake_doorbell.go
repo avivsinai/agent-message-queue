@@ -328,6 +328,17 @@ func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 		state.attemptBudget = wakeDoorbellInitialAttemptBudget
 	}
 	state.attemptsBeforeParked = state.attemptBudget
+	if !state.presentationConfirmed {
+		// An urgent native transport can reserve reminders and park without
+		// presenting any. Offset those reservations in the anchor; actual
+		// presentations retain their ordinary allocated share. This must also
+		// preserve earlier nonurgent reservations after an urgent override.
+		unpresented := state.attemptBudget - state.reminderAttempts
+		if unpresented > state.attemptsBeforeParked {
+			unpresented = state.attemptsBeforeParked
+		}
+		state.attemptsBeforeParked -= unpresented
+	}
 	state.phase = wakeDoorbellParked
 	state.nextAttempt = time.Time{}
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
