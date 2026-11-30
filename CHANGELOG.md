@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.186.0](https://github.com/avivsinai/agent-message-queue/compare/v0.185.0...v0.186.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **board:** remove the local-model suggest+classify pipeline (owner decision required) ([#1744](https://github.com/avivsinai/agent-message-queue/issues/1744))
+
+### Features
+
+* **board:** remove the local-model suggest+classify pipeline (owner decision required) ([#1744](https://github.com/avivsinai/agent-message-queue/issues/1744)) ([bf4d22e](https://github.com/avivsinai/agent-message-queue/commit/bf4d22e342beb4ea0dc7beb4e2b2b98864566686))
+
+
+### Bug Fixes
+
+* **relay:** tolerate transient Darwin stop state in tests ([#1755](https://github.com/avivsinai/agent-message-queue/issues/1755)) ([52c6ec1](https://github.com/avivsinai/agent-message-queue/commit/52c6ec14a986ed451d730f0032e54df9638c7495))
+
 ## [0.185.0](https://github.com/avivsinai/agent-message-queue/compare/v0.184.0...v0.185.0) (2026-11-30)
 
 
