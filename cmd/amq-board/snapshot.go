@@ -118,9 +118,8 @@ func runSync(args []string) int {
 	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
 	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
 	// --suggestions was retired in this release; the flag is accepted for
-	// compatibility but no longer schedules anything. A user board file with
-	// a suggestions block warns and the rest of the configuration applies.
-	_ = flags.Bool("suggestions", false, "deprecated; ignored with a warning")
+	// compatibility but prints a deprecation warning when set.
+	suggestions := flags.Bool("suggestions", false, "deprecated; fails with exit 2")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -128,6 +127,10 @@ func runSync(args []string) int {
 		return exitUsage
 	}
 	if flags.NArg() != 0 {
+		return exitUsage
+	}
+	if *suggestions {
+		_, _ = fmt.Fprintln(log, "amq-board sync: --suggestions was removed in this release; local-model suggestions no longer run. The CLI exits with code 2. There is no replacement flag.")
 		return exitUsage
 	}
 	if *notify != "" && !*watch {

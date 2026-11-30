@@ -46,6 +46,14 @@ type FileConfig struct {
 	// Usage is the "usage" key of the user file, loaded with the rest so
 	// that serve keeps it with the last good configuration.
 	Usage usage.Settings
+
+	// Deprecations is non-fatal configuration noise a reader of this file
+	// wants logged once and does not want treated as a refused edit. The
+	// caller logs each one once with the configuration-load stream and
+	// applies the rest of the configuration as told. A retired section
+	// (suggestions, classify, on-demand request labels) goes here; a hard
+	// validation error stays in the warnings return from LoadConfig.
+	Deprecations []string `json:"-"`
 }
 
 // DefaultFileConfig is the configuration with no file.
@@ -182,7 +190,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Suggestions != nil {
-		warn("%s: suggestions were removed in this release; the section is ignored", path)
+		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
 	if h := raw.Humans; h != nil {
 		cfg.BeadsAssignees = append([]string(nil), h.BeadsAssignees...)
@@ -239,7 +247,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Suggestions != nil {
-		warn("%s: suggestions were removed in this release; the section is ignored", path)
+		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
 	if raw.Humans != nil {
 		warn("%s: humans may be set only in the user file; ignored", path)

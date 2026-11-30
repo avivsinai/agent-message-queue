@@ -36,9 +36,7 @@ to run it in a terminal.
 The board brings agent messages, work trackers (beads), forge items (GitHub PRs
 and issues), native Claude filesystem tasks, Codex goals, and token spend per
 worker into one view. Durable task records can carry native source aliases;
-structured identity controls how source records are grouped. Optional
-local-model suggestions are shown separately and do not count as tasks unless
-the owner adopts them.
+structured identity controls how source records are grouped.
 
 ## Operating Context
 

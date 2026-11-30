@@ -45,8 +45,6 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
-       amq-board classify --classifier NAME [--next N] --json
-       amq-board classify --file LABELS.json
        amq-board admit --message KEY --title OUTCOME [--anchor ANCHOR]
        amq-board attach|detach --task ID --message KEY
        amq-board move --from-task ID --task ID --message KEY
@@ -63,18 +61,14 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
 
 Board views: ` + viewList + `.
 Views read the published project snapshot. Only sync reads sources.
-Suggestion workers examine one whole message per iteration (up to eight units),
-prefer current messages, and skip unchanged attempts. Select an exact message with
-suggest --message KEY when you need a specific episode. The board check command
-prints one line per floor problem from the published snapshot and exits 6 when
-there is one; it refuses a snapshot older than the liveness window.
+The board check command prints one line per floor problem from the published
+snapshot and exits 6 when there is one; it refuses a snapshot older than the
+liveness window.
 retro prints, per seat, the measured history of requests since DUR (default 14d):
 time to first reply, time to done, follow-up notices and rework rounds.
 First initialization is explicit; an existing or interrupted store needs
 recovery and is never replaced. Native Beads and admitted AMQ outcomes
-have permanent task IDs. Requests are outside task counts; classify exports
-recent requests for a classifier you run and imports its labels as
-attributed opinions.
+have permanent task IDs. The configured trackers carry task facts.
 Owner commands make scoped local corrections; they never write sources.
 `
 

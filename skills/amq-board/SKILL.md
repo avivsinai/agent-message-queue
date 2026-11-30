@@ -3,7 +3,7 @@ name: amq-board
 version: 0.183.0 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective."
 metadata:
-  short-description: Fleet board and on-demand request labels
+  short-description: Fleet board
   compatibility: claude-code, codex-cli
 ---
 
