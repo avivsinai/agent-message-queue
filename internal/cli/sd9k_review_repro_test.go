@@ -29,6 +29,9 @@ func TestReviewParkedOffersPreserveAdditionAfterUrgent(t *testing.T) {
 	current["urgent"] = wakeDoorbellTestFiles(t, "urgent")["urgent"]
 	state.reviveParkedCohortForUrgent(current)
 	state.recordAttempt(now)
+	if state.phase != wakeDoorbellParked {
+		t.Fatalf("urgent reminder did not re-park: phase=%v", state.phase)
+	}
 	// Recording the already-planned urgent reminder spends its budget and
 	// re-parks it; the cleared nextParkedOffer is refreshed at this park.
 	current["normal"] = wakeDoorbellTestFiles(t, "normal")["normal"]

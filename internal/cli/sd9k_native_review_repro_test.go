@@ -29,8 +29,8 @@ func TestReviewNativeOutstandingKeepsExistingAdditionRevival(t *testing.T) {
 		h.send(fmt.Sprintf("urgent-%d", i), format.PriorityUrgent)
 		h.scan(h.cfg)
 	}
-	if native.calls != 5 || h.cfg.doorbell.phase != wakeDoorbellParked || h.cfg.doorbell.reminderAttempts != 0 || h.cfg.doorbell.attemptsBeforeParked != 0 {
-		t.Fatalf("setup native calls=%d phase=%v reminders=%d anchor=%d", native.calls, h.cfg.doorbell.phase, h.cfg.doorbell.reminderAttempts, h.cfg.doorbell.attemptsBeforeParked)
+	if native.calls != 5 || h.cfg.doorbell.phase != wakeDoorbellParked || h.cfg.doorbell.reminderAttempts != 0 {
+		t.Fatalf("setup native calls=%d phase=%v reminders=%d", native.calls, h.cfg.doorbell.phase, h.cfg.doorbell.reminderAttempts)
 	}
 	h.advance(wakeDoorbellRetryMax + time.Second)
 	h.send("normal", format.PriorityNormal)

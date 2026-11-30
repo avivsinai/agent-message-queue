@@ -90,8 +90,8 @@ func TestParkedCohortOffersNonStackingDeliveryAtBound(t *testing.T) {
 		t.Fatalf("plan at bound = %#v, want a non-stacking doorbell", atBound)
 	}
 	state.recordParkedOffer(firstOffer)
-	if state.phase != wakeDoorbellParked || state.reminderAttempts != budget+1 || state.attemptBudget != budget {
-		t.Fatalf("offered state = %#v, want parked, one additional attempt, unchanged budget", state)
+	if state.phase != wakeDoorbellParked || state.parkedOffers != 1 || state.reminderAttempts != budget || state.attemptBudget != budget {
+		t.Fatalf("offered state = %#v, want parked, one additional offer, unchanged reminder budget", state)
 	}
 	if got := state.nextParkedOffer; !got.Equal(firstOffer.Add(wakeDoorbellAttentionRetryMax)) {
 		t.Fatalf("next offer = %v", got)

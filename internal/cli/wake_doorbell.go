@@ -30,14 +30,12 @@ const (
 )
 
 type wakeDoorbellState struct {
-	phase                 wakeDoorbellPhase
-	cohort                map[string]*wakeFileIdentity
-	presentationConfirmed bool
-	attempts              uint
-	// reminderAttempts is the presence-visible total. Revivals spend the
-	// ordinary budget from attemptsBeforeParked, not non-stacking offers.
+	phase                        wakeDoorbellPhase
+	cohort                       map[string]*wakeFileIdentity
+	presentationConfirmed        bool
+	attempts                     uint
 	reminderAttempts             uint
-	attemptsBeforeParked         uint
+	parkedOffers                 uint
 	attemptBudget                uint
 	nextAttempt                  time.Time
 	nextParkedOffer              time.Time
@@ -251,6 +249,7 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 		return false
 	}
 	state.attemptBudget++
+	state.parkedOffers = 0
 	state.nextParkedOffer = time.Time{}
 	state.phase = wakeDoorbellRetrying
 	return true
@@ -263,7 +262,8 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 func (state *wakeDoorbellState) reviveParkedCohortForUrgent(current map[string]os.FileInfo) {
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
-	state.attemptBudget = state.attemptsBeforeParked + 1
+	state.attemptBudget = state.reminderAttempts + 1
+	state.parkedOffers = 0
 	state.nextParkedOffer = time.Time{}
 	state.phase = wakeDoorbellRetrying
 }
@@ -324,30 +324,15 @@ func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 // parkCurrentCohort is the acknowledgement seam: a future injected-ack policy
 // can park the acknowledged cohort here without changing the budget model.
 func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
-	if state.attemptBudget == 0 {
-		state.attemptBudget = wakeDoorbellInitialAttemptBudget
-	}
-	state.attemptsBeforeParked = state.attemptBudget
-	if !state.presentationConfirmed {
-		// An urgent native transport can reserve reminders and park without
-		// presenting any. Offset those reservations in the anchor; actual
-		// presentations retain their ordinary allocated share. This must also
-		// preserve earlier nonurgent reservations after an urgent override.
-		unpresented := state.attemptBudget - state.reminderAttempts
-		if unpresented > state.attemptsBeforeParked {
-			unpresented = state.attemptsBeforeParked
-		}
-		state.attemptsBeforeParked -= unpresented
-	}
 	state.phase = wakeDoorbellParked
 	state.nextAttempt = time.Time{}
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
 }
 
-// recordParkedOffer accounts for one presented bridge offer without
-// extending the budget of input that queues on a consumer.
+// Parked offers are separate from the reminder lifetime budget. Presence
+// combines them with reminderAttempts for its visible parked-attempt total.
 func (state *wakeDoorbellState) recordParkedOffer(now time.Time) {
-	state.reminderAttempts++
+	state.parkedOffers++
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
 }
 
@@ -503,7 +488,7 @@ func (state wakeDoorbellState) pendingInput() bool {
 }
 
 func (state wakeDoorbellState) parkedReminderAttempts() (uint, bool) {
-	return state.reminderAttempts, state.phase == wakeDoorbellParked
+	return state.reminderAttempts + state.parkedOffers, state.phase == wakeDoorbellParked
 }
 
 func (state *wakeDoorbellState) nextDeadline() (time.Time, bool) {
