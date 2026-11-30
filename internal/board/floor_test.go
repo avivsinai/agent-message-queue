@@ -65,6 +65,14 @@ func TestStationStates(t *testing.T) {
 	// doctor reports not_assessed and the seat keeps its mail state.
 	promptCursor := seat(9*time.Hour, 3, 5*time.Hour)
 	promptCursor.Dialog = &RosterDialog{State: "not_assessed", Harness: harness.Cursor}
+	staleMailNoWake := seat(9*time.Hour, 3, 5*time.Hour)
+	staleMailNoWake.LastReadAt = now.Add(-6*time.Hour - time.Second)
+	// last activity recorded before the unread mail arrival
+	staleMailNoWake.PresenceSource = "notifier_live"
+	// A cursor seat with a live wake and recent mail activity is stalled,
+	// not Off. Its unassessed prompt marker must not turn that into Dialog.
+	promptCursor.LastReadAt = now.Add(-6*time.Hour - time.Second)
+	promptCursor.PresenceSource = "notifier_live"
 	// Presence 20 min old and a live wake: the newest usage is 2 h old,
 	// outside the liveness window, so the seat is not Working (P1-1) - it
 	// reads Quiet.
@@ -107,7 +115,7 @@ func TestStationStates(t *testing.T) {
 		// Review of the Floor build: unread ages date from the AMQ read, so
 		// a later render must not turn this seat Stalled.
 		{"quiet when rendered after the read", lateRender, false, StationQuiet, 20 * time.Minute},
-		{"stalled", seat(9*time.Hour, 3, 5*time.Hour), false, StationStalled, 0},
+		{"stalled", live(staleMailNoWake), false, StationStalled, 0},
 		// Field, 2026-11-26: a pi seat with a live wake, 27 unread for 8 hours
 		// and no usage record read Unknown, and check reported nothing.
 		{"stalled from its own mail activity", sentBeforeMail, false, StationStalled, 0},
@@ -118,7 +126,7 @@ func TestStationStates(t *testing.T) {
 			a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
 			return a
 		}(), false, StationWorking, 0},
-		{"a cursor seat's dialog is never assessed", promptCursor, false, StationStalled, 0},
+		{"a cursor seat's dialog is never assessed", live(promptCursor), false, StationStalled, 0},
 		// Sent an hour ago, after the 8-hour mail arrived, so the seat is
 		// not stalled; usage 2 h old keeps it Quiet with the wake live and
 		// the unread still shows on the plate.
