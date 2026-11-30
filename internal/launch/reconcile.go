@@ -130,7 +130,10 @@ type ReconcileResult struct {
 	Placement      PlacementPreview       `json:"placement"`
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
-	Seats          []SeatDisposition      `json:"-"`
+	// Remedy carries an operator command on an action-required outcome.
+	// Reason stays the stable machine code.
+	Remedy string            `json:"remedy,omitempty"`
+	Seats  []SeatDisposition `json:"-"`
 }
 
 type RecoveryReport struct {
@@ -1421,10 +1424,8 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	switch inspection.Status {
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
-		if ghostty, ok := backend.(*GhosttyBackend); ok && binding.Backend == selected {
-			if remedy, present := ghostty.missingSeatRemedy(request.Context, binding, request.ProjectRoot, request.Session); present {
-				result.Reason = "inspect_unknown: " + remedy
-			}
+		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
+			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)
 		}
 		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected && tmux.hasRecoveryTarget(request, binding) {
 			recordSeatRefusal(result, errors.New(inspection.Evidence))

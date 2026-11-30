@@ -418,63 +418,67 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 		return InspectResult{}, err
 	}
 	if !sameStringSet(live, want) {
-		return InspectResult{Status: InspectUnknown, Evidence: "ghostty window exists but terminal inventory differs from binding", ActionRequired: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: "ghostty window exists but terminal inventory differs from binding", ActionRequired: true, MissingSeats: ghosttyMissingSeats(binding, live)}, nil
 	}
 	return InspectResult{Status: InspectPresent, Evidence: "ghostty window and terminal inventory match"}, nil
 }
 
-// missingSeatRemedy observes the bound window and reports a recovery remedy
-// only when (a) the window is still present, (b) every present terminal is
-// declared in the binding (no foreign surface in the fleet window), and (c)
-// one or more declared seats have no terminal. Any other mismatch (foreign
-// terminal, ambiguous nonce, missing window) falls through the unchanged
-// inspect_unknown path.
-func (b *GhosttyBackend) missingSeatRemedy(ctx context.Context, binding BindingRecord, project, session string) (string, bool) {
-	windowID, _, err := parseGhosttyWindowResource(binding)
-	if err != nil {
-		return "", false
-	}
-	listed, err := b.listWindowIDs(ctx)
-	if err != nil || !slices.Contains(listed, windowID) {
-		return "", false
-	}
-	live, err := b.windowTerminals(ctx, windowID)
-	if err != nil {
-		return "", false
-	}
-	boundIDs := ghosttyBoundTerminals(binding)
-	bound := make(map[string]string, len(boundIDs))
-	for _, r := range binding.Resources.Resources {
-		if r.Agent == "" {
-			continue
-		}
-		id, parseErr := parseGhosttyTerminalResource(r.OpaqueID)
-		if parseErr != nil {
-			return "", false
-		}
-		bound[id] = r.Agent
-	}
-	missing := make([]string, 0)
+// ghosttyMissingSeats distinguishes a strict-subset live inventory from every
+// other mismatch. It runs after Inspect has validated the binding context and
+// nonce, so foreign surfaces and unreadable or ambiguous states cannot acquire
+// a seat-recovery remedy.
+func ghosttyMissingSeats(binding BindingRecord, live []string) []GhosttySeatEvidence {
 	liveSet := make(map[string]bool, len(live))
 	for _, id := range live {
-		if _, ok := bound[id]; !ok {
-			// Foreign surface present: caller keeps the generic inspect_unknown.
-			return "", false
-		}
 		liveSet[id] = true
 	}
-	for id, agent := range bound {
-		if !liveSet[id] {
-			missing = append(missing, agent)
+	bound := make(map[string]string)
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent == "" {
+			continue
+		}
+		id, err := parseGhosttyTerminalResource(resource.OpaqueID)
+		if err != nil {
+			return nil
+		}
+		bound[id] = resource.Agent
+	}
+	for id := range liveSet {
+		if _, ok := bound[id]; !ok {
+			return nil
 		}
 	}
-	if len(missing) == 0 {
-		return "", false
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		return nil
 	}
-	slices.Sort(missing)
+	missing := make([]GhosttySeatEvidence, 0)
+	for id, handle := range bound {
+		if !liveSet[id] {
+			missing = append(missing, GhosttySeatEvidence{Handle: handle, TabGroup: windowID})
+		}
+	}
+	slices.SortFunc(missing, func(a, b GhosttySeatEvidence) int {
+		if cmp := strings.Compare(a.Handle, b.Handle); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.TabGroup, b.TabGroup)
+	})
+	return missing
+}
+
+// ghosttyMissingSeatRemedy formats the human and JSON remedy from a validated
+// inspection result. It never observes or mutates the terminal.
+func ghosttyMissingSeatRemedy(missing []GhosttySeatEvidence, project, session string) string {
+	if len(missing) == 0 {
+		return ""
+	}
+	handles := make([]string, len(missing))
+	for i, seat := range missing {
+		handles[i] = seat.Handle
+	}
 	cmd := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session) + " --launcher ghostty"
-	remedy := "missing seat(s) " + strings.Join(missing, ", ") + " in Ghostty window " + windowID + "; let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
-	return remedy, true
+	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
 }
 
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {

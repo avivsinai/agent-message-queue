@@ -68,7 +68,8 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	usage := usageWithFlags(fs, usageName,
 		"Reconcile one existing AMQ session from the committed launch declaration.",
-		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.")
+		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
+		"An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -229,6 +230,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	reason := result.Reason
 	if reason == "" {
 		reason = "launch did not complete"
+	}
+	if result.Remedy != "" {
+		reason += "\n" + result.Remedy
 	}
 	switch result.AggregateCode {
 	case ExitActionRequired:

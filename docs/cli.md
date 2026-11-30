@@ -221,6 +221,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
+An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.
 
 Options:
   -allow-fresh-fallback
@@ -2540,6 +2541,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
+An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.
 
 Options:
   -allow-fresh-fallback

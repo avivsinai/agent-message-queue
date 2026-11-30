@@ -2,48 +2,118 @@ package launch
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-// TestGhosttyMissingSeatRefusalNamesSeatsAndCommand is the happy-path of the
-// Ghostty recovery refusal. A bound window is present with one or more bound
-// seats missing and no foreign terminals. The refusal names the missing
-// seat(s) and the shell-quoted amq launch command; no backend mutation
-// occurs on this path.
+// TestGhosttyMissingSeatRefusalNamesSeatsAndCommand is the happy path of the
+// Ghostty recovery refusal through Reconcile. Inspect has already validated
+// the binding, nonce, and context when the remedy is derived.
 func TestGhosttyMissingSeatRefusalNamesSeatsAndCommand(t *testing.T) {
-	backend, fake := newFakeGhosttyBackend(t)
-	project := t.TempDir()
-	root := tmuxTestRoot(t, "claude", "codex")
-	plan := ghosttyTestPlan(project, "019c5a10-75d8-7eef-8db7-5ee77f70a100")
-	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeGhosttySleepAMQ(t), Root: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The second seat's terminal exited; the first survives.
+	_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
 	fake.windows[0].terminals = fake.windows[0].terminals[:1]
-	before := fake.ops()
-	remedy, ok := backend.missingSeatRemedy(context.Background(), created.Binding, project, "collab")
-	if !ok {
-		t.Fatal("expected remedy for missing bound seat")
-	}
-	if !strings.Contains(remedy, "missing seat(s) codex") {
-		t.Fatalf("remedy does not name the missing seat: %q", remedy)
-	}
-	windowID, _, err := parseGhosttyWindowResource(created.Binding)
+	writeGhosttyMissingSeatBinding(t, request, binding)
+	before, err := LoadBinding(request.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(remedy, windowID) {
-		t.Fatalf("remedy does not name the open window: %q", remedy)
+	beforeOps := len(fake.ops())
+	got, err := Reconcile(request)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantCmd := "cd " + shellQuote(project) + " && amq launch --session collab --launcher ghostty"
-	if !strings.Contains(remedy, wantCmd) {
-		t.Fatalf("remedy missing recovery command:\n  want substring: %s\n  got:            %s", wantCmd, remedy)
+	if got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired || got.Reason != "inspect_unknown" {
+		t.Fatalf("result = %#v, want exact inspect_unknown action-required", got)
 	}
-	for _, op := range fake.ops()[len(before):] {
-		if op[0] != "list-windows" && op[0] != "window-terminals" {
-			t.Fatalf("remedy ran an unexpected backend op: %v", op)
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCommand := "cd " + shellQuote(request.ProjectRoot) + " && amq launch --session " + shellQuote(request.Session) + " --launcher ghostty"
+	for _, part := range []string{"missing seat(s) codex", windowID, "let surviving seats finish their turns, close this window", wantCommand} {
+		if !strings.Contains(got.Remedy, part) {
+			t.Fatalf("remedy = %q, want %q", got.Remedy, part)
 		}
+	}
+	if strings.Contains(got.Remedy, "missing seat(s) claude") {
+		t.Fatalf("remedy blames the surviving seat: %q", got.Remedy)
+	}
+	after, err := LoadBinding(request.Root)
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("binding changed: before=%#v after=%#v err=%v", before, after, err)
+	}
+	if _, present, err := loadOptionalJournal(request.Root); err != nil || present {
+		t.Fatalf("journal appeared: present=%v err=%v", present, err)
+	}
+	if _, err := LoadExecutionTicket(request.Root, "codex"); err == nil {
+		t.Fatal("execution ticket appeared for the missing seat")
+	}
+	for _, op := range fake.ops()[beforeOps:] {
+		switch op[0] {
+		case "version", "list-windows", "window-terminals":
+		default:
+			t.Fatalf("refusal mutated backend with op %v", op)
+		}
+	}
+}
+
+// Regression rows from codex's o7g5-remedy review: a remedy is valid only on
+// the same successful inspection that validated nonce and context.
+func TestGhosttyMissingSeatRemedyRequiresValidatedInspection(t *testing.T) {
+	for _, kind := range []string{"mismatched nonce", "failed inventory"} {
+		t.Run(kind, func(t *testing.T) {
+			backend, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+			fake.windows[0].terminals = fake.windows[0].terminals[:1]
+			switch kind {
+			case "mismatched nonce":
+				binding.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70a111"
+			case "failed inventory":
+				original := backend.run
+				failNext := true
+				backend.run = func(ctx context.Context, args ...string) (string, error) {
+					if args[0] == "window-terminals" && failNext {
+						failNext = false
+						return "", errors.New("inventory temporarily unreadable")
+					}
+					return original(ctx, args...)
+				}
+			}
+			writeGhosttyMissingSeatBinding(t, request, binding)
+			got, err := Reconcile(request)
+			if err != nil || got.AggregateCode != 6 || got.Reason != "inspect_unknown" || got.Remedy != "" {
+				t.Fatalf("unverified inspection acquired remedy: got=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
+func seedGhosttyMissingSeatRefusal(t *testing.T) (*GhosttyBackend, *fakeGhostty, ReconcileRequest, BindingRecord) {
+	t.Helper()
+	backend, fake := newFakeGhosttyBackend(t)
+	request := reconcileFixture(t, backend)
+	request.Root = tmuxTestRoot(t, "claude", "codex")
+	request.AMQPath = writeGhosttySleepAMQ(t)
+	request.HostIdentity = backend.Detect().HostIdentity
+	plan := ghosttyTestPlan(request.ProjectRoot, "019c5a10-75d8-7eef-8db7-5ee77f70a100")
+	created, err := backend.Create(CreateRequest{ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: plan, AMQPath: request.AMQPath, Root: request.Root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return backend, fake, request, created.Binding
+}
+
+func writeGhosttyMissingSeatBinding(t *testing.T, request ReconcileRequest, binding BindingRecord) {
+	t.Helper()
+	lease, err := AcquireLease(request.Root, binding.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(request.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
 	}
 }
