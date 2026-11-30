@@ -511,3 +511,37 @@ func TestNotifyReadyRefusesAmbiguousBaseHandle(t *testing.T) {
 		t.Fatalf("HandleSessions=2 problem from s1 routed to base-root %q instead of lead (ambiguous session cleared to \"\")", r.calls[0].argv[5])
 	}
 }
+
+func TestNotifyReadyDeduplicatedStationKeepsPriorCard(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "alice", ValidHandle: true})
+	since := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	model := Model{Schema: Schema,
+		Columns: []ColumnView{{ID: "todo", Cards: []Card{
+			{ID: "bob-card", Title: "Bob card", Stage: StageReady, StageSince: since.Add(-10 * time.Minute)},
+			{ID: "alice-card", Title: "Alice card", Stage: StageReady, StageSince: since},
+		}}},
+		Stations: []Station{
+			{Session: "s1", Handle: "bob", HandleSessions: 2, State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"bob-card"}},
+			{Session: "s1", Handle: "alice", HandleSessions: 0, State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"alice-card"}},
+			{Session: "s2", Handle: "bob", HandleSessions: 2, State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"bob-card"}},
+		},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	at := since.Add(16 * time.Minute)
+	plan.Now = func() time.Time { return at }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify error: %v %v", report.Err, report.NoticeErr)
+	}
+	for _, call := range r.calls {
+		if call.argv[5] == "alice" && !strings.Contains(call.body, "Alice card") {
+			t.Fatalf("Finding: deduped s2/bob station overwrote alice's readyTitle/readyWait: alice got %q", call.body)
+		}
+	}
+}

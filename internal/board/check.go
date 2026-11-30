@@ -160,17 +160,18 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	}
 	problems = append(problems, accountNearCap(m, now)...)
 	seen := map[string]bool{}
-	add := func(st Station, kind ProblemKind, id string, text string) {
+	add := func(st Station, kind ProblemKind, id string, text string) *Problem {
 		key := string(kind) + "\x00" + st.Handle + "\x00" + id
 		if st.HandleSessions > 0 {
 			if seen[key] {
-				return
+				return nil
 			}
 			seen[key] = true
 			st.Session = ""
 		}
 		problem := Problem{Kind: kind, Session: st.Session, Handle: st.Handle, CardID: id, Text: text, ambiguousSession: st.HandleSessions > 0}
 		problems = append(problems, problem)
+		return &problems[len(problems)-1]
 	}
 	for _, st := range m.Stations {
 		seat := st.Handle
@@ -223,9 +224,10 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 				switch card.Stage {
 				case StageReady:
 					if st.WorkMeasured && !hasStarted && st.readyNeglected(*card, readyGrace, now) {
-						add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in that time: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), title))
-						problems[len(problems)-1].readyTitle = title
-						problems[len(problems)-1].readyWait = now.Sub(st.readySince(*card))
+						added := add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in that time: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), title))
+						if added != nil {
+							added.readyTitle, added.readyWait = title, now.Sub(st.readySince(*card))
+						}
 					}
 				case StageInProgress:
 					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow {
