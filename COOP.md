@@ -344,6 +344,15 @@ already runs, also one a native message or a finished background task
 started: urgent and other wake-eligible mail in full, passive mail as a
 digest. Do not keep a turn open to read passive mail.
 
+The cost of fleet mail is the turn a doorbell starts, not its text. Pick
+`--priority` by what the receiver must do: `urgent` to act now (a blocker, a
+red build on main, a stop), `normal` when a decision is needed before work
+continues, and `low` for a completed result or informational copy (`--kind
+status` defaults to `low`). On an expensive seat such as the lead, configure
+`hold_normal` and `hold_low` (`amq wake config --me lead --hold-normal 2m
+--hold-low 10m`; see [Hold by priority](docs/wake-operations.md#hold-by-priority))
+so routine results can share a turn. Urgent mail bypasses these priority holds.
+
 ```sh
 amq coop exec --session factory --me lead --no-wake sh
 amq coop exec --session factory --me builder --no-wake sh
@@ -359,34 +368,36 @@ run `amq drain --for-turn` once.
 ### Brief the builder and check the floor
 
 **Lead.** Write the outcome, permitted files and worktree, expected completion
-time, and proof to return in `brief.md`. Dispatch one assignment:
+time, and proof to return in `brief.md`. Dispatch one assignment with a
+completion clock:
 
 ```sh
-amq send --to builder --kind todo --news-within 10m --follow-up 30m \
+amq send --to builder --kind todo --follow-up 30m \
   --subject "Build the requested change" --body @brief.md
 ```
 
-`--news-within` gives one notice unless the builder sends the lead a message
-after the assignment. Any message counts, also a report on other work: the
-clock asks whether the builder is heard from.
-Each assignment keeps its own `--follow-up` timer for completion. When the lead closes an assignment, both timers end. A routed
-request whose recipient is outside the thread view has no obligation or
+Each assignment keeps its own `--follow-up` timer for completion; closing the
+assignment ends it. Reserve `--news-within` for an uncertain handoff where
+early contact is genuinely worth a lead turn, not for routine assignments. A
+routed request whose recipient is outside the thread view has no obligation or
 overdue board card in that view, but its sender still gets the notice.
 
-**Builder.** Run `amq drain --for-turn` and copy the assignment's `ID`
-into the shell variable `brief_id`. Acknowledge with an ETA. Once the work
-passes its checks, put the commit ID and observed result in `result.md` and
-send the closing reply.
+**Builder.** Run `amq drain --for-turn` and copy the assignment's `ID` into
+the shell variable `brief_id`. Do not send an acknowledgement or a "started"
+reply: silence acknowledges receipt, and a pure acknowledgement costs the lead
+a turn. Send mail mid-task only for a real blocker, a question that needs a
+ruling, or a missed ETA (`--notify passive` when the lead does not need to act
+now). Once the work passes its checks, put the answer, commit ID, observed
+result, any limit, and the next actor in `result.md` and send one low-priority
+closing reply:
 
 ```sh
-amq reply --id "$brief_id" --kind status --body "Started. ETA 15 minutes."
-# After the build and its checks:
-amq reply --id "$brief_id" --kind status --labels done --body @result.md
+amq reply --id "$brief_id" --kind status --priority low --labels done \
+  --body @result.md
 ```
 
-A progress reply keeps the completion timer armed and ends the news clock. The
-closing reply cancels both. The drain's `Close with:` line gives the command
-for that request kind.
+The closing reply cancels any armed timer. The drain's `Close with:` line
+gives the command for that request kind.
 
 When the brief names the reviewer, the builder hands the candidate off in
 one command instead of the closing reply:
