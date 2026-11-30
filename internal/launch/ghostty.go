@@ -428,8 +428,17 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 // nonce, so foreign surfaces and unreadable or ambiguous states cannot acquire
 // a seat-recovery remedy.
 func ghosttyMissingSeats(binding BindingRecord, live []string) []GhosttySeatEvidence {
+	// Empty and repeated inventories are indeterminate: a window may have
+	// closed between enumeration and inspection, or Ghostty may have repeated
+	// an id. Neither proves a unique strict subset of live bound seats.
+	if len(live) == 0 {
+		return nil
+	}
 	liveSet := make(map[string]bool, len(live))
 	for _, id := range live {
+		if liveSet[id] {
+			return nil
+		}
 		liveSet[id] = true
 	}
 	bound := make(map[string]string)

@@ -89,6 +89,34 @@ func TestGhosttyMissingSeatRemedyRequiresValidatedInspection(t *testing.T) {
 	}
 }
 
+// Regression rows from codex's o7g5-inventory review: a listed window that
+// disappears before its inventory call, or repeated ids in that inventory,
+// does not establish a unique live strict subset.
+func TestGhosttyMissingSeatRemedyRequiresLiveUnambiguousInventory(t *testing.T) {
+	for _, kind := range []string{"closed after listing", "duplicate terminal"} {
+		t.Run(kind, func(t *testing.T) {
+			backend, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+			writeGhosttyMissingSeatBinding(t, request, binding)
+			survivor := fake.windows[0].terminals[0]
+			original := backend.run
+			backend.run = func(ctx context.Context, args ...string) (string, error) {
+				if args[0] != "window-terminals" {
+					return original(ctx, args...)
+				}
+				if kind == "closed after listing" {
+					fake.windows = nil
+					return original(ctx, args...)
+				}
+				return survivor + "," + survivor, nil
+			}
+			got, err := Reconcile(request)
+			if err != nil || got.AggregateCode != 6 || got.Reason != "inspect_unknown" || got.Remedy != "" {
+				t.Fatalf("ambiguous inventory acquired remedy: got=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
 func seedGhosttyMissingSeatRefusal(t *testing.T) (*GhosttyBackend, *fakeGhostty, ReconcileRequest, BindingRecord) {
 	t.Helper()
 	backend, fake := newFakeGhosttyBackend(t)
