@@ -86,7 +86,6 @@ type Problem struct {
 	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary          string
-	readySeat        bool
 	readyTitle       string
 	readyWait        time.Duration
 	ambiguousSession bool
@@ -133,9 +132,8 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	return check(m, cfg, cfg.ReadyGrace, now)
 }
 
-// check evaluates readiness with the supplied grace. Notify appends a later
-// ready problem at twice cfg.ReadyGrace, on the exact same incident identity.
-// Unexported stages never enter Problem's JSON encoding.
+// check evaluates readiness at a supplied grace without changing Check's
+// public threshold. Unexported routing fields never enter Problem's JSON.
 func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Problem, error) {
 	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err

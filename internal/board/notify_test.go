@@ -136,6 +136,38 @@ func TestNotifyReadyWorkIncidents(t *testing.T) {
 	}
 }
 
+func TestNotifyReadyEscalationWaitsOneGraceAfterSeatNotice(t *testing.T) {
+	// x36b.26: 2026-11-30 field cases rang amit8, amit4 and amit3 plus the
+	// lead in one pass because already-old work bypassed the seat's head start.
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	since := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	model := Model{Schema: Schema,
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{{ID: "ready", Title: "Ready card", Stage: StageReady, StageSince: since}}}},
+		Stations: []Station{{Session: "s1", Handle: "worker", State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"ready"}}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	at := since.Add(3 * time.Hour)
+	plan.Now = func() time.Time { return at }
+	if report := Notify(context.Background(), plan); len(r.calls) != 1 || r.calls[0].argv[5] != "worker" || report.NoticeErr != nil {
+		t.Fatalf("already-old work must notify only the seat first: %+v %v", r.calls, report.NoticeErr)
+	}
+	at = at.Add(plan.Config.ReadyGrace / 2)
+	if report := Notify(context.Background(), plan); len(r.calls) != 1 || report.NoticeErr != nil {
+		t.Fatalf("lead notified before a grace after seat contact: %+v %v", r.calls, report.NoticeErr)
+	}
+	at = at.Add(plan.Config.ReadyGrace / 2)
+	report := Notify(context.Background(), plan)
+	if len(r.calls) != 2 || r.calls[1].argv[5] != "lead" || report.Problems[0].Text != r.calls[1].body || report.NoticeErr != nil {
+		t.Fatalf("one grace after seat contact must notify the lead: %+v %v", r.calls, report.NoticeErr)
+	}
+}
+
 func TestNotifyReadsUnderItsLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := noticeStore(t)
@@ -218,7 +250,9 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 	}
 	delivered, err := store.readDelivered()
 	newsProblem := Problem{Kind: ProblemNewsOverdue, Request: base + "#news"}
-	if err != nil || !delivered[plan.deliveredPair(newsProblem.Incident(), "lead")] || !delivered[plan.deliveredPair(newsProblem.Incident(), "alt")] {
+	_, leadDelivered := delivered[plan.deliveredPair(newsProblem.Incident(), "lead")]
+	_, altDelivered := delivered[plan.deliveredPair(newsProblem.Incident(), "alt")]
+	if err != nil || !leadDelivered || !altDelivered {
 		t.Fatalf("stale pruned ongoing pairs: %+v %v", delivered, err)
 	}
 	state.PublishedAt = time.Now().UTC()
@@ -266,8 +300,8 @@ func TestNotifyDedupOfChangingProblemText(t *testing.T) {
 	base := Problem{Kind: ProblemSeatAtLimit, Session: "s1", Handle: "lead", CardID: "one", Text: "old"}
 	changed := base
 	changed.CardID, changed.Text = "two", "a different example"
-	seen := map[deliveredEntry]bool{plan.deliveredPair(base.Incident(), "lead"): true}
-	if !seen[plan.deliveredPair(changed.Incident(), "lead")] {
+	seen := map[deliveredEntry]time.Time{plan.deliveredPair(base.Incident(), "lead"): {}}
+	if _, deliveredAt := seen[plan.deliveredPair(changed.Incident(), "lead")]; !deliveredAt {
 		t.Fatal("changing the example card creates a fictitious new delivery")
 	}
 }
@@ -276,7 +310,7 @@ func TestNotifyReadErrorRetainsDeliveredPairs(t *testing.T) {
 	ctx := context.Background()
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	pairs := deliveredSet{Sent: []deliveredEntry{plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead"), plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "alt")}}
-	if err := plan.Store.writeDelivered(map[deliveredEntry]bool{pairs.Sent[0]: true, pairs.Sent[1]: true}); err != nil {
+	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pairs.Sent[0]: {}, pairs.Sent[1]: {}}); err != nil {
 		t.Fatal(err)
 	}
 	state, err := plan.Store.ReadContext(ctx)

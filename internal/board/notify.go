@@ -49,9 +49,10 @@ type NotifyReport struct {
 }
 
 type deliveredEntry struct {
-	Incident string `json:"incident"`
-	To       string `json:"to"`
-	Session  string `json:"session"`
+	Incident string    `json:"incident"`
+	To       string    `json:"to"`
+	Session  string    `json:"session"`
+	SentAt   time.Time `json:"sent_at,omitzero"`
 }
 
 type deliveredSet struct {
@@ -137,46 +138,61 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
 		}
-		if !stale {
-			// The owing seat hears at the configured grace. On the same incident
-			// a lead hears one further grace later, never at the original grace.
-			for i := range problems {
-				if problems[i].Kind == ProblemReadyNotBegun {
-					problems[i].readySeat = true
-				}
-			}
-			later, err := check(report.Model, plan.Config, 2*plan.Config.ReadyGrace, report.Model.GeneratedAt)
-			if err != nil {
-				return err
-			}
-			for _, problem := range later {
-				if problem.Kind == ProblemReadyNotBegun {
-					problems = append(problems, problem)
-				}
-			}
+		now := time.Now()
+		if plan.Now != nil {
+			now = plan.Now()
 		}
 		var failures []error
+		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
+			if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
+				return err
+			}
+			sentAt := time.Now()
+			if plan.Now != nil {
+				sentAt = plan.Now()
+			}
+			delivered[plan.deliveredPair(problem.Incident(), recipient)] = sentAt
+			return plan.Store.writeDelivered(delivered)
+		}
 		for _, problem := range problems {
 			incident := problem.Incident()
 			if incident == "" {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
-			recipients, seatTargeted := plan.readySeatRecipients(problem)
-			if !problem.readySeat {
-				recipients, seatTargeted = plan.Recipients, false
+			recipients, seatTargeted := plan.Recipients, false
+			if problem.Kind == ProblemReadyNotBegun {
+				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			}
+			if seatTargeted {
+				pair := plan.deliveredPair(incident, problem.Handle)
+				if sentAt, present := delivered[pair]; !present {
+					// First contact belongs to the seat; its age is not escalation evidence.
+				} else if sentAt.IsZero() || !now.Before(sentAt.Add(plan.Config.ReadyGrace)) {
+					recipients, seatTargeted = plan.Recipients, false
+				} else {
+					recipients = nil
+				}
 			}
 			for _, recipient := range recipients {
 				pair := plan.deliveredPair(incident, recipient)
-				if delivered[pair] {
+				if _, sent := delivered[pair]; sent {
 					continue
 				}
-				if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
+				if err := deliver(problem, recipient, seatTargeted); err != nil {
 					failures = append(failures, err)
-					continue
 				}
-				delivered[pair] = true
-				if err := plan.Store.writeDelivered(delivered); err != nil {
-					failures = append(failures, err)
+			}
+			_, seatDelivered := delivered[plan.deliveredPair(incident, problem.Handle)]
+			if seatTargeted && !seatDelivered {
+				// Failed seat delivery cannot withhold the incident from the lead.
+				for _, recipient := range plan.Recipients {
+					pair := plan.deliveredPair(incident, recipient)
+					if _, sent := delivered[pair]; sent {
+						continue
+					}
+					if err := deliver(problem, recipient, false); err != nil {
+						failures = append(failures, err)
+					}
 				}
 			}
 		}
@@ -260,10 +276,10 @@ func (s Store) ensureDeliveredDir() error {
 	return nil
 }
 
-func (s Store) readDelivered() (map[deliveredEntry]bool, error) {
+func (s Store) readDelivered() (map[deliveredEntry]time.Time, error) {
 	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, "floor-notices.json"), 64<<20)
 	if errors.Is(err, os.ErrNotExist) {
-		return map[deliveredEntry]bool{}, nil
+		return map[deliveredEntry]time.Time{}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -272,19 +288,22 @@ func (s Store) readDelivered() (map[deliveredEntry]bool, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("floor notification delivery set: %w", err)
 	}
-	set := make(map[deliveredEntry]bool, len(doc.Sent))
+	set := make(map[deliveredEntry]time.Time, len(doc.Sent))
 	for _, pair := range doc.Sent {
 		if pair.Incident == "" || fsq.ValidateHandle(pair.To) != nil || fsq.ValidateHandle(pair.Session) != nil && pair.Session != "" {
 			return nil, errors.New("floor notification delivery set has an invalid pair")
 		}
-		set[pair] = true
+		sentAt := pair.SentAt
+		pair.SentAt = time.Time{}
+		set[pair] = sentAt
 	}
 	return set, nil
 }
 
-func (s Store) writeDelivered(set map[deliveredEntry]bool) error {
+func (s Store) writeDelivered(set map[deliveredEntry]time.Time) error {
 	entries := make([]deliveredEntry, 0, len(set))
-	for entry := range set {
+	for entry, sentAt := range set {
+		entry.SentAt = sentAt
 		entries = append(entries, entry)
 	}
 	slices.SortFunc(entries, func(a, b deliveredEntry) int {
