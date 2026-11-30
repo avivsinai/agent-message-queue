@@ -158,6 +158,9 @@ func runCoopExec(args []string) error {
 			managedTicket = &ticket
 		}
 	}
+	if err := refuseManagedNameFlagOnWrapperArgs(c, managedTicket); err != nil {
+		return err
+	}
 
 	if c.wakeInjectMode == wakeInjectModeClaudeNative {
 		c.nativeLaunch, err = prepareClaudeNativeLaunch(managedTicket)
@@ -402,6 +405,30 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 	return amqArgs, usage
 }
 
+// refuseManagedNameFlagOnWrapperArgs keeps the managed-launch --named refusal
+// on the provider's own arguments. A wrapper contract allows any static args,
+// so the wrapper's own -- (separator) or -n (value flag) never counts: the
+// scan reads only the provider argv the ticket stores after the wrapper
+// prefix, never the joined command line, where those args hide or shift the
+// scan.
+func refuseManagedNameFlagOnWrapperArgs(c *coopExecRun, ticket *launch.ExecutionTicket) error {
+	if c.managedLaunchNonce == "" || !flagWasVisited(c.fs, "named") || !*c.namedFlag {
+		return nil
+	}
+	providerArgs := c.agentArgs
+	if ticket != nil && ticket.Wrapper != nil {
+		prefix := len(ticket.Wrapper.Args) + 1
+		if prefix >= len(ticket.TargetArgv) {
+			return UsageError("--named is not supported under a managed launch; declare the name in the launch plan instead")
+		}
+		providerArgs = ticket.TargetArgv[prefix+1:]
+	}
+	if !launch.ArgsHaveNameFlag(providerArgs) {
+		return UsageError("--named is not supported under a managed launch; declare the name in the launch plan instead")
+	}
+	return nil
+}
+
 // validateFlags checks the parsed flags and derives the command, the
 // session naming choice, the wake injector and managed execution options.
 func (c *coopExecRun) validateFlags() error {
@@ -433,9 +460,6 @@ func (c *coopExecRun) validateFlags() error {
 	}
 	if err := refuseCodexIncludePolicy(c.cmdName); err != nil {
 		return err
-	}
-	if c.managedLaunchNonce != "" && flagWasVisited(c.fs, "named") && *c.namedFlag && !launch.ArgsHaveNameFlag(c.agentArgs) {
-		return UsageError("--named is not supported under a managed launch; declare the name in the launch plan instead")
 	}
 	if c.managedLaunchNonce != "" {
 		if !flagWasVisited(c.fs, "root") || strings.TrimSpace(*c.rootFlag) == "" || !filepath.IsAbs(*c.rootFlag) {
