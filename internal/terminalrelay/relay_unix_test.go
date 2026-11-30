@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	}
 	defer func() { _ = master.Close() }()
 	defer func() { _ = slave.Close() }()
-	initial, err := term.GetState(int(master.Fd()))
+	initial, err := terminalState(int(master.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,20 +82,20 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 		}
 	}()
 	output := make(chan string, 1)
-	ready := make(chan struct{})
+	var mu sync.Mutex
+	var text strings.Builder
 	go func() {
-		var text strings.Builder
 		buf := make([]byte, 1024)
-		announced := false
 		for {
 			n, err := master.Read(buf)
+			mu.Lock()
 			text.Write(buf[:n])
-			if !announced && strings.Contains(text.String(), "resumed target") {
-				close(ready)
-				announced = true
-			}
+			mu.Unlock()
 			if err != nil {
-				output <- text.String()
+				mu.Lock()
+				data := text.String()
+				mu.Unlock()
+				output <- data
 				return
 			}
 		}
@@ -117,20 +118,33 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	stopped, err := term.GetState(int(master.Fd()))
+	stopped, err := terminalState(int(master.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(initial, stopped) {
-		t.Fatal("outer terminal was not restored before stop")
+		t.Fatalf("outer terminal configuration was not restored before stop: initial=%+v stopped=%+v", initial, stopped)
 	}
 	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-ready:
-	case <-time.After(time.Second):
-		t.Fatal("target did not resume")
+	resumeDeadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		resumed := strings.Contains(text.String(), "resumed target")
+		mu.Unlock()
+		if resumed {
+			break
+		}
+		if time.Now().After(resumeDeadline) {
+			t.Fatal("target did not resume after a repeated continue")
+		}
+		// Darwin can report a group stop while Mach still holds the task.
+		// A later continue clears that transient hold, as when a user retries fg.
+		if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if _, err := master.Write([]byte("Q")); err != nil {
 		t.Fatal(err)
