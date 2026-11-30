@@ -378,6 +378,11 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				NotifierMode                   string    `json:"notifier_mode"`
 				NotifierReason                 string    `json:"notifier_reason"`
 				DoorbellParked                 bool      `json:"doorbell_parked"`
+				OldestUnreadAt                 time.Time `json:"oldest_unread_at"`
+				OldestEligibleUnreadAt         time.Time `json:"oldest_eligible_unread_at"`
+				PresenceAt                     time.Time `json:"presence_at"`
+				LastSentAt                     time.Time `json:"last_sent_at"`
+				LastReadAt                     time.Time `json:"last_read_at"`
 				LastSentAgeSeconds             *float64  `json:"last_sent_age_seconds"`
 				LastReadAgeSeconds             *float64  `json:"last_read_age_seconds"`
 				Identity                       *identity `json:"identity"`
@@ -390,8 +395,9 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
-				OpenCount            int     `json:"open_count"`
-				OldestGateAgeSeconds float64 `json:"oldest_gate_age_seconds"`
+				OpenCount            int       `json:"open_count"`
+				OldestGateAgeSeconds float64   `json:"oldest_gate_age_seconds"`
+				OldestGateAt         time.Time `json:"oldest_gate_at"`
 			} `json:"operator_gate"`
 		} `json:"ops"`
 	}
@@ -418,14 +424,24 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 		// here, not in the rules downstream.
 		eligible := a.EligibleCount
 		oldestEligible := 0.0
+		oldestEligibleAt := a.OldestEligibleUnreadAt
 		if a.OldestEligibleUnreadAgeSeconds != nil {
 			oldestEligible = *a.OldestEligibleUnreadAgeSeconds
 		}
 		if a.EligibleCount == 0 && a.PassiveCount == 0 && a.UnreadCount > 0 {
 			eligible = a.UnreadCount
 			oldestEligible = a.OldestUnreadAgeSeconds
-		} else if eligible > 0 && a.OldestEligibleUnreadAgeSeconds == nil {
+			oldestEligibleAt = a.OldestUnreadAt
+		} else if eligible > 0 && a.OldestEligibleUnreadAgeSeconds == nil && oldestEligibleAt.IsZero() {
 			oldestEligible = a.OldestUnreadAgeSeconds
+			oldestEligibleAt = a.OldestUnreadAt
+		}
+		lastSentAt, lastReadAt := a.LastSentAt, a.LastReadAt
+		if lastSentAt.IsZero() {
+			lastSentAt = agedFrom(observed, a.LastSentAgeSeconds)
+		}
+		if lastReadAt.IsZero() {
+			lastReadAt = agedFrom(observed, a.LastReadAgeSeconds)
 		}
 		entries = append(entries, board.RosterEntry{
 			Session:                        session,
@@ -447,8 +463,11 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			NotifierMode:                   a.NotifierMode,
 			NotifierReason:                 a.NotifierReason,
 			DoorbellParked:                 a.DoorbellParked,
-			LastSentAt:                     agedFrom(observed, a.LastSentAgeSeconds),
-			LastReadAt:                     agedFrom(observed, a.LastReadAgeSeconds),
+			OldestUnreadAt:                 a.OldestUnreadAt,
+			OldestEligibleUnreadAt:         oldestEligibleAt,
+			PresenceAt:                     a.PresenceAt,
+			LastSentAt:                     lastSentAt,
+			LastReadAt:                     lastReadAt,
 		})
 		if a.Identity != nil {
 			e := &entries[len(entries)-1]
@@ -469,7 +488,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	}
 	var gate *board.Gate
 	if g := out.Ops.OperatorGate; g != nil {
-		gate = &board.Gate{Session: session, OpenCount: g.OpenCount, OldestAgeSeconds: g.OldestGateAgeSeconds}
+		gate = &board.Gate{Session: session, OpenCount: g.OpenCount, OldestAgeSeconds: g.OldestGateAgeSeconds, OldestAt: g.OldestGateAt}
 	}
 	return entries, gate, nil
 }

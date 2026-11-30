@@ -371,7 +371,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	default:
 		st.Status = a.PresenceStatus
 		if !observed.IsZero() {
-			st.StatusAgeSeconds = a.PresenceAgeSeconds
+			st.StatusAgeSeconds = ageFromTime(now, a.PresenceAt, a.PresenceAgeSeconds)
 		}
 	}
 	st.olderStatus = olderStatus(a.PresenceStatus)
@@ -441,16 +441,22 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	if read.IsZero() {
 		read = now
 	}
-	arrived := read.Add(-seconds(a.OldestUnreadAgeSeconds))
-	oldest := now.Sub(arrived)
+	arrived := a.OldestUnreadAt
+	if arrived.IsZero() {
+		arrived = read.Add(-seconds(a.OldestUnreadAgeSeconds))
+	}
+	oldest := max(0, now.Sub(arrived))
 	if a.UnreadCount > 0 {
 		st.OldestUnreadAgeSeconds = oldest.Seconds()
 	}
 	// Eligible-only view: only mail that may start a turn marks a seat
 	// stalled or makes it look recently attended. Passive mail never
 	// appears on these paths; the chip pool still keeps the total.
-	eligibleArrived := read.Add(-seconds(oldestEligibleAge))
-	oldestEligible := now.Sub(eligibleArrived)
+	eligibleArrived := a.OldestEligibleUnreadAt
+	if eligibleArrived.IsZero() {
+		eligibleArrived = read.Add(-seconds(oldestEligibleAge))
+	}
+	oldestEligible := max(0, now.Sub(eligibleArrived))
 	if eligibleCount > 0 {
 		st.OldestEligibleUnreadAgeSeconds = oldestEligible.Seconds()
 	}
@@ -766,7 +772,11 @@ func lastActivity(a RosterAgent, observed time.Time) (at time.Time, source strin
 	doctorReported := a.Counted || a.CountError != ""
 	wakeLive := a.PresenceSource == "notifier_live"
 	if doctorReported && !wakeLive && !observed.IsZero() && a.PresenceStatus != "" && a.PresenceStatus != "unknown" {
-		newer(observed.Add(-seconds(a.PresenceAgeSeconds)), "presence")
+		at := a.PresenceAt
+		if at.IsZero() {
+			at = observed.Add(-seconds(a.PresenceAgeSeconds))
+		}
+		newer(at, "presence")
 	}
 	return at, source, work, workMissing
 }

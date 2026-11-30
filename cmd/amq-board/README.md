@@ -599,23 +599,25 @@ Source acquisition runs outside the lock. The watch compares each complete
 source read against the published facts. If they are equal, only the atomic
 `freshness.json` stamp advances: it is mode `0600` and contains
 `{"generation":N,"at":"RFC3339"}`, naming the confirmed generation and pass
-time. Unchanged requests, beads files and stopped-goal journals are read on
-each pass but are not published again. Read views use the stamp to confirm viability and advance a request's
-Recent/Older age and the floor's deadline clock. `published_at` and
-`observed_at` retain the last complete read's real clock; JSON model/pane
-`confirmed_at` names the later generation-matching confirmation. Unread and
-presence ages still count forward from their last actual AMQ measurement,
-rather than being reset by a completed-pass stamp. The stamp covers all read
-surfaces, served answers and retro, but does not invent a mechanical timestamp.
-A missing or mismatched stamp leaves the publication time visible as stale.
-Source read failures retain the last successful observation. Configured stops
-and near-limit usage accounts still revalidate their live state. A changed
-fact or cross-writer publication performs the normal publication path.
+time. Unchanged requests, beads files and stopped-goal journals retain their
+published facts. Read views use the stamp to confirm viability and advance
+request ages and Floor deadlines. `published_at` and `observed_at` date the
+publication and the source measurement. JSON model and pane `confirmed_at`
+names the latest matching confirmation. When doctor supplies exact unread
+and presence timestamps, the board derives their ages at projection time.
+Older readings count forward from the time AMQ measured them. A missing or
+mismatched stamp leaves the publication time visible as stale. Source read
+failures retain the last successful observation.
 
-Publication reloads the latest state under the interprocess lock and retains
-owner corrections. Evidence is written and synchronized before the snapshot
-references it. The snapshot is synchronized, renamed, and its directory
-synchronized. Readers never acquire the writer lock. An abandoned publication marker
+A watch holds the decoded state and a content hash of the committed snapshot
+and journal. It reads the pair under the shared publication lock. An exact
+match reuses the validated state. A changed pair is replayed and validated
+before use, even if the generation is the same.
+
+Publication reloads the latest state and retains owner corrections. Evidence
+is written and synchronized before the snapshot references it. The snapshot
+is synchronized, renamed, and its directory synchronized. The exclusive
+publication lock covers the swap. An abandoned publication marker
 after lock acquisition requires recovery. An uncertain publication stops writes.
 Each publication appends its changes to `journal.jsonl` beside the snapshot, so
 a refresh writes what changed, not the whole history. When the journal reaches

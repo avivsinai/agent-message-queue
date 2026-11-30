@@ -77,7 +77,7 @@ func TestCompactionCrashBeforeNewBaseKeepsPublishedGeneration(t *testing.T) {
 		}
 	}
 	for name, s := range map[string]Store{"published": store, "recovery copy": backup} {
-		doc, err := s.readDocument()
+		doc, err := s.readPendingDocument()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -152,14 +152,14 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before, err := store.readDocument()
+			before, err := store.readPendingDocument()
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = store.Commit(ctx, Acquisition{ProjectID: initial.ProjectID, Input: row.refreshes[len(row.refreshes)-1]}); err != nil {
 				t.Fatal(err)
 			}
-			after, err := store.readDocument()
+			after, err := store.readPendingDocument()
 			if err != nil {
 				t.Fatal(err)
 			}

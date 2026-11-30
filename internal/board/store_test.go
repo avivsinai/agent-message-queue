@@ -914,7 +914,7 @@ func TestBoardAcceptsBaseRootRenumberedByReboot(t *testing.T) {
 	if err = store.Commit(ctx, Acquisition{ProjectID: state.ProjectID, Input: Input{Dir: base}}); err != nil {
 		t.Fatalf("sync after reboot: %v", err)
 	}
-	doc, err := store.readDocument()
+	doc, err := store.readPendingDocument()
 	if err != nil {
 		t.Fatal(err)
 	}

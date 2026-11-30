@@ -2,12 +2,8 @@ package board
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"path/filepath"
 
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -40,24 +36,8 @@ func (s Store) PublishedGeneration(ctx context.Context) (uint64, error) {
 		// Identity belongs to the committed pair's base, not just the latest
 		// journal record. It must be checked even when the generation number
 		// is unchanged.
-		base, err := readBounded(filepath.Join(s.Dir, "snapshot.json"), snapshotLimit)
-		if err != nil {
+		if err := s.validatePublicationBase(doc.base); err != nil {
 			return err
-		}
-		var baseHead struct {
-			BaseRoot   string `json:"base_root"`
-			BaseRootID string `json:"base_root_id"`
-			ProjectID  string `json:"project_id"`
-			HostID     string `json:"host_id"`
-		}
-		if err := json.Unmarshal(base, &baseHead); err != nil {
-			return fmt.Errorf("board snapshot recovery required: %w", err)
-		}
-		if baseHead.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(baseHead.BaseRootID, s.BaseRootID) || baseHead.HostID != s.HostID {
-			return errors.New("board identity or state invalid; recovery required")
-		}
-		if s.ProjectID != "" && baseHead.ProjectID != s.ProjectID {
-			return ErrProjectChanged
 		}
 		generation = doc.generation
 		return nil

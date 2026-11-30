@@ -89,6 +89,13 @@ type opsAgent struct {
 	OldestDLQAgeSeconds            float64 `json:"oldest_dlq_age_seconds"`
 	// DLQCountError is UnreadCountError for the DLQ.
 	DLQCountError string `json:"dlq_count_error,omitempty"`
+	// Absolute message and presence times let clients derive ages from their
+	// own clocks. Relative fields remain available to older readers.
+	OldestUnreadAt         time.Time `json:"oldest_unread_at,omitzero"`
+	OldestEligibleUnreadAt time.Time `json:"oldest_eligible_unread_at,omitzero"`
+	PresenceAt             time.Time `json:"presence_at,omitzero"`
+	LastSentAt             time.Time `json:"last_sent_at,omitzero"`
+	LastReadAt             time.Time `json:"last_read_at,omitzero"`
 	// LastSentAgeSeconds is the age of the newest message in the agent's
 	// outbox/sent, from the send time its id carries; a time ahead of now is
 	// ignored. Absent when none remains.
@@ -132,8 +139,9 @@ type opsNotificationAttempt struct {
 }
 
 type opsOperatorGate struct {
-	OpenCount            int     `json:"open_count"`
-	OldestGateAgeSeconds float64 `json:"oldest_gate_age_seconds"`
+	OpenCount            int       `json:"open_count"`
+	OldestGateAgeSeconds float64   `json:"oldest_gate_age_seconds"`
+	OldestGateAt         time.Time `json:"oldest_gate_at,omitzero"`
 }
 
 type opsHint struct {
@@ -295,6 +303,8 @@ func runOpsChecksWithSchema(
 		unreadSplit := &unreadBacklogSplit{dir: inboxNew}
 		agent.UnreadCount, agent.OldestUnreadAgeSeconds, agent.UnreadCountError = opsMailboxCount(inboxNew, mailboxPresent, now, unreadSplit.count)
 		agent.EligibleCount, agent.PassiveCount = unreadSplit.eligible, unreadSplit.passive
+		agent.OldestUnreadAt = unreadSplit.oldestMod.UTC()
+		agent.OldestEligibleUnreadAt = unreadSplit.oldestEligibleMod.UTC()
 		if !unreadSplit.oldestEligibleMod.IsZero() {
 			age := now.Sub(unreadSplit.oldestEligibleMod).Seconds()
 			if age < 0 {
@@ -303,8 +313,10 @@ func runOpsChecksWithSchema(
 			agent.OldestEligibleUnreadAgeSeconds = age
 		}
 		agent.DLQCount, agent.OldestDLQAgeSeconds, agent.DLQCountError = opsMailboxCount(fsq.AgentDLQNew(root, handle), mailboxPresent, now, nil)
-		agent.LastSentAgeSeconds = opsLastSentAge(fsq.AgentOutboxSent(root, handle), now)
-		agent.LastReadAgeSeconds = opsLastReadAge(fsq.AgentReceipts(root, handle), handle, now)
+		agent.LastSentAt = opsLastSentAt(fsq.AgentOutboxSent(root, handle), now)
+		agent.LastSentAgeSeconds = opsAge(agent.LastSentAt, now)
+		agent.LastReadAt = opsLastReadAt(fsq.AgentReceipts(root, handle), handle, now)
+		agent.LastReadAgeSeconds = opsAge(agent.LastReadAt, now)
 		opsFollowUps(&agent, root, now)
 
 		// Presence
@@ -318,6 +330,7 @@ func runOpsChecksWithSchema(
 			agent.DoorbellParked = p.DoorbellParked
 			agent.DoorbellAttempts = p.DoorbellAttempts
 			if t, err := time.Parse(time.RFC3339Nano, p.LastSeen); err == nil {
+				agent.PresenceAt = t.UTC()
 				agent.PresenceAgeSeconds = now.Sub(t).Seconds()
 				recentActivity = agent.PresenceAgeSeconds < (10 * time.Minute).Seconds()
 			}
@@ -623,10 +636,14 @@ type unreadBacklogSplit struct {
 	dir               string
 	eligible          int
 	passive           int
+	oldestMod         time.Time
 	oldestEligibleMod time.Time
 }
 
 func (s *unreadBacklogSplit) count(e os.DirEntry, info os.FileInfo) {
+	if info != nil && (s.oldestMod.IsZero() || info.ModTime().Before(s.oldestMod)) {
+		s.oldestMod = info.ModTime()
+	}
 	header, err := format.ReadHeaderFile(filepath.Join(s.dir, e.Name()))
 	if err == nil && !wakeEligible(header) {
 		s.passive++
@@ -673,14 +690,14 @@ func opsMailboxCount(dir string, mailboxPresent bool, now time.Time, classify fu
 	return count, oldest, ""
 }
 
-// opsLastSentAge is the age of the newest send time among the ids that
+// opsLastSentAt is the newest send time among the ids that
 // name an outbox's message files, as opsMailboxCount counts them. A time
-// ahead of now (clock skew, a restored copy) is no evidence; nil when no
+// ahead of now (clock skew, a restored copy) is no evidence; zero when no
 // other remains.
-func opsLastSentAge(dir string, now time.Time) *float64 {
+func opsLastSentAt(dir string, now time.Time) time.Time {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return time.Time{}
 	}
 	var newest time.Time
 	for _, e := range entries {
@@ -691,18 +708,18 @@ func opsLastSentAge(dir string, now time.Time) *float64 {
 			newest = at
 		}
 	}
-	return opsAge(newest, now)
+	return newest.UTC()
 }
 
-// opsLastReadAge is the age of the newest receipt agent wrote as a consumer:
+// opsLastReadAt is the timestamp of the newest receipt agent wrote as a consumer:
 // a regular, non-hidden file named for a drained or dlq stage. The directory
 // also holds other records, such as the wake's notification attempts, which
 // are not reads. A time ahead of now is no evidence; nil when no other
 // remains.
-func opsLastReadAge(dir, agent string, now time.Time) *float64 {
+func opsLastReadAt(dir, agent string, now time.Time) time.Time {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return time.Time{}
 	}
 	drained := receipt.Filename("", agent, receipt.StageDrained)
 	dlq := receipt.Filename("", agent, receipt.StageDLQ)
@@ -716,7 +733,7 @@ func opsLastReadAge(dir, agent string, now time.Time) *float64 {
 			newest = info.ModTime()
 		}
 	}
-	return opsAge(newest, now)
+	return newest.UTC()
 }
 
 // opsAge is the age of at in whole seconds. A missing time, or one ahead of
@@ -873,12 +890,14 @@ func checkOperatorGate(root string, now time.Time) *opsOperatorGate {
 		if err != nil {
 			continue
 		}
-		age := now.Sub(info.ModTime()).Seconds()
-		if age > gate.OldestGateAgeSeconds {
-			gate.OldestGateAgeSeconds = age
+		at := info.ModTime()
+		if gate.OldestGateAt.IsZero() || at.Before(gate.OldestGateAt) {
+			gate.OldestGateAt = at.UTC()
 		}
 	}
-	gate.OldestGateAgeSeconds = math.Round(gate.OldestGateAgeSeconds)
+	if !gate.OldestGateAt.IsZero() {
+		gate.OldestGateAgeSeconds = math.Round(max(0, now.Sub(gate.OldestGateAt).Seconds()))
+	}
 	return gate
 }
 

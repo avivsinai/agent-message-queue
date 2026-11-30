@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -46,11 +47,14 @@ func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
 		return err
 	}
 	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return false }, func() error {
-		current, err := s.readPendingDocument()
+		if err := s.validateIdentity(context.Background()); err != nil {
+			return err
+		}
+		current, err := s.readPendingPublication()
 		if err != nil {
 			return err
 		}
-		if current.generation != state.Generation {
+		if !s.matchesPublication(state, current.content()) {
 			return errPublishedConcurrently
 		}
 		if older := s.Freshness(); older.Generation == stamp.Generation && older.At.After(stamp.At) {
