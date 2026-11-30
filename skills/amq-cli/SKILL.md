@@ -107,12 +107,12 @@ Send work the recipient must act on with `--notify wake`. Use
 Publish availability with `amq presence set`. Passive mail needs no
 acknowledgement and is read on an existing turn. Upgrade live wake and hook
 binaries before sending passive mail. Do not send pure acknowledgements
-("started", "got it"): silence acknowledges receipt, and every waking reply
-starts a turn on the receiver. Avoid file-by-file completion notices and
+("started", "got it"): silence is normal. Each doorbell can start a turn on
+the receiver. Avoid file-by-file completion notices and
 unchanged check-ins. Choose `--priority` by what the receiver must do (`urgent`
 to act now, `normal` for a decision that unblocks work, `low` for a finished
-result or informational copy) so an expensive seat's priority holds batch
-routine mail (see [Hold by priority](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md#hold-by-priority)).
+result or informational copy). Priority holds let routine mail share a turn
+on an expensive seat (see [Hold by priority](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md#hold-by-priority)).
 Automated callers own duplicate suppression by item, revision, and event;
 AMQ threads correlate messages, but do not deduplicate repeated sends.
 

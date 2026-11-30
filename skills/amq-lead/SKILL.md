@@ -34,9 +34,9 @@ dispatching work.
 
 ## The loop
 
-When a doorbell brings a report, handle that report (act on the result, answer
-the question, or dispatch the next ready task if the seat is free) and end the
-turn. Run the full loop below when a reconciliation is due — on a schedule,
+When a doorbell brings mail, handle the actionable messages you drained and
+end the turn. Act on results, answer questions, and dispatch ready work to free
+seats as needed. Run the full loop below when a reconciliation is due — on a schedule,
 after a batch of reports, or before handing off — not for every incoming
 message. A lead that must also run with no event uses its harness's own
 schedule; AMQ starts no turn.
@@ -171,8 +171,8 @@ An idle seat takes the next ready task the highest priority first,
 the oldest among equals, without waiting for the lead. Work is staged
 as tasks ahead of time so an idle seat always has one.
 
-Keep the most expensive seat out of routine mail (every waking message costs a
-full turn):
+Keep the most expensive seat out of routine mail. Each doorbell can start a
+full turn.
 
 - Treat silence as acknowledgement; do not ask workers for "started" or
   routine progress replies.
@@ -184,8 +184,8 @@ full turn):
 - Configure `hold_normal` and `hold_low` on the lead's wake (`amq wake config
   --me lead --hold-normal 2m --hold-low 10m`; see
   [Hold by priority](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md#hold-by-priority))
-  so routine results batch into one turn while urgent mail still rings at
-  once.
+  so routine results can share a turn. Urgent mail bypasses these priority
+  holds.
 - Send broadcasts that need no action as passive mail (`--notify passive`),
   not wake-eligible (`--notify wake`). Wake mail is for a task, a question,
   a refusal, or a blocker.

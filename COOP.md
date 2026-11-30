@@ -351,7 +351,7 @@ continues, and `low` for a completed result or informational copy (`--kind
 status` defaults to `low`). On an expensive seat such as the lead, configure
 `hold_normal` and `hold_low` (`amq wake config --me lead --hold-normal 2m
 --hold-low 10m`; see [Hold by priority](docs/wake-operations.md#hold-by-priority))
-so routine results batch into one turn while urgent mail rings at once.
+so routine results can share a turn. Urgent mail bypasses these priority holds.
 
 ```sh
 amq coop exec --session factory --me lead --no-wake sh
