@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -573,6 +574,9 @@ func TestGhosttyPlacementStaggersBetweenSplits(t *testing.T) {
 }
 
 func TestGhosttyMainUsesDeclarationSplitTree(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Ghostty main layout dispatch is macOS-only")
+	}
 	backend, fake := newFakeGhosttyBackend(t)
 	plan := ghosttyTestPlan(t.TempDir(), "019c5a10-75d8-7eef-8db7-5ee77f703000")
 	for i := 2; i < 6; i++ {
