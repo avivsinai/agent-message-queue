@@ -8,6 +8,35 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.188.0](https://github.com/avivsinai/agent-message-queue/compare/v0.187.0...v0.188.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **board:** amq-board admit and task-scope cancel/reopen are removed. Stored Task.Cancelled, OwnerFact, AdmissionAnchors, Snapshot.Anchors, identity decoding, attachments, withdrawal adoptions and native-binding admissions stay readable. action-scope cancel stays. To cancel at task scope there is no replacement command by design.
+* **board:** amq-board move, move-alias, consolidate and adopt --file are removed, and --refresh is no longer accepted. Stored attachments, withdrawals and cancellations stay readable. To move evidence, use detach then attach.
+
+### Features
+
+* **board:** remove the admit and task cancel commands ([#1767](https://github.com/avivsinai/agent-message-queue/issues/1767)) ([4b8f33c](https://github.com/avivsinai/agent-message-queue/commit/4b8f33c5905447a595280bac0fa8789bbfa68f87))
+* **board:** remove unused hand-correction commands (move, move-alias, consolidate, adopt --file) and the no-op --refresh flag ([0b26329](https://github.com/avivsinai/agent-message-queue/commit/0b263294fd3486f88f6e05bef1f56a8cc8f2123a))
+* **cli:** announce the removal of the integration commands and the ([532600b](https://github.com/avivsinai/agent-message-queue/commit/532600b702354bcb2f29f68aae8ea65cb44da45e))
+* **cli:** announce the removal of the integration commands and the bridge courier ([#1769](https://github.com/avivsinai/agent-message-queue/issues/1769)) ([532600b](https://github.com/avivsinai/agent-message-queue/commit/532600b702354bcb2f29f68aae8ea65cb44da45e))
+* **launch:** managed launch seat for the Google CLI harness ([#1765](https://github.com/avivsinai/agent-message-queue/issues/1765)) ([1032276](https://github.com/avivsinai/agent-message-queue/commit/1032276b01f610fdbd55d147db35ccb30c89e5ec))
+
+
+### Bug Fixes
+
+* **board:** an ended seat shows Off, not Stalled ([6877aa3](https://github.com/avivsinai/agent-message-queue/commit/6877aa36cad2bdc48df0185832bfa87882275c61))
+* **board:** an ended seat shows Off, not Stalled ([#1770](https://github.com/avivsinai/agent-message-queue/issues/1770)) ([6877aa3](https://github.com/avivsinai/agent-message-queue/commit/6877aa36cad2bdc48df0185832bfa87882275c61))
+* **launch:** name the missing-seat remedy for Ghostty inspect_unknown ([f6b8a0f](https://github.com/avivsinai/agent-message-queue/commit/f6b8a0f4a1dc4e2bc89e72fa34da0497493976b9))
+* **launch:** name the missing-seat remedy for Ghostty inspect_unknown ([#1768](https://github.com/avivsinai/agent-message-queue/issues/1768)) ([f6b8a0f](https://github.com/avivsinai/agent-message-queue/commit/f6b8a0f4a1dc4e2bc89e72fa34da0497493976b9))
+
+
+### Performance Improvements
+
+* **board:** reuse verified watch publications ([#1766](https://github.com/avivsinai/agent-message-queue/issues/1766)) ([c943c0c](https://github.com/avivsinai/agent-message-queue/commit/c943c0ce9cbe527ead2d6b2cdd6b2df82cb79e8a))
+
 ## [0.187.0](https://github.com/avivsinai/agent-message-queue/compare/v0.186.0...v0.187.0) (2026-11-30)
 
 
