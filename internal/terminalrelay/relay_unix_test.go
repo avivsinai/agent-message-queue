@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -49,6 +50,19 @@ func TestMain(m *testing.M) {
 // PTY child is an orphaned group, so SIGTSTP was discarded. This real process
 // boundary also checks the outer terminal is restored before the shell sees
 // the stop; parser/unit tests cannot exercise kernel job control.
+// CI run 46250825651 on macOS failed with only PENDIN set after the
+// restore. PENDIN is input-retype state, not persistent input flags, modes,
+// speeds or control bytes: tcgetattr may report it after any descriptor read.
+// Compare terminal configuration without requiring that transient bit to be
+// false at the instant of the read. Raw-mode differences remain fatal.
+func terminalConfiguration(fd int) (*unix.Termios, error) {
+	state, err := unix.IoctlGetTermios(fd, terminalGetConfiguration)
+	if state != nil {
+		state.Lflag &^= unix.PENDIN
+	}
+	return state, err
+}
+
 func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -56,7 +70,7 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 	}
 	defer func() { _ = master.Close() }()
 	defer func() { _ = slave.Close() }()
-	initial, err := term.GetState(int(master.Fd()))
+	initial, err := terminalConfiguration(int(master.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,12 +131,12 @@ func TestTargetStopRestoresTerminalAndResumes(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	stopped, err := term.GetState(int(master.Fd()))
+	stopped, err := terminalConfiguration(int(master.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(initial, stopped) {
-		t.Fatal("outer terminal was not restored before stop")
+		t.Fatalf("outer terminal configuration was not restored before stop: initial=%+v stopped=%+v", initial, stopped)
 	}
 	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
