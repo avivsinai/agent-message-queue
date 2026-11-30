@@ -523,6 +523,11 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 			return state, errors.New("board message identity invalid; recovery required")
 		}
 	}
+	for key, label := range state.RequestLabels {
+		if key != RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier) {
+			return state, errors.New("board request label identity invalid; recovery required")
+		}
+	}
 	if err := state.validateIdentityRecords(); err != nil {
 		return state, err
 	}

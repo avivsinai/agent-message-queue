@@ -45,6 +45,7 @@ func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
 		}
 		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE}}"), fixtureJSONFragment(base))
 		data = bytes.ReplaceAll(data, []byte("{{FIXTURE_BASE_ID}}"), fixtureJSONFragment(identity))
+		data = rebaseLegacyFixtureLabels(t, data)
 		if err = os.WriteFile(filepath.Join(store.Dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -86,6 +87,46 @@ func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
 	}
 }
 
+// The fixture root is relocated here, so derive its keyed label identity
+// from the rebased message rather than leaving an obsolete stored key.
+func rebaseLegacyFixtureLabels(t *testing.T, data []byte) []byte {
+	t.Helper()
+	// Read this fixture minimally; all other bytes keep their original wire
+	// data and evidence hashes. The label key is derived after root rebasing.
+	var snapshot struct {
+		RequestLabels map[string]RequestLabel `json:"request_labels"`
+	}
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.RequestLabels) == 0 {
+		t.Fatal("legacy fixture lost its request label")
+	}
+	key := ""
+	for _, label := range snapshot.RequestLabels {
+		next := RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier)
+		if key != "" && key != next {
+			t.Fatal("fixture cannot choose one labelled request")
+		}
+		key = next
+	}
+	oldKey := ""
+	for previous := range snapshot.RequestLabels {
+		oldKey = previous
+	}
+	if oldKey == key {
+		t.Fatal("expected the fixture root relocation to change its label key")
+	}
+	// Replace only the map key: the label digest already covers evidence and
+	// classifier, which are unchanged by a root relocation.
+	needle, _ := json.Marshal(oldKey)
+	replacement, _ := json.Marshal(key)
+	if bytes.Count(data, needle) != 1 {
+		t.Fatalf("legacy label map key occurs %d times, want 1", bytes.Count(data, needle))
+	}
+	return bytes.Replace(data, needle, replacement, 1)
+}
+
 // fixtureJSONFragment returns the contents of a JSON string, without its
 // surrounding quotes, so substitution is safe inside any fixture string.
 func fixtureJSONFragment(value string) []byte {
@@ -95,6 +136,59 @@ func fixtureJSONFragment(value string) []byte {
 
 // Codex served-snapshot review of 19d6def4: accepting missing required maps
 // turned a corrupt v3 publication into an empty history; both stay refused.
+
+// Codex merge c6842f98 finding: the keyed legacy classifier is an identity
+// guard. prune retains rows by this data, so dropping its reader check is unsafe.
+func TestStoreRefusesMismatchedLegacyLabelIdentity(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, rootID, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Dir, "snapshot.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	label := RequestLabel{MessageKey: base + "#ask", EvidenceDigest: strings.Repeat("a", 64), Classifier: "test", Value: "open"}
+	exactKey := RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier)
+	wrongKey := RequestLabelKey(label.MessageKey, label.EvidenceDigest, "other")
+	for _, key := range []string{exactKey, wrongKey} {
+		snapshot["request_labels"], err = json.Marshal(map[string]RequestLabel{key: label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		read, err := store.Read()
+		if key == exactKey && (err != nil || len(read.RequestLabels) != 1) {
+			t.Fatalf("valid legacy label: read returned %v", err)
+		}
+		if key == wrongKey && (err == nil || !strings.Contains(err.Error(), "request label identity invalid")) {
+			t.Fatalf("mismatched legacy label: got %v, want request label identity refusal", err)
+		}
+	}
+}
+
 func TestMissingRequiredSnapshotMapsRefused(t *testing.T) {
 	for _, field := range []string{"source_facts", "withdrawal_adoptions"} {
 		t.Run(field, func(t *testing.T) {
