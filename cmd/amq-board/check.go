@@ -125,7 +125,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 			published = &state
 		}
 		cfg := run.loader.ReloadConfig().Board
-		session, roster, err := heldFloorRoster(state, run.store)
+		session, roster, err := heldFloorRoster(state, run.session, run.root)
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
@@ -137,23 +137,20 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 
 // heldFloorRoster derives the completed read's notice identities without
 // another command. A quiet floor starts no subprocess.
-func heldFloorRoster(state board.Snapshot, store board.Store) (string, []board.RosterEntry, error) {
-	session, found := "", false
+func heldFloorRoster(state board.Snapshot, session, root string) (string, []board.RosterEntry, error) {
+	found := false
 	for _, result := range state.Input.Results {
 		if result.Name != "amq" || result.Result.AMQ == nil {
 			continue
 		}
 		for _, info := range result.Result.AMQ.Sessions {
-			if info.Path == store.BaseRoot {
-				if found && info.Name != session {
-					return "", nil, fmt.Errorf("more than one published floor session")
-				}
-				session, found = info.Name, true
+			if info.Name == session && info.Path == root {
+				found = true
 			}
 		}
 	}
 	if !found {
-		return "", nil, fmt.Errorf("no published floor session")
+		return "", nil, fmt.Errorf("no published floor session for the pinned queue")
 	}
 	var roster []board.RosterEntry
 	for _, result := range state.Input.Results {

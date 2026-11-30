@@ -101,7 +101,11 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			continue
 		}
 		if !result.Result.ReadFailed && result.Result.AMQ != nil {
+			// The base queue may be an explicit member alongside named sessions.
 			for _, session := range result.Result.AMQ.Sessions {
+				if session.Name == "" && filepath.Clean(session.Path) == state.BaseRoot {
+					continue
+				}
 				if fsq.ValidateHandle(session.Name) != nil {
 					return answer, errors.New("publication has an invalid watch session")
 				}
@@ -281,7 +285,10 @@ func (s *eventScheduler) closeWatch() {
 		for path := range w.Events() {
 			s.timing.changed(s.now(), s.membership(path))
 		}
-		for range w.Errors() {
+		for err := range w.Errors() {
+			if err != nil {
+				s.report("amq-board: directory watch closed: %v\n", err)
+			}
 		}
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
@@ -305,6 +312,7 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		return err
 	}
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
+	s.lastCause = ""
 	return nil
 }
 

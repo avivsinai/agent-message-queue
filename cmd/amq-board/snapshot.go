@@ -164,10 +164,15 @@ func runSync(args []string) int {
 	store.ProjectID = initial.ProjectID
 	// Reuse the view's last-good configuration rule, without running a view.
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
+	bc, err := readBoardContext(ctx, env)
+	if err != nil {
+		_, _ = fmt.Fprintln(log, err)
+		return exitGeneral
+	}
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
 	if *watch {
 		logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
@@ -202,6 +207,8 @@ type syncRun struct {
 	dir         string
 	env         board.Env
 	store       board.Store
+	session     string
+	root        string
 	loader      *board.Live
 	token       *ghToken
 	memos       map[string]*providerMemo

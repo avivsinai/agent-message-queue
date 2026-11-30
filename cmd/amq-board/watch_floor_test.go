@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// x36b.19 W9 reproducer: timestamps from this call need no own clock.
-func TestReviewQuietFloorTickDoesNotRevalidateAMQ(t *testing.T) {
+func TestQuietFloorTicksUseHeldRoute(t *testing.T) {
 	run, _ := watchFixture(t)
 	var routeCalls int
 	run.env.Run = execRunner{amqExe: "/nonexistent-fixture", amqValidate: func(context.Context) error { routeCalls++; return nil }}
@@ -21,3 +20,6 @@ func TestReviewQuietFloorTickDoesNotRevalidateAMQ(t *testing.T) {
 		t.Fatalf("second quiet floor started %d command validations", routeCalls)
 	}
 }
+
+// A quiet floor's identity comes from the process's pinned session, not
+// from another observable session in the same publication.

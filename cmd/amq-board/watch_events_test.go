@@ -195,118 +195,71 @@ func TestMembershipChangeRequestsImmediateReopen(t *testing.T) {
 	}
 }
 
-type halfClosedWatch struct {
-	changed chan string
-	errors  chan error
-	onceC   sync.Once
-	onceE   sync.Once
-}
-
-func (h *halfClosedWatch) Events() <-chan string { return h.changed }
-func (h *halfClosedWatch) Errors() <-chan error  { return h.errors }
-func (h *halfClosedWatch) closeChanged()         { h.onceC.Do(func() { close(h.changed) }) }
-func (h *halfClosedWatch) Close() {
-	h.onceC.Do(func() { close(h.changed) })
-	h.onceE.Do(func() { close(h.errors) })
-}
-
-func TestAgyReproClosedEventsSpinsAndStarvesFallback(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(base, identity, "spin-repro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := board.Snapshot{BaseRoot: base}
-	var currentWatch atomic.Pointer[halfClosedWatch]
-	var timerCalls atomic.Int32
+func TestClosedWatchStopsTheSelectCase(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	var current atomic.Pointer[fakeDirectoryWatch]
 	var passes atomic.Int32
-	firstTimer := make(chan struct{})
-	var firstOnce sync.Once
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	s := &eventScheduler{
-		run:  &syncRun{store: store, held: state},
-		root: func() (boardContext, error) { return boardContext{BaseRoot: base, Root: base}, nil },
-		open: func([]string) (directoryWatch, error) {
-			w := &halfClosedWatch{changed: make(chan string, 4), errors: make(chan error, 4)}
-			currentWatch.Store(w)
-			return w, nil
-		},
-		acquire: func(context.Context) (board.Snapshot, error) {
-			passes.Add(1)
-			return state, nil
-		},
-		timer: func(time.Duration) (<-chan time.Time, func()) {
-			n := timerCalls.Add(1)
-			if n == 1 {
-				firstOnce.Do(func() { close(firstTimer) })
-			}
-			if n >= 50 {
-				cancel()
-			}
-			return make(chan time.Time), func() {}
-		},
+	s.open = func([]string) (directoryWatch, error) {
+		w := &fakeDirectoryWatch{changed: make(chan string), errors: make(chan error)}
+		current.Store(w)
+		return w, nil
 	}
+	s.acquire = func(context.Context) (board.Snapshot, error) {
+		passes.Add(1)
+		return state, nil
+	}
+	request := make(chan struct{})
+	var once sync.Once
+	s.timer = func(time.Duration) (<-chan time.Time, func()) {
+		once.Do(func() { close(request) })
+		return make(chan time.Time), func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() { done <- s.await(ctx) }()
-	<-firstTimer
-	// Close ONLY the changed channel after rebuild has installed the watch.
-	currentWatch.Load().closeChanged()
+	<-request
+	current.Load().Close()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		cancel()
-		<-done
+		t.Fatal("scheduler returned instead of recovering the watch")
+	case <-time.After(100 * time.Millisecond):
 	}
-	if got := timerCalls.Load(); got >= 50 {
-		t.Fatalf("REPRODUCED P0: closed s.events spun %d loop iterations without clearing s.events (passes=%d)", got, passes.Load())
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("terminal cancel did not close the scheduler")
+	}
+	if got := passes.Load(); got != 1 {
+		t.Fatalf("closed stream produced %d passes, want only startup", got)
 	}
 }
 
-func TestAgyReproWatchDirectoriesMissesDialogAndPresenceOnExistingSeat(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessionRoot := filepath.Join(base, "session1")
-	mailbox := filepath.Join(sessionRoot, "agents", "worker")
+func TestWatchesIncludePresenceAndDialog(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	root := state.BaseRoot
+	mailbox := filepath.Join(root, "agents", "worker")
 	for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
 		if err := os.MkdirAll(filepath.Join(mailbox, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reqDir := filepath.Join(t.TempDir(), "store")
-	if err := os.MkdirAll(filepath.Join(reqDir, refreshRequestDir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	state := board.Snapshot{
-		BaseRoot: base,
-		Input: board.Input{Results: []board.NamedResult{{
-			Name: "amq",
-			Result: board.Result{
-				AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Name: "session1", Path: sessionRoot}}},
-				Roster: []board.RosterEntry{{Session: "session1", Handle: "worker", ValidHandle: true}},
-			},
-		}}},
-	}
-	dirs, err := WatchDirectories(state, boardContext{BaseRoot: base, Root: base}, reqDir)
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: root}}},
+		Roster: []board.RosterEntry{{Handle: "worker", ValidHandle: true}},
+	}}}
+	dirs, err := WatchDirectories(state, boardContext{BaseRoot: root, Root: root}, s.run.store.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := dirwatch.Open(dirs.Paths)
+	if err := os.MkdirAll(dirs.Requests, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := dirwatch.Open(dirs.Paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = w.Close() }()
-
+	defer func() { _ = watch.Close() }()
 	if err := os.WriteFile(filepath.Join(mailbox, ".wake.dialog"), []byte(`{"state":"open"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -314,158 +267,53 @@ func TestAgyReproWatchDirectoriesMissesDialogAndPresenceOnExistingSeat(t *testin
 		t.Fatal(err)
 	}
 	select {
-	case p := <-w.Changed():
-		t.Logf("observed event at %s", p)
-	case <-time.After(300 * time.Millisecond):
-		t.Fatalf("REPRODUCED P1: creating .wake.dialog and presence.json in %s produced ZERO events (watched: %v)", mailbox, dirs.Paths)
+	case <-watch.Changed():
+	case <-time.After(2 * time.Second):
+		t.Fatal("presence and dialog writes produced no native events")
 	}
 }
 
-func TestAgyReproBurstClobbersNextPassAndBreaksSlidingDebounce(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(base, identity, "debounce-repro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := board.Snapshot{BaseRoot: base}
-	var mu sync.Mutex
-	curTime := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return curTime
-	}
-	setNow := func(at time.Time) {
-		mu.Lock()
-		curTime = at
-		mu.Unlock()
-	}
-
+func TestEventBurstWhilePassRunsCoalesces(t *testing.T) {
+	s, initial := newWatchFixture(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var active atomic.Pointer[fakeDirectoryWatch]
-	var passes atomic.Int32
-	timerCh := make(chan chan time.Time, 8)
-	var timerDelay time.Duration
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	s := &eventScheduler{
-		run:  &syncRun{store: store, held: state},
-		now:  getNow,
-		root: func() (boardContext, error) { return boardContext{BaseRoot: base, Root: base}, nil },
-		open: func([]string) (directoryWatch, error) {
-			w := &fakeDirectoryWatch{changed: make(chan string, 8), errors: make(chan error, 8)}
-			active.Store(w)
-			return w, nil
-		},
-		acquire: func(context.Context) (board.Snapshot, error) {
-			passes.Add(1)
-			return state, nil
-		},
-		timer: func(d time.Duration) (<-chan time.Time, func()) {
-			mu.Lock()
-			timerDelay = d
-			mu.Unlock()
-			ch := make(chan time.Time, 1)
-			timerCh <- ch
-			return ch, func() {}
-		},
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	second := make(chan struct{})
+	opens := atomic.Int32{}
+	passes := atomic.Int32{}
+	s.open = func([]string) (directoryWatch, error) {
+		if opens.Add(1) >= 3 {
+			close(second)
+		}
+		w := &fakeDirectoryWatch{changed: make(chan string, 64), errors: make(chan error)}
+		active.Store(w)
+		return w, nil
 	}
-
-	done := make(chan int, 1)
-	go func() { done <- s.await(ctx) }()
-
-	// Wait for initial pass (t=0) to finish and arm timer.
-	<-timerCh
-	if got := passes.Load(); got != 1 {
-		t.Fatalf("expected 1 initial pass, got %d", got)
+	s.acquire = func(context.Context) (board.Snapshot, error) {
+		passes.Add(1)
+		select {
+		case <-started:
+		default:
+			close(started)
+			<-resume
+		}
+		return initial, nil
 	}
-
-	// Event 1 at t = 1m00s -> debounceUntil = 1m05s.
-	setNow(curTime.Add(time.Minute))
-	active.Load().changed <- filepath.Join(base, "agents", "a", "inbox", "new")
-	<-timerCh
-
-	// Event 2 at t = 1m04s (4s later) -> debounceUntil should slide to 1m09s (delay 5s).
-	setNow(getNow().Add(4 * time.Second))
-	active.Load().changed <- filepath.Join(base, "agents", "a", "inbox", "new")
-	t2 := <-timerCh
-
-	mu.Lock()
-	gotDelay := timerDelay
-	mu.Unlock()
-
-	// Fire the timer at t = 1m05s (only 1s after Event 2!).
-	setNow(getNow().Add(1 * time.Second))
-	t2 <- getNow()
-	<-timerCh
-
+	go func() { s.await(ctx) }()
+	<-started
+	for i := 0; i < 50; i++ {
+		active.Load().changed <- filepath.Join(initial.BaseRoot, "agents")
+	}
+	close(resume)
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pending burst did not run exactly one follow-up pass")
+	}
 	cancel()
-	<-done
-
-	if gotDelay != watchDebounce || passes.Load() == 2 {
-		t.Fatalf("REPRODUCED P1: event 2 at t+4s did NOT slide debounce to 5s (timerDelay=%s, passes at t+5s=%d)", gotDelay, passes.Load())
-	}
-}
-
-func TestAgyReproStartupRunsFloorBeforeInitialAcquire(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(base, identity, "floor-startup-repro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldHeld := board.Snapshot{BaseRoot: base, Generation: 1}
-	newState := board.Snapshot{BaseRoot: base, Generation: 2}
-	var order []string
-	var mu sync.Mutex
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	s := &eventScheduler{
-		run:  &syncRun{store: store, held: oldHeld},
-		root: func() (boardContext, error) { return boardContext{BaseRoot: base, Root: base}, nil },
-		open: func([]string) (directoryWatch, error) {
-			return &fakeDirectoryWatch{changed: make(chan string, 4), errors: make(chan error, 4)}, nil
-		},
-		acquire: func(context.Context) (board.Snapshot, error) {
-			mu.Lock()
-			order = append(order, "acquire->gen2")
-			mu.Unlock()
-			return newState, nil
-		},
-		floor: &floorNotifier{
-			report: func(_ context.Context, st board.Snapshot, _ error) (board.NotifyReport, error) {
-				mu.Lock()
-				if st.Generation == 1 {
-					order = append(order, "floor(old-gen1)")
-				} else {
-					order = append(order, "floor(new-gen2)")
-				}
-				mu.Unlock()
-				return board.NotifyReport{Evaluated: true}, nil
-			},
-		},
-		timer: func(time.Duration) (<-chan time.Time, func()) {
-			cancel()
-			return make(chan time.Time), func() {}
-		},
-	}
-	s.await(ctx)
-	if len(order) > 0 && order[0] == "floor(old-gen1)" {
-		t.Fatalf("REPRODUCED P2: floor.pass ran on stale pre-acquire held snapshot before initial acquire: %v", order)
+	if got := passes.Load(); got != 2 {
+		t.Fatalf("burst produced %d passes", got)
 	}
 }

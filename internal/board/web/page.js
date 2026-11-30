@@ -305,7 +305,7 @@
     // This one class selects the template's whole current or stale
     // drawing. The timer owns no floor, station, health or age element.
     document.documentElement.classList.toggle("is-stale-snapshot", old);
-    if (!old) { ageNode.textContent = " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")"; }
+    if (!old) { ageNode.textContent = " (" + (publishedSeconds < 60 ? "just now" : ageText(publishedSeconds * 1000) + " ago") + ")"; }
     if (!staleNode) { return; }
     staleNode.hidden = !old;
     staleNode.textContent = old ? "STALE: published " + ageText(publishedSeconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
