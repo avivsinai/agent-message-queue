@@ -167,9 +167,12 @@ changes, not liveness.
 
 Seats whose mailbox sits directly under the base root (no session) form
 one group labelled "base root" and follow the same Floor rules as named
-sessions. They carry no Reply, Drain, Wake-check or Message command on
-their plate: those actions route through `--session`, which cannot name
-the base root, and the action builder fails closed when it would.
+sessions. A project that also has named sessions now sees any old
+base-root mailboxes as a group in the Quiet part of the Floor; remove a
+stale one with `amq cleanup --mailbox <handle> --root <base root>`. Reply,
+Drain, Wake-check and Message actions are not offered on these plates:
+they route through `--session`, which cannot name the base root, so the
+action builder fails closed.
 
 The state is the first that matches:
 

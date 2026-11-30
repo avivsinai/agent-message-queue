@@ -43,6 +43,18 @@ func sessionLabel(name string) string {
 	return name
 }
 
+// floorSessionAnchor is the floor group heading's id suffix for one
+// session. A valid session name is used as-is. The unnamed base root uses
+// "-base" so the id is `floor--base`: a session name never starts with
+// '-', so no session can collide with it, and the id is a valid fragment
+// target.
+func floorSessionAnchor(name string) string {
+	if name == "" {
+		return "-base"
+	}
+	return name
+}
+
 // deadlineSuffix includes its separator so an untimed agent request adds no
 // text. The time reads in the viewer's local clock at minutes precision and
 // the words name the distance once, the same words the page prints: a future

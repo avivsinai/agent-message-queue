@@ -193,7 +193,13 @@ type pageProblem struct {
 
 type pageFloorSession struct {
 	Name, Count string
-	Stations    []pageStation
+	// Anchor is the group heading's id and the section's aria-labelledby.
+	// A session name is a valid fragment already; an empty one is not, and
+	// the unnamed base-root group must never collide with a session called
+	// "base". A leading '-' is not a valid session name, so floor--base is
+	// reserved.
+	Anchor   string
+	Stations []pageStation
 }
 
 type pageStation struct {
@@ -348,7 +354,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	cards := m.FlowCards()
 	for _, st := range m.Stations {
 		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(sessionLabel(st.Session)) {
-			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(st.Session))})
+			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(st.Session)), Anchor: floorSessionAnchor(st.Session)})
 		}
 		sum := summarizeStation(st, cards, m.Config, now)
 		key := st.Session + "/" + st.Handle

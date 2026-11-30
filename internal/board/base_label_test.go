@@ -30,7 +30,13 @@ func TestFloorLabelsTheBaseRootGroup(t *testing.T) {
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), `id="floor-base root"`) {
-		t.Errorf("page floor renders base root as the unnamed session's heading")
+	if !strings.Contains(page.String(), `id="floor--base"`) || !strings.Contains(page.String(), `aria-labelledby="floor--base"`) {
+		t.Errorf("page floor: unnamed base-root group's heading id and section label are floor--base")
+	}
+	if !strings.Contains(page.String(), `>base root <span class="stage-count">`) {
+		t.Errorf("page floor: base-root group heading still renders the human-readable label 'base root'")
+	}
+	if strings.Contains(page.String(), `id="floor-base root"`) || strings.Contains(page.String(), `id="floor-base"`) {
+		t.Errorf("the unnamed group's id must not be a value a valid session name can produce")
 	}
 }
