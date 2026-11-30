@@ -361,23 +361,26 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	var out struct {
 		Ops *struct {
 			Agents []struct {
-				Handle                 string    `json:"handle"`
-				UnreadCount            int       `json:"unread_count"`
-				UnreadCountError       string    `json:"unread_count_error"`
-				OldestUnreadAgeSeconds float64   `json:"oldest_unread_age_seconds"`
-				DLQCount               int       `json:"dlq_count"`
-				DLQCountError          string    `json:"dlq_count_error"`
-				PresenceStatus         string    `json:"presence_status"`
-				PresenceAgeSeconds     float64   `json:"presence_age_seconds"`
-				PresenceSource         string    `json:"presence_source"`
-				NotifierStatus         string    `json:"notifier_status"`
-				NotifierMode           string    `json:"notifier_mode"`
-				NotifierReason         string    `json:"notifier_reason"`
-				DoorbellParked         bool      `json:"doorbell_parked"`
-				LastSentAgeSeconds     *float64  `json:"last_sent_age_seconds"`
-				LastReadAgeSeconds     *float64  `json:"last_read_age_seconds"`
-				Identity               *identity `json:"identity"`
-				Dialog                 *struct {
+				Handle                         string    `json:"handle"`
+				UnreadCount                    int       `json:"unread_count"`
+				UnreadCountError               string    `json:"unread_count_error"`
+				OldestUnreadAgeSeconds         float64   `json:"oldest_unread_age_seconds"`
+				EligibleCount                  int       `json:"eligible_count"`
+				PassiveCount                   int       `json:"passive_count"`
+				OldestEligibleUnreadAgeSeconds float64   `json:"oldest_eligible_unread_age_seconds"`
+				DLQCount                       int       `json:"dlq_count"`
+				DLQCountError                  string    `json:"dlq_count_error"`
+				PresenceStatus                 string    `json:"presence_status"`
+				PresenceAgeSeconds             float64   `json:"presence_age_seconds"`
+				PresenceSource                 string    `json:"presence_source"`
+				NotifierStatus                 string    `json:"notifier_status"`
+				NotifierMode                   string    `json:"notifier_mode"`
+				NotifierReason                 string    `json:"notifier_reason"`
+				DoorbellParked                 bool      `json:"doorbell_parked"`
+				LastSentAgeSeconds             *float64  `json:"last_sent_age_seconds"`
+				LastReadAgeSeconds             *float64  `json:"last_read_age_seconds"`
+				Identity                       *identity `json:"identity"`
+				Dialog                         *struct {
 					State      string  `json:"state"`
 					OpenedAt   string  `json:"opened_at"`
 					AgeSeconds float64 `json:"age_seconds"`
@@ -407,25 +410,35 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			countErrs = append(countErrs, "dlq: "+a.DLQCountError)
 		}
 		countErr := strings.Join(countErrs, "; ")
+		// Older amq: no eligible/passive split while unread is above zero.
+		// Behave as the board always has: all unread is eligible at the
+		// union age. The rule lives here, not in the rules downstream.
+		eligible, oldestEligible := a.EligibleCount, a.OldestEligibleUnreadAgeSeconds
+		if a.EligibleCount == 0 && a.PassiveCount == 0 && a.UnreadCount > 0 {
+			eligible, oldestEligible = a.UnreadCount, a.OldestUnreadAgeSeconds
+		}
 		entries = append(entries, board.RosterEntry{
-			Session:                session,
-			Handle:                 a.Handle,
-			Human:                  a.Handle == reservedHuman,
-			ValidHandle:            fsq.ValidateHandle(a.Handle) == nil,
-			Counted:                countErr == "",
-			CountError:             countErr,
-			UnreadCount:            a.UnreadCount,
-			OldestUnreadAgeSeconds: a.OldestUnreadAgeSeconds,
-			DLQCount:               a.DLQCount,
-			PresenceStatus:         a.PresenceStatus,
-			PresenceAgeSeconds:     a.PresenceAgeSeconds,
-			PresenceSource:         a.PresenceSource,
-			NotifierStatus:         a.NotifierStatus,
-			NotifierMode:           a.NotifierMode,
-			NotifierReason:         a.NotifierReason,
-			DoorbellParked:         a.DoorbellParked,
-			LastSentAt:             agedFrom(observed, a.LastSentAgeSeconds),
-			LastReadAt:             agedFrom(observed, a.LastReadAgeSeconds),
+			Session:                        session,
+			Handle:                         a.Handle,
+			Human:                          a.Handle == reservedHuman,
+			ValidHandle:                    fsq.ValidateHandle(a.Handle) == nil,
+			Counted:                        countErr == "",
+			CountError:                     countErr,
+			UnreadCount:                    a.UnreadCount,
+			OldestUnreadAgeSeconds:         a.OldestUnreadAgeSeconds,
+			EligibleCount:                  eligible,
+			PassiveCount:                   a.PassiveCount,
+			OldestEligibleUnreadAgeSeconds: oldestEligible,
+			DLQCount:                       a.DLQCount,
+			PresenceStatus:                 a.PresenceStatus,
+			PresenceAgeSeconds:             a.PresenceAgeSeconds,
+			PresenceSource:                 a.PresenceSource,
+			NotifierStatus:                 a.NotifierStatus,
+			NotifierMode:                   a.NotifierMode,
+			NotifierReason:                 a.NotifierReason,
+			DoorbellParked:                 a.DoorbellParked,
+			LastSentAt:                     agedFrom(observed, a.LastSentAgeSeconds),
+			LastReadAt:                     agedFrom(observed, a.LastReadAgeSeconds),
 		})
 		if a.Identity != nil {
 			e := &entries[len(entries)-1]

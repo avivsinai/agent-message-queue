@@ -27,6 +27,24 @@ func itemUnconfirmedNote(it OwnerItem) string {
 	return ""
 }
 
+// unreadLine is the age-plus-split form of a seat's unread count, used
+// by the text view and the page alike:
+//   - eligible > 0, passive = 0: "2 unread, oldest 5m"
+//   - eligible > 0, passive > 0: "2 unread, oldest 5m (3 passive)"
+//   - eligible = 0, passive > 0: "3 passive" (no "0 unread", no age: the
+//     age of passive mail is not evidence about anyone acting on it)
+func unreadLine(eligible int, oldestEligible time.Duration, passive int) string {
+	switch {
+	case eligible > 0 && passive == 0:
+		return pluralize(eligible, "unread message") + ", oldest " + age(oldestEligible)
+	case eligible > 0 && passive > 0:
+		return pluralize(eligible, "unread message") + ", oldest " + age(oldestEligible) + " (" + strconv.Itoa(passive) + " passive)"
+	case passive > 0:
+		return strconv.Itoa(passive) + " passive"
+	}
+	return "no unread"
+}
+
 func kindWord(kind string, ruling bool) string {
 	if ruling {
 		return "ruling"

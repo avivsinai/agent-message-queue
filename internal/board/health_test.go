@@ -13,7 +13,7 @@ func healthFixture(now time.Time) Model {
 	m := Model{Config: cfg, GeneratedAt: now, PublishedAt: now.Add(-time.Minute)}
 	stalled := RosterAgent{RosterEntry: RosterEntry{
 		Session: "s1", Handle: "slow", ValidHandle: true, Counted: true,
-		UnreadCount: 2, OldestUnreadAgeSeconds: float64((cfg.LivenessWindow + time.Hour).Seconds()),
+		UnreadCount: 2, OldestUnreadAgeSeconds: float64((cfg.LivenessWindow + time.Hour).Seconds()), EligibleCount: 2, OldestEligibleUnreadAgeSeconds: float64((cfg.LivenessWindow + time.Hour).Seconds()),
 		LastSentAt: now.Add(-7 * cfg.LivenessWindow), LastReadAt: now.Add(-8 * cfg.LivenessWindow),
 		PresenceSource: "notifier_live", PresenceStatus: "active", PresenceAgeSeconds: 30,
 	}}

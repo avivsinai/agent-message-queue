@@ -21,7 +21,7 @@ func TestStationStates(t *testing.T) {
 	seat := func(presenceAge time.Duration, unread int, oldest time.Duration) RosterAgent {
 		return RosterAgent{RosterEntry: RosterEntry{
 			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceStatus: "active",
-			PresenceAgeSeconds: presenceAge.Seconds(), UnreadCount: unread, OldestUnreadAgeSeconds: oldest.Seconds(),
+			PresenceAgeSeconds: presenceAge.Seconds(), UnreadCount: unread, OldestUnreadAgeSeconds: oldest.Seconds(), EligibleCount: unread, OldestEligibleUnreadAgeSeconds: oldest.Seconds(),
 		}}
 	}
 	live := func(a RosterAgent) RosterAgent { a.PresenceSource = "notifier_live"; return a }

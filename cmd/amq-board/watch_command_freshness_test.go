@@ -21,7 +21,7 @@ func TestWatchCommandReadsACompletedQuietPass(t *testing.T) {
 	}
 	published := state.PublishedAt
 	result := board.Result{Status: board.StatusOK, ObservedAt: published, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "s1", Path: run.store.BaseRoot}}}, Roster: []board.RosterEntry{
-		{Session: "s1", Handle: "lead", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 301, LastReadAt: published.Add(-time.Hour)},
+		{Session: "s1", Handle: "lead", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 301, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 301, LastReadAt: published.Add(-time.Hour)},
 	}}
 	state, err = run.store.CommitState(context.Background(), board.Acquisition{ProjectID: state.ProjectID, Input: board.Input{Dir: run.dir, Now: published, Results: []board.NamedResult{{Name: "amq", Result: result}}}})
 	if err != nil {

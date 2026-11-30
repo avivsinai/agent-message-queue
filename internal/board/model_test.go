@@ -12,7 +12,7 @@ func TestRosterSeparatesLiveNotifiersFromRecentPresence(t *testing.T) {
 	result := Result{Status: StatusOK,
 		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}},
 		Roster: []RosterEntry{
-			{Session: "s1", Handle: "a-quiet", ValidHandle: true, PresenceStatus: "active", PresenceAgeSeconds: 7200, UnreadCount: 1},
+			{Session: "s1", Handle: "a-quiet", ValidHandle: true, PresenceStatus: "active", PresenceAgeSeconds: 7200, UnreadCount: 1, EligibleCount: 1},
 			{Session: "s1", Handle: "b-recent", ValidHandle: true, PresenceStatus: "active", PresenceSource: "recent_activity", PresenceAgeSeconds: 60},
 			{Session: "s1", Handle: "z-live", ValidHandle: true, PresenceSource: "notifier_live"},
 			{Session: "s1", Handle: "hidden", ValidHandle: true},
