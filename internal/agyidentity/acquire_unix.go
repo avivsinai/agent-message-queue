@@ -28,12 +28,7 @@ func stopAcquireProcess(cmd *exec.Cmd) error {
 	defer cancel()
 	for {
 		// The unreaped leader keeps this group identifier owned throughout
-		// stopping. Signal zero proves membership before ownership ensures
-		// this signal stays confined to that same owner's live processes.
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
-			return err
-		}
+		// stopping. Confirm every member's ownership BEFORE any signal.
 		members, probeErr := inspectOwnedAcquireGroup(ctx, cmd.Process.Pid)
 		if probeErr != nil {
 			return probeErr
@@ -50,6 +45,10 @@ func stopAcquireProcess(cmd *exec.Cmd) error {
 		if !live {
 			return nil
 		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("stop owned agy group: %w", ctx.Err())
@@ -64,7 +63,7 @@ type acquireMember struct {
 }
 
 func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, error) {
-	probe := exec.CommandContext(ctx, "ps", "-x", "-o", "uid=,pgid=,state=", "-g", fmt.Sprint(group))
+	probe := exec.CommandContext(ctx, "ps", acquireGroupListArgs()...)
 	probe.WaitDelay = 100 * time.Millisecond
 	var stderr strings.Builder
 	probe.Stderr = &stderr
@@ -77,22 +76,29 @@ func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, 
 		}
 	}
 	var members []acquireMember
-	for _, line := range strings.Split(string(out), "\n") {
+	for lineNo, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
-			continue // A ps line can contain only a selection terminator.
+			continue // Normal trailing newline from ps.
 		}
-		if len(fields) < 3 {
-			return nil, fmt.Errorf("parse incomplete agy group inspection row")
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("parse agy process inspection row %d", lineNo+1)
 		}
-		if fields[1] != fmt.Sprint(group) {
-			return nil, fmt.Errorf("agy group probe returned an incorrect group")
+		if _, err := strconv.Atoi(fields[0]); err != nil {
+			return nil, fmt.Errorf("parse agy process inspection pid: %w", err)
 		}
-		uid, parseErr := strconv.Atoi(fields[0])
-		if parseErr != nil || fields[2] == "" {
-			return nil, fmt.Errorf("parse agy group state")
+		pgid, err := strconv.Atoi(fields[2])
+		if err != nil {
+			return nil, fmt.Errorf("parse agy process inspection PGID: %w", err)
 		}
-		members = append(members, acquireMember{uid: uid, state: fields[2]})
+		if pgid != group {
+			continue
+		}
+		uid, err := strconv.Atoi(fields[1])
+		if err != nil {
+			return nil, fmt.Errorf("parse agy process inspection UID: %w", err)
+		}
+		members = append(members, acquireMember{uid: uid, state: fields[3]})
 	}
 	return members, nil
 }
