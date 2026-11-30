@@ -32,8 +32,6 @@ const (
 type GhosttyBackend struct {
 	backendTiming
 	run         func(context.Context, ...string) (string, error)
-	cellQuery   func(id string) (TerminalSize, error)
-	cellResize  func(id string, size TerminalSize) error
 	hostname    func() (string, error)
 	getenv      func(string) string
 	mu          sync.Mutex
@@ -46,8 +44,6 @@ func NewGhosttyBackend() *GhosttyBackend {
 		generations: make(map[string]string),
 	}
 	b.run = b.runAppleScript
-	b.cellQuery = b.ghosttyMainCell
-	b.cellResize = b.ghosttyMainResize
 	return b
 }
 
@@ -221,35 +217,6 @@ func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) 
 	call := append([]string{"main-layout"}, ids...)
 	if _, err := b.run(ctx, call...); err != nil {
 		return fmt.Errorf("realize owned ghostty main layout: %w", err)
-	}
-	return b.measureCreatedMainLayout(ids, mainSplitFirstRow(len(ids)))
-}
-
-// mainSplitFirstRow returns the number of seats in the first lower row.
-func mainSplitFirstRow(seats int) int {
-	if seats < 2 {
-		return 0
-	}
-	return seats / 2
-}
-
-func (b *GhosttyBackend) measureCreatedMainLayout(ids []string, firstRow int) error {
-	sizes := make([]TerminalSize, 0, len(ids))
-	for i, id := range ids {
-		size, err := b.cellQuery(id)
-		if err != nil {
-			return fmt.Errorf("measure terminal %d: %w", i, err)
-		}
-		sizes = append(sizes, size)
-	}
-	measured, err := measureMainSizes(sizes, firstRow)
-	if err != nil {
-		return err
-	}
-	if rows := measured.MainRowsForResize(); rows > 0 {
-		if err := resizeMainTop(ids[0], rows, b.cellResize); err != nil {
-			return fmt.Errorf("resize lead pane to half the window rows: %w", err)
-		}
 	}
 	return nil
 }

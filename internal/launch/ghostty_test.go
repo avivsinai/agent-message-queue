@@ -574,10 +574,6 @@ func TestGhosttyPlacementStaggersBetweenSplits(t *testing.T) {
 
 func TestGhosttyMainUsesDeclarationSplitTree(t *testing.T) {
 	backend, fake := newFakeGhosttyBackend(t)
-	backend.cellQuery = func(id string) (TerminalSize, error) {
-		return TerminalSize{Row: 24, Col: 80}, nil
-	}
-	backend.cellResize = func(id string, size TerminalSize) error { return nil }
 	plan := ghosttyTestPlan(t.TempDir(), "019c5a10-75d8-7eef-8db7-5ee77f703000")
 	for i := 2; i < 6; i++ {
 		plan.Agents = append(plan.Agents, AgentPlan{
