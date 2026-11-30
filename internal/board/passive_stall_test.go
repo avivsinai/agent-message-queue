@@ -23,10 +23,14 @@ func TestStallRuleIgnoresPassiveOnlyMail(t *testing.T) {
 		EligibleCount:                  0,
 		PassiveCount:                   3,
 		OldestEligibleUnreadAgeSeconds: 0,
-		// No wake, no recent presence, no work; mail is the only fact.
+		// Owned work keeps the seat on the Floor; no recent activity
+		// means the pre-fix stall rule fires on the union age.
 		PresenceStatus: "unknown",
+		LastSentAt:     now.Add(-4 * time.Hour),
+		LastReadAt:     now.Add(-4 * time.Hour),
 	}}
-	st := newStation(&m, a, false, observed, cfg, now)
+	// The seat owns a current card, so dormant / quiet folds do not apply.
+	st := newStation(&m, a, true, observed, cfg, now)
 	if st.State == StationStalled {
 		t.Fatalf("passive-only unread must not be Stalled: state=%s why=%q", st.State, st.StateWhy)
 	}
