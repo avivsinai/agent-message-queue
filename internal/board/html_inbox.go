@@ -226,8 +226,12 @@ func formatConfiguredDuration(raw string) string {
 	if err != nil || d != d.Truncate(time.Second) {
 		return raw
 	}
-	hours, minutes, seconds := int(d/time.Hour), int(d/time.Minute)%60, int(d/time.Second)%60
+	days := int(d / (24 * time.Hour))
+	hours, minutes, seconds := int(d/time.Hour)%24, int(d/time.Minute)%60, int(d/time.Second)%60
 	var words []string
+	if days > 0 {
+		words = append(words, strconv.Itoa(days)+" d")
+	}
 	if hours > 0 {
 		words = append(words, strconv.Itoa(hours)+" h")
 	}

@@ -75,10 +75,10 @@ func TestPageClarityLogic(t *testing.T) {
 		m.PublishedAt = now.Add(-2 * time.Hour)
 		m.Stale = false // The page derives the same old-publication fact the client timer uses.
 		html := renderClarityPage(t, m)
-		if !strings.Contains(html, `<p class="snapshot-stale is-stale current-only" role="alert">STALE: published 2 h ago`) || !strings.Contains(html, "published 2 h ago") {
+		if !strings.Contains(html, `<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`) || !strings.Contains(html, "published 2 h ago") {
 			t.Fatalf("one top stale statement missing: %s", html[before(html, `<p class="snapshot-stale`):before(html, `<p class="snapshot-stale`)+600])
 		}
-		if !strings.Contains(html, `station-stalled`) || !strings.Contains(html, `<span class="station-stale-age stale-only">as of 2 h ago</span>`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
+		if !strings.Contains(html, `station-stalled`) || !strings.Contains(html, `station-stale-age stale-only">as of `+m.PublishedAt.Local().Format("Jan 2, 15:04 MST")+`</span>`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
 			t.Fatal("alarming stale plate/count remained")
 		}
 		if !strings.Contains(html, "Problems are not known. See the staleness notice above.") || strings.Contains(html, "This view is") || strings.Contains(html, "board snapshot is 2 h old") {
@@ -105,7 +105,7 @@ func TestPageClarityLogic(t *testing.T) {
 	t.Run("InboxFormatsAgesAndKeepsExactDatetimes", func(t *testing.T) {
 		// Defect 8: relative page ages, exact machine-readable datetimes, and the configured obligation age in short form.
 		between := renderClarityPageBetween(t, 24*time.Hour*14, 2*time.Hour, time.Hour)
-		for _, want := range []string{"(336 h)", `datetime="2026-11-01T10:00:00Z">2 h ago`, `datetime="2026-11-01T11:00:00Z">1 h ago`} {
+		for _, want := range []string{"(14 d)", `datetime="2026-11-01T10:00:00Z">2 h ago`, `datetime="2026-11-01T11:00:00Z">1 h ago`} {
 			if !strings.Contains(between, want) {
 				t.Errorf("no %-28q in page", want)
 			}

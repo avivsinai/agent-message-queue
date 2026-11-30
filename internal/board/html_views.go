@@ -248,7 +248,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
 		}
-		ps.StaleAsOf = "as of " + age(now.Sub(m.PublishedAt)) + " ago"
+		ps.StaleAsOf = "as of " + m.PublishedAt.Local().Format("Jan 2, 15:04 MST")
 		ps.SharedN = st.HandleSessions
 		ps.ActivitySource = st.ActivitySource
 		ps.WakePresence = st.Wake.Live && st.ActivitySource == ""

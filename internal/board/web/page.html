@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"{{if .Live}} data-live{{end}}>
+<html lang="en"{{if .Live}} data-live{{end}}{{if .Stale}} class="is-stale-snapshot"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,15 +10,15 @@
 <link rel="icon" href="data:,">
 <style>{{.CSS}}</style>
 </head>
-<body class="{{if .Stale}}is-stale-snapshot{{end}}">
-<p class="snapshot-stale is-stale current-only" role="alert">{{.StaleText}}</p>
+<body>
+<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <div class="shell">
 <header class="mast">
   <div class="mast-id"><a class="brand" href="#view-flow">AMQ</a><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
-    <p class="mast-gen">Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="page-age"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
+    <p class="mast-gen">Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
   {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
@@ -158,11 +158,13 @@
 {{end}}
 {{with .Floor}}
 <section class="view view-floor" id="view-floor" data-view="floor" aria-labelledby="heading-floor">
-  <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description current-facts">{{.Summary}}</p><p class="view-description stale-facts">{{.StaleSummary}}</p>{{if not $.Stale}}{{if .Counts}}<p class="floor-counts current-only">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
+  <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description current-facts">{{.Summary}}</p><p class="view-description stale-facts">{{.StaleSummary}}</p>{{if and (not $.Stale) .Counts}}<p class="floor-counts current-only">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
-  {{if .Problems}}<ul class="floor-problems current-only">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}</li>{{end}}</ul>{{else if .ProblemsNote}}<p class="floor-problems-note current-only">{{.ProblemsNote}}</p>{{else}}<p class="floor-no-problems current-only">No problems.</p>{{end}}
-  <p class="floor-problems-note stale-only">Problems are not known. See the staleness notice above.</p>{{else}}
-  <p class="floor-problems-note">{{if .ProblemsNote}}{{.ProblemsNote}}{{else}}Problems are not known. See the staleness notice above.{{end}}</p>{{end}}
+  {{if .Problems}}<ul class="floor-problems current-only">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}</li>{{end}}</ul>
+  {{else if .ProblemsNote}}<p class="floor-problems-note">{{.ProblemsNote}}</p>
+  {{else}}<p class="floor-no-problems current-only">No problems.</p>
+  {{end}}
+  {{if not $.Stale}}<p class="floor-problems-note stale-only">Problems are not known. See the staleness notice above.</p>{{end}}
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
   <section class="floor-session" aria-labelledby="floor-{{.Name}}">
     <h2 class="floor-session-head" id="floor-{{.Name}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
@@ -175,7 +177,7 @@
         <span class="station-why">{{if .Why}}{{.Why}}{{end}}</span>
         <span class="station-facts">
           <span class="fact"><span class="fact-label">Now</span><span class="fact-value"><span class="clamp c-owner">{{.Now}}</span>{{if or .NowStage .Shared}}<span class="now-meta">{{.NowStage}}{{if .NowMore}} · {{.NowMore}}{{end}}{{if .Shared}}{{if .NowStage}} · {{end}}{{.Shared}}{{end}}</span>{{end}}</span></span>
-          {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span><span class="station-stale-age stale-only">{{.StaleAsOf}}</span>{{else if .Status}}<span class="fact"><span class="fact-label">Status</span><q class="fact-value clamp">{{.Status}}</q></span>{{end}}
+          {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span>{{else if .Status}}<span class="fact"><span class="fact-label">Status</span><q class="fact-value clamp">{{.Status}}</q></span>{{end}}
           {{if .LimitNote}}<span class="fact fact-limit"><span class="fact-label">Limit</span><span class="fact-value">{{.LimitNote}}</span></span>{{end}}
           {{if .May}}<span class="fact"><span class="fact-label">Prompt</span><span class="fact-value">{{.May}}</span></span>{{end}}
           <span class="fact"><span class="fact-label">Inbox</span><span class="fact-value">{{.Inbox}}</span></span>
