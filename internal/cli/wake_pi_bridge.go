@@ -980,6 +980,9 @@ func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string,
 	}
 	if parkedOffer {
 		cfg.piBridgeParkedAttempts[attemptID] = true
+		_ = writeWakeDiagnostic(cfg,
+			"amq wake: reminders for this unread mail stopped; offered the doorbell to the Pi bridge again\n",
+		)
 	} else {
 		delete(cfg.piBridgeParkedAttempts, attemptID)
 	}
