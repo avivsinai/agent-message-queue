@@ -132,12 +132,17 @@ fi
 
 # Named check: a real mode-600 config must pass (GNU `stat -c '%a'`, not a
 # BSD-first `stat -f` filesystem dump). PATH resolution: amq-bridge via PATH.
+# grok/claude is unpinned, so enqueue takes the HTTPS-spool fallback: the
+# one-per-run removal warning goes to stderr and stdout stays exactly the
+# spool path. A pinned peer would take the v3 exchange and print nothing.
 out=$(AMQ_BRIDGE_ENQUEUE_CONFIG="$config" PATH="$tmp_dir:$PATH" \
-  "$wrapper" --dest-alias grok/claude <<<"$(make_message)" 2>&1) && status=0 || status=$?
+  "$wrapper" --dest-alias grok/claude <<<"$(make_message)" 2>"$tmp_dir/enqueue.err") && status=0 || status=$?
 if [[ "$status" -ne 0 ]]; then
-  fail "mode-600 config: expected accept, got exit $status (output: $out)"
+  fail "mode-600 config: expected accept, got exit $status"
 fi
 [[ "$out" == "$spool_dir"/*.md ]] || fail "PATH resolution: unexpected output: $out"
+grep -Fq "amq-bridge enqueue leaves in the next release" "$tmp_dir/enqueue.err" \
+  || fail "PATH resolution: expected the unpinned-enqueue removal warning on stderr: $(cat "$tmp_dir/enqueue.err")"
 [[ -f "$out" ]] || fail "PATH resolution: spool file missing: $out"
 grep -Fq "$body_marker" "$out" || fail "PATH resolution: spool file missing body"
 printf 'ok: mode-600 config accepted\n'
@@ -152,7 +157,8 @@ cp "$wrapper" "$sibling_dir/amq-bridge-bot-enqueue.sh"
 cp "$amq_bridge_bin" "$sibling_dir/amq-bridge"
 chmod +x "$sibling_dir/amq-bridge-bot-enqueue.sh" "$sibling_dir/amq-bridge"
 out=$(AMQ_BRIDGE_ENQUEUE_CONFIG="$config" PATH="/usr/bin:/bin" \
-  "$sibling_dir/amq-bridge-bot-enqueue.sh" --dest-alias grok/claude <<<"$(make_message)")
+  "$sibling_dir/amq-bridge-bot-enqueue.sh" --dest-alias grok/claude \
+  2>/dev/null <<<"$(make_message)")
 [[ -f "$out" ]] || fail "sibling resolution: spool file missing: $out"
 
 # AM_ROOT (and the rest of AM_* session env) must not override the config root.
@@ -160,7 +166,7 @@ other_root="$tmp_dir/am-root-decoy"
 mkdir -p "$other_root"
 out=$(AMQ_BRIDGE_ENQUEUE_CONFIG="$config" PATH="$tmp_dir:$PATH" \
   AM_ROOT="$other_root" AM_ME=someone-else AM_BASE_ROOT="$other_root" \
-  "$wrapper" --dest-alias grok/claude <<<"$(make_message)")
+  "$wrapper" --dest-alias grok/claude 2>/dev/null <<<"$(make_message)")
 [[ "$out" == "$spool_dir"/*.md ]] || fail "AM_ROOT override: message landed outside the configured root: $out"
 if [[ -d "$other_root/bridge" ]]; then
   fail "AM_ROOT override: wrapper wrote into AM_ROOT instead of the config root"
