@@ -148,7 +148,7 @@ func runSync(args []string) int {
 	bc, err := readBoardRoute(ctx, env, *session)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	store, env, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
