@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
-	"time"
-
 	"syscall"
+	"time"
 )
+
+func validateAcquirePlatform() error { return nil }
 
 func configureAcquireProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -22,46 +24,94 @@ func stopAcquireProcess(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return os.ErrProcessDone
 	}
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
-		return os.ErrProcessDone
-	} else if err != nil {
-		// macOS returns EPERM for a group containing only an already-exited
-		// owner. Wait + verifyAcquireStopped distinguishes it from a live
-		// group whose cleanup was actually refused.
-		return err
+	ctx, cancel := boundedAgyCleanupContext()
+	defer cancel()
+	for {
+		// The unreaped leader keeps this group identifier owned throughout
+		// stopping. Signal zero proves membership before ownership ensures
+		// this signal stays confined to that same owner's live processes.
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
+			return err
+		}
+		members, probeErr := inspectOwnedAcquireGroup(ctx, cmd.Process.Pid)
+		if probeErr != nil {
+			return probeErr
+		}
+		live := false
+		for _, member := range members {
+			if member.uid != os.Getuid() {
+				return fmt.Errorf("agy group %d has a different-owner member; refusing another group signal", cmd.Process.Pid)
+			}
+			if !strings.HasPrefix(member.state, "Z") && !strings.Contains(member.state, "E") {
+				live = true
+			}
+		}
+		if !live {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("stop owned agy group: %w", ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	return nil
+}
+
+type acquireMember struct {
+	uid   int
+	state string
+}
+
+func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, error) {
+	probe := exec.CommandContext(ctx, "ps", "-x", "-o", "uid=,pgid=,state=", "-g", fmt.Sprint(group))
+	probe.WaitDelay = 100 * time.Millisecond
+	var stderr strings.Builder
+	probe.Stderr = &stderr
+	out, err := probe.Output()
+	if err != nil {
+		failure := new(exec.ExitError)
+		emptySelection := errors.As(err, &failure) && failure.ExitCode() == 1 && len(out) == 0 && stderr.Len() == 0
+		if !emptySelection {
+			return nil, fmt.Errorf("owned agy group inspection: %w", errors.Join(err, errors.New(strings.TrimSpace(stderr.String()))))
+		}
+	}
+	var members []acquireMember
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			return nil, fmt.Errorf("parse incomplete agy group inspection row")
+		}
+		if fields[1] != fmt.Sprint(group) {
+			return nil, fmt.Errorf("agy group probe returned an incorrect group")
+		}
+		uid, parseErr := strconv.Atoi(fields[0])
+		if parseErr != nil || fields[2] == "" {
+			return nil, fmt.Errorf("parse agy group state")
+		}
+		members = append(members, acquireMember{uid: uid, state: fields[2]})
+	}
+	return members, nil
 }
 
 func verifyAcquireStopped(ctx context.Context, cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return fmt.Errorf("agy identity acquisition has no owned process")
 	}
-	// Pure verification: the owner stopped this group once before Wait. Never
-	// send another signal here. The group's identity is fixed at Start.
-	err := syscall.Kill(-cmd.Process.Pid, 0)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	if err != nil && !errors.Is(err, syscall.EPERM) {
-		return err
-	}
-	probe := exec.CommandContext(ctx, "ps", "-x", "-o", "pgid=,state=", "-g", fmt.Sprint(cmd.Process.Pid))
-	probe.WaitDelay = 100 * time.Millisecond
-	output, err := probe.Output()
-	if err != nil && (len(output) != 0 || ctx.Err() != nil) {
-		return fmt.Errorf("inspect bounded agy group after completed Wait: %w", err)
-	}
-	for _, line := range strings.Split(string(output), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || fields[0] != fmt.Sprint(cmd.Process.Pid) {
-			continue
+	for {
+		err := syscall.Kill(-cmd.Process.Pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
 		}
-		if !strings.HasPrefix(fields[1], "Z") && !strings.Contains(fields[1], "E") {
-			return fmt.Errorf("agy owned process group %d has a live member after Wait (state %s)", cmd.Process.Pid, fields[1])
+		if err != nil && !errors.Is(err, syscall.EPERM) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("read-only agy post-Wait proof: %w", ctx.Err())
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	return nil
 }
 
 func isRequestedAgyStop(state *os.ProcessState) bool {

@@ -4,21 +4,26 @@ package agyidentity
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 )
 
-func configureAcquireProcess(*exec.Cmd) {}
+func validateAcquirePlatform() error {
+	return fmt.Errorf("agy interactive identity acquisition is unsupported on Windows")
+}
 
+func configureAcquireProcess(cmd *exec.Cmd) {}
+
+// Windows lacks the established owned-group stop primitive used above. Refuse
+// at the acquisition boundary rather than pretend direct-PID termination is
+// an owned-tree lifetime proof. Capability probing exposes this refusal.
 func stopAcquireProcess(cmd *exec.Cmd) error {
-	if cmd.Process == nil {
-		return os.ErrProcessDone
-	}
-	return cmd.Process.Kill()
+	return fmt.Errorf("agy interactive identity acquisition is available only on Unix process-group hosts")
 }
 
-func verifyAcquireStopped(context.Context, *exec.Cmd) error { return nil }
-
-func isRequestedAgyStop(state *os.ProcessState) bool {
-	return state != nil && !state.Success()
+func verifyAcquireStopped(_ context.Context, cmd *exec.Cmd) error {
+	return fmt.Errorf("agy interactive identity acquisition is unsupported on Windows")
 }
+
+func isRequestedAgyStop(state *os.ProcessState) bool { return false }

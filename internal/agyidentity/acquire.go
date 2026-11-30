@@ -18,6 +18,9 @@ var StopDelay = 5 * time.Second
 // provider identity. An os.Pipe, rather than StdoutPipe, allows Wait to run
 // without closing buffered output before the stream decoder observes it.
 func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
+	if err := validateAcquirePlatform(); err != nil {
+		return Event{}, err
+	}
 	cmd := exec.Command(executable, StreamArgs()...)
 	cmd.Dir = cwd
 	cmd.Stderr = io.Discard
@@ -33,14 +36,6 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 		return Event{}, err
 	}
 	_ = writer.Close()
-	waitDone := make(chan processWait, 1)
-	go func() {
-		state, err := cmd.Process.Wait()
-		if err == nil && state != nil && !state.Success() {
-			err = &exec.ExitError{ProcessState: state}
-		}
-		waitDone <- processWait{state: state, err: err}
-	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
 	defer stopScanner()
 	stream := Read(streamCtx, stdout, false, nil)
@@ -56,44 +51,35 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	case <-ctx.Done():
 		// cancellation uses the same single-stop path below.
 	}
-	// Initial provider output can arrive before a rapid natural exit or
-	// before a long-lived session. Host-like grace sees natural exit first;
-	// no pending startup clock is accidentally used here.
-	var early *processWait
-	if read != nil && ctx.Err() == nil {
-		timer := time.NewTimer(500 * time.Millisecond)
-		select {
-		case w := <-waitDone:
-			early = &w
-		case <-timer.C:
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-	} else {
-		// Explicit stop and no model turn on cancellation.
-		_ = stdout.Close()
-	}
+	// Stop while the initialized owned-group identity is still held. This is
+	// the sole positive-stop authority: a later read-only probe cannot kill.
 	stopErr := stopAcquireProcess(cmd)
-	wait := waitAfterOptionalEarlyExit(waitDone, early)
+	waitDone := make(chan processWait, 1)
+	go func() {
+		state, err := cmd.Process.Wait()
+		if err == nil && state != nil && !state.Success() {
+			err = &exec.ExitError{ProcessState: state}
+		}
+		waitDone <- processWait{state: state, err: err}
+	}()
 	_ = stdout.Close()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Event{}, errors.Join(ctxErr, stopErr, wait.err)
-	}
+	wait := waitForStopped(waitDone)
+
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
 	}
 	// Only the one controller-requested SIGKILL defeats provider status.
-	if wait.state == nil || (!wait.state.Success() && (stopErr != nil || !isRequestedAgyStop(wait.state))) {
-		return Event{}, fmt.Errorf("provider agy identity acquisition exited: %w", wait.err)
+	if wait.state == nil || (!wait.state.Success() && !isRequestedAgyStop(wait.state)) {
+		return Event{}, fmt.Errorf("provider agy identity acquisition exited: %w", errors.Join(wait.err, stopErr))
 	}
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
-	if err := verifyAcquireStopped(inspectCtx, cmd); err != nil {
-		return Event{}, errors.Join(stopErr, wait.err, err)
+	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Event{}, errors.Join(ctxErr, stopErr, wait.err, inspectErr)
+	}
+	if stopErr != nil || inspectErr != nil {
+		return Event{}, errors.Join(stopErr, inspectErr)
 	}
 	if read == nil || read.err != nil {
 		return Event{}, errors.New("agy exited before its init event")
@@ -101,20 +87,13 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	return read.event, nil
 }
 
-func waitAfterOptionalEarlyExit(channel <-chan processWait, early *processWait) waitOutcome {
-	if early != nil {
-		return waitOutcome{completed: true, state: early.state, err: early.err}
-	}
-	return waitForStopped(channel)
+type processWait struct {
+	state *os.ProcessState
+	err   error
 }
 
 type readOutcome struct {
 	event Event
-	err   error
-}
-
-type processWait struct {
-	state *os.ProcessState
 	err   error
 }
 
