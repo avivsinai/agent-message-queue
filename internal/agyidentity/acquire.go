@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -15,27 +16,52 @@ import (
 var StopDelay = 5 * time.Second
 
 // Acquire starts an isolated headless child and reads only its initial
-// provider identity. An os.Pipe, rather than StdoutPipe, allows Wait to run
+// provider identity. stderrOutput is supplied only by the managed terminal
+// wrapper; recovery/ACP passes nil. Diagnostics never enter evidence values.
+// An os.Pipe, rather than StdoutPipe, allows Wait to run
 // without closing buffered output before the stream decoder observes it.
-func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
+func Acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer) (Event, error) {
+	return acquire(ctx, executable, cwd, stderrOutput)
+}
+
+func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer) (event Event, returnErr error) {
 	if err := validateAcquirePlatform(); err != nil {
 		return Event{}, err
 	}
 	cmd := exec.Command(executable, StreamArgs()...)
 	cmd.Dir = cwd
-	cmd.Stderr = io.Discard
 	configureAcquireProcess(cmd)
 	stdout, writer, err := os.Pipe()
 	if err != nil {
 		return Event{}, err
 	}
-	defer func() { _ = stdout.Close() }()
-	cmd.Stdout = writer
+	// Wait closes parents after reaping; a lost-style descendant may keep
+	// the inherited descriptors open after its provider has completed.
+	var stdoutOnce, stderrOnce sync.Once
+	closeStdout := func() { stdoutOnce.Do(func() { _ = stdout.Close() }) }
+	defer closeStdout()
+	stderr, stderrWriter, errStderr := os.Pipe()
+	if errStderr != nil {
+		_ = writer.Close()
+		return Event{}, errStderr
+	}
+	closeStderr := func() { stderrOnce.Do(func() { _ = stderr.Close() }) }
+	defer closeStderr()
+	cmd.Stdout, cmd.Stderr = writer, stderrWriter
 	if err := cmd.Start(); err != nil {
 		_ = writer.Close()
+		_ = stderrWriter.Close()
 		return Event{}, err
 	}
 	_ = writer.Close()
+	_ = stderrWriter.Close()
+	stderrDone := make(chan string, 1)
+	go func() { stderrDone <- readProviderStderr(stderr) }()
+	defer func() {
+		if returnErr != nil {
+			writeProviderStderr(stderrOutput, <-stderrDone)
+		}
+	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
 	defer stopScanner()
 	stream := Read(streamCtx, stdout, false, nil)
@@ -49,7 +75,8 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	case result := <-readDone:
 		read = &result
 	case <-ctx.Done():
-		// cancellation uses the same single-stop path below.
+		// The caller-bound wait is the only applicable timeout; a later
+		// cleanup deadline cannot erase already-reported provider init.
 	}
 	// Stop while the initialized owned-group identity is still held. This is
 	// the sole positive-stop authority: a later read-only probe cannot kill.
@@ -62,8 +89,9 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 		}
 		waitDone <- processWait{state: state, err: err}
 	}()
-	_ = stdout.Close()
 	wait := waitForStopped(waitDone)
+	closeStdout()
+	closeStderr()
 
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
@@ -77,8 +105,15 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Event{}, errors.Join(ctxErr, stopErr, wait.err, inspectErr)
+	if ctxErr := ctx.Err(); ctxErr != nil && read == nil {
+		var cleanupErr error
+		if stopErr != nil {
+			cleanupErr = acquisitionCleanupError{error: stopErr}
+		}
+		if inspectErr != nil {
+			cleanupErr = errors.Join(cleanupErr, acquisitionCleanupError{error: inspectErr})
+		}
+		return Event{}, errors.Join(ctxErr, cleanupErr, wait.err, inspectErr, stopErr)
 	}
 	if stopErr != nil || inspectErr != nil {
 		return Event{}, errors.Join(stopErr, inspectErr)

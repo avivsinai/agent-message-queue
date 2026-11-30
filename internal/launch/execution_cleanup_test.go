@@ -28,7 +28,7 @@ func TestAcquiredExecutionCleanupAllowsAReplacementGeneration(t *testing.T) {
 					return replaced
 				}
 				return nil
-			})
+			}, nil)
 			if !errors.Is(err, replaced) {
 				t.Fatal(err)
 			}

@@ -71,7 +71,7 @@ func runLaunchExec(args []string) error {
 			return codexlaunch.RecordIdentity(root, acquired, environment)
 		}
 	}
-	prepared, err := launch.PrepareExecution(root, *handleFlag, *nonceFlag, envelope)
+	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {
 		return ActionRequiredError("refusing managed launch execution: %v", err)
 	}
