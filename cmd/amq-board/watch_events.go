@@ -92,9 +92,10 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 	if err := addRoot(state.BaseRoot, ""); err != nil {
 		return answer, err
 	}
-	if sessions, err := filepath.EvalSymlinks(filepath.Join(state.BaseRoot, "sessions")); err == nil {
-		addExact(sessions)
-	}
+	// Session membership is a child of the base queue. Watching the parent
+	// discovers a newly named session before its first mail arrives.
+	addExact(canonical)
+
 	for _, result := range state.Input.Results {
 		if result.Name != "amq" {
 			continue
@@ -104,7 +105,7 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				if fsq.ValidateHandle(session.Name) != nil {
 					return answer, errors.New("publication has an invalid watch session")
 				}
-				expected := filepath.Join(state.BaseRoot, "sessions", session.Name)
+				expected := filepath.Join(state.BaseRoot, session.Name)
 				if filepath.Clean(session.Path) != expected {
 					return answer, fmt.Errorf("watch session %s has a non-canonical path", session.Name)
 				}
@@ -122,7 +123,7 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				if fsq.ValidateHandle(seat.Session) != nil {
 					return answer, errors.New("publication has an invalid roster session")
 				}
-				sessionRoot = filepath.Join(state.BaseRoot, "sessions", seat.Session)
+				sessionRoot = filepath.Join(state.BaseRoot, seat.Session)
 				if result.Result.AMQ == nil {
 					return answer, errors.New("roster names a session without AMQ context")
 				}
@@ -260,7 +261,7 @@ func (s *eventScheduler) failCause(cause string) {
 }
 
 func (s *eventScheduler) membership(path string) bool {
-	return filepath.Base(path) == "agents" || filepath.Base(path) == "sessions"
+	return filepath.Clean(path) == filepath.Clean(s.run.held.BaseRoot) || filepath.Base(path) == "agents"
 }
 
 func (s *eventScheduler) closeWatch() {

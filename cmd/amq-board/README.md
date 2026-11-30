@@ -513,7 +513,8 @@ poll reads a source or retries a failed provider.
 worker acquires sources serially, combines ordinary bursts with five-second
 debounce, and spaces event-driven passes at least 60 seconds apart.
 New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
-publication directory is inspected by its parent watch. Overflow or a lost
+publication directory is inspected by its parent watch. A queue with no sessions
+is not watched (tracked in bead `je0a`). Overflow or a lost
 watch is logged and uses a sixty-second convergence fallback; it is never
 treated as proof that nothing changed. A slow complete acquisition runs after
 ten quiet minutes. With notifications enabled, minute-timer floor checks

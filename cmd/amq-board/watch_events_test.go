@@ -47,13 +47,13 @@ func TestWatchDirectoriesFlatTracksAndNewSeats(t *testing.T) {
 	}
 	makeMailbox(base, "lead")
 	makeMailbox(base, "quiet-seat")
-	if err := os.MkdirAll(filepath.Join(base, "sessions", "work"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(base, "work"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	makeMailbox(filepath.Join(base, "sessions", "work"), "worker")
+	makeMailbox(filepath.Join(base, "work"), "worker")
 	state := board.Snapshot{BaseRoot: base, Input: board.Input{Results: []board.NamedResult{{
 		Name: "amq", Result: board.Result{
-			AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Name: "work", Path: filepath.Join(base, "sessions", "work")}}},
+			AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Name: "work", Path: filepath.Join(base, "work")}}},
 			Roster: []board.RosterEntry{{Handle: "lead", ValidHandle: true}, {Session: "work", Handle: "worker", ValidHandle: true}},
 		},
 	}}}}
@@ -62,7 +62,7 @@ func TestWatchDirectoriesFlatTracksAndNewSeats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(base, "agents"), filepath.Join(base, "agents", "lead", "inbox", "cur"), filepath.Join(base, "agents", "quiet-seat", "inbox", "new"), filepath.Join(base, "sessions", "work", "agents", "worker", "outbox", "sent"), "/store/" + refreshRequestDir} {
+	for _, path := range []string{filepath.Join(base, "agents"), filepath.Join(base, "agents", "lead", "inbox", "cur"), filepath.Join(base, "agents", "quiet-seat", "inbox", "new"), filepath.Join(base, "work", "agents", "worker", "outbox", "sent"), "/store/" + refreshRequestDir} {
 		if !slices.Contains(dirs.Paths, path) {
 			t.Fatalf("missing watch path %s: %v", path, dirs.Paths)
 		}
@@ -78,7 +78,7 @@ func TestWatchDirectoriesRefusesUnknownAndDetachedMailboxes(t *testing.T) {
 	// path a watched mailbox. This is a rejected invalid roster, not a hidden
 	// fallback to the evidence tree.
 	state := board.Snapshot{BaseRoot: base, Input: board.Input{Results: []board.NamedResult{{
-		Name: "amq", Result: board.Result{AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "external", Path: filepath.Join(base, "external")}}}, Roster: []board.RosterEntry{{Handle: "x", ValidHandle: true}, {Session: "external", Handle: "x", ValidHandle: true}}},
+		Name: "amq", Result: board.Result{AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "external", Path: filepath.Join(base, "..", "external")}}}, Roster: []board.RosterEntry{{Handle: "x", ValidHandle: true}, {Session: "external", Handle: "x", ValidHandle: true}}},
 	}}}}
 	if _, err := WatchDirectories(state, boardContext{BaseRoot: base, Root: base}, "/store"); err == nil || !strings.Contains(err.Error(), "non-canonical") {
 		t.Fatalf("outside root accepted: %v", err)
