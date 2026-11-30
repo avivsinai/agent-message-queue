@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -90,8 +89,8 @@ func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
 // fixtureJSONFragment returns the contents of a JSON string, without its
 // surrounding quotes, so substitution is safe inside any fixture string.
 func fixtureJSONFragment(value string) []byte {
-	quoted := strconv.QuoteToASCII(value)
-	return []byte(quoted[1 : len(quoted)-1])
+	quoted, _ := json.Marshal(value)
+	return quoted[1 : len(quoted)-1]
 }
 
 // Codex served-snapshot review of 19d6def4: accepting missing required maps
