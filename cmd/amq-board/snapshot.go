@@ -145,6 +145,11 @@ func runSync(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	env := newEnv(dir, execRunner{})
+	bc, err := readBoardRoute(ctx, env, *session)
+	if err != nil {
+		_, _ = fmt.Fprintln(log, err)
+		return exitGeneral
+	}
 	store, env, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
@@ -164,11 +169,6 @@ func runSync(args []string) int {
 	store.ProjectID = initial.ProjectID
 	// Reuse the view's last-good configuration rule, without running a view.
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
-	bc, err := readBoardContext(ctx, env)
-	if err != nil {
-		_, _ = fmt.Fprintln(log, err)
-		return exitGeneral
-	}
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
