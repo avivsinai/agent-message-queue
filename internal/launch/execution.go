@@ -778,19 +778,22 @@ type prepareExecutionHook func(string) error
 // acknowledgement under the exact launch nonce and handle lock. It cannot
 // receive operator-only provider terminal diagnostics.
 func PrepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope) (ticket ExecutionTicket, returnErr error) {
-	return prepareExecution(root, handle, nonce, envelope, systemPreSpawnIdentityAcquirer{}, nil, nil)
+	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, nil)
 }
 
 // PrepareExecutionOnTerminal passes the real terminal output through only
 // agy's failed acquisition path. Diagnostics never enter launch values.
 func PrepareExecutionOnTerminal(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
-	var acquirer preSpawnIdentityAcquirer = systemPreSpawnIdentityAcquirer{}
+	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, terminalStderr)
+}
+
+func executionIdentityAcquirer(envelope ExecutionEnvelope) preSpawnIdentityAcquirer {
 	if envelope.AcquireIdentity != nil {
-		acquirer = identityAcquireFunc(func(ticket ExecutionTicket, _ io.Writer) (CaptureEvidence, error) {
+		return identityAcquireFunc(func(ticket ExecutionTicket, _ io.Writer) (CaptureEvidence, error) {
 			return envelope.AcquireIdentity(ticket)
 		})
 	}
-	return prepareExecution(root, handle, nonce, envelope, acquirer, nil, terminalStderr)
+	return systemPreSpawnIdentityAcquirer{}
 }
 
 func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
