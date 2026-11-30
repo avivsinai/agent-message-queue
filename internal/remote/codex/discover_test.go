@@ -34,11 +34,15 @@ func TestDiscoverListsLoadedThreads(t *testing.T) {
 // thread/loaded/list with one thread. It returns the socket path.
 func fakeLoadedDaemon(t *testing.T, sub string) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "amqcxd")
+	root, err := os.MkdirTemp("", "amqcxd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// root is captured by the cleanup: the sub reassignment below must not
+	// narrow what RemoveAll deletes, or the parent (holding control.sock
+	// callers may have placed) leaks on every green run.
+	dir := root
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	if sub != "" {
 		dir = filepath.Join(dir, sub)
 		if err := os.Mkdir(dir, 0o700); err != nil {

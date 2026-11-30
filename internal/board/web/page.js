@@ -16,7 +16,13 @@
   var saved = {};
   try { saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}"); } catch (e) { /* storage is optional */ }
   var current;
-  var allNext = saved.allNext === true;
+  var keyboardNav = false;
+  document.addEventListener("keydown", function (event) {
+    if ((event.key === "Enter" || event.key === " ") && event.target && event.target.closest && event.target.closest("a")) {
+      keyboardNav = true;
+    }
+  }, true);
+  document.addEventListener("pointerdown", function () { keyboardNav = false; }, true);
 
   function say(text) { if (announce) { announce.textContent = text; } }
   function save() {
@@ -28,7 +34,7 @@
     var focused = document.activeElement;
     var open = Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).map(function (node) { return node.id; });
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
-    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, allNext:allNext, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
   }
   var olderToggle = document.getElementById("include-older");
   var olderGroup = document.querySelector(".request-older-group");
@@ -44,7 +50,7 @@
       }).join(" ").toLowerCase();
       var match = !query || text.indexOf(query) !== -1;
       matched += match ? 1 : 0;
-      row.hidden = !match || view.dataset.view === "next" && !query && !allNext && matched > 5;
+      row.hidden = !match;
     });
     Array.prototype.slice.call(view.querySelectorAll(".request-group")).forEach(function (group) {
       if (group === olderGroup && !query) { group.hidden = !(olderToggle && olderToggle.checked); return; }
@@ -60,11 +66,6 @@
     if (note) { note.hidden = !query || matched !== 0; }
     var list = view.querySelector(".work-list");
     if (list) { list.hidden = !!query && matched === 0; }
-    var showAll = view.querySelector(".show-all");
-    if (showAll) {
-      showAll.hidden = !!query || allNext || rows.length <= 5;
-      showAll.textContent = "Show all " + rows.length + " known next actions";
-    }
   }
   // A fragment names a view (#view-inbox) or a record inside one, such as
   // an Inbox item a Needs you tile links to; a record opens its view.
@@ -96,13 +97,27 @@
     // the view is shown and again on the next turn for the retries.
     window.scrollTo(0, 0);
     if (target) {
+      keyboardNav = false;
       if (target.matches(".card-sheet")) { target.open = true; }
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});
     } else if (focus) {
+      var fromKeyboard = keyboardNav;
+      keyboardNav = false;
       var heading = chosen.querySelector("h1");
-      if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+      if (heading) {
+        heading.tabIndex = -1;
+        if (fromKeyboard) {
+          heading.removeAttribute("data-programmatic-focus");
+        } else {
+          heading.setAttribute("data-programmatic-focus", "");
+          heading.addEventListener("blur", function () { heading.removeAttribute("data-programmatic-focus"); }, {once:true});
+        }
+        heading.focus({preventScroll:true});
+      }
+    } else {
+      keyboardNav = false;
     }
     // The browser's deferred fragment scroll can land after the call above
     // (it retries while the document is young); one more turn puts the
@@ -120,8 +135,6 @@
     }
     var clear = view.querySelector(".clear-search");
     if (clear) { clear.addEventListener("click", function () { input.value = ""; filter(view); input.focus(); save(); }); }
-    var more = view.querySelector(".show-all");
-    if (more) { more.addEventListener("click", function () { allNext = true; filter(view); save(); }); }
   });
   (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
   if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
@@ -138,6 +151,7 @@
     event.preventDefault();
     var id = link.getAttribute("href").slice(1);
     if (window.location.hash !== "#" + id) { history.pushState(null, "", "#" + id); }
+    if (event.detail === 0) { keyboardNav = true; }
     selectView(true);
   });
   window.addEventListener("popstate", function () { selectView(true); });
@@ -462,7 +476,7 @@
   }
   refresh.addEventListener("click", function () {
     if (pending) { applyUpdate(); return; }
-    refresh.disabled = true; state.classList.remove("is-error"); state.textContent = "Checking for updates…";
+    refresh.disabled = true; refresh.setAttribute("aria-busy", "true"); state.classList.remove("is-error"); state.textContent = "Checking for updates…";
     fetch("refresh", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("refresh failed"); }
       return response.json();
@@ -471,7 +485,7 @@
       return check();
     }).catch(function () {
       state.classList.add("is-error"); state.textContent = "Refresh failed. Showing the existing snapshot.";
-    }).finally(function () { refresh.disabled = false; });
+    }).finally(function () { refresh.disabled = false; refresh.removeAttribute("aria-busy"); });
   });
   window.setInterval(check, 15000);
 })();

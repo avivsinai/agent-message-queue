@@ -1,8 +1,10 @@
 package board
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -297,5 +299,42 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 		}
 		problems = append(problems, problem)
 	}
+	slices.SortStableFunc(problems, func(a, b Problem) int {
+		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
+	})
 	return problems, nil
+}
+
+// problemSeverity ranks problem kinds from most severe to least severe so
+// amq-board check, the text view, and the Floor's capped HTML list share one
+// ordering rule.
+func problemSeverity(k ProblemKind) int {
+	switch k {
+	case ProblemDoorWithoutGo:
+		return 1
+	case ProblemBoardStale:
+		return 2
+	case ProblemSourceFailed:
+		return 3
+	case ProblemSeatWaitsOnDialog:
+		return 4
+	case ProblemSeatAtLimit:
+		return 5
+	case ProblemAccountNearCap:
+		return 6
+	case ProblemSeatStalled:
+		return 7
+	case ProblemDecisionWithoutOptions:
+		return 8
+	case ProblemNotWorked:
+		return 9
+	case ProblemReadyNotBegun:
+		return 10
+	case ProblemReplyOverdue:
+		return 11
+	case ProblemNewsOverdue:
+		return 12
+	default:
+		return 13
+	}
 }

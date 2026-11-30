@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -148,17 +149,29 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 	return s
 }
 
+const (
+	// floorProblemLimit caps visible problem rows on the HTML Floor view;
+	// remaining rows sit in one closed disclosure, while text and check stay uncapped.
+	floorProblemLimit    = 5
+	floorSetupNoteDOMID  = "floor-not-measured-note"
+	usageHomesConfigBase = "usage.homes."
+)
+
 type pageFloor struct {
 	StaleSummary string
 	Counts       []pageCount
 	Summary      string
 	Dormant      string
 	Problems     []pageProblem
+	MoreProblems []pageProblem
 	// ProblemsNote carries the not-known line when the problems cannot be
 	// read off this model (a stale snapshot, a refused check); empty when
 	// the rows above are the whole truth.
 	ProblemsNote string
-	Coverage     pageGaps
+	// SetupNote states the usage.homes setup paragraph once above the plates
+	// when any Not measured seat lacks a session in the folders the board reads.
+	SetupNote string
+	Coverage  pageGaps
 	// Unreachable is one sentence per requester project the board cannot
 	// answer, above the state rules like the other coverage notes.
 	Unreachable []string
@@ -175,7 +188,7 @@ type pageFloor struct {
 type pageCount struct{ State, Glyph, Text string }
 
 type pageProblem struct {
-	Kind, KindLabel, Text, SeatID string
+	Kind, KindLabel, Text, SeatID, Detail string
 }
 
 type pageFloorSession struct {
@@ -185,6 +198,9 @@ type pageFloorSession struct {
 
 type pageStation struct {
 	ID, Key, State, Word, Glyph, Why string
+	// SetupNoteID links a Not measured plate face to the single Floor setup note
+	// while Why keeps the full reason inside its side sheet.
+	SetupNoteID string
 	// StaleAsOf qualifies last-known plate facts with the publication age.
 	// It is never a claim that the seat is currently in this state.
 	StaleAsOf                                       string
@@ -198,6 +214,99 @@ type pageStation struct {
 	Work                                            []string
 	SharedN                                         int
 	Action                                          *Action
+}
+
+func sourceDisplayName(name string) string {
+	switch name {
+	case "github":
+		return "GitHub"
+	case "amq":
+		return "AMQ"
+	case "beads":
+		return "Beads"
+	case "claude-tasks":
+		return "Claude tasks"
+	case "codex-goals":
+		return "Codex goals"
+	case "usage":
+		return "Usage"
+	default:
+		cleaned := clean(name)
+		if cleaned == "" {
+			return "Source"
+		}
+		return sentenceCase(cleaned)
+	}
+}
+
+func buildFloorProblem(m Model, p Problem, now time.Time) pageProblem {
+	row := pageProblem{
+		Kind:      string(p.Kind),
+		KindLabel: problemLabel(p.Kind),
+		Text:      clean(p.Text),
+		SeatID:    seatPlateID(m, p),
+	}
+	if p.Kind != ProblemSourceFailed {
+		return row
+	}
+	var src SourceView
+	found := false
+	for _, s := range m.Sources {
+		if s.Name == p.Source {
+			src = s
+			found = true
+			break
+		}
+	}
+	row.Text = sourceDisplayName(p.Source) + " could not be read"
+	if found && !src.ObservedAt.IsZero() {
+		row.Text += ", " + age(now.Sub(src.ObservedAt)) + " ago"
+	}
+	detail := clean(p.Text)
+	if found {
+		if gap := clean(sourceGap(src).Gap); gap != "" {
+			detail = gap
+		}
+		if !src.ObservedAt.IsZero() {
+			detail = "Checked " + src.ObservedAt.UTC().Format(time.RFC3339) + ": " + detail
+		}
+	}
+	row.Detail = detail
+	return row
+}
+
+// notMeasuredSetupKey extracts the usage.homes.<provider> key from a
+// Not measured seat's folder-setup reason, or "" for other reasons.
+func notMeasuredSetupKey(st Station) string {
+	if st.State != StationNotMeasured {
+		return ""
+	}
+	_, rest, ok := strings.Cut(st.StateWhy, usageHomesConfigBase)
+	if !ok {
+		return ""
+	}
+	provider, _, _ := strings.Cut(rest, " ")
+	provider = strings.TrimRight(provider, ".,;:")
+	if provider == "" {
+		return ""
+	}
+	return usageHomesConfigBase + provider
+}
+
+func notMeasuredSetupNote(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	var joined string
+	switch len(keys) {
+	case 1:
+		joined = keys[0]
+	case 2:
+		joined = keys[0] + " or " + keys[1]
+	default:
+		joined = strings.Join(keys[:len(keys)-1], ", ") + ", or " + keys[len(keys)-1]
+	}
+	return "Not measured seats: no session was found in the folders the board reads. If a harness keeps sessions in another folder, add that folder under " + joined + " in the user board file."
 }
 
 // buildFloorPage renders the Floor: one plate per station under its
@@ -226,12 +335,16 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for _, u := range m.UnreachableRequesters {
 		f.Unreachable = append(f.Unreachable, unreachableRequesterSentence(u))
 	}
-	for _, p := range floorProblems(m, now, &f.ProblemsNote) {
-		f.Problems = append(f.Problems, pageProblem{
-			Kind: string(p.Kind), KindLabel: problemLabel(p.Kind), Text: clean(p.Text),
-			SeatID: seatPlateID(m, p),
-		})
+	allProblems := floorProblems(m, now, &f.ProblemsNote)
+	for i, p := range allProblems {
+		row := buildFloorProblem(m, p, now)
+		if i < floorProblemLimit {
+			f.Problems = append(f.Problems, row)
+		} else {
+			f.MoreProblems = append(f.MoreProblems, row)
+		}
 	}
+	var setupKeys []string
 	cards := m.FlowCards()
 	for _, st := range m.Stations {
 		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(st.Session) {
@@ -247,6 +360,12 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
+		}
+		if setupKey := notMeasuredSetupKey(st); setupKey != "" {
+			if !slices.Contains(setupKeys, setupKey) {
+				setupKeys = append(setupKeys, setupKey)
+			}
+			ps.SetupNoteID = floorSetupNoteDOMID
 		}
 		ps.StaleAsOf = "as of " + m.PublishedAt.Local().Format("Jan 2, 15:04 MST")
 		ps.SharedN = st.HandleSessions
@@ -273,6 +392,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		last := &f.Sessions[len(f.Sessions)-1]
 		last.Stations = append(last.Stations, ps)
 	}
+	f.SetupNote = notMeasuredSetupNote(setupKeys)
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}

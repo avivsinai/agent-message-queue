@@ -431,7 +431,7 @@ func TestStartIsAFactWithAFixedTime(t *testing.T) {
 	}
 	// The same seat with its start 40 min ago reads Off, naming the start.
 	old := newStation(&Model{}, base(now.Add(-40*time.Minute), true), false, now, cfg, now)
-	if old.State != StationOff || !strings.Contains(old.StateWhy, "Started 40 min ago") {
+	if old.State != StationOff || !strings.Contains(old.StateWhy, "started 40 min ago") {
 		t.Errorf("started 40 min ago: %q (%s), want off naming the started fact", old.State, old.StateWhy)
 	}
 	// The start is fixed: the same seat with a presence age that claims a
@@ -450,7 +450,7 @@ func TestStartIsAFactWithAFixedTime(t *testing.T) {
 		t.Errorf("young unmeasured: %q (%s)", youngUnmeasured.State, youngUnmeasured.StateWhy)
 	}
 	oldUnmeasured := newStation(okView, base(now.Add(-2*time.Hour), false), false, now, cfg, now)
-	if oldUnmeasured.State != StationOff || !strings.Contains(oldUnmeasured.StateWhy, "Started 2 h ago") {
+	if oldUnmeasured.State != StationOff || !strings.Contains(oldUnmeasured.StateWhy, "started 2 h ago") {
 		t.Errorf("old unmeasured: %q (%s), want off naming the 2 h old start", oldUnmeasured.State, oldUnmeasured.StateWhy)
 	}
 }

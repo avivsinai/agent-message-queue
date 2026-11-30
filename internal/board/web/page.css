@@ -41,7 +41,8 @@ button, select { min-height: 2.75rem; }
 button { padding: .625rem .875rem; border: 1px solid var(--control); border-radius: .5rem; background: var(--surface); color: var(--accent); font-size: .9375rem; font-weight: 600; line-height: 1.3334; cursor: pointer; }
 button:hover { background: var(--selected); }
 button:active { background: var(--subtle); }
-button:disabled { color: var(--muted); background: var(--subtle); cursor: wait; }
+button:disabled { color: var(--muted); background: var(--subtle); cursor: not-allowed; }
+button[aria-busy="true"] { cursor: wait; }
 button.is-failed { color: var(--error); border-color: var(--error); }
 a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: .2em; }
 a:hover { text-decoration-thickness: 2px; }
@@ -49,6 +50,7 @@ a:hover { text-decoration-thickness: 2px; }
 /* A view heading takes focus after a view change; the ring shows only for
    keyboard focus and hugs the words, not the heading row. */
 .view h1 { width: fit-content; }
+.view h1[data-programmatic-focus]:focus, .view h1[data-programmatic-focus]:focus-visible { outline: none; }
 ::selection { background: var(--selected); color: var(--ink); }
 /* Surfaces already on the selected tone select in accent, so a selection stays visible. */
 .tile::selection, .tile ::selection, .flow-card > details[open] > summary ::selection { background: var(--accent); color: var(--surface); }
@@ -159,7 +161,6 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .empty p { color: var(--muted); margin-top: .75rem; }
 .filter-result { padding-block: 1.5rem; color: var(--muted); }
 .clear-search { margin-left: .5rem; }
-.show-all { margin-top: 1.5rem; }
 .source-list { background: var(--surface); border: 1px solid var(--divider); border-radius: .75rem; }
 .attach-control { display: grid; gap: .75rem; }
 .attach-control > label:first-child { display: grid; gap: .5rem; }
@@ -222,6 +223,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 /* Cost: two real tables and the limits list on the list surface. Numbers are
    right-aligned tabular figures; a share carries a thin bar in the neutral
    control tone, a measurement and never accent. */
+.cost-summary { margin-top: .5rem; }
 .cost-table { margin-top: 2rem; max-width: 100%; overflow-x: auto; }
 .cost-table table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--divider); border-radius: .75rem; font-size: .9375rem; line-height: 1.4667; }
 .cost-table caption, .cost-caption { padding-bottom: .75rem; text-align: left; font-size: 1.125rem; font-weight: 600; line-height: 1.4445; }
@@ -412,9 +414,16 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .fleet-health a { color: var(--muted); font-weight: 600; }
 .fleet-health.has-problems a { color: var(--warning); }
 .floor-problems { list-style: none; padding: 0; margin: 0 0 1.5rem; display: grid; gap: .375rem; max-width: 66ch; }
+.floor-problems:has(+ .floor-problems-more) { margin-bottom: .25rem; }
 .floor-problems .problem-kind { color: var(--warning); font-weight: 650; }
+.problem-detail summary { color: var(--muted); font-size: .875rem; }
+.problem-detail p { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; font-family: var(--font-code); overflow-wrap: anywhere; }
+.floor-problems-more { margin: 0 0 1.5rem; max-width: 66ch; }
+.floor-problems-more > summary { font-size: .875rem; }
+.floor-problems-more > .floor-problems { margin: .5rem 0 0; }
 .floor-problems-note { margin-bottom: 1.5rem; color: var(--muted); }
 .floor-no-problems { margin-bottom: 1.5rem; color: var(--muted); }
+.floor-setup-note { margin-bottom: 1.25rem; max-width: 66ch; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 .floor-sessions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2rem 2.5rem; }
 .floor-session { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .floor-session-head { display: flex; align-items: baseline; gap: .75rem; padding-bottom: .75rem; font-size: 1.125rem; }
@@ -443,6 +452,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .now-meta { display: block; color: var(--muted); }
 .floor-counts { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .5rem; }
 .fact-limit .fact-value { color: var(--warning); }
+.is-stale-snapshot .fact-limit .fact-value { color: var(--muted); }
 .station-foot { margin-top: auto; padding-top: .5rem; border-top: 1px solid var(--divider); font-size: .875rem; line-height: 1.4286; font-variant-numeric: tabular-nums; }
 .station .sheet-stage .station-word { font-size: 1.125rem; }
 .station .detail-content h3 { font-size: 1rem; font-weight: 600; margin-bottom: .5rem; }

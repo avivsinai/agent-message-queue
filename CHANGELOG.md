@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.184.0](https://github.com/avivsinai/agent-message-queue/compare/v0.183.0...v0.184.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **board:** keep the stale notice and Floor layout together ([#1742](https://github.com/avivsinai/agent-message-queue/issues/1742)) ([2216908](https://github.com/avivsinai/agent-message-queue/commit/2216908dd0e716aee2738c4a1f900108931270b8))
+* **board:** the Floor shows the worst five problems first and says setup once ([#1745](https://github.com/avivsinai/agent-message-queue/issues/1745)) ([63d8935](https://github.com/avivsinai/agent-message-queue/commit/63d8935183e04229af67cb36379d7042ff58c0a1))
+* **wake:** log Pi bridge holds at transitions ([#1743](https://github.com/avivsinai/agent-message-queue/issues/1743)) ([cfe39f1](https://github.com/avivsinai/agent-message-queue/commit/cfe39f128ccb1bbe161bac308bc164ecc31fbf9a))
+
 ## [0.183.0](https://github.com/avivsinai/agent-message-queue/compare/v0.182.0...v0.183.0) (2026-11-29)
 
 
