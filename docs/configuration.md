@@ -7,7 +7,7 @@ lives in the narrowest scope that owns it.
 | --- | --- | --- |
 | Agent | `<root>/agents/<me>/` | `.wake.settings` |
 | Root | `<root>/meta/` | `config.json` |
-| Project | the project directory | `.amqrc`, `.amq/launch.json` |
+| Project | the project directory | `.amqrc`, `.amq/launch.json`, `.amq/launch.local.json` (`launcher_preference`, local only) |
 | User and host | `~/.amq/` | `wake.settings`, `remote/binding.json`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `state/` |
 
 The user scope belongs to one user on one machine. It never travels with a

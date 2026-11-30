@@ -112,6 +112,9 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Grok Build | `--model`, `--sandbox` | safe value |
 | Grok Build | `--no-alt-screen`, `--no-auto-update` | none |
 | Cursor CLI | `--model` | safe value |
+| Google CLI (`agy`) | `--effort` | `low`, `medium`, `high`, `xhigh`, or `max` |
+| Google CLI (`agy`) | `--mode` | `accept-edits`, `auto`, or `plan` |
+| Google CLI (`agy`) | `--model` | safe value |
 
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
@@ -195,10 +198,12 @@ permission-protocol flags are refused; allowed `--model`, `--mode`, and
 one that cannot fulfill the observed identity protocol is refused at Prepare.
 A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
-than silently selecting a different conversation). After the interactive
-terminal resumes, AMQ does not observe its reported id or change the saved
-conversation. The separate `amq-acp host` observes and records a mismatch
-when it opens agy's headless session protocol.
+than silently selecting a different conversation). After the interactive terminal resumes, AMQ does not observe its reported id or
+change the saved conversation. Exited managed tmux seat recovery is only for Pi
+and Claude Code seats; an exited `agy` seat refuses recovery with exit `6`
+([Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat)).
+The separate `amq-acp host` observes and records a mismatch when it opens agy's
+headless session protocol.
 
 ## Intent
 
@@ -235,7 +240,8 @@ Intent example:
 `amq setup --project-root <dir>` overrides discovery:
 
 - The named directory, with parent components canonicalized, is the project
-  root. AMQ writes `.amqrc`, `.amq/launch.json`, and `.gitignore` there.
+  root. AMQ writes `.amqrc`, `.amq/launch.json`, `.amq/launch.local.json`, and
+  `.gitignore` there.
 - Upward base discovery does not redirect writes into a parent repo's live
   base root.
 - AMQ refuses a symlinked leaf and follows a symlinked parent component.
@@ -256,8 +262,8 @@ Without the flag:
 
 `resume_policy` accepts exactly `resume`, `fresh`, or `disabled`.
 
-The adapter set supports Claude Code, Codex CLI, Cursor CLI, Grok Build, and
-pi, plus adapter `acp` for any Agent Client Protocol agent.
+The adapter set supports Claude Code, Codex CLI, Cursor CLI, Grok Build, Google
+CLI (`agy`), and pi, plus adapter `acp` for any Agent Client Protocol agent.
 
 An `acp` seat in committed `.amq/launch.json` names the agent's ACP command,
 for example `{"handle": "grok", "adapter": "acp", "resume_policy": "fresh",
@@ -317,30 +323,40 @@ Each provider owns its conversation identity:
   (`internal/launch/adapter_cursor.go`) can start a fresh seat. Its provider identity is
   `cursor-agent`. The executable is `agent`, and `cursor-agent` is a supported
   alias, including `.exe` variants.
+- Google CLI (`agy`) acquires its conversation ID through a bounded headless
+  probe before starting that exact `--conversation` interactively; see
+  [agy launch identity](#agy-launch-identity).
 
 In committed `.amq/launch.json`, `agents[].named` overrides the top-level
 `named` setting, and naming is on by default. A managed Claude fresh plan
 carries `--name <session>/<handle>` in the ticket and trust digest. A resume
-plan never adds or renames a session. Codex, Cursor, Grok, and pi are unnamed
-under managed launch.
+plan never adds or renames a session. Codex, Cursor, Grok, Google CLI (`agy`),
+and pi are unnamed under managed launch.
 
 ### Launchers
 
 The registered launcher backends are `commands`, `tmux`, `cmux`, and
 `ghostty`.
 
-- `--launcher <name>` wins over `--launcher auto`, which walks the local
-  preference.
+- `--launcher <name>` wins over `--launcher auto`, which walks
+  `launcher_preference` from local `.amq/launch.local.json` (gitignored local
+  config, not the committed `.amq/launch.json` fleet declaration).
 - Under `auto`, `CMUX_SURFACE_ID` prepends `cmux` ahead of `ghostty`;
   otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`.
 - Selection still requires Detect Available.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
+- On ordinary `amq launch` reconcile runs, interactive trust confirmation
+  requires a terminal; non-interactive or `--json` reconcile runs exit `6`
+  (`untrusted_config_digest`) until the plan is trusted (structured
+  `--apply ... --json` callers can instead pass an explicit
+  `trust_exact_subject` decision for the prepared subject without a terminal).
 
 In the project declaration (`.amq/launch.json`), the optional top-level boolean
 `recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
 in declaration order and focuses the layout as usual when all seats are live
-and no recovery is pending. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+and no recovery is pending. Only Pi and Claude Code seats recover in place;
+other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 
 ## After upgrading a Claude launch plan
 
@@ -359,7 +375,7 @@ For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes
 nothing. Each provider probes with its own arguments: Codex runs `--version`,
 `--help`, and `resume --help`; Cursor runs `--version`, `--help`, and
-`create-chat --help`. Prepare refuses only that seat, with `planned_outcome`
+`create-chat --help`; Google CLI (`agy`) runs `--version` and `--help`. Prepare refuses only that seat, with `planned_outcome`
 `unsupported`, when the provider is project-contained
 (`provider_project_contained`, and the probe never runs) or its version is
 outside the capture range (`capture_version_unsupported`: Codex below its

@@ -193,12 +193,19 @@ Claude's `--allowedTools` grammar.
 
 Put provider flags in the committed `.amq/launch.json` `command` arrays. The
 launcher validates them and includes them in the semantic trust digest. The
-first semantic plan, and each plan change, needs an interactive trust
-confirmation stored outside the worktree. Non-interactive or `--json` calls
-exit `6` until that digest is trusted. An unknown `session resume` name exits
-`3` and writes nothing. Registered launchers are `commands`, `tmux`, `cmux`,
-and `ghostty`. `--launcher auto` walks the local preference; an explicit
-`--launcher <name>` wins. Inside cmux (`CMUX_SURFACE_ID`) is preferred over
+first semantic plan, and each plan change, needs trust confirmation stored
+outside the worktree; ordinary `amq launch` confirmation requires a terminal,
+so non-interactive or `--json` reconcile calls exit `6` until that digest is
+trusted (structured `--apply ... --json` callers supply an explicit
+`trust_exact_subject` decision instead).
+`amq setup --layout main` writes `"layout": {"type": "main"}` in
+`.amq/launch.json` (first declared seat full width on top, followers below in
+declaration order—one lower row on tmux or up to two lower rows on Ghostty;
+`cmux` falls back to `columns` with a warning). An unknown
+`session resume` name exits `3` and writes nothing. Registered launchers are
+`commands`, `tmux`, `cmux`, and `ghostty`. `launcher_preference` lives in local
+`.amq/launch.local.json`, not in `.amq/launch.json`; `--launcher auto` walks
+that local preference, and an explicit `--launcher <name>` wins. Inside cmux (`CMUX_SURFACE_ID`) is preferred over
 inside Ghostty (`TERM_PROGRAM=ghostty`). Setup lists cmux and Ghostty as
 available only when Detect ping succeeds, not from LookPath alone. The
 `commands` backend prints complete `coop exec` commands and exits `6` because
@@ -420,8 +427,11 @@ lane in [registered-machine execution](registered-machine.md); it does not trans
 - Bot chat must invoke `scripts/amq-bridge-bot-enqueue.sh` with argv exactly
   `--dest-alias host/agent`; it reads `AMQ_BRIDGE_ENQUEUE_CONFIG`. Prompt text
   must not pass `--root`, `--rendezvous`, `--me`, or `--spool`.
-- HTTPS courier remains for an operator-provided rendezvous. AMQ does not
-  ship a hosted relay. Do not treat a missing rendezvous as a reason to
+- Use v3 peer exchange (an operator pins peers with `amq-bridge peer add`, then
+  uses pinned `amq-bridge enqueue`, `sync`, and `listen`) or manual
+  `amq-bridge apply-file`. The top-level `amq-bridge --rendezvous` HTTPS loop,
+  unpinned `amq-bridge enqueue`, and `amq-bridge ring` leave in the next
+  release (`ring` has no replacement). AMQ does not ship a hosted relay; do not
   remote-drain or copy Maildirs.
 - Agents never run `amq peer pair`, `amq-bridge peer add`, or
   `amq-bridge peer remove`. Pin writes are operator-only after a

@@ -287,17 +287,23 @@ amq_context="$(amq env --me claude)" && eval "$amq_context"
 
 ## External orchestrators
 
-Integrations use the same queue primitives. If an orchestrator needs a global
-root for spawned agents:
+External orchestrators use the same queue primitives (`amq send` and
+`amq doctor --ops`). `AMQ_GLOBAL_ROOT` is a fallback for spawned agents
+outside a project-local `.amqrc`; an active `AM_ROOT` or nearer `.amqrc` takes
+precedence, so confirm the selected queue with `amq env --json` (or bind
+`AM_ROOT` explicitly to target one specific queue):
 
 ```sh
 export AMQ_GLOBAL_ROOT="$HOME/.agent-mail"
-amq integration symphony init --me codex
-amq integration kanban bridge --me codex
+amq env --json
+# With both handles registered in the selected queue (or pass --allow-self for self-delivery):
+amq send --me orchestrator --to codex --subject "Task ready" --body "Review task-42"
 amq doctor --ops
 ```
 
-Both integration adapters in this example leave in the next release and have no replacement.
+The `amq integration symphony` (`init`, `emit`) and `amq integration kanban
+bridge` commands leave in the next release and have no replacement; emit
+ordinary AMQ messages directly with `amq send` instead.
 
 See the public launch contract for typed launch requests and placement values:
 [docs/launch-api.md](docs/launch-api.md).

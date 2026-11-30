@@ -147,8 +147,9 @@ amq-bridge enqueue --config FILE --dest-alias host-b/agent
 ```
 
 When the destination host is a pinned v3 peer, `enqueue` signs a v3 record
-into `bridge/tx/<peer>/`. Otherwise it writes the message into the HTTPS spool
-`bridge/outbox/<handle>/new/`. Prompt-driven callers must not pass
+into `bridge/tx/<peer>/`. An unpinned destination falls back to the HTTPS spool
+`bridge/outbox/<handle>/new/`, which leaves in the next release; pin the peer
+with `amq-bridge peer add` to keep using v3 peer exchange. Prompt-driven callers must not pass
 `--root`, `--rendezvous`, `--me`, `--spool`, or any extra argument. Use
 [`scripts/amq-bridge-bot-enqueue.sh`](../../scripts/amq-bridge-bot-enqueue.sh)
 for a fixed-argv wrapper; it reads `AMQ_BRIDGE_ENQUEUE_CONFIG` and refuses a
@@ -156,7 +157,9 @@ missing, symlinked, or non-0600 config before reading stdin.
 
 ## Wake ring
 
-`amq-bridge ring` is a content-free doorbell. The contract is
+`amq-bridge ring` leaves in the next release and has no replacement.
+
+It is a content-free doorbell. The contract is
 `adapter <handle> <pending>`: exit 0 accepted, nonzero deferred. The
 adapters never receive message bytes.
 
@@ -171,6 +174,11 @@ through `--inject-via`, owns when a ring fires. These adapters do not
 change TTY `--baseline-existing`.
 
 ## Optional HTTPS courier
+
+The top-level `amq-bridge --rendezvous` loop and the unpinned
+`amq-bridge enqueue` HTTPS-spool fallback leave in the next release. Use the v3
+peer exchange (`amq-bridge peer add`, pinned `enqueue`, `sync`, `listen`) or
+manual `amq-bridge apply-file` instead.
 
 AMQ does not ship a hosted relay. Its outbound spool is:
 
@@ -213,5 +221,5 @@ The rendezvous contract is:
 
 The receiver allowlist is exact. A polled envelope for another alias, an
 unknown envelope field, a digest conflict, or an ACK before local Maildir
-commit is rejected. Until a rendezvous exists, use peer exchange or
-apply-file; do not treat this optional HTTPS loop as the live hop.
+commit is rejected. Use v3 peer exchange or `amq-bridge apply-file` instead of
+this HTTPS loop.
