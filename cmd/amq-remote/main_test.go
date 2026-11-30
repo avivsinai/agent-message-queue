@@ -90,8 +90,14 @@ func init() {
 
 // TestMain runs the package in a home of its own: doctor reads the
 // bindings, Claude settings and Buzz Desktop files under the home, and no
-// test may read the developer's.
+// test may read the developer's. A helper child re-exec'd by a test
+// (up_611132 runs this binary as a SIGTERM-trapping child) skips the home:
+// the parent SIGKILLs it before cleanup runs, and the killed child's temp
+// home is the one directory every package run left behind.
 func TestMain(m *testing.M) {
+	if os.Getenv("GO_TEST_HELPER_UP611132") == "1" {
+		os.Exit(m.Run())
+	}
 	home, err := os.MkdirTemp("", "amqr-home")
 	if err == nil {
 		home, err = filepath.EvalSymlinks(home)
