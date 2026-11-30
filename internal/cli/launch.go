@@ -269,6 +269,8 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 			adapters[agent.Adapter] = launch.NewCursorAdapter(agent.Command[0])
 		case launch.GrokProvider:
 			adapters[agent.Adapter] = launch.NewGrokAdapter(agent.Command[0])
+		case launch.AgyProvider:
+			adapters[agent.Adapter] = launch.NewAgyAdapter(agent.Command[0])
 		case launch.PiProvider:
 			adapters[agent.Adapter] = launch.NewPiAdapter(agent.Command[0])
 		}

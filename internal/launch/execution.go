@@ -281,7 +281,7 @@ func (ticket ExecutionTicket) Validate() error {
 	}
 	if ticket.PreSpawnAcquire {
 		if ticket.Mode != AdapterModeCapture ||
-			(ticket.Provider != CursorProvider || ticket.ProviderVersion == "") &&
+			((ticket.Provider != CursorProvider && ticket.Provider != AgyProvider) || ticket.ProviderVersion == "") &&
 				(ticket.Provider != CodexProvider || !codexDaemonVersionReadable(ticket.ProviderVersion)) ||
 			strings.TrimSpace(ticket.Backend) == "" || strings.TrimSpace(ticket.Profile) == "" {
 			return fmt.Errorf("pre-spawn identity acquisition requires a versioned provider capture ticket")
@@ -752,8 +752,11 @@ func (acquire identityAcquireFunc) Acquire(ticket ExecutionTicket) (CaptureEvide
 type systemPreSpawnIdentityAcquirer struct{}
 
 func (systemPreSpawnIdentityAcquirer) Acquire(ticket ExecutionTicket) (CaptureEvidence, error) {
-	if ticket.Provider != CursorProvider || ticket.ProviderVersion == "" {
+	if ticket.Provider != CursorProvider && ticket.Provider != AgyProvider || ticket.ProviderVersion == "" {
 		return CaptureEvidence{}, fmt.Errorf("pre-spawn identity acquisition is unsupported for provider %q", ticket.Provider)
+	}
+	if ticket.Provider == AgyProvider {
+		return acquireAgyConversation(ticket)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -1020,15 +1023,27 @@ func validatePreSpawnExecutionEvidence(root *fsq.DeliveryRoot, ticket ExecutionT
 		return validateCodexDaemonExecutionEvidence(root, ticket)
 	}
 	if len(ticket.EvidenceRefs) != 1 {
-		return fmt.Errorf("cursor execution ticket requires one evidence ref")
+		return fmt.Errorf("pre-spawn execution ticket requires one evidence ref")
 	}
 	record, _, err := ReadEvidence(root, ticket.EvidenceRefs[0])
 	if err != nil {
 		return err
 	}
-	payload, err := decodeCursorCreateChatPayload(record.Payload)
-	if err != nil {
-		return err
+	var payload struct{ Handle, Provider, LaunchNonce, ProviderVersion, ConversationID string }
+	if ticket.Provider == AgyProvider {
+		decoded, err := decodeAgyStreamInitPayload(record.Payload)
+		if err != nil {
+			return err
+		}
+		payload.Handle, payload.Provider, payload.LaunchNonce = decoded.Handle, decoded.Provider, decoded.LaunchNonce
+		payload.ProviderVersion, payload.ConversationID = decoded.ProviderVersion, decoded.ConversationID
+	} else {
+		decoded, err := decodeCursorCreateChatPayload(record.Payload)
+		if err != nil {
+			return err
+		}
+		payload.Handle, payload.Provider, payload.LaunchNonce = decoded.Handle, decoded.Provider, decoded.LaunchNonce
+		payload.ProviderVersion, payload.ConversationID = decoded.ProviderVersion, decoded.ConversationID
 	}
 	if record.Kind != EvidenceProviderCapture || record.Handle != ticket.Handle || payload.Handle != ticket.Handle ||
 		payload.Provider != ticket.Provider || payload.LaunchNonce != ticket.LaunchNonce ||

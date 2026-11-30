@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bufio"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -276,6 +278,42 @@ func ParseCursorCreateChatEvidence(raw []byte, launchNonce, handle, providerVers
 		launchNonce: launchNonce, handle: handle, conversationID: stdout,
 		verified: true, observedAt: time.Now().UTC(), payload: payload,
 	}, nil
+}
+
+func ParseAgyInitEvidence(raw []byte, launchNonce, handle, providerVersion string) (CaptureEvidence, error) {
+	if !validUUID(launchNonce) {
+		return CaptureEvidence{}, fmt.Errorf("launch nonce must be a UUID")
+	}
+	if err := fsq.ValidateHandle(handle); err != nil {
+		return CaptureEvidence{}, fmt.Errorf("invalid capture handle: %w", err)
+	}
+	if !releaseAtLeast(providerVersion, AgyInitVerifiedVersion) {
+		return CaptureEvidence{}, fmt.Errorf("agy init acquisition requires %s or later, got %q", AgyInitVerifiedVersion, providerVersion)
+	}
+	event, err := agyidentity.RawInit(raw)
+	if err != nil || !validUUID(event.ConversationID) {
+		return CaptureEvidence{}, fmt.Errorf("agy init evidence must carry a conversation UUID")
+	}
+	return newAgyInitEvidence(event, launchNonce, handle, providerVersion)
+}
+
+func decodeAgyStreamInitPayload(raw []byte) (agyStreamInitPayload, error) {
+	var payload agyStreamInitPayload
+	if err := decodeStrict(raw, &payload); err != nil {
+		return payload, fmt.Errorf("decode agy stream init evidence: %w", err)
+	}
+	if payload.Source != AgyStreamInitV1 || payload.Provider != AgyProvider || !validUUID(payload.LaunchNonce) || payload.ConversationID == "" {
+		return payload, fmt.Errorf("agy stream init evidence metadata is invalid")
+	}
+	if err := fsq.ValidateHandle(payload.Handle); err != nil {
+		return payload, fmt.Errorf("agy stream init evidence handle: %w", err)
+	}
+	event, err := agyidentity.RawInit(payload.Init)
+	if err != nil || !validUUID(event.ConversationID) || event.ConversationID != payload.ConversationID ||
+		!validUUID(payload.LaunchNonce) || !releaseAtLeast(payload.ProviderVersion, AgyInitVerifiedVersion) {
+		return payload, fmt.Errorf("agy stream init evidence identity is invalid")
+	}
+	return payload, nil
 }
 
 func decodeCursorCreateChatPayload(raw []byte) (cursorCreateChatPayload, error) {

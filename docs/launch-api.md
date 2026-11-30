@@ -177,6 +177,24 @@ tickets an executable. A path presented from the project returns a typed code:
 | `wrapper_project_contained` | wrapper |
 | `amq_launcher_project_contained` | AMQ launcher |
 
+## agy launch identity
+
+`agy` runs as its terminal harness, with its own authentication, sandbox and
+permission dialogs. For a fresh seat, the launch wrapper performs one bounded
+headless start in the same cwd, saves its `init` provider conversation event,
+stops the probe, and starts that exact saved `--conversation` interactively.
+No prompt, model content, credential, or shell environment enters evidence.
+Declared conversation, resume/continue, print, input/output-format and
+permission-protocol flags are refused; allowed `--model`, `--mode`, and
+`--effort` remain passthrough declarations. A version older than 1.5.20 or
+one that cannot fulfill the observed identity protocol is refused at Prepare.
+A saved interactive conversation is resumed with only `--conversation <id>`;
+agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
+than silently selecting a different conversation). After the interactive
+terminal resumes, AMQ does not observe its reported id or change the saved
+conversation. The separate `amq-acp host` observes and records a mismatch
+when it opens agy's headless session protocol.
+
 ## Intent
 
 The intent owns the desired participants. Discovery owns the project root,

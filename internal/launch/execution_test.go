@@ -277,15 +277,18 @@ func (acquirer *countingProviderAcquirer) Acquire(ticket ExecutionTicket) (Captu
 		}
 		return ObserveCodexDaemonThread(ticket, acquirer.id, filepath.Join(ticket.Cwd, "daemon.sock"), holder)
 	}
+	if ticket.Provider == AgyProvider {
+		return ParseAgyInitEvidence([]byte(`{"event":"init","conversation_id":"`+testConversationID+`","init":{"protocol":"stream-json"}}`), ticket.LaunchNonce, ticket.Handle, ticket.ProviderVersion)
+	}
 	return ParseCursorCreateChatEvidence([]byte(acquirer.id+"\n"), ticket.LaunchNonce, ticket.Handle, ticket.ProviderVersion)
 }
 
 func TestPreparePreSpawnCaptureReusesAcquisitionAcrossCrashes(t *testing.T) {
 	// Pro S1 finding 2: a stable symlink path was rejected even when it
 	// resolved to the ticket's bound executable identity.
-	for _, provider := range []string{CursorProvider, CodexProvider, "codex_symlink"} {
+	for _, provider := range []string{CursorProvider, CodexProvider, AgyProvider, "codex_symlink"} {
 		for _, crashStage := range []string{"", "evidence_persisted", "identity_acquired", "spawn_attempted"} {
-			if provider == CursorProvider && crashStage == "" || provider == "codex_symlink" && crashStage != "" {
+			if (provider == CursorProvider || provider == AgyProvider) && crashStage == "" || provider == "codex_symlink" && crashStage != "" {
 				continue
 			}
 			t.Run(provider+"/"+crashStage, func(t *testing.T) {
@@ -294,7 +297,8 @@ func TestPreparePreSpawnCaptureReusesAcquisitionAcrossCrashes(t *testing.T) {
 				nonce := "91919191-9191-4919-8919-919191919191"
 				var ticket ExecutionTicket
 				var envelope ExecutionEnvelope
-				if provider == CodexProvider || provider == "codex_symlink" {
+				switch provider {
+				case CodexProvider, "codex_symlink":
 					if provider == "codex_symlink" {
 						real := fixture.provider + "-real"
 						if err := os.Rename(fixture.provider, real); err != nil {
@@ -306,7 +310,9 @@ func TestPreparePreSpawnCaptureReusesAcquisitionAcrossCrashes(t *testing.T) {
 						provider = CodexProvider
 					}
 					ticket, envelope = seedPendingCodexDaemonExecution(t, fixture, nonce)
-				} else {
+				case AgyProvider:
+					ticket, envelope = seedPendingAgyExecution(t, fixture, nonce)
+				default:
 					ticket, envelope = seedPendingCursorExecution(t, fixture, nonce)
 				}
 				acquirer := &countingProviderAcquirer{id: testConversationID}
@@ -358,6 +364,9 @@ func TestPreparePreSpawnCaptureReusesAcquisitionAcrossCrashes(t *testing.T) {
 						}
 					}
 					prepared, err = prepareExecution(fixture.root, ticket.Handle, nonce, envelope, acquirer, nil)
+				}
+				if err != nil {
+					t.Logf("agy prepare err: %v", err)
 				}
 				if err != nil || prepared.State != ExecutionAcknowledged || acquirer.calls != 1 {
 					t.Fatalf("prepare = %#v, %v; acquisition calls = %d", prepared, err, acquirer.calls)
@@ -663,6 +672,43 @@ func mustExecutionTicket(t *testing.T, fixture executionFixture, nonce string) E
 		t.Fatal(err)
 	}
 	return ticket
+}
+
+func seedPendingAgyExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {
+	t.Helper()
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("agy"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "agy", LaunchNonce: nonce, Mode: AdapterModeCapture, Provider: AgyProvider,
+		ProviderVersion: AgyInitVerifiedVersion, PreSpawnAcquire: true,
+		Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
+		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
+		TargetArgv:  []string{fixture.provider, "--conversation", preSpawnConversationPlaceholder},
+		DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}}, TargetEnv: map[string]string{"LANG": "C"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(fixture.root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "agy", State: CapturePending,
+		ProviderVersion: AgyInitVerifiedVersion, LaunchNonce: nonce,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
+		TargetArgv: ticket.TargetArgv, Environment: []string{"LANG=C"}}
 }
 
 func seedPendingCursorExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {

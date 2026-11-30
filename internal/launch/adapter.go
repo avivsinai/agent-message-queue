@@ -27,6 +27,7 @@ const (
 	CursorProvider = "cursor-agent"
 	GrokProvider   = "grok"
 	PiProvider     = "pi"
+	AgyProvider    = "agy"
 )
 
 // mintSessionID derives a provider-scoped session ID from the launch nonce and its
@@ -47,6 +48,7 @@ var providerHarness = map[string]string{
 	CursorProvider: harness.Cursor,
 	GrokProvider:   harness.Grok,
 	PiProvider:     harness.Pi,
+	AgyProvider:    harness.Agy,
 }
 
 // ProviderForExecutable maps a configured executable to the stable
@@ -165,6 +167,12 @@ func ProviderStaticInputCapabilities(provider string) StaticInputCapabilities {
 		return StaticInputCapabilities{
 			GrammarVersion: 1, VerifiedProviderVersion: cursorCaptureVersion,
 			AllowedArgumentForms: argumentForms(cursorArgRules()), ConfigOverrides: []ConfigOverrideCapability{},
+			InitialInputKinds: []InitialInputKind{},
+		}
+	case AgyProvider:
+		return StaticInputCapabilities{
+			GrammarVersion: 1, VerifiedProviderVersion: AgyInitVerifiedVersion,
+			AllowedArgumentForms: argumentForms(agyArgRules()), ConfigOverrides: []ConfigOverrideCapability{},
 			InitialInputKinds: []InitialInputKind{},
 		}
 	case PiProvider:
@@ -309,6 +317,8 @@ func ValidateStaticProviderInput(executable string, args []string, env map[strin
 		envRules, argRules, bypassAllowed = grokEnvRules(), grokArgRules(), grokBypassArgs()
 	case PiProvider:
 		envRules, argRules, bypassAllowed = piEnvRules(), piArgRules(), piBypassArgs()
+	case AgyProvider:
+		envRules, argRules, bypassAllowed = agyEnvRules(), agyArgRules(), agyBypassArgs()
 	default:
 		return "", fmt.Errorf("executable %q does not select an adapter-known provider", executable)
 	}
@@ -375,6 +385,8 @@ func PartitionStaticProviderArgs(provider string, args []string) (committed, byp
 		argRules, bypassAllowed = grokArgRules(), grokBypassArgs()
 	case PiProvider:
 		argRules, bypassAllowed = piArgRules(), piBypassArgs()
+	case AgyProvider:
+		argRules, bypassAllowed = agyArgRules(), agyBypassArgs()
 	default:
 		return nil, nil, fmt.Errorf("unknown provider %q", provider)
 	}

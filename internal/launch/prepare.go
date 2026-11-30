@@ -1315,7 +1315,7 @@ func prepareInitialInputUnsupported(participant PrepareParticipant) string {
 	if len([]byte(participant.InitialInput.Text)) > MaxInitialInputBytes {
 		return "initial_input_too_large"
 	}
-	if participant.InitialInput.Kind != InitialInputArgument || participant.Provider == CursorProvider {
+	if participant.InitialInput.Kind != InitialInputArgument || participant.Provider == CursorProvider || participant.Provider == AgyProvider {
 		return "initial_input_unsupported"
 	}
 	return ""

@@ -393,6 +393,9 @@ func capturePreSpawnIdentity(provider string, request CaptureRequest) CaptureRes
 	if provider == CodexProvider {
 		return captureCodexIdentity(request)
 	}
+	if provider == AgyProvider {
+		return captureAgyIdentity(request)
+	}
 	return captureCursorIdentity(request)
 }
 

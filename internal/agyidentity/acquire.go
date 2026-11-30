@@ -1,0 +1,122 @@
+package agyidentity
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"time"
+)
+
+// StopDelay bounds exiting an intentionally stopped child. Initial handshake
+// time belongs only to the caller context.
+var StopDelay = 5 * time.Second
+
+// Acquire starts an isolated headless child and reads only its initial
+// provider identity. An os.Pipe, rather than StdoutPipe, allows Wait to run
+// without closing buffered output before the stream decoder observes it.
+func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
+	if err := validateAcquirePlatform(); err != nil {
+		return Event{}, err
+	}
+	cmd := exec.Command(executable, StreamArgs()...)
+	cmd.Dir = cwd
+	cmd.Stderr = io.Discard
+	configureAcquireProcess(cmd)
+	stdout, writer, err := os.Pipe()
+	if err != nil {
+		return Event{}, err
+	}
+	defer func() { _ = stdout.Close() }()
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		_ = writer.Close()
+		return Event{}, err
+	}
+	_ = writer.Close()
+	streamCtx, stopScanner := context.WithCancel(ctx)
+	defer stopScanner()
+	stream := Read(streamCtx, stdout, false, nil)
+	readDone := make(chan readOutcome, 1)
+	go func() {
+		event, readErr := stream.Wait(context.WithoutCancel(ctx))
+		readDone <- readOutcome{event, readErr}
+	}()
+	var read *readOutcome
+	select {
+	case result := <-readDone:
+		read = &result
+	case <-ctx.Done():
+		// cancellation uses the same single-stop path below.
+	}
+	// Stop while the initialized owned-group identity is still held. This is
+	// the sole positive-stop authority: a later read-only probe cannot kill.
+	stopResult, stopErr := stopAcquireProcess(cmd)
+	waitDone := make(chan processWait, 1)
+	go func() {
+		state, err := cmd.Process.Wait()
+		if err == nil && state != nil && !state.Success() {
+			err = &exec.ExitError{ProcessState: state}
+		}
+		waitDone <- processWait{state: state, err: err}
+	}()
+	_ = stdout.Close()
+	wait := waitForStopped(waitDone)
+
+	if !wait.completed {
+		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
+	}
+	// Only a signal delivered to a pre-stop-live provider authorizes its
+	// killed status. Descendant cleanup cannot excuse its independent SIGKILL.
+	stoppedProvider := stopResult.liveProviderSignaled && isRequestedAgyStop(wait.state)
+	if wait.state == nil || (!wait.state.Success() && !stoppedProvider) {
+		return Event{}, fmt.Errorf("provider agy identity acquisition exited: %w", errors.Join(wait.err, stopErr))
+	}
+	inspectCtx, cancel := boundedAgyCleanupContext()
+	defer cancel()
+	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Event{}, errors.Join(ctxErr, stopErr, wait.err, inspectErr)
+	}
+	if stopErr != nil || inspectErr != nil {
+		return Event{}, errors.Join(stopErr, inspectErr)
+	}
+	if read == nil || read.err != nil {
+		return Event{}, errors.New("agy exited before its init event")
+	}
+	return read.event, nil
+}
+
+type processWait struct {
+	state *os.ProcessState
+	err   error
+}
+
+type readOutcome struct {
+	event Event
+	err   error
+}
+
+type waitOutcome struct {
+	completed bool
+	state     *os.ProcessState
+	err       error
+}
+
+func waitForStopped(result <-chan processWait) waitOutcome {
+	select {
+	case result, ok := <-result:
+		if !ok {
+			return waitOutcome{err: errors.New("agy identity acquisition wait channel closed")}
+		}
+		return waitOutcome{completed: true, state: result.state, err: result.err}
+	case <-time.After(StopDelay):
+		return waitOutcome{err: errors.New("agy identity acquisition did not observe Wait within " + StopDelay.String())}
+	}
+}
+
+func boundedAgyCleanupContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), StopDelay)
+}

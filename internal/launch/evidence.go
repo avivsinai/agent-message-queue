@@ -239,6 +239,12 @@ func persistProviderCaptureEvidenceWithContext(root *fsq.DeliveryRoot, lease *Le
 				payload.ConversationID != item.conversationID || payload.ProviderVersion != item.providerVersion {
 				return nil, fmt.Errorf("cursor provider capture evidence is not persistable")
 			}
+		case AgyStreamInitV1:
+			payload, err := decodeAgyStreamInitPayload(item.payload)
+			if err != nil || payload.Handle != handle || item.handle != handle || payload.LaunchNonce != item.launchNonce ||
+				payload.ConversationID != item.conversationID || payload.ProviderVersion != item.providerVersion {
+				return nil, fmt.Errorf("agy init capture evidence is not persistable")
+			}
 		default:
 			return nil, fmt.Errorf("provider capture evidence source is not persistable")
 		}
@@ -408,6 +414,22 @@ func findProviderCaptureEvidence(root *fsq.DeliveryRoot, provider, handle, nonce
 			}
 			candidate = CaptureEvidence{
 				source: CursorCreateChatV1, provider: CursorProvider, providerVersion: payload.ProviderVersion,
+				launchNonce: payload.LaunchNonce, handle: payload.Handle, conversationID: payload.ConversationID,
+				verified: true, observedAt: record.ObservedAt, payload: bytes.Clone(record.Payload),
+			}
+		case AgyProvider:
+			if envelope.Source != AgyStreamInitV1 {
+				continue
+			}
+			payload, err := decodeAgyStreamInitPayload(record.Payload)
+			if err != nil {
+				return CaptureEvidence{}, "", false, err
+			}
+			if payload.Handle != handle || payload.LaunchNonce != nonce || payload.ProviderVersion != providerVersion {
+				continue
+			}
+			candidate = CaptureEvidence{
+				source: AgyStreamInitV1, provider: AgyProvider, providerVersion: payload.ProviderVersion,
 				launchNonce: payload.LaunchNonce, handle: payload.Handle, conversationID: payload.ConversationID,
 				verified: true, observedAt: record.ObservedAt, payload: bytes.Clone(record.Payload),
 			}

@@ -211,6 +211,7 @@ func validateConversationEvidence(root *fsq.DeliveryRoot, record ConversationRec
 	providerCapture := false
 	cursorCapture := false
 	codexCapture := false
+	agyCapture := false
 	for _, id := range record.EvidenceRefs {
 		evidence, _, err := ReadEvidence(root, id)
 		if err != nil {
@@ -233,6 +234,17 @@ func validateConversationEvidence(root *fsq.DeliveryRoot, record ConversationRec
 					return fmt.Errorf("cursor conversation evidence binding mismatch")
 				}
 				cursorCapture = true
+			case AgyProvider:
+				payload, decodeErr := decodeAgyStreamInitPayload(evidence.Payload)
+				if decodeErr != nil {
+					return decodeErr
+				}
+				if payload.Handle != record.Handle || payload.LaunchNonce != record.LaunchNonce ||
+					payload.Provider != record.Identity.Provider || payload.ProviderVersion != record.ProviderVersion ||
+					payload.ConversationID != record.Identity.ID {
+					return fmt.Errorf("agy conversation evidence binding mismatch")
+				}
+				agyCapture = true
 			case CodexProvider:
 				if err := validateCodexConversationCapture(root, evidence.Payload, record); err != nil {
 					return err
@@ -246,6 +258,9 @@ func validateConversationEvidence(root *fsq.DeliveryRoot, record ConversationRec
 	}
 	if record.Identity.Provider == CursorProvider && !cursorCapture {
 		return fmt.Errorf("cursor capture conversation requires bound provider_capture evidence")
+	}
+	if record.Identity.Provider == AgyProvider && (!providerCapture || !agyCapture) {
+		return fmt.Errorf("agy capture conversation requires bound provider_capture evidence")
 	}
 	return nil
 }
