@@ -884,6 +884,17 @@ func writeStderr(format string, args ...any) error {
 	return err
 }
 
+// warnRemoval announces a command that leaves in the next release. One line
+// on stderr, best effort: a failing stderr write never changes the command's
+// outcome, and stdout and exit codes do not change.
+func warnRemoval(command, replacement string) {
+	if replacement == "" {
+		_ = writeStderr("%s leaves in the next release; there is no replacement\n", command)
+		return
+	}
+	_ = writeStderr("%s leaves in the next release; use %s instead\n", command, replacement)
+}
+
 func errString(err error) string {
 	if err == nil {
 		return ""

@@ -10,6 +10,7 @@ import (
 )
 
 func runRing(args []string) error {
+	fmt.Fprintln(os.Stderr, "amq-bridge ring leaves in the next release; there is no replacement")
 	if len(args) == 0 {
 		return fmt.Errorf("ring adapter is required (grokbot, slack)")
 	}

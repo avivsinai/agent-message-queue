@@ -76,6 +76,7 @@ func printSymphonyUsage() error {
 // --- symphony init ---
 
 func runSymphonyInit(args []string) error {
+	warnRemoval("amq integration symphony init", "")
 	fs := flag.NewFlagSet("integration symphony init", flag.ContinueOnError)
 	workflowFlag := fs.String("workflow", "WORKFLOW.md", "Path to WORKFLOW.md")
 	meFlag := fs.String("me", defaultMe(), "Agent handle (or AM_ME)")
@@ -152,6 +153,7 @@ func runSymphonyInit(args []string) error {
 // --- symphony emit ---
 
 func runSymphonyEmit(args []string) error {
+	warnRemoval("amq integration symphony emit", "")
 	fs := flag.NewFlagSet("integration symphony emit", flag.ContinueOnError)
 	eventFlag := fs.String("event", "", "Lifecycle event: "+strings.Join(symphony.ValidEvents, ", ")+" (required)")
 	meFlag := fs.String("me", defaultMe(), "Agent handle (or AM_ME)")

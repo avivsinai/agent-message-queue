@@ -78,6 +78,7 @@ func enqueueMessage(cfg bridge.EnqueueConfig, destAlias string, message []byte) 
 			return bridge.EnqueueResult{}, peerErr
 		}
 	}
+	fmt.Fprintln(os.Stderr, "amq-bridge enqueue leaves in the next release for an unpinned destination; pin the peer with 'amq-bridge peer add' to keep using the v3 peer exchange")
 	return bridge.Enqueue(cfg, destAlias, message)
 }
 

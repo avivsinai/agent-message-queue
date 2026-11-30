@@ -45,6 +45,7 @@ func printKanbanUsage() error {
 }
 
 func runKanbanBridge(args []string) error {
+	warnRemoval("amq integration kanban bridge", "")
 	fs := flag.NewFlagSet("integration kanban bridge", flag.ContinueOnError)
 	rootFlag := new(string)
 	registerImplicitRootFlag(fs, rootFlag, "Root directory for the queue")

@@ -297,6 +297,8 @@ amq integration kanban bridge --me codex
 amq doctor --ops
 ```
 
+Both integration adapters in this example leave in the next release and have no replacement.
+
 See the public launch contract for typed launch requests and placement values:
 [docs/launch-api.md](docs/launch-api.md).
 
