@@ -182,6 +182,11 @@ func run(args []string) int {
 		return exitGeneral
 	}
 	model := state.ProjectFresh(cfg.Board, time.Now(), version, store.Freshness())
+	if NeedsRequest(model, model.GeneratedAt) {
+		if err := requestRefresh(&store, model.Generation, model.GeneratedAt); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board: requesting a source pass:", err)
+		}
+	}
 
 	switch {
 	case view != "" || task != "":

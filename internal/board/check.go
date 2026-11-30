@@ -126,7 +126,7 @@ func requesterUnreachable(ask Ask, unreachable []UnreachableRequester) bool {
 }
 
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
-	if err := CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, cfg, now); err != nil {
+	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err
 	}
 	type cardAt struct{ card *Card }

@@ -321,7 +321,7 @@ func TestRequestsRenderFactsAndOpinionsSeparately(t *testing.T) {
 	oldDigest := m.Requests.Older[0].EvidenceDigest
 	s.RequestLabels[RequestLabelKey(old.Key, oldDigest, label.Classifier)] = RequestLabel{MessageKey: old.Key, EvidenceDigest: oldDigest, Classifier: label.Classifier, Value: "unclear"}
 	s.Input.Results[1].Result.Status = StatusDegraded
-	degraded := newRequestIndex(s).requestUncached(ask.Key, requestNow).EvidenceDigest
+	degraded := newRequestIndex(s).request(ask.Key, nil, requestNow).EvidenceDigest
 	batch := LabelBatch{Schema: LabelsSchema, ProjectID: s.ProjectID, Classifier: label.Classifier, Labels: []LabelEntry{{MessageKey: ask.Key, EvidenceDigest: degraded, Value: "unclear"}}}
 	if _, err := putLabels(&s, batch); err != nil {
 		t.Fatal(err)

@@ -39,8 +39,8 @@ func TestWatchCommandReadsACompletedQuietPass(t *testing.T) {
 		t.Fatalf("unread observation was rewritten instead of aged: %+v", model.Stations)
 	}
 	for _, result := range model.Sources {
-		if result.Name == "amq" && !result.ObservedAt.Equal(later) {
-			t.Fatalf("completed-pass strip did not advance: %+v", result)
+		if result.Name == "amq" && !result.ObservedAt.Equal(published) {
+			t.Fatalf("confirmation rewrote the source measurement: %+v", result)
 		}
 	}
 	oldOut := os.Stdout

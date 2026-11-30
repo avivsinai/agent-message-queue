@@ -21,9 +21,20 @@ type serveSnapshot struct {
 	bucket     int64
 	cfg        board.Config
 	state      board.Snapshot
+	memo       *board.RequestMemo
 	model      board.Model
+	fresh      board.Freshness
 }
 
+func requestFromServe(cache *serveSnapshot) func(board.Model) error {
+	return func(model board.Model) error {
+		now := cache.now()
+		if !NeedsRequest(model, now) {
+			return nil
+		}
+		return requestRefresh(cache.store, model.Generation, now)
+	}
+}
 func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig, bool) board.Model {
 	return func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
 		cache.now = now
@@ -41,7 +52,8 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	at := c.now()
-	return current == generation && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && cfg == c.cfg
+	fresh := c.store.Freshness()
+	return current == generation && c.fresh == fresh && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && cfg == c.cfg
 }
 
 func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
@@ -50,14 +62,15 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	generation, probeErr := c.store.PublishedGeneration(ctx)
-	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg {
+	fresh := c.store.Freshness()
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg && fresh == c.fresh {
 		return c.model
 	}
 	state, err := c.state, error(nil)
 	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
 		state, err = c.store.ReadContext(ctx)
 		if err == nil {
-			state.EnsureRequestMemo()
+			c.memo = board.NewRequestMemo()
 		}
 	}
 	if err != nil {
@@ -75,7 +88,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			stop()
 		}
 	}
-	model := state.ProjectFresh(cfg.Board, at, version, c.store.Freshness())
+	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
 	if err != nil {
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the
@@ -84,6 +97,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
 	} else {
 		c.state, c.cfg = state, cfg.Board
+		c.fresh = fresh
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
 		}

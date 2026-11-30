@@ -18,7 +18,7 @@
 <header class="mast">
   <div class="mast-id"><a class="brand" href="#view-flow">AMQ</a><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
-    <p class="mast-gen">Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
+    <p class="mast-gen">Snapshot <time datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}>{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
   {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}

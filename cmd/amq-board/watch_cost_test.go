@@ -51,7 +51,7 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	cfg := board.DefaultFileConfig()
 	cfg.SourceGitHub = false
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return cfg, nil }, Now: time.Now, Logf: func(string, ...any) {}}
-	return &syncRun{dir: home, env: env, store: store, loader: loader, memos: map[string]*providerMemo{}, limits: &serveLimits{}, watch: true, held: initial, hasHeld: true}, loader
+	return &syncRun{dir: home, env: env, store: store, loader: loader, memos: map[string]*providerMemo{}, limits: &serveLimits{}, watch: true, held: initial, memo: board.NewRequestMemo(), hasHeld: true}, loader
 }
 
 func publicationFiles(t *testing.T, store board.Store) map[string]time.Time {

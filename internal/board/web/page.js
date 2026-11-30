@@ -282,7 +282,8 @@
 
   var timeNode = document.querySelector(".mast-gen time");
   var ageNode = document.getElementById("page-age");
-  var generated = timeNode ? Date.parse(timeNode.dateTime) : NaN;
+  var publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
+  var confirmedAt = timeNode && timeNode.dataset.confirmed ? Date.parse(timeNode.dataset.confirmed) : publishedAt;
   var staleNode = document.querySelector(".snapshot-stale");
   var freshnessNode = document.getElementById("freshness-window");
   // No bound from the server means no client timer: the page must not guess one.
@@ -297,16 +298,17 @@
     return Math.floor(hours / 24) + "d";
   }
   function tick() {
-    if (!ageNode || isNaN(generated)) { return; }
-    var seconds = Math.max(0, Date.now() - generated) / 1000;
+    if (!ageNode || isNaN(publishedAt)) { return; }
+    var publishedSeconds = Math.max(0, Date.now() - publishedAt) / 1000;
+    var seconds = Math.max(0, Date.now() - confirmedAt) / 1000;
     var old = seconds > freshnessWindow;
     // This one class selects the template's whole current or stale
     // drawing. The timer owns no floor, station, health or age element.
     document.documentElement.classList.toggle("is-stale-snapshot", old);
-    if (!old) { ageNode.textContent = " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")"; }
+    if (!old) { ageNode.textContent = " (" + (publishedSeconds < 60 ? "just now" : ageText(publishedSeconds * 1000) + " ago") + ")"; }
     if (!staleNode) { return; }
     staleNode.hidden = !old;
-    staleNode.textContent = old ? "STALE: published " + ageText(seconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
+    staleNode.textContent = old ? "STALE: published " + ageText(publishedSeconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
   }
   tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
@@ -323,7 +325,7 @@
       say(message + " " + note);
     }
     function stale(row) {
-      var elapsed = Date.now() - generated;
+      var elapsed = Date.now() - confirmedAt;
       if (Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000) { return false; }
       disable(row, true);
       row.querySelector(".answer-result").textContent = "";
@@ -430,6 +432,7 @@
     // banner still describe the shown cards until Update replaces them.
     if (model.dir) { snapshot.dir = model.dir; }
     if (model.generation) { snapshot.generation = model.generation; }
+    snapshot.confirmed_at = model.confirmed_at || null;
   }
   var state = document.getElementById("live-state");
   var refresh = document.getElementById("refresh");
@@ -456,11 +459,11 @@
       }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
-      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication;
+      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       state.classList.remove("is-error");
       if (newer) {
         setPending(true);
-        state.textContent = "New snapshot available.";
+        state.textContent = model.generation !== snapshot.generation ? "New snapshot available." : "A fresh confirmed view is available.";
         applyFreshPane(model);
       } else if (!pending) {
         // Idle shows no status sentence.

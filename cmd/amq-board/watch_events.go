@@ -1,0 +1,437 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+const (
+	watchDebounce     = 5 * time.Second
+	watchEventGap     = time.Minute
+	watchSlowPass     = 10 * time.Minute
+	watchFloorGap     = time.Minute
+	watchRetryGap     = time.Minute
+	refreshRequestDir = "refresh-requests"
+)
+
+type watchDirectories struct {
+	Paths    []string
+	Agents   map[string]bool
+	Requests string
+}
+
+// WatchDirectories returns only canonical queue directories already named
+// by the publication and the pinned route. It never scans arbitrary roots.
+func WatchDirectories(state board.Snapshot, root boardContext, current string) (watchDirectories, error) {
+	answer := watchDirectories{Agents: map[string]bool{}, Requests: filepath.Join(current, refreshRequestDir)}
+	if state.BaseRoot == "" || root.BaseRoot != state.BaseRoot {
+		return answer, errors.New("watch roots do not match the pinned publication")
+	}
+	canonical, err := filepath.EvalSymlinks(state.BaseRoot)
+	if err != nil {
+		return answer, fmt.Errorf("watch base root: %w", err)
+	}
+	if canonical != root.BaseRoot && canonical != root.Root {
+		return answer, errors.New("watch base root is not canonical")
+	}
+	addExact := func(path string) {
+		if !slices.Contains(answer.Paths, path) {
+			answer.Paths = append(answer.Paths, path)
+		}
+	}
+	addExisting := func(path string) error {
+		for {
+			info, err := os.Lstat(path)
+			if err == nil {
+				if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("watch path is not a real directory: %s", path)
+				}
+				addExact(path)
+				return nil
+			}
+			if !os.IsNotExist(err) {
+				return fmt.Errorf("inspect watch path %s: %w", path, err)
+			}
+			parent := filepath.Dir(path)
+			if parent == path {
+				return fmt.Errorf("no existing watch parent: %s", path)
+			}
+			path = parent
+		}
+	}
+	addRoot := func(path, session string) error {
+		path = filepath.Clean(path)
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("watch root %s: %w", session, err)
+		}
+		if resolved != path {
+			return fmt.Errorf("watch root %s is not canonical", session)
+		}
+		rel, err := filepath.Rel(canonical, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("watch root %s is outside the publication base", session)
+		}
+		answer.Agents[resolved] = true
+		if err := addExisting(filepath.Join(resolved, "agents")); err != nil {
+			return err
+		}
+		return nil
+	}
+	if err := addRoot(state.BaseRoot, ""); err != nil {
+		return answer, err
+	}
+	// Session membership is a child of the base queue. Watching the parent
+	// discovers a newly named session before its first mail arrives.
+	addExact(canonical)
+
+	for _, result := range state.Input.Results {
+		if result.Name != "amq" {
+			continue
+		}
+		if !result.Result.ReadFailed && result.Result.AMQ != nil {
+			// The base queue may be an explicit member alongside named sessions.
+			for _, session := range result.Result.AMQ.Sessions {
+				if session.Name == "" && filepath.Clean(session.Path) == state.BaseRoot {
+					continue
+				}
+				if fsq.ValidateHandle(session.Name) != nil {
+					return answer, errors.New("publication has an invalid watch session")
+				}
+				expected := filepath.Join(state.BaseRoot, session.Name)
+				if filepath.Clean(session.Path) != expected {
+					return answer, fmt.Errorf("watch session %s has a non-canonical path", session.Name)
+				}
+				if err := addRoot(expected, session.Name); err != nil {
+					return answer, err
+				}
+			}
+		}
+		for _, seat := range result.Result.Roster {
+			if !seat.ValidHandle || fsq.ValidateHandle(seat.Handle) != nil {
+				return answer, errors.New("publication has an invalid mailbox handle")
+			}
+			sessionRoot := state.BaseRoot
+			if seat.Session != "" {
+				if fsq.ValidateHandle(seat.Session) != nil {
+					return answer, errors.New("publication has an invalid roster session")
+				}
+				sessionRoot = filepath.Join(state.BaseRoot, seat.Session)
+				if result.Result.AMQ == nil {
+					return answer, errors.New("roster names a session without AMQ context")
+				}
+			}
+			if !answer.Agents[filepath.Clean(sessionRoot)] {
+				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
+			}
+			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			// Presence and a prompt marker are direct children of the mailbox.
+			// Directory watches do not observe those files from their parent.
+			if err := addExisting(mailbox); err != nil {
+				return answer, err
+			}
+			for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
+				if err := addExisting(filepath.Join(mailbox, dir)); err != nil {
+					return answer, err
+				}
+			}
+			// A prompt marker can be one file or a directory. Its agents
+			// parent observes either creation; a directory also watches entries.
+			if info, err := os.Lstat(filepath.Join(mailbox, ".wake.dialog")); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				addExact(filepath.Join(mailbox, ".wake.dialog"))
+			}
+		}
+	}
+	addExact(answer.Requests)
+	return answer, nil
+}
+
+// NeedsRequest reports whether a reader's confirmed pass is beyond the
+// ordinary refresh interval. A confirmation is not a new fact measurement.
+func NeedsRequest(model board.Model, now time.Time) bool {
+	return model.Generation != 0 && now.Sub(model.PublishedAt) >= watchRetryGap && now.Sub(model.ConfirmedAt) >= watchRetryGap
+}
+func requestRefresh(store *board.Store, generation uint64, now time.Time) error {
+	dir := filepath.Join(store.Dir, refreshRequestDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(struct {
+		Generation uint64    `json:"generation,omitempty"`
+		At         time.Time `json:"at"`
+	}{Generation: generation, At: now.UTC()})
+	if err != nil {
+		return err
+	}
+	_, err = fsq.WriteStateFile(filepath.Dir(dir), filepath.Base(dir)+"/refresh.json", append(data, '\n'), 0o600)
+	return err
+}
+
+type directoryWatch interface {
+	Events() <-chan string
+	Errors() <-chan error
+	Close()
+}
+
+type directoryWatchOpener func([]string) (directoryWatch, error)
+
+type liveDirectoryWatch struct{ watcher *dirwatch.Watch }
+
+func (w *liveDirectoryWatch) Events() <-chan string { return w.watcher.Changed() }
+func (w *liveDirectoryWatch) Errors() <-chan error  { return w.watcher.Errors() }
+func (w *liveDirectoryWatch) Close()                { _ = w.watcher.Close() }
+
+func openDirectoryWatch(paths []string) (directoryWatch, error) {
+	watcher, err := dirwatch.Open(paths)
+	if err != nil {
+		return nil, err
+	}
+	return &liveDirectoryWatch{watcher}, nil
+}
+
+type watchTiming struct {
+	lastEventPass time.Time
+	debounceUntil time.Time
+	pending       bool
+}
+
+func (t *watchTiming) changed(now time.Time, membership bool) {
+	t.pending = true
+	if membership {
+		t.debounceUntil = now
+	} else {
+		t.debounceUntil = now.Add(watchDebounce)
+	}
+}
+
+func (t watchTiming) ready(now time.Time) bool {
+	return t.pending && !now.Before(t.debounceUntil) && now.Sub(t.lastEventPass) >= watchEventGap
+}
+
+func (t watchTiming) next() time.Time {
+	if !t.pending {
+		return time.Time{}
+	}
+	at := t.debounceUntil
+	if start := t.lastEventPass.Add(watchEventGap); start.After(at) {
+		at = start
+	}
+	return at
+}
+
+// eventScheduler performs all source reads serially. A directory event tells
+// only the board to acquire: never the OS watcher to certify a fact.
+type eventScheduler struct {
+	run       *syncRun
+	acquire   func(context.Context) (board.Snapshot, error)
+	floor     *floorNotifier
+	log       func(string, ...any)
+	open      directoryWatchOpener
+	root      func() (boardContext, error)
+	now       func() time.Time
+	timer     func(time.Duration) (<-chan time.Time, func())
+	watcher   directoryWatch
+	events    <-chan string
+	watchErr  <-chan error
+	lastCause string
+	timing    watchTiming
+	lastPass  time.Time
+	nextPass  time.Time
+	nextFloor time.Time
+}
+
+func (s *eventScheduler) report(format string, args ...any) {
+	if s.log != nil {
+		s.log(format, args...)
+	}
+}
+
+func (s *eventScheduler) failCause(cause string) {
+	if cause == s.lastCause {
+		return
+	}
+	s.lastCause = cause
+	s.report("amq-board: directory watch unavailable; a full pass runs each minute until it works again: %s", cause)
+}
+
+func causeOfWatchError(err error) string {
+	if err == nil {
+		return "directory error stream closed"
+	}
+	return err.Error()
+}
+
+func (s *eventScheduler) membership(path string) bool {
+	return filepath.Clean(path) == filepath.Clean(s.run.held.BaseRoot) || filepath.Base(path) == "agents"
+}
+
+func (s *eventScheduler) closeWatch() {
+	if s.watcher != nil {
+		w := s.watcher
+		w.Close()
+		// Changes before a rebuild are still real requests. Retain one
+		// follow-up even if the old watch's delivery overlapped its close.
+		for path := range w.Events() {
+			s.timing.changed(s.now(), s.membership(path))
+		}
+		for err := range w.Errors() {
+			if err != nil {
+				s.report("amq-board: directory watch closed: %v\n", err)
+			}
+		}
+	}
+	s.watcher, s.events, s.watchErr = nil, nil, nil
+}
+
+func (s *eventScheduler) rebuild(state board.Snapshot) error {
+	s.closeWatch()
+	root, err := s.root()
+	if err != nil {
+		return err
+	}
+	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dirs.Requests, 0o700); err != nil {
+		return err
+	}
+	watcher, err := s.open(dirs.Paths)
+	if err != nil {
+		return err
+	}
+	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
+	s.lastCause = ""
+	return nil
+}
+
+func (s *eventScheduler) close() { s.closeWatch() }
+
+// Start acquires immediately. Subsequent work follows a queue change, a
+// reader request, a ten-minute floor, or a watch-failure recovery.
+func (s *eventScheduler) await(ctx context.Context) int {
+	defer s.close()
+	if s.now == nil {
+		s.now = time.Now
+	}
+	s.nextPass, s.nextFloor = s.now(), s.now().Add(watchFloorGap)
+	pause := func(delay time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTimer(delay)
+		return t.C, func() { t.Stop() }
+	}
+	if s.timer != nil {
+		pause = s.timer
+	}
+	if s.open == nil {
+		s.open = openDirectoryWatch
+	}
+	if s.acquire == nil {
+		s.acquire = s.run.pass
+	}
+	if s.root == nil {
+		s.root = func() (boardContext, error) { return readBoardContext(ctx, s.run.env) }
+	}
+	// Arm the last known queue directories before the initial source read;
+	// events during that read must survive its publication and reopen.
+	if err := s.rebuild(s.run.held); err != nil {
+		s.failCause(err.Error())
+	}
+	var lastErr string
+	for {
+		now := s.now()
+		if !s.nextFloor.After(now) {
+			if s.floor != nil {
+				s.floor.pass(ctx, s.run.held, nil)
+			}
+			s.nextFloor = now.Add(watchFloorGap)
+		}
+		if !s.nextPass.After(now) || s.timing.ready(now) {
+			s.lastPass = now
+			event := s.timing.pending
+			state, err := s.acquire(ctx)
+			if ctx.Err() != nil {
+				return 0
+			}
+			switch {
+			case err == nil:
+				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+				lastErr = ""
+			case errors.Is(err, board.ErrProjectChanged):
+				s.report("%v", err)
+				return exitGeneral
+			default:
+				if err.Error() != lastErr {
+					s.report("%v", err)
+					lastErr = err.Error()
+				}
+			}
+			if s.floor != nil {
+				s.floor.pass(ctx, state, err)
+			}
+			if event {
+				s.timing.lastEventPass = now
+			}
+			s.timing.pending = false
+			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
+			if err == nil {
+				if err := s.rebuild(state); err != nil {
+					s.failCause(err.Error())
+					s.nextPass = s.now().Add(watchRetryGap)
+				}
+			} else {
+				s.nextPass = s.now().Add(watchRetryGap)
+			}
+		}
+		wait := s.nextPass
+		if s.events != nil || s.watcher != nil {
+			if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
+				wait = at
+			}
+		}
+		if s.nextFloor.Before(wait) {
+			wait = s.nextFloor
+		}
+		tick, stop := pause(wait.Sub(s.now()))
+		select {
+		case <-ctx.Done():
+			stop()
+			return 0
+		case <-tick:
+		case path, ok := <-s.events:
+			stop()
+			if !ok {
+				s.failCause("directory event stream closed")
+				s.closeWatch()
+				s.nextPass = now.Add(watchRetryGap)
+				continue
+			}
+			// A mailbox addition/removal needs no debounce: it must reopen the
+			// directory set before an event in its new mailbox can be missed.
+			s.timing.changed(s.now(), s.membership(path))
+		case err, ok := <-s.watchErr:
+			stop()
+			cause := "directory error stream closed"
+			if ok {
+				cause = causeOfWatchError(err)
+			}
+			s.failCause(cause)
+			s.closeWatch()
+			s.nextPass = s.now().Add(watchRetryGap)
+		}
+	}
+}
+
+func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
+	return &eventScheduler{run: run, floor: floor, log: log, now: now}
+}

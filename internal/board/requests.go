@@ -338,7 +338,7 @@ func messageTime(m Message) (time.Time, bool) {
 
 // request derives one request's observations, evidence digest and current
 // opinions.
-func (x requestIndex) requestUncached(key string, now time.Time) Request {
+func (x requestIndex) request(key string, memo *RequestMemo, now time.Time) Request {
 	m := x.s.Messages[key]
 	r := Request{Message: m, Summary: Sentence(m.Body), Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
 	r.ReplyBy = replyTime(m)
@@ -383,7 +383,7 @@ func (x requestIndex) requestUncached(key string, now time.Time) Request {
 		r.NoDirectReply = r.NoDirectReply || rec.unreplied()
 		r.Recipients = append(r.Recipients, rec)
 	}
-	r.EvidenceDigest = x.s.requestMemo.digest(x.s.Generation, key, func() string { return x.digest(r) })
+	r.EvidenceDigest = memo.digest(x.s.Generation, key, func() string { return x.digest(r) })
 	for _, label := range x.labels[key] {
 		if label.EvidenceDigest != r.EvidenceDigest {
 			continue
@@ -491,16 +491,20 @@ func (x requestIndex) digest(r Request) string {
 // cancelled. Recent requests are grouped by the renderers; here they are
 // ordered no-direct-reply first, then newest first.
 func (s Snapshot) RequestView(now time.Time) RequestView {
-	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
-	return s.requestView(now, open)
+	return s.RequestViewCached(now, nil)
 }
 
-func (s Snapshot) requestView(now time.Time, open map[string]bool) RequestView {
-	s.EnsureRequestMemo()
-	x := s.requestIndexFor()
+// RequestViewCached projects ages on a reader's shared evidence memo.
+func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
+	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
+	return s.requestViewWithMemo(now, open, memo)
+}
+
+func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo) RequestView {
+	x := s.requestIndexFor(memo)
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
-		r := x.s.requestMemo.request(x, key, now)
+		r := memo.request(x, key, now)
 		r.Open = open[key]
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {

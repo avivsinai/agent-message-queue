@@ -124,7 +124,7 @@ func (s Snapshot) Classify(classifier string, next int, now time.Time) (Classify
 	var pending []Request
 	open := s.openRequests()
 	for _, key := range x.candidates() {
-		r := x.requestUncached(key, now)
+		r := x.request(key, nil, now)
 		if r.Age != RequestRecent || !open[key] {
 			continue
 		}
@@ -179,7 +179,7 @@ func putLabels(state *Snapshot, batch LabelBatch) (int, error) {
 		if _, ok := requestLabelValues[entry.Value]; !ok {
 			return 0, fmt.Errorf("%s: value must be done, open, superseded, not_an_ask, or unclear", entry.MessageKey)
 		}
-		if digest := x.requestUncached(entry.MessageKey, now).EvidenceDigest; entry.EvidenceDigest != digest {
+		if digest := x.request(entry.MessageKey, nil, now).EvidenceDigest; entry.EvidenceDigest != digest {
 			return 0, fmt.Errorf("%s: evidence changed since export; export a fresh batch", entry.MessageKey)
 		}
 		messages, _, unclassifiable := x.classifyContext(entry.MessageKey)

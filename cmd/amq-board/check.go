@@ -124,15 +124,46 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if passErr == nil {
 			published = &state
 		}
-		if err := run.env.Run.(execRunner).amqValidate(ctx); err != nil {
-			return board.NotifyReport{}, err
-		}
-		bc, err := readBoardContext(ctx, run.env)
+		cfg := run.loader.ReloadConfig().Board
+		session, roster, err := heldFloorRoster(state, run.session, run.root)
 		if err != nil {
-			return board.NotifyReport{}, err
+			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
-		return floorNotice(ctx, run.store, run.env, bc.Session, run.loader.ReloadConfig().Board, observer, recipients, published), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Projected: func(state board.Snapshot, now time.Time) board.Model {
+			return state.ProjectFreshCached(cfg, now, "notice", run.store.Freshness(), run.memo)
+		}}), nil
 	}, log: log}
+}
+
+// heldFloorRoster derives the completed read's notice identities without
+// another command. A quiet floor starts no subprocess.
+func heldFloorRoster(state board.Snapshot, session, root string) (string, []board.RosterEntry, error) {
+	found := false
+	for _, result := range state.Input.Results {
+		if result.Name != "amq" || result.Result.AMQ == nil {
+			continue
+		}
+		for _, info := range result.Result.AMQ.Sessions {
+			if info.Name == session && info.Path == root {
+				found = true
+			}
+		}
+	}
+	if !found {
+		return "", nil, fmt.Errorf("no published floor session for the pinned queue")
+	}
+	var roster []board.RosterEntry
+	for _, result := range state.Input.Results {
+		if result.Name != "amq" {
+			continue
+		}
+		for _, seat := range result.Result.Roster {
+			if seat.Session == session {
+				roster = append(roster, seat)
+			}
+		}
+	}
+	return session, roster, nil
 }
 
 // floorNotifier runs the floor check after each watch pass and reports one
