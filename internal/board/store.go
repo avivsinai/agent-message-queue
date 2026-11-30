@@ -41,9 +41,6 @@ var ErrProjectChanged = errors.New("board project identity changed; restart requ
 
 var errSnapshotBound = errors.New("board snapshot capacity reached; ingestion stopped")
 
-// errUnchanged from an update's change ends it without a publication.
-var errUnchanged = errors.New("board state unchanged")
-
 const evidenceLimit = 256 << 20
 
 var errEvidenceBound = errors.New("board evidence bound reached; ingestion stopped")
@@ -523,11 +520,6 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 	for key, msg := range state.Messages {
 		if key != msg.Key || msg.ID == "" || msg.Root == "" {
 			return state, errors.New("board message identity invalid; recovery required")
-		}
-	}
-	for key, label := range state.RequestLabels {
-		if key != RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier) {
-			return state, errors.New("board request label identity invalid; recovery required")
 		}
 	}
 	if err := state.validateIdentityRecords(); err != nil {

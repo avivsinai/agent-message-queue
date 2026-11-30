@@ -269,7 +269,7 @@
 {{end}}
 {{with .Requests}}
 <section class="view view-requests" id="view-requests" data-view="requests" aria-labelledby="heading-requests">
-  <div class="view-heading"><div><h1 id="heading-requests">Requests</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages. An opinion is one classifier's judgment, shown with its name and quote; it never changes the observations.</p></div>
+  <div class="view-heading"><div><h1 id="heading-requests">Requests</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages.</p></div>
   <label class="search">Search Requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
   {{template "coverage" .Coverage}}
   <div class="request-summary">
@@ -395,7 +395,6 @@
     <h3 class="title" id="{{.ID}}">{{template "title" .}}</h3>
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
-    {{range .Opinions}}<div class="opinion" role="group" aria-label="Opinion of {{.Classifier}}"><p class="opinion-head"><span class="opinion-value">{{.Value}}</span> · {{.Classifier}}</p>{{if .Quote}}<blockquote>{{.Quote}}</blockquote>{{if .Source}}<p class="opinion-source">Quoted {{.Source}}</p>{{end}}{{end}}</div>{{end}}
     <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
   </div>

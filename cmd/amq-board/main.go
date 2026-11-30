@@ -98,7 +98,8 @@ func run(args []string) int {
 		case "sync":
 			return runSync(args[1:])
 		case "classify":
-			return runClassify(args[1:])
+			fmt.Fprintln(os.Stderr, "amq-board: classify was removed in this release; the board's deterministic tracking (amq thread settle and beads) carries the same facts. The CLI exits with code 2. There is no replacement command.")
+			return 2
 		case "service":
 			return service(args[1:])
 		case "admit", "attach", "detach", "move", "dismiss", "cancel", "reopen", "adopt", "bind-claude-list", "unbind-claude-list", "consolidate", "move-alias", "catalogue":

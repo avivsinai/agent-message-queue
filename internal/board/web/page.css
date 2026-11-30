@@ -172,8 +172,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .attach-control > label:first-child { display: grid; gap: .5rem; }
 .attach-task { width: 100%; min-height: 2.75rem; padding: .625rem .75rem; border: 1px solid var(--control); border-radius: .5rem; background: var(--surface); color: var(--ink); }
 .attach-selection { color: var(--muted); font-size: .875rem; }
-/* Requests: observations are plain rows with a glyph and words; an opinion
-   sits apart on the subtle inset with its classifier. */
+/* Requests: observations are plain rows with a glyph and words. */
 .request-summary { margin-bottom: 2rem; max-width: 66ch; }
 .request-headline, .view-headline { font-size: 1.125rem; font-weight: 600; line-height: 1.4445; }
 .view-headline { margin-top: .5rem; max-width: 66ch; }
@@ -195,11 +194,6 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .observed-unreplied { font-weight: 550; }
 .observed-unreplied .observed-glyph { color: var(--ink); }
 .observed-replied, .observed-unknown { color: var(--muted); }
-.opinion { margin-top: .75rem; max-width: 66ch; padding: .75rem 1rem; background: var(--subtle); border-radius: .5rem; overflow-wrap: anywhere; }
-.opinion-head { color: var(--muted); font-size: .875rem; line-height: 1.4286; }
-.opinion-value { color: var(--ink); font-weight: 600; }
-.opinion blockquote { margin: .5rem 0 0; padding-left: .75rem; border-left: 2px solid var(--control); white-space: pre-wrap; }
-.opinion-source { margin-top: .375rem; color: var(--muted); font-size: .875rem; }
 .request-older .title { font-size: 1rem; }
 .request-compact { grid-template-columns: minmax(0, 1fr); padding-block: 1rem; }
 /* Inbox: one reading row per owner item. Options are a definition list,

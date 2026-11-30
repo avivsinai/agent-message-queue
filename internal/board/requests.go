@@ -12,10 +12,8 @@ import (
 )
 
 // A request is a recorded message of a request kind. The board keeps three
-// things about it apart: the message itself (a fact), what the board
-// observed about later messages (derived for each view, never stored), and
-// opinions on whether it is finished (labels, each attributed to the
-// classifier that gave it). No observation or opinion is a lifecycle state.
+// things about it apart: the message itself (a fact) and what it observed
+// about later messages (derived for each view, never stored).
 
 // RequestWindow is how long a request is Recent, from its recorded creation
 // time. Age only partitions the view; it never completes a request.
@@ -27,21 +25,6 @@ const (
 	RequestOlder   = "older"
 	RequestUndated = "undated"
 )
-
-// Classification bounds: whole messages only, never clipped.
-const (
-	requestContextMessages = 8
-	requestContextBytes    = 16 << 10
-)
-
-// Request label values. Every value except unclear needs a quote.
-var requestLabelValues = map[string]string{
-	"done":       "likely done",
-	"open":       "likely open",
-	"superseded": "likely superseded",
-	"not_an_ask": "likely not a request",
-	"unclear":    "unclear",
-}
 
 func isRequestKind(kind string) bool {
 	return kind == "todo" || kind == "question" || kind == "review_request"
@@ -120,22 +103,15 @@ type Request struct {
 	Recipients []RequestRecipient `json:"recipients"`
 	// NoDirectReply is set when some scoped recipient sent no direct reply.
 	// It does not mean the request is unfinished.
-	NoDirectReply  bool             `json:"no_direct_reply"`
-	ReplyBy        time.Time        `json:"reply_by,omitzero"`
-	Open           bool             `json:"open"`
-	Ruling         bool             `json:"ruling,omitempty"`
-	Tasks          []RequestTask    `json:"tasks,omitempty"`
-	EvidenceDigest string           `json:"evidence_digest"`
-	Opinions       []RequestOpinion `json:"opinions,omitempty"`
+	NoDirectReply  bool          `json:"no_direct_reply"`
+	ReplyBy        time.Time     `json:"reply_by,omitzero"`
+	Open           bool          `json:"open"`
+	Ruling         bool          `json:"ruling,omitempty"`
+	Tasks          []RequestTask `json:"tasks,omitempty"`
+	EvidenceDigest string        `json:"evidence_digest"`
 }
 
-// RequestOpinion is a current label with the sender and time of the
-// message its quote comes from.
-type RequestOpinion struct {
-	RequestLabel
-	QuoteFrom    string `json:"quote_from,omitempty"`
-	QuoteCreated string `json:"quote_created,omitempty"`
-}
+// See RequestLabel above for the snapshot-compatible shape.
 
 // RequestCoverage is the AMQ history coverage the observations rest on.
 // Complete and Omitted are structured facts; Detail is their wording and
@@ -168,7 +144,6 @@ type requestIndex struct {
 	lastRef  map[string][]string // namespace#id -> keys whose last ref is id
 	referrer map[string][]string // namespace#id -> keys that ref id
 	tasks    map[string][]RequestTask
-	labels   map[string][]RequestLabel // message key -> labels
 	// byThreadOldest is byThread stably ordered by creation text.
 	byThreadOldest map[string][]string
 	// Memos of per-message derivations; an index is used by one goroutine.
@@ -205,7 +180,7 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 }
 
 func newRequestIndex(s Snapshot) requestIndex {
-	x := requestIndex{s: s, byID: map[string][]string{}, byThread: map[string][]string{}, lastRef: map[string][]string{}, referrer: map[string][]string{}, tasks: map[string][]RequestTask{}, labels: map[string][]RequestLabel{}, byThreadOldest: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	x := requestIndex{s: s, byID: map[string][]string{}, byThread: map[string][]string{}, lastRef: map[string][]string{}, referrer: map[string][]string{}, tasks: map[string][]RequestTask{}, byThreadOldest: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
 	for _, nr := range s.Input.Results {
 		if nr.Name == "amq" && nr.Result.AMQ != nil {
 			x.project = nr.Result.AMQ.Project
@@ -269,9 +244,6 @@ func newRequestIndex(s Snapshot) requestIndex {
 		for _, b := range task.ModelAttachments {
 			bind(b.Unit.MessageKey, "owner-adopted suggestion")
 		}
-	}
-	for _, label := range s.RequestLabels {
-		x.labels[label.MessageKey] = append(x.labels[label.MessageKey], label)
 	}
 	return x
 }
@@ -384,19 +356,6 @@ func (x requestIndex) requestUncached(key string, now time.Time) Request {
 		r.Recipients = append(r.Recipients, rec)
 	}
 	r.EvidenceDigest = x.s.requestMemo.digest(x.s.Generation, key, func() string { return x.digest(r) })
-	for _, label := range x.labels[key] {
-		if label.EvidenceDigest != r.EvidenceDigest {
-			continue
-		}
-		o := RequestOpinion{RequestLabel: label}
-		if label.Quote != nil {
-			if q, ok := x.s.Messages[label.Quote.MessageKey]; ok {
-				o.QuoteFrom, o.QuoteCreated = q.From, q.Created
-			}
-		}
-		r.Opinions = append(r.Opinions, o)
-	}
-	sort.Slice(r.Opinions, func(i, j int) bool { return r.Opinions[i].Classifier < r.Opinions[j].Classifier })
 	return r
 }
 
@@ -730,17 +689,4 @@ func requestFacts(r Request) []requestFact {
 		out = append(out, requestFact{"unknown", "no recipient recorded"})
 	}
 	return out
-}
-
-// quoteSource names the sender and age of an opinion's quoted message,
-// never its key.
-func quoteSource(o RequestOpinion, now time.Time) string {
-	if o.QuoteFrom == "" {
-		return ""
-	}
-	src := "from " + o.QuoteFrom
-	if at, err := time.Parse(time.RFC3339Nano, o.QuoteCreated); err == nil {
-		src += ", " + age(now.Sub(at)) + " ago"
-	}
-	return src
 }

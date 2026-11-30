@@ -82,8 +82,7 @@ the owner adopts them.
   14 days by scoped addressee, each with the first sentence of its message
   body. Each recipient carries an observation (direct
   reply or none, with later thread messages as secondary context, or not
-  assessed); a classifier's opinion is shown apart, with its name, an exact
-  quote, and the quoted sender and age. The headline counts the Inbox items
+  assessed). The headline counts the Inbox items
   and links to the Inbox; the count for requests to agents stays in the
   Requests view as the agents' bookkeeping, and is not unfinished work. Each
   addressee shows five rows before its Show-more note. A checkbox, Include

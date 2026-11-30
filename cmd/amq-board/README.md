@@ -249,13 +249,12 @@ before it resets`.
 ## Requests
 
 Every recorded `question`, `review_request` and `todo` in AMQ history
-is a request, outside task and work counts. The board keeps facts,
-observations and opinions apart.
+is a request, outside task and work counts. The board keeps facts and
+observations apart.
 
 A direct reply is a message whose last ref is the request, sent by a
 recipient. Later thread activity is secondary context. Neither means
-answered or finished. Opinions come from a classifier the caller runs
-and never change a fact, an observation or a count.
+answered or finished.
 
 A recipient's scope comes from the AMQ record (`reply_to`,
 `reply_project`, and `amq thread list` per copy root). The board never
@@ -687,38 +686,5 @@ reload with the existing configuration. Ordinary sync does not run inference.
 
 ### Classification on demand
 
-```sh
-amq-board classify --classifier MODEL/requests-v1 --next 8 --json > batch.json
-amq-board classify --file labels.json
-```
-
-Export is read-only. It lists up to `--next` Recent requests without a label
-from that classifier for their current evidence digest, newest first. Each
-candidate carries whole messages, never clipped: the request, its direct
-parent, direct replies, later thread messages, then other referrers, up to
-eight messages and 16 KiB, with the count of omitted evidence messages. A
-request larger than 16 KiB alone is `unclassifiable` and takes `unclear`.
-
-The evidence digest covers the request, its direct parent, its referrers,
-same-thread messages not recorded earlier, the scoped identities, bound
-tasks (ID, binding, recorded state, cancellation), owner disposition, the
-resolved sender scope of every evidence message, and the structured history
-coverage (complete, and the count of omitted records; never its wording),
-including messages left out of the slice. Each successful import drops stored
-labels whose message is gone and earlier labels of the messages it labels;
-other labels stay. An import that adds and drops nothing publishes nothing. New evidence makes the request current for
-classification again; the earlier label stays stored but is no longer shown.
-
-The label file has schema `amq/board-request-labels/v1`, the export's
-`project_id` and `classifier`, and `labels` entries with `message_key`,
-`evidence_digest`, `value` (`done`, `open`, `superseded`, `not_an_ask`, or
-`unclear`), and an optional `quote` of `message_key`, `field` (`body` or
-`subject`), and `text`. Every value except `unclear` needs an exact quote from
-a message in the candidate's slice; the check proves where the text came
-from, not that the judgment is right. Import validates the whole file under
-the writer lock and publishes it as one snapshot update in
-`request_labels`, keyed by the SHA-256 of `[message_key, evidence_digest,
-classifier]`. An identical label is accepted again; a different value for
-the same key is refused, so a revised classifier uses a revised name. The
-board runs no model and schedules nothing; the `amq-board` skill describes
-the classification loop for a harness model.
+Removed. The deterministic `amq thread settle` plus the configured task
+trackers carry the same facts the classifier proposed.
