@@ -643,48 +643,16 @@ authority. The full batch commits together.
 {"withdrawals":[{"message_key":"/root#request-id","withdrawal_key":"/root#withdrawal-id"}]}
 ```
 
-## Local suggestions
+## Local suggestions and on-demand classification
 
-Suggestions are optional interpretations of exact quoted message spans. They
-remain outside task and work counts until the owner adopts them. Their accuracy
-on AMQ work has not been measured. Unsupported matches stay unmatched;
-bounded retrieval does not establish that an outcome is new.
-Replies, status updates, and answered requests can supply attachment evidence;
-they do not establish current work or qualify for a new task.
-
-Each pass handles one whole message with at most eight quoted units. Episode
-context contains whole exact referenced messages and direct replies, with a
-bound of eight messages and 16 KiB. Excess required context is refused, not
-clipped. Omitted shared-thread context is stated and prevents a new-task
-suggestion. The worker skips unchanged attempts and advances through pending
-messages; `--message KEY` selects an exact message for a manual pass.
-
-```sh
-amq-board suggest --endpoint http://127.0.0.1:11434 --model qwen3.5:4b --digest FULL_DIGEST
-amq-board suggestions
-amq-board adopt-suggestion --suggestion ID --choice SELECTED_ID --generation N
-amq-board ignore-suggestion --suggestion ID --generation N
-```
-
-Supply the full model digest from your local installation. The endpoint must
-be literal loopback HTTP. The client checks the pinned Ollama version, model
-digest, and disabled-cloud status; it does not start a server or download a
-model. A failed check leaves tasks unchanged.
-
-Text, JSON, and web views show the selected interpretations, source quotes,
-and owner commands. Adoption requires the current generation and every
-published selected choice ID; repeat `--choice` for multiple selections. A
-new task also requires `--confirm-independent` after the owner reviews existing
-and historical candidates. It is marked inferred/requested, never running.
-Adoption applies to the quoted span, so other evidence in the message remains
-separate. Ignoring a suggestion preserves the source message.
-
-For sync-time processing, explicitly run `amq-board sync --suggestions` and
-set `suggestions.endpoint`, `suggestions.model`, and `suggestions.digest` in
-the user configuration `~/.amq/board.json`. Provider settings are user-only and
-reload with the existing configuration. Ordinary sync does not run inference.
-
-### Classification on demand
-
-Removed. The deterministic `amq thread settle` plus the configured task
-trackers carry the same facts the classifier proposed.
+Removed. The optional local-model suggestions and the on-demand request
+classifier were retired in this release. `amq-board suggest`,
+`amq-board suggestions`, `amq-board adopt-suggestion`,
+`amq-board ignore-suggestion`, and `amq-board classify` now exit 2 with
+the named reason. The deterministic `amq thread settle` plus the configured
+task trackers carry the same facts without a model calling into the board
+state. Old published snapshots that still carry `suggestions` or
+`request_labels` fields read with the same keys ignored; a board.json
+that still names a `suggestions.endpoint`, `suggestions.model`, or
+`suggestions.digest` block warns once and applies the rest of the
+configuration.

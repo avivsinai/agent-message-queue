@@ -86,59 +86,43 @@ func writeLiveHTML(w io.Writer, m Model, token string) error {
 }
 
 type pageData struct {
-	WriteToken           string
-	Model                pageModel
-	Stale                bool
-	StaleText            string
-	FreshnessWindow      int64
-	CSS                  template.CSS
-	JS                   template.JS
-	CSP                  string
-	Project              string
-	Health               string
-	Generated            string
-	Clock                string
-	Sessions             string
-	Fleet                string
-	Sources              []pageSource
-	Limits               []pageLimit
-	Waiting              pageBay
-	Bays                 []pageBay
-	Roster               []pageSession
-	RosterNote           string
-	Regenerate           string
-	Version              string
-	Dir                  string
-	Live                 bool
-	TaskChoices          []pageTaskChoice
-	Views                []pageView
-	Inbox                pageInbox
-	Flow                 pageFlow
-	Floor                pageFloor
-	Cost                 pageCost
-	Requests             pageRequests
-	Suggestions          []pageSuggestion
-	SuggestionDiagnostic string
+	WriteToken      string
+	Model           pageModel
+	Stale           bool
+	StaleText       string
+	FreshnessWindow int64
+	CSS             template.CSS
+	JS              template.JS
+	CSP             string
+	Project         string
+	Health          string
+	Generated       string
+	Clock           string
+	Sessions        string
+	Fleet           string
+	Sources         []pageSource
+	Limits          []pageLimit
+	Waiting         pageBay
+	Bays            []pageBay
+	Roster          []pageSession
+	RosterNote      string
+	Regenerate      string
+	Version         string
+	Dir             string
+	Live            bool
+	TaskChoices     []pageTaskChoice
+	Views           []pageView
+	Inbox           pageInbox
+	Flow            pageFlow
+	Floor           pageFloor
+	Cost            pageCost
+	Requests        pageRequests
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under
 	// QuietTitle.
 	QuietRoster []pageSession
 	QuietTitle  string
-}
-
-var suggestionLabels = map[SuggestionStatus]string{
-	SuggestionNeedsReview: "Needs your review",
-	SuggestionInvalid:     "No actionable commands",
-	SuggestionStale:       "Outdated; run suggestions again before adoption",
-	SuggestionIgnored:     "Ignored; source evidence retained",
-	SuggestionAdopted:     "Adopted",
-}
-
-type pageSuggestion struct {
-	ID, Quote, MessageKey, Location, State string
-	Choices                                []string
-	Commands                               []Action
 }
 
 type pageTaskChoice struct{ ID, Title, Label string }
@@ -485,38 +469,6 @@ func buildPage(m Model, regenerate string) pageData {
 	p.Cost.Fleet, p.Cost.LimitsNotes = p.Floor.Fleet, p.Floor.Limits
 	p.Floor.Fleet, p.Floor.Limits = "", nil
 	p.Requests = buildRequestsPage(m, now)
-	if m.SuggestionDiagnostic.Status != "" {
-		p.SuggestionDiagnostic = clean(m.SuggestionDiagnostic.Status + ": " + m.SuggestionDiagnostic.Detail)
-	}
-	for _, suggestion := range m.Suggestions {
-		ps := pageSuggestion{ID: clean(suggestion.ID), Quote: quoteText(suggestion.Unit.Quote), MessageKey: clean(suggestion.Unit.MessageKey), Location: clean(suggestion.Unit.Field) + " bytes " + strconv.Itoa(suggestion.Unit.Start) + "–" + strconv.Itoa(suggestion.Unit.End), State: suggestionLabels[suggestion.Status], Commands: suggestion.Commands}
-		for _, choice := range suggestion.Choices {
-			switch choice.Kind {
-			case "attach":
-				title := choice.TaskID
-				for _, candidate := range suggestion.Candidates {
-					if candidate.ID == choice.TaskID {
-						title = candidate.Title
-						break
-					}
-				}
-				ps.Choices = append(ps.Choices, "Attach as "+strings.ReplaceAll(choice.Role, "_", " ")+" to “"+clean(title)+"” ("+clean(choice.TaskID)+")")
-			case "new":
-				text := "Create an inferred task; confirm this is an independent outcome"
-				if choice.Outcome != nil {
-					text += ": “" + clean(choice.Outcome.Quote) + "”"
-				}
-				ps.Choices = append(ps.Choices, text)
-			case "non_actionable":
-				ps.Choices = append(ps.Choices, "No action identified in this span")
-			case "unresolved":
-				ps.Choices = append(ps.Choices, "No supported match; keep this span unresolved")
-			default:
-				ps.Choices = append(ps.Choices, clean(choice.Kind))
-			}
-		}
-		p.Suggestions = append(p.Suggestions, ps)
-	}
 	seen := map[string]bool{}
 	addTask := func(id, title string) {
 		if id == "" || seen[id] || hasControl(id) {

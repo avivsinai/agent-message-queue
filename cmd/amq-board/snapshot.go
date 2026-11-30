@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/decision"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -114,11 +113,14 @@ func runSync(args []string) int {
 	flags := flag.NewFlagSet("amq-board sync", flag.ContinueOnError)
 	flags.SetOutput(log)
 	init := flags.Bool("init", false, "initialize the project store for the first time")
-	suggestions := flags.Bool("suggestions", false, "opt in to provisional suggestions with user-configured provider pins")
 	watch := flags.Bool("watch", false, "acquire and publish once per minute")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
 	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
 	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
+	// --suggestions was retired in this release; the flag is accepted for
+	// compatibility but no longer schedules anything. A user board file with
+	// a suggestions block warns and the rest of the configuration applies.
+	_ = flags.Bool("suggestions", false, "deprecated; ignored with a warning")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -168,7 +170,7 @@ func runSync(args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, hasHeld: true}
+	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
 	var floorPass func(context.Context, board.Snapshot, error)
 	if floor != nil {
@@ -210,18 +212,17 @@ func watchRecipients(notify, observer string) ([]string, error) {
 
 // syncRun holds what one sync process keeps between passes.
 type syncRun struct {
-	dir         string
-	env         board.Env
-	store       board.Store
-	loader      *board.Live
-	token       *ghToken
-	memos       map[string]*providerMemo
-	limits      *serveLimits
-	watch       bool
-	suggestions bool
-	notifier    string
-	held        board.Snapshot
-	hasHeld     bool
+	dir      string
+	env      board.Env
+	store    board.Store
+	loader   *board.Live
+	token    *ghToken
+	memos    map[string]*providerMemo
+	limits   *serveLimits
+	watch    bool
+	notifier string
+	held     board.Snapshot
+	hasHeld  bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -327,14 +328,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
-	}
-	// Suggestions may publish their own generation. Floor notices reuse the
-	// committed acquisition only while its generation is current.
-	if r.suggestions {
-		cfg = r.loader.ReloadConfig()
-		if suggestErr := store.Suggest(ctx, cfg.Suggestions, "", false, func() decision.Config { return r.loader.ReloadConfig().Suggestions }); suggestErr != nil && ctx.Err() == nil {
-			r.loader.Logf("amq-board suggestions: %v", suggestErr)
-		}
 	}
 	return state, nil
 }

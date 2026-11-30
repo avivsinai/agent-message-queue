@@ -100,12 +100,8 @@ the owner adopts them.
 - Read-only on every source; daemon-free; an unavailable or partial source is
   visible, never silent.
 - Commands are shown for supported actions; the CLI validates them when run.
-- Free text does not by itself place or merge task records. Suggestions can
-  quote an exact message span for owner review and adoption.
-- Suggestions are optional local-model interpretations tied to exact source
-  spans. Quotes preserve line breaks and tabs; other control characters appear
-  as escapes. Adoption is an explicit terminal action; model accuracy is
-  unmeasured.
+- Free text does not by itself place or merge task records. The configured
+  tracker (beads, GitHub) is the source of truth for task state.
 - History shows completed, cancelled, and no-longer-reported tasks outside
   current work and next actions. Requests remain distinct from tasks.
 - Terminology: owner, worker/agent, handle, session, source, card, evidence,
@@ -116,8 +112,7 @@ the owner adopts them.
 - Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Requests, Suggestions, History, and Sources sit under More;
-  Suggestions appear there only when the model published some. Agents and
+  limits. Requests, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

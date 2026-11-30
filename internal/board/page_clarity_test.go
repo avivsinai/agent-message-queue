@@ -237,7 +237,7 @@ func TestPageClarityRequestDoesNotRepeatItsAnswerTail(t *testing.T) {
 	question.Body = "Use this precise release plan, with no second copy of an answer contribution after this sentence."
 	model := requestSnapshot(question).Project(DefaultConfig(), requestNow, "preview")
 	html := renderClarityPage(t, model)
-	req := html[before(html, `<section class="view view-requests"`):before(html, `<section class="view" id="view-suggestions"`)]
+	req := html[before(html, `<section class="view view-requests"`):before(html, `<section class="view" id="view-sources"`)]
 	if !strings.Contains(req, question.Body) || strings.Contains(req, "↳") {
 		t.Fatal("the request answer prose is missing or repeated as an arrow contribution")
 	}

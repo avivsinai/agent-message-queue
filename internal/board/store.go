@@ -73,23 +73,27 @@ type Snapshot struct {
 	// NotifierHandle is the handle floor notices are sent from
 	// (`amq-board sync --watch --as <handle>`). It is not a seat: the
 	// notifier's own sent mail is alarm traffic, not work evidence.
-	NotifierHandle    string                        `json:"notifier_handle,omitempty"`
-	HistoryBaseline   time.Time                     `json:"history_baseline,omitzero"`
-	Observations      map[string]MessageObservation `json:"message_observations,omitempty"`
-	Suggestions       SuggestionState               `json:"suggestions"`
-	SuggestionIgnored map[string]bool               `json:"suggestion_ignored,omitempty"`
-	SuggestionAdopted map[string]string             `json:"suggestion_adopted,omitempty"`
-	Facts             map[string]AliasFact          `json:"source_facts"`
-	ClaudeLists       map[string]ClaudeListBinding  `json:"claude_lists,omitempty"`
-	Schema            string                        `json:"schema"`
-	BaseRoot          string                        `json:"base_root"`
-	BaseRootID        string                        `json:"base_root_id"`
-	ProjectID         string                        `json:"project_id"`
-	HostID            string                        `json:"host_id"`
-	Generation        uint64                        `json:"generation"`
-	PublishedAt       time.Time                     `json:"published_at"`
-	Input             Input                         `json:"input"`
-	Usage             *UsageView                    `json:"usage,omitempty"`
+	NotifierHandle  string                        `json:"notifier_handle,omitempty"`
+	HistoryBaseline time.Time                     `json:"history_baseline,omitzero"`
+	Observations    map[string]MessageObservation `json:"message_observations,omitempty"`
+	// Suggestions is a kept snapshot wire field from the removed local-model
+	// suggestions feature. New writes never populate it. The struct shape is
+	// kept so a 0.183.0 published snapshot — including any carry-over proposals,
+	// fingerprints or attempt state — re-reads with the same keys, ignored.
+	Suggestions       SuggestionState              `json:"suggestions"`
+	SuggestionIgnored map[string]bool              `json:"suggestion_ignored,omitempty"`
+	SuggestionAdopted map[string]string            `json:"suggestion_adopted,omitempty"`
+	Facts             map[string]AliasFact         `json:"source_facts"`
+	ClaudeLists       map[string]ClaudeListBinding `json:"claude_lists,omitempty"`
+	Schema            string                       `json:"schema"`
+	BaseRoot          string                       `json:"base_root"`
+	BaseRootID        string                       `json:"base_root_id"`
+	ProjectID         string                       `json:"project_id"`
+	HostID            string                       `json:"host_id"`
+	Generation        uint64                       `json:"generation"`
+	PublishedAt       time.Time                    `json:"published_at"`
+	Input             Input                        `json:"input"`
+	Usage             *UsageView                   `json:"usage,omitempty"`
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
@@ -1565,8 +1569,6 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.Historical = []Card{}
 	m.Catalogue = s.Catalogue()
 	m.Redirects = s.redirects()
-	m.Suggestions = s.SuggestionViews()
-	m.SuggestionDiagnostic = s.Suggestions.Attempt
 	attached := map[string]bool{}
 	ids := make([]string, 0, len(s.Tasks))
 	for id := range s.Tasks {

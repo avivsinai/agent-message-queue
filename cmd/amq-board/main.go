@@ -38,11 +38,7 @@ const (
 
 const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
-       amq-board sync [--init] [--watch] [--session NAME] [--suggestions]
-       amq-board suggest --endpoint URL --model qwen3.5:4b --digest HEX [--message KEY]
-       amq-board suggestions
-       amq-board adopt-suggestion --suggestion ID --choice ID --generation N [--confirm-independent]
-       amq-board ignore-suggestion --suggestion ID --generation N
+       amq-board sync [--init] [--watch] [--session NAME]
        amq-board serve
        amq-board check [--json]
        amq-board service install [--session NAME] [--notify HANDLES --as OBSERVER] [--json]
@@ -90,7 +86,8 @@ func run(args []string) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
-			return runSuggestions(args[0], args[1:])
+			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release; the configured task trackers (beads, GitHub) and amq thread settle carry the same facts without a model calling into the board state. The CLI exits with code 2. There is no replacement command.")
+			return 2
 		case "retro":
 			return runRetro(args[1:])
 		case "check":
