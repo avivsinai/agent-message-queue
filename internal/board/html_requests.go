@@ -47,8 +47,7 @@ type pageRequestGroup struct {
 	MoreRows []pageRequest
 }
 
-// pageRequest is one request row. Facts are observations; Opinions are
-// attributed classifier labels, rendered apart from the facts. Only a Full
+// pageRequest is one request row. Facts are observations. Only a Full
 // row carries Details: a request with a direct reply from every scoped
 // recipient stays compact, so the page does not grow with answered history.
 // ReplyBy reads "reply by 16:01 (in 11 min)" in the viewer's local time,
@@ -61,13 +60,10 @@ type pageRequest struct {
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
 	Overdue                                    bool
 	Facts                                      []requestFact
-	Opinions                                   []pageOpinion
 	Tasks, Mentions                            []string
 	Read                                       *Action
 	Actions                                    []Action
 }
-
-type pageOpinion struct{ Value, Classifier, Quote, Source string }
 
 func buildRequestsPage(m Model, now time.Time) pageRequests {
 	v := m.Requests
@@ -143,14 +139,6 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 	// holds the observations only.
 	for _, f := range requestFacts(r) {
 		row.Facts = append(row.Facts, requestFact{f.State, clean(f.Text)})
-	}
-	for _, o := range r.Opinions {
-		po := pageOpinion{Value: requestLabelValues[o.Value], Classifier: clean(o.Classifier)}
-		if o.Quote != nil {
-			po.Quote = quoteText(o.Quote.Text)
-			po.Source = clean(quoteSource(o, now))
-		}
-		row.Opinions = append(row.Opinions, po)
 	}
 	for _, t := range r.Tasks {
 		state := "recorded " + string(t.State)

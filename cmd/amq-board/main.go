@@ -38,19 +38,13 @@ const (
 
 const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
-       amq-board sync [--init] [--watch] [--session NAME] [--suggestions]
-       amq-board suggest --endpoint URL --model qwen3.5:4b --digest HEX [--message KEY]
-       amq-board suggestions
-       amq-board adopt-suggestion --suggestion ID --choice ID --generation N [--confirm-independent]
-       amq-board ignore-suggestion --suggestion ID --generation N
+       amq-board sync [--init] [--watch] [--session NAME]
        amq-board serve
        amq-board check [--json]
        amq-board service install [--session NAME] [--notify HANDLES --as OBSERVER] [--json]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
-       amq-board classify --classifier NAME [--next N] --json
-       amq-board classify --file LABELS.json
        amq-board admit --message KEY --title OUTCOME [--anchor ANCHOR]
        amq-board attach|detach --task ID --message KEY
        amq-board move --from-task ID --task ID --message KEY
@@ -67,18 +61,14 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
 
 Board views: ` + viewList + `.
 Views read the published project snapshot. Only sync reads sources.
-Suggestion workers examine one whole message per iteration (up to eight units),
-prefer current messages, and skip unchanged attempts. Select an exact message with
-suggest --message KEY when you need a specific episode. The board check command
-prints one line per floor problem from the published snapshot and exits 6 when
-there is one; it refuses a snapshot older than the liveness window.
+The board check command prints one line per floor problem from the published
+snapshot and exits 6 when there is one; it refuses a snapshot older than the
+liveness window.
 retro prints, per seat, the measured history of requests since DUR (default 14d):
 time to first reply, time to done, follow-up notices and rework rounds.
 First initialization is explicit; an existing or interrupted store needs
 recovery and is never replaced. Native Beads and admitted AMQ outcomes
-have permanent task IDs. Requests are outside task counts; classify exports
-recent requests for a classifier you run and imports its labels as
-attributed opinions.
+have permanent task IDs. The configured trackers carry task facts.
 Owner commands make scoped local corrections; they never write sources.
 `
 
@@ -90,7 +80,8 @@ func run(args []string) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
-			return runSuggestions(args[0], args[1:])
+			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release. The CLI exits with code 2. There is no replacement command.")
+			return 2
 		case "retro":
 			return runRetro(args[1:])
 		case "check":
@@ -98,7 +89,8 @@ func run(args []string) int {
 		case "sync":
 			return runSync(args[1:])
 		case "classify":
-			return runClassify(args[1:])
+			fmt.Fprintln(os.Stderr, "amq-board: classify was removed in this release. The CLI exits with code 2. There is no replacement command.")
+			return 2
 		case "service":
 			return service(args[1:])
 		case "admit", "attach", "detach", "move", "dismiss", "cancel", "reopen", "adopt", "bind-claude-list", "unbind-claude-list", "consolidate", "move-alias", "catalogue":
@@ -168,6 +160,7 @@ func run(args []string) int {
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
+	printDeprecations(cfg)
 	if *refresh {
 		fmt.Fprintln(os.Stderr, "amq-board: --refresh is now a view reload; use amq-board sync to acquire sources")
 	}
@@ -227,6 +220,14 @@ func newEnv(dir string, run board.Runner) board.Env {
 			info, err := os.Stat(p)
 			return err == nil && info.IsDir()
 		},
+	}
+}
+
+// printDeprecations emits each retired-section notice once per process.
+// Live serve streams log theirs through Live.logDeprecations instead.
+func printDeprecations(cfg board.FileConfig) {
+	for _, d := range cfg.Deprecations {
+		fmt.Fprintln(os.Stderr, "amq-board: config: deprecated:", d)
 	}
 }
 

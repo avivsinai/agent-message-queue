@@ -62,15 +62,13 @@ type Input struct {
 
 // Model is the board: what every face renders.
 type Model struct {
-	Suggestions          []Suggestion         `json:"suggestions"`
-	SuggestionDiagnostic SuggestionAttempt    `json:"suggestion_diagnostic"`
-	Catalogue            []TaskCatalogueEntry `json:"catalogue"`
-	Redirects            map[string]string    `json:"redirects"`
-	Historical           []Card               `json:"historical"`
-	Schema               string               `json:"schema"`
-	Generation           uint64               `json:"generation,omitempty"`
-	PublishedAt          time.Time            `json:"published_at,omitempty"`
-	ConfirmedAt          time.Time            `json:"confirmed_at,omitzero"`
+	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
+	Redirects   map[string]string    `json:"redirects"`
+	Historical  []Card               `json:"historical"`
+	Schema      string               `json:"schema"`
+	Generation  uint64               `json:"generation,omitempty"`
+	PublishedAt time.Time            `json:"published_at,omitempty"`
+	ConfirmedAt time.Time            `json:"confirmed_at,omitzero"`
 	// Stale says the confirmed publication is older than Config.LivenessWindow.
 	// They remain a valid historical view, not facts about the floor now.
 	Stale               bool   `json:"stale"`

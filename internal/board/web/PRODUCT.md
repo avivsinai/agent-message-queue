@@ -36,9 +36,7 @@ to run it in a terminal.
 The board brings agent messages, work trackers (beads), forge items (GitHub PRs
 and issues), native Claude filesystem tasks, Codex goals, and token spend per
 worker into one view. Durable task records can carry native source aliases;
-structured identity controls how source records are grouped. Optional
-local-model suggestions are shown separately and do not count as tasks unless
-the owner adopts them.
+structured identity controls how source records are grouped.
 
 ## Operating Context
 
@@ -82,8 +80,7 @@ the owner adopts them.
   14 days by scoped addressee, each with the first sentence of its message
   body. Each recipient carries an observation (direct
   reply or none, with later thread messages as secondary context, or not
-  assessed); a classifier's opinion is shown apart, with its name, an exact
-  quote, and the quoted sender and age. The headline counts the Inbox items
+  assessed). The headline counts the Inbox items
   and links to the Inbox; the count for requests to agents stays in the
   Requests view as the agents' bookkeeping, and is not unfinished work. Each
   addressee shows five rows before its Show-more note. A checkbox, Include
@@ -101,12 +98,8 @@ the owner adopts them.
 - Read-only on every source; daemon-free; an unavailable or partial source is
   visible, never silent.
 - Commands are shown for supported actions; the CLI validates them when run.
-- Free text does not by itself place or merge task records. Suggestions can
-  quote an exact message span for owner review and adoption.
-- Suggestions are optional local-model interpretations tied to exact source
-  spans. Quotes preserve line breaks and tabs; other control characters appear
-  as escapes. Adoption is an explicit terminal action; model accuracy is
-  unmeasured.
+- Free text does not by itself place or merge task records. The configured
+  tracker (beads, GitHub) is the source of truth for task state.
 - History shows completed, cancelled, and no-longer-reported tasks outside
   current work and next actions. Requests remain distinct from tasks.
 - Terminology: owner, worker/agent, handle, session, source, card, evidence,
@@ -117,8 +110,7 @@ the owner adopts them.
 - Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Requests, Suggestions, History, and Sources sit under More;
-  Suggestions appear there only when the model published some. Agents and
+  limits. Requests, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

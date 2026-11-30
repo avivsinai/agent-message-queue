@@ -258,13 +258,12 @@ before it resets`.
 ## Requests
 
 Every recorded `question`, `review_request` and `todo` in AMQ history
-is a request, outside task and work counts. The board keeps facts,
-observations and opinions apart.
+is a request, outside task and work counts. The board keeps facts and
+observations apart.
 
 A direct reply is a message whose last ref is the request, sent by a
 recipient. Later thread activity is secondary context. Neither means
-answered or finished. Opinions come from a classifier the caller runs
-and never change a fact, an observation or a count.
+answered or finished.
 
 A recipient's scope comes from the AMQ record (`reply_to`,
 `reply_project`, and `amq thread list` per copy root). The board never
@@ -675,81 +674,16 @@ authority. The full batch commits together.
 {"withdrawals":[{"message_key":"/root#request-id","withdrawal_key":"/root#withdrawal-id"}]}
 ```
 
-## Local suggestions
+## Local suggestions and on-demand classification
 
-Suggestions are optional interpretations of exact quoted message spans. They
-remain outside task and work counts until the owner adopts them. Their accuracy
-on AMQ work has not been measured. Unsupported matches stay unmatched;
-bounded retrieval does not establish that an outcome is new.
-Replies, status updates, and answered requests can supply attachment evidence;
-they do not establish current work or qualify for a new task.
-
-Each pass handles one whole message with at most eight quoted units. Episode
-context contains whole exact referenced messages and direct replies, with a
-bound of eight messages and 16 KiB. Excess required context is refused, not
-clipped. Omitted shared-thread context is stated and prevents a new-task
-suggestion. The worker skips unchanged attempts and advances through pending
-messages; `--message KEY` selects an exact message for a manual pass.
-
-```sh
-amq-board suggest --endpoint http://127.0.0.1:11434 --model qwen3.5:4b --digest FULL_DIGEST
-amq-board suggestions
-amq-board adopt-suggestion --suggestion ID --choice SELECTED_ID --generation N
-amq-board ignore-suggestion --suggestion ID --generation N
-```
-
-Supply the full model digest from your local installation. The endpoint must
-be literal loopback HTTP. The client checks the pinned Ollama version, model
-digest, and disabled-cloud status; it does not start a server or download a
-model. A failed check leaves tasks unchanged.
-
-Text, JSON, and web views show the selected interpretations, source quotes,
-and owner commands. Adoption requires the current generation and every
-published selected choice ID; repeat `--choice` for multiple selections. A
-new task also requires `--confirm-independent` after the owner reviews existing
-and historical candidates. It is marked inferred/requested, never running.
-Adoption applies to the quoted span, so other evidence in the message remains
-separate. Ignoring a suggestion preserves the source message.
-
-For sync-time processing, explicitly run `amq-board sync --suggestions` and
-set `suggestions.endpoint`, `suggestions.model`, and `suggestions.digest` in
-the user configuration `~/.amq/board.json`. Provider settings are user-only and
-reload with the existing configuration. Ordinary sync does not run inference.
-
-### Classification on demand
-
-```sh
-amq-board classify --classifier MODEL/requests-v1 --next 8 --json > batch.json
-amq-board classify --file labels.json
-```
-
-Export is read-only. It lists up to `--next` Recent requests without a label
-from that classifier for their current evidence digest, newest first. Each
-candidate carries whole messages, never clipped: the request, its direct
-parent, direct replies, later thread messages, then other referrers, up to
-eight messages and 16 KiB, with the count of omitted evidence messages. A
-request larger than 16 KiB alone is `unclassifiable` and takes `unclear`.
-
-The evidence digest covers the request, its direct parent, its referrers,
-same-thread messages not recorded earlier, the scoped identities, bound
-tasks (ID, binding, recorded state, cancellation), owner disposition, the
-resolved sender scope of every evidence message, and the structured history
-coverage (complete, and the count of omitted records; never its wording),
-including messages left out of the slice. Each successful import drops stored
-labels whose message is gone and earlier labels of the messages it labels;
-other labels stay. An import that adds and drops nothing publishes nothing. New evidence makes the request current for
-classification again; the earlier label stays stored but is no longer shown.
-
-The label file has schema `amq/board-request-labels/v1`, the export's
-`project_id` and `classifier`, and `labels` entries with `message_key`,
-`evidence_digest`, `value` (`done`, `open`, `superseded`, `not_an_ask`, or
-`unclear`), and an optional `quote` of `message_key`, `field` (`body` or
-`subject`), and `text`. Every value except `unclear` needs an exact quote from
-a message in the candidate's slice; the check proves where the text came
-from, not that the judgment is right. Import validates the whole file under
-the writer lock and publishes it as one snapshot update in
-`request_labels`, keyed by the SHA-256 of `[message_key, evidence_digest,
-classifier]`. An identical label is accepted again; a different value for
-the same key is refused, so a revised classifier uses a revised name. The
-board runs no model and schedules nothing; the `amq-board` skill describes
-the classification loop for a harness model.
+Removed. The optional local-model suggestions and the on-demand request
+classifier were retired in this release. `amq-board suggest`,
+`amq-board suggestions`, `amq-board adopt-suggestion`,
+`amq-board ignore-suggestion`, and `amq-board classify` now exit 2 with
+the named reason. The deterministic `amq thread settle` plus the configured
+task trackers carry the same facts without a model calling into the board
+state. Old published snapshots that still carry `suggestions` or
+`request_labels` fields read with the same keys ignored; a board.json
+that still names a `suggestions.endpoint`, `suggestions.model`, or
+`suggestions.digest` block warns once and applies the rest of the
+configuration.

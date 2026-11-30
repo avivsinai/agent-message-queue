@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,7 +36,7 @@ func liveFixture(t *testing.T, userPath string, logs *[]string, builds *int) *Li
 			return model
 		},
 		Now:  func() time.Time { return now },
-		Logf: func(format string, args ...any) { *logs = append(*logs, format) },
+		Logf: func(format string, args ...any) { *logs = append(*logs, fmt.Sprintf(format, args...)) },
 		Ctx:  context.Background(),
 	}
 }
@@ -93,15 +94,18 @@ func TestLiveReloadsConfigAndKeepsLastGoodOnRefusedEdit(t *testing.T) {
 	if refused != 1 {
 		t.Fatalf("refused edit reported %d times, want once: %q", refused, logs)
 	}
-	// Suggestion provider pins use this same user-only last-good boundary.
+	// Removed suggestion pins: an old board.json that still names its
+	// provider keys yields a single one-shot warning through the loader.
 	write(`{"suggestions":{"endpoint":"http://127.0.0.1:11434","model":"qwen3.5:4b","digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}`)
-	accepted := l.ReloadConfig().Suggestions
-	if accepted.Endpoint != "http://127.0.0.1:11434" {
-		t.Fatal("valid suggestion pins not applied")
+	_ = l.ReloadConfig()
+	warned := 0
+	for _, line := range logs {
+		if strings.Contains(line, "suggestions were removed") {
+			warned++
+		}
 	}
-	write(`{"suggestions":{"endpoint":"http://remote.example:11434","model":"qwen3.5:4b","digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}`)
-	if l.ReloadConfig().Suggestions != accepted {
-		t.Fatal("refused provider edit replaced last-good pins")
+	if warned < 1 {
+		t.Fatalf("retired pin warning absent; logs: %q", logs)
 	}
 }
 

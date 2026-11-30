@@ -33,7 +33,6 @@
     <a href="#view-requests" data-view-link="requests">Requests</a>
     <a href="#view-history" data-view-link="history">History</a>
     <a href="#view-sources" data-view-link="sources">Sources</a>
-    {{if .Suggestions}}<a href="#view-suggestions" data-view-link="suggestions">Suggestions</a>{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </div></details>
 </nav>
@@ -274,7 +273,7 @@
 {{end}}
 {{with .Requests}}
 <section class="view view-requests" id="view-requests" data-view="requests" aria-labelledby="heading-requests">
-  <div class="view-heading"><div><h1 id="heading-requests">Requests</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages. An opinion is one classifier's judgment, shown with its name and quote; it never changes the observations.</p></div>
+  <div class="view-heading"><div><h1 id="heading-requests">Requests</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages.</p></div>
   <label class="search">Search Requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
   {{template "coverage" .Coverage}}
   <div class="request-summary">
@@ -308,23 +307,6 @@
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
 </section>
 {{end}}
-<section class="view" id="view-suggestions" data-view="suggestions" aria-labelledby="heading-suggestions">
-  <div class="view-heading"><div><h1 id="heading-suggestions">Suggestions</h1><p class="view-description">Optional local-model matches for your review. A suggestion becomes task evidence only when you adopt it in the terminal. Model accuracy has not been measured.</p></div></div>
-  {{if .SuggestionDiagnostic}}<p class="coverage">{{.SuggestionDiagnostic}}</p>{{end}}
-  <div class="suggestion-list">{{range .Suggestions}}
-    <article class="suggestion">
-      <h2>{{.State}}</h2>
-      <blockquote>{{.Quote}}</blockquote>
-      <ul class="interpretations">{{range .Choices}}<li>{{.}}</li>{{end}}</ul>
-      <details class="suggestion-details"><summary>Review evidence and commands</summary><div class="detail-content">
-        <dl><dt>Source message</dt><dd class="token">{{.MessageKey}}</dd><dt>Exact source span</dt><dd>{{.Location}}</dd><dt>Suggestion</dt><dd class="token">{{.ID}}</dd></dl>
-        <p>Adoption applies to this quoted span. Other evidence in the message remains separate. Copying a command does not run it.</p>
-        <p>Line breaks and tabs are preserved in the quote. Other control characters are shown as escapes.</p>
-        {{range .Commands}}{{template "cmd" .}}{{else}}<p>No adoption command is available for this suggestion.</p>{{end}}
-      </div></details>
-    </article>
-  {{else}}<div class="empty"><h2>No suggestions published</h2><p>Requests remain available. To use the local model, run <code>amq-board suggest --help</code> in the terminal and supply its endpoint, model, and digest.</p></div>{{end}}</div>
-</section>
 <section class="view" id="view-sources" data-view="sources" aria-labelledby="heading-sources">
   <div class="view-heading"><div><h1 id="heading-sources">Sources</h1><p class="view-description">What this snapshot covers, and what it could not assess.</p></div></div>
   <div class="source-list">{{range .Sources}}
@@ -400,7 +382,6 @@
     <h3 class="title" id="{{.ID}}">{{template "title" .}}</h3>
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
-    {{range .Opinions}}<div class="opinion" role="group" aria-label="Opinion of {{.Classifier}}"><p class="opinion-head"><span class="opinion-value">{{.Value}}</span> · {{.Classifier}}</p>{{if .Quote}}<blockquote>{{.Quote}}</blockquote>{{if .Source}}<p class="opinion-source">Quoted {{.Source}}</p>{{end}}{{end}}</div>{{end}}
     <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
   </div>

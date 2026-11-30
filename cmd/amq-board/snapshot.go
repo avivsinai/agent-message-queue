@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/decision"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -31,6 +30,7 @@ func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness,
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
+	printDeprecations(cfg)
 	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Snapshot{}, cfg, board.Freshness{}, err
@@ -50,6 +50,7 @@ func checkNotifyContext(ctx context.Context) (board.Store, board.Env, board.File
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
+	printDeprecations(cfg)
 	store, env, err := resolveBoardContext(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Store{}, board.Env{}, cfg, "", err
@@ -114,11 +115,13 @@ func runSync(args []string) int {
 	flags := flag.NewFlagSet("amq-board sync", flag.ContinueOnError)
 	flags.SetOutput(log)
 	init := flags.Bool("init", false, "initialize the project store for the first time")
-	suggestions := flags.Bool("suggestions", false, "opt in to provisional suggestions with user-configured provider pins")
 	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
 	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
 	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
+	// --suggestions was retired in this release; the flag is accepted for
+	// compatibility but prints a deprecation warning when set.
+	suggestions := flags.Bool("suggestions", false, "deprecated; fails with exit 2")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -126,6 +129,10 @@ func runSync(args []string) int {
 		return exitUsage
 	}
 	if flags.NArg() != 0 {
+		return exitUsage
+	}
+	if *suggestions {
+		_, _ = fmt.Fprintln(log, "amq-board sync: --suggestions was removed in this release; local-model suggestions no longer run. The CLI exits with code 2. There is no replacement flag.")
 		return exitUsage
 	}
 	if *notify != "" && !*watch {
@@ -172,7 +179,7 @@ func runSync(args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, suggestions: *suggestions, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
 	if *watch {
 		logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
@@ -204,21 +211,20 @@ func watchRecipients(notify, observer string) ([]string, error) {
 
 // syncRun holds what one sync process keeps between passes.
 type syncRun struct {
-	dir         string
-	env         board.Env
-	store       board.Store
-	session     string
-	root        string
-	loader      *board.Live
-	token       *ghToken
-	memos       map[string]*providerMemo
-	limits      *serveLimits
-	watch       bool
-	suggestions bool
-	notifier    string
-	held        board.Snapshot
-	memo        *board.RequestMemo
-	hasHeld     bool
+	dir      string
+	env      board.Env
+	store    board.Store
+	session  string
+	root     string
+	loader   *board.Live
+	token    *ghToken
+	memos    map[string]*providerMemo
+	limits   *serveLimits
+	watch    bool
+	notifier string
+	held     board.Snapshot
+	memo     *board.RequestMemo
+	hasHeld  bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -324,14 +330,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
-	}
-	// Suggestions may publish their own generation. Floor notices reuse the
-	// committed acquisition only while its generation is current.
-	if r.suggestions {
-		cfg = r.loader.ReloadConfig()
-		if suggestErr := store.Suggest(ctx, cfg.Suggestions, "", false, func() decision.Config { return r.loader.ReloadConfig().Suggestions }); suggestErr != nil && ctx.Err() == nil {
-			r.loader.Logf("amq-board suggestions: %v", suggestErr)
-		}
 	}
 	return state, nil
 }

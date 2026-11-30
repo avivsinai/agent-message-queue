@@ -64,12 +64,6 @@ func TestHTMLEscapesHostileTextAndRoundTripsTheModel(t *testing.T) {
 			Limits: []usage.Limit{{Kind: "unknown", Name: hostile, Reason: hostile}},
 			Other:  []Usage{{Window: hostile, CostUSD: &cost, CostKind: hostile}}}},
 	}
-	m.Suggestions = []Suggestion{{
-		Status: SuggestionNeedsReview,
-		ID:     hostile, Unit: EvidenceUnit{MessageKey: hostile, Field: hostile, Quote: hostile + "\n\tSource continuation"},
-		Choices: []SuggestionChoice{{Kind: "new", Outcome: &EvidenceUnit{Quote: hostile}}},
-	}}
-	m.SuggestionDiagnostic = SuggestionAttempt{Status: "unavailable", Detail: hostile}
 
 	var page strings.Builder
 	if err := WriteHTML(&page, m, Quote([]string{"amq-board", "--html", "--out", hostile})); err != nil {
@@ -103,10 +97,6 @@ func TestHTMLEscapesHostileTextAndRoundTripsTheModel(t *testing.T) {
 	}
 
 	outside := html[:start] + html[start+end:]
-	// Live Suggestions: terminal sanitization replaced source line breaks with '?'.
-	if !strings.Contains(outside, "\n\tSource continuation</blockquote>") {
-		t.Error("source quote lost its line breaks or tabs")
-	}
 	for _, bad := range []string{"<img", "onerror=alert(1)>", "</script><!--", "<!--", "\u2028"} {
 		if strings.Contains(outside, bad) || strings.Contains(embedded, bad) {
 			t.Errorf("page holds %q unescaped", bad)
@@ -266,37 +256,6 @@ func TestHTMLFloorFoldsQuietSessionsIntoTheDisclosure(t *testing.T) {
 	}
 }
 
-// Each suggestion status renders its own label and is published as JSON.
-func TestHTMLSuggestionStatusLabels(t *testing.T) {
-	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
-	m := Build(Input{Config: DefaultConfig(), Now: now})
-	rows := []struct {
-		status SuggestionStatus
-		label  string
-	}{
-		{SuggestionNeedsReview, "Needs your review"},
-		{SuggestionInvalid, "No actionable commands"},
-		{SuggestionStale, "Outdated; run suggestions again before adoption"},
-		{SuggestionIgnored, "Ignored; source evidence retained"},
-		{SuggestionAdopted, "Adopted"},
-	}
-	for _, r := range rows {
-		m.Suggestions = []Suggestion{{ID: "s", Status: r.status}}
-		var page strings.Builder
-		if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(page.String(), r.label) {
-			t.Errorf("status %s: page lacks label %q", r.status, r.label)
-		}
-		raw, err := json.Marshal(m.Suggestions[0])
-		if err != nil || !strings.Contains(string(raw), `"status":"`+string(r.status)+`"`) {
-			t.Errorf("status %s: JSON lacks status: %s", r.status, raw)
-		}
-	}
-}
-
-// The Inbox view lists a decision's options and one copy command per option,
 // the recommended option first, then the free answer.
 func TestHTMLInboxDecisionCopiesOneAnswerPerOption(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)

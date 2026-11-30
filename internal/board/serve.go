@@ -77,10 +77,11 @@ type Live struct {
 	onRequest bool
 
 	// Touched only by the one running refresh.
-	started  bool
-	cfg      FileConfig
-	accepted map[string]bool
-	reported string
+	started              bool
+	cfg                  FileConfig
+	accepted             map[string]bool
+	reported             string
+	deprecationsReported map[string]bool
 }
 
 // Refresh runs one refresh now and returns true, or returns false at once
@@ -233,6 +234,7 @@ func (l *Live) run(ctx context.Context, force bool) {
 // Call it from the single refresh or acquisition loop.
 func (l *Live) ReloadConfig() FileConfig {
 	cfg, warnings := l.Load()
+	l.logDeprecations(cfg.Deprecations)
 	if !l.started {
 		// A start has no last good value: it runs with what loaded.
 		l.started, l.cfg, l.accepted = true, cfg, set(warnings)
@@ -261,6 +263,23 @@ func (l *Live) ReloadConfig() FileConfig {
 	}
 	l.cfg, l.accepted, l.reported = cfg, set(warnings), ""
 	return cfg
+}
+
+// logDeprecations emits each retired-section notice once per load stream.
+// The slice is carried on FileConfig so an old board.json that names a
+// removed section reads with a warning but is not a refused edit.
+func (l *Live) logDeprecations(deprecations []string) {
+	for _, d := range deprecations {
+		if !l.deprecationsReported[d] {
+			if l.Logf != nil {
+				l.Logf("config: deprecated: %s", d)
+			}
+			if l.deprecationsReported == nil {
+				l.deprecationsReported = map[string]bool{}
+			}
+			l.deprecationsReported[d] = true
+		}
+	}
 }
 
 func set(xs []string) map[string]bool {

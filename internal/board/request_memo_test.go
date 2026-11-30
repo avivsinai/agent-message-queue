@@ -44,7 +44,7 @@ func TestRequestDigestMemoOncePerGenerationAndKey(t *testing.T) {
 	a, b := early.Recent[0], late.Older[0]
 	if a.EvidenceDigest == "" || a.EvidenceDigest != b.EvidenceDigest ||
 		!reflect.DeepEqual(a.Sender, b.Sender) || !reflect.DeepEqual(a.Recipients, b.Recipients) ||
-		!reflect.DeepEqual(a.Opinions, b.Opinions) || !reflect.DeepEqual(a.Tasks, b.Tasks) {
+		!reflect.DeepEqual(a.Tasks, b.Tasks) {
 		t.Fatalf("observed evidence changed at the age boundary: %+v != %+v", a, b)
 	}
 }
