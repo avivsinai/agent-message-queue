@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -31,4 +32,15 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 	if err.Error() != "Google CLI did not report its conversation within 15s; it said: Authentication required" {
 		t.Fatalf("acquisition deadline gives no actionable handshake explanation: %v", err)
 	}
+	// Peer review of exact head 794f7a3f reproduced leading-space loss and
+	// the multibyte limit boundary with these two direct reader inputs.
+	for input, want := range map[string]string{
+		strings.Repeat(" ", 600) + "Authentication required": "Authentication required",
+		strings.Repeat("a", 199) + "é":                       strings.Repeat("a", 199),
+	} {
+		if got := readProviderStderr(strings.NewReader(input)); got != want {
+			t.Errorf("bounded first diagnostic = %q, want %q", got, want)
+		}
+	}
+
 }
