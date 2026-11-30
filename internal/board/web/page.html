@@ -160,11 +160,12 @@
 <section class="view view-floor" id="view-floor" data-view="floor" aria-labelledby="heading-floor">
   <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description current-facts">{{.Summary}}</p><p class="view-description stale-facts">{{.StaleSummary}}</p>{{if and (not $.Stale) .Counts}}<p class="floor-counts current-only">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
-  {{if .Problems}}<ul class="floor-problems current-only">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}</li>{{end}}</ul>
+  {{if .Problems}}<ul class="floor-problems current-only">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}{{if .Detail}}<details class="problem-detail"><summary>Details</summary><p>{{.Detail}}</p></details>{{end}}</li>{{end}}</ul>{{if .MoreProblems}}<details class="floor-problems-more current-only"><summary>{{len .MoreProblems}} more {{if eq (len .MoreProblems) 1}}problem{{else}}problems{{end}}</summary><ul class="floor-problems">{{range .MoreProblems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}{{if .Detail}}<details class="problem-detail"><summary>Details</summary><p>{{.Detail}}</p></details>{{end}}</li>{{end}}</ul></details>{{end}}
   {{else if .ProblemsNote}}<p class="floor-problems-note">{{.ProblemsNote}}</p>
   {{else}}<p class="floor-no-problems current-only">No problems.</p>
   {{end}}
   {{if not $.Stale}}<p class="floor-problems-note stale-only">Problems are not known. See the staleness notice above.</p>{{end}}
+  {{if .SetupNote}}<p class="floor-setup-note" id="floor-not-measured-note">{{.SetupNote}}</p>{{end}}
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
   <section class="floor-session" aria-labelledby="floor-{{.Name}}">
     <h2 class="floor-session-head" id="floor-{{.Name}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
@@ -174,7 +175,7 @@
       <summary>
         <span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span><span class="station-stale-age stale-only">{{.StaleAsOf}}</span>
         <span class="station-name"><span class="title">{{.Handle}}</span>{{if and .Harness (ne .Harness .Handle)}} <span class="station-harness">{{.Harness}}</span>{{end}}</span>
-        <span class="station-why">{{if .Why}}{{.Why}}{{end}}</span>
+        <span class="station-why">{{if .SetupNoteID}}<a href="#{{.SetupNoteID}}">Setup note</a>{{else if .Why}}{{.Why}}{{end}}</span>
         <span class="station-facts">
           <span class="fact"><span class="fact-label">Now</span><span class="fact-value"><span class="clamp c-owner">{{.Now}}</span>{{if or .NowStage .Shared}}<span class="now-meta">{{.NowStage}}{{if .NowMore}} · {{.NowMore}}{{end}}{{if .Shared}}{{if .NowStage}} · {{end}}{{.Shared}}{{end}}</span>{{end}}</span></span>
           {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span>{{else if .Status}}<span class="fact"><span class="fact-label">Status</span><q class="fact-value clamp">{{.Status}}</q></span>{{end}}
@@ -234,7 +235,7 @@
 {{end}}
 {{with .Cost}}
 <section class="view view-cost" id="view-cost" data-view="cost" aria-labelledby="heading-cost">
-  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><div class="cost-summary"><p>{{.Headline}}</p>{{range .Notes}}<p>{{.}}</p>{{end}}{{if .Fleet}}<details><summary>Plan limits and fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}</div></div></div>
+  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><div class="cost-summary"><p>{{.Headline}}</p>{{range .Notes}}<p>{{.}}</p>{{end}}{{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}</div></div></div>
   {{if .HasUsage}}
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>

@@ -94,7 +94,7 @@ func TestPageClarityLogic(t *testing.T) {
 		st := newStation(&m, a, false, now, DefaultConfig(), now)
 		m.Stations = []Station{st}
 		html := renderClarityPage(t, m)
-		if !strings.Contains(html, "No wake. Last activity: Read mail 24 h ago.") || strings.Contains(html, "nothing newer") {
+		if !strings.Contains(html, "No wake. Last activity: read mail 24 h ago.") || strings.Contains(html, "nothing newer") {
 			t.Fatalf("Off reads contradiction instead of last activity: state=%s why=%s\n+%s", st.State, st.StateWhy, html[before(html, "view-floor"):before(html, "view-floor")+2800])
 		}
 		if strings.Contains(html, `<span class="station-harness">agy</span>`) {

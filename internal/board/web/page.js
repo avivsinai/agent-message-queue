@@ -16,7 +16,14 @@
   var saved = {};
   try { saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}"); } catch (e) { /* storage is optional */ }
   var current;
+  var keyboardNav = false;
   var allNext = saved.allNext === true;
+  document.addEventListener("keydown", function (event) {
+    if ((event.key === "Enter" || event.key === " ") && event.target && event.target.closest && event.target.closest("a")) {
+      keyboardNav = true;
+    }
+  }, true);
+  document.addEventListener("pointerdown", function () { keyboardNav = false; }, true);
 
   function say(text) { if (announce) { announce.textContent = text; } }
   function save() {
@@ -96,13 +103,27 @@
     // the view is shown and again on the next turn for the retries.
     window.scrollTo(0, 0);
     if (target) {
+      keyboardNav = false;
       if (target.matches(".card-sheet")) { target.open = true; }
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});
     } else if (focus) {
+      var fromKeyboard = keyboardNav;
+      keyboardNav = false;
       var heading = chosen.querySelector("h1");
-      if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+      if (heading) {
+        heading.tabIndex = -1;
+        if (fromKeyboard) {
+          heading.removeAttribute("data-programmatic-focus");
+        } else {
+          heading.setAttribute("data-programmatic-focus", "");
+          heading.addEventListener("blur", function () { heading.removeAttribute("data-programmatic-focus"); }, {once:true});
+        }
+        heading.focus({preventScroll:true});
+      }
+    } else {
+      keyboardNav = false;
     }
     // The browser's deferred fragment scroll can land after the call above
     // (it retries while the document is young); one more turn puts the
@@ -138,6 +159,7 @@
     event.preventDefault();
     var id = link.getAttribute("href").slice(1);
     if (window.location.hash !== "#" + id) { history.pushState(null, "", "#" + id); }
+    if (event.detail === 0) { keyboardNav = true; }
     selectView(true);
   });
   window.addEventListener("popstate", function () { selectView(true); });
@@ -462,7 +484,7 @@
   }
   refresh.addEventListener("click", function () {
     if (pending) { applyUpdate(); return; }
-    refresh.disabled = true; state.classList.remove("is-error"); state.textContent = "Checking for updates…";
+    refresh.disabled = true; refresh.setAttribute("aria-busy", "true"); state.classList.remove("is-error"); state.textContent = "Checking for updates…";
     fetch("refresh", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("refresh failed"); }
       return response.json();
@@ -471,7 +493,7 @@
       return check();
     }).catch(function () {
       state.classList.add("is-error"); state.textContent = "Refresh failed. Showing the existing snapshot.";
-    }).finally(function () { refresh.disabled = false; });
+    }).finally(function () { refresh.disabled = false; refresh.removeAttribute("aria-busy"); });
   });
   window.setInterval(check, 15000);
 })();
