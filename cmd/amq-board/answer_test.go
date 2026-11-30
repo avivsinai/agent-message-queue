@@ -39,8 +39,9 @@ type answerFixture struct {
 
 func buildAnswerCLI(t *testing.T) string {
 	t.Helper()
+	buildAMQTestBinary()
 	if amqTestExe == "" {
-		t.Fatal("TestMain did not build the shared amq test binary")
+		t.Fatal("shared amq test binary did not build")
 	}
 	return amqTestExe
 }

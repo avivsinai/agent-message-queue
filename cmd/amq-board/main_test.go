@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,25 +23,34 @@ import (
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
 
 // amqTestExe is the one amq binary the package builds for the run; every
-// test that needs the real CLI uses the same built file.
-var amqTestExe string
+// test that needs the real CLI uses the same built file. The build is lazy:
+// a focused run of one unrelated test pays no build.
+var (
+	amqTestOnce sync.Once
+	amqTestExe  string
+	amqTestDir  string
+)
+
+func buildAMQTestBinary() {
+	amqTestOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "amq-board-test-bin")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "amq test binary dir: %v\n", err)
+			os.Exit(1)
+		}
+		amqTestDir = dir
+		exe := filepath.Join(dir, "amq.exe")
+		if out, err := exec.Command("go", "build", "-o", exe, "../amq").CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "build amq for tests: %v: %s\n", err, out)
+			os.Exit(1)
+		}
+		amqTestExe = exe
+	})
+}
 
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
-	if os.Getenv("AMQ_BOARD_TEST_FORWARD_TO") == "" && os.Getenv(floodEnv) != "1" {
-		// The real test run, not a re-exec'd fixture process: build the one
-		// amq binary the package shares. A fixture process runs with another
-		// working directory, where this build cannot run.
-		if dir, err := os.MkdirTemp("", "amq-board-test-bin"); err == nil {
-			exe := filepath.Join(dir, "amq.exe")
-			if out, err := exec.Command("go", "build", "-o", exe, "../amq").CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "build amq for tests: %v: %s\n", err, out)
-				os.Exit(1)
-			}
-			amqTestExe = exe
-		}
-	}
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
 		if notify := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); notify != "" && os.Args[1] == "reply" {
 			client := http.Client{Timeout: 5 * time.Second}
@@ -69,7 +79,11 @@ func TestMain(m *testing.M) {
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
-	os.Exit(m.Run())
+	code := m.Run()
+	if amqTestDir != "" {
+		_ = os.RemoveAll(amqTestDir)
+	}
+	os.Exit(code)
 }
 
 // Codex review of PR #1200: provider stdout was buffered in full before the
