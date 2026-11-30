@@ -584,6 +584,7 @@ func TestGhosttyMainUsesDeclarationSplitTree(t *testing.T) {
 	}
 	created, err := backend.Create(CreateRequest{
 		ProjectRoot: plan.Agents[0].Cwd, Session: "collab", Root: tmuxTestRoot(t, "claude", "codex", "seat2", "seat3", "seat4", "seat5"), Plan: plan,
+		AMQPath:   writeGhosttySleepAMQ(t),
 		Placement: &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain},
 	})
 	if err != nil {
