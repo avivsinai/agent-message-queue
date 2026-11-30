@@ -176,10 +176,10 @@ type directoryWatch interface {
 
 type directoryWatchOpener func([]string) (directoryWatch, error)
 
-type liveDirectoryWatch struct{ watcher *dirwatch.Watcher }
+type liveDirectoryWatch struct{ watcher *dirwatch.Watch }
 
-func (w *liveDirectoryWatch) Events() <-chan string { return w.watcher.Events }
-func (w *liveDirectoryWatch) Errors() <-chan error  { return w.watcher.Errors }
+func (w *liveDirectoryWatch) Events() <-chan string { return w.watcher.Changed() }
+func (w *liveDirectoryWatch) Errors() <-chan error  { return w.watcher.Errors() }
 func (w *liveDirectoryWatch) Close()                { _ = w.watcher.Close() }
 
 func openDirectoryWatch(paths []string) (directoryWatch, error) {
@@ -271,6 +271,11 @@ func (s *eventScheduler) closeWatch() {
 		// follow-up even if the old watch's delivery overlapped its close.
 		for path := range w.Events() {
 			s.timing.changed(s.now(), s.membership(path))
+		}
+		for err := range w.Errors() {
+			if err != nil {
+				s.failCause(err.Error())
+			}
 		}
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
