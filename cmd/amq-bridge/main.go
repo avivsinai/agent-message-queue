@@ -179,6 +179,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "amq-bridge:", err)
 		os.Exit(2)
 	}
+	// The HTTPS rendezvous loop leaves in the next release; the v3 peer
+	// exchange (peer, sync, apply-file) stays.
+	fmt.Fprintln(os.Stderr, "amq-bridge leaves in the next release; use the v3 peer exchange (amq-bridge peer, sync, apply-file) instead")
 	courier, err := NewCourier(opts.cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-bridge:", err)

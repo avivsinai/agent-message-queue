@@ -13,7 +13,6 @@ import (
 )
 
 func runSync(args []string) error {
-	fmt.Fprintln(os.Stderr, "amq-bridge sync leaves in the next release; use amq-bridge peer or amq-bridge apply-file instead")
 	fs := flag.NewFlagSet("amq-bridge sync", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")

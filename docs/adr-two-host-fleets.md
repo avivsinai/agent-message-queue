@@ -62,8 +62,11 @@ recovery and file-based exchange.
 HTTPS store-and-forward remains implemented as an optional courier class for
 an operator-provided rendezvous. It is not the live peer-exchange hop or the
 live architecture. Git is not the default cross-host transport. Core has no
-sockets. The HTTPS courier commands (`amq-bridge enqueue`, `sync`, `up`,
-`ring`) leave in the next release and have no replacement.
+sockets. The top-level `amq-bridge` rendezvous loop, the HTTPS-spool
+fallback of `amq-bridge enqueue` for an unpinned destination (pin the peer
+with `amq-bridge peer add`), and `amq-bridge ring` leave in the next
+release; the v3 peer exchange (`peer`, `sync`, `apply-file`, pinned
+`enqueue`) stays.
 
 ### Routing aliases
 

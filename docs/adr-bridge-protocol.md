@@ -49,9 +49,11 @@ an operator-provided rendezvous. It is not the peer-stdio architecture. The
 rendezvous is an opaque blob store with lease, retry,
 backoff, and bounded batches; it never reads AMQ handles or Maildir state.
 AMQ does not ship a hosted relay, and operators must not treat HTTPS
-poll/push as the active peer exchange. The HTTPS courier commands
-(`amq-bridge enqueue`, `sync`, `up`, `ring`) leave in the next release and
-have no replacement.
+poll/push as the active peer exchange. The top-level `amq-bridge`
+rendezvous loop, the HTTPS-spool fallback of `amq-bridge enqueue` for an
+unpinned destination (pin the peer with `amq-bridge peer add`), and
+`amq-bridge ring` leave in the next release; the v3 peer exchange
+(`peer`, `sync`, `apply-file`, pinned `enqueue`) stays.
 
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
 or sockets inside `amq`.
