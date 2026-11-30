@@ -215,11 +215,29 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		}
 		p.OldMail = om
 	}
-	p.MaxAge = inbox.MaxAge
-	if d, err := time.ParseDuration(inbox.MaxAge); err == nil {
-		p.MaxAge = age(d)
-	}
+	p.MaxAge = formatConfiguredDuration(inbox.MaxAge)
 	return p
+}
+
+// formatConfiguredDuration preserves whole time units: age(d) is for elapsed
+// ages, not for a configured cutoff such as an hour and a half.
+func formatConfiguredDuration(raw string) string {
+	d, err := time.ParseDuration(raw)
+	if err != nil || d != d.Truncate(time.Second) {
+		return raw
+	}
+	hours, minutes, seconds := int(d/time.Hour), int(d/time.Minute)%60, int(d/time.Second)%60
+	var words []string
+	if hours > 0 {
+		words = append(words, strconv.Itoa(hours)+" h")
+	}
+	if minutes > 0 {
+		words = append(words, strconv.Itoa(minutes)+" min")
+	}
+	if seconds > 0 || len(words) == 0 {
+		words = append(words, strconv.Itoa(seconds)+" s")
+	}
+	return strings.Join(words, " ")
 }
 
 // link is the fragment a Needs you tile links to: the item's row when the

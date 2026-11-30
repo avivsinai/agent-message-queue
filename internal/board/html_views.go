@@ -149,10 +149,11 @@ func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
 }
 
 type pageFloor struct {
-	Counts   []pageCount
-	Summary  string
-	Dormant  string
-	Problems []pageProblem
+	StaleSummary string
+	Counts       []pageCount
+	Summary      string
+	Dormant      string
+	Problems     []pageProblem
 	// ProblemsNote carries the not-known line when the problems cannot be
 	// read off this model (a stale snapshot, a refused check); empty when
 	// the rows above are the whole truth.
@@ -169,8 +170,6 @@ type pageFloor struct {
 	QuietRoster []pageSession
 	QuietTitle  string
 	RosterNote  string
-	Fleet       string
-	Limits      []pageLimit
 }
 
 type pageCount struct{ State, Glyph, Text string }
@@ -205,7 +204,7 @@ type pageStation struct {
 // session, the state counts, and the dormant mailboxes.
 func buildFloorPage(m Model, now time.Time) pageFloor {
 	states, dormant := floorCounts(m)
-	f := pageFloor{Summary: "No seat has recent evidence.", Dormant: dormant}
+	f := pageFloor{Summary: "No seat has recent evidence.", StaleSummary: "Last-known seats, by session.", Dormant: dormant}
 	if len(states) > 0 {
 		f.Summary = "Agent seats with recent evidence, by session."
 	}
@@ -213,10 +212,8 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		f.Summary = "Last-known seats, by session."
 	}
 	n := map[StationState]int{}
-	if !m.Stale {
-		for _, st := range m.Stations {
-			n[st.State]++
-		}
+	for _, st := range m.Stations {
+		n[st.State]++
 	}
 	for _, state := range StationStates {
 		if n[state] > 0 {
@@ -251,9 +248,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
 			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
 		}
-		if m.Stale {
-			ps.StaleAsOf = "as of " + age(now.Sub(m.PublishedAt)) + " ago"
-		}
+		ps.StaleAsOf = "as of " + age(now.Sub(m.PublishedAt)) + " ago"
 		ps.SharedN = st.HandleSessions
 		ps.ActivitySource = st.ActivitySource
 		ps.WakePresence = st.Wake.Live && st.ActivitySource == ""

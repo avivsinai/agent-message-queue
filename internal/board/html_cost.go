@@ -23,8 +23,8 @@ type pageCost struct {
 	SeatsEmpty    string
 	HasUsage      bool
 	// Cost owns these disclosures, next to the usage facts they describe.
-	Fleet       string
-	LimitsNotes []pageLimit
+	Fleet         string
+	OtherSessions []string
 	// Turns is the table of turns a mail alert started, one row per
 	// measured seat, and its muted line of what is not in it.
 	Turns      []pageTurnRow
