@@ -104,3 +104,20 @@ exit 23
 		t.Fatalf("wanted wrapper exit refusal; event=%#v", e)
 	}
 }
+
+func TestAcquireRejectsIndependentProviderSIGKILLBeforeStop(t *testing.T) {
+	// Codex r6: a provider's own kill cannot substitute for our authorized stop.
+	exe := acquireTestFixture(t, `printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
+kill -KILL "$$"
+`)
+	probeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probeDir, "ps"), []byte("#!/bin/sh\n/bin/sleep 0.10\nexec /bin/ps \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", probeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if got, err := Acquire(ctx, exe, t.TempDir()); err == nil {
+		t.Fatalf("acquisition accepted independently killed provider; id=%q", got.ConversationID)
+	}
+}

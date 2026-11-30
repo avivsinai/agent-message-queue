@@ -20,44 +20,63 @@ func configureAcquireProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func stopAcquireProcess(cmd *exec.Cmd) error {
+type acquireStop struct {
+	// The spawned provider itself was live immediately before this call
+	// stopped the still-owned same-UID group. Descendant cleanup cannot
+	// excuse an earlier provider failure.
+	liveProviderSignaled bool
+}
+
+func stopAcquireProcess(cmd *exec.Cmd) (acquireStop, error) {
 	if cmd.Process == nil {
-		return os.ErrProcessDone
+		return acquireStop{}, os.ErrProcessDone
 	}
 	ctx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	for {
-		// The unreaped leader keeps this group identifier owned throughout
-		// stopping. Confirm every member's ownership BEFORE any signal.
-		members, probeErr := inspectOwnedAcquireGroup(ctx, cmd.Process.Pid)
-		if probeErr != nil {
-			return probeErr
+		liveProvider := false
+		members, err := inspectOwnedAcquireGroup(ctx, cmd.Process.Pid)
+		if err != nil {
+			return acquireStop{}, err
 		}
 		live := false
 		for _, member := range members {
 			if member.uid != os.Getuid() {
-				return fmt.Errorf("agy group %d has a different-owner member; refusing another group signal", cmd.Process.Pid)
+				return acquireStop{}, fmt.Errorf("agy group %d has a different-owner member; no group stop", cmd.Process.Pid)
 			}
-			if !strings.HasPrefix(member.state, "Z") && !strings.Contains(member.state, "E") {
+			memberLive := !strings.HasPrefix(member.state, "Z") && !strings.Contains(member.state, "E")
+			if memberLive {
 				live = true
+			}
+			if member.pid == cmd.Process.Pid && memberLive {
+				liveProvider = true
 			}
 		}
 		if !live {
-			return nil
+			// A preexisting provider kill/exit cannot be stolen as proof of
+			// controller authority. Its completed Wait decides natural exit.
+			return acquireStop{}, nil
 		}
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
-			return err
+		// Keep the unreaped leader reserving this numeric PGID. No other
+		// waiter has authority to reap before the result is established.
+		err = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return acquireStop{}, err
+		}
+		if err != nil {
+			return acquireStop{}, err
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("stop owned agy group: %w", ctx.Err())
+			return acquireStop{}, fmt.Errorf("stop owned agy group: %w", ctx.Err())
 		case <-time.After(20 * time.Millisecond):
+			return acquireStop{liveProviderSignaled: liveProvider}, nil
 		}
 	}
 }
 
 type acquireMember struct {
+	pid   int
 	uid   int
 	state string
 }
@@ -84,7 +103,8 @@ func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, 
 		if len(fields) != 4 {
 			return nil, fmt.Errorf("parse agy process inspection row %d", lineNo+1)
 		}
-		if _, err := strconv.Atoi(fields[0]); err != nil {
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil {
 			return nil, fmt.Errorf("parse agy process inspection pid: %w", err)
 		}
 		pgid, err := strconv.Atoi(fields[2])
@@ -98,7 +118,7 @@ func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, 
 		if err != nil {
 			return nil, fmt.Errorf("parse agy process inspection UID: %w", err)
 		}
-		members = append(members, acquireMember{uid: uid, state: fields[3]})
+		members = append(members, acquireMember{pid: pid, uid: uid, state: fields[3]})
 	}
 	return members, nil
 }

@@ -53,7 +53,7 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	}
 	// Stop while the initialized owned-group identity is still held. This is
 	// the sole positive-stop authority: a later read-only probe cannot kill.
-	stopErr := stopAcquireProcess(cmd)
+	stopResult, stopErr := stopAcquireProcess(cmd)
 	waitDone := make(chan processWait, 1)
 	go func() {
 		state, err := cmd.Process.Wait()
@@ -68,8 +68,10 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
 	}
-	// Only the one controller-requested SIGKILL defeats provider status.
-	if wait.state == nil || (!wait.state.Success() && !isRequestedAgyStop(wait.state)) {
+	// Only a signal delivered to a pre-stop-live provider authorizes its
+	// killed status. Descendant cleanup cannot excuse its independent SIGKILL.
+	stoppedProvider := stopResult.liveProviderSignaled && isRequestedAgyStop(wait.state)
+	if wait.state == nil || (!wait.state.Success() && !stoppedProvider) {
 		return Event{}, fmt.Errorf("provider agy identity acquisition exited: %w", errors.Join(wait.err, stopErr))
 	}
 	inspectCtx, cancel := boundedAgyCleanupContext()
