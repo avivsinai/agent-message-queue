@@ -33,7 +33,7 @@ func TestUsageGitCallEndsWithTheRefresh(t *testing.T) {
 	env := board.Env{Dir: t.TempDir(), Now: time.Now, Run: execRunner{}}
 	st := boardusage.Settings{Enabled: true, Config: boardusage.DefaultConfig(t.TempDir())}
 	start := time.Now()
-	withUsage(ctx, board.Model{}, env, st, nil)
+	withUsage(ctx, board.Model{}, env, st, nil, nil)
 	// The contract is that usage returns when its refresh is cancelled, long
 	// before the fake child would end; the 20 s bound keeps machine load out
 	// of the measurement.
@@ -61,7 +61,7 @@ func TestServeRefusedEditKeepsUsageSettings(t *testing.T) {
 	l := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfigFiles(dir, home) },
 		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
-			return withUsage(ctx, board.Model{}, env, cfg.Usage, nil)
+			return withUsage(ctx, board.Model{}, env, cfg.Usage, nil, nil)
 		},
 		Now:  time.Now,
 		Logf: func(string, ...any) {},

@@ -30,12 +30,15 @@ func lineTime(line []byte) (time.Time, bool) {
 // since. Transcripts are append-ordered, so a binary search over byte
 // offsets finds it; each probe reads to the next newline and dates the first
 // dated line after it. Below 1 MiB the search stops and reads from there.
-func seekWindow(f *os.File, size int64, since time.Time, b *budget) int64 {
+func seekWindow(f *os.File, size int64, since time.Time, b *budget, window *readWindow) int64 {
 	lo, hi := int64(0), size
 	for hi-lo > 1<<20 {
 		mid := lo + (hi-lo)/2
 		t, ok := firstTimeAfter(f, mid, b)
 		if !ok || !t.Before(since) {
+			if ok {
+				window.include(t)
+			}
 			hi = mid
 		} else {
 			lo = mid
@@ -49,7 +52,7 @@ func firstTimeAfter(f *os.File, off int64, b *budget) (time.Time, bool) {
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
 		return time.Time{}, false
 	}
-	r := bufio.NewReaderSize(f, 1<<16)
+	r := b.header(f)
 	first := off > 0 // the line under off is partial
 	for k := 0; k < 64; k++ {
 		line, err := readLine(r, b)
@@ -132,32 +135,46 @@ func readLine(r *bufio.Reader, b *budget) ([]byte, error) {
 	}
 }
 
-// scan reads path from off, calling fn for each line that holds one of
-// keys, until EOF, the budget, or fn returning false. It reports whether it
-// read to the end, and counts skipped long lines into skipped.
-func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func(line []byte) bool) bool {
+// scan reads from off and reports its last complete line boundary. An
+// unterminated last line can contribute to this read, but prevents resuming
+// the parser state on growth because the writer may still complete it.
+func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func(line []byte) bool) scanEnd {
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return false
+		return scanEnd{}
 	}
-	r := bufio.NewReaderSize(f, 1<<20)
+	r := b.scanner(f)
+	start := b.bytes
+	var lastLine int64
 	for {
 		if b.spent() {
-			return false
+			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline)}
 		}
+		before := b.bytes
 		line, err := readLine(r, b)
 		if errors.Is(err, errLineTooLong) {
 			*skipped++
 		}
 		if line != nil && hasAny(line, keys) && !fn(line) {
-			return true
+			return scanEnd{done: true}
 		}
 		switch {
 		case errors.Is(err, io.EOF):
-			return true
+			return scanEnd{done: true, offset: off + start - before, lastLine: lastLine, unterminated: before != b.bytes}
+		case errors.Is(err, errBudget):
+			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline)}
 		case err != nil && !errors.Is(err, errLineTooLong):
-			return false
+			return scanEnd{}
 		}
+		lastLine = before - b.bytes
 	}
+}
+
+type scanEnd struct {
+	byteLimited  bool
+	done         bool
+	offset       int64
+	lastLine     int64
+	unterminated bool
 }
 
 func hasAny(line []byte, keys [][]byte) bool {
@@ -180,7 +197,7 @@ func headField(f *os.File, b *budget, field func([]byte) (string, bool)) (string
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", false, err
 	}
-	r := bufio.NewReaderSize(f, 1<<16)
+	r := b.header(f)
 	for k := 0; k < headLines; k++ {
 		line, err := readLine(r, b)
 		if line != nil {

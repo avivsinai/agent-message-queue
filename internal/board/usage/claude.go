@@ -2,7 +2,10 @@ package usage
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"os"
+	"slices"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
@@ -106,33 +109,24 @@ var claudeScanKeys = append(append([][]byte{}, claudeKeys...), claudeToolResultK
 // already dropped by the checks above.
 var claudeAssistantKey = []byte(`"type":"assistant"`)
 
-// noteClaudePrompt reads one user row: a typed prompt of the session, or
+// parseClaudePrompt reads one user row: a typed prompt of the session, or
 // one of the rows Claude Code writes itself, which are not prompts. The
 // row's text is inspected here and never kept: only the class and the time
 // are recorded. An unverified version reads no prompts, as it counts no
 // tokens.
-func noteClaudePrompt(raw []byte, since time.Time, session func(string) *Session, verified *bool, unknown *string) {
+func parseClaudePrompt(raw []byte, since time.Time) (claudeFact, bool) {
 	var l claudePromptLine
 	if json.Unmarshal(raw, &l) != nil || l.Type != "user" || l.SessionID == "" || l.IsMeta || l.IsSidechain || l.Timestamp.Before(since) {
-		return
+		return claudeFact{}, false
 	}
+	fact := claudeFact{id: l.SessionID, at: l.Timestamp}
 	if !claudeVersions.has(l.Version) {
-		*verified = false
-		s := session(l.SessionID)
-		if s.Unknown == "" {
-			s.Unknown = unsupported("Claude Code", l.Version)
-		}
-		if *unknown == "" {
-			*unknown = s.Unknown
-		}
-		return
+		fact.unknown = unsupported("Claude Code", l.Version)
+		return fact, true
 	}
 	class, ok := claudePromptClass(l.Message.Content)
-	if !ok {
-		return
-	}
-	s := session(l.SessionID)
-	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
+	fact.class = class
+	return fact, ok
 }
 
 // claudePromptClass classes a user row's content: the text a person or
@@ -181,7 +175,22 @@ func harnessClass(text string) (promptClass, bool) {
 	return promptOwner, true
 }
 
-func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
+type claudeFact struct {
+	id, message, unknown string
+	at                   time.Time
+	class                promptClass
+	spend                event
+	reached              *Limit
+}
+
+type claudeFile struct {
+	header  [sha256.Size]byte
+	rows    []claudeFact
+	outcome readOutcome
+	skipped int
+}
+
+func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
 	sessions := map[string]*Session{}
 	// seen holds each counted message's index in its session's events.
 	seen := map[string]map[string]int{}
@@ -200,89 +209,52 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		if b.spent() {
 			break
 		}
-		// A file that cannot be opened or identified stays unread, so the
-		// totals say "at least".
-		f, err := openFile(&files[i])
-		if err != nil {
-			continue
-		}
-		info, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			continue
-		}
-		// Another project's session is read no further than its first
-		// working directory.
-		cwd, found, err := headField(f, b, claudeCwd)
-		if err != nil || !found {
-			_ = f.Close()
-			continue
-		}
-		if !eligible(cwd) {
-			_ = f.Close()
+		fl := &files[i]
+		data := loadTranscript(cache, fl.path, since, eligible, b, fl.open, func(f *os.File, previous *transcript[claudeFile]) transcript[claudeFile] {
+			return readClaudeFile(f, since, eligible, b, previous, cache != nil)
+		})
+		file := data.facts
+		acct.Skipped += file.skipped
+		switch file.outcome {
+		case readDone:
 			acct.Read++
-			continue
+		case readUnverified:
+			acct.Unverified++
 		}
-		verified := true
-		done := scan(f, seekWindow(f, info.Size(), since, b), claudeScanKeys, b, &acct.Skipped, func(raw []byte) bool {
-			if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
-				noteClaudePrompt(raw, since, session, &verified, &unknown)
-				return true
-			}
-			if !bytes.Contains(raw, claudeAssistantKey) {
-				return true
-			}
-			var l claudeLine
-			if json.Unmarshal(raw, &l) != nil {
-				return true
-			}
-			if l.Type != "assistant" || l.SessionID == "" || l.Timestamp.Before(since) {
-				return true
-			}
-			// A line of an unverified version is not counted, neither its
-			// tokens nor its limit.
-			if !claudeVersions.has(l.Version) {
-				verified = false
-				s := session(l.SessionID)
+		for _, row := range file.rows {
+			if row.unknown != "" {
+				s := session(row.id)
 				if s.Unknown == "" {
-					s.Unknown = unsupported("Claude Code", l.Version)
+					s.Unknown = row.unknown
 				}
 				if unknown == "" {
 					unknown = s.Unknown
 				}
-				return true
+				continue
 			}
-			if q := l.QuotaLimits; q != nil && q.Status == "rejected" && q.ResetsAt > 0 {
-				at := time.Unix(q.ResetsAt, 0)
-				if reached == nil || l.Timestamp.After(reached.AsOf) {
-					reached = &Limit{Kind: "reached", Name: q.RateLimitType, ResetsAt: &at, AsOf: l.Timestamp, Source: "transcript-rejection"}
-				}
+			if row.class != "" {
+				s := session(row.id)
+				s.prompts = append(s.prompts, prompt{at: row.at, class: row.class})
+				continue
 			}
-			u := l.Message.Usage
-			if u == nil || l.Message.ID == "" || l.IsAPIErrorMessage || l.Message.Model == "<synthetic>" {
-				return true
+			if row.reached != nil && (reached == nil || row.at.After(reached.AsOf)) {
+				reached = row.reached
 			}
-			ids := seen[l.SessionID]
+			if row.message == "" {
+				continue
+			}
+			ids := seen[row.id]
 			if ids == nil {
 				ids = map[string]int{}
-				seen[l.SessionID] = ids
+				seen[row.id] = ids
 			}
-			s := session(l.SessionID)
-			e := event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
-			if i, ok := ids[l.Message.ID]; ok {
-				s.events[i] = e
-				return true
+			s := session(row.id)
+			if i, ok := ids[row.message]; ok {
+				s.events[i] = row.spend
+				continue
 			}
-			ids[l.Message.ID] = len(s.events)
-			s.events = append(s.events, e)
-			return true
-		})
-		_ = f.Close()
-		switch {
-		case !verified:
-			acct.Unverified++
-		case done:
-			acct.Read++
+			ids[row.message] = len(s.events)
+			s.events = append(s.events, row.spend)
 		}
 	}
 	acct.Sessions = sortedSessions(sessions)
@@ -295,4 +267,84 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 	default:
 		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: claudeRelayOff})
 	}
+}
+
+func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[claudeFile], caching bool) transcript[claudeFile] {
+	data := transcript[claudeFile]{window: readWindow{since: since}}
+	info, err := f.Stat()
+	if err != nil {
+		return data
+	}
+	cwd, found, err := headField(f, b, func(line []byte) (string, bool) {
+		cwd, ok := claudeCwd(line)
+		if ok && caching {
+			data.facts.header = sha256.Sum256(line)
+		}
+		return cwd, ok
+	})
+	if err != nil || !found {
+		return data
+	}
+	data.cwd, data.inProject = cwd, eligible(cwd)
+	if !data.inProject {
+		data.cacheable = true
+		data.facts.outcome = readDone
+		return data
+	}
+	data.start = seekWindow(f, info.Size(), since, b, &data.window)
+	off := data.start
+	file := &data.facts
+	if previous != nil && previous.facts.header == file.header {
+		off = data.resumeFrom(f, previous, b)
+		file.rows = slices.Clip(file.rows)
+	}
+	before := b.bytes
+	end := scan(f, off, claudeScanKeys, b, &file.skipped, func(raw []byte) bool {
+		fact, ok := parseClaudeFact(raw, since)
+		if ok {
+			file.rows = append(file.rows, fact)
+			data.window.include(fact.at)
+			if fact.unknown != "" {
+				file.outcome = readUnverified
+			}
+		}
+		return true
+	})
+	if file.outcome != readUnverified {
+		file.outcome = readIncomplete
+		if end.done {
+			file.outcome = readDone
+		}
+	}
+	data.finish(f, end, caching)
+	data.prefixBytes = before - b.bytes + off - data.start
+	return data
+}
+
+func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
+	if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
+		return parseClaudePrompt(raw, since)
+	}
+	if !bytes.Contains(raw, claudeAssistantKey) {
+		return claudeFact{}, false
+	}
+	var l claudeLine
+	if json.Unmarshal(raw, &l) != nil || l.Type != "assistant" || l.SessionID == "" || l.Timestamp.Before(since) {
+		return claudeFact{}, false
+	}
+	fact := claudeFact{id: l.SessionID, at: l.Timestamp}
+	// A line of an unverified version contributes neither usage nor limits.
+	if !claudeVersions.has(l.Version) {
+		fact.unknown = unsupported("Claude Code", l.Version)
+		return fact, true
+	}
+	if q := l.QuotaLimits; q != nil && q.Status == "rejected" && q.ResetsAt > 0 {
+		at := time.Unix(q.ResetsAt, 0)
+		fact.reached = &Limit{Kind: "reached", Name: q.RateLimitType, ResetsAt: &at, AsOf: l.Timestamp, Source: "transcript-rejection"}
+	}
+	if u := l.Message.Usage; u != nil && l.Message.ID != "" && !l.IsAPIErrorMessage && l.Message.Model != "<synthetic>" {
+		fact.message = l.Message.ID
+		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
+	}
+	return fact, fact.message != "" || fact.reached != nil
 }

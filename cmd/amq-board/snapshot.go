@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
@@ -223,6 +224,7 @@ type syncRun struct {
 	watch    bool
 	notifier string
 	held     board.Snapshot
+	usage    boardusage.Reader
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -231,7 +233,7 @@ type syncRun struct {
 // a result and not a failed read every pass.
 func (r *syncRun) sourceOptions() sourceOptions {
 	if r.watch {
-		return sourceOptions{limits: r.limits.run}
+		return sourceOptions{limits: r.limits.run, usageRead: r.usage.Read}
 	}
 	return sourceOptions{githubTimeout: oneShotGitHubTimeout, limits: oneShotLimits}
 }

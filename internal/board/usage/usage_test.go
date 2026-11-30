@@ -171,7 +171,7 @@ func TestReaderStaysInsideItsBudget(t *testing.T) {
 		const allowance = 64 << 10
 		b := &budget{deadline: time.Now().Add(time.Hour), bytes: allowance, clock: time.Now}
 		skipped := 0
-		done := scan(f, 0, claudeUsageKeys, b, &skipped, func([]byte) bool { return true })
+		done := scan(f, 0, claudeUsageKeys, b, &skipped, func([]byte) bool { return true }).done
 		if spent := allowance - b.bytes; done || spent > allowance+1<<20 {
 			t.Fatalf("read %d bytes on a %d byte budget (done %v), want a stop within one chunk", spent, allowance, done)
 		}

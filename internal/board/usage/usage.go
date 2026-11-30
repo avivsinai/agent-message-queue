@@ -8,6 +8,7 @@
 package usage
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"io/fs"
@@ -244,28 +245,64 @@ type Eligible func(cwd string) bool
 
 // budget is one run's shared allowance.
 type budget struct {
-	deadline time.Time
-	bytes    int64
-	clock    func() time.Time
+	deadline      time.Time
+	bytes         int64
+	lastAvailable int64
+	clock         func() time.Time
+	head, body    *bufio.Reader
 }
 
-func (b *budget) spent() bool { return b.bytes <= 0 || !b.clock().Before(b.deadline) }
+func (b *budget) spent() bool {
+	if b.bytes <= 0 {
+		return true
+	}
+	b.lastAvailable = b.bytes
+	return !b.clock().Before(b.deadline)
+}
+
+// header reuses the reader across probes and headers within this budget.
+func (b *budget) header(f *os.File) *bufio.Reader {
+	if b.head == nil {
+		b.head = bufio.NewReaderSize(f, 1<<16)
+	} else {
+		b.head.Reset(f)
+	}
+	return b.head
+}
+
+func (b *budget) scanner(f *os.File) *bufio.Reader {
+	if b.body == nil {
+		b.body = bufio.NewReaderSize(f, 1<<20)
+	} else {
+		b.body.Reset(f)
+	}
+	return b.body
+}
 
 // file is one session file in the read span. For a seat-recorded session file,
 // opened holds the already-validated file descriptor so the reader never
 // reopens the path.
 type file struct {
-	path   string
-	mtime  time.Time
-	opened *os.File
+	path     string
+	mtime    time.Time
+	info     os.FileInfo
+	opened   *os.File
+	recorded bool
 }
 
-// openFile returns fl's pre-opened descriptor when present, otherwise opens
+// open returns fl's pre-opened descriptor when present, otherwise opens
 // fl.path. Callers always close the returned file.
-func openFile(fl *file) (*os.File, error) {
+func (fl *file) open() (*os.File, error) {
 	if fl.opened != nil {
 		f := fl.opened
 		fl.opened = nil
+		return f, nil
+	}
+	if fl.recorded {
+		f, _, reason := openRecordedSessionFile(fl.path)
+		if reason != "" {
+			return nil, errors.New(reason)
+		}
 		return f, nil
 	}
 	return os.Open(fl.path)
@@ -286,6 +323,10 @@ func Read(cfg Config, now time.Time, roots []string, mapping Mapping) Report {
 }
 
 func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func() time.Time) Report {
+	return readWithCheckpoints(cfg, now, roots, mapping, clock, nil)
+}
+
+func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapping, clock func() time.Time, reader *Reader) Report {
 	if cfg.BudgetWall <= 0 {
 		cfg.BudgetWall = DefaultBudgetWall
 	}
@@ -293,6 +334,18 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		cfg.BudgetBytes = DefaultBudgetBytes
 	}
 	eligible := projectEligible(roots)
+	if reader != nil {
+		match := eligible
+		matches := map[string]bool{}
+		eligible = func(cwd string) bool {
+			if value, ok := matches[cwd]; ok {
+				return value
+			}
+			value := match(cwd)
+			matches[cwd] = value
+			return value
+		}
+	}
 	type home struct {
 		harness, path string
 		first         func(string) bool
@@ -347,9 +400,7 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 			for _, f := range homes[i].files {
 				clean := filepath.Clean(f.path)
 				seenPath[clean] = true
-				if info, err := os.Lstat(clean); err == nil {
-					existing = append(existing, info)
-				}
+				existing = append(existing, f.info)
 			}
 		}
 		if target < 0 {
@@ -357,7 +408,14 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 			target = len(homes) - 1
 		}
 		for _, p := range recorded {
-			f, info, reason := openRecordedSessionFile(p)
+			var f *os.File
+			var info os.FileInfo
+			var reason string
+			if reader != nil && reader.hasVersion(harness, p, clock()) {
+				info, reason = recordedPath(p)
+			} else {
+				f, info, reason = openRecordedSessionFile(p)
+			}
 			if reason != "" {
 				note := "recorded session_file skipped (" + reason + ")"
 				if !slices.Contains(homes[target].notes, note) {
@@ -366,12 +424,33 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 				continue
 			}
 			if seenPath[p] || sameFileIn(info, existing) || info.ModTime().Before(since) {
-				_ = f.Close()
+				if f != nil {
+					_ = f.Close()
+				}
 				continue
 			}
 			seenPath[p] = true
 			existing = append(existing, info)
-			homes[target].files = append(homes[target].files, file{path: p, mtime: info.ModTime(), opened: f})
+			homes[target].files = append(homes[target].files, file{path: p, mtime: info.ModTime(), info: info, opened: f, recorded: true})
+		}
+	}
+	if reader != nil {
+		listed := map[string]bool{}
+		incomplete := map[string]bool{}
+		for _, h := range homes {
+			incomplete[h.harness] = incomplete[h.harness] || h.unlisted
+			for _, f := range h.files {
+				listed[f.path] = true
+			}
+		}
+		if !incomplete[Claude] {
+			dropMissing(reader.claude, listed)
+		}
+		if !incomplete[Codex] {
+			dropMissing(reader.codex, listed)
+		}
+		if !incomplete[Pi] {
+			dropMissing(reader.pi, listed)
 		}
 	}
 	// Homes with fewer files read first, so the budget a small home leaves
@@ -388,7 +467,7 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 		h, left := homes[i], len(order)-k
 		b := &budget{deadline: share(deadline, left), bytes: bytesLeft / int64(left), clock: clock}
 		given := b.bytes
-		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b)
+		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, reader)
 		for i := range acct.Sessions {
 			evs := acct.Sessions[i].events
 			for j := range evs {
@@ -406,7 +485,7 @@ func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func
 	return Report{Now: now, Accounts: accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
-func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget) Account {
+func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, reader *Reader) Account {
 	key := harness + ":" + displayHome(home)
 	if home == "" {
 		key = harness + ":recorded"
@@ -433,13 +512,16 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	for i, k := range keys {
 		files[i] = k.f
 	}
+	if reader == nil {
+		reader = &Reader{}
+	}
 	switch harness {
 	case Claude:
-		readClaude(&acct, files, now, eligible, b)
+		readClaude(&acct, files, now, eligible, b, reader.claude)
 	case Codex:
-		readCodex(&acct, files, now, eligible, b)
+		readCodex(&acct, files, now, eligible, b, reader.codex)
 	case Pi:
-		readPi(&acct, files, now, eligible, b)
+		readPi(&acct, files, now, eligible, b, reader.pi)
 	}
 	acct.ListedIDs = fileIDs(harness, files)
 	acct.Listed = true
@@ -533,17 +615,8 @@ func fileIDs(harness string, files []file) []string {
 //     the read is outside the guarantee, and such a process can already read
 //     every file of the user.
 func openRecordedSessionFile(p string) (*os.File, os.FileInfo, string) {
-	if len(p) > maxRecordedSessionFileBytes {
-		return nil, nil, "path exceeds 4096 bytes"
-	}
-	if !filepath.IsAbs(p) {
-		return nil, nil, "not an absolute path"
-	}
-	if filepath.Clean(p) != p {
-		return nil, nil, "path is not clean"
-	}
-	if !strings.HasSuffix(p, ".jsonl") {
-		return nil, nil, "not a .jsonl file"
+	if reason := recordedPathShape(p); reason != "" {
+		return nil, nil, reason
 	}
 	f, reason := openRecordedNoFollow(p)
 	if reason != "" {
@@ -563,31 +636,67 @@ func openRecordedSessionFile(p string) (*os.File, os.FileInfo, string) {
 	if !ownedByCurrentUser(info) {
 		return fail("not owned by user")
 	}
-	resolved, err := filepath.EvalSymlinks(p)
-	if err != nil {
-		return fail("unreadable")
+	linfo, reason := recordedPath(p)
+	if reason != "" {
+		return fail(reason)
 	}
-	if resolved != p {
-		return fail("symlink in path")
-	}
-	dirInfo, err := os.Lstat(filepath.Dir(p))
-	if err != nil {
-		return fail("directory unreadable")
-	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 {
-		return fail("directory is a symlink")
-	}
-	if !dirInfo.IsDir() {
-		return fail("parent is not a directory")
-	}
-	if !ownedByCurrentUser(dirInfo) {
-		return fail("directory not owned by user")
-	}
-	linfo, err := os.Lstat(p)
-	if err != nil || !os.SameFile(info, linfo) {
+	if !os.SameFile(info, linfo) {
 		return fail("file changed during check")
 	}
 	return f, info, ""
+}
+
+func recordedPathShape(p string) string {
+	if len(p) > maxRecordedSessionFileBytes {
+		return "path exceeds 4096 bytes"
+	}
+	if !filepath.IsAbs(p) {
+		return "not an absolute path"
+	}
+	if filepath.Clean(p) != p {
+		return "path is not clean"
+	}
+	if !strings.HasSuffix(p, ".jsonl") {
+		return "not a .jsonl file"
+	}
+	return ""
+}
+
+func recordedPath(p string) (os.FileInfo, string) {
+	if reason := recordedPathShape(p); reason != "" {
+		return nil, reason
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return nil, "unreadable"
+	}
+	if resolved != p {
+		return nil, "symlink in path"
+	}
+	dirInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		return nil, "directory unreadable"
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, "directory is a symlink"
+	}
+	if !dirInfo.IsDir() {
+		return nil, "parent is not a directory"
+	}
+	if !ownedByCurrentUser(dirInfo) {
+		return nil, "parent directory not owned by user"
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, "file changed during check"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "not a regular file"
+	}
+	if !ownedByCurrentUser(info) {
+		return nil, "not owned by user"
+	}
+	return info, ""
 }
 
 func sameFileIn(info os.FileInfo, list []os.FileInfo) bool {
@@ -671,11 +780,16 @@ func listPattern(root string, segs []string, since time.Time, first func(string)
 			out = append(out, f)
 		}
 	}
-	dirs := []string{root}
+	type directory struct {
+		path  string
+		first bool
+	}
+	dirs := []directory{{path: root}}
 	for i, seg := range segs {
 		last := i == len(segs)-1
-		var next []string
-		for _, d := range dirs {
+		var next []directory
+		for _, entry := range dirs {
+			d := entry.path
 			if b.spent() {
 				return out, true
 			}
@@ -684,7 +798,7 @@ func listPattern(root string, segs []string, since time.Time, first func(string)
 				if last {
 					addFile(p)
 				} else {
-					next = append(next, p)
+					next = append(next, directory{path: p, first: first(p)})
 				}
 				continue
 			}
@@ -704,7 +818,7 @@ func listPattern(root string, segs []string, since time.Time, first func(string)
 					p := filepath.Join(d, e.Name())
 					if !last {
 						if e.IsDir() {
-							next = append(next, p)
+							next = append(next, directory{path: p, first: first(p)})
 						}
 						continue
 					}
@@ -728,10 +842,10 @@ func listPattern(root string, segs []string, since time.Time, first func(string)
 			_ = dir.Close()
 		}
 		sort.SliceStable(next, func(i, j int) bool {
-			if fi, fj := first(next[i]), first(next[j]); fi != fj {
-				return fi
+			if next[i].first != next[j].first {
+				return next[i].first
 			}
-			return next[i] > next[j]
+			return next[i].path > next[j].path
 		})
 		dirs = next
 	}
@@ -752,9 +866,10 @@ func projectFirst(harness, home string, roots []string) func(string) bool {
 	if harness != Claude || len(roots) == 0 {
 		return func(string) bool { return false }
 	}
-	var names []string
+	names := make(map[string]bool, 2*len(roots))
 	for _, r := range roots {
-		names = append(names, claudeDirName(r), claudeDirName(canonical(r)))
+		names[claudeDirName(r)] = true
+		names[claudeDirName(canonical(r))] = true
 	}
 	projects := filepath.Join(home, "projects")
 	return func(p string) bool {
@@ -763,7 +878,7 @@ func projectFirst(harness, home string, roots []string) func(string) bool {
 			return false
 		}
 		dir, _, _ := strings.Cut(rel, string(filepath.Separator))
-		return slices.Contains(names, dir)
+		return names[dir]
 	}
 }
 
@@ -789,7 +904,7 @@ func spanFile(p string, since time.Time) (file, bool, error) {
 	if !info.Mode().IsRegular() || info.ModTime().Before(since) {
 		return file{}, false, nil
 	}
-	return file{path: p, mtime: info.ModTime()}, true, nil
+	return file{path: p, mtime: info.ModTime(), info: info}, true, nil
 }
 
 // mappedPath reports whether a session file belongs to a mapped worker, so

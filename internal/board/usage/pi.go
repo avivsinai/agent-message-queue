@@ -1,11 +1,11 @@
 package usage
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -56,24 +56,14 @@ var (
 	piScanKeys = [][]byte{[]byte(`"assistant"`), piUserKey}
 )
 
-// notePiPrompt reads one user message entry: the person's or AMQ's typed
-// prompt. The entry's text is inspected here and never kept: only the
-// class and the time are recorded.
-func notePiPrompt(raw []byte, since time.Time, sessionID string, sessions map[string]*Session) {
+// parsePiPrompt retains the class and time of a typed row.
+func parsePiPrompt(raw []byte, since time.Time) (prompt, bool) {
 	var l piLine
 	if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "user" || l.Timestamp.Before(since) {
-		return
+		return prompt{}, false
 	}
 	class, ok := piPromptClass(l.Message.Content)
-	if !ok {
-		return
-	}
-	s := sessions[sessionID]
-	if s == nil {
-		s = &Session{Harness: Pi, ID: sessionID}
-		sessions[sessionID] = s
-	}
-	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
+	return prompt{at: l.Timestamp, class: class}, ok
 }
 
 // piPromptClass classes a user entry's content: a plain string, or text
@@ -120,7 +110,7 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 
 const piNoLimits = "limit unknown (pi records no plan limits)"
 
-func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
+func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[piFileRead]) {
 	since := now.Add(-span)
 	sessions := map[string]*Session{}
 	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}}
@@ -130,17 +120,42 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			break
 		}
 		fl := &files[i]
-		f, err := openFile(fl)
-		if err != nil {
-			continue // unread: the totals say "at least"
-		}
-		switch readPiSession(f, filepath.Clean(fl.path), since, eligible, b, &acct.Skipped, sessions, entries, &unknown) {
+		data := loadTranscript(cache, fl.path, since, eligible, b, fl.open, func(f *os.File, previous *transcript[piFileRead]) transcript[piFileRead] {
+			return readPiSession(f, since, eligible, b, previous, cache != nil)
+		})
+		read := data.facts
+		acct.Skipped += read.skipped
+		switch read.outcome {
 		case readDone:
 			acct.Read++
 		case readUnverified:
 			acct.Unverified++
+			s := sessions[read.id]
+			if s == nil {
+				s = &Session{Harness: Pi, ID: read.id}
+				sessions[read.id] = s
+			}
+			s.Unknown = read.unknown
+			if unknown == "" {
+				unknown = s.Unknown
+			}
 		}
-		_ = f.Close()
+		if read.file == nil {
+			continue
+		}
+		path := filepath.Clean(fl.path)
+		entries.files[path] = read.file
+		for _, c := range read.counts {
+			entries.add(path, c.id, c.ev)
+		}
+		if len(read.prompts) > 0 {
+			s := sessions[read.id]
+			if s == nil {
+				s = &Session{Harness: Pi, ID: read.id}
+				sessions[read.id] = s
+			}
+			s.prompts = append(s.prompts, read.prompts...)
+		}
 	}
 	for _, c := range entries.list {
 		id := entries.owner(c)
@@ -226,42 +241,66 @@ func (e *piEntries) owner(c *piCount) string {
 	return ""
 }
 
-func readPiSession(f *os.File, path string, since time.Time, eligible Eligible, b *budget, skipped *int, sessions map[string]*Session, entries *piEntries, unknown *string) readOutcome {
-	r := bufio.NewReaderSize(f, 1<<16)
+type piFileRead struct {
+	id, unknown string
+	file        *piFile
+	outcome     readOutcome
+	skipped     int
+	prompts     []prompt
+	counts      []piFileCount
+}
+
+type piFileCount struct {
+	id string
+	ev event
+}
+
+func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[piFileRead], caching bool) transcript[piFileRead] {
+	data := transcript[piFileRead]{window: readWindow{since: since}}
+	r := b.header(f)
 	line, _ := readLine(r, b)
 	var h piHeader
 	if line == nil || json.Unmarshal(line, &h) != nil || h.Type != "session" || h.ID == "" || h.Cwd == "" {
-		return readIncomplete
+		return data
 	}
-	if !eligible(h.Cwd) {
-		return readDone
+	data.cwd, data.inProject = h.Cwd, eligible(h.Cwd)
+	read := &data.facts
+	if !data.inProject {
+		data.cacheable = true
+		read.outcome = readDone
+		return data
 	}
+	read.id = h.ID
 	if string(h.Version) != strconv.Itoa(piFormat) {
-		s := sessions[h.ID]
-		if s == nil {
-			s = &Session{Harness: Pi, ID: h.ID}
-			sessions[h.ID] = s
-		}
-		// Never echo the file's own version bytes into any output; an
-		// unsupported or non-integer version reports one fixed diagnostic.
-		s.Unknown = "pi session version is not verified"
-		if *unknown == "" {
-			*unknown = s.Unknown
-		}
-		return readUnverified
+		// An unsupported or non-integer version reports a fixed diagnostic.
+		read.unknown = "pi session version is not verified"
+		read.outcome = readUnverified
+		data.cacheable = true
+		return data
 	}
 	info, err := f.Stat()
 	if err != nil {
-		return readIncomplete
+		return data
 	}
 	file := &piFile{id: h.ID}
 	if h.ParentSession != "" {
 		file.parent = filepath.Clean(h.ParentSession)
 	}
-	entries.files[path] = file
-	done := scan(f, seekWindow(f, info.Size(), since, b), piScanKeys, b, skipped, func(raw []byte) bool {
+	data.start = seekWindow(f, info.Size(), since, b, &data.window)
+	off := data.start
+	if previous != nil && previous.cwd == h.Cwd && previous.facts.id == h.ID &&
+		previous.facts.file.parent == file.parent {
+		off = data.resumeFrom(f, previous, b)
+		read.counts, read.prompts = slices.Clip(read.counts), slices.Clip(read.prompts)
+	}
+	read.file = file
+	before := b.bytes
+	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
 		if bytes.Contains(raw, piUserKey) {
-			notePiPrompt(raw, since, h.ID, sessions)
+			if p, ok := parsePiPrompt(raw, since); ok {
+				read.prompts = append(read.prompts, p)
+				data.window.include(p.at)
+			}
 			return true
 		}
 		var l piLine
@@ -277,12 +316,16 @@ func readPiSession(f *os.File, path string, since time.Time, eligible Eligible, 
 				c.CostKind = "provider-billed"
 			}
 		}
-		entries.add(path, l.ID, event{at: l.Timestamp, model: l.Message.Model, Counts: c})
+		read.counts = append(read.counts, piFileCount{l.ID, event{at: l.Timestamp, model: l.Message.Model, Counts: c}})
+		data.window.include(l.Timestamp)
 		return true
 	})
-	file.complete = done
-	if done {
-		return readDone
+	file.complete = end.done
+	read.outcome = readIncomplete
+	if end.done {
+		read.outcome = readDone
 	}
-	return readIncomplete
+	data.finish(f, end, caching)
+	data.prefixBytes = before - b.bytes + off - data.start
+	return data
 }

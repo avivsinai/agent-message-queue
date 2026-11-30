@@ -1,12 +1,13 @@
 package usage
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -93,15 +94,15 @@ type codexPromptLine struct {
 	} `json:"payload"`
 }
 
-// noteCodexPrompt reads one user message row of the thread. The row's text
+// parseCodexPrompt reads one user message row of the thread. The row's text
 // is inspected here and never kept: only the class and the time are
 // recorded. The environment context rows the CLI writes (they open with
 // "# AGENTS.md instructions" or a "<" tag) class other through the wake
 // matcher, and no column counts them.
-func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[string]*Session, child map[string]bool) {
+func parseCodexPrompt(raw []byte, since time.Time) (prompt, bool) {
 	var l codexPromptLine
 	if json.Unmarshal(raw, &l) != nil || l.Payload.Type != "message" || l.Payload.Role != "user" || l.Timestamp.Before(since) {
-		return
+		return prompt{}, false
 	}
 	var text string
 	image := false
@@ -112,11 +113,11 @@ func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[str
 		case "input_image":
 			image = true
 		default:
-			return
+			return prompt{}, false
 		}
 	}
 	if text == "" && !image {
-		return
+		return prompt{}, false
 	}
 	class, _ := harnessClass(text)
 	if text == "" {
@@ -124,18 +125,7 @@ func noteCodexPrompt(raw []byte, since time.Time, thread string, threads map[str
 		// prompt, counted in owner.
 		class = promptOwner
 	}
-	s := threads[thread]
-	if s == nil {
-		s = &Session{Harness: Codex, ID: thread}
-		threads[thread] = s
-	}
-	// A child thread's prompts are its tasking from the parent, not the
-	// seat's: they mark no turn. The child's spend still rolls up into
-	// the turn that was open when it ran.
-	if child[thread] {
-		return
-	}
-	s.prompts = append(s.prompts, prompt{at: l.Timestamp, class: class})
+	return prompt{at: l.Timestamp, class: class}, true
 }
 
 // metaLines bounds how far into a rollout the reader looks for its
@@ -162,7 +152,7 @@ type codexAccount struct {
 	unknown string
 }
 
-func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
+func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[codexFile]) {
 	since := now.Add(-span)
 	threads := map[string]*Session{}
 	parents := map[string]string{}
@@ -172,22 +162,43 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 		if b.spent() {
 			break
 		}
-		f, err := openFile(&files[i])
-		if err != nil {
-			continue // unread: the totals say "at least"
-		}
-		switch readRollout(f, since, eligible, b, &acct.Skipped, threads, parents, &facts, child) {
+		fl := &files[i]
+		data := loadTranscript(cache, fl.path, since, eligible, b, fl.open, func(f *os.File, previous *transcript[codexFile]) transcript[codexFile] {
+			return readRollout(f, since, eligible, b, previous, cache != nil)
+		})
+		read := data.facts
+		acct.Skipped += read.skipped
+		switch read.outcome {
 		case readDone:
 			acct.Read++
 		case readUnverified:
 			acct.Unverified++
 		}
-		_ = f.Close()
+		if read.parent != "" {
+			parents[read.id] = read.parent
+			child[read.id] = true
+		}
+		facts.merge(read.account)
+		if read.unknown != "" || len(read.events) > 0 || len(read.prompts) > 0 {
+			s := threads[read.id]
+			if s == nil {
+				s = &Session{Harness: Codex, ID: read.id}
+				threads[read.id] = s
+			}
+			if read.unknown != "" {
+				s.Unknown = read.unknown
+			}
+			s.events = append(s.events, read.events...)
+			if !child[read.id] {
+				s.prompts = append(s.prompts, read.prompts...)
+			}
+		}
 	}
 	// A child thread's spend rolls up to its root through recorded parents;
 	// a parent outside the read set still collects it under its own id.
 	roots := map[string]*Session{}
-	for id, s := range threads {
+	for _, id := range slices.Sorted(maps.Keys(threads)) {
+		s := threads[id]
 		root := id
 		for hops := 0; hops < 64; hops++ {
 			p, ok := parents[root]
@@ -244,56 +255,86 @@ const (
 	readUnverified
 )
 
-// readRollout reads one rollout.
-func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skipped *int, threads map[string]*Session, parents map[string]string, facts *codexAccount, child map[string]bool) readOutcome {
+func (facts *codexAccount) merge(file codexAccount) {
+	facts.windowsSeen = facts.windowsSeen || file.windowsSeen
+	facts.reportSeen = facts.reportSeen || file.reportSeen
+	if file.balanceAt.After(facts.balanceAt) {
+		facts.balance, facts.balanceAt = file.balance, file.balanceAt
+	}
+	if file.newestAt.After(facts.newestAt) {
+		facts.reached, facts.newestAt = file.reached, file.newestAt
+	}
+	if facts.unknown == "" {
+		facts.unknown = file.unknown
+	}
+}
+
+type codexFile struct {
+	id, parent, version, unknown string
+	outcome                      readOutcome
+	skipped                      int
+	events                       []event
+	prompts                      []prompt
+	account                      codexAccount
+	last                         codexUsage
+	hasTotal                     bool
+	model                        string
+}
+
+// readRollout reads a rollout's contribution before thread rollup.
+func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[codexFile], caching bool) transcript[codexFile] {
+	data := transcript[codexFile]{window: readWindow{since: since}}
 	meta, ok := rolloutMeta(f, b)
 	if !ok || meta.Payload.ID == "" || meta.Payload.Cwd == "" {
-		return readIncomplete
+		return data
 	}
-	if !eligible(meta.Payload.Cwd) {
-		return readDone
+	data.cwd, data.inProject = meta.Payload.Cwd, eligible(meta.Payload.Cwd)
+	read := &data.facts
+	if !data.inProject {
+		read.outcome = readDone
+		data.cacheable = true
+		return data
 	}
-	id := meta.Payload.ID
+	read.id, read.version = meta.Payload.ID, meta.Payload.CLIVersion
 	var spawn codexSpawn
 	if len(meta.Payload.Source) > 0 && json.Unmarshal(meta.Payload.Source, &spawn) == nil {
-		if p := spawn.Subagent.ThreadSpawn.ParentThreadID; p != "" && p != id {
-			parents[id] = p
-			child[id] = true
+		if p := spawn.Subagent.ThreadSpawn.ParentThreadID; p != "" && p != read.id {
+			read.parent = p
 		}
 	}
-	if !codexVersions.has(meta.Payload.CLIVersion) {
-		reason := unsupported("Codex", meta.Payload.CLIVersion)
-		if threads[id] == nil {
-			threads[id] = &Session{Harness: Codex, ID: id}
-		}
-		threads[id].Unknown = reason
-		if facts.unknown == "" {
-			facts.unknown = reason
-		}
-		return readUnverified
+	if !codexVersions.has(read.version) {
+		read.unknown = unsupported("Codex", read.version)
+		read.account.unknown = read.unknown
+		read.outcome = readUnverified
+		data.cacheable = true
+		return data
 	}
 	info, err := f.Stat()
 	if err != nil {
-		return readIncomplete
+		return data
 	}
-	off := seekWindow(f, info.Size(), since, b)
+	data.start = seekWindow(f, info.Size(), since, b, &data.window)
+	off, scanFrom := data.start, data.start
+	if previous != nil && previous.cwd == data.cwd && previous.facts.id == read.id &&
+		previous.facts.version == read.version && previous.facts.parent == read.parent {
+		scanFrom = data.resumeFrom(f, previous, b)
+		read.events, read.prompts = slices.Clip(read.events), slices.Clip(read.prompts)
+	}
 	for {
-		var evs []event
-		var prev *codexUsage
 		baselineMissing := false
-		first := true
-		// model is the newest turn_context's model read so far: a
-		// token_count before any in the read range has none.
-		model := ""
-		done := scan(f, off, codexScanKeys, b, skipped, func(raw []byte) bool {
+		before := b.bytes
+		end := scan(f, scanFrom, codexScanKeys, b, &read.skipped, func(raw []byte) bool {
 			if bytes.Contains(raw, codexUserKey) {
-				noteCodexPrompt(raw, since, id, threads, child)
+				if p, ok := parseCodexPrompt(raw, since); ok {
+					read.prompts = append(read.prompts, p)
+					data.window.include(p.at)
+				}
 				return true
 			}
 			var turn codexTurn
 			if bytes.Contains(raw, codexKeys[1]) && json.Unmarshal(raw, &turn) == nil && turn.Type == "turn_context" {
 				if turn.Payload.Model != "" {
-					model = turn.Payload.Model
+					read.model = turn.Payload.Model
 				}
 				return true
 			}
@@ -301,55 +342,58 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, skip
 			if json.Unmarshal(raw, &tc) != nil || tc.Payload.Type != "token_count" {
 				return true
 			}
-			noteRateLimits(tc, facts)
+			noteRateLimits(tc, &read.account)
 			if tc.Payload.Info == nil {
 				return true
 			}
-			cur := tc.Payload.Info.Total
-			if first {
-				first = false
-				if !tc.Timestamp.Before(since) && off > 0 {
-					baselineMissing = true
-					return false
-				}
+			if !read.hasTotal && !tc.Timestamp.Before(since) && off > 0 {
+				baselineMissing = true
+				data.window.include(tc.Timestamp)
+				return false
 			}
-			// A total at or below the highest so far is no new spend.
-			if prev != nil && cur.Total <= prev.Total {
-				return true
-			}
-			d := cur
-			if prev != nil {
-				d = codexUsage{In: cur.In - prev.In, Cached: cur.Cached - prev.Cached, CacheWrite: cur.CacheWrite - prev.CacheWrite, Out: cur.Out - prev.Out}
-			}
-			c := cur
-			prev = &c
-			if tc.Timestamp.Before(since) {
-				return true // the baseline, not counted
-			}
-			var prompt int64
-			if last := tc.Payload.Info.Last; last != nil {
-				prompt = last.In
-			}
-			evs = append(evs, event{at: tc.Timestamp, model: model, prompt: prompt, Counts: Counts{In: d.In - d.Cached, CacheRead: d.Cached, CacheWrite: d.CacheWrite, Out: d.Out}})
+			read.count(tc, since, &data.window)
 			return true
 		})
 		if baselineMissing {
 			off = max(0, off-backStep)
+			scanFrom = off
+			read.events, read.hasTotal, read.model = nil, false, ""
 			continue
 		}
-		if len(evs) > 0 {
-			s := threads[id]
-			if s == nil {
-				s = &Session{Harness: Codex, ID: id}
-				threads[id] = s
-			}
-			s.events = append(s.events, evs...)
+		read.outcome = readIncomplete
+		if end.done {
+			read.outcome = readDone
 		}
-		if done {
-			return readDone
-		}
-		return readIncomplete
+		// A growing file can resume only if it never needed to back up
+		// for a baseline. On a rewind, earlier attempts affect prompts
+		// and limits, and belong to the current seek result.
+		data.finish(f, end, caching && off == data.start)
+		data.prefixBytes = before - b.bytes + scanFrom - off
+		return data
 	}
+}
+
+func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWindow) {
+	cur := tc.Payload.Info.Total
+	// A total at or below the highest so far is no new spend.
+	if read.hasTotal && cur.Total <= read.last.Total {
+		return
+	}
+	delta := cur
+	if read.hasTotal {
+		prev := read.last
+		delta = codexUsage{In: cur.In - prev.In, Cached: cur.Cached - prev.Cached, CacheWrite: cur.CacheWrite - prev.CacheWrite, Out: cur.Out - prev.Out}
+	}
+	read.last, read.hasTotal = cur, true
+	if tc.Timestamp.Before(since) {
+		return // the baseline, not counted
+	}
+	var prompt int64
+	if last := tc.Payload.Info.Last; last != nil {
+		prompt = last.In
+	}
+	read.events = append(read.events, event{at: tc.Timestamp, model: read.model, prompt: prompt, Counts: Counts{In: delta.In - delta.Cached, CacheRead: delta.Cached, CacheWrite: delta.CacheWrite, Out: delta.Out}})
+	window.include(tc.Timestamp)
 }
 
 // rolloutMeta finds the session_meta among the rollout's first lines.
@@ -357,7 +401,7 @@ func rolloutMeta(f *os.File, b *budget) (codexMeta, bool) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return codexMeta{}, false
 	}
-	r := bufio.NewReaderSize(f, 1<<16)
+	r := b.header(f)
 	for k := 0; k < metaLines; k++ {
 		line, err := readLine(r, b)
 		if line != nil {
