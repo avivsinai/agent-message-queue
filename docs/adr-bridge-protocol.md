@@ -53,7 +53,8 @@ poll/push as the active peer exchange. The top-level `amq-bridge`
 rendezvous loop, the HTTPS-spool fallback of `amq-bridge enqueue` for an
 unpinned destination (pin the peer with `amq-bridge peer add`), and
 `amq-bridge ring` leave in the next release; the v3 peer exchange
-(`peer`, `sync`, `apply-file`, pinned `enqueue`) stays.
+(`peer`, `sync`, pinned `enqueue`) and the manual `apply-file` recovery
+path stay.
 
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
 or sockets inside `amq`.
