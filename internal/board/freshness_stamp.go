@@ -53,7 +53,7 @@ func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
 		if current.generation != state.Generation {
 			return errPublishedConcurrently
 		}
-		if older := s.Freshness(); older.At.After(stamp.At) {
+		if older := s.Freshness(); older.Generation == stamp.Generation && older.At.After(stamp.At) {
 			return nil
 		}
 		data, err := json.Marshal(stamp)

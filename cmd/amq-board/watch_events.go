@@ -132,6 +132,11 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
 			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			// Presence and a prompt marker are direct children of the mailbox.
+			// Directory watches do not observe those files from their parent.
+			if err := addExisting(mailbox); err != nil {
+				return answer, err
+			}
 			for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
 				if err := addExisting(filepath.Join(mailbox, dir)); err != nil {
 					return answer, err
@@ -210,21 +215,17 @@ func (t watchTiming) ready(now time.Time) bool {
 	return t.pending && !now.Before(t.debounceUntil) && now.Sub(t.lastEventPass) >= watchEventGap
 }
 
-func (t watchTiming) next(slow time.Time) time.Time {
-	next := slow
-	if t.pending {
-		at := t.debounceUntil
-		if start := t.lastEventPass.Add(watchEventGap); start.After(at) {
-			at = start
-		}
-		if at.Before(next) {
-			next = at
-		}
+func (t watchTiming) next() time.Time {
+	if !t.pending {
+		return time.Time{}
 	}
-	return next
+	at := t.debounceUntil
+	if start := t.lastEventPass.Add(watchEventGap); start.After(at) {
+		at = start
+	}
+	return at
 }
 
-// requestResult says how a source pass affects the watch's timing.
 // eventScheduler performs all source reads serially. A directory event tells
 // only the board to acquire: never the OS watcher to certify a fact.
 type eventScheduler struct {
@@ -260,6 +261,13 @@ func (s *eventScheduler) failCause(cause string) {
 	s.report("amq-board: directory watch unavailable; a full pass runs each minute until it works again: %s", cause)
 }
 
+func causeOfWatchError(err error) string {
+	if err == nil {
+		return "directory error stream closed"
+	}
+	return err.Error()
+}
+
 func (s *eventScheduler) membership(path string) bool {
 	return filepath.Clean(path) == filepath.Clean(s.run.held.BaseRoot) || filepath.Base(path) == "agents"
 }
@@ -273,10 +281,7 @@ func (s *eventScheduler) closeWatch() {
 		for path := range w.Events() {
 			s.timing.changed(s.now(), s.membership(path))
 		}
-		for err := range w.Errors() {
-			if err != nil {
-				s.failCause(err.Error())
-			}
+		for range w.Errors() {
 		}
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
@@ -300,7 +305,6 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		return err
 	}
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
-	s.lastCause = ""
 	return nil
 }
 
@@ -313,7 +317,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	if s.now == nil {
 		s.now = time.Now
 	}
-	s.nextPass, s.nextFloor = s.now(), s.now()
+	s.nextPass, s.nextFloor = s.now(), s.now().Add(watchFloorGap)
 	pause := func(delay time.Duration) (<-chan time.Time, func()) {
 		t := time.NewTimer(delay)
 		return t.C, func() { t.Stop() }
@@ -382,8 +386,10 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 		}
 		wait := s.nextPass
-		if s.timing.pending {
-			wait = s.timing.next(wait)
+		if s.events != nil || s.watcher != nil {
+			if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
+				wait = at
+			}
 		}
 		if s.nextFloor.Before(wait) {
 			wait = s.nextFloor
@@ -398,21 +404,18 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			stop()
 			if !ok {
 				s.failCause("directory event stream closed")
+				s.closeWatch()
 				s.nextPass = now.Add(watchRetryGap)
 				continue
 			}
 			// A mailbox addition/removal needs no debounce: it must reopen the
 			// directory set before an event in its new mailbox can be missed.
 			s.timing.changed(s.now(), s.membership(path))
-			s.nextPass = s.timing.next(s.nextPass)
 		case err, ok := <-s.watchErr:
 			stop()
 			cause := "directory error stream closed"
 			if ok {
-				cause = "directory error stream failed"
-				if err != nil {
-					cause = err.Error()
-				}
+				cause = causeOfWatchError(err)
 			}
 			s.failCause(cause)
 			s.closeWatch()

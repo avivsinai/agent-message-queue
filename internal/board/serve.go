@@ -177,7 +177,6 @@ func (l *Live) beforeRead() {
 		l.Wait()
 	}
 }
-
 func (l *Live) run(ctx context.Context, force bool) {
 	defer func() {
 		l.mu.Lock()

@@ -151,7 +151,7 @@ type pageModel struct {
 	Dir         string            `json:"dir"`
 	GeneratedAt time.Time         `json:"generated_at"`
 	PublishedAt time.Time         `json:"published_at,omitempty"`
-	ConfirmedAt time.Time         `json:"confirmed_at,omitempty"`
+	ConfirmedAt time.Time         `json:"confirmed_at,omitzero"`
 	Generation  uint64            `json:"generation,omitempty"`
 	Redirects   map[string]string `json:"redirects"`
 	Catalogue   []pageTask        `json:"catalogue"`

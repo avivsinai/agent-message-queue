@@ -518,7 +518,7 @@ for updates.
 has one STALE banner; an old loaded page stays old between polls. No
 poll reads a source or retries a failed provider.
 
-`sync --watch` reacts to queue directories and reader requests. Its
+`sync --watch` reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
 debounce, and spaces event-driven passes at least 60 seconds apart.
 New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
@@ -526,7 +526,9 @@ publication directory is inspected by its parent watch. A queue with no sessions
 is not watched (tracked in bead `je0a`). Overflow or a lost
 watch is logged and uses a sixty-second convergence fallback; it is never
 treated as proof that nothing changed. A slow complete acquisition runs after
-ten quiet minutes. With notifications enabled, minute-timer floor checks
+ten quiet minutes. An open page never requests a pass: sources with no local
+event can appear up to ten minutes older until its Refresh control is used.
+With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
 

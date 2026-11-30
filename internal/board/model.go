@@ -70,7 +70,7 @@ type Model struct {
 	Schema               string               `json:"schema"`
 	Generation           uint64               `json:"generation,omitempty"`
 	PublishedAt          time.Time            `json:"published_at,omitempty"`
-	ConfirmedAt          time.Time            `json:"confirmed_at,omitempty"`
+	ConfirmedAt          time.Time            `json:"confirmed_at,omitzero"`
 	// Stale says the confirmed publication is older than Config.LivenessWindow.
 	// They remain a valid historical view, not facts about the floor now.
 	Stale               bool   `json:"stale"`

@@ -35,7 +35,7 @@ func newWatchFixture(t *testing.T, opened *atomic.Int32) (*eventScheduler, board
 			if opened != nil {
 				opened.Add(1)
 			}
-			return &fakeDirectoryWatch{changed: make(chan string, 4), errors: make(chan error)}, nil
+			return &fakeDirectoryWatch{changed: make(chan string, 4), errors: make(chan error, 4)}, nil
 		},
 	}
 	return s, state
@@ -75,31 +75,58 @@ func TestFailedSourcePassRetainsTheWatchedRoots(t *testing.T) {
 }
 
 func TestClosedEventsAreNotAnActiveSelectCase(t *testing.T) {
-	s, _ := newWatchFixture(t, nil)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "closed-events-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := board.Snapshot{BaseRoot: base}
+	var active atomic.Pointer[fakeDirectoryWatch]
+	var closeCount atomic.Int32
+	var spins atomic.Int32
+	var passes atomic.Int32
+	ready := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s.acquire = func(context.Context) (board.Snapshot, error) { return s.run.held, nil }
-	w := &fakeDirectoryWatch{changed: make(chan string), errors: make(chan error)}
-	w.Close()
-	s.watcher, s.events, s.watchErr = w, w.Events(), w.Errors()
-	var causes atomic.Int32
-	s.log = func(string, ...any) { causes.Add(1) }
-	timerUsed := make(chan struct{})
-	var once sync.Once
-	s.timer = func(time.Duration) (<-chan time.Time, func()) {
-		once.Do(func() { close(timerUsed) })
-		return nil, func() {}
+	s := &eventScheduler{
+		run:  &syncRun{store: store, held: state},
+		root: func() (boardContext, error) { return boardContext{BaseRoot: base, Root: base}, nil },
+		open: func([]string) (directoryWatch, error) {
+			w := &fakeDirectoryWatch{changed: make(chan string), errors: make(chan error)}
+			active.Store(w)
+			return w, nil
+		},
+		acquire: func(context.Context) (board.Snapshot, error) {
+			passes.Add(1)
+			return state, nil
+		},
+		timer: func(time.Duration) (<-chan time.Time, func()) {
+			if spins.Add(1) == 1 {
+				close(ready)
+			}
+			if spins.Load() >= 50 {
+				cancel()
+			}
+			return make(chan time.Time), func() {}
+		},
 	}
 	done := make(chan int, 1)
 	go func() { done <- s.await(ctx) }()
-	<-timerUsed
+	<-ready
+	active.Load().Close()
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("closed event stream spun without honoring timer")
+	<-done
+	if spins.Load() >= 50 {
+		t.Fatalf("closed event channel stayed active for %d iterations", spins.Load())
 	}
-	if got := causes.Load(); got > 1 {
-		t.Fatalf("closed event stream reported %d repeated failures", got)
+	if passes.Load() != 1 || closeCount.Load() != 0 {
+		t.Fatalf("closed channel ran an extra pass: %d", passes.Load())
 	}
 }
