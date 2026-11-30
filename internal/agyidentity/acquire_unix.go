@@ -37,39 +37,31 @@ func verifyAcquireStopped(ctx context.Context, cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return fmt.Errorf("agy identity acquisition has no owned process")
 	}
-	// Strictly read-only after completed os.Process.Wait. The one authority
-	// action remains in Acquire's read/cancel select, never in this probe.
-	for {
-		err := syscall.Kill(-cmd.Process.Pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
-			return nil
+	// Pure verification: the owner stopped this group once before Wait. Never
+	// send another signal here. The group's identity is fixed at Start.
+	err := syscall.Kill(-cmd.Process.Pid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return err
+	}
+	probe := exec.CommandContext(ctx, "ps", "-x", "-o", "pgid=,state=", "-g", fmt.Sprint(cmd.Process.Pid))
+	probe.WaitDelay = 100 * time.Millisecond
+	output, err := probe.Output()
+	if err != nil && (len(output) != 0 || ctx.Err() != nil) {
+		return fmt.Errorf("inspect bounded agy group after completed Wait: %w", err)
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != fmt.Sprint(cmd.Process.Pid) {
+			continue
 		}
-		if err != nil && !errors.Is(err, syscall.EPERM) {
-			return fmt.Errorf("verify agy identity acquisition stopped: %w", err)
-		}
-		output, err := exec.CommandContext(ctx, "ps", "-axo", "pgid=,state=").Output()
-		if err != nil {
-			return fmt.Errorf("inspect agy identity process group after Wait: %w", err)
-		}
-		foundLive := false
-		for _, line := range strings.Split(string(output), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 || fields[0] != fmt.Sprint(cmd.Process.Pid) {
-				continue
-			}
-			if !strings.HasPrefix(fields[1], "Z") && !strings.Contains(fields[1], "E") {
-				foundLive = true
-			}
-		}
-		if !foundLive {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("agy identity cleanup probe: %w", ctx.Err())
-		case <-time.After(20 * time.Millisecond):
+		if !strings.HasPrefix(fields[1], "Z") && !strings.Contains(fields[1], "E") {
+			return fmt.Errorf("agy owned process group %d has a live member after Wait (state %s)", cmd.Process.Pid, fields[1])
 		}
 	}
+	return nil
 }
 
 func isRequestedAgyStop(state *os.ProcessState) bool {

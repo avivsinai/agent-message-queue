@@ -54,45 +54,58 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	case result := <-readDone:
 		read = &result
 	case <-ctx.Done():
-		// The select performs no kill until this exact cancellation.
-		stopErr := stopAcquireProcess(cmd)
+		// cancellation uses the same single-stop path below.
+	}
+	// Initial provider output can arrive before a rapid natural exit or
+	// before a long-lived session. Host-like grace sees natural exit first;
+	// no pending startup clock is accidentally used here.
+	var early *processWait
+	if read != nil && ctx.Err() == nil {
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case w := <-waitDone:
+			early = &w
+		case <-timer.C:
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	} else {
+		// Explicit stop and no model turn on cancellation.
 		_ = stdout.Close()
-		<-readDone
-		wait := waitForStopped(waitDone)
-		if !wait.completed {
-			return Event{}, errors.Join(ctx.Err(), stopErr, wait.err)
-		}
-		inspectCtx, cancel := boundedAgyCleanupContext()
-		defer cancel()
-		if err := verifyAcquireStopped(inspectCtx, cmd); err != nil {
-			return Event{}, errors.Join(ctx.Err(), stopErr, wait.err, err)
-		}
-		return Event{}, ctx.Err()
 	}
-
-	// Exactly one stop after the read. A raced prior exit makes ESRCH or,
-	// on macOS, EPERM; the actual process status below distinguishes an
-	// expected stopped child from a natural nonzero failure.
 	stopErr := stopAcquireProcess(cmd)
-	wait := waitForStopped(waitDone)
+	wait := waitAfterOptionalEarlyExit(waitDone, early)
 	_ = stdout.Close()
-	if !wait.completed {
-		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed Wait status"))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Event{}, errors.Join(ctxErr, stopErr, wait.err)
 	}
-	// A provider's own nonzero or unrelated signal must never be hidden by
-	// the controller's stop succeeding against another live group member.
+	if !wait.completed {
+		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
+	}
+	// Only the one controller-requested SIGKILL defeats provider status.
 	if wait.state == nil || (!wait.state.Success() && (stopErr != nil || !isRequestedAgyStop(wait.state))) {
 		return Event{}, fmt.Errorf("provider agy identity acquisition exited: %w", wait.err)
 	}
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
-	if verifyErr := verifyAcquireStopped(inspectCtx, cmd); verifyErr != nil {
-		return Event{}, errors.Join(stopErr, wait.err, verifyErr)
+	if err := verifyAcquireStopped(inspectCtx, cmd); err != nil {
+		return Event{}, errors.Join(stopErr, wait.err, err)
 	}
-	if read.err != nil {
-		return Event{}, fmt.Errorf("acquire agy conversation identity: %w", read.err)
+	if read == nil || read.err != nil {
+		return Event{}, errors.New("agy exited before its init event")
 	}
 	return read.event, nil
+}
+
+func waitAfterOptionalEarlyExit(channel <-chan processWait, early *processWait) waitOutcome {
+	if early != nil {
+		return waitOutcome{completed: true, state: early.state, err: early.err}
+	}
+	return waitForStopped(channel)
 }
 
 type readOutcome struct {
