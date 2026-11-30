@@ -25,6 +25,14 @@ type serveSnapshot struct {
 	model      board.Model
 }
 
+func requestFromServe(cache *serveSnapshot) func(board.Model) error {
+	return func(model board.Model) error {
+		if !NeedsRequest(model, model.GeneratedAt) {
+			return nil
+		}
+		return requestRefresh(cache.store, model.Generation, model.GeneratedAt)
+	}
+}
 func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, ...any), stop func()) func(context.Context, board.FileConfig, bool) board.Model {
 	return func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
 		cache.now = now

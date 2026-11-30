@@ -15,7 +15,7 @@ the tracker CLI `bd`; the board reads it but never writes it.
 
 ```sh
 amq-board sync --init               # first init and acquire
-amq-board sync --watch              # acquire and publish once per minute
+amq-board sync --watch              # react to changes; check all sources every 10 min
 amq-board                           # text first look
 amq-board --json                    # full model, schema amq/board/v3
 amq-board --pane-json               # bounded native pane, amq/board-pane/v1
@@ -485,8 +485,9 @@ Suggestions, History and Sources under More. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
-15 seconds, switches the button from Refresh to Update when a newer
-publication exists, and reloads only when Update is clicked; a failed
+15 seconds, switches the button to Update when a newer publication or
+confirmed read-clock projection exists, and reloads only when Update is
+clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
 
 In the served Inbox, choosing an option or opening "Answer in your
@@ -517,15 +518,30 @@ for updates.
 has one STALE banner; an old loaded page stays old between polls. No
 poll reads a source or retries a failed provider.
 
-`sync --watch` continues after a failed pass: it prints the failure
-once and tries again each minute. With `--notify <handles> --as
-<observer>` it sends each new floor problem once after every pass. It
-ends on Ctrl-C or TERM, or when the project it serves was replaced.
+`sync --watch` reacts to queue directories and reader requests. Its
+worker acquires sources serially, combines ordinary bursts with five-second
+debounce, and spaces event-driven passes at least 60 seconds apart.
+New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
+publication directory is inspected by its parent watch. Overflow or a lost
+watch is logged and uses a sixty-second convergence fallback; it is never
+treated as proof that nothing changed. A slow complete acquisition runs after
+ten quiet minutes. With notifications enabled, minute-timer floor checks
+project held state only: they do not read sources or make the evidence newer.
+A failed pass prints once and the loop continues.
+
+Reads never fork a source pass. An explicit update or a command read whose
+confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's
+added directory watch reacts to it while the root is reachable. This request
+file is evidence-free and does not change the viability contract. A fatal
+read-only error on a command still exits nonzero; an HTTP refresh returns
+asynchronously. The page meanwhile probes the written generation and renders
+the current view. The panel retains its existing `pane.json` polls and runs
+no acquisition, initialization or worker.
 
 ### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
-from the project directory to publish it every minute and send floor notices.
+from the project directory to react to directory events and send floor notices.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
@@ -582,10 +598,13 @@ source read against the published facts. If they are equal, only the atomic
 `freshness.json` stamp advances: it is mode `0600` and contains
 `{"generation":N,"at":"RFC3339"}`, naming the confirmed generation and pass
 time. Unchanged requests, beads files and stopped-goal journals are read on
-each pass but are not published again. Read views apply that stamp to
-successful facts and advance a request's Recent/Older age and the floor's
-deadline clock. Unread and presence ages still count forward from their last
-actual AMQ measurement, rather than being reset by a completed-pass stamp.
+each pass but are not published again. Read views use the stamp to confirm viability and advance a request's
+Recent/Older age and the floor's deadline clock. `published_at` and
+`observed_at` retain the last complete read's real clock; JSON model/pane
+`confirmed_at` names the later generation-matching confirmation. Unread and
+presence ages still count forward from their last actual AMQ measurement,
+rather than being reset by a completed-pass stamp. The stamp covers all read
+surfaces, served answers and retro, but does not invent a mechanical timestamp.
 A missing or mismatched stamp leaves the publication time visible as stale.
 Source read failures retain the last successful observation. Configured stops
 and near-limit usage accounts still revalidate their live state. A changed

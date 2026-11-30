@@ -7,23 +7,23 @@ import (
 	"time"
 )
 
-func TestProjectFreshnessStampOnlyRefreshesSuccessfulReads(t *testing.T) {
+func TestProjectFreshnessStampConfirmsWithoutChangingMeasurements(t *testing.T) {
 	ctx := context.Background()
 	store := noticeStore(t)
-	publishedAt := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
+	measuredAt := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
 	initial, err := store.ReadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := Input{Now: publishedAt, Results: []NamedResult{
-		{Name: "claude-tasks", Result: Result{Status: StatusOK, ObservedAt: publishedAt, Items: []Item{{Ref: Ref{Kind: "claude-task", ID: "task"}, Namespace: "list", Title: "A live task", State: StateActive, Structural: true, UpdatedAt: publishedAt.Add(-time.Hour)}}, NativeScopes: map[string]NativeScope{"list": {Complete: true}}}},
-		{Name: "amq", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: publishedAt}},
+	input := Input{Now: measuredAt, Results: []NamedResult{
+		{Name: "claude-tasks", Result: Result{Status: StatusOK, ObservedAt: measuredAt, Items: []Item{{Ref: Ref{Kind: "claude-task", ID: "task"}, Namespace: "list", Title: "A live task", State: StateActive, Structural: true, UpdatedAt: measuredAt.Add(-time.Hour)}}, NativeScopes: map[string]NativeScope{"list": {Complete: true}}}},
+		{Name: "amq", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: measuredAt}},
 	}}
 	state, err := store.CommitState(ctx, Acquisition{ProjectID: initial.ProjectID, Input: input})
 	if err != nil {
 		t.Fatal(err)
 	}
-	freshAt := publishedAt.Add(15 * time.Second)
+	freshAt := measuredAt.Add(15 * time.Second)
 	if err = store.WriteFreshness(state, freshAt); err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +33,8 @@ func TestProjectFreshnessStampOnlyRefreshesSuccessfulReads(t *testing.T) {
 		for _, fact := range task.Facts {
 			if fact.Alias == "claude-tasks:list:task" {
 				found = true
-				if !fact.ObservedAt.Equal(freshAt) {
-					t.Errorf("source fact observed_at=%s, want completed pass %s", fact.ObservedAt, freshAt)
+				if !fact.ObservedAt.Equal(measuredAt) {
+					t.Errorf("source fact observed_at=%s, want measurement %s", fact.ObservedAt, measuredAt)
 				}
 			}
 		}
@@ -42,11 +42,11 @@ func TestProjectFreshnessStampOnlyRefreshesSuccessfulReads(t *testing.T) {
 	if !found {
 		t.Fatalf("successful source fact was dropped: %+v", fresh.Catalogue)
 	}
+	if !fresh.PublishedAt.Equal(state.PublishedAt) || !fresh.ConfirmedAt.Equal(freshAt) || fresh.Stale {
+		t.Fatalf("distinct measurement and confirmation: %+v", fresh)
+	}
 	for _, source := range fresh.Sources {
-		want := freshAt
-		if source.ReadFailed {
-			want = publishedAt
-		}
+		want := measuredAt
 		if !source.ObservedAt.Equal(want) {
 			t.Errorf("%s freshness %s, want %s", source.Name, source.ObservedAt, want)
 		}

@@ -55,8 +55,11 @@ type Live struct {
 	// the current publication, configuration and clock bucket. Nil preserves
 	// explicit Refresh behavior.
 	ReadyBytes func(ctx context.Context, cfg Config, generation uint64, bucket int64) bool
-	Now        func() time.Time
-	Logf       func(format string, args ...any)
+	// RequestAcquire asks only a watch-owned source pass. serve itself never
+	// forks acquisition. The model used to decide is this reader's projection.
+	RequestAcquire func(Model) error
+	Now            func() time.Time
+	Logf           func(format string, args ...any)
 	// Ctx is the life of the view. A refresh that a press starts runs under
 	// it, so its reads end when the view ends.
 	Ctx context.Context
@@ -90,14 +93,21 @@ func (l *Live) Refresh(ctx context.Context, force bool) bool {
 	return true
 }
 
-// Request is a press of refresh: it joins a running refresh, coalesces into
+// Request is a press of refresh: it requests any needed source pass, joins
+// a running refresh, coalesces into
 // a forced refresh less than ManualEvery old, or starts a forced refresh in
 // the background. It never waits for the sources.
 func (l *Live) Request() string {
 	l.mu.Lock()
+	m := l.model
 	switch {
 	case l.running:
 		l.mu.Unlock()
+		if l.RequestAcquire != nil {
+			if err := l.RequestAcquire(m); err != nil {
+				l.Logf("source refresh not requested: %v", err)
+			}
+		}
 		return "joined"
 	case !l.lastForce.IsZero() && l.Now().Sub(l.lastForce) < ManualEvery:
 		l.mu.Unlock()
@@ -106,6 +116,11 @@ func (l *Live) Request() string {
 	l.running, l.lastForce = true, l.Now()
 	l.active.Add(1)
 	l.mu.Unlock()
+	if l.RequestAcquire != nil {
+		if err := l.RequestAcquire(m); err != nil {
+			l.Logf("source refresh not requested: %v", err)
+		}
+	}
 	go l.run(l.Ctx, true)
 	return "started"
 }

@@ -430,6 +430,7 @@
     // banner still describe the shown cards until Update replaces them.
     if (model.dir) { snapshot.dir = model.dir; }
     if (model.generation) { snapshot.generation = model.generation; }
+    if (model.confirmed_at) { snapshot.confirmed_at = model.confirmed_at; }
   }
   var state = document.getElementById("live-state");
   var refresh = document.getElementById("refresh");
@@ -456,11 +457,11 @@
       }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
-      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication;
+      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || model.confirmed_at !== snapshot.confirmed_at;
       state.classList.remove("is-error");
       if (newer) {
         setPending(true);
-        state.textContent = "New snapshot available.";
+        state.textContent = model.generation !== snapshot.generation ? "New snapshot available." : "A fresh confirmed view is available.";
         applyFreshPane(model);
       } else if (!pending) {
         // Idle shows no status sentence.
