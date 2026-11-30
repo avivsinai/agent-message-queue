@@ -153,7 +153,7 @@ func runSymphonyInit(args []string) error {
 // --- symphony emit ---
 
 func runSymphonyEmit(args []string) error {
-	warnRemoval("amq integration symphony emit", "amq send")
+	warnRemoval("amq integration symphony emit", "")
 	fs := flag.NewFlagSet("integration symphony emit", flag.ContinueOnError)
 	eventFlag := fs.String("event", "", "Lifecycle event: "+strings.Join(symphony.ValidEvents, ", ")+" (required)")
 	meFlag := fs.String("me", defaultMe(), "Agent handle (or AM_ME)")
