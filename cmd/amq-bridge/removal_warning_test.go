@@ -24,6 +24,12 @@ func TestCourierCommandsWarnRemovalOnStderr(t *testing.T) {
 			want: "amq-bridge ring leaves in the next release",
 		},
 		{
+			// Every invocation warns, including the no-adapter usage error.
+			name: "ring without adapter",
+			run:  func() error { return runRing([]string{}) },
+			want: "amq-bridge ring leaves in the next release",
+		},
+		{
 			name: "enqueue",
 			run:  func() error { return runEnqueue([]string{}) },
 			want: "amq-bridge enqueue leaves in the next release",

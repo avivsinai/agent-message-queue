@@ -2667,6 +2667,7 @@ Options:
 
 ```text
 $ amq integration symphony init --help
+amq integration symphony init leaves in the next release; there is no replacement
 Usage:
   amq integration symphony init [--workflow <path>] --me <agent> [options]
 
@@ -2701,6 +2702,7 @@ Options:
 
 ```text
 $ amq integration symphony emit --help
+amq integration symphony emit leaves in the next release; use amq send instead
 Usage:
   amq integration symphony emit --event <event> --me <agent> [options]
 
