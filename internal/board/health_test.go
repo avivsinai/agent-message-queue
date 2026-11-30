@@ -76,7 +76,7 @@ func TestStalePageClaimsNoHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if strings.Contains(html, `<p class="floor-no-problems">No problems.</p>`) || strings.Contains(html, `<div class="fleet-health"`) {
+	if strings.Contains(html, `<p class="floor-no-problems current-only">No problems.</p>`) || strings.Contains(html, `<div class="fleet-health"`) {
 		t.Error("stale page claims health in rendered markup")
 	}
 	for _, want := range []string{"Problems are not known. See the staleness notice above.", "STALE:"} {
@@ -136,7 +136,7 @@ func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if strings.Contains(html, `<p class="floor-no-problems">No problems.</p>`) {
+	if strings.Contains(html, `<p class="floor-no-problems current-only">No problems.</p>`) {
 		t.Error("refused check prints the quiet line")
 	}
 	if !strings.Contains(html, "Problems are not known") {
@@ -158,7 +158,7 @@ func TestHTMLFloorOrdersProblemsSeatsDisclosure(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	problems := strings.Index(html, `class="floor-problems"`)
+	problems := strings.Index(html, `class="floor-problems current-only"`)
 	seats := strings.Index(html, `<div class="floor-sessions">`)
 	disclosure := strings.Index(html, `<details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary>`)
 	limits := strings.Index(html, "<summary>Plan limits</summary>")
@@ -211,7 +211,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 	if !strings.Contains(page.String(), "No problems.") {
 		t.Error("quiet page misses the Floor's quiet line")
 	}
-	if !strings.Contains(page.String(), `<p class="floor-no-problems">No problems.</p>`) {
+	if !strings.Contains(page.String(), `<p class="floor-no-problems current-only">No problems.</p>`) {
 		t.Error("quiet page misses its no-problems row")
 	}
 }

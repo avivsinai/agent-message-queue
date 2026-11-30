@@ -78,7 +78,7 @@ func TestPageClarityLogic(t *testing.T) {
 		if !strings.Contains(html, `<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`) || !strings.Contains(html, "published 2 h ago") {
 			t.Fatalf("one top stale statement missing: %s", html[before(html, `<p class="snapshot-stale`):before(html, `<p class="snapshot-stale`)+600])
 		}
-		if !strings.Contains(html, `station-stalled is-stale`) || !strings.Contains(html, `<span class="station-stale-age">as of 2 h ago</span>`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
+		if !strings.Contains(html, `station-stalled`) || !strings.Contains(html, `station-stale-age stale-only">as of `+m.PublishedAt.Local().Format("Jan 2, 15:04 MST")+`</span>`) || strings.Contains(html, `class="floor-counts"`) || strings.Contains(html, "1 stalled") {
 			t.Fatal("alarming stale plate/count remained")
 		}
 		if !strings.Contains(html, "Problems are not known. See the staleness notice above.") || strings.Contains(html, "This view is") || strings.Contains(html, "board snapshot is 2 h old") {
@@ -114,7 +114,7 @@ func TestPageClarityLogic(t *testing.T) {
 }
 
 func TestPageClarityRoundTwo(t *testing.T) {
-	if !strings.Contains(pageJS, `old ? "" : " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")"`) {
+	if !strings.Contains(pageJS, `if (!old) { ageNode.textContent = " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")"; }`) {
 		t.Fatal("fresh snapshots must retain their clock while old ownership moves to the banner")
 	}
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
@@ -124,11 +124,11 @@ func TestPageClarityRoundTwo(t *testing.T) {
 	if strings.Count(source, detail) != 1 || !strings.Contains(source, "<p>"+detail+"</p>") || strings.Contains(source, "<details><summary>Read details</summary>") {
 		t.Fatal("the only visible source gap is singular; the other occurrence is the embedded model")
 	}
-	const limit = "a retained limit fact"
-	html = renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Detail: limit}}}})
+	const limit = "Claude /h: other sessions"
+	html = renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, OtherSessions: 1}}}})
 	cost := html[before(html, `<section class="view view-cost"`):before(html, `<section class="view" id="view-history"`)]
 	floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]
-	if !strings.Contains(cost, "cost-summary") || strings.Count(cost, "Claude /h: limit unknown · "+limit) != 1 || strings.Contains(floor, ">Fleet usage<") || strings.Contains(floor, ">Plan limits<") {
+	if !strings.Contains(cost, "cost-summary") || strings.Count(cost, limit) != 1 || strings.Contains(floor, ">Fleet usage<") || strings.Contains(floor, ">Plan limits<") {
 		t.Fatal("Cost retains the one Floor plan disclosure next to usage")
 	}
 	html = renderClarityPage(t, Model{Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap("/h/.claude", "a")}}}})
@@ -212,7 +212,7 @@ func TestPageClaritySurface(t *testing.T) {
 		`-webkit-line-clamp: 1`,
 		`.pr .ci`,
 		`.secondary-nav:has(a[aria-current="page"])`,
-		`.station[class].is-stale`,
+		`.is-stale-snapshot .station`,
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(html), ""), strings.Join(strings.Fields(want), "")) {
 			t.Errorf("presentation rule missing: %s", want)

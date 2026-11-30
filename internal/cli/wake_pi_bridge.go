@@ -259,10 +259,10 @@ func decidePiBridge(f piBridgeFacts) piBridgeDecision {
 				return piBridgeDecision{action: piBridgeActionSupersedeClaim}
 			}
 			if strings.Contains(strings.ToLower(active.DecisionReason), "already queued") {
-				return piBridgeDecision{action: piBridgeActionBusyHold, detail: "pi bridge already has a queued doorbell"}
+				return piBridgeDecision{action: piBridgeActionBusyHold, branch: "bridge_queued", detail: "pi bridge already has a queued doorbell"}
 			}
 			if f.RunningTurn {
-				return piBridgeDecision{action: piBridgeActionBusyHold, detail: "pi's doorbell turn is still running"}
+				return piBridgeDecision{action: piBridgeActionBusyHold, branch: "bridge_turn_running", detail: "pi's doorbell turn is still running"}
 			}
 			if liveVerified && f.Liveness.BridgeRevision < wakePiBridgeBusyRevision &&
 				active.Decision == "refused" && active.DecisionReason == wakePiBridgeLegacyBusyReason {
@@ -367,8 +367,9 @@ type wakePiBridgeDoorbellResult struct {
 	// fullLine: a terminal write on this attempt must write the full fixed
 	// line, never a submit-only Enter.
 	fullLine bool
-	// reason: named explanation for the wake log and attempt ledger (R4).
-	reason string
+	// Hold identity stays stable as diagnostic details such as heartbeat age change.
+	holdCause string
+	reason    string
 	// attemptID: the claimed attempt, for the ledger detail.
 	attemptID string
 }
@@ -842,14 +843,15 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
 			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
 		}
-		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, reason: dec.detail}
+		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, holdCause: dec.branch, reason: dec.detail}
 	case piBridgeActionUncertainHold:
 		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists && dec.branch != "bridge_busy" {
 			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
 		}
 		return wakePiBridgeDoorbellResult{
-			outcome: wakePiBridgeUncertainHold,
-			reason:  formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
+			outcome:   wakePiBridgeUncertainHold,
+			holdCause: dec.branch,
+			reason:    formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
 		}
 	case piBridgeActionTerminalAllowed:
 		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
@@ -874,8 +876,9 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 				}
 			}
 			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeUncertainHold,
-				reason:  formatPiBridgeReason("ask_withdrawn_pi_alive", facts.Liveness, facts.ProcessDetail),
+				outcome:   wakePiBridgeUncertainHold,
+				holdCause: "ask_withdrawn_pi_alive",
+				reason:    formatPiBridgeReason("ask_withdrawn_pi_alive", facts.Liveness, facts.ProcessDetail),
 			}
 		}
 		// Lost the exclusive create: re-read the winning decision and re-decide.
@@ -892,7 +895,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		// R11: retire the obsolete generation's attempt and ask the verified
 		// live replacement generation at once.
 		removeWakePiBridgeGroup(doorbellDir, facts.CohortAsk.AttemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed)
-		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, now)
+		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, dec.action, now)
 	case piBridgeActionRetireLostClaim:
 		attemptID := facts.CohortAsk.AttemptID
 		// When bridge.liveness is absent and the process is still alive, keep
@@ -903,8 +906,9 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		}
 		if facts.ProcessStatus == piBridgeProcessAlive {
 			return wakePiBridgeDoorbellResult{
-				outcome: wakePiBridgeUncertainHold,
-				reason:  formatPiBridgeReason("claim_lost_pi_alive", facts.Liveness, facts.ProcessDetail),
+				outcome:   wakePiBridgeUncertainHold,
+				holdCause: "claim_lost_pi_alive",
+				reason:    formatPiBridgeReason("claim_lost_pi_alive", facts.Liveness, facts.ProcessDetail),
 			}
 		}
 		return wakePiBridgeDoorbellResult{
@@ -913,15 +917,21 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		}
 	case piBridgeActionRetryBusy:
 		cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
-		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, now)
+		retry := cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, dec.action, now)
+		if retry.outcome == wakePiBridgeError {
+			return retry
+		}
+		retry.holdCause = dec.branch
+		retry.reason = formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail)
+		return retry
 	case piBridgeActionPublishAsk:
-		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, now)
+		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, dec.action, now)
 	default:
 		return askOpen
 	}
 }
 
-func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string, facts piBridgeFacts, now time.Time) wakePiBridgeDoorbellResult {
+func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string, facts piBridgeFacts, action piBridgeAction, now time.Time) wakePiBridgeDoorbellResult {
 	askOpen := wakePiBridgeDoorbellResult{outcome: wakePiBridgeAskOpen}
 	live := facts.Liveness
 	pruneWakePiBridgeAttempts(doorbellDir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, now)
@@ -963,7 +973,7 @@ func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string,
 		// raced peer took the id; nothing is proven, so nothing is typed.
 		return askOpen
 	}
-	if !facts.OwnerBound {
+	if !facts.OwnerBound && action != piBridgeActionRetryBusy {
 		_ = writeWakeDiagnostic(cfg, "amq wake: asked the Pi bridge serving this mailbox (branch=bridge_by_mailbox)\n")
 	}
 	return askOpen
@@ -988,28 +998,91 @@ func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]b
 	return true
 }
 
-func (cfg *wakeConfig) clearPiBridgeHold() {
-	if cfg == nil {
+type wakePiBridgeHoldLog struct {
+	cause     string
+	files     map[string]*wakeFileIdentity
+	idsByFile map[string]string
+}
+
+func (cfg *wakeConfig) notePiBridgeHold(bridge wakePiBridgeDoorbellResult, pending wakePendingMessages) {
+	if bridge.holdCause == "" {
 		return
 	}
+	if cfg.piBridgeHold.cause != bridge.holdCause {
+		cfg.logPiBridgeHoldEnd("cause changed to " + bridge.holdCause)
+		kind := "busy"
+		if bridge.outcome == wakePiBridgeUncertainHold && bridge.holdCause != "bridge_busy" {
+			kind = "uncertain"
+		}
+		_ = writeWakeDiagnostic(cfg, "amq wake: pi bridge %s; doorbell held, nothing typed (%s)\n", kind, bridge.reason)
+	}
+	hold := wakePiBridgeHoldLog{
+		cause:     bridge.holdCause,
+		files:     snapshotWakeFileIdentities(pending.eligible),
+		idsByFile: make(map[string]string, len(pending.messages)),
+	}
+	for _, message := range pending.messages {
+		hold.idsByFile[message.filename] = message.id
+	}
+	cfg.piBridgeHold = hold
+}
+
+func (cfg *wakeConfig) logPiBridgeHoldEnd(reason string) {
+	if cfg.piBridgeHold.cause != "" {
+		_ = writeWakeDiagnostic(cfg, "amq wake: pi bridge hold ended: %s (branch=%s)\n", reason, cfg.piBridgeHold.cause)
+	}
+}
+
+func (cfg *wakeConfig) endPiBridgeHold(reason string) {
+	cfg.logPiBridgeHoldEnd(reason)
+	cfg.piBridgeHold = wakePiBridgeHoldLog{}
+	cfg.endPiBridgeHoldNotice()
+}
+
+func (cfg *wakeConfig) reconcilePiBridgeHold(physical map[string]os.FileInfo) {
+	hold := &cfg.piBridgeHold
+	if hold.cause == "" {
+		return
+	}
+	reason := "cause changed (held mail replaced)"
+	for filename, identity := range hold.files {
+		info, found := physical[filename]
+		if !found {
+			reason = "mail drained"
+		} else if identity == nil || info == nil || matchesWakeFileIdentity(*identity, info) {
+			continue
+		}
+		delete(hold.files, filename)
+		delete(hold.idsByFile, filename)
+	}
+	if len(hold.files) == 0 {
+		cfg.endPiBridgeHold(reason)
+	}
+}
+
+// An accepted ask must cover every message still held. An inbox scan removes
+// drained and replaced files before a new ask is published for the remainder.
+func (hold wakePiBridgeHoldLog) deliveredBy(ids []string) bool {
+	for filename := range hold.files {
+		id := hold.idsByFile[filename]
+		if _, found := slices.BinarySearch(ids, id); id == "" || !found {
+			return false
+		}
+	}
+	return len(hold.files) != 0
+}
+
+func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 	if cfg.piBridgeHoldActive {
 		cfg.piBridgeHoldActive = false
-		cfg.piBridgeHoldReason = ""
 		cfg.doorbell.endHeldNotice()
 	}
 }
 
-// holdPiBridgeUncertain implements R2: hold input with zero terminal writes,
-// log once per hold state change, and notify the owner via the shared
-// desktop-notice / attention ladder. Out-of-process callers derive the hold
-// directly from existing on-disk state through decidePiBridge — no separate
-// hold file is written.
-func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, reason string, now time.Time) error {
-	if !cfg.piBridgeHoldActive || cfg.piBridgeHoldReason != reason {
-		cfg.piBridgeHoldActive = true
-		cfg.piBridgeHoldReason = reason
-		_ = writeWakeDiagnostic(cfg, "amq wake: pi bridge uncertain; doorbell held, nothing typed (%s)\n", reason)
-	}
+// Uncertain or legacy-busy holds use the shared attention ladder, which
+// is paced independently of log transitions.
+func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time) error {
+	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 	persistWakeDoorbellStatusBestEffort(cfg)
 	cause := wakeDialogHoldCause{
@@ -1130,6 +1203,9 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 			continue // stays unseen: recorded on a later tick
 		}
 		cfg.piBridgeResultsSeen[name] = true
+		if res.Accepted && cfg.piBridgeHold.deliveredBy(ids) {
+			cfg.endPiBridgeHold("delivered through the Pi bridge")
+		}
 	}
 	// The tracking maps stay bounded by what is on disk.
 	for name := range cfg.piBridgeResultsSeen {

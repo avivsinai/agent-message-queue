@@ -86,8 +86,8 @@ type wakeConfig struct {
 	piBridgeResultsSeen           map[string]bool                                  // doorbell result files the attempt ledger already recorded
 	piBridgeAttemptsProcessed     map[string]bool                                  // doorbell attempts whose decision this wake already acted on
 	piBridgeCadenceDone           map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
-	piBridgeHoldActive            bool                                             // true while R2 holds input for an uncertain/unanswering pi bridge
-	piBridgeHoldReason            string                                           // last logged R2 hold reason, so repeated ticks do not spam stderr
+	piBridgeHold                  wakePiBridgeHoldLog                              // the last logged hold and its unread cohort
+	piBridgeHoldActive            bool                                             // the uncertain bridge owns the held-notice ladder
 	lastPiBridgeBypassDetail      string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write
 	commands                      *wakeCommands                                    // the owner command queue the wake types (wakecmd); nil = none
 	dialogHold                    wakeDialogState                                  // the state last held for, so each change logs once
@@ -483,6 +483,7 @@ var (
 )
 
 type wakeMsgInfo struct {
+	filename string
 	id       string
 	from     string
 	subject  string
@@ -630,6 +631,7 @@ func shouldDeferBeforeInject(cfg *wakeConfig, deferForInput bool) bool {
 type wakePendingMessages struct {
 	eligible map[string]os.FileInfo
 	physical map[string]os.FileInfo
+	messages []wakeMsgInfo
 }
 
 func notifyNewMessages(cfg *wakeConfig) (result error) {
@@ -737,7 +739,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		}
 		if err != nil {
 			// Count corrupt messages too
-			messages = append(messages, wakeMsgInfo{id: strings.TrimSuffix(name, filepath.Ext(name)), from: "unknown", subject: "(parse error)"})
+			messages = append(messages, wakeMsgInfo{filename: name, id: strings.TrimSuffix(name, filepath.Ext(name)), from: "unknown", subject: "(parse error)"})
 			continue
 		}
 
@@ -751,6 +753,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		priority := strings.TrimSpace(header.Priority)
 
 		info := wakeMsgInfo{
+			filename: name,
 			id:       header.ID,
 			from:     from,
 			subject:  subject,
@@ -809,6 +812,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		return nil
 	}
 	if len(messages) == 0 {
+		cfg.reconcilePiBridgeHold(physicalPending)
 		if cfg.inputRecoveryRequired {
 			// Filtering a still-present trigger is no evidence that the
 			// consumer cleared uncertain input. Keep the recovery cohort
@@ -837,7 +841,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 			result = nil
 		}
 	}()
-	pending := wakePendingMessages{eligible: currentPending, physical: physicalPending}
+	pending := wakePendingMessages{eligible: currentPending, physical: physicalPending, messages: messages}
 	if cfg.injectMode != wakeInjectModeClaudeNative && cfg.settings.interrupt && len(interruptMessages) > 0 {
 		cfg.dispatchCohort = interruptFiles
 		interruptText := buildInterruptText(cfg.session, interruptMessages, interruptCounts, cfg.settings.previewLen, cfg.settings.interruptNotice)
@@ -1298,7 +1302,11 @@ func deliverNewMessageNotification(
 	// Doorbell results are evidence that arrives later and is recorded on
 	// ordinary ticks; the delivery path collects too, before any early
 	// return, so a delivery tick never skips a result that already landed.
+	cfg.reconcilePiBridgeHold(pending.physical)
 	cfg.collectPiBridgeResults()
+	if cfg.settings.attended {
+		cfg.endPiBridgeHold("cause changed (seat became attended)")
+	}
 	if cfg.inputRecoveryRequired {
 		if !dischargeWakeInputRecoveryAfterProgress(cfg, pending.physical) {
 			return deliverWakeInputRecoveryAttention(cfg, currentPending)
@@ -1331,9 +1339,6 @@ func deliverNewMessageNotification(
 		return cfg.deliverAttended(notice.output, currentPending)
 	}
 	if !plan.attempt {
-		if len(currentPending) == 0 {
-			cfg.clearPiBridgeHold()
-		}
 		return nil
 	}
 	if plan.progress && cfg.inputDelivery.pending() && wakeCohortProgressed(previousCohort, pending.physical) {
@@ -1394,11 +1399,12 @@ func deliverNewMessageNotification(
 	// in both the wake log and attempt ledger (R3, R4). Non-pi seats return
 	// wakePiBridgeNotApplicable and keep existing behavior untouched (R5).
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
+	cfg.notePiBridgeHold(bridge, pending)
 	switch bridge.outcome {
 	case wakePiBridgeError:
 		return bridge.err
 	case wakePiBridgePresented:
-		cfg.clearPiBridgeHold()
+		cfg.endPiBridgeHoldNotice()
 		cfg.recordPiBridgePresented(cfg.wakeDoorbellNow(), currentPending, bridge.attemptID)
 		return nil
 	case wakePiBridgeAskOpen:
@@ -1406,16 +1412,16 @@ func deliverNewMessageNotification(
 		persistWakeDoorbellStatusBestEffort(cfg)
 		return nil
 	case wakePiBridgeBusyHold:
-		cfg.clearPiBridgeHold()
+		cfg.endPiBridgeHoldNotice()
 		cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
 		persistWakeDoorbellStatusBestEffort(cfg)
 		return nil
 	case wakePiBridgeUncertainHold:
-		return cfg.holdPiBridgeUncertain(notice.output, currentPending, bridge.reason, cfg.wakeDoorbellNow())
+		return cfg.holdPiBridgeUncertain(notice.output, currentPending, cfg.wakeDoorbellNow())
 	case wakePiBridgeTerminalAllowed:
-		cfg.clearPiBridgeHold()
+		cfg.endPiBridgeHoldNotice()
 	case wakePiBridgeNotApplicable:
-		// Non-pi harness or unsupported transport: unchanged.
+		cfg.endPiBridgeHold("cause changed (Pi bridge delivery no longer applies)")
 	}
 	forceFullLine := bridge.fullLine
 	guardedReminder := reminder && cfg.guardedInputEnabled() && !cfg.inputGuard.lastOwnRead.IsZero()
@@ -1448,6 +1454,13 @@ func deliverNewMessageNotification(
 			cfg.doorbell.recordDialogHold(cfg.wakeDoorbellNow(), wakeDialogRecheck)
 			persistWakeDoorbellStatusBestEffort(cfg)
 			return deliveryErr
+		}
+		if bridge.outcome == wakePiBridgeTerminalAllowed {
+			if wakeInputAttemptConfirmed(cfg, deliveryErr) {
+				cfg.endPiBridgeHold("delivered through the terminal")
+			} else {
+				cfg.endPiBridgeHold("cause changed (terminal path available)")
+			}
 		}
 		if isWakeInputDemotionBlocked(deliveryErr) {
 			return enterWakeInputRecovery(cfg, currentPending, deliveryErr)
