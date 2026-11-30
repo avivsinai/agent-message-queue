@@ -385,25 +385,27 @@ To move a retained attachment now, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
 withdrawal adoptions described below are not migrated or discarded.
 
+`admit` and task-scope `cancel`/`reopen` were retired along with the prior
+hand-correction verbs in the same release. Previously admitted tasks and
+recorded owner cancellations remain as stored fields and decoded like any
+other card; there is no `amq-board admit` or task-scope cancel/reopen writer.
+Source trackers still deliver native tasks (Beads, codex-goals, claude-tasks),
+and native task admissions remain owned by the configured binding. To end a
+tracked outcome, update the owning tracker, not the board.
+
 ```sh
-amq-board admit --message '/canonical/base#message-id' --title 'Deliver an outcome'
 amq-board attach --task task-ID --message '/canonical/base#message-id'
 amq-board detach --task task-ID --message '/canonical/base#message-id'
 amq-board dismiss --message '/canonical/base#message-id'
-amq-board cancel --scope task --task task-ID
-amq-board reopen --scope task --task task-ID
 amq-board cancel --scope action --message '/canonical/base#message-id'
 amq-board reopen --scope action --message '/canonical/base#message-id'
 ```
 
-Admission reuses its permanent ID on replay. `--anchor` can set an explicit
-stable admission anchor. Attach adds that exact message to the named task without changing other bindings.
+Attach adds that exact message to the named task without changing other bindings.
 Detach removes only the named binding.
-Task cancellation and request/review action cancellation are separate. Source
-sync cannot clear either cancellation. Reopen is an explicit scoped action.
 
-Use `amq-board catalogue` to inspect current, completed, cancelled, and historical
-tasks together. `--task ID` also resolves a stored ID after an old consolidation.
+`amq-board catalogue` inspects current, completed, cancelled, and historical
+tasks together. `--task ID` resolves a stored ID after an old consolidation.
 Stored alias redirects and their exact source references remain readable; catalogues
 and current projections keep the historical owner authority of each outcome.
 

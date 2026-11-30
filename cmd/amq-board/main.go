@@ -45,10 +45,8 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
-       amq-board admit --message KEY --title OUTCOME [--anchor ANCHOR]
        amq-board attach|detach --task ID --message KEY
        amq-board dismiss --message KEY
-       amq-board cancel|reopen --scope task --task ID
        amq-board cancel|reopen --scope action --message KEY
        amq-board bind-claude-list|unbind-claude-list --home HOME --list LIST
        amq-board unbind-claude-list --binding-key KEY
@@ -94,7 +92,18 @@ func run(args []string) int {
 			return 2
 		case "service":
 			return service(args[1:])
-		case "admit", "attach", "detach", "dismiss", "cancel", "reopen", "bind-claude-list", "unbind-claude-list", "catalogue":
+		case "admit":
+			fmt.Fprintln(os.Stderr, "amq-board: admit was removed in this release. Stored admitted tasks and authoritatively assigned native task owners stay readable. The CLI exits with code 2.")
+			return 2
+		case "cancel", "reopen":
+			for i := 1; i < len(args)-1; i++ {
+				if args[i] == "--scope" && args[i+1] == "task" {
+					fmt.Fprintln(os.Stderr, "amq-board: task-scope cancel/reopen was removed in this release. Stored task cancellations stay readable; --scope action remains. The CLI exits with code 2.")
+					return 2
+				}
+			}
+			return runOwner(args[0], args[1:])
+		case "attach", "detach", "dismiss", "bind-claude-list", "unbind-claude-list", "catalogue":
 			return runOwner(args[0], args[1:])
 		}
 	}

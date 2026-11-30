@@ -352,8 +352,6 @@ func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
 	message := flags.String("message", "", "exact root#messageID from the published history")
-	title := flags.String("title", "", "independently actionable outcome")
-	anchor := flags.String("anchor", "", "stable operator admission anchor")
 	scope := flags.String("scope", "", "task or action")
 	home := flags.String("home", "", "canonical native home")
 	list := flags.String("list", "", "exact native task list ID")
@@ -428,7 +426,7 @@ func runOwner(kind string, args []string) int {
 		}
 	default:
 		var id string
-		id, err = store.Apply(ctx, board.OwnerAction{Kind: kind, TaskID: *task, MessageKey: *message, Title: *title, Anchor: *anchor, Scope: *scope})
+		id, err = store.Apply(ctx, board.OwnerAction{Kind: kind, TaskID: *task, MessageKey: *message, Scope: *scope})
 		if err == nil && id != "" {
 			fmt.Println(id)
 		}
