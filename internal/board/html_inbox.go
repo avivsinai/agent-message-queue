@@ -200,7 +200,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.Headline += "."
 	}
 	for _, mail := range inbox.Mail {
-		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(mail.Session), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
+		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(sessionLabel(mail.Session)), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 		p.Mail = append(p.Mail, pm)
 	}
 	if inbox.OldMail != nil {
@@ -210,7 +210,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 			Oldest:   age(seconds(inbox.OldMail.OldestAgeSeconds)),
 		}
 		for _, mail := range inbox.OldMail.Rows {
-			row := pageOldMailRow{Session: clean(mail.Session), Unread: mail.Unread, Oldest: age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
+			row := pageOldMailRow{Session: clean(sessionLabel(mail.Session)), Unread: mail.Unread, Oldest: age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 			om.Rows = append(om.Rows, row)
 		}
 		p.OldMail = om

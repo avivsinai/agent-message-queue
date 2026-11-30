@@ -14,11 +14,11 @@ func FreshnessWindow(cfg Config) time.Duration {
 	return cfg.LivenessWindow
 }
 
-// CheckFreshness is check's publication guard. Retro shares it exactly;
-// read-only views instead expose the same verdict and continue as history.
+// CheckFreshness is the pure projection's publication guard. Persisted
+// readers use CheckFreshnessAt with this snapshot's confirmed pass.
 // Sources are never read or retried here.
 func CheckFreshness(s Snapshot, cfg Config, now time.Time) error {
-	return checkFreshnessAt(s.PublishedAt, cfg, now)
+	return CheckFreshnessAt(s, cfg, now, Freshness{})
 }
 
 // CheckFreshnessAt applies the generation-bound completed-pass stamp to the
@@ -63,5 +63,5 @@ func MarkStale(m *Model) {
 		return
 	}
 	m.PublishedAgeSeconds = max(0, int64(nowAge(*m)/time.Second))
-	m.Stale = CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt) != nil
+	m.Stale = CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 }

@@ -10,8 +10,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-// A completed quiet watch confirms an older publication. Its readers and
-// actions must all use that confirmation, not the original publication clock.
+// A completed quiet watch confirms an older publication without changing
+// any fact's measurement time. Every face accepts its current confirmation.
 func TestCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
 	cli := buildAnswerCLI(t)
 	for _, action := range []string{"answer", "overrule"} {
@@ -72,8 +72,20 @@ func TestCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
 					}
 				})
 			}
-			if model.Stale || model.GeneratedAt.Before(model.PublishedAt) {
-				t.Fatalf("fresh projection: stale=%v published=%s generated=%s", model.Stale, model.PublishedAt, model.GeneratedAt)
+			if model.Stale || !model.PublishedAt.Equal(state.PublishedAt) || !model.GeneratedAt.Equal(now) || !model.ConfirmedAt.Equal(now) {
+				t.Fatalf("distinct read/fact clocks: stale=%v published=%s generated=%s confirmed=%s", model.Stale, model.PublishedAt, model.GeneratedAt, model.ConfirmedAt)
+			}
+			for _, source := range model.Sources {
+				if source.ObservedAt.After(state.PublishedAt) {
+					t.Fatalf("confirming %s changed its measured age", source.Name)
+				}
+			}
+			plain := state.Project(board.DefaultConfig(), now, "test")
+			model.Stale, model.ConfirmedAt, model.PublishedAgeSeconds = plain.Stale, plain.ConfirmedAt, plain.PublishedAgeSeconds
+			before, _ := json.Marshal(plain)
+			after, _ := json.Marshal(model)
+			if !bytes.Equal(before, after) {
+				t.Fatal("a confirmation changed measured facts or request ages")
 			}
 			f.model = model
 			problems, err := board.Check(model, board.DefaultConfig(), now)

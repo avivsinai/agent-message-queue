@@ -328,9 +328,9 @@ func foldOldMail(inbox *Inbox, cfg Config) {
 		om.Unread += mail.Unread
 		if mail.OldestAgeSeconds > om.OldestAgeSeconds {
 			om.OldestAgeSeconds = mail.OldestAgeSeconds
-			names = append([]string(nil), mail.Session)
+			names = append([]string(nil), sessionLabel(mail.Session))
 		} else if mail.OldestAgeSeconds == om.OldestAgeSeconds {
-			names = append(names, mail.Session)
+			names = append(names, sessionLabel(mail.Session))
 		}
 	}
 	om.OldestSessionList = strings.Join(names, ", ")
@@ -474,9 +474,10 @@ func mustTime(created string, now time.Time) time.Time {
 	return at
 }
 
-// overruleActionsReasoned is OverruleActions with the refusal reason: a row
-// without a command says why, the way a question without an answer command
-// does.
+// overruleActionsReasoned builds the replies that reverse a recorded
+// decision: one routed reply per option not taken, through the one answer
+// builder; a row without a command says why, the way a question without an
+// answer command does.
 func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, *QuestionPlan, string) {
 	if len(notTaken) == 0 {
 		return nil, nil, ""

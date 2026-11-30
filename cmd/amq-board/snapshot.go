@@ -115,7 +115,7 @@ func runSync(args []string) int {
 	flags := flag.NewFlagSet("amq-board sync", flag.ContinueOnError)
 	flags.SetOutput(log)
 	init := flags.Bool("init", false, "initialize the project store for the first time")
-	watch := flags.Bool("watch", false, "acquire and publish once per minute")
+	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
 	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
 	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
@@ -152,6 +152,11 @@ func runSync(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	env := newEnv(dir, execRunner{})
+	bc, err := readBoardRoute(ctx, env, *session)
+	if err != nil {
+		_, _ = fmt.Fprintln(log, err)
+		return exitcode.GetExitCode(err)
+	}
 	store, env, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
@@ -164,7 +169,6 @@ func runSync(args []string) int {
 		}
 	}
 	initial, err := store.ReadContext(ctx)
-	initial.EnsureRequestMemo()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
@@ -175,23 +179,13 @@ func runSync(args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, hasHeld: true}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
 	floor := floorStep(run, *as, recipients, log)
-	var floorPass func(context.Context, board.Snapshot, error)
-	if floor != nil {
-		floorPass = floor.pass
+	if *watch {
+		logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
+		return startEventScheduler(run, floor, logf, time.Now).await(ctx)
 	}
-	return watchLoop(ctx, *watch, run.pass, floorPass,
-		func(c context.Context) bool {
-			timer := time.NewTimer(time.Minute)
-			defer timer.Stop()
-			select {
-			case <-c.Done():
-				return false
-			case <-timer.C:
-				return true
-			}
-		}, log)
+	return watchLoop(ctx, false, run.pass, nil, func(context.Context) bool { return true }, log)
 }
 
 // watchRecipients validates the arguments both ways of starting a watch accept.
@@ -220,6 +214,8 @@ type syncRun struct {
 	dir      string
 	env      board.Env
 	store    board.Store
+	session  string
+	root     string
 	loader   *board.Live
 	token    *ghToken
 	memos    map[string]*providerMemo
@@ -227,6 +223,7 @@ type syncRun struct {
 	watch    bool
 	notifier string
 	held     board.Snapshot
+	memo     *board.RequestMemo
 	hasHeld  bool
 }
 
@@ -248,7 +245,7 @@ func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 	if !r.hasHeld {
 		state, err := r.store.ReadContext(ctx)
 		if err == nil {
-			state.EnsureRequestMemo()
+			r.memo = board.NewRequestMemo()
 			r.held, r.hasHeld = state, true
 		}
 		return state, err
@@ -263,8 +260,8 @@ func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 			return board.Snapshot{}, err
 		}
 		r.held = state
+		r.memo = board.NewRequestMemo()
 	}
-	r.held.EnsureRequestMemo()
 	return r.held, nil
 }
 

@@ -1,9 +1,6 @@
 package board
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"slices"
 	"sort"
 	"strconv"
@@ -11,10 +8,9 @@ import (
 	"time"
 )
 
-// A request is a recorded message of a request kind. The board keeps three
-// things about it apart: the message itself (a fact) and what it observed
-// about later messages (derived for each view, never stored).
-
+// A request is a recorded message of a request kind. The board keeps the
+// message itself (a fact) and what it observed about later messages (derived
+// for each view, never stored).
 // RequestWindow is how long a request is Recent, from its recorded creation
 // time. Age only partitions the view; it never completes a request.
 const RequestWindow = 14 * 24 * time.Hour
@@ -68,33 +64,7 @@ type RequestTask struct {
 	Binding   string `json:"binding"`
 }
 
-// RequestQuote is exact text from one supplied message's body or subject.
-type RequestQuote struct {
-	MessageKey string `json:"message_key"`
-	Field      string `json:"field"`
-	Text       string `json:"text"`
-}
-
-// RequestLabel is one classifier's opinion about one request at one
-// evidence digest. It never changes facts, observations, or counts.
-type RequestLabel struct {
-	MessageKey     string        `json:"message_key"`
-	EvidenceDigest string        `json:"evidence_digest"`
-	Classifier     string        `json:"classifier"`
-	Value          string        `json:"value"`
-	Quote          *RequestQuote `json:"quote,omitempty"`
-}
-
-// RequestLabelKey is the snapshot key of a label: the SHA-256 of the JSON
-// array [message key, evidence digest, classifier].
-func RequestLabelKey(messageKey, digest, classifier string) string {
-	b, _ := json.Marshal([3]string{messageKey, digest, classifier})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// Request is one request message with its observations and the opinions
-// recorded for its current evidence.
+// Request is one request message and its observed replies.
 type Request struct {
 	Message    Message            `json:"message"`
 	Summary    string             `json:"summary,omitempty"`
@@ -110,8 +80,6 @@ type Request struct {
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
 }
-
-// See RequestLabel above for the snapshot-compatible shape.
 
 // RequestCoverage is the AMQ history coverage the observations rest on.
 // Complete and Omitted are structured facts; Detail is their wording and
@@ -310,7 +278,7 @@ func messageTime(m Message) (time.Time, bool) {
 
 // request derives one request's observations, evidence digest and current
 // opinions.
-func (x requestIndex) requestUncached(key string, now time.Time) Request {
+func (x requestIndex) request(key string, memo *RequestMemo, now time.Time) Request {
 	m := x.s.Messages[key]
 	r := Request{Message: m, Summary: Sentence(m.Body), Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
 	r.ReplyBy = replyTime(m)
@@ -355,7 +323,7 @@ func (x requestIndex) requestUncached(key string, now time.Time) Request {
 		r.NoDirectReply = r.NoDirectReply || rec.unreplied()
 		r.Recipients = append(r.Recipients, rec)
 	}
-	r.EvidenceDigest = x.s.requestMemo.digest(x.s.Generation, key, func() string { return x.digest(r) })
+	r.EvidenceDigest = memo.digest(x.s.Generation, key, func() string { return x.digest(r) })
 	return r
 }
 
@@ -450,16 +418,20 @@ func (x requestIndex) digest(r Request) string {
 // cancelled. Recent requests are grouped by the renderers; here they are
 // ordered no-direct-reply first, then newest first.
 func (s Snapshot) RequestView(now time.Time) RequestView {
-	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
-	return s.requestView(now, open)
+	return s.RequestViewCached(now, nil)
 }
 
-func (s Snapshot) requestView(now time.Time, open map[string]bool) RequestView {
-	s.EnsureRequestMemo()
-	x := s.requestIndexFor()
+// RequestViewCached projects ages on a reader's shared evidence memo.
+func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
+	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
+	return s.requestViewWithMemo(now, open, memo)
+}
+
+func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo) RequestView {
+	x := s.requestIndexFor(memo)
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
-		r := x.s.requestMemo.request(x, key, now)
+		r := memo.request(x, key, now)
 		r.Open = open[key]
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {

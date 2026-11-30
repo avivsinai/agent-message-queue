@@ -97,6 +97,7 @@ type pageData struct {
 	Project         string
 	Health          string
 	Generated       string
+	Confirmed       string
 	Clock           string
 	Sessions        string
 	Fleet           string
@@ -134,6 +135,7 @@ type pageModel struct {
 	Dir         string            `json:"dir"`
 	GeneratedAt time.Time         `json:"generated_at"`
 	PublishedAt time.Time         `json:"published_at,omitempty"`
+	ConfirmedAt time.Time         `json:"confirmed_at,omitzero"`
 	Generation  uint64            `json:"generation,omitempty"`
 	Redirects   map[string]string `json:"redirects"`
 	Catalogue   []pageTask        `json:"catalogue"`
@@ -154,8 +156,15 @@ func staleText(m Model) string {
 	return StalenessText(m)
 }
 
+func confirmationTime(m Model) time.Time {
+	if m.ConfirmedAt.IsZero() {
+		return m.PublishedAt
+	}
+	return m.ConfirmedAt
+}
+
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: m.Dir, GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
+	pm := pageModel{Dir: m.Dir, GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
@@ -338,7 +347,7 @@ type pageAgent struct {
 
 func buildPage(m Model, regenerate string) pageData {
 	// The initial page and the client timer read the same publication-age rule.
-	m.Stale = m.Stale || CheckFreshness(Snapshot{PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt) != nil
+	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
 	published := m.PublishedAt
 	if published.IsZero() {
@@ -361,6 +370,7 @@ func buildPage(m Model, regenerate string) pageData {
 		Project:         clean(project),
 		Health:          HealthLine(m, now),
 		Generated:       published.Format(time.RFC3339),
+		Confirmed:       confirmationTime(m).Format(time.RFC3339),
 		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
 		Sessions:        pluralize(len(m.Sessions), "session"),
 		RosterNote:      clean(m.RosterNote),
@@ -437,7 +447,7 @@ func buildPage(m Model, regenerate string) pageData {
 		}
 		if c.ID == ColumnWaiting {
 			for _, g := range m.Gates {
-				bay.Gates = append(bay.Gates, clean(g.Session)+": "+pluralize(g.OpenCount, "unread message")+" for user, oldest "+age(seconds(g.OldestAgeSeconds)))
+				bay.Gates = append(bay.Gates, clean(sessionLabel(g.Session))+": "+pluralize(g.OpenCount, "unread message")+" for user, oldest "+age(seconds(g.OldestAgeSeconds)))
 			}
 			p.Waiting = bay
 			continue
@@ -792,7 +802,7 @@ func refCell(it Item) (string, string) {
 }
 
 func buildSession(rs RosterSession, now time.Time) pageSession {
-	ps := pageSession{Name: clean(rs.Session)}
+	ps := pageSession{Name: clean(sessionLabel(rs.Session))}
 	for _, a := range rs.Agents {
 		pa := pageAgent{Handle: clean(a.Handle), Liveness: a.Liveness, Human: a.Human, Invalid: !a.ValidHandle, Action: a.Action, Limited: a.LimitReached != nil && !a.LimitReached.Past}
 		if a.Human {

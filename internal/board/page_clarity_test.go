@@ -114,8 +114,8 @@ func TestPageClarityLogic(t *testing.T) {
 }
 
 func TestPageClarityRoundTwo(t *testing.T) {
-	if !strings.Contains(pageJS, `if (!old) { ageNode.textContent = " (" + (seconds < 60 ? "just now" : ageText(seconds * 1000) + " ago") + ")"; }`) {
-		t.Fatal("fresh snapshots must retain their clock while old ownership moves to the banner")
+	if !strings.Contains(pageJS, `if (!old) { ageNode.textContent = " (" + (publishedSeconds < 60 ? "just now" : ageText(publishedSeconds * 1000) + " ago") + ")"; }`) {
+		t.Fatal("the page age must follow the publication clock while the banner holds confirmation freshness")
 	}
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
 	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: detail}}}})

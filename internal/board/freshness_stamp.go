@@ -28,6 +28,12 @@ func (f Freshness) valid() bool {
 	return f.Generation != 0 && !f.At.IsZero()
 }
 
+// appliesTo rejects a stamp for another or unpublished generation, or from
+// before the evidence it confirms. It cannot move a publication backwards.
+func (f Freshness) appliesTo(generation uint64, publishedAt time.Time) bool {
+	return f.valid() && f.Generation == generation && !f.At.Before(publishedAt)
+}
+
 // WriteFreshness stamps the completed pass for the current publication. The
 // check and replacement share the publication lock, so a stronger answer
 // cannot be overwritten by a watch that started on an older generation.
@@ -39,13 +45,16 @@ func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
 	if err := s.safeDirectory(); err != nil {
 		return err
 	}
-	return lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return false }, func() error {
+	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return false }, func() error {
 		current, err := s.readPendingDocument()
 		if err != nil {
 			return err
 		}
 		if current.generation != state.Generation {
 			return errPublishedConcurrently
+		}
+		if older := s.Freshness(); older.Generation == stamp.Generation && older.At.After(stamp.At) {
+			return nil
 		}
 		data, err := json.Marshal(stamp)
 		if err != nil {
@@ -74,7 +83,7 @@ func (s Store) Freshness() Freshness {
 // SourceObservedAt is the time a read view shows for the completed pass. It
 // never claims that an older individual measurement happened at this time.
 func (s Snapshot) SourceObservedAt(stamp Freshness) time.Time {
-	if stamp.Generation == s.Generation && stamp.valid() {
+	if stamp.appliesTo(s.Generation, s.PublishedAt) {
 		return stamp.At
 	}
 	return s.PublishedAt

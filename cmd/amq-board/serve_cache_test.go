@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -67,8 +66,8 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if after.Generation == initial.Generation {
 		t.Fatalf("new publication missed: still generation %d", after.Generation)
 	}
-	// Store-gate review: a reloaded generation must carry its own request memo.
-	if reflect.ValueOf(cache.state).FieldByName("requestMemo").IsNil() {
+	// The reader owns the request cache outside the publication too.
+	if cache.memo == nil {
 		t.Fatal("new generation lost its request index memo")
 	}
 }
