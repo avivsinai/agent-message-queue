@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -49,16 +51,66 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 					SourceHandle:       "codex",
 					AllowedDestAliases: []string{"mac/claude"},
 				})
-				return runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
+				// Same stdin fixture as TestRunEnqueueUnitReadsStdin: the
+				// run must reach the spool write, not stop at an empty
+				// stdin.
+				message := testMessage(t, "warn-enqueue", "thread-warn", "codex", "stdin")
+				oldStdin := os.Stdin
+				rMsg, wMsg, err := os.Pipe()
+				if err != nil {
+					return err
+				}
+				os.Stdin = rMsg
+				t.Cleanup(func() { os.Stdin = oldStdin })
+				go func() {
+					_, _ = wMsg.Write(message)
+					_ = wMsg.Close()
+				}()
+
+				// Capture the spool path runEnqueue prints on stdout.
+				oldStdout := os.Stdout
+				pr, pw, err := os.Pipe()
+				if err != nil {
+					return err
+				}
+				os.Stdout = pw
+				runErr := runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
+				_ = pw.Close()
+				os.Stdout = oldStdout
+				out, readErr := io.ReadAll(pr)
+				if readErr != nil {
+					return readErr
+				}
+				if runErr != nil {
+					return runErr
+				}
+				spoolPath := strings.TrimSpace(string(out))
+				got, readErr := os.ReadFile(spoolPath)
+				if readErr != nil {
+					return readErr
+				}
+				if string(got) != string(message) {
+					return fmt.Errorf("spool = %q, want %q", got, message)
+				}
+				return nil
 			},
 			want: "amq-bridge enqueue leaves in the next release for an unpinned destination",
 		},
 		{
 			name: "rendezvous loop at start",
 			run: func(t *testing.T) error {
-				return runRendezvousForTest(t)
+				// The real top-level entry: parseFlags, warning,
+				// NewCourier, then the interval check stops before any
+				// loop starts. errExitUsage carries the exit code main
+				// would map to os.Exit(2).
+				err := runBridge([]string{"--root", t.TempDir(), "--rendezvous", "https://example.invalid", "--interval", "0"})
+				var exit exitError
+				if errors.As(err, &exit) && exit.code == 2 {
+					return nil
+				}
+				return err
 			},
-			want: "amq-bridge leaves in the next release",
+			want: "the amq-bridge HTTPS rendezvous loop leaves in the next release",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -85,28 +137,3 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 		})
 	}
 }
-
-// runRendezvousForTest drives the same code path as main: parse flags,
-// print the start warning, construct the courier, then stop at the interval
-// check before any loop starts.
-func runRendezvousForTest(t *testing.T) error {
-	t.Helper()
-	opts, err := parseFlags([]string{"--root", t.TempDir(), "--rendezvous", "https://example.invalid", "--interval", "0"})
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(os.Stderr, "amq-bridge leaves in the next release; use the v3 peer exchange (amq-bridge peer, sync, apply-file) instead")
-	if _, err := NewCourier(opts.cfg); err != nil {
-		return err
-	}
-	if opts.interval <= 0 {
-		return errBridgeTestInterval
-	}
-	return nil
-}
-
-var errBridgeTestInterval = errorString("interval must be positive")
-
-type errorString string
-
-func (e errorString) Error() string { return string(e) }

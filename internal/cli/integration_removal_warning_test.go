@@ -65,6 +65,12 @@ func TestIntegrationCommandsWarnRemovalOnStderr(t *testing.T) {
 			if got := GetExitCode(err); got != test.wantExit {
 				t.Fatalf("exit = %d (err %v), want %d", got, err, test.wantExit)
 			}
+			if test.wantStdout == "" {
+				if stdout != "" {
+					t.Fatalf("stdout = %q, want empty", stdout)
+				}
+				return
+			}
 			if !strings.Contains(stdout, test.wantStdout) {
 				t.Fatalf("stdout = %q, want it to contain %q", stdout, test.wantStdout)
 			}

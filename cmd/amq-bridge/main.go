@@ -28,168 +28,180 @@ func main() {
 		fmt.Println(version)
 		return
 	}
+	if err := runBridge(args); err != nil {
+		var exit exitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.code)
+		}
+		os.Exit(1)
+	}
+}
+
+// runBridge routes subcommands and starts the HTTPS rendezvous loop; the
+// v3 peer-exchange subcommands and the top-level loop both land here.
+func runBridge(args []string) error {
 	if len(args) > 0 && args[0] == "identity" {
 		if err := runIdentity(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge identity:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "enqueue" {
 		if err := runEnqueue(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge enqueue:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "sync" {
 		if err := runSync(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge sync:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "up" {
 		if err := runUp(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge up:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "status" {
 		if err := runStatus(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge status:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "discard" {
 		if err := runDiscard(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge discard:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "listen" {
 		if err := runListen(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge listen:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "ring" {
 		if err := runRing(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge ring:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "peer" {
 		if err := runPeer(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge peer:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "trust" {
 		if err := runTrust(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge trust:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	if len(args) > 0 && args[0] == "apply-file" {
 		if err := runApplyFile(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return
+				return nil
 			}
 			fmt.Fprintln(os.Stderr, "amq-bridge apply-file:", err)
 			if isUsageError(err) {
-				os.Exit(2)
+				return errExitUsage
 			}
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 	opts, err := parseFlags(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return
+			return nil
 		}
 		fmt.Fprintln(os.Stderr, "amq-bridge:", err)
-		os.Exit(2)
+		return errExitUsage
 	}
 	// The HTTPS rendezvous loop leaves in the next release; the v3 peer
 	// exchange (peer, sync, apply-file) stays.
-	fmt.Fprintln(os.Stderr, "amq-bridge leaves in the next release; use the v3 peer exchange (amq-bridge peer, sync, apply-file) instead")
+	fmt.Fprintln(os.Stderr, "the amq-bridge HTTPS rendezvous loop leaves in the next release; use the v3 peer exchange (amq-bridge peer, sync, apply-file) instead")
 	courier, err := NewCourier(opts.cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-bridge:", err)
-		os.Exit(2)
+		return errExitUsage
 	}
 	if opts.interval <= 0 {
 		fmt.Fprintln(os.Stderr, "amq-bridge: interval must be positive")
-		os.Exit(2)
+		return errExitUsage
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -198,20 +210,28 @@ func main() {
 		result, runErr := courier.RunOnce(ctx, opts.mode)
 		if err := writeRunResult(result); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-bridge:", err)
-			os.Exit(1)
+			return errExitFailure
 		}
 		if runErr != nil {
 			fmt.Fprintln(os.Stderr, "amq-bridge:", runErr)
-			os.Exit(1)
+			return errExitFailure
 		}
-		return
+		return nil
 	}
 
 	if err := runLoop(ctx, courier, opts.mode, opts.interval); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "amq-bridge:", err)
-		os.Exit(1)
+		return errExitFailure
 	}
+	return nil
 }
+
+var errExitUsage = exitError{code: 2}
+var errExitFailure = exitError{code: 1}
+
+type exitError struct{ code int }
+
+func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func parseFlags(args []string) (cliOptions, error) {
 	fs := flag.NewFlagSet("amq-bridge", flag.ContinueOnError)
