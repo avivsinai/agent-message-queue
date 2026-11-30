@@ -60,9 +60,14 @@ Optional top-level adapter fields:
 
 ## Built-in Adapters
 
+The built-in `amq integration symphony` (`init`, `emit`) and `amq integration
+kanban bridge` CLI adapters leave in the next release and have no replacement.
+External orchestrators should emit ordinary AMQ messages directly with
+`amq send` instead.
+
 ### Symphony
 
-Symphony is a **lightweight optional hook adapter**.
+Symphony is a **lightweight optional hook adapter** (leaving in the next release; no replacement).
 
 - `name`: `symphony`
 - `transport`: `hook`
@@ -72,7 +77,7 @@ Symphony is a **lightweight optional hook adapter**.
 
 ### Cline Kanban
 
-Kanban is **experimental**.
+Kanban is **experimental** (leaving in the next release; no replacement).
 
 - `name`: `kanban`
 - `transport`: `bridge`

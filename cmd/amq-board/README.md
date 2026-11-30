@@ -183,16 +183,18 @@ The state is the first that matches:
 - **Limit reached** — the account reports a reached limit whose reset is
   ahead, and neither the seat nor any session on the account was active
   after the limit was read.
-- **Stalled** — mail older than `liveness_window` waits and the last
-  activity is older than that mail.
-- **Working** — measured activity inside `liveness_window`.
-- **Off** — no wake is live and no fact of any kind sits inside
+- **Stalled** — wake-eligible (non-passive) mail older than `liveness_window`
+  waits, the last activity is older than that mail, and either a wake is live
+  or some existence fact (usage, mail, or the seat's start) sits inside
   `liveness_window`.
+- **Working** — measured usage activity inside `liveness_window`.
+- **Unknown** — the inbox was not counted, or wake-eligible mail waits with no
+  observed activity.
+- **Off** — no wake is live and no fact of any kind (usage, mail, or the seat's
+  start) sits inside `liveness_window`, even when unread mail waits.
 - **Not measured** — no usage record exists for the seat.
 - **Quiet** — the seat is measured and the newest usage record is older
   than `liveness_window`.
-- **Unknown** — the inbox was not counted, or mail waits with no observed
-  activity.
 - **May wait on a prompt** (`may_wait_on_prompt`) — an older prompt
   marker was never proven closed. A may, not a fact: it does not block,
   and it replaces Off, Not measured, Quiet and Unknown for an unconfirmed
@@ -255,9 +257,10 @@ plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
 
-The usage watch reads only appended lines while the file identity, header
-and last complete line match, and otherwise rereads the transcript within
-the usage window.
+The usage watch keeps per-file usage checkpoints in memory (with no user
+setting) and reads only appended lines while the file identity, header and last
+complete line match; otherwise it rereads the transcript within the usage
+window.
 
 ## Requests
 
