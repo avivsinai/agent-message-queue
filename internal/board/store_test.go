@@ -112,7 +112,15 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: ask.Key}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "move", TaskID: firstOutcome, FromTaskID: secondOutcome, MessageKey: ask.Key}); err != nil {
+	// Review of owner writer retirement: Apply itself must reject move; the
+	// replacement write sequence is detach then attach to the same exact key.
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "move", MessageKey: ask.Key}); err == nil {
+		t.Fatal("retired move write still mutates attachments")
+	}
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: secondOutcome, MessageKey: ask.Key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: firstOutcome, MessageKey: ask.Key}); err != nil {
 		t.Fatal(err)
 	}
 	corrected, err := store.Read()
@@ -159,7 +167,12 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 			}
 		}
 	}
-	if err = store.Adopt(ctx, []WithdrawalAdoption{{MessageKey: ask.Key, WithdrawalKey: withdrawal.Key}}); err != nil {
+	// Keep the existing withdrawal's read assertions as a stored record.
+	if err = store.update(ctx, func(s *Snapshot) error {
+		s.Withdrawals[ask.Key] = withdrawal.Key
+		s.ActionCancelled[ask.Key] = true
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "task", TaskID: nativeID}); err != nil {
@@ -209,7 +222,6 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	}
 	checkNativeAdmission(t, ctx)
 	checkLegacyIdentityMigration(t, store, ctx)
-	checkIdentityCorrections(t, ctx)
 	// Snapshot capacity reserves room for a coverage-only publication and
 	// leaves all previously acknowledged corrections and IDs intact.
 	oversized := acquisition
@@ -651,178 +663,6 @@ func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context
 	}
 	if upgraded.Schema != SnapshotSchema || len(upgraded.Tasks) != len(before.Tasks) {
 		t.Fatal("migration publication replaced tasks")
-	}
-}
-
-// Review found that task-owned source facts made authority depend on source
-// order. Explicit consolidation/movement must preserve dispositions and replay.
-func checkIdentityCorrections(t *testing.T, ctx context.Context) {
-	t.Helper()
-	base := t.TempDir()
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewStore(base, identity, "host-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
-	project, err := store.ReadContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	beadRef, _ := Bead("demo-authority")
-	home := t.TempDir()
-	bead := Item{Ref: beadRef, Title: "Bead outcome", State: StateActive, Structural: true}
-	goal := Item{Namespace: home, Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Title: "Chosen outcome", State: StateDone, Structural: true}
-	acquisition := Acquisition{ProjectID: project.ProjectID, Input: Input{Known: map[string]string{beadRef.ID: "in_progress"}, Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, Namespace: home, Items: []Item{bead}}}, {Name: "codex-goals", Result: Result{Status: StatusOK, Items: []Item{goal}, NativeScopes: map[string]NativeScope{home: {Complete: true}}}}}}}
-	if err = store.Commit(ctx, acquisition); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	beadAlias := "beads:" + home + ":" + bead.Ref.ID
-	goalAlias := "codex-goals:" + home + ":" + goal.Ref.ID
-	beadID, goalID := initial.Aliases[beadAlias], initial.Aliases[goalAlias]
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "task", TaskID: beadID}); err != nil {
-		t.Fatal(err)
-	}
-	state, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.Consolidate(ctx, Consolidation{Survivor: goalID, Absorb: []string{beadID}, Authority: beadAlias, ExpectedGeneration: state.Generation - 1}); err == nil {
-		t.Fatal("stale identity correction accepted")
-	}
-	canonical, err := store.Consolidate(ctx, Consolidation{Survivor: goalID, Absorb: []string{beadID}, Authority: beadAlias, ExpectedGeneration: state.Generation})
-	if err != nil {
-		t.Fatal(err)
-	}
-	consolidated, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if canonical != goalID || consolidated.Tasks[beadID].RedirectTo != goalID || !consolidated.Tasks[goalID].Cancelled || len(consolidated.Facts) != 2 || len(consolidated.Catalogue()) != 1 {
-		t.Fatal("consolidation lost source facts, copied IDs or cancellation")
-	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "reopen", Scope: "task", TaskID: beadID}); err != nil {
-		t.Fatal(err)
-	}
-	// Reverse source order and change the secondary source; chosen authority
-	// and outcome text remain owned by the task.
-	acquisition.Input.Results[0], acquisition.Input.Results[1] = acquisition.Input.Results[1], acquisition.Input.Results[0]
-	if err = store.Commit(ctx, acquisition); err != nil {
-		t.Fatal(err)
-	}
-	replay, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replay.Tasks[goalID].Authority != beadAlias || replay.Tasks[goalID].Title != "Chosen outcome" || replay.Tasks[goalID].Fact.State != StateActive || replay.Tasks[goalID].Cancelled {
-		t.Fatal("source replay changed chosen authority, title or explicit reopen")
-	}
-	model := replay.Project(DefaultConfig(), time.Now(), "test")
-	found := false
-	for _, column := range model.Columns {
-		for _, card := range column.Cards {
-			if card.ID == goalID {
-				found = len(card.SourceFacts) == 2 && len(card.Items) == 2 && len(card.Marks) > 0
-			}
-		}
-	}
-	if !found {
-		t.Fatal("source disagreements unavailable to common projection")
-	}
-	// Add a closed destination. Moving the chosen alias requires replacement,
-	// keeps the donor task, and does not copy its cancellation to another outcome.
-	otherRef, _ := Bead("demo-destination")
-	other := Item{Ref: otherRef, Title: "Destination outcome", State: StateDone, Structural: true}
-	for i := range acquisition.Input.Results {
-		if acquisition.Input.Results[i].Name == "beads" {
-			acquisition.Input.Results[i].Result.Items = []Item{bead, other}
-		}
-	}
-	if err = store.Commit(ctx, acquisition); err != nil {
-		t.Fatal(err)
-	}
-	moveState, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	destination := moveState.Aliases["beads:"+home+":"+otherRef.ID]
-	if _, err = store.MoveAlias(ctx, AliasMove{Alias: beadAlias, Destination: destination, ExpectedGeneration: moveState.Generation}); err == nil {
-		t.Fatal("moving authority accepted without replacement")
-	}
-	if _, err = store.MoveAlias(ctx, AliasMove{Alias: beadAlias, Destination: destination, DonorAuthority: "owner", DestinationAuthority: beadAlias, ExpectedGeneration: moveState.Generation}); err != nil {
-		t.Fatal(err)
-	}
-	moved, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if moved.Tasks[goalID].RedirectTo != "" || moved.Tasks[goalID].Authority != "operator" || moved.Tasks[goalID].Fact.State == StateDone || moved.Aliases[beadAlias] != destination || moved.Anchors[beadAlias] != destination {
-		t.Fatal("alias move deleted/completed donor or failed to update replay binding")
-	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "task", TaskID: goalID}); err != nil {
-		t.Fatal(err)
-	}
-	next, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.Consolidate(ctx, Consolidation{Survivor: destination, Absorb: []string{goalID}, Authority: beadAlias, ExpectedGeneration: next.Generation}); err != nil {
-		t.Fatal(err)
-	}
-	final, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final.Tasks[beadID].RedirectTo != destination || final.Tasks[goalID].RedirectTo != destination {
-		t.Fatal("redirects were not flattened")
-	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "reopen", Scope: "task", TaskID: beadID}); err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Commit(ctx, acquisition); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := store.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reopened.Tasks[destination].Cancelled || len(reopened.Catalogue()) != 1 || len(reopened.Tasks) != 3 {
-		t.Fatal("historical redirected cancellation overrode canonical reopen")
-	}
-	// Authority review: source links belong to each alias, not the selected
-	// task fact. Consolidated Beads must keep both exact source commands.
-	reopened.Input.Known[otherRef.ID] = "closed"
-	links := map[string]bool{}
-	commands := map[string]bool{}
-	for _, column := range reopened.Project(DefaultConfig(), time.Now(), "test").Columns {
-		for _, card := range column.Cards {
-			if card.ID != destination {
-				continue
-			}
-			for _, ref := range card.Refs {
-				links[ref.ID] = true
-			}
-			for _, action := range card.Actions {
-				if action.Purpose == ActionContext && action.Command != "" {
-					commands[action.Command] = true
-				}
-			}
-		}
-	}
-	for _, ref := range []Ref{beadRef, otherRef} {
-		want := newAction("show bead", "bd", "--readonly", "--sandbox", "--db", home, "show", ref.ID)
-		if !links[ref.ID] || !commands[want.Command] {
-			t.Fatalf("consolidated alias lost exact source link: %s", ref.ID)
-		}
 	}
 }
 

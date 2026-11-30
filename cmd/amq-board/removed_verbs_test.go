@@ -14,6 +14,12 @@ import (
 func TestRemovedVerbsExitUsageWithReason(t *testing.T) {
 	cases := []string{
 		"classify",
+		"consolidate",
+		"move",
+		"move-alias",
+		"adopt",
+		"--refresh",
+		"--refresh=true",
 		"suggest",
 		"suggestions",
 		"adopt-suggestion",

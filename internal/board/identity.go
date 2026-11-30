@@ -246,36 +246,5 @@ func (s Snapshot) validateIdentityRecords() error {
 	return nil
 }
 
-func (s *Snapshot) rebuildMembership() {
-	for id, task := range s.Tasks {
-		if task.RedirectTo == "" {
-			task.Aliases = []string{}
-			s.Tasks[id] = task
-		}
-	}
-	for alias, id := range s.Aliases {
-		task := s.Tasks[id]
-		task.Aliases = append(task.Aliases, alias)
-		s.Tasks[id] = task
-	}
-	for id, task := range s.Tasks {
-		sort.Strings(task.Aliases)
-		s.Tasks[id] = task
-	}
-}
-func (s *Snapshot) flattenRedirects() error {
-	for id, task := range s.Tasks {
-		if task.RedirectTo != "" {
-			canonical, err := s.ResolveTaskID(id)
-			if err != nil {
-				return err
-			}
-			task.RedirectTo = canonical
-			s.Tasks[id] = task
-		}
-	}
-	return nil
-}
-
 // Redirects lists retained copied IDs and their direct canonical targets.
 func (s Snapshot) Redirects() map[string]string { return s.redirects() }

@@ -372,23 +372,13 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	fromTask := flags.String("from-task", "", "source task for an explicit move")
 	message := flags.String("message", "", "exact root#messageID from the published history")
 	title := flags.String("title", "", "independently actionable outcome")
 	anchor := flags.String("anchor", "", "stable operator admission anchor")
 	scope := flags.String("scope", "", "task or action")
-	file := flags.String("file", "", "explicit withdrawal adoption JSON")
 	home := flags.String("home", "", "canonical native home")
 	list := flags.String("list", "", "exact native task list ID")
 	bindingKey := flags.String("binding-key", "", "exact stored Claude list binding key for revocation")
-	generation := flags.Uint64("generation", 0, "expected published generation for identity correction")
-	authority := flags.String("authority", "", "explicit lifecycle authority alias or owner")
-	alias := flags.String("alias", "", "exact source alias to move")
-	donorAuthority := flags.String("donor-authority", "", "replacement authority for donor")
-	destinationAuthority := flags.String("destination-authority", "", "optional explicit replacement authority for destination")
-	var absorbed, attachments repeatedStrings
-	flags.Var(&absorbed, "absorb", "task ID to consolidate; repeat for more tasks")
-	flags.Var(&attachments, "attachment", "exact attachment to move with alias; repeat for more attachments")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -399,7 +389,7 @@ func runOwner(kind string, args []string) int {
 		return exitUsage
 	}
 	switch kind {
-	case "admit", "attach", "detach", "move", "dismiss":
+	case "admit", "attach", "detach", "dismiss":
 		if *message == "" {
 			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the exact root#messageID the card shows\n", kind)
 			return exitUsage
@@ -446,18 +436,6 @@ func runOwner(kind string, args []string) int {
 			CanonicalID string                     `json:"canonical_id,omitempty"`
 			Redirects   map[string]string          `json:"redirects"`
 		}{state.Generation, catalogue, *task, canonical, state.Redirects()})
-	case "consolidate":
-		var id string
-		id, err = store.Consolidate(ctx, board.Consolidation{Survivor: *task, Absorb: absorbed, Authority: *authority, ExpectedGeneration: *generation})
-		if err == nil {
-			fmt.Println(id)
-		}
-	case "move-alias":
-		var id string
-		id, err = store.MoveAlias(ctx, board.AliasMove{Alias: *alias, Destination: *task, DonorAuthority: *donorAuthority, DestinationAuthority: *destinationAuthority, Attachments: attachments, ExpectedGeneration: *generation})
-		if err == nil {
-			fmt.Println(id)
-		}
 	case "bind-claude-list", "unbind-claude-list":
 		var key string
 		if kind == "unbind-claude-list" && *bindingKey != "" {
@@ -469,11 +447,9 @@ func runOwner(kind string, args []string) int {
 		if err == nil {
 			fmt.Println(key)
 		}
-	case "adopt":
-		err = adoptWithdrawals(ctx, store, *file)
 	default:
 		var id string
-		id, err = store.Apply(ctx, board.OwnerAction{Kind: kind, TaskID: *task, FromTaskID: *fromTask, MessageKey: *message, Title: *title, Anchor: *anchor, Scope: *scope})
+		id, err = store.Apply(ctx, board.OwnerAction{Kind: kind, TaskID: *task, MessageKey: *message, Title: *title, Anchor: *anchor, Scope: *scope})
 		if err == nil && id != "" {
 			fmt.Println(id)
 		}
@@ -484,27 +460,3 @@ func runOwner(kind string, args []string) int {
 	}
 	return 0
 }
-
-func adoptWithdrawals(ctx context.Context, store board.Store, path string) error {
-	// The input names exact message anchors, not a claim of owner identity in
-	// source text. Running this command is the local operator's adoption.
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var input struct {
-		Withdrawals []board.WithdrawalAdoption `json:"withdrawals"`
-	}
-	if err = json.Unmarshal(raw, &input); err != nil {
-		return err
-	}
-	if len(input.Withdrawals) == 0 {
-		return errors.New("adoption contains no exact withdrawal anchors")
-	}
-	return store.Adopt(ctx, input.Withdrawals)
-}
-
-type repeatedStrings []string
-
-func (v *repeatedStrings) String() string         { return strings.Join(*v, ", ") }
-func (v *repeatedStrings) Set(value string) error { *v = append(*v, value); return nil }

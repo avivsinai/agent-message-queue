@@ -185,17 +185,6 @@ func (s *Snapshot) observeMessages(now time.Time) {
 	}
 }
 
-// appendModelAttachment dedupes recorded model attachments on a task. Used by
-// correct.go to refuse duplicate carry-over rows.
-func appendModelAttachment(items []ModelAttachment, value ModelAttachment) []ModelAttachment {
-	for _, old := range items {
-		if old.Unit.ID == value.Unit.ID && old.Role == value.Role {
-			return items
-		}
-	}
-	return append(items, value)
-}
-
 // validateModelBindings re-checks carry-over rows on an old snapshot. Kept
 // because the snapshot.load path needs to refuse bad rows deterministically
 // even though no new rows are produced.

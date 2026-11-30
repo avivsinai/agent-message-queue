@@ -381,15 +381,14 @@ Delivery copies share one logical message key: canonical base
 namespace plus message ID. A title match, thread membership or
 mentioned bead ID does not merge tasks or admit new work.
 
-`amq-board catalogue` inspects current, completed, cancelled and
-historical tasks together; see the curation block below for its
-additional `--task ID` behavior after consolidation.
+To move a retained attachment now, use `detach` on its source and `attach` on
+its destination. Stored redirects, aliases, attachments and the read-only
+withdrawal adoptions described below are not migrated or discarded.
 
 ```sh
 amq-board admit --message '/canonical/base#message-id' --title 'Deliver an outcome'
 amq-board attach --task task-ID --message '/canonical/base#message-id'
 amq-board detach --task task-ID --message '/canonical/base#message-id'
-amq-board move --from-task old-ID --task new-ID --message '/canonical/base#message-id'
 amq-board dismiss --message '/canonical/base#message-id'
 amq-board cancel --scope task --task task-ID
 amq-board reopen --scope task --task task-ID
@@ -399,23 +398,14 @@ amq-board reopen --scope action --message '/canonical/base#message-id'
 
 Admission reuses its permanent ID on replay. `--anchor` can set an explicit
 stable admission anchor. Attach adds that exact message to the named task without changing other bindings.
-Detach removes only the named binding; move names both the source and destination.
+Detach removes only the named binding.
 Task cancellation and request/review action cancellation are separate. Source
 sync cannot clear either cancellation. Reopen is an explicit scoped action.
 
 Use `amq-board catalogue` to inspect current, completed, cancelled, and historical
-tasks together. `--task ID` also resolves a copied ID after consolidation.
-Sources keep their own facts; the owner chooses which alias supplies lifecycle
-state when tasks are consolidated or an alias is moved.
-
-```sh
-amq-board consolidate --task kept-ID --absorb duplicate-ID --authority ALIAS --generation N
-amq-board move-alias --alias ALIAS --task destination-ID --donor-authority owner --generation N
-```
-
-Read the catalogue's current generation and authority aliases before either
-command. Absorbed IDs redirect to the survivor. Consolidation preserves owner
-cancellation; reopening requires an explicit owner action.
+tasks together. `--task ID` also resolves a stored ID after an old consolidation.
+Stored alias redirects and their exact source references remain readable; catalogues
+and current projections keep the historical owner authority of each outcome.
 
 ## Sources and configuration
 
@@ -672,14 +662,9 @@ identities and corrections are not evicted.
 
 ## Withdrawals
 
-To adopt recorded withdrawals, run `amq-board adopt --file withdrawals.json`.
-Both messages must already be in the published history. The command is the
-local operator's authorization; a source handle or message body does not grant
-authority. The full batch commits together.
-
-```json
-{"withdrawals":[{"message_key":"/root#request-id","withdrawal_key":"/root#withdrawal-id"}]}
-```
+Existing snapshots retain withdrawal adoptions read-only. Exact adopted keys
+stay cancelled and their withdrawal evidence remains available. There is no
+new import command and no migration of the existing state.
 
 ## Local suggestions and on-demand classification
 
