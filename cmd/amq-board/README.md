@@ -337,18 +337,20 @@ recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
 recipients are distinct and validated live before the first send.
 For `ready_not_started`, an eligible seat in the observer's session gets the
-notice at `ready_grace`; the listed recipients get the same incident at twice
-that grace if the seat still has not started. No seat receives a second notice,
+notice at `ready_grace`. The listed recipients get the same incident one
+`ready_grace` after the seat notice was sent if the incident still exists. The
+age of the work does not decide escalation. No seat receives a second notice,
 the same delivered pair suppresses it. An owing seat that is absent from the
-live roster, is the observer, or is already a listed recipient leaves the
-existing recipients and timing unchanged. Other problem kinds go directly to
-the listed recipients as before. Each recipient sees the observer's original
-problem read, with the seat addressed directly about its ready card. The
-observer receives no notice copy.
+live roster, is the observer, or is already a listed recipient goes directly to
+the existing recipients. If a seat send fails, the lead gets the incident in
+that pass. Other problem kinds go directly to the listed recipients as before.
+Each recipient sees the observer's original problem read, with the seat
+addressed directly about its ready card. The observer receives no notice copy.
 
 Delivered pairs are scoped by incident, recipient and that root's
-session, under the board directory. A stale or unusable snapshot
-sends `board_stale` once per recipient and retains every record; the
+session, under the board directory. Each successful send records its time;
+older delivery records without a time remain readable. A stale or unusable
+snapshot sends `board_stale` once per recipient and retains every record; the
 next fresh snapshot clears the stale record. A crash between send and
 record can send one notice twice; the next run retries failed pairs.
 
