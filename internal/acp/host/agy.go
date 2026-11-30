@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 )
 
 // ProtocolAgyStream drives agy headless over its stream-json mode: one NDJSON
@@ -21,7 +20,7 @@ const AgyAutonomyNotice = "agy denies every tool call that needs a permission un
 
 // agyStreamArgs puts agy in headless stream-json mode. -p takes an empty
 // value: a bare -p swallows the next flag.
-var agyStreamArgs = []string{"--input-format", "stream-json", "--output-format", "stream-json", "-p="}
+var agyStreamArgs = agyidentity.StreamArgs()
 
 // agyOwnedFlags are the flags the host sets itself; an operator argv that
 // names one is refused.
@@ -89,6 +88,7 @@ type agyProc struct {
 	p       AgentProcess
 	init    chan agyEvent
 	results chan agyResult
+	stream  agyidentity.Stream
 	exited  chan struct{}
 	// denied is how many denied tool calls this process has reported:
 	// result.denied_actions counts every turn of the process so far.
@@ -101,44 +101,32 @@ func startAgyProc(spawn Spawner, extra []string) (*agyProc, error) {
 		return nil, err
 	}
 	proc := &agyProc{p: p, init: make(chan agyEvent, 1), results: make(chan agyResult, 4), exited: make(chan struct{})}
-	go proc.read()
+
+	proc.stream = agyidentity.Read(context.Background(), proc.p.Stdout(), true, func(ev agyidentity.Event) {
+		if ev.Event != "result" || ev.Result == nil {
+			return
+		}
+		var result agyResult
+		if json.Unmarshal(ev.Result, &result) == nil {
+			proc.results <- result
+		}
+	})
+	go func() {
+		<-proc.stream.Done
+		close(proc.exited)
+	}()
 	return proc, nil
 }
 
-func (proc *agyProc) read() {
-	defer close(proc.exited)
-	scanner := bufio.NewScanner(proc.p.Stdout())
-	scanner.Buffer(make([]byte, 0, 64*1024), format.MaxMessageSize+1024)
-	for scanner.Scan() {
-		var ev agyEvent
-		if json.Unmarshal(scanner.Bytes(), &ev) != nil {
-			continue
-		}
-		switch {
-		case ev.Event == "init":
-			select {
-			case proc.init <- ev:
-			default:
-			}
-		case ev.Event == "result" && ev.Result != nil:
-			proc.results <- *ev.Result
-		}
-	}
-}
-
-// waitInit waits for the init event, which names the conversation.
 func (proc *agyProc) waitInit(ctx context.Context) (string, error) {
-	select {
-	case ev := <-proc.init:
-		if ev.ConversationID == "" {
-			return "", fmt.Errorf("agy init named no conversation")
-		}
-		return ev.ConversationID, nil
-	case <-proc.exited:
-		return "", fmt.Errorf("%w before its init event", errClosed)
-	case <-ctx.Done():
+	event, err := proc.stream.Wait(ctx)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return "", actionRequired("agy did not send its init event within %s", handshakeTimeout)
 	}
+	if err != nil {
+		return "", fmt.Errorf("%w before its init event", errClosed)
+	}
+	return event.ConversationID, nil
 }
 
 // agySession speaks agy's stream-json. One process serves turns until it
@@ -338,12 +326,12 @@ func CheckAgy(ctx context.Context, spawn Spawner) (AgyCheckResult, error) {
 	defer proc.p.Stop()
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
-	select {
-	case ev := <-proc.init:
-		return AgyCheckResult{Protocol: ProtocolAgyStream, ConversationID: ev.ConversationID, Init: ev.Init}, nil
-	case <-proc.exited:
-		return AgyCheckResult{}, errors.New("agy exited before its init event")
-	case <-ctx.Done():
+	event, err := proc.stream.Wait(ctx)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return AgyCheckResult{}, fmt.Errorf("agy did not send its init event within %s", handshakeTimeout)
 	}
+	if err != nil {
+		return AgyCheckResult{}, err
+	}
+	return AgyCheckResult{Protocol: ProtocolAgyStream, ConversationID: event.ConversationID, Init: event.Init}, nil
 }
