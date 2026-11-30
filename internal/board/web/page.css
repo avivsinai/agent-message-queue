@@ -159,7 +159,6 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .empty p { color: var(--muted); margin-top: .75rem; }
 .filter-result { padding-block: 1.5rem; color: var(--muted); }
 .clear-search { margin-left: .5rem; }
-.show-all { margin-top: 1.5rem; }
 .source-list { background: var(--surface); border: 1px solid var(--divider); border-radius: .75rem; }
 .suggestion-list { background: var(--surface); border: 1px solid var(--divider); border-radius: .75rem; }
 .suggestion { padding: 1.25rem 1.5rem; overflow-wrap: anywhere; }
