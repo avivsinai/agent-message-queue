@@ -311,14 +311,31 @@ func TestLateParkedOfferClaimPreservesRevivedCohort(t *testing.T) {
 	stderr := captureWakeStderr(t, func() {
 		h.deliver()
 	})
-	if !strings.Contains(stderr, "amq wake: reminders for this unread mail stopped; offered the doorbell to the Pi bridge again (offer 1)") {
+	logText := "amq wake: reminders for this unread mail stopped; offered the doorbell to the Pi bridge again"
+	if !strings.Contains(stderr, logText) {
 		t.Fatalf("the parked offer was not visible in the wake log: %q", stderr)
 	}
-	if requests := h.publishedRequests(); len(requests) != 1 {
+	requests := h.publishedRequests()
+	if len(requests) != 1 {
 		t.Fatalf("parked cohort did not publish its open offer: %v", requests)
 	}
 
-	h.advance(time.Millisecond)
+	// Codex gate reproduction on sd9k: a legacy-busy refusal can retire and
+	// republish before presentation advances the cadence counter. One exact,
+	// numberless publication line keeps both requests observable.
+	firstRequest := requests[0]
+	h.advance(wakeDialogRecheck)
+	h.deliver()
+	h.advance(wakeDialogRecheck)
+	stderr = captureWakeStderr(t, func() { h.deliver() })
+	requests = h.publishedRequests()
+	if len(requests) != 1 || requests[0] == firstRequest {
+		t.Fatalf("busy offer retry did not publish a distinct request: before=%q after=%v", firstRequest, requests)
+	}
+	if _, line, ok := strings.Cut(stderr, "Z "); !ok || line != logText+"\n" {
+		t.Fatalf("busy offer retry wake log = %q, want only the exact parked-offer line", stderr)
+	}
+
 	h.pending["added.md"] = wakeDoorbellTestFiles(t, "added.md")["added.md"]
 	h.cfg.cohortIDs = []string{"m1", "m2"}
 	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogUnknown, nil }

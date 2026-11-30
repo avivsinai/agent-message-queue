@@ -85,10 +85,11 @@ started with `--baseline-existing` never rings for that cohort. Every message
 counts when a live wake has no `baseline_at` yet (its baseline is not done) or
 when the lock changes while the hook reads it. A live wake that is demoted
 or parked signals through its own pane attention and `doctor --ops`
-(`doorbell_parked`); the Stop hook does not duplicate that. A parked seat is
-still offered the doorbell every 15 minutes through the Pi bridge; each offer
-writes `amq wake: reminders for this unread mail stopped; offered the doorbell
-to the Pi bridge again (offer N)` to `.wake.log`.
+(`doorbell_parked`); the Stop hook does not duplicate that. A parked seat with
+a live, verified Pi bridge is offered the doorbell again when the parked
+15-minute recheck cadence is due; each successful publication writes `amq wake:
+reminders for this unread mail stopped; offered the doorbell to the Pi bridge
+again` to `.wake.log`. Retries of a busy offer use their shorter retry timing.
 
 At startup, a wake prepares a missing mailbox, resumes interrupted preparation,
 and publishes its complete inbox last unless a sender creates the inbox first.
