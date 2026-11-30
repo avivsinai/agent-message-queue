@@ -55,6 +55,39 @@ func TestMainUnsupportedUsesDefaultWithReason(t *testing.T) {
 	}
 }
 
+// TestMainEmptyTargetResolvesToBackendLegacyDefault locks in the contract
+// that the project declaration can leave target empty for layout main; the
+// backend's legacy placement target is used. Ghostty gets new_window (its
+// legacy default), tmux gets session, cmux falls back and keeps current_window.
+func TestMainEmptyTargetResolvesToBackendLegacyDefault(t *testing.T) {
+	tests := []struct {
+		backend        string
+		wantTarget     string
+		wantReasonCode string
+		wantLayout     string
+	}{
+		{LauncherGhostty, PlacementTargetNewWindow, "", PlacementLayoutMain},
+		{LauncherTMux, PlacementTargetSession, "", PlacementLayoutMain},
+		{LauncherCMux, PlacementTargetCurrentWindow, PlacementFallbackReason, PlacementLayoutColumns},
+	}
+	for _, tt := range tests {
+		preview, err := resolveCreatePlacement(tt.backend, CreateRequest{Placement: &Placement{Layout: PlacementLayoutMain}})
+		if err != nil {
+			t.Errorf("backend %s: %v", tt.backend, err)
+			continue
+		}
+		if preview.Effective.Target != tt.wantTarget {
+			t.Errorf("backend %s target = %q, want %q", tt.backend, preview.Effective.Target, tt.wantTarget)
+		}
+		if preview.Effective.Layout != tt.wantLayout {
+			t.Errorf("backend %s layout = %q, want %q", tt.backend, preview.Effective.Layout, tt.wantLayout)
+		}
+		if preview.ReasonCode != tt.wantReasonCode {
+			t.Errorf("backend %s reason = %q, want %q", tt.backend, preview.ReasonCode, tt.wantReasonCode)
+		}
+	}
+}
+
 func TestMainRejectsGhosttyTargetMismatchBeforeCreate(t *testing.T) {
 	_, err := resolveCreatePlacement(LauncherGhostty, CreateRequest{Placement: &Placement{
 		Target: PlacementTargetSession, Layout: PlacementLayoutMain,

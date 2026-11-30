@@ -244,7 +244,9 @@ func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
 	if cfg.Layout.Type != launch.LayoutMain {
 		return nil
 	}
-	return &launch.Placement{Target: launch.PlacementTargetSession, Layout: launch.PlacementLayoutMain}
+	// Leave the target empty so ResolvePlacement fills the backend's legacy
+	// default per backend (Ghostty new_window, tmux session, cmux current).
+	return &launch.Placement{Layout: launch.PlacementLayoutMain}
 }
 
 func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {

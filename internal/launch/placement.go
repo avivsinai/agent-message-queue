@@ -42,10 +42,21 @@ type PlacementPreview struct {
 }
 
 func (p Placement) Validate() error {
-	switch p.Target {
-	case PlacementTargetCurrentWindow, PlacementTargetNewWindow, PlacementTargetSession:
+	switch p.Layout {
+	case PlacementLayoutMain:
+		// The main layout lets the planner leave the target empty so the
+		// project declaration can stay backend-neutral; ResolvePlacement
+		// fills the backend's legacy default.
+		if p.Target != "" && p.Target != PlacementTargetCurrentWindow &&
+			p.Target != PlacementTargetNewWindow && p.Target != PlacementTargetSession {
+			return fmt.Errorf("invalid placement target %q", p.Target)
+		}
 	default:
-		return fmt.Errorf("invalid placement target %q", p.Target)
+		switch p.Target {
+		case PlacementTargetCurrentWindow, PlacementTargetNewWindow, PlacementTargetSession:
+		default:
+			return fmt.Errorf("invalid placement target %q", p.Target)
+		}
 	}
 	switch p.Layout {
 	case PlacementLayoutColumns, PlacementLayoutRows, PlacementLayoutTiled, PlacementLayoutMain:
@@ -117,6 +128,12 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	}
 	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested}
 	if requested.Layout == PlacementLayoutMain {
+		// An empty target in the project declaration means "the backend's
+		// legacy placement target" (session for tmux, new_window for Ghostty,
+		// current_window for cmux).
+		if preview.Effective.Target == "" {
+			preview.Effective.Target = LegacyPlacement(backend).Target
+		}
 		// main is the one placement that resolves against the real renderer.
 		// cmux has no main-horizontal equivalent and keeps its usual columns.
 		if backend == LauncherCMux {
@@ -200,7 +217,10 @@ func resolveCreatePlacement(backend string, req CreateRequest) (PlacementPreview
 		return preview, placementError(PlacementUnsupportedReason)
 	}
 	if req.Placement != nil && req.Placement.Layout == PlacementLayoutMain {
-		mainRenderable := (backend == LauncherGhostty && req.Placement.Target == PlacementTargetNewWindow) ||
+		// Judge renderability against the effective target (legacy default
+		// filled in by ResolvePlacement), not the caller's possibly empty
+		// requested target.
+		mainRenderable := (backend == LauncherGhostty && preview.Effective.Target == PlacementTargetNewWindow) ||
 			backend == LauncherTMux || preview.ReasonCode == PlacementFallbackReason
 		if !mainRenderable {
 			return preview, placementError(PlacementUnsupportedReason)
