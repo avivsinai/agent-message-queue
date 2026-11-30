@@ -83,22 +83,32 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: ask.Key}); err != nil {
 		t.Fatal(err)
 	}
-	// Wave1 review: one message may support independent outcomes. Admission
-	// anchors, rather than attachment membership, own permanent task identity.
-	firstOutcome, err := store.Apply(ctx, OwnerAction{Kind: "admit", MessageKey: ask.Key, Anchor: "outcome-a", Title: "Deliver related outcome"})
-	if err != nil {
+	// Wave1 review: one message may support independent outcomes. Record the
+	// two admitted outcomes as a stored story; anchors, not attachment
+	// membership, own permanent identity. The retire-list response from
+	// Store.Apply explicitly rejects a new admit write.
+	firstOutcome := "task-correction-outcome-a"
+	secondOutcome := "task-correction-outcome-b"
+	if err = store.update(ctx, func(s *Snapshot) error {
+		for _, rec := range []struct{ id, anchor, title string }{{firstOutcome, "operator:outcome-a", "Deliver related outcome"}, {secondOutcome, "operator:outcome-b", "Deliver other outcome"}} {
+			s.Anchors[rec.anchor] = rec.id
+			s.Tasks[rec.id] = Task{ID: rec.id, Title: rec.title, Authority: "operator", AdmissionAnchors: []string{rec.anchor}, OwnerFact: Item{Title: rec.title, State: StateRequested, Owner: Owner{Kind: OwnerNone}, Structural: true, Source: "operator", UpdatedAt: time.Now().UTC(), Reason: Reason{Field: "admission", Text: "Explicitly admitted; next action needs owner assignment", Since: time.Now().UTC()}}, Attachments: []string{ask.Key}}
+		}
+		s.Dismissed[ask.Key] = false
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	secondOutcome, err := store.Apply(ctx, OwnerAction{Kind: "admit", MessageKey: ask.Key, Anchor: "outcome-b", Title: "Deliver other outcome"})
-	if err != nil {
-		t.Fatal(err)
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "admit", MessageKey: ask.Key}); err == nil {
+		t.Fatal("retired admit writer still creates task admissions")
 	}
-	repeated, err := store.Apply(ctx, OwnerAction{Kind: "admit", MessageKey: ask.Key, Anchor: "outcome-a", Title: "Ignored replay title"})
-	if err != nil {
-		t.Fatal(err)
+	for _, kind := range []string{"cancel", "reopen"} {
+		if _, err = store.Apply(ctx, OwnerAction{Kind: kind, Scope: "task", TaskID: nativeID}); err == nil {
+			t.Fatalf("retired %s writer still mutates a task", kind)
+		}
 	}
-	if firstOutcome == nativeID || secondOutcome == nativeID || firstOutcome == secondOutcome || repeated != firstOutcome {
-		t.Fatal("attachment membership replaced admission identity")
+	if firstOutcome == nativeID || secondOutcome == nativeID || firstOutcome == secondOutcome {
+		t.Fatal("stored anchors collided")
 	}
 	bound, err := store.Read()
 	if err != nil {
@@ -130,10 +140,15 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if len(corrected.Tasks[nativeID].Attachments) != 1 || len(corrected.Tasks[firstOutcome].Attachments) != 1 || len(corrected.Tasks[secondOutcome].Attachments) != 0 {
 		t.Fatal("scoped correction changed another binding")
 	}
-	for _, id := range []string{firstOutcome, secondOutcome} {
-		if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "task", TaskID: id}); err != nil {
-			t.Fatal(err)
+	if err = store.update(ctx, func(s *Snapshot) error {
+		for _, id := range []string{firstOutcome, secondOutcome} {
+			t := s.Tasks[id]
+			t.Cancelled = true
+			s.Tasks[id] = t
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// A worktree change with the same database namespace reuses native identity.
 	acquisition.Input.Dir = filepath.Join(base, "another-worktree")
@@ -160,12 +175,16 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if len(distinct.Tasks) != 4 {
 		t.Fatal("distinct databases merged by bead ID")
 	}
-	for id, task := range distinct.Tasks {
-		if id != nativeID && task.Authority != "operator" {
-			if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "task", TaskID: id}); err != nil {
-				t.Fatal(err)
+	if err = store.update(ctx, func(s *Snapshot) error {
+		for id, task := range s.Tasks {
+			if id != nativeID && task.Authority != "operator" {
+				task.Cancelled = true
+				s.Tasks[id] = task
 			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// Keep the existing withdrawal's read assertions as a stored record.
 	if err = store.update(ctx, func(s *Snapshot) error {
@@ -175,7 +194,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "task", TaskID: nativeID}); err != nil {
+	if err = store.update(ctx, func(s *Snapshot) error { t := s.Tasks[nativeID]; t.Cancelled = true; s.Tasks[nativeID] = t; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err = store.Commit(ctx, acquisition); err != nil {
@@ -188,7 +207,12 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if len(replay.Tasks) != 4 || !replay.Tasks[nativeID].Cancelled || !replay.ActionCancelled[ask.Key] {
 		t.Fatal("source replay changed identity or owner cancellations")
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "reopen", Scope: "task", TaskID: nativeID}); err != nil {
+	if err = store.update(ctx, func(s *Snapshot) error {
+		t := s.Tasks[nativeID]
+		t.Cancelled = false
+		s.Tasks[nativeID] = t
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := store.Read()
@@ -221,7 +245,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 		}
 	}
 	checkNativeAdmission(t, ctx)
-	checkLegacyIdentityMigration(t, store, ctx)
+	checkLegacyIdentityMigration(t, store, ctx, ask.Key)
 	// Snapshot capacity reserves room for a coverage-only publication and
 	// leaves all previously acknowledged corrections and IDs intact.
 	oversized := acquisition
@@ -600,7 +624,7 @@ func checkNativeAdmission(t *testing.T, ctx context.Context) {
 
 // The authority slice migrates the published v1 shape without replacing any
 // identity, cancellation, action disposition, attachment or native-list grant.
-func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context) {
+func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context, actionKey string) {
 	t.Helper()
 	if _, err := store.BindClaudeList(ctx, t.TempDir(), "migration-list", false); err != nil {
 		t.Fatal(err)
@@ -647,21 +671,18 @@ func checkLegacyIdentityMigration(t *testing.T, store Store, ctx context.Context
 	if migrated.Schema != SnapshotSchema || migrated.Generation != before.Generation || migrated.ProjectID != before.ProjectID || migrated.HostID != before.HostID || !reflect.DeepEqual(migrated.Tasks, before.Tasks) || !reflect.DeepEqual(migrated.Anchors, before.Anchors) || !reflect.DeepEqual(migrated.ActionCancelled, before.ActionCancelled) || !reflect.DeepEqual(migrated.Withdrawals, before.Withdrawals) || !reflect.DeepEqual(migrated.ClaudeLists, before.ClaudeLists) {
 		t.Fatal("v1 migration changed durable identity or owner decisions")
 	}
-	for id, task := range migrated.Tasks {
-		kind := "reopen"
-		if task.Cancelled {
-			kind = "cancel"
-		}
-		if _, err = store.Apply(ctx, OwnerAction{Kind: kind, Scope: "task", TaskID: id}); err != nil {
-			t.Fatal(err)
-		}
-		break
+	if _, ok := migrated.Messages[actionKey]; !ok {
+		t.Fatal("legacy migration lost the action evidence needed for this check")
+	}
+	// v1 migration still persists a surviving write into the upgraded store.
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "cancel", Scope: "action", MessageKey: actionKey}); err != nil {
+		t.Fatal(err)
 	}
 	upgraded, err := store.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if upgraded.Schema != SnapshotSchema || len(upgraded.Tasks) != len(before.Tasks) {
+	if upgraded.Schema != SnapshotSchema || len(upgraded.Tasks) != len(before.Tasks) || !upgraded.ActionCancelled[actionKey] {
 		t.Fatal("migration publication replaced tasks")
 	}
 }

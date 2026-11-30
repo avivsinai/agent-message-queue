@@ -18,17 +18,23 @@ func TestRemovedVerbsExitUsageWithReason(t *testing.T) {
 		"move",
 		"move-alias",
 		"adopt",
+		"admit",
 		"--refresh",
 		"--refresh=true",
 		"suggest",
 		"suggestions",
 		"adopt-suggestion",
 		"ignore-suggestion",
+		"cancel --scope task --task task-demo",
+		"reopen --scope task --task task-demo",
+		"cancel --scope=task --task task-demo",
+		"reopen -scope task --task task-demo",
 	}
 	for _, verb := range cases {
 		t.Run(verb, func(t *testing.T) {
+			argv := strings.Fields(verb)
 			stderr := captureStderr(t, func() {
-				got := run([]string{verb})
+				got := run(argv)
 				if got != 2 {
 					t.Errorf("run(%s): rc=%d, want 2", verb, got)
 				}

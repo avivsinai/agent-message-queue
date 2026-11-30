@@ -153,9 +153,6 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 	if !row.Full {
 		return row
 	}
-	if !hasControl(msg.Subject) && !hasControl(msg.Key) {
-		row.Actions = append(row.Actions, newOwnerAction("Admit task (edit outcome title first)", "amq-board", "admit", "--message", msg.Key, "--title", msg.Subject))
-	}
 	if !hasControl(msg.Key) {
 		row.Actions = append(row.Actions, newOwnerAction("Dismiss this request from the board", "amq-board", "dismiss", "--message", msg.Key))
 	}

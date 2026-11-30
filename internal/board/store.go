@@ -1374,7 +1374,7 @@ func storedItems(items []Item) []Item {
 
 // OwnerAction applies one exact local operator correction. Source reports
 // cannot clear cancellations or override these bindings.
-type OwnerAction struct{ Kind, TaskID, MessageKey, Anchor, Title, Scope string }
+type OwnerAction struct{ Kind, TaskID, MessageKey, Scope string }
 
 func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 	id := a.TaskID
@@ -1387,32 +1387,6 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			}
 		}
 		switch a.Kind {
-		case "admit":
-			m, ok := state.Messages[a.MessageKey]
-			if !ok {
-				return errors.New("exact message key not found in published history")
-			}
-			anchor := a.Anchor
-			if anchor == "" {
-				anchor = a.MessageKey
-			}
-			anchor = "operator:" + anchor
-			if existing := state.Anchors[anchor]; existing != "" {
-				var err error
-				id, err = state.ResolveTaskID(existing)
-				return err
-			}
-			if strings.TrimSpace(a.Title) == "" || hasControl(a.Title) || len(a.Title) > 4096 || hasControl(anchor) || len(anchor) > 4096 {
-				return errors.New("admission needs an explicit outcome title")
-			}
-			var err error
-			id, err = randomID("task-")
-			if err != nil {
-				return err
-			}
-			state.Anchors[anchor] = id
-			state.Tasks[id] = Task{ID: id, Title: a.Title, Authority: "operator", AdmissionAnchors: []string{anchor}, OwnerFact: Item{Title: a.Title, State: StateRequested, Owner: Owner{Kind: OwnerNone}, Structural: true, Source: "operator", UpdatedAt: time.Now().UTC(), Reason: Reason{Field: "admission", Text: "Explicitly admitted; next action needs owner assignment", Since: time.Now().UTC()}}, Attachments: []string{m.Key}}
-			state.Dismissed[m.Key] = false
 		case "attach", "detach":
 			task, ok := state.Tasks[id]
 			if !ok {
@@ -1464,22 +1438,13 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			state.Dismissed[a.MessageKey] = true
 		case "cancel", "reopen":
 			cancelled := a.Kind == "cancel"
-			switch a.Scope {
-			case "task":
-				task, ok := state.Tasks[id]
-				if !ok {
-					return errors.New("task not found")
-				}
-				task.Cancelled = cancelled
-				state.Tasks[id] = task
-			case "action":
-				if _, ok := state.Messages[a.MessageKey]; !ok {
-					return errors.New("message not found")
-				}
-				state.ActionCancelled[a.MessageKey] = cancelled
-			default:
-				return errors.New("cancel/reopen needs --scope task or --scope action")
+			if a.Scope != "action" {
+				return errors.New("cancel/reopen are for exact request actions; --scope action and --message required")
 			}
+			if _, ok := state.Messages[a.MessageKey]; !ok {
+				return errors.New("message not found")
+			}
+			state.ActionCancelled[a.MessageKey] = cancelled
 		default:
 			return errors.New("unknown owner action")
 		}
@@ -1682,11 +1647,6 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 			card.Actions = append(card.Actions, newOwnerAction(operation+" this request action", "amq-board", operation, "--scope", "action", "--message", key))
 		}
-		taskOperation := "cancel"
-		if task.Cancelled {
-			taskOperation = "reopen"
-		}
-		card.Actions = append(card.Actions, newOwnerAction(taskOperation+" this task", "amq-board", taskOperation, "--scope", "task", "--task", id))
 		if card.Historical {
 			m.Historical = append(m.Historical, card)
 			continue
