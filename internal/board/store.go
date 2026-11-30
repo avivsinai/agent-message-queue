@@ -1903,16 +1903,6 @@ func messageActions(message Message) []Action {
 	return []Action{newAction("Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json", "--root", message.Root)}
 }
 
-// OverruleActions builds the replies that reverse a recorded decision: one
-// routed reply per option not taken, through the one answer builder. The
-// route answers as the owner from the mailbox that received the record, in
-// the record's thread, referencing the record; kind todo makes the decider
-// owe the reversal. Keeping the decision needs no action.
-func OverruleActions(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) []Action {
-	actions, _, _ := overruleActionsReasoned(m, notTaken, peers, sessionPaths)
-	return actions
-}
-
 // CheckDecisionUsable reports why the owner cannot answer or overrule m:
 // its decision block does not parse, disagrees with the message's envelope,
 // or carries a repeated context key. Empty when the block is usable.

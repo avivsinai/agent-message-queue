@@ -39,11 +39,11 @@ type answerFixture struct {
 
 func buildAnswerCLI(t *testing.T) string {
 	t.Helper()
-	exe := filepath.Join(t.TempDir(), "amq.exe")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", exe, "../amq").CombinedOutput(); err != nil {
-		t.Fatalf("build amq: %v: %s", err, out)
+	buildAMQTestBinary()
+	if amqTestExe == "" {
+		t.Fatal("shared amq test binary did not build")
 	}
-	return exe
+	return amqTestExe
 }
 
 func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
@@ -541,25 +541,128 @@ func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
 	}
 }
 
-func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
-	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
-	for _, tc := range []struct{ name, body string }{
-		{"unknown record", `{"action":"overrule","item":"missing","option":"Today"}`},
-		{"taken option", `{"action":"overrule","item":"$ITEM","option":"Later"}`},
-		{"unknown option", `{"action":"overrule","item":"$ITEM","option":"Tomorrow"}`},
-		{"question is not a record", `{"action":"overrule","item":"$FOREIGN","option":"Today"}`},
-		{"record is not a question", `{"action":"answer","item":"$ITEM","option":"Today"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := f.serve(f.request(tc.body))
-			if w.Code != 409 {
-				t.Fatalf("HTTP %d, want 409: %s", w.Code, w.Body.String())
+// The owner's refusals leave mail alone, for both modes: the answer face
+// refuses transport, authority, and shape cases; the overrule face refuses
+// decision cases. One table, one "delivered nothing" check per mode.
+func TestOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T) {
+	t.Run("overrule", func(t *testing.T) {
+		f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+		for _, tc := range []struct{ name, body string }{
+			{"unknown record", `{"action":"overrule","item":"missing","option":"Today"}`},
+			{"taken option", `{"action":"overrule","item":"$ITEM","option":"Later"}`},
+			{"unknown option", `{"action":"overrule","item":"$ITEM","option":"Tomorrow"}`},
+			{"question is not a record", `{"action":"overrule","item":"$FOREIGN","option":"Today"}`},
+			{"record is not a question", `{"action":"answer","item":"$ITEM","option":"Today"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := f.serve(f.request(tc.body))
+				if w.Code != 409 {
+					t.Fatalf("HTTP %d, want 409: %s", w.Code, w.Body.String())
+				}
+			})
+		}
+		if got := len(f.answers(t)); got != 0 {
+			t.Fatalf("refusals delivered %d replies", got)
+		}
+	})
+	t.Run("answer", func(t *testing.T) {
+		exe := buildAnswerCLI(t)
+		f := newAnswerFixture(t, exe, "")
+		const good = `{"action":"answer","item":"$ITEM","option":"Later"}`
+		for _, tc := range []struct {
+			name, body string
+			change     func(*http.Request)
+			status     int
+		}{
+			{"host", good, func(r *http.Request) { r.Host = "elsewhere" }, 403},
+			{"path", good, func(r *http.Request) { r.URL.Path = "/other/actions" }, 404},
+			{"preflight", good, func(r *http.Request) { r.Method = "OPTIONS" }, 405},
+			{"foreign origin", good, func(r *http.Request) { r.Header.Set("Origin", "https://elsewhere.invalid") }, 403},
+			{"missing origin", good, func(r *http.Request) { r.Header.Del("Origin") }, 403},
+			{"missing token", good, func(r *http.Request) { r.Header.Del("X-AMQ-Write-Token") }, 403},
+			{"old token", good, func(r *http.Request) { r.Header.Set("X-AMQ-Write-Token", "previous") }, 403},
+			{"content type", good, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 415},
+			{"unknown action", strings.Replace(good, `"answer"`, `"cancel"`, 1), nil, 400},
+			{"overrule without an option", `{"action":"overrule","item":"$ITEM","text":"Today"}`, nil, 400},
+			{"malformed", "{", nil, 400},
+			{"additional field", strings.TrimSuffix(good, "}") + `,"argv":[]}`, nil, 400},
+			{"duplicate", strings.TrimSuffix(good, "}") + `,"option":"Later"}`, nil, 400},
+			{"option and text", strings.TrimSuffix(good, "}") + `,"text":"tomorrow"}`, nil, 400},
+			{"trailing", good + " {}", nil, 400},
+			{"too large", strings.Repeat(" ", 16<<10), func(r *http.Request) { r.ContentLength = -1 }, 413},
+			{"blank", `{"action":"answer","item":"$ITEM","text":" "}`, nil, 400},
+			{"unknown item", strings.Replace(good, "$ITEM", "missing", 1), nil, 409},
+			{"foreign item", strings.Replace(good, "$ITEM", foreignQuestion(t, f), 1), nil, 409},
+			{"invalid option", strings.Replace(good, "Later", "later", 1), nil, 409},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := f.request(strings.Replace(tc.body, "$FOREIGN", foreignQuestion(t, f), 1))
+				if tc.change != nil {
+					tc.change(r)
+				}
+				w := f.serve(r)
+				if w.Code != tc.status || w.Header().Get("Access-Control-Allow-Origin") != "" {
+					t.Fatalf("HTTP %d, want %d", w.Code, tc.status)
+				}
+			})
+		}
+		// The review found 2,100 two-byte letters passed the textarea limit
+		// and received a generic refusal, leaving the owner no way to correct it.
+		t.Run("UTF-8 byte limit", func(t *testing.T) {
+			w := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"` + strings.Repeat("é", 2100) + `"}`))
+			var result board.AnswerResult
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 400 || result.Reason != "the answer is over 4 KiB" {
+				t.Fatalf("overlong answer: HTTP %d, reason %q", w.Code, result.Reason)
 			}
 		})
-	}
-	if got := len(f.answers(t)); got != 0 {
-		t.Fatalf("refusals delivered %d replies", got)
-	}
+		t.Run("stale publication", func(t *testing.T) {
+			dir := filepath.Join(f.model.Dir, ".amq")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, board.ConfigFile)
+			if err := os.WriteFile(path, []byte(`{"liveness_window":"1ns"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Remove(path); err != nil {
+					t.Error(err)
+				}
+			})
+			w := f.serve(f.request(good))
+			if w.Code != 409 || !strings.Contains(w.Body.String(), "stale") {
+				t.Fatalf("stale publication: %d %s", w.Code, w.Body.String())
+			}
+		})
+		if got := len(f.answers(t)); got != 0 {
+			t.Fatalf("refusals delivered %d answers", got)
+		}
+		t.Run("static export and logs", func(t *testing.T) {
+			var page bytes.Buffer
+			if err := board.WriteHTML(&page, f.model, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []string{page.String(), f.log.String(), f.serve(httptest.NewRequest("GET", "http://"+actionHost+"/read/model.json", nil)).Body.String()} {
+				if strings.Contains(s, "fixture-write-authority") || strings.Contains(s, `data-option="Later"`) {
+					t.Fatal("live authority or a submit control escaped the live page")
+				}
+			}
+			if !strings.Contains(page.String(), "Copy answer: Later") {
+				t.Fatal("static answer copy missing")
+			}
+		})
+		t.Run("concurrent duplicate", func(t *testing.T) {
+			results := make(chan int, 2)
+			for range 2 {
+				go func() { results <- f.serve(f.request(good)).Code }()
+			}
+			codes := []int{<-results, <-results}
+			slices.Sort(codes)
+			if !slices.Equal(codes, []int{200, 409}) || len(f.answers(t)) != 1 {
+				t.Fatalf("simultaneous POSTs returned %v", codes)
+			}
+		})
+	})
 }
 
 // The page renders live controls only with authority and keeps the copy
@@ -579,105 +682,6 @@ func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
 	if strings.Contains(static.String(), "data-overrule=") || !strings.Contains(static.String(), "Copy overrule: Today") {
 		t.Fatal("static page lost its copy fallback or gained live authority")
 	}
-}
-
-func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
-	exe := buildAnswerCLI(t)
-	f := newAnswerFixture(t, exe, "")
-	const good = `{"action":"answer","item":"$ITEM","option":"Later"}`
-	for _, tc := range []struct {
-		name, body string
-		change     func(*http.Request)
-		status     int
-	}{
-		{"host", good, func(r *http.Request) { r.Host = "elsewhere" }, 403},
-		{"path", good, func(r *http.Request) { r.URL.Path = "/other/actions" }, 404},
-		{"preflight", good, func(r *http.Request) { r.Method = "OPTIONS" }, 405},
-		{"foreign origin", good, func(r *http.Request) { r.Header.Set("Origin", "https://elsewhere.invalid") }, 403},
-		{"missing origin", good, func(r *http.Request) { r.Header.Del("Origin") }, 403},
-		{"missing token", good, func(r *http.Request) { r.Header.Del("X-AMQ-Write-Token") }, 403},
-		{"old token", good, func(r *http.Request) { r.Header.Set("X-AMQ-Write-Token", "previous") }, 403},
-		{"content type", good, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 415},
-		{"unknown action", strings.Replace(good, `"answer"`, `"cancel"`, 1), nil, 400},
-		{"overrule without an option", `{"action":"overrule","item":"$ITEM","text":"Today"}`, nil, 400},
-		{"malformed", "{", nil, 400},
-		{"additional field", strings.TrimSuffix(good, "}") + `,"argv":[]}`, nil, 400},
-		{"duplicate", strings.TrimSuffix(good, "}") + `,"option":"Later"}`, nil, 400},
-		{"option and text", strings.TrimSuffix(good, "}") + `,"text":"tomorrow"}`, nil, 400},
-		{"trailing", good + " {}", nil, 400},
-		{"too large", strings.Repeat(" ", 16<<10), func(r *http.Request) { r.ContentLength = -1 }, 413},
-		{"blank", `{"action":"answer","item":"$ITEM","text":" "}`, nil, 400},
-		{"unknown item", strings.Replace(good, "$ITEM", "missing", 1), nil, 409},
-		{"foreign item", strings.Replace(good, "$ITEM", foreignQuestion(t, f), 1), nil, 409},
-		{"invalid option", strings.Replace(good, "Later", "later", 1), nil, 409},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := f.request(strings.Replace(tc.body, "$FOREIGN", foreignQuestion(t, f), 1))
-			if tc.change != nil {
-				tc.change(r)
-			}
-			w := f.serve(r)
-			if w.Code != tc.status || w.Header().Get("Access-Control-Allow-Origin") != "" {
-				t.Fatalf("HTTP %d, want %d", w.Code, tc.status)
-			}
-		})
-	}
-	// The review found 2,100 two-byte letters passed the textarea limit
-	// and received a generic refusal, leaving the owner no way to correct it.
-	t.Run("UTF-8 byte limit", func(t *testing.T) {
-		w := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"` + strings.Repeat("é", 2100) + `"}`))
-		var result board.AnswerResult
-		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 400 || result.Reason != "the answer is over 4 KiB" {
-			t.Fatalf("overlong answer: HTTP %d, reason %q", w.Code, result.Reason)
-		}
-	})
-	t.Run("stale publication", func(t *testing.T) {
-		dir := filepath.Join(f.model.Dir, ".amq")
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, board.ConfigFile)
-		if err := os.WriteFile(path, []byte(`{"liveness_window":"1ns"}`), 0600); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.Remove(path); err != nil {
-				t.Error(err)
-			}
-		})
-		w := f.serve(f.request(good))
-		if w.Code != 409 || !strings.Contains(w.Body.String(), "stale") {
-			t.Fatalf("stale publication: %d %s", w.Code, w.Body.String())
-		}
-	})
-	if got := len(f.answers(t)); got != 0 {
-		t.Fatalf("refusals delivered %d answers", got)
-	}
-	t.Run("static export and logs", func(t *testing.T) {
-		var page bytes.Buffer
-		if err := board.WriteHTML(&page, f.model, ""); err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range []string{page.String(), f.log.String(), f.serve(httptest.NewRequest("GET", "http://"+actionHost+"/read/model.json", nil)).Body.String()} {
-			if strings.Contains(s, "fixture-write-authority") || strings.Contains(s, `data-option="Later"`) {
-				t.Fatal("live authority or a submit control escaped the live page")
-			}
-		}
-		if !strings.Contains(page.String(), "Copy answer: Later") {
-			t.Fatal("static answer copy missing")
-		}
-	})
-	t.Run("concurrent duplicate", func(t *testing.T) {
-		results := make(chan int, 2)
-		for range 2 {
-			go func() { results <- f.serve(f.request(good)).Code }()
-		}
-		codes := []int{<-results, <-results}
-		slices.Sort(codes)
-		if !slices.Equal(codes, []int{200, 409}) || len(f.answers(t)) != 1 {
-			t.Fatalf("simultaneous POSTs returned %v", codes)
-		}
-	})
 }
 
 func foreignQuestion(t *testing.T, f *answerFixture) string {

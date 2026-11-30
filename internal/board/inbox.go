@@ -474,9 +474,10 @@ func mustTime(created string, now time.Time) time.Time {
 	return at
 }
 
-// overruleActionsReasoned is OverruleActions with the refusal reason: a row
-// without a command says why, the way a question without an answer command
-// does.
+// overruleActionsReasoned builds the replies that reverse a recorded
+// decision: one routed reply per option not taken, through the one answer
+// builder; a row without a command says why, the way a question without an
+// answer command does.
 func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, *QuestionPlan, string) {
 	if len(notTaken) == 0 {
 		return nil, nil, ""
