@@ -64,6 +64,7 @@ func TestWakeDoorbellStateRetriesUntilInboxProgress(t *testing.T) {
 
 // The 2026-11-30 model outage (sd9k) spent the presented-attempt budget;
 // mailbox progress alone could not wake a parked pi bridge seat afterward.
+// The test drives the cohort and its normal deadline, with no wake process.
 func TestParkedCohortOffersNonStackingDeliveryAtBound(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	current := wakeDoorbellTestFiles(t, "pending.md")

@@ -30,11 +30,14 @@ const (
 )
 
 type wakeDoorbellState struct {
-	phase                        wakeDoorbellPhase
-	cohort                       map[string]*wakeFileIdentity
-	presentationConfirmed        bool
-	attempts                     uint
+	phase                 wakeDoorbellPhase
+	cohort                map[string]*wakeFileIdentity
+	presentationConfirmed bool
+	attempts              uint
+	// reminderAttempts is the presence-visible total. Revivals spend the
+	// ordinary budget from attemptsBeforeParked, not non-stacking offers.
 	reminderAttempts             uint
+	attemptsBeforeParked         uint
 	attemptBudget                uint
 	nextAttempt                  time.Time
 	nextParkedOffer              time.Time
@@ -248,6 +251,7 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 		return false
 	}
 	state.attemptBudget++
+	state.nextParkedOffer = time.Time{}
 	state.phase = wakeDoorbellRetrying
 	return true
 }
@@ -259,7 +263,8 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 func (state *wakeDoorbellState) reviveParkedCohortForUrgent(current map[string]os.FileInfo) {
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
-	state.attemptBudget = state.reminderAttempts + 1
+	state.attemptBudget = state.attemptsBeforeParked + 1
+	state.nextParkedOffer = time.Time{}
 	state.phase = wakeDoorbellRetrying
 }
 
@@ -319,6 +324,10 @@ func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 // parkCurrentCohort is the acknowledgement seam: a future injected-ack policy
 // can park the acknowledged cohort here without changing the budget model.
 func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
+	if state.attemptBudget == 0 {
+		state.attemptBudget = wakeDoorbellInitialAttemptBudget
+	}
+	state.attemptsBeforeParked = state.attemptBudget
 	state.phase = wakeDoorbellParked
 	state.nextAttempt = time.Time{}
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)

@@ -1374,6 +1374,11 @@ func deliverNewMessageNotification(
 		// ledger record nor an input attempt.
 		state, readErr := cfg.dialogState()
 		if state != wakeDialogClosed {
+			if plan.nonStackingOnly {
+				cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
+				persistWakeDoorbellStatusBestEffort(cfg)
+				return nil
+			}
 			return holdWakeForDialog(cfg, state, readErr, notice.output, currentPending)
 		}
 		if cfg.heldHookSession != "" && !plan.nonStackingOnly {

@@ -163,7 +163,10 @@ func TestParkedHoldRechecksWithoutCountingAnOffer(t *testing.T) {
 	if !ok || !deadline.Equal(now.Add(wakeDialogRecheck)) {
 		t.Fatalf("held parked deadline = %v, %v; zero-delay timer would spin", deadline, ok)
 	}
-	if plan := state.plan(now, current); !plan.nonStackingOnly {
+	if plan := state.plan(now, current); plan.attempt {
+		t.Fatalf("held parked offer issued before its recheck: %#v", plan)
+	}
+	if plan := state.plan(deadline, current); !plan.nonStackingOnly {
 		t.Fatalf("held parked offer lost its non-stacking route: %#v", plan)
 	}
 	if state.reminderAttempts != 4 || state.phase != wakeDoorbellParked {
