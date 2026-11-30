@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.187.0](https://github.com/avivsinai/agent-message-queue/compare/v0.186.0...v0.187.0) (2026-11-30)
+
+
+### Features
+
+* **launch:** add layout=main for Ghostty and tmux backends ([#1760](https://github.com/avivsinai/agent-message-queue/issues/1760)) ([9625623](https://github.com/avivsinai/agent-message-queue/commit/96256232b5cdf8edf037caf2c09a33668ccb4545))
+
+
+### Bug Fixes
+
+* **board:** passive unread mail no longer marks a seat stalled ([#1759](https://github.com/avivsinai/agent-message-queue/issues/1759)) ([cfeb216](https://github.com/avivsinai/agent-message-queue/commit/cfeb216d8a79ef61de1c3b277ef76f4db657021a))
+* **board:** seat-first ready floor routing ([#1762](https://github.com/avivsinai/agent-message-queue/issues/1762)) ([26ed5ed](https://github.com/avivsinai/agent-message-queue/commit/26ed5ed661ea0a3f38a61783a46564c54147a464))
+* **build:** exclude .git from the format gate Go file list ([#1758](https://github.com/avivsinai/agent-message-queue/issues/1758)) ([94f7956](https://github.com/avivsinai/agent-message-queue/commit/94f7956c039a80b240fcf30ac293d20cd5b79e80))
+* **launch:** name the managed seat from the provider argv, not the joined line ([#1761](https://github.com/avivsinai/agent-message-queue/issues/1761)) ([bf993ca](https://github.com/avivsinai/agent-message-queue/commit/bf993caa0cfa2a09706e537ca2ee2f7ca9da691f))
+
 ## [0.186.0](https://github.com/avivsinai/agent-message-queue/compare/v0.185.0...v0.186.0) (2026-11-30)
 
 
