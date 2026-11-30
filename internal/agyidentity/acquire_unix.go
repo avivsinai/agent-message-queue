@@ -79,6 +79,9 @@ func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, 
 	var members []acquireMember
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue // A ps line can contain only a selection terminator.
+		}
 		if len(fields) < 3 {
 			return nil, fmt.Errorf("parse incomplete agy group inspection row")
 		}
