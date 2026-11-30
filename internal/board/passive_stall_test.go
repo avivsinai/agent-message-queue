@@ -60,11 +60,13 @@ func TestStallRuleFiresOnOldEligibleMail(t *testing.T) {
 		LastReadAt:                     now.Add(-4 * time.Hour),
 	}}
 	st := newStation(&m, a, false, observed, cfg, now)
-	if st.State != StationStalled {
-		t.Fatalf("eligible unread past the bound with no activity must be Stalled: state=%s", st.State)
-	}
 	if st.Eligible != 1 || st.Passive != 3 {
 		t.Errorf("station split = %d eligible %d passive, want 1 and 3", st.Eligible, st.Passive)
+	}
+	a.PresenceSource = "notifier_live"
+	st = newStation(&m, a, false, observed, cfg, now)
+	if st.State != StationStalled {
+		t.Fatalf("eligible unread past the bound with no activity must stall a seat with a live wake: state=%s", st.State)
 	}
 }
 
@@ -86,11 +88,54 @@ func TestLegacySnapshotEntryWithoutSplitStillStalls(t *testing.T) {
 		LastReadAt:             now.Add(-4 * time.Hour),
 	}}
 	st := newStation(&m, a, false, observed, cfg, now)
-	if st.State != StationStalled {
-		t.Fatalf("legacy entry without the split must still Stall: state=%s", st.State)
-	}
 	if st.Eligible != 4 || st.Passive != 0 {
 		t.Errorf("splitUnread filled %d eligible %d passive, want 4 / 0", st.Eligible, st.Passive)
+	}
+	// Older snapshots carry no notifier source. Restoring the mailbox's
+	// live wake restores stall detection without discarding the restored
+	// unread counts or their ages.
+	a.PresenceSource = "notifier_live"
+	st = newStation(&m, a, false, observed, cfg, now)
+	if st.State != StationStalled {
+		t.Fatalf("legacy entry with a live wake must still Stall: state=%s", st.State)
+	}
+}
+
+// Field, 2026-11-30: amit-pi6's process stopped before its one unread
+// arrived, so the Floor reported Stalled for a dead seat. Its siblings
+// stopped at the same time but had older unread than their last presence,
+// so they read Off. No live wake and no recent fact makes Off win over
+// stale mail; a live wake preserves Stalled for the parked-seat incident.
+func TestEndedSeatWithUnreadAfterActivityIsOff(t *testing.T) {
+	cfg := DefaultConfig()
+	now := time.Date(2026, 11, 30, 15, 27, 0, 0, time.UTC)
+	observed := now.Add(-time.Minute)
+	m := Model{Config: cfg}
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "session1", Handle: "amit-pi6", ValidHandle: true, Counted: true,
+		UnreadCount: 1, OldestUnreadAgeSeconds: (30 * time.Hour).Seconds(),
+		EligibleCount: 1, OldestEligibleUnreadAgeSeconds: (30 * time.Hour).Seconds(),
+		PresenceStatus: "active", PresenceAgeSeconds: (30*time.Hour + 62*time.Second).Seconds(),
+		LastSentAt: now.Add(-31 * time.Hour), LastReadAt: now.Add(-31 * time.Hour),
+		StartedAt: now.Add(-2 * 24 * time.Hour),
+	}}
+	st := newStation(&m, a, false, observed, cfg, now)
+	if st.State != StationOff {
+		t.Fatalf("an ended seat with unread that arrived after its last activity is Off, got %s: %s", st.State, st.StateWhy)
+	}
+	problems, err := Check(Model{Config: cfg, PublishedAt: now, Stations: []Station{st}}, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		if p.Kind == ProblemSeatStalled {
+			t.Errorf("an Off seat must not raise seat_stalled: %+v", p)
+		}
+	}
+
+	a.PresenceSource = "notifier_live"
+	if parked := newStation(&m, a, false, observed, cfg, now); parked.State != StationStalled {
+		t.Errorf("a live wake with old unread and no process answer stays Stalled, got %s", parked.State)
 	}
 }
 

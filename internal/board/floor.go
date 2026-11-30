@@ -477,12 +477,19 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			st.LimitNote += "; the account was active since then"
 		}
 	}
+	// Off uses every existence fact already read (usage, sent mail, a
+	// read receipt, the fixed start). It precedes Stalled: unread mail
+	// left for an ended process is not evidence that the process stalled.
+	// Unknown still precedes Off because an unreadable inbox is not an
+	// absence. A live wake keeps Stalled for a parked or unresponsive
+	// process, and any fact inside the liveness window does so too.
+	mayBeOff := !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now)
 	unread := unreadLine(eligibleCount, oldestEligible, passiveCount)
 	switch {
-	case a.Counted && eligibleCount > 0 && oldestEligible > cfg.LivenessWindow && known && last.Before(eligibleArrived):
-		// Unread ELIGIBLE mail past the bound is evidence by itself,
-		// whatever the seat's work coverage: the stall rule never needs
-		// usage. Passive mail never starts a turn, so it never stalls.
+	case a.Counted && eligibleCount > 0 && oldestEligible > cfg.LivenessWindow && known && last.Before(eligibleArrived) && !mayBeOff:
+		// Old actionable mail can stall a seat only while some existing
+		// fact still places its process inside the liveness window.
+		// Passive mail never starts a turn, so it never stalls.
 		st.State, st.StateWhy = StationStalled, unread+"; last activity "+age(now.Sub(last))+" ago"
 	case workRecent:
 		// The newest usage record inside the liveness window is the one
@@ -499,10 +506,10 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		}
 	case eligibleCount > 0 && !known:
 		st.State, st.StateWhy = StationUnknown, unread+"; activity not observed"
-	case !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now):
+	case mayBeOff:
 		// No live wake and no fact of any kind - usage, mail, the seat's
 		// fixed start - inside the window, measured or not: the seat is
-		// off.
+		// off. Stale unread does not change that fact.
 		st.State, st.StateWhy = StationOff, offWhy(st, a, now)
 	case !st.WorkMeasured:
 		// The seat has a fact - a live wake, fresh mail, its start - but
