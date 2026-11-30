@@ -64,8 +64,8 @@ an operator-provided rendezvous. It is not the live peer-exchange hop or the
 live architecture. Git is not the default cross-host transport. Core has no
 sockets. The top-level `amq-bridge` rendezvous loop, the HTTPS-spool
 fallback of `amq-bridge enqueue` for an unpinned destination (pin the peer
-with `amq-bridge peer add`), and `amq-bridge ring` leave in the next
-release; the v3 peer exchange (`peer`, `sync`, pinned `enqueue`) and
+with `amq-bridge peer add`), and `amq-bridge ring` are deprecated and will be
+removed; the v3 peer exchange (`peer`, `sync`, pinned `enqueue`) and
 the manual `apply-file` recovery path stay.
 
 ### Routing aliases

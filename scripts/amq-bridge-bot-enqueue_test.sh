@@ -141,7 +141,7 @@ if [[ "$status" -ne 0 ]]; then
   fail "mode-600 config: expected accept, got exit $status"
 fi
 [[ "$out" == "$spool_dir"/*.md ]] || fail "PATH resolution: unexpected output: $out"
-grep -Fq "amq-bridge enqueue leaves in the next release" "$tmp_dir/enqueue.err" \
+grep -Fq "amq-bridge enqueue is deprecated and will be removed" "$tmp_dir/enqueue.err" \
   || fail "PATH resolution: expected the unpinned-enqueue removal warning on stderr: $(cat "$tmp_dir/enqueue.err")"
 [[ -f "$out" ]] || fail "PATH resolution: spool file missing: $out"
 grep -Fq "$body_marker" "$out" || fail "PATH resolution: spool file missing body"

@@ -10,7 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// The group-3 integration commands leave in the next release (bead
+// The group-3 integration commands are deprecated and will be removed (bead
 // agent-message-queue-32u3.1): each prints one line on stderr on every
 // invocation, while stdout and exit codes stay unchanged.
 func TestIntegrationCommandsWarnRemovalOnStderr(t *testing.T) {
@@ -34,7 +34,7 @@ func TestIntegrationCommandsWarnRemovalOnStderr(t *testing.T) {
 			run: func() error {
 				return runSymphonyInit([]string{"--me", "alice", "--check", "--json", "--root", root, "--workflow", workflow})
 			},
-			want:       "amq integration symphony init leaves in the next release",
+			want:       "amq integration symphony init is deprecated and will be removed",
 			wantStdout: `"workflow_path"`,
 			wantExit:   0,
 		},
@@ -43,7 +43,7 @@ func TestIntegrationCommandsWarnRemovalOnStderr(t *testing.T) {
 			run: func() error {
 				return runSymphonyEmit([]string{"--me", "alice", "--root", root})
 			},
-			want:       "amq integration symphony emit leaves in the next release",
+			want:       "amq integration symphony emit is deprecated and will be removed",
 			wantStdout: "",
 			wantExit:   ExitUsage,
 		},
@@ -52,7 +52,7 @@ func TestIntegrationCommandsWarnRemovalOnStderr(t *testing.T) {
 			run: func() error {
 				return runKanbanBridge([]string{"--root", root, "--me", "alice", "--url", "http://127.0.0.1:1/ws"})
 			},
-			want:       "amq integration kanban bridge leaves in the next release",
+			want:       "amq integration kanban bridge is deprecated and will be removed",
 			wantStdout: "",
 			wantExit:   ExitUsage,
 		},

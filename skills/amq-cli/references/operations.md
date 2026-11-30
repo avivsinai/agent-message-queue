@@ -430,8 +430,8 @@ lane in [registered-machine execution](registered-machine.md); it does not trans
 - Use v3 peer exchange (an operator pins peers with `amq-bridge peer add`, then
   uses pinned `amq-bridge enqueue`, `sync`, and `listen`) or manual
   `amq-bridge apply-file`. The top-level `amq-bridge --rendezvous` HTTPS loop,
-  unpinned `amq-bridge enqueue`, and `amq-bridge ring` leave in the next
-  release (`ring` has no replacement). AMQ does not ship a hosted relay; do not
+  unpinned `amq-bridge enqueue`, and `amq-bridge ring` are deprecated and will
+  be removed (`ring` has no replacement). AMQ does not ship a hosted relay; do not
   remote-drain or copy Maildirs.
 - Agents never run `amq peer pair`, `amq-bridge peer add`, or
   `amq-bridge peer remove`. Pin writes are operator-only after a
