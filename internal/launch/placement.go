@@ -140,7 +140,13 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		case backend == LauncherCMux:
 			preview.Effective.Layout = PlacementLayoutColumns
 			preview.ReasonCode = PlacementFallbackReason
-			preview.Supported = true
+			// The fallback can change the layout only if the effective columns
+			// tuple is realizable on cmux (incompatible targets and a launcher
+			// pane anchor stay refused).
+			preview.Supported = PlacementSupported(LauncherCMux, preview.Effective)
+			if !preview.Supported {
+				preview.ReasonCode = PlacementUnsupportedReason
+			}
 		case backend == LauncherGhostty && preview.Effective.Target == PlacementTargetNewWindow:
 			preview.Supported = true
 		case backend == LauncherTMux && preview.Effective.Target != PlacementTargetCurrentWindow:

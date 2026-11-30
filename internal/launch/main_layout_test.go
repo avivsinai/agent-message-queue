@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +43,9 @@ func TestMainNativeTmuxMapping(t *testing.T) {
 }
 
 func TestMainUnsupportedUsesDefaultWithReason(t *testing.T) {
-	requested := &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain}
+	// cmux fallback is realizable only for current_window; that is the only
+	// cmux placement the backend can build for the resulting columns tuple.
+	requested := &Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutMain}
 	preview, err := resolveCreatePlacement(LauncherCMux, CreateRequest{Placement: requested})
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +55,28 @@ func TestMainUnsupportedUsesDefaultWithReason(t *testing.T) {
 	}
 	if preview.Requested == nil || preview.Requested.Layout != PlacementLayoutMain {
 		t.Fatalf("lost requested layout: %#v", preview)
+	}
+}
+
+// TestMainCmuxRefusesIncompatibleTargets locks in the contract (codex review
+// 2026-11-30 finding 2): cmux's main -> columns fallback may change only the
+// layout. Incompatible targets (session, new_window) and a launcher_pane
+// anchor must stay refused before any backend resource is created.
+func TestMainCmuxRefusesIncompatibleTargets(t *testing.T) {
+	cases := []struct {
+		name string
+		req  Placement
+	}{
+		{"session", Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain}},
+		{"new_window", Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := resolveCreatePlacement(LauncherCMux, CreateRequest{Placement: &tt.req})
+			if err == nil {
+				t.Fatalf("cmux accepted target %q for main", tt.req.Target)
+			}
+		})
 	}
 }
 
@@ -136,6 +161,8 @@ func TestMainResolveSetsSupportedForRoutablePairs(t *testing.T) {
 		{"tmux new_window", LauncherTMux, PlacementTargetNewWindow, true, ""},
 		{"tmux current_window", LauncherTMux, PlacementTargetCurrentWindow, false, PlacementUnsupportedReason},
 		{"cmux current_window", LauncherCMux, PlacementTargetCurrentWindow, true, PlacementFallbackReason},
+		{"cmux session", LauncherCMux, PlacementTargetSession, false, PlacementUnsupportedReason},
+		{"cmux new_window", LauncherCMux, PlacementTargetNewWindow, false, PlacementUnsupportedReason},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,5 +177,38 @@ func TestMainResolveSetsSupportedForRoutablePairs(t *testing.T) {
 				t.Fatalf("ReasonCode = %q, want %q", preview.ReasonCode, tt.wantReason)
 			}
 		})
+	}
+}
+
+// TestTmuxCurrentWindowMainIsRefusedAtCreate reproduces codex review
+// 2026-11-30 finding 1: TmuxBackend.Create must refuse before any split when
+// the layout is main and the target is current_window; the existing launcher
+// would otherwise take the lead's top slot.
+func TestTmuxCurrentWindowMainIsRefusedAtCreate(t *testing.T) {
+	backend := NewTmuxBackend("")
+	backend.run = func(_ context.Context, _ ...string) (string, error) {
+		return "", nil
+	}
+	var calls [][]string
+	backend.run = func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return "", nil
+	}
+	_, err := backend.Create(CreateRequest{
+		Plan: Plan{Version: PlanVersion, Agents: []AgentPlan{
+			{Handle: "seat0", Argv: []string{"/bin/sleep", "1"}, Cwd: "/tmp"},
+		}},
+		Placement: &Placement{Target: PlacementTargetCurrentWindow, LauncherPane: "%1", Layout: PlacementLayoutMain},
+	})
+	if err == nil {
+		t.Fatal("tmux current_window main was not refused")
+	}
+	if !strings.Contains(err.Error(), PlacementUnsupportedReason) {
+		t.Fatalf("refusal reason is not %q: %v", PlacementUnsupportedReason, err)
+	}
+	// A backend Detect, LookPath, or split must not have run: the resolver's
+	// answer already decides this before any launch resource is contacted.
+	if len(calls) != 0 {
+		t.Fatalf("backend invoked despite unsupported main target: %#v", calls)
 	}
 }
