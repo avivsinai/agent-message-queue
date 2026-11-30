@@ -16,7 +16,6 @@
   var saved = {};
   try { saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}"); } catch (e) { /* storage is optional */ }
   var current;
-  var allNext = saved.allNext === true;
 
   function say(text) { if (announce) { announce.textContent = text; } }
   function save() {
@@ -28,7 +27,7 @@
     var focused = document.activeElement;
     var open = Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).map(function (node) { return node.id; });
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
-    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, allNext:allNext, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
   }
   var olderToggle = document.getElementById("include-older");
   var olderGroup = document.querySelector(".request-older-group");
@@ -44,7 +43,7 @@
       }).join(" ").toLowerCase();
       var match = !query || text.indexOf(query) !== -1;
       matched += match ? 1 : 0;
-      row.hidden = !match || view.dataset.view === "next" && !query && !allNext && matched > 5;
+      row.hidden = !match;
     });
     Array.prototype.slice.call(view.querySelectorAll(".request-group")).forEach(function (group) {
       if (group === olderGroup && !query) { group.hidden = !(olderToggle && olderToggle.checked); return; }
@@ -60,11 +59,6 @@
     if (note) { note.hidden = !query || matched !== 0; }
     var list = view.querySelector(".work-list");
     if (list) { list.hidden = !!query && matched === 0; }
-    var showAll = view.querySelector(".show-all");
-    if (showAll) {
-      showAll.hidden = !!query || allNext || rows.length <= 5;
-      showAll.textContent = "Show all " + rows.length + " known next actions";
-    }
   }
   // A fragment names a view (#view-inbox) or a record inside one, such as
   // an Inbox item a Needs you tile links to; a record opens its view.
@@ -120,8 +114,6 @@
     }
     var clear = view.querySelector(".clear-search");
     if (clear) { clear.addEventListener("click", function () { input.value = ""; filter(view); input.focus(); save(); }); }
-    var more = view.querySelector(".show-all");
-    if (more) { more.addEventListener("click", function () { allNext = true; filter(view); save(); }); }
   });
   (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
   if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
