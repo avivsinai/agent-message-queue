@@ -150,7 +150,7 @@ func TestBoardReadsUsageSettings(t *testing.T) {
 		if len(warnings) > 0 {
 			t.Fatal(warnings)
 		}
-		return withUsage(context.Background(), board.Model{}, env, cfg.Usage, nil).Usage
+		return withUsage(context.Background(), board.Model{}, env, cfg.Usage, nil, nil).Usage
 	}
 
 	if u := read(t, `{"usage":{"enabled":false}}`); u != nil {

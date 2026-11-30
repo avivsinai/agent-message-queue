@@ -273,6 +273,7 @@ type sourceOptions struct {
 	// limits returns the Codex plan limit facts; nil reads none.
 	limits      limitsFunc
 	claudeLists map[string]board.ClaudeListBinding
+	usageRead   usageRead
 }
 
 // acquireBoard reads every source cfg enables, under its own deadline, and
@@ -337,7 +338,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	if !cfg.Usage.Enabled {
 		state = board.UsageOff
 	} else {
-		m = withUsage(ctx, m, env, cfg.Usage, limits)
+		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.usageRead)
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage, UsageState: state}
 }
@@ -369,6 +370,8 @@ func writePage(m board.Model, out string) error {
 	return os.Rename(tmp.Name(), abs)
 }
 
+type usageRead func(boardusage.Config, time.Time, []string, boardusage.Mapping) boardusage.Report
+
 // withUsage adds what each harness account spent in this project and the
 // limits it reports, as the "usage" key of ~/.amq/board.json configures:
 // off, extra homes, and the run's budget. A session counts for the project
@@ -378,7 +381,7 @@ func writePage(m board.Model, out string) error {
 // the harness session to; the rest shows under the account's other
 // sessions. A non-nil limits delivers the Codex plan limit facts, which
 // replace the limits read from rollouts for the homes they cover.
-func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.Settings, limits <-chan usagefacts.Result) board.Model {
+func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.Settings, limits <-chan usagefacts.Result, read usageRead) board.Model {
 	if !st.Enabled {
 		return m
 	}
@@ -394,7 +397,10 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 	mapping := board.UsageMapping(m.Conversations)
 	cfg := st.Config
 	cfg.SessionFiles = board.UsageSessionFiles(m.Conversations)
-	rep := boardusage.Read(cfg, env.Now(), roots, mapping)
+	if read == nil {
+		read = boardusage.Read
+	}
+	rep := read(cfg, env.Now(), roots, mapping)
 	if limits != nil {
 		rep = board.WithPlanLimits(rep, <-limits, env.Now())
 	}

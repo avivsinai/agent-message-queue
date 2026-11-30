@@ -27,6 +27,13 @@ type FileVersion struct {
 	mtime, ctime int64
 }
 
+// GrewFrom reports whether two versions show the same entry with a
+// later modification and a larger size.
+func (v FileVersion) GrewFrom(old FileVersion) bool {
+	return old.exists && v.exists && v.dev == old.dev && v.ino == old.ino &&
+		v.mode == old.mode && v.size > old.size && v.mtime > old.mtime
+}
+
 // VersionCache holds values decoded from files, each reused while its file
 // keeps the stable version it had before it was read. Only successful reads
 // are kept, and a path whose version is not stable is always read again. A

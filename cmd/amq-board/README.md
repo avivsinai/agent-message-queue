@@ -255,6 +255,10 @@ plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
 
+The usage watch reads only appended lines while the file identity, header
+and last complete line match, and otherwise rereads the transcript within
+the usage window.
+
 ## Requests
 
 Every recorded `question`, `review_request` and `todo` in AMQ history

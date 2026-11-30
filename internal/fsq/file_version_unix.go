@@ -3,6 +3,7 @@
 package fsq
 
 import (
+	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -63,6 +64,15 @@ func StatVersion(path string, now time.Time) (v FileVersion, stable bool, err er
 		if err == unix.ENOENT {
 			return FileVersion{}, true, nil
 		}
+		return FileVersion{}, false, err
+	}
+	return versionOf(&st, now)
+}
+
+// OpenVersion is the version of an already-open file descriptor.
+func OpenVersion(f *os.File, now time.Time) (FileVersion, bool, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
 		return FileVersion{}, false, err
 	}
 	return versionOf(&st, now)
