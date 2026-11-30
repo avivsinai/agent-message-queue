@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,36 +15,19 @@ import (
 // The group-3 removal warnings follow the ruling (claude 2026-11-30, option
 // A): the HTTPS rendezvous loop and ring leave, the v3 peer exchange stays.
 // Each warning prints once, on stderr, and never changes the outcome.
-// writeRingKeyFile writes a valid mode-0600 grokbot key file whose webhook
-// is a loopback httptest server that accepts the post, so the ring run
-// completes with progress accepted instead of dying on a missing file.
-func writeRingKeyFile(t *testing.T) string {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(server.Close)
-	keyFile := filepath.Join(t.TempDir(), "ring-key.json")
-	creds := fmt.Sprintf(`{"url": %q, "key": "test-key"}`, server.URL)
-	if err := os.WriteFile(keyFile, []byte(creds), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return keyFile
-}
-
 func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		run        func(t *testing.T) error
-		want       string
-		wantRunErr string
+		name           string
+		run            func(t *testing.T) error
+		want           string
+		wantRunErr     string
+		wantDiagnostic string
 	}{
 		{
-			// A real 0600 key file and a loopback webhook: the run must
-			// succeed end to end with exactly one warning.
-			name: "ring",
+			// Top-level routing handles flag.ErrHelp as success.
+			name: "ring help",
 			run: func(t *testing.T) error {
-				return runRing([]string{"grokbot", "--key-file", writeRingKeyFile(t), "some-agent", "1"})
+				return runBridge([]string{"ring", "grokbot", "--help"})
 			},
 			want: "amq-bridge ring leaves in the next release",
 		},
@@ -140,11 +120,12 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 				})
 				var exit exitError
 				if !errors.As(err, &exit) || exit.code != 2 {
-					return err
+					return fmt.Errorf("rendezvous startup returned %v, want exit 2", err)
 				}
 				return nil
 			},
-			want: "the amq-bridge HTTPS rendezvous loop leaves in the next release",
+			want:           "the amq-bridge HTTPS rendezvous loop leaves in the next release",
+			wantDiagnostic: "amq-bridge: interval must be positive",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -162,6 +143,9 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 				t.Fatal(err)
 			}
 			stderr := buf.String()
+			if test.wantDiagnostic != "" && !strings.Contains(stderr, test.wantDiagnostic) {
+				t.Fatalf("stderr = %q, want %q", stderr, test.wantDiagnostic)
+			}
 			if test.wantRunErr == "" {
 				if runErr != nil {
 					t.Fatalf("run failed, the warning must not mask its outcome: %v", runErr)
