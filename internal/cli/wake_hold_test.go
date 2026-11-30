@@ -141,8 +141,72 @@ func (h *wakeHoldHarness) deadline() time.Time {
 
 var wakeHoldRecommended = wakeHoldPolicy{normal: 5 * time.Minute, low: 30 * time.Minute}
 
+func TestWakeHoldRecoveryRequiredPrecedesParkedOffer(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	current := wakeDoorbellTestFiles(t, "pending.md")
+	state := wakeDoorbellState{phase: wakeDoorbellParked, cohort: snapshotWakeFileIdentities(current), attemptBudget: 4, reminderAttempts: 4, nextParkedOffer: now.Add(wakeDoorbellAttentionRetryMax)}
+	state.recordRecoveryRequired(now, current)
+	if state.phase != wakeDoorbellRecoveryRequired {
+		t.Fatalf("phase = %v, uncertain input must retain recovery", state.phase)
+	}
+	if plan := state.plan(now.Add(24*time.Hour), current); !plan.attempt || plan.nonStackingOnly {
+		t.Fatalf("uncertain recovery accepted a non-stacking plan: %#v", plan)
+	}
+}
+
+func TestParkedHoldRechecksWithoutCountingAnOffer(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	current := wakeDoorbellTestFiles(t, "pending.md")
+	state := wakeDoorbellState{phase: wakeDoorbellParked, cohort: snapshotWakeFileIdentities(current), reminderAttempts: 4, nextParkedOffer: now}
+	state.recordDialogHold(now, wakeDialogRecheck)
+	deadline, ok := state.nextDeadline()
+	if !ok || !deadline.Equal(now.Add(wakeDialogRecheck)) {
+		t.Fatalf("held parked deadline = %v, %v; zero-delay timer would spin", deadline, ok)
+	}
+	if plan := state.plan(now, current); !plan.nonStackingOnly {
+		t.Fatalf("held parked offer lost its non-stacking route: %#v", plan)
+	}
+	if state.reminderAttempts != 4 || state.phase != wakeDoorbellParked {
+		t.Fatalf("hold spent an offer: %#v", state)
+	}
+}
+
 // Issue #1660: informational mail must stay readable without triggering
 // a turn, even when the hook channel has to fall back to terminal input.
+// sd9k: a parked cohort has no queueable delivery for a non-pi seat. The
+// bridge's NotApplicable result must not fall through and type at its bound.
+func TestParkedOfferWithoutBridgeTypesNothing(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.send("pending", format.PriorityNormal)
+	for i := 0; h.cfg.doorbell.phase != wakeDoorbellParked && i < 20; i++ {
+		h.scan(h.cfg)
+		h.rings() // consume each of the original, permitted typed reminders
+		h.advance(wakeDoorbellRetryMax)
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatal("setup: cohort did not park")
+	}
+	h.now = h.deadline()
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("parked non-pi seat typed %d doorbells", got)
+	}
+	if got := h.cfg.doorbell.reminderAttempts; got != wakeDoorbellInitialAttemptBudget {
+		t.Fatalf("typed attempt count = %d, want unchanged cap %d", got, wakeDoorbellInitialAttemptBudget)
+	}
+	wantNextOffer := h.now.Add(wakeDoorbellAttentionRetryMax)
+	if got := h.deadline(); !got.Equal(wantNextOffer) {
+		t.Fatalf("next cheap non-stacking recheck = %v", got)
+	}
+	h.cfg.collectPiBridgeResults() // a collected hold must not postpone a due offer
+	if got := h.deadline(); !got.Equal(wantNextOffer) {
+		t.Fatalf("collection moved the parked offer = %v", got)
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked {
+		t.Fatalf("phase = %v, want parked", h.cfg.doorbell.phase)
+	}
+}
+
 func TestWakePassiveMailStaysQuietAfterHoldAndRestart(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	h := newWakeHoldHarness(t, wakeHoldRecommended)

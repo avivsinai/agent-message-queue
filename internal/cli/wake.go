@@ -1335,7 +1335,7 @@ func deliverNewMessageNotification(
 	// the person the attended notice does not, so an attended seat routes
 	// every attempt to the same notice. The cohort state gates it: an
 	// announced cohort is not an attempt.
-	if plan.attempt && cfg.settings.attended {
+	if plan.attempt && !plan.nonStackingOnly && cfg.settings.attended {
 		return cfg.deliverAttended(notice.output, currentPending)
 	}
 	if !plan.attempt {
@@ -1349,7 +1349,7 @@ func deliverNewMessageNotification(
 			return nil
 		}
 	}
-	if cfg.injectMode == wakeInjectModeClaudeNative {
+	if cfg.injectMode == wakeInjectModeClaudeNative && !plan.nonStackingOnly {
 		if cfg.native == nil {
 			return errors.New("native wake transport is unavailable; terminal fallback is prohibited")
 		}
@@ -1362,7 +1362,7 @@ func deliverNewMessageNotification(
 			return err
 		}
 		if outstanding {
-			cfg.doorbell.parkCurrentCohort()
+			cfg.doorbell.parkCurrentCohort(now)
 		} else {
 			cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 		}
@@ -1376,7 +1376,7 @@ func deliverNewMessageNotification(
 		if state != wakeDialogClosed {
 			return holdWakeForDialog(cfg, state, readErr, notice.output, currentPending)
 		}
-		if cfg.heldHookSession != "" {
+		if cfg.heldHookSession != "" && !plan.nonStackingOnly {
 			return cfg.finishHeldHook()
 		}
 		if cfg.dialogHold != wakeDialogClosed {
@@ -1398,6 +1398,8 @@ func deliverNewMessageNotification(
 	// process has exited reaches the terminal path, always with a named reason
 	// in both the wake log and attempt ledger (R3, R4). Non-pi seats return
 	// wakePiBridgeNotApplicable and keep existing behavior untouched (R5).
+	// A parked offer skips the attended, native, held-hook and terminal
+	// delivery paths. Only the one-queued-ask bridge can take it.
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
 	cfg.notePiBridgeHold(bridge, pending)
 	switch bridge.outcome {
@@ -1422,6 +1424,13 @@ func deliverNewMessageNotification(
 		cfg.endPiBridgeHoldNotice()
 	case wakePiBridgeNotApplicable:
 		cfg.endPiBridgeHold("cause changed (Pi bridge delivery no longer applies)")
+	}
+	if plan.nonStackingOnly {
+		// A typed or non-applicable delivery pays one cheap recheck at the
+		// existing attention bound. It never consumes the typed budget.
+		cfg.doorbell.nextParkedOffer = cfg.wakeDoorbellNow().Add(wakeDoorbellAttentionRetryMax)
+		persistWakeDoorbellStatusBestEffort(cfg)
+		return nil
 	}
 	forceFullLine := bridge.fullLine
 	guardedReminder := reminder && cfg.guardedInputEnabled() && !cfg.inputGuard.lastOwnRead.IsZero()
@@ -1502,7 +1511,7 @@ func deliverNewMessageNotification(
 				// On a pi-family seat's terminal path (no bridge or pi exited,
 				// R3), a possibly-submitted write runs once per cohort and is
 				// never repeated while the turn that may hold it runs.
-				cfg.doorbell.parkCurrentCohort()
+				cfg.doorbell.parkCurrentCohort(cfg.wakeDoorbellNow())
 				persistWakeDoorbellStatusBestEffort(cfg)
 			}
 		}

@@ -1101,7 +1101,11 @@ func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[strin
 // stops at the unchanged-cohort budget.
 func (cfg *wakeConfig) piBridgeAttemptAccounting(now time.Time) {
 	if len(cfg.doorbell.cohort) > 0 {
-		cfg.doorbell.recordAttempt(now)
+		if cfg.doorbell.phase == wakeDoorbellParked {
+			cfg.doorbell.recordParkedOffer(now)
+		} else {
+			cfg.doorbell.recordAttempt(now)
+		}
 	}
 	persistWakeDoorbellStatusBestEffort(cfg)
 }

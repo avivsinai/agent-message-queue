@@ -62,6 +62,47 @@ func TestWakeDoorbellStateRetriesUntilInboxProgress(t *testing.T) {
 	}
 }
 
+// The 2026-11-30 model outage (sd9k) spent the presented-attempt budget;
+// mailbox progress alone could not wake a parked pi bridge seat afterward.
+func TestParkedCohortOffersNonStackingDeliveryAtBound(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	current := wakeDoorbellTestFiles(t, "pending.md")
+	var state wakeDoorbellState
+	state.plan(now, current)
+	budget := state.attemptBudget
+	for attempt := uint(0); attempt < budget; attempt++ {
+		state.recordAttempt(now)
+	}
+	if state.phase != wakeDoorbellParked || state.attemptBudget != budget {
+		t.Fatalf("setup state = %#v, want original budget %d and parked", state, budget)
+	}
+	firstOffer := now.Add(wakeDoorbellAttentionRetryMax)
+	if deadline, ok := state.nextDeadline(); !ok || !deadline.Equal(firstOffer) {
+		t.Fatalf("deadline = %v, %v, want %v", deadline, ok, firstOffer)
+	}
+	before := state.plan(firstOffer.Add(-time.Millisecond), current)
+	if before.attempt || before.nonStackingOnly {
+		t.Fatalf("plan before bound = %#v, want no attempt", before)
+	}
+	atBound := state.plan(firstOffer, current)
+	if !atBound.attempt || !atBound.nonStackingOnly || atBound.prompt != coopWakeDoorbell {
+		t.Fatalf("plan at bound = %#v, want a non-stacking doorbell", atBound)
+	}
+	state.recordParkedOffer(firstOffer)
+	if state.phase != wakeDoorbellParked || state.reminderAttempts != budget+1 || state.attemptBudget != budget {
+		t.Fatalf("offered state = %#v, want parked, one additional attempt, unchanged budget", state)
+	}
+	if got := state.nextParkedOffer; !got.Equal(firstOffer.Add(wakeDoorbellAttentionRetryMax)) {
+		t.Fatalf("next offer = %v", got)
+	}
+	if plan := state.plan(firstOffer.Add(wakeDoorbellAttentionRetryMax-time.Millisecond), current); plan.attempt {
+		t.Fatalf("early repeat = %#v", plan)
+	}
+	if plan := state.plan(firstOffer.Add(wakeDoorbellAttentionRetryMax), current); !plan.nonStackingOnly {
+		t.Fatalf("next offer plan = %#v", plan)
+	}
+}
+
 func TestWakeDoorbellStateInjectedAcknowledgementSuppressesUnchangedCohort(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	first := wakeDoorbellTestFiles(t, "a.md", "b.md")
