@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,16 +45,27 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 	if canonical != root.BaseRoot && canonical != root.Root {
 		return answer, errors.New("watch base root is not canonical")
 	}
-	addExisting := func(path string) {
+	addExact := func(path string) {
+		if !slices.Contains(answer.Paths, path) {
+			answer.Paths = append(answer.Paths, path)
+		}
+	}
+	addExisting := func(path string) error {
 		for {
 			info, err := os.Lstat(path)
-			if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-				answer.Paths = append(answer.Paths, path)
-				return
+			if err == nil {
+				if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("watch path is not a real directory: %s", path)
+				}
+				addExact(path)
+				return nil
+			}
+			if !os.IsNotExist(err) {
+				return fmt.Errorf("inspect watch path %s: %w", path, err)
 			}
 			parent := filepath.Dir(path)
 			if parent == path {
-				return
+				return fmt.Errorf("no existing watch parent: %s", path)
 			}
 			path = parent
 		}
@@ -72,49 +84,66 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			return fmt.Errorf("watch root %s is outside the publication base", session)
 		}
 		answer.Agents[resolved] = true
-		answer.Paths = append(answer.Paths, filepath.Join(resolved, "agents"))
+		if err := addExisting(filepath.Join(resolved, "agents")); err != nil {
+			return err
+		}
 		return nil
 	}
 	if err := addRoot(state.BaseRoot, ""); err != nil {
 		return answer, err
 	}
 	if sessions, err := filepath.EvalSymlinks(filepath.Join(state.BaseRoot, "sessions")); err == nil {
-		answer.Paths = append(answer.Paths, sessions)
+		addExact(sessions)
 	}
 	for _, result := range state.Input.Results {
-		if result.Name != "amq" || result.Result.ReadFailed || result.Result.AMQ == nil {
+		if result.Name != "amq" {
 			continue
 		}
-		for _, session := range result.Result.AMQ.Sessions {
-			if fsq.ValidateHandle(session.Name) != nil {
-				return answer, errors.New("publication has an invalid watch session")
-			}
-			expected := filepath.Join(state.BaseRoot, "sessions", session.Name)
-			if filepath.Clean(session.Path) != expected {
-				return answer, fmt.Errorf("watch session %s has a non-canonical path", session.Name)
-			}
-			if err := addRoot(expected, session.Name); err != nil {
-				return answer, err
+		if !result.Result.ReadFailed && result.Result.AMQ != nil {
+			for _, session := range result.Result.AMQ.Sessions {
+				if fsq.ValidateHandle(session.Name) != nil {
+					return answer, errors.New("publication has an invalid watch session")
+				}
+				expected := filepath.Join(state.BaseRoot, "sessions", session.Name)
+				if filepath.Clean(session.Path) != expected {
+					return answer, fmt.Errorf("watch session %s has a non-canonical path", session.Name)
+				}
+				if err := addRoot(expected, session.Name); err != nil {
+					return answer, err
+				}
 			}
 		}
-	}
-	for _, message := range state.Messages {
-		for _, copy := range message.Copies {
-			if !answer.Agents[filepath.Clean(copy.Root)] || len(copy.Agents) == 0 {
+		for _, seat := range result.Result.Roster {
+			if !seat.ValidHandle || fsq.ValidateHandle(seat.Handle) != nil {
+				return answer, errors.New("publication has an invalid mailbox handle")
+			}
+			sessionRoot := state.BaseRoot
+			if seat.Session != "" {
+				if fsq.ValidateHandle(seat.Session) != nil {
+					return answer, errors.New("publication has an invalid roster session")
+				}
+				sessionRoot = filepath.Join(state.BaseRoot, "sessions", seat.Session)
+				if result.Result.AMQ == nil {
+					return answer, errors.New("roster names a session without AMQ context")
+				}
+			}
+			if !answer.Agents[filepath.Clean(sessionRoot)] {
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
-			for _, handle := range copy.Agents {
-				if fsq.ValidateHandle(handle) != nil {
-					return answer, errors.New("publication has an invalid mailbox handle")
+			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
+				if err := addExisting(filepath.Join(mailbox, dir)); err != nil {
+					return answer, err
 				}
-				mailbox := filepath.Join(copy.Root, "agents", handle)
-				for _, path := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts", "wake/dialog"} {
-					addExisting(filepath.Join(mailbox, path))
-				}
+			}
+			// A prompt marker can be one file or a directory. Its agents
+			// parent observes either creation; a directory also watches entries.
+			if info, err := os.Lstat(filepath.Join(mailbox, ".wake.dialog")); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				addExact(filepath.Join(mailbox, ".wake.dialog"))
 			}
 		}
 	}
-	answer.Paths = append(answer.Paths, answer.Requests)
+	addExact(answer.Requests)
 	return answer, nil
 }
 
@@ -176,8 +205,8 @@ func (t *watchTiming) changed(now time.Time, membership bool) {
 	}
 }
 
-func (t watchTiming) ready(now time.Time, lastPass time.Time) bool {
-	return t.pending && !now.Before(t.debounceUntil) && now.Sub(t.lastEventPass) >= watchEventGap && now.Sub(lastPass) >= 0
+func (t watchTiming) ready(now time.Time) bool {
+	return t.pending && !now.Before(t.debounceUntil) && now.Sub(t.lastEventPass) >= watchEventGap
 }
 
 func (t watchTiming) next(slow time.Time) time.Time {
@@ -236,7 +265,13 @@ func (s *eventScheduler) membership(path string) bool {
 
 func (s *eventScheduler) closeWatch() {
 	if s.watcher != nil {
-		s.watcher.Close()
+		w := s.watcher
+		w.Close()
+		// Changes before a rebuild are still real requests. Retain one
+		// follow-up even if the old watch's delivery overlapped its close.
+		for path := range w.Events() {
+			s.timing.changed(s.now(), s.membership(path))
+		}
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
 }
@@ -289,6 +324,11 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	if s.root == nil {
 		s.root = func() (boardContext, error) { return readBoardContext(ctx, s.run.env) }
 	}
+	// Arm the last known queue directories before the initial source read;
+	// events during that read must survive its publication and reopen.
+	if err := s.rebuild(s.run.held); err != nil {
+		s.failCause(err.Error())
+	}
 	var lastErr string
 	for {
 		now := s.now()
@@ -298,7 +338,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}
-		if !s.nextPass.After(now) || s.timing.ready(now, s.lastPass) {
+		if !s.nextPass.After(now) || s.timing.ready(now) {
 			s.lastPass = now
 			event := s.timing.pending
 			state, err := s.acquire(ctx)
@@ -326,8 +366,12 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			s.timing.pending = false
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
-			if err := s.rebuild(state); err != nil {
-				s.failCause(err.Error())
+			if err == nil {
+				if err := s.rebuild(state); err != nil {
+					s.failCause(err.Error())
+					s.nextPass = s.now().Add(watchRetryGap)
+				}
+			} else {
 				s.nextPass = s.now().Add(watchRetryGap)
 			}
 		}
@@ -357,17 +401,16 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			s.nextPass = s.timing.next(s.nextPass)
 		case err, ok := <-s.watchErr:
 			stop()
-			s.closeWatch()
+			cause := "directory error stream closed"
 			if ok {
+				cause = "directory error stream failed"
 				if err != nil {
-					s.failCause(err.Error())
-				} else {
-					s.failCause("directory error stream failed")
+					cause = err.Error()
 				}
-			} else {
-				s.failCause("directory error stream closed")
 			}
-			s.nextPass = now.Add(watchRetryGap)
+			s.failCause(cause)
+			s.closeWatch()
+			s.nextPass = s.now().Add(watchRetryGap)
 		}
 	}
 }

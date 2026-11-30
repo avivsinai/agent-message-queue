@@ -23,6 +23,7 @@ func TestProjectFreshnessStampConfirmsWithoutChangingMeasurements(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.PublishedAt = measuredAt
 	freshAt := measuredAt.Add(15 * time.Second)
 	if err = store.WriteFreshness(state, freshAt); err != nil {
 		t.Fatal(err)
@@ -71,6 +72,7 @@ func TestNotifyUnchangedPublicationUsesCurrentClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.PublishedAt = start
 	plan.Published = &state
 	plan.Now = func() time.Time { return start.Add(31 * time.Minute) }
 	if err := store.WriteFreshness(state, plan.Now()); err != nil {

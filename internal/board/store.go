@@ -1532,7 +1532,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	input.Version = version
 	// ProjectFresh does not reinterpret measured facts as new facts. Its
 	// matching stamp only confirms whether the persisted check ran here.
-	hasStamp := fresh.Generation == s.Generation && !fresh.At.IsZero()
+	hasStamp := fresh.appliesTo(s.Generation, s.PublishedAt)
 	var forge []Item
 	for i := range input.Results {
 		nr := input.Results[i]

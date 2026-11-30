@@ -23,7 +23,7 @@ func NewRequestMemo() *RequestMemo { return &RequestMemo{digests: map[string]str
 // requestIndexFor builds the clock-independent index once per generation.
 // The caller's copy owns its projection-time helper memos.
 func (s Snapshot) requestIndexFor(m *RequestMemo) requestIndex {
-	if m == nil {
+	if m == nil || s.Generation == 0 {
 		return newRequestIndex(s)
 	}
 	m.mu.Lock()
@@ -54,7 +54,7 @@ func (m *RequestMemo) reset(generation uint64) {
 }
 
 func (m *RequestMemo) request(x requestIndex, key string, now time.Time) Request {
-	if m == nil {
+	if m == nil || x.s.Generation == 0 {
 		return x.request(key, nil, now)
 	}
 	m.mu.Lock()
@@ -86,7 +86,7 @@ func requestAge(m Message, now time.Time) string {
 }
 
 func (m *RequestMemo) digest(generation uint64, key string, compute func() string) string {
-	if m == nil {
+	if m == nil || generation == 0 {
 		return compute()
 	}
 	m.mu.Lock()
