@@ -104,6 +104,38 @@ func publishNotificationNews(t *testing.T, ctx context.Context, store Store, id 
 }
 
 // The happy path publishes and reads real source history before sending.
+func TestNotifyReadyWorkIncidents(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	since := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	model := Model{Schema: Schema,
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{{ID: "ready", Title: "Ready card", Stage: StageReady, StageSince: since}}}},
+		Stations: []Station{{Session: "s1", Handle: "worker", State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"ready"}}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	at := since.Add(15*time.Minute + 30*time.Second)
+	plan.Now = func() time.Time { return at }
+	report := Notify(context.Background(), plan)
+	want := "You have ready work that you did not start for 15 min: Ready card. Start it now, or tell the lead in one line why not."
+	if len(report.Problems) != 1 || len(r.calls) != 1 || r.calls[0].argv[5] != "worker" || r.calls[0].body != want || report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("first stage = %+v, %+v, %v, %v", report.Problems, r.calls, report.Err, report.NoticeErr)
+	}
+	at = at.Add(7*time.Minute + 30*time.Second)
+	if report := Notify(context.Background(), plan); len(r.calls) != 1 || report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("same incident resent = %+v", r.calls)
+	}
+	at = at.Add(7*time.Minute + 31*time.Second)
+	report = Notify(context.Background(), plan)
+	if len(r.calls) != 2 || r.calls[1].argv[5] != "lead" || r.calls[1].body != report.Problems[0].Text || report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("escalation = %+v, %+v, %v, %v", r.calls, report.Problems, report.Err, report.NoticeErr)
+	}
+}
+
 func TestNotifyReadsUnderItsLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := noticeStore(t)
@@ -390,5 +422,92 @@ func TestUnchangedNoticeLedgerIsNotRewritten(t *testing.T) {
 	}
 	if !after.ModTime().Equal(before.ModTime()) {
 		t.Fatalf("unchanged notice ledger was rewritten: %s -> %s", before.ModTime(), after.ModTime())
+	}
+}
+
+func TestNotifyReadyFallbackUsesProblemRead(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	// worker is NOT in plan.Roster (no eligible owing seat) -> must fall back to lead with lead's problem.Text!
+	since := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	model := Model{Schema: Schema,
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{{ID: "ready", Title: "Ready card", Stage: StageReady, StageSince: since}}}},
+		Stations: []Station{{Session: "s1", Handle: "worker", State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"ready"}}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	at := since.Add(16 * time.Minute)
+	plan.Now = func() time.Time { return at }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("unexpected notify result: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if r.calls[0].argv[5] != "lead" {
+		t.Fatalf("recipient = %q, want lead", r.calls[0].argv[5])
+	}
+	if strings.HasPrefix(r.calls[0].body, "You have ready work") {
+		t.Fatalf("fallback sent seat-addressed body to lead: %q (want problem.Text %q)", r.calls[0].body, report.Problems[0].Text)
+	}
+}
+
+func TestNotifyReadySeatBodyUsesActualAge(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	since := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	model := Model{Schema: Schema,
+		Columns:  []ColumnView{{ID: "todo", Cards: []Card{{ID: "ready", Title: "Ready card", Stage: StageReady, StageSince: since}}}},
+		Stations: []Station{{Session: "s1", Handle: "worker", State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"ready"}}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	// First pass sees the card at 25 min unstarted (> 15 min ReadyGrace).
+	at := since.Add(25 * time.Minute)
+	plan.Now = func() time.Time { return at }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("unexpected notify result: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if !strings.Contains(r.calls[0].body, "25 min") {
+		t.Fatalf("seat body hardcoded ReadyGrace instead of real 25 min duration: %q", r.calls[0].body)
+	}
+}
+
+func TestNotifyReadyRefusesAmbiguousBaseHandle(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	// Base root session ("") with a shared handle ("worker" in 2 sessions: HandleSessions=2).
+	plan.Session = ""
+	plan.Recipients = []string{"lead"}
+	plan.Roster = []RosterEntry{
+		{Session: "", Handle: "floor", ValidHandle: true},
+		{Session: "", Handle: "lead", ValidHandle: true},
+		{Session: "", Handle: "worker", ValidHandle: true},
+	}
+	since := time.Date(2026, time.November, 30, 0, 0, 0, 0, time.UTC)
+	model := Model{Schema: Schema,
+		Columns: []ColumnView{{ID: "todo", Cards: []Card{{ID: "ready", Title: "Ready card", Stage: StageReady, StageSince: since}}}},
+		Stations: []Station{
+			{Session: "s1", Handle: "worker", HandleSessions: 2, State: StationQuiet, WorkMeasured: true, EvidenceAt: since, Now: []string{"ready"}},
+		},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	at := since.Add(16 * time.Minute)
+	plan.Now = func() time.Time { return at }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("unexpected notify result: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if r.calls[0].argv[5] != "lead" {
+		t.Fatalf("HandleSessions=2 problem from s1 routed to base-root %q instead of lead (ambiguous session cleared to \"\")", r.calls[0].argv[5])
 	}
 }

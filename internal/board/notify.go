@@ -139,7 +139,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return err
 		}
 		stale := readErr != nil || report.Err != nil
-		problems := report.Problems
+		problems := slices.Clone(report.Problems)
 		if stale {
 			report.Err = errors.New("the board snapshot is absent or stale; run amq-board sync")
 			if readErr != nil {
@@ -147,18 +147,40 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
 		}
+		if !stale {
+			// The owing seat hears at the configured grace. On the same incident
+			// a lead hears one further grace later, never at the original grace.
+			for i := range problems {
+				if problems[i].Kind == ProblemReadyNotBegun {
+					problems[i].readySeat = true
+				}
+			}
+			later, err := check(report.Model, plan.Config, 2*plan.Config.ReadyGrace, report.Model.GeneratedAt)
+			if err != nil {
+				return err
+			}
+			for _, problem := range later {
+				if problem.Kind == ProblemReadyNotBegun {
+					problems = append(problems, problem)
+				}
+			}
+		}
 		var failures []error
 		for _, problem := range problems {
 			incident := problem.Incident()
 			if incident == "" {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
-			for _, recipient := range plan.Recipients {
+			recipients, seatTargeted := plan.readySeatRecipients(problem)
+			if !problem.readySeat {
+				recipients, seatTargeted = plan.Recipients, false
+			}
+			for _, recipient := range recipients {
 				pair := plan.deliveredPair(incident, recipient)
 				if delivered[pair] {
 					continue
 				}
-				if err := notifySend(ctx, plan, recipient, problem); err != nil {
+				if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
 					failures = append(failures, err)
 					continue
 				}
@@ -194,14 +216,30 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 	return report
 }
 
-func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem) error {
+func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
+	if problem.ambiguousSession || problem.Session != plan.Session || problem.Handle == "" || problem.Handle == plan.Sender || slices.Contains(plan.Recipients, problem.Handle) {
+		return plan.Recipients, false
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}, true
+		}
+	}
+	return plan.Recipients, false
+}
+
+func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {
 	in, ok := plan.Env.Run.(InputRunner)
 	if !ok {
 		return errors.New("floor notice runner does not support stdin")
 	}
+	text := problem.Text
+	if seatTargeted {
+		text = fmt.Sprintf("You have ready work that you did not start for %s: %s. Start it now, or tell the lead in one line why not.", age(problem.readyWait), cleanTitle(problem.readyTitle))
+	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
 		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
-	if _, err := in.WithInput(strings.NewReader(problem.Text)).Run(ctx, plan.Env.Dir, argv); err != nil {
+	if _, err := in.WithInput(strings.NewReader(text)).Run(ctx, plan.Env.Dir, argv); err != nil {
 		return fmt.Errorf("floor notice to %s: %w", recipient, err)
 	}
 	return nil

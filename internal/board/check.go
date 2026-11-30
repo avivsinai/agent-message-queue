@@ -85,7 +85,11 @@ type Problem struct {
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
-	summary string
+	summary          string
+	readySeat        bool
+	readyTitle       string
+	readyWait        time.Duration
+	ambiguousSession bool
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -126,6 +130,13 @@ func requesterUnreachable(ask Ask, unreachable []UnreachableRequester) bool {
 }
 
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
+	return check(m, cfg, cfg.ReadyGrace, now)
+}
+
+// check evaluates readiness with the supplied grace. Notify appends a later
+// ready problem at twice cfg.ReadyGrace, on the exact same incident identity.
+// Unexported stages never enter Problem's JSON encoding.
+func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Problem, error) {
 	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err
 	}
@@ -158,7 +169,8 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 			seen[key] = true
 			st.Session = ""
 		}
-		problems = append(problems, Problem{Kind: kind, Session: st.Session, Handle: st.Handle, CardID: id, Text: text})
+		problem := Problem{Kind: kind, Session: st.Session, Handle: st.Handle, CardID: id, Text: text, ambiguousSession: st.HandleSessions > 0}
+		problems = append(problems, problem)
 	}
 	for _, st := range m.Stations {
 		seat := st.Handle
@@ -210,8 +222,10 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 				title := card.Title
 				switch card.Stage {
 				case StageReady:
-					if st.WorkMeasured && !hasStarted && st.readyNeglected(*card, cfg.ReadyGrace, now) {
+					if st.WorkMeasured && !hasStarted && st.readyNeglected(*card, readyGrace, now) {
 						add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in that time: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), title))
+						problems[len(problems)-1].readyTitle = title
+						problems[len(problems)-1].readyWait = now.Sub(st.readySince(*card))
 					}
 				case StageInProgress:
 					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow {
