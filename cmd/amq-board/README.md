@@ -332,8 +332,15 @@ status message with label `floor` for each new incident to each listed
 recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
 recipients are distinct and validated live before the first send.
-Each recipient sees the observer's original problem text. The observer
-receives no notice copy.
+For `ready_not_started`, an eligible seat in the observer's session gets the
+notice at `ready_grace`; the listed recipients get the same incident at twice
+that grace if the seat still has not started. No seat receives a second notice,
+the same delivered pair suppresses it. An owing seat that is absent from the
+live roster, is the observer, or is already a listed recipient leaves the
+existing recipients and timing unchanged. Other problem kinds go directly to
+the listed recipients as before. Each recipient sees the observer's original
+problem read, with the seat addressed directly about its ready card. The
+observer receives no notice copy.
 
 Delivered pairs are scoped by incident, recipient and that root's
 session, under the board directory. A stale or unusable snapshot
