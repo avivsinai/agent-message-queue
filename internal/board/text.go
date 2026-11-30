@@ -34,6 +34,31 @@ func kindWord(kind string, ruling bool) string {
 	return strings.ReplaceAll(kind, "_", " ")
 }
 
+// SessionLabel names a session group for display. An empty session (the
+// base queue) reads "base root"; a named session is returned as-is.
+// Text and HTML renderers use this for any user-facing session label.
+func SessionLabel(name string) string {
+	if name == "" {
+		return "base root"
+	}
+	return name
+}
+
+// sessionLabel is the package-local alias.
+func sessionLabel(name string) string { return SessionLabel(name) }
+
+// floorSessionAnchor is the floor group heading's id suffix for one
+// session. A valid session name is used as-is. The unnamed base root uses
+// "-base" so the id is `floor--base`: a session name never starts with
+// '-', so no session can collide with it, and the id is a valid fragment
+// target.
+func floorSessionAnchor(name string) string {
+	if name == "" {
+		return "-base"
+	}
+	return name
+}
+
 // deadlineSuffix includes its separator so an untimed agent request adds no
 // text. The time reads in the viewer's local clock at minutes precision and
 // the words name the distance once, the same words the page prints: a future
@@ -260,7 +285,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		fmt.Fprintln(b)
 	}
 	for _, mail := range inbox.Mail {
-		fmt.Fprintf(b, "  mail: %s %d unread, oldest %s\n", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
+		fmt.Fprintf(b, "  mail: %s %d unread, oldest %s\n", clean(sessionLabel(mail.Session)), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
 		if detail && mail.Read != nil {
 			fmt.Fprintf(b, "    read: %s\n", mail.Read.Command)
 		}
@@ -570,11 +595,11 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		b.WriteString("  " + problemsNote + "\n")
 	}
 	cards := m.FlowCards()
-	session := ""
+	session := "\x00first"
 	for _, st := range m.Stations {
 		if st.Session != session {
 			session = st.Session
-			fmt.Fprintf(b, "  %s\n", clean(session))
+			fmt.Fprintf(b, "  %s\n", clean(sessionLabel(session)))
 		}
 		f := summarizeStation(st, cards, m.Config, now)
 		state, handle := st.State.Glyph()+" "+st.State.Title(), clean(st.Handle)
@@ -627,7 +652,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 	if dormant != "" {
 		var by []string
 		for _, d := range m.Dormant {
-			by = append(by, clean(d.Session)+" "+strconv.Itoa(d.Count))
+			by = append(by, clean(sessionLabel(d.Session))+" "+strconv.Itoa(d.Count))
 		}
 		fmt.Fprintf(b, "  %s: %s\n", dormant, strings.Join(by, ", "))
 	}

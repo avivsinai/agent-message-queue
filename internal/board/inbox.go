@@ -328,9 +328,9 @@ func foldOldMail(inbox *Inbox, cfg Config) {
 		om.Unread += mail.Unread
 		if mail.OldestAgeSeconds > om.OldestAgeSeconds {
 			om.OldestAgeSeconds = mail.OldestAgeSeconds
-			names = append([]string(nil), mail.Session)
+			names = append([]string(nil), sessionLabel(mail.Session))
 		} else if mail.OldestAgeSeconds == om.OldestAgeSeconds {
-			names = append(names, mail.Session)
+			names = append(names, sessionLabel(mail.Session))
 		}
 	}
 	om.OldestSessionList = strings.Join(names, ", ")

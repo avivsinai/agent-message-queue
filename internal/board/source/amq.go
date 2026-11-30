@@ -166,14 +166,15 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 	for _, s := range sessions {
 		counted := map[string]board.RosterEntry{}
+		display := board.SessionLabel(s.Name)
 		if err := c.DoctorErr[s.Name]; err != nil {
-			fail("doctor failed for session %s: %s", s.Name, errLine(err))
+			fail("doctor failed for session %s: %s", display, errLine(err))
 		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], c.ObservedAt); err != nil {
-			fail("doctor output unreadable for session %s: %v", s.Name, err)
+			fail("doctor output unreadable for session %s: %v", display, err)
 		} else {
 			for _, e := range entries {
 				if e.CountError != "" {
-					uncounted = append(uncounted, s.Name+"/"+e.Handle)
+					uncounted = append(uncounted, display+"/"+e.Handle)
 				}
 				// doctor --ops carries no presence note; who does.
 				w := who[[2]string{s.Name, e.Handle}]
@@ -262,6 +263,10 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 				SessionFile string `json:"session_file"`
 			} `json:"conversations"`
 		} `json:"sessions"`
+		Base *struct {
+			Path   string   `json:"path"`
+			Agents []string `json:"agents"`
+		} `json:"base"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
@@ -286,6 +291,13 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			})
 		}
 		sessions = append(sessions, row)
+	}
+	// Seats of the base queue have no session. They come in the optional
+	// base block, named by path alone, with an empty session name on every
+	// fact they produce; the base block appears only when at least one base
+	// mailbox exists.
+	if out.Base != nil && out.Base.Path != "" && len(out.Base.Agents) > 0 {
+		sessions = append(sessions, sessionRow{SessionInfo: board.SessionInfo{Name: "", Path: out.Base.Path}, agents: out.Base.Agents})
 	}
 	return sessions, nil
 }

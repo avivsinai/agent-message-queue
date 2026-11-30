@@ -167,8 +167,8 @@
   {{if not $.Stale}}<p class="floor-problems-note stale-only">Problems are not known. See the staleness notice above.</p>{{end}}
   {{if .SetupNote}}<p class="floor-setup-note" id="floor-not-measured-note">{{.SetupNote}}</p>{{end}}
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
-  <section class="floor-session" aria-labelledby="floor-{{.Name}}">
-    <h2 class="floor-session-head" id="floor-{{.Name}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
+  <section class="floor-session" aria-labelledby="floor-{{.Anchor}}">
+    <h2 class="floor-session-head" id="floor-{{.Anchor}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
     <ul class="stations">{{range .Stations}}
     <li class="station station-{{.State}}" data-item-id="{{.Key}}">
     <details class="card-sheet" id="{{.ID}}">

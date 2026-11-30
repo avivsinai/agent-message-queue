@@ -453,7 +453,7 @@ func buildPage(m Model, regenerate string) pageData {
 		}
 		if c.ID == ColumnWaiting {
 			for _, g := range m.Gates {
-				bay.Gates = append(bay.Gates, clean(g.Session)+": "+pluralize(g.OpenCount, "unread message")+" for user, oldest "+age(seconds(g.OldestAgeSeconds)))
+				bay.Gates = append(bay.Gates, clean(sessionLabel(g.Session))+": "+pluralize(g.OpenCount, "unread message")+" for user, oldest "+age(seconds(g.OldestAgeSeconds)))
 			}
 			p.Waiting = bay
 			continue
@@ -840,7 +840,7 @@ func refCell(it Item) (string, string) {
 }
 
 func buildSession(rs RosterSession, now time.Time) pageSession {
-	ps := pageSession{Name: clean(rs.Session)}
+	ps := pageSession{Name: clean(sessionLabel(rs.Session))}
 	for _, a := range rs.Agents {
 		pa := pageAgent{Handle: clean(a.Handle), Liveness: a.Liveness, Human: a.Human, Invalid: !a.ValidHandle, Action: a.Action, Limited: a.LimitReached != nil && !a.LimitReached.Past}
 		if a.Human {
