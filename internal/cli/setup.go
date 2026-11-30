@@ -130,7 +130,7 @@ func runSetup(args []string) (returnErr error) {
 	agentsFlag := fs.String("agents", "", "Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)")
 	sessionFlag := fs.String("default-session", "", "Default session name")
 	launchersFlag := fs.String("launcher-preference", "", "Comma-separated launcher preference")
-	layoutFlag := fs.String("layout", launch.LayoutColumns, "Advisory layout intent")
+	layoutFlag := fs.String("layout", launch.LayoutColumns, "Advisory layout intent (columns or main)")
 	noGitignoreFlag := fs.Bool("no-gitignore", false, "Do not modify .gitignore")
 	previewFlag := fs.Bool("preview", false, "Preview changes without writing")
 	applyFlag := fs.String("apply", "", "Apply only when the recomputed preview matches this digest")
@@ -166,8 +166,8 @@ func runSetup(args []string) (returnErr error) {
 	if !nonInteractive && !setupIsTerminal() {
 		return UsageError("non-interactive setup requires -y")
 	}
-	if *layoutFlag != launch.LayoutColumns {
-		return UsageError("unsupported --layout %q", *layoutFlag)
+	if err := launch.ValidateLayoutIntent(*layoutFlag); err != nil {
+		return UsageError("%v", err)
 	}
 	projectRootExplicit := flagWasVisited(fs, "project-root")
 	if projectRootExplicit && strings.TrimSpace(*projectRootFlag) == "" {

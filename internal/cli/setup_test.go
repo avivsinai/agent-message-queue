@@ -276,6 +276,27 @@ func TestSetupPreviewDigestBindsApplyWithoutWrites(t *testing.T) {
 	assertCompleteSetup(t, project, "claude", "codex")
 }
 
+func TestSetupLayoutPreview(t *testing.T) {
+	for _, layout := range []string{launch.LayoutColumns, launch.LayoutMain} {
+		t.Run(layout, func(t *testing.T) {
+			setupProjectFixture(t, "claude")
+			output, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--preview", "--json", "--layout", layout})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result setupResult
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Preview.Layout.Type != layout {
+				t.Fatalf("layout = %q, want %q", result.Preview.Layout.Type, layout)
+			}
+		})
+	}
+}
+
 func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 	for _, test := range []struct {
 		name       string
