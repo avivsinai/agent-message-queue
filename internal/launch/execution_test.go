@@ -2,6 +2,7 @@ package launch
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -268,7 +269,7 @@ type countingProviderAcquirer struct {
 	id    string
 }
 
-func (acquirer *countingProviderAcquirer) Acquire(ticket ExecutionTicket) (CaptureEvidence, error) {
+func (acquirer *countingProviderAcquirer) Acquire(ticket ExecutionTicket, _ io.Writer) (CaptureEvidence, error) {
 	acquirer.calls++
 	if ticket.Provider == CodexProvider {
 		holder, err := HolderOf(os.Getpid())
@@ -336,7 +337,7 @@ func TestPreparePreSpawnCaptureReusesAcquisitionAcrossCrashes(t *testing.T) {
 						return crash
 					}
 					return nil
-				})
+				}, nil)
 				if crashStage != "" {
 					if !errors.Is(err, crash) {
 						t.Fatalf("first prepare error = %v", err)
@@ -363,7 +364,7 @@ func TestPreparePreSpawnCaptureReusesAcquisitionAcrossCrashes(t *testing.T) {
 							t.Fatalf("replacement of acquired native identity = %v", writeErr)
 						}
 					}
-					prepared, err = prepareExecution(fixture.root, ticket.Handle, nonce, envelope, acquirer, nil)
+					prepared, err = prepareExecution(fixture.root, ticket.Handle, nonce, envelope, acquirer, nil, nil)
 				}
 				if err != nil {
 					t.Logf("agy prepare err: %v", err)
@@ -471,7 +472,7 @@ func TestPrepareCursorFailsClosedOnTamperedAcquisitionEvidence(t *testing.T) {
 			return crash
 		}
 		return nil
-	})
+	}, nil)
 	if !errors.Is(err, crash) {
 		t.Fatalf("prepare error = %v", err)
 	}
@@ -488,7 +489,7 @@ func TestPrepareCursorFailsClosedOnTamperedAcquisitionEvidence(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareExecution(fixture.root, "cursor", nonce, envelope, acquirer, nil); err == nil || !strings.Contains(err.Error(), "evidence_corrupt") {
+	if _, err := prepareExecution(fixture.root, "cursor", nonce, envelope, acquirer, nil, nil); err == nil || !strings.Contains(err.Error(), "evidence_corrupt") {
 		t.Fatalf("tampered evidence error = %v", err)
 	}
 	if acquirer.calls != 1 {
@@ -867,7 +868,7 @@ func TestReconcileRollbackPreservesAcquiredCodexTicket(t *testing.T) {
 			nonce := "94949494-9494-4949-8949-949494949494"
 			ticket, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce)
 			envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
-			prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil)
+			prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -907,7 +908,7 @@ func TestCodexConversationRejectsCopiedSessionEvidence(t *testing.T) {
 	nonce := "95959595-9595-4959-8959-959595959595"
 	ticket, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce)
 	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
-	prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil)
+	prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -943,7 +944,7 @@ func TestCompletedCodexTicketCanBeReplannedAfterExecutableReplacement(t *testing
 			nonce := "99999999-9999-4999-8999-999999999999"
 			ticket, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce)
 			envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
-			prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil)
+			prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

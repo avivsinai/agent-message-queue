@@ -740,23 +740,23 @@ func CompareAndSwapExecutionIdentity(root *fsq.DeliveryRoot, lease *Lease, handl
 var ErrIdentityNotRequested = errors.New("provider identity was not requested")
 
 type preSpawnIdentityAcquirer interface {
-	Acquire(ExecutionTicket) (CaptureEvidence, error)
+	Acquire(ExecutionTicket, io.Writer) (CaptureEvidence, error)
 }
 
-type identityAcquireFunc func(ExecutionTicket) (CaptureEvidence, error)
+type identityAcquireFunc func(ExecutionTicket, io.Writer) (CaptureEvidence, error)
 
-func (acquire identityAcquireFunc) Acquire(ticket ExecutionTicket) (CaptureEvidence, error) {
-	return acquire(ticket)
+func (acquire identityAcquireFunc) Acquire(ticket ExecutionTicket, stderrOutput io.Writer) (CaptureEvidence, error) {
+	return acquire(ticket, stderrOutput)
 }
 
 type systemPreSpawnIdentityAcquirer struct{}
 
-func (systemPreSpawnIdentityAcquirer) Acquire(ticket ExecutionTicket) (CaptureEvidence, error) {
+func (systemPreSpawnIdentityAcquirer) Acquire(ticket ExecutionTicket, stderrOutput io.Writer) (CaptureEvidence, error) {
 	if ticket.Provider != CursorProvider && ticket.Provider != AgyProvider || ticket.ProviderVersion == "" {
 		return CaptureEvidence{}, fmt.Errorf("pre-spawn identity acquisition is unsupported for provider %q", ticket.Provider)
 	}
 	if ticket.Provider == AgyProvider {
-		return acquireAgyConversation(ticket)
+		return acquireAgyConversation(ticket, stderrOutput)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -775,16 +775,25 @@ func (systemPreSpawnIdentityAcquirer) Acquire(ticket ExecutionTicket) (CaptureEv
 type prepareExecutionHook func(string) error
 
 // PrepareExecution performs the final envelope check and durable execution
-// acknowledgement under the exact launch nonce and handle lock.
+// acknowledgement under the exact launch nonce and handle lock. It cannot
+// receive operator-only provider terminal diagnostics.
 func PrepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope) (ticket ExecutionTicket, returnErr error) {
-	var acquirer preSpawnIdentityAcquirer = systemPreSpawnIdentityAcquirer{}
-	if envelope.AcquireIdentity != nil {
-		acquirer = identityAcquireFunc(envelope.AcquireIdentity)
-	}
-	return prepareExecution(root, handle, nonce, envelope, acquirer, nil)
+	return prepareExecution(root, handle, nonce, envelope, systemPreSpawnIdentityAcquirer{}, nil, nil)
 }
 
-func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook) (ticket ExecutionTicket, returnErr error) {
+// PrepareExecutionOnTerminal passes the real terminal output through only
+// agy's failed acquisition path. Diagnostics never enter launch values.
+func PrepareExecutionOnTerminal(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
+	var acquirer preSpawnIdentityAcquirer = systemPreSpawnIdentityAcquirer{}
+	if envelope.AcquireIdentity != nil {
+		acquirer = identityAcquireFunc(func(ticket ExecutionTicket, _ io.Writer) (CaptureEvidence, error) {
+			return envelope.AcquireIdentity(ticket)
+		})
+	}
+	return prepareExecution(root, handle, nonce, envelope, acquirer, nil, terminalStderr)
+}
+
+func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
 	lease, err := acquireExecutionLease(root, nonce)
 	if err != nil {
 		return ticket, err
@@ -814,7 +823,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	switch ticket.Mode {
 	case AdapterModeCapture:
 		if ticket.PreSpawnAcquire {
-			return preparePreSpawnCapture(root, lease, ticket, acquirer, hook, envelope.RecordIdentity)
+			return preparePreSpawnCapture(root, lease, ticket, acquirer, hook, envelope.RecordIdentity, terminalStderr)
 		}
 		// This process execs the provider in place, so it is the provider process.
 		provider, err := HolderOf(os.Getpid())
@@ -886,7 +895,7 @@ func markMintReady(record *ConversationRecord, ticket ExecutionTicket) {
 	record.PiSession = nil
 }
 
-func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error) (ExecutionTicket, error) {
+func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket ExecutionTicket, acquirer preSpawnIdentityAcquirer, hook prepareExecutionHook, recordIdentity func(ExecutionTicket) error, terminalStderr io.Writer) (ExecutionTicket, error) {
 	if ticket.State == ExecutionPending || ticket.State == ExecutionIdentityRequested {
 		evidence, refID, found, err := findProviderCaptureEvidence(root, ticket.Provider, ticket.Handle, ticket.LaunchNonce, ticket.ProviderVersion)
 		if err != nil {
@@ -907,7 +916,7 @@ func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket Executi
 			if acquirer == nil {
 				return ticket, fmt.Errorf("provider pre-spawn identity acquirer is unavailable")
 			}
-			evidence, err = acquirer.Acquire(ticket)
+			evidence, err = acquirer.Acquire(ticket, terminalStderr)
 			if err != nil {
 				if ticket.State == ExecutionIdentityRequested && errors.Is(err, ErrIdentityNotRequested) {
 					_, resetErr := CompareAndSwapExecutionTicket(root, lease, ticket.Handle, ExecutionIdentityRequested, ExecutionPending, "")

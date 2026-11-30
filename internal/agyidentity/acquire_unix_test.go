@@ -27,7 +27,7 @@ sleep 5
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	event, err := Acquire(ctx, exe, t.TempDir())
+	event, err := Acquire(ctx, exe, t.TempDir(), nil)
 	if err != nil || event.ConversationID != "034db48d-88f0-42cb-9a5d-23224a12bb3b" {
 		t.Fatalf("Acquire() = %#v, %v", event, err)
 	}
@@ -44,7 +44,7 @@ wait
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := Acquire(ctx, exe, t.TempDir())
+	_, err := Acquire(ctx, exe, t.TempDir(), nil)
 	if err == nil || time.Since(start) > 4*time.Second {
 		t.Fatalf("Acquire() = %v, elapsed %v", err, time.Since(start))
 	}
@@ -58,7 +58,7 @@ exec sleep 5
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := Acquire(ctx, exe, t.TempDir()); err != nil {
+	if _, err := Acquire(ctx, exe, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -70,7 +70,7 @@ exit 23
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := Acquire(ctx, exe, t.TempDir()); err == nil {
+	if _, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil {
 		t.Fatal("wanted provider exit refusal")
 	}
 }
@@ -83,7 +83,7 @@ printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	e, err := Acquire(ctx, exe, t.TempDir())
+	e, err := Acquire(ctx, exe, t.TempDir(), nil)
 	if err != nil || e.ConversationID == "" {
 		t.Fatalf("Acquire = %v, %v", e, err)
 	}
@@ -100,7 +100,7 @@ exit 23
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if e, err := Acquire(ctx, exe, t.TempDir()); err == nil {
+	if e, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil {
 		t.Fatalf("wanted wrapper exit refusal; event=%#v", e)
 	}
 }
@@ -117,7 +117,7 @@ kill -KILL "$$"
 	t.Setenv("PATH", probeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if got, err := Acquire(ctx, exe, t.TempDir()); err == nil {
+	if got, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil {
 		t.Fatalf("acquisition accepted independently killed provider; id=%q", got.ConversationID)
 	}
 }

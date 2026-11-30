@@ -34,7 +34,7 @@ func TestAgyIdentityLive(t *testing.T) {
 	// The tested process sees an isolated HOME inherited with its normal
 	// shell config, not a launch declaration or anonymity-derived identity.
 	t.Setenv("HOME", home)
-	event, err := agyidentity.Acquire(context.Background(), exe, t.TempDir())
+	event, err := agyidentity.Acquire(context.Background(), exe, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

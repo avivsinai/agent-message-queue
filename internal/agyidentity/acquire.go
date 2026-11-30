@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -15,13 +16,15 @@ import (
 var StopDelay = 5 * time.Second
 
 // Acquire starts an isolated headless child and reads only its initial
-// provider identity. An os.Pipe, rather than StdoutPipe, allows Wait to run
+// provider identity. stderrOutput is supplied only by the managed terminal
+// wrapper; recovery/ACP passes nil. Diagnostics never enter evidence values.
+// An os.Pipe, rather than StdoutPipe, allows Wait to run
 // without closing buffered output before the stream decoder observes it.
-func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
-	return acquire(ctx, executable, cwd)
+func Acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer) (Event, error) {
+	return acquire(ctx, executable, cwd, stderrOutput)
 }
 
-func acquire(ctx context.Context, executable, cwd string) (event Event, returnErr error) {
+func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer) (event Event, returnErr error) {
 	if err := validateAcquirePlatform(); err != nil {
 		return Event{}, err
 	}
@@ -56,7 +59,7 @@ func acquire(ctx context.Context, executable, cwd string) (event Event, returnEr
 	go func() { stderrDone <- readProviderStderr(stderr) }()
 	defer func() {
 		if returnErr != nil {
-			returnErr = errors.Join(returnErr, providerStderrError(<-stderrDone))
+			writeProviderStderr(stderrOutput, <-stderrDone)
 		}
 	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
@@ -72,7 +75,8 @@ func acquire(ctx context.Context, executable, cwd string) (event Event, returnEr
 	case result := <-readDone:
 		read = &result
 	case <-ctx.Done():
-		// cancellation uses the same single-stop path below.
+		// The caller-bound wait is the only applicable timeout; a later
+		// cleanup deadline cannot erase already-reported provider init.
 	}
 	// Stop while the initialized owned-group identity is still held. This is
 	// the sole positive-stop authority: a later read-only probe cannot kill.
@@ -101,7 +105,7 @@ func acquire(ctx context.Context, executable, cwd string) (event Event, returnEr
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil && read == nil {
 		var cleanupErr error
 		if stopErr != nil {
 			cleanupErr = acquisitionCleanupError{error: stopErr}
