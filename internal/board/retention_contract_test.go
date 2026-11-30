@@ -96,22 +96,22 @@ func TestSnapshotDecodesLegacyWireAndDropsSuggestions(t *testing.T) {
 // A 0.183.0 user board.json with a suggestions block warns once as a
 // Deprecation (non-fatal) and the rest of the configuration applies.
 // agy review bead cb9 contract (b).
-func TestLegacySuggestionsBlockDoesNotRefuseConfiguration(ap *testing.T) {
-	dir := ap.TempDir()
+func TestLegacySuggestionsBlockDoesNotRefuseConfiguration(t *testing.T) {
+	dir := t.TempDir()
 	user := filepath.Join(dir, "board.json")
 	body := `{"suggestions":{"endpoint":"http://127.0.0.1:11434","model":"qwen3.5:4b","digest":"` + strings.Repeat("a", 64) + `"},"liveness_window":"45m"}`
 	if err := os.WriteFile(user, []byte(body), 0o600); err != nil {
-		ap.Fatal(err)
+		t.Fatal(err)
 	}
 	cfg, warnings := LoadConfig(user, "")
 	if len(warnings) != 0 {
-		ap.Fatalf("fatal warning leaked; a retired section must not refuse the file: %q", warnings)
+		t.Fatalf("fatal warning leaked; a retired section must not refuse the file: %q", warnings)
 	}
 	if len(cfg.Deprecations) != 1 || !strings.Contains(cfg.Deprecations[0], "suggestions were removed in this release") {
-		ap.Errorf("deprecations: want exactly one retired-section note, got %v", cfg.Deprecations)
+		t.Errorf("deprecations: want exactly one retired-section note, got %v", cfg.Deprecations)
 	}
 	if cfg.Board.LivenessWindow.String() != "45m0s" {
-		ap.Errorf("liveness_window did not apply: got %v", cfg.Board.LivenessWindow)
+		t.Errorf("liveness_window did not apply: got %v", cfg.Board.LivenessWindow)
 	}
 }
 
