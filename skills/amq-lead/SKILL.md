@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.182.0 # x-release-please-version
+version: 0.183.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -132,6 +132,45 @@ note, not a floor problem.
   "GO" for one named change; a general "go" from anyone is not a merge order.
 - Done is the user's path working, not a passed test. Close the task record
   yourself, with what was seen: that line is the proof the owner reads.
+
+### How a review works
+
+A peer builder reviews first, by running the change at its exact head. A
+finding needs a reproducer: a command or a test that fails on that head.
+Opinions and style are not findings. The reviewer checks the change
+against the bead's ruling text, line by line, and lists every ruling it
+could not find in the code; a deviation from a ruling is a finding even
+when the tests are green.
+
+Two identity questions close every peer review. Is each agent named as
+its (root, session, handle) triple everywhere the change looks one up?
+Is each fact attached to the exact message it came from, never widened
+to a thread, a question or a handle? A failure of either is a defect,
+not a style note.
+
+A change in a risky area also needs a gate reviewer who did not build
+it. The lead names the risky areas for its project — delivery and
+wake, the bridge, launch and recovery, the message format, the
+acquisition code of the board, the board's served write routes,
+security checks and CI configuration are common picks. If you cannot
+name the class, treat the change as risky.
+
+A change that merged on a peer GO alone is audited once after the
+fact.
+
+The third identical failure of one test stops the loop. Write the
+root cause in one line; if you cannot, ask your reviewer, or the
+builder who last touched that file, before editing further.
+
+### Idle work and broadcasts
+
+An idle seat takes the next ready task the highest priority first,
+the oldest among equals, without waiting for the lead. Work is staged
+as tasks ahead of time so an idle seat always has one.
+
+A broadcast that needs no action is passive mail (`--notify passive`),
+not wake-eligible (`--notify wake`). Wake mail is for a task, a
+question, a refusal or a blocker.
 
 ## Decide on a clock
 
