@@ -19,24 +19,63 @@ func TestFloorLabelsTheBaseRootGroup(t *testing.T) {
 	for _, a := range []RosterAgent{base, named} {
 		m.Stations = append(m.Stations, newStation(&m, a, false, now, cfg, now))
 	}
+	// Crew roster, the Waiting bay's mail for the owner, and the Inbox mail
+	// list: every session label the page or the text view renders must read
+	// "base root" for an empty session, never an empty heading or a blank
+	// line.
+	m.Roster = []RosterSession{{Session: "", Agents: []RosterAgent{base}}, {Session: "s1", Agents: []RosterAgent{named}}}
+	m.Gates = []Gate{{Session: "", OpenCount: 1, OldestAgeSeconds: 30}}
+	m.Columns = []ColumnView{{ID: ColumnWaiting, Title: "Waiting on you"}}
+	m.Inbox.Mail = []OwnerMail{
+		{Session: "", Unread: 1, OldestAgeSeconds: 30},
+		{Session: "", Unread: 4, OldestAgeSeconds: (15 * 24 * time.Hour).Seconds()},
+	}
+	foldOldMail(&m.Inbox, cfg)
 
 	var text strings.Builder
 	writeFloor(&text, m, now, false)
 	if !strings.Contains(text.String(), "base root") {
 		t.Errorf("text floor names the base-root group: missing 'base root' in output:\n%s", text.String())
 	}
+	var inboxText strings.Builder
+	writeInbox(&inboxText, m.Inbox, now, false)
+	if strings.Contains(inboxText.String(), "  mail:  ") {
+		t.Errorf("text inbox must not print a blank session label:\n%s", inboxText.String())
+	}
+	if !strings.Contains(inboxText.String(), "base root") {
+		t.Errorf("text inbox names the base-root session: missing 'base root' in output:\n%s", inboxText.String())
+	}
 
 	var page strings.Builder
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), `id="floor--base"`) || !strings.Contains(page.String(), `aria-labelledby="floor--base"`) {
+	html := page.String()
+	if !strings.Contains(html, `id="floor--base"`) || !strings.Contains(html, `aria-labelledby="floor--base"`) {
 		t.Errorf("page floor: unnamed base-root group's heading id and section label are floor--base")
 	}
-	if !strings.Contains(page.String(), `>base root <span class="stage-count">`) {
+	if !strings.Contains(html, `>base root <span class="stage-count">`) {
 		t.Errorf("page floor: base-root group heading still renders the human-readable label 'base root'")
 	}
-	if strings.Contains(page.String(), `id="floor-base root"`) || strings.Contains(page.String(), `id="floor-base"`) {
+	if strings.Contains(html, `id="floor-base root"`) || strings.Contains(html, `id="floor-base"`) {
 		t.Errorf("the unnamed group's id must not be a value a valid session name can produce")
+	}
+	// Inbox mail row + OldMail row.
+	if !strings.Contains(html, `"mail/inbox-`) && !strings.Contains(html, `>base root</`) {
+		t.Errorf("page inbox: mail for the owners must name the base-root session; got no 'base root' label")
+	}
+	// Crew (roster) sections.
+	if !strings.Contains(html, `<h2>base root</h2>`) {
+		t.Errorf("page crew (roster / quiet mailboxes): base-root section's <h2> base root </h2> is missing")
+	}
+	// Waiting bay gate line.
+	if strings.Contains(html, `<li>: `) {
+		t.Errorf("page waiting: the operator-gate line must not begin ': unread message' on an empty session label")
+	}
+	if !strings.Contains(html, `base root: 1 unread message`) {
+		t.Errorf("page waiting: operator gate for the base root names it")
+	}
+	if strings.Contains(html, `<h3 class="title"`) && !strings.Contains(html, `<h3 class="title">base root</h3>`) {
+		t.Errorf("page inbox mail heading for the base-root session is blank or renamed")
 	}
 }

@@ -166,14 +166,15 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 	for _, s := range sessions {
 		counted := map[string]board.RosterEntry{}
+		display := board.SessionLabel(s.Name)
 		if err := c.DoctorErr[s.Name]; err != nil {
-			fail("doctor failed for session %s: %s", s.Name, errLine(err))
+			fail("doctor failed for session %s: %s", display, errLine(err))
 		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], c.ObservedAt); err != nil {
-			fail("doctor output unreadable for session %s: %v", s.Name, err)
+			fail("doctor output unreadable for session %s: %v", display, err)
 		} else {
 			for _, e := range entries {
 				if e.CountError != "" {
-					uncounted = append(uncounted, s.Name+"/"+e.Handle)
+					uncounted = append(uncounted, display+"/"+e.Handle)
 				}
 				// doctor --ops carries no presence note; who does.
 				w := who[[2]string{s.Name, e.Handle}]

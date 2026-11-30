@@ -34,14 +34,18 @@ func kindWord(kind string, ruling bool) string {
 	return strings.ReplaceAll(kind, "_", " ")
 }
 
-// sessionLabel names a session group on the Floor. An empty session is the
-// base queue; this is the same idiom as participantLabel.
-func sessionLabel(name string) string {
+// SessionLabel names a session group for display. An empty session (the
+// base queue) reads "base root"; a named session is returned as-is.
+// Text and HTML renderers use this for any user-facing session label.
+func SessionLabel(name string) string {
 	if name == "" {
 		return "base root"
 	}
 	return name
 }
+
+// sessionLabel is the package-local alias.
+func sessionLabel(name string) string { return SessionLabel(name) }
 
 // floorSessionAnchor is the floor group heading's id suffix for one
 // session. A valid session name is used as-is. The unnamed base root uses
@@ -281,7 +285,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		fmt.Fprintln(b)
 	}
 	for _, mail := range inbox.Mail {
-		fmt.Fprintf(b, "  mail: %s %d unread, oldest %s\n", clean(mail.Session), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
+		fmt.Fprintf(b, "  mail: %s %d unread, oldest %s\n", clean(sessionLabel(mail.Session)), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
 		if detail && mail.Read != nil {
 			fmt.Fprintf(b, "    read: %s\n", mail.Read.Command)
 		}
