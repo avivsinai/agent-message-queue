@@ -330,7 +330,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		}
 	}
 	for _, d := range m.Dormant {
-		f.DormantBy = append(f.DormantBy, clean(d.Session)+": "+strconv.Itoa(d.Count))
+		f.DormantBy = append(f.DormantBy, clean(sessionLabel(d.Session))+": "+strconv.Itoa(d.Count))
 	}
 	for _, u := range m.UnreachableRequesters {
 		f.Unreachable = append(f.Unreachable, unreachableRequesterSentence(u))
@@ -347,15 +347,15 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	var setupKeys []string
 	cards := m.FlowCards()
 	for _, st := range m.Stations {
-		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(st.Session) {
-			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(st.Session)})
+		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(sessionLabel(st.Session)) {
+			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(st.Session))})
 		}
 		sum := summarizeStation(st, cards, m.Config, now)
 		key := st.Session + "/" + st.Handle
 		ps := pageStation{
 			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
-			Handle: clean(st.Handle), Session: clean(st.Session), Harness: sum.Harness,
+			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,

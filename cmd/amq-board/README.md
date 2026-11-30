@@ -165,6 +165,12 @@ other mailboxes fold into one dormant count per session. Presence notes
 older than the freshness window are hidden; `note_at` tracks text
 changes, not liveness.
 
+Seats whose mailbox sits directly under the base root (no session) form
+one group labelled "base root" and follow the same Floor rules as named
+sessions. They carry no Reply, Drain, Wake-check or Message command on
+their plate: those actions route through `--session`, which cannot name
+the base root, and the action builder fails closed when it would.
+
 The state is the first that matches:
 
 - **Waits on a prompt** (`waits_on_dialog`) — the seat's terminal shows

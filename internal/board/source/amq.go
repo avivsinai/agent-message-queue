@@ -262,6 +262,10 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 				SessionFile string `json:"session_file"`
 			} `json:"conversations"`
 		} `json:"sessions"`
+		Base *struct {
+			Path   string   `json:"path"`
+			Agents []string `json:"agents"`
+		} `json:"base"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
@@ -286,6 +290,13 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			})
 		}
 		sessions = append(sessions, row)
+	}
+	// Seats of the base queue have no session. They come in the optional
+	// base block, named by path alone, with an empty session name on every
+	// fact they produce; the base block appears only when at least one base
+	// mailbox exists.
+	if out.Base != nil && out.Base.Path != "" && len(out.Base.Agents) > 0 {
+		sessions = append(sessions, sessionRow{SessionInfo: board.SessionInfo{Name: "", Path: out.Base.Path}, agents: out.Base.Agents})
 	}
 	return sessions, nil
 }

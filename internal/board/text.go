@@ -34,6 +34,15 @@ func kindWord(kind string, ruling bool) string {
 	return strings.ReplaceAll(kind, "_", " ")
 }
 
+// sessionLabel names a session group on the Floor. An empty session is the
+// base queue; this is the same idiom as participantLabel.
+func sessionLabel(name string) string {
+	if name == "" {
+		return "base root"
+	}
+	return name
+}
+
 // deadlineSuffix includes its separator so an untimed agent request adds no
 // text. The time reads in the viewer's local clock at minutes precision and
 // the words name the distance once, the same words the page prints: a future
@@ -570,11 +579,11 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		b.WriteString("  " + problemsNote + "\n")
 	}
 	cards := m.FlowCards()
-	session := ""
+	session := "\x00first"
 	for _, st := range m.Stations {
 		if st.Session != session {
 			session = st.Session
-			fmt.Fprintf(b, "  %s\n", clean(session))
+			fmt.Fprintf(b, "  %s\n", clean(sessionLabel(session)))
 		}
 		f := summarizeStation(st, cards, m.Config, now)
 		state, handle := st.State.Glyph()+" "+st.State.Title(), clean(st.Handle)
@@ -627,7 +636,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 	if dormant != "" {
 		var by []string
 		for _, d := range m.Dormant {
-			by = append(by, clean(d.Session)+" "+strconv.Itoa(d.Count))
+			by = append(by, clean(sessionLabel(d.Session))+" "+strconv.Itoa(d.Count))
 		}
 		fmt.Fprintf(b, "  %s: %s\n", dormant, strings.Join(by, ", "))
 	}
