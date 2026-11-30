@@ -35,8 +35,10 @@ type wakeDoorbellState struct {
 	presentationConfirmed        bool
 	attempts                     uint
 	reminderAttempts             uint
+	parkedOffers                 uint
 	attemptBudget                uint
 	nextAttempt                  time.Time
+	nextParkedOffer              time.Time
 	additionAttemptFloor         time.Time
 	transientAttentionAttempts   uint
 	nextTransientAttention       time.Time
@@ -57,11 +59,12 @@ type wakeDoorbellState struct {
 }
 
 type wakeDoorbellPlan struct {
-	attempt       bool
-	prompt        string
-	submitOnly    bool
-	contentChange bool
-	progress      bool
+	attempt         bool
+	prompt          string
+	submitOnly      bool
+	contentChange   bool
+	progress        bool
+	nonStackingOnly bool
 }
 
 // planHeld is plan with hold-by-priority. holds maps an inbox file name to
@@ -141,7 +144,13 @@ func (state *wakeDoorbellState) planHeld(
 		state.holdUntil = earliestWakeHold(holds, current, nil)
 		state.holdSkip = nil
 	}
+	// Parked means: no more typed reminders for this cohort. A parked
+	// cohort is still offered, at the slowest existing cadence, to a
+	// delivery that cannot stack reminders.
 	if state.phase == wakeDoorbellParked {
+		if len(state.cohort) > 0 && !now.Before(state.nextParkedOffer) {
+			return wakeDoorbellPlan{attempt: true, prompt: coopWakeDoorbell, nonStackingOnly: true}
+		}
 		return wakeDoorbellPlan{}
 	}
 	if state.holdActive(now) {
@@ -208,7 +217,7 @@ func (state *wakeDoorbellState) recordAttempt(now time.Time) {
 	state.recordAttemptWithBase(now, wakeDoorbellRetryBase, wakeDoorbellRetryMax)
 	state.reminderAttempts++
 	if state.reminderAttempts >= state.attemptBudget {
-		state.parkCurrentCohort()
+		state.parkCurrentCohort(now)
 	}
 }
 
@@ -240,6 +249,8 @@ func (state *wakeDoorbellState) reviveParkedCohort(current map[string]os.FileInf
 		return false
 	}
 	state.attemptBudget++
+	state.parkedOffers = 0
+	state.nextParkedOffer = time.Time{}
 	state.phase = wakeDoorbellRetrying
 	return true
 }
@@ -252,6 +263,8 @@ func (state *wakeDoorbellState) reviveParkedCohortForUrgent(current map[string]o
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
 	state.attemptBudget = state.reminderAttempts + 1
+	state.parkedOffers = 0
+	state.nextParkedOffer = time.Time{}
 	state.phase = wakeDoorbellRetrying
 }
 
@@ -295,6 +308,12 @@ func (state *wakeDoorbellState) reconcileDeferredCohort(current map[string]os.Fi
 func (state *wakeDoorbellState) recordDialogHold(now time.Time, recheck time.Duration) {
 	state.holdUntil = time.Time{}
 	state.holdSkip = nil
+	if state.phase == wakeDoorbellParked {
+		// A hold is not an offer. Its due offer rechecks on the ordinary hold
+		// cadence without consuming another reminder.
+		state.nextParkedOffer = now.Add(recheck)
+		return
+	}
 	state.nextAttempt = now.Add(recheck)
 }
 
@@ -304,9 +323,17 @@ func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 
 // parkCurrentCohort is the acknowledgement seam: a future injected-ack policy
 // can park the acknowledged cohort here without changing the budget model.
-func (state *wakeDoorbellState) parkCurrentCohort() {
+func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 	state.phase = wakeDoorbellParked
 	state.nextAttempt = time.Time{}
+	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
+}
+
+// Parked offers are separate from the reminder lifetime budget. Presence
+// combines them with reminderAttempts for its visible parked-attempt total.
+func (state *wakeDoorbellState) recordParkedOffer(now time.Time) {
+	state.parkedOffers++
+	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
 }
 
 func (state *wakeDoorbellState) recordInjected(current map[string]os.FileInfo) {
@@ -461,7 +488,7 @@ func (state wakeDoorbellState) pendingInput() bool {
 }
 
 func (state wakeDoorbellState) parkedReminderAttempts() (uint, bool) {
-	return state.reminderAttempts, state.phase == wakeDoorbellParked
+	return state.reminderAttempts + state.parkedOffers, state.phase == wakeDoorbellParked
 }
 
 func (state *wakeDoorbellState) nextDeadline() (time.Time, bool) {
@@ -471,6 +498,8 @@ func (state *wakeDoorbellState) nextDeadline() (time.Time, bool) {
 			return state.holdUntil, true
 		}
 		return state.nextAttempt, !state.nextAttempt.IsZero()
+	case wakeDoorbellParked:
+		return state.nextParkedOffer, !state.nextParkedOffer.IsZero()
 	case wakeDoorbellRecoveryRequired:
 		return state.nextAttempt,
 			state.recoveryPending && !state.nextAttempt.IsZero()

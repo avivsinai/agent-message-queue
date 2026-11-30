@@ -121,7 +121,7 @@ func TestPiBridgeHoldFollowsNewestAskAndItsUnreadMail(t *testing.T) {
 	claimed := wakePiBridgeAttemptID(ids, claimedAt)
 	h.writeBridgeResult(claimed, true)
 	doorbellDir := filepath.Join(dir, "doorbell")
-	pruneWakePiBridgeAttempts(doorbellDir, map[string]bool{claimed + ".result.json": true}, nil, h.now)
+	pruneWakePiBridgeAttempts(doorbellDir, map[string]bool{claimed + ".result.json": true}, nil, nil, h.now)
 	if _, err := os.Stat(filepath.Join(doorbellDir, claimed+".json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("accounted claim was not retired: %v", err)
 	}

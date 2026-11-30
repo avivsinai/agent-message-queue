@@ -58,7 +58,10 @@ an `injected` wake cannot be silently reused or retired as a `drained` wake.
 Wake treats a terminal notification as an attempt, not delivery, and retries
 on a capped backoff. Input-injecting attempts for an unchanged cohort stop
 after four attempts; the cohort then parks until inbox progress or an eligible
-new message. On a pi-family seat using the terminal path (no bridge loaded, or
+new message. A parked cohort is offered again every 15 minutes to a live pi
+bridge, which queues at most one doorbell; typed, external-injector, and
+Claude-native delivery paths keep their caps and are not offered that retry.
+On a pi-family seat using the terminal path (no bridge loaded, or
 the pi process has exited and been replaced by a shell), a possibly-submitted
 write (text plus Enter) runs **once** per unchanged cohort and is not repeated
 while a turn may hold it: the cohort parks with attention notices and re-arms

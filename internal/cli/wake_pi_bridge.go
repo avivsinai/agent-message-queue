@@ -894,7 +894,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 	case piBridgeActionSupersedeClaim:
 		// R11: retire the obsolete generation's attempt and ask the verified
 		// live replacement generation at once.
-		removeWakePiBridgeGroup(doorbellDir, facts.CohortAsk.AttemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed)
+		removeWakePiBridgeGroup(doorbellDir, facts.CohortAsk.AttemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, cfg.piBridgeParkedAttempts)
 		return cfg.publishPiBridgeAsk(dir, doorbellDir, ids, facts, dec.action, now)
 	case piBridgeActionRetireLostClaim:
 		attemptID := facts.CohortAsk.AttemptID
@@ -902,7 +902,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		// the ask file on disk so inspectWakeHolds retains the process identity
 		// (R10); otherwise retire the dead claim group.
 		if facts.Liveness.State != piBridgeLivenessAbsent || facts.ProcessStatus != piBridgeProcessAlive {
-			removeWakePiBridgeGroup(doorbellDir, attemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed)
+			removeWakePiBridgeGroup(doorbellDir, attemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, cfg.piBridgeParkedAttempts)
 		}
 		if facts.ProcessStatus == piBridgeProcessAlive {
 			return wakePiBridgeDoorbellResult{
@@ -934,8 +934,13 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string, facts piBridgeFacts, action piBridgeAction, now time.Time) wakePiBridgeDoorbellResult {
 	askOpen := wakePiBridgeDoorbellResult{outcome: wakePiBridgeAskOpen}
 	live := facts.Liveness
-	pruneWakePiBridgeAttempts(doorbellDir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, now)
+	pruneWakePiBridgeAttempts(doorbellDir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, cfg.piBridgeParkedAttempts, now)
 	attemptID := wakePiBridgeAttemptID(ids, now)
+	if cfg.piBridgeParkedAttempts == nil {
+		cfg.piBridgeParkedAttempts = map[string]bool{}
+	}
+	parkedOffer := cfg.doorbell.phase == wakeDoorbellParked &&
+		len(cfg.doorbell.cohort) > 0
 	// Attribution is established before the ask is observable: a claim and
 	// its result must never exist without their message ids, so the cohort
 	// record lands first and a failed write publishes nothing.
@@ -973,6 +978,11 @@ func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string,
 		// raced peer took the id; nothing is proven, so nothing is typed.
 		return askOpen
 	}
+	if parkedOffer {
+		cfg.piBridgeParkedAttempts[attemptID] = true
+	} else {
+		delete(cfg.piBridgeParkedAttempts, attemptID)
+	}
 	if !facts.OwnerBound && action != piBridgeActionRetryBusy {
 		_ = writeWakeDiagnostic(cfg, "amq wake: asked the Pi bridge serving this mailbox (branch=bridge_by_mailbox)\n")
 	}
@@ -982,7 +992,7 @@ func (cfg *wakeConfig) publishPiBridgeAsk(dir, doorbellDir string, ids []string,
 // removeWakePiBridgeGroup retires an attempt whose request can no longer
 // produce evidence. Removal starts with the request and reports whether
 // it is gone. Only then can the decision and tracking data be forgotten.
-func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]bool) bool {
+func removeWakePiBridgeGroup(dir, attemptID string, seen, processed, parked map[string]bool) bool {
 	if err := os.Remove(filepath.Join(dir, attemptID+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
@@ -995,6 +1005,7 @@ func removeWakePiBridgeGroup(dir, attemptID string, seen, processed map[string]b
 	if processed != nil {
 		delete(processed, attemptID)
 	}
+	delete(parked, attemptID)
 	return true
 }
 
@@ -1095,13 +1106,16 @@ func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[strin
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for
-// one presented bridge attempt, exactly once: the same ladder and caps
-// that pace a typed attempt pace the next independent reminder, so an
-// accepted turn that leaves the mail unread is re-asked on the ladder and
-// stops at the unchanged-cohort budget.
-func (cfg *wakeConfig) piBridgeAttemptAccounting(now time.Time) {
+// one presented bridge attempt. A parked offer belongs to its published
+// cohort, so a late claim cannot consume a revived cohort's ordinary budget.
+func (cfg *wakeConfig) piBridgeAttemptAccounting(now time.Time, attemptID string) {
 	if len(cfg.doorbell.cohort) > 0 {
-		cfg.doorbell.recordAttempt(now)
+		switch {
+		case !cfg.piBridgeParkedAttempts[attemptID]:
+			cfg.doorbell.recordAttempt(now)
+		case cfg.doorbell.phase == wakeDoorbellParked:
+			cfg.doorbell.recordParkedOffer(now)
+		}
 	}
 	persistWakeDoorbellStatusBestEffort(cfg)
 }
@@ -1157,7 +1171,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 			// fast claim and result are counted in the ledger but never in
 			// the wake scheduler, and every decision recheck publishes
 			// another ask.
-			cfg.piBridgeAttemptAccounting(cfg.wakeDoorbellNow())
+			cfg.piBridgeAttemptAccounting(cfg.wakeDoorbellNow(), id)
 		}
 	}
 	// Then the results, each validated against the claim it answers and
@@ -1225,7 +1239,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 	}
 	now := cfg.wakeDoorbellNow()
 	keepLiveAsk := cfg.piBridgeInspectLiveness(now).State == piBridgeLivenessAbsent
-	pruneWakePiBridgeAttemptsWithKeep(dir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, keepLiveAsk, now)
+	pruneWakePiBridgeAttemptsWithKeep(dir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, keepLiveAsk, cfg.piBridgeParkedAttempts, now)
 }
 
 // wakePiBridgeCohort is the claim-time association between a doorbell
@@ -1260,11 +1274,11 @@ func readWakePiBridgeCohort(dir string, attemptID string) ([]string, error) {
 // also retires once a newer ask for the same bridge identity exists. An undecided
 // request and an unreadable decision stay: the ask still owes them a wake
 // action, and the retention cap never evicts an outstanding group.
-func pruneWakePiBridgeAttempts(dir string, seen map[string]bool, processed map[string]bool, now time.Time) {
-	pruneWakePiBridgeAttemptsWithKeep(dir, seen, processed, false, now)
+func pruneWakePiBridgeAttempts(dir string, seen map[string]bool, processed, parked map[string]bool, now time.Time) {
+	pruneWakePiBridgeAttemptsWithKeep(dir, seen, processed, false, parked, now)
 }
 
-func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, processed map[string]bool, keepNewestLiveProcess bool, now time.Time) {
+func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, processed map[string]bool, keepNewestLiveProcess bool, parked map[string]bool, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -1342,7 +1356,7 @@ func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, process
 				continue
 			}
 			deadline, err := time.Parse(time.RFC3339Nano, req.Deadline)
-			if err != nil || now.UnixMilli() <= deadline.UnixMilli() || !removeWakePiBridgeGroup(dir, id, seen, processed) {
+			if err != nil || now.UnixMilli() <= deadline.UnixMilli() || !removeWakePiBridgeGroup(dir, id, seen, processed, parked) {
 				groups[id].finished = false
 				groups[successor].finished = false
 				continue
@@ -1413,6 +1427,7 @@ func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, process
 		if seen != nil {
 			delete(seen, g.id+".result.json")
 		}
+		delete(parked, g.id)
 	}
 }
 
@@ -1491,7 +1506,7 @@ func (cfg *wakeConfig) recordPiBridgePresented(now time.Time, currentPending map
 	if cfg.recordPiBridgePresentedRow(
 		filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "doorbell"), attemptID, ids,
 	) {
-		cfg.piBridgeAttemptAccounting(now)
+		cfg.piBridgeAttemptAccounting(now, attemptID)
 	}
 }
 
