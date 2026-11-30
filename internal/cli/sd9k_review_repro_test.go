@@ -29,8 +29,19 @@ func TestReviewParkedOffersPreserveAdditionAfterUrgent(t *testing.T) {
 	current["urgent"] = wakeDoorbellTestFiles(t, "urgent")["urgent"]
 	state.reviveParkedCohortForUrgent(current)
 	state.recordAttempt(now)
+	if deadline := state.nextParkedOffer; !deadline.IsZero() {
+		t.Fatalf("revival retained parked offer deadline %v", deadline)
+	}
+	if state.phase != wakeDoorbellRetrying {
+		t.Fatalf("urgent record should rearm the one allowed retry, got phase %v", state.phase)
+	}
+	nextPark := state.plan(now.Add(wakeDoorbellRetryMax), current)
+	if !nextPark.attempt || nextPark.nonStackingOnly {
+		t.Fatalf("urgent record must arm one ordinary reminder first: %+v", nextPark)
+	}
+	state.recordAttempt(now.Add(wakeDoorbellRetryMax))
 	if state.phase != wakeDoorbellParked {
-		t.Fatalf("urgent attempt should repark the cohort, got phase %v", state.phase)
+		t.Fatalf("urgent attempt should repark its cohort, got %v", state.phase)
 	}
 	current["normal"] = wakeDoorbellTestFiles(t, "normal")["normal"]
 	next := state.plan(now.Add(wakeDoorbellRetryMax+time.Second), current)
