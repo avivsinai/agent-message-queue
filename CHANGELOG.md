@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.189.0](https://github.com/avivsinai/agent-message-queue/compare/v0.188.0...v0.189.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **wake:** a model outage no longer parks every doorbell ([#1772](https://github.com/avivsinai/agent-message-queue/issues/1772)) ([032681f](https://github.com/avivsinai/agent-message-queue/commit/032681f566aabc7fa00cfee635b395bc35e84196))
+
 ## [0.188.0](https://github.com/avivsinai/agent-message-queue/compare/v0.187.0...v0.188.0) (2026-11-30)
 
 
