@@ -308,7 +308,12 @@ func TestLateParkedOfferClaimPreservesRevivedCohort(t *testing.T) {
 		state.recordAttempt(h.now)
 	}
 	h.advance(wakeDoorbellAttentionRetryMax)
-	h.deliver()
+	stderr := captureWakeStderr(t, func() {
+		h.deliver()
+	})
+	if !strings.Contains(stderr, "amq wake: reminders for this unread mail stopped; offered the doorbell to the Pi bridge again (offer 1)") {
+		t.Fatalf("the parked offer was not visible in the wake log: %q", stderr)
+	}
 	if requests := h.publishedRequests(); len(requests) != 1 {
 		t.Fatalf("parked cohort did not publish its open offer: %v", requests)
 	}
