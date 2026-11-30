@@ -282,7 +282,7 @@
 
   var timeNode = document.querySelector(".mast-gen time");
   var ageNode = document.getElementById("page-age");
-  var generated = timeNode ? Date.parse(timeNode.dateTime) : NaN;
+  var generated = timeNode ? Date.parse(timeNode.dataset.confirmed || timeNode.dateTime) : NaN;
   var staleNode = document.querySelector(".snapshot-stale");
   var freshnessNode = document.getElementById("freshness-window");
   // No bound from the server means no client timer: the page must not guess one.
@@ -430,8 +430,8 @@
     // banner still describe the shown cards until Update replaces them.
     if (model.dir) { snapshot.dir = model.dir; }
     if (model.generation) { snapshot.generation = model.generation; }
-    if (model.confirmed_at) { snapshot.confirmed_at = model.confirmed_at; }
-  }
+    if (model.confirmed_at || snapshot.confirmed_at) { snapshot.confirmed_at = model.confirmed_at || null; }
+      }
   var state = document.getElementById("live-state");
   var refresh = document.getElementById("refresh");
   var pending = false;
