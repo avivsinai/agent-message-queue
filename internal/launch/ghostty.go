@@ -134,7 +134,12 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, b.reconcileCreateFailure(before, "", false, err)
 	}
 	terminalIDs := []string{firstTerminal}
+	mainPlan := mainSplitPlan(len(req.Plan.Agents))
 	for i, agent := range req.Plan.Agents[1:] {
+		parent, direction := len(terminalIDs)-1, paneSplitDirection(preview.Effective.Layout)
+		if preview.Effective.Layout == PlacementLayoutMain {
+			parent, direction = mainPlan[i].Parent, mainPlan[i].Direction
+		}
 		if err := b.staggerPlacement(preview, i+1); err != nil {
 			return CreateResult{}, err
 		}
@@ -145,7 +150,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, fmt.Errorf("snapshot ghostty windows before split: %w", snapErr))
 		}
 		splitCtx, splitCancel := b.createCallContext()
-		splitRaw, splitErr := b.run(splitCtx, "split", terminalIDs[len(terminalIDs)-1], req.ProjectRoot, paneSplitDirection(preview.Effective.Layout))
+		splitRaw, splitErr := b.run(splitCtx, "split", terminalIDs[parent], req.ProjectRoot, direction)
 		splitCancel()
 		if splitErr != nil {
 			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, false, fmt.Errorf("create ghostty split for %s: %w", agent.Handle, splitErr))
@@ -157,6 +162,9 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		terminalIDs = append(terminalIDs, terminalID)
 	}
 	if err := b.waitHealthy(context.Background(), terminalIDs); err != nil {
+		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
+	}
+	if err := b.layoutCreatedTerminals(preview.Effective, terminalIDs); err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
 	}
 	for i, agent := range req.Plan.Agents {
@@ -195,6 +203,22 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	}
 	b.rememberGeneration(nonce, windowID)
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
+}
+
+func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) error {
+	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
+		return nil
+	}
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("ghostty main layout requires macOS")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+	defer cancel()
+	call := append([]string{"main-layout"}, ids...)
+	if _, err := b.run(ctx, call...); err != nil {
+		return fmt.Errorf("realize owned ghostty main layout: %w", err)
+	}
+	return nil
 }
 
 func (b *GhosttyBackend) reconcileCreateFailure(before []string, knownWindowID string, inputSent bool, cause error) error {
@@ -524,6 +548,30 @@ on run argv
 		set win to new window with configuration cfg
 		set term to terminal 1 of selected tab of win
 		return (id of win) & "|" & (id of selected tab of win) & "|" & (id of term)
+	end tell
+end run
+`, nil
+	case "main-layout":
+		return `
+on run argv
+	tell application "Ghostty"
+		repeat with rawID in argv
+			set matches to terminals whose id is rawID
+			if (count of matches) is not 1 then error "ghostty terminal not unique"
+		end repeat
+		set matches to terminals whose id is (item 1 of argv)
+		perform action "equalize_splits" on (item 1 of matches)
+		return "ok"
+	end tell
+end run
+`, nil
+	case "terminal-tty":
+		return `
+on run argv
+	tell application "Ghostty"
+		set matches to terminals whose id is (item 1 of argv)
+		if (count of matches) is not 1 then error "ghostty terminal not unique"
+		return tty of item 1 of matches
 	end tell
 end run
 `, nil

@@ -15,8 +15,10 @@ const (
 	PlacementLayoutColumns = "columns"
 	PlacementLayoutRows    = "rows"
 	PlacementLayoutTiled   = "tiled"
+	PlacementLayoutMain    = "main"
 
 	PlacementUnsupportedReason = "placement_unsupported"
+	PlacementFallbackReason    = "layout_fallback"
 	maxPlacementStaggerMS      = 60_000
 	maxLauncherPaneBytes       = 256
 )
@@ -30,7 +32,8 @@ type Placement struct {
 	LauncherPane string `json:"launcher_pane,omitempty"`
 }
 
-// PlacementPreview is the internal form of public PlacementPreviewV1.
+// PlacementPreview reports what the caller requested and what the backend will
+// create. main may fall back to columns: the effective tuple is authoritative.
 type PlacementPreview struct {
 	Requested  *Placement `json:"requested,omitempty"`
 	Effective  Placement  `json:"effective"`
@@ -39,13 +42,24 @@ type PlacementPreview struct {
 }
 
 func (p Placement) Validate() error {
-	switch p.Target {
-	case PlacementTargetCurrentWindow, PlacementTargetNewWindow, PlacementTargetSession:
+	switch p.Layout {
+	case PlacementLayoutMain:
+		// The main layout lets the planner leave the target empty so the
+		// project declaration can stay backend-neutral; ResolvePlacement
+		// fills the backend's legacy default.
+		if p.Target != "" && p.Target != PlacementTargetCurrentWindow &&
+			p.Target != PlacementTargetNewWindow && p.Target != PlacementTargetSession {
+			return fmt.Errorf("invalid placement target %q", p.Target)
+		}
 	default:
-		return fmt.Errorf("invalid placement target %q", p.Target)
+		switch p.Target {
+		case PlacementTargetCurrentWindow, PlacementTargetNewWindow, PlacementTargetSession:
+		default:
+			return fmt.Errorf("invalid placement target %q", p.Target)
+		}
 	}
 	switch p.Layout {
-	case PlacementLayoutColumns, PlacementLayoutRows, PlacementLayoutTiled:
+	case PlacementLayoutColumns, PlacementLayoutRows, PlacementLayoutTiled, PlacementLayoutMain:
 	default:
 		return fmt.Errorf("invalid placement layout %q", p.Layout)
 	}
@@ -78,9 +92,9 @@ func LegacyPlacement(backend string) Placement {
 	}
 }
 
-// PlacementSupported reports whether the backend can realize the complete
-// requested tuple. The table is the amq-94w safe set; it is not inferred
-// field-by-field.
+// PlacementSupported reports whether the backend can realize a concrete
+// placement. main is not a tuple it can execute directly: ResolvePlacement
+// handles it as the general value below.
 func PlacementSupported(backend string, requested Placement) bool {
 	if err := requested.Validate(); err != nil {
 		return false
@@ -112,7 +126,42 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
 	}
-	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested, Supported: PlacementSupported(backend, *requested)}
+	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested}
+	if requested.Layout == PlacementLayoutMain {
+		// An empty target in the project declaration means "the backend's
+		// legacy placement target" (session for tmux, new_window for Ghostty,
+		// current_window for cmux).
+		if preview.Effective.Target == "" {
+			preview.Effective.Target = LegacyPlacement(backend).Target
+		}
+		// main is the one placement that resolves against the real renderer.
+		// cmux has no main-horizontal equivalent and keeps its usual columns.
+		switch {
+		case backend == LauncherCMux:
+			preview.Effective.Layout = PlacementLayoutColumns
+			preview.ReasonCode = PlacementFallbackReason
+			// The fallback can change the layout only if the effective columns
+			// tuple is realizable on cmux (incompatible targets and a launcher
+			// pane anchor stay refused).
+			preview.Supported = PlacementSupported(LauncherCMux, preview.Effective)
+			if !preview.Supported {
+				preview.ReasonCode = PlacementUnsupportedReason
+			}
+		case backend == LauncherGhostty && preview.Effective.Target == PlacementTargetNewWindow:
+			preview.Supported = true
+		case backend == LauncherTMux && preview.Effective.Target != PlacementTargetCurrentWindow:
+			// The first declared seat can only get the top pane in a window we
+			// create. An existing current_window puts the launcher, not the
+			// first seat, in that top slot by definition; refuse early so
+			// Prepare and Create answer the same way.
+			preview.Supported = true
+		default:
+			preview.Supported = false
+			preview.ReasonCode = PlacementUnsupportedReason
+		}
+		return preview, nil
+	}
+	preview.Supported = PlacementSupported(backend, *requested)
 	if !preview.Supported {
 		preview.ReasonCode = PlacementUnsupportedReason
 	}
@@ -153,13 +202,15 @@ func tmuxSelectLayout(layout string) string {
 		return "even-vertical"
 	case PlacementLayoutTiled:
 		return "tiled"
+	case PlacementLayoutMain:
+		return "main-horizontal"
 	default:
 		return "even-horizontal"
 	}
 }
 
 func tmuxSplitFlag(layout string) string {
-	if layout == PlacementLayoutRows {
+	if layout == PlacementLayoutRows || layout == PlacementLayoutMain {
 		return "-v"
 	}
 	return "-h"
@@ -181,7 +232,10 @@ func resolveCreatePlacement(backend string, req CreateRequest) (PlacementPreview
 	if err != nil {
 		return PlacementPreview{}, err
 	}
-	if req.Placement != nil && !preview.Supported {
+	if req.Placement != nil && !preview.Supported && req.Placement.Layout != PlacementLayoutMain {
+		return preview, placementError(PlacementUnsupportedReason)
+	}
+	if req.Placement != nil && req.Placement.Layout == PlacementLayoutMain && !preview.Supported {
 		return preview, placementError(PlacementUnsupportedReason)
 	}
 	return preview, nil

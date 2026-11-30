@@ -58,7 +58,18 @@ whitespace are different keys. The error carries the containing `Path` and,
 for a duplicate, the `Key`.
 
 The decoder accepts only the underscore placement target enum and the
-`columns|rows|tiled` layout enum. Clients translate their own placement
+`columns|rows|tiled|main` layout enum. `main` is available in the project
+declaration as `layout.type` and from the public placement enum. The first
+declared seat gets a pane across the full window width on top; the other seats
+sit below in declaration order, left to right. On Ghostty the followers form
+a grid of at most two lower rows; after an `equalize_splits` action the lead's
+height equals the height of one split-tree branch, so a single lower row leaves
+the lead at half the window and a two-row lower grid leaves the lead at one
+third. On tmux the followers form a single flat lower row with the lead set to
+exactly half the window through `main-pane-height 50%` and `main-horizontal`.
+cmux does not support it and uses its default columns layout with
+`layout_fallback` and one printed warning; the effective placement stays in
+the subject digest and the binding. Clients translate their own placement
 vocabulary before they prepare a request, for example `current-window` to
 `current_window`, `vertical` to `columns`, and `horizontal` to `rows`. These
 are client mappings, not decoder aliases.

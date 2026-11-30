@@ -196,7 +196,7 @@
       "required": ["target", "layout"],
       "properties": {
         "target": {"enum": ["current_window", "new_window", "session"]},
-        "layout": {"enum": ["columns", "rows", "tiled"]},
+        "layout": {"enum": ["columns", "rows", "tiled", "main"]},
         "stagger_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
         "launcher_pane": {"type": "string", "minLength": 1, "maxLength": 256}
       }

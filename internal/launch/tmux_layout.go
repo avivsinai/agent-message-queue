@@ -237,6 +237,9 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		if err := b.applyMainLayout(ctx, windowID, req.Placement.Layout); err != nil {
+			return CreateResult{}, err
+		}
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
 	}
 	if _, err := b.run(ctx, b.args("select-layout", "-t", windowID, tmuxSelectLayout(req.Placement.Layout))...); err != nil {
@@ -289,6 +292,9 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		if err := b.applyMainLayout(ctx, windowID, req.Placement.Layout); err != nil {
+			return CreateResult{}, err
+		}
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
 	}
 	if _, err := b.run(ctx, b.args("select-layout", "-t", windowID, tmuxSelectLayout(req.Placement.Layout))...); err != nil {
@@ -326,6 +332,9 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 			return CreateResult{}, err
 		}
+		if err := b.applyMainLayout(ctx, launcher, req.Placement.Layout); err != nil {
+			return CreateResult{}, err
+		}
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
 	}
 	if _, err := b.run(ctx, b.args("select-layout", "-t", paneID, tmuxSelectLayout(req.Placement.Layout))...); err != nil {
@@ -336,6 +345,19 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 		return CreateResult{}, fmt.Errorf("create moved or destroyed launcher pane %s", launcher)
 	}
 	return b.createdBinding(detect, req.Plan.Agents[0].LaunchNonce, panes, preview)
+}
+
+func (b *TmuxBackend) applyMainLayout(ctx context.Context, target, layout string) error {
+	if layout != PlacementLayoutMain {
+		return nil
+	}
+	if _, err := b.run(ctx, b.args("set-window-option", "-t", target, "main-pane-height", "50%")...); err != nil {
+		return fmt.Errorf("tmux main pane height: %w", err)
+	}
+	if _, err := b.run(ctx, b.args("select-layout", "-t", target, tmuxSelectLayout(layout))...); err != nil {
+		return fmt.Errorf("tmux main layout: %w", err)
+	}
+	return nil
 }
 
 func (b *TmuxBackend) createdBinding(detect DetectResult, nonce string, resources []ResourceIdentity, preview PlacementPreview) (CreateResult, error) {

@@ -127,6 +127,7 @@ type ReconcileResult struct {
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
 	Plan           *Plan                  `json:"plan"`
+	Placement      PlacementPreview       `json:"placement"`
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
 	Seats          []SeatDisposition      `json:"-"`
@@ -557,8 +558,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	if create.Outcome == OutcomeCreated {
 		if journalActive && journal.Phase == JournalCreated {
 			candidate = journal.Binding
+			result.Placement = journal.Binding.Placement
 		} else {
 			candidate, err = finalizeCreatedState(request.Root, create, backendName, detect, nonce, request.CallerContext, planned, &result, joinBinding)
+			result.Placement = create.Binding.Placement
 			if err != nil {
 				return result, err
 			}
