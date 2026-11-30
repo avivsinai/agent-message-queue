@@ -3,26 +3,34 @@ package agyidentity
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"unicode"
 )
 
 // readProviderStderr retains one first non-empty diagnostic line only and
-// bounds retained and read bytes. All further stderr is discarded locally;
+// bounds retained bytes. All further stderr is discarded locally;
 // nothing is logged or persisted. The single reader ends at the pipe's EOF.
 func readProviderStderr(reader io.Reader) string {
 	buf := bufio.NewReaderSize(reader, 4096)
 	var line strings.Builder
+	var text string
+	// ReadRune avoids rune-split accounting. The descriptor drains through
+	// EOF even after its first diagnostic is completed; only text is bounded.
 	for {
 		r, _, err := buf.ReadRune()
 		if err != nil {
-			return strings.TrimSpace(line.String())
+			if text == "" {
+				text = strings.TrimSpace(line.String())
+			}
+			return text
+		}
+		if text != "" {
+			continue
 		}
 		if r == '\n' || r == '\r' {
-			if text := strings.TrimSpace(line.String()); text != "" {
-				return text
-			}
+			text = strings.TrimSpace(line.String())
 			line.Reset()
 			continue
 		}
@@ -32,10 +40,9 @@ func readProviderStderr(reader io.Reader) string {
 		if strings.TrimSpace(line.String()) == "" && unicode.IsSpace(r) {
 			continue // Leading space cannot consume the printable diagnostic budget.
 		}
-		if line.Len()+len(string(r)) > 200 {
-			return strings.TrimSpace(line.String())
+		if line.Len()+len(string(r)) <= 200 {
+			line.WriteRune(r)
 		}
-		line.WriteRune(r)
 	}
 }
 
@@ -56,4 +63,14 @@ func providerStderrLine(err error) string {
 		return diagnostic.line
 	}
 	return ""
+}
+
+// WriteProviderStderrForPane emits an ephemeral operator hint. The line is
+// never part of the error itself, and no empty hint produces output.
+func WriteProviderStderrForPane(w io.Writer, err error) error {
+	if line := providerStderrLine(err); line != "" {
+		_, writeErr := fmt.Fprintf(w, "Google CLI said: %s\n", line)
+		return writeErr
+	}
+	return nil
 }

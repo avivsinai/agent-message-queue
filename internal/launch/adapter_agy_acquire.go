@@ -15,7 +15,7 @@ func acquireAgyConversation(ticket ExecutionTicket) (CaptureEvidence, error) {
 	event, err := agyidentity.Acquire(ctx, ticket.ProviderExecutable, ticket.Cwd)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return CaptureEvidence{}, agyidentity.AcquisitionDeadlineError(AgyInitEvidenceTimeout, err)
+			return CaptureEvidence{}, agyidentity.AcquisitionDeadlineError(AgyInitEvidenceTimeout, agyidentity.WaitingForConversation(err))
 		}
 		return CaptureEvidence{}, err
 	}

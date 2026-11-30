@@ -3,6 +3,7 @@
 package agyidentity
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -25,12 +26,16 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Acquire error = %v", err)
 	}
-	err = AcquisitionDeadlineError(15*time.Second, err)
+	err = AcquisitionDeadlineError(15*time.Second, WaitingForConversation(err))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("refusal lost its deadline error chain")
 	}
-	if err.Error() != "Google CLI did not report its conversation within 15s; it said: Authentication required" {
+	if err.Error() != "Google CLI did not report its conversation within 15s" {
 		t.Fatalf("acquisition deadline gives no actionable handshake explanation: %v", err)
+	}
+	var pane bytes.Buffer
+	if writeErr := WriteProviderStderrForPane(&pane, err); writeErr != nil || pane.String() != "Google CLI said: Authentication required\n" {
+		t.Fatalf("pane diagnostic = %q, %v", pane.String(), writeErr)
 	}
 	// Peer review of exact head 794f7a3f reproduced leading-space loss and
 	// the multibyte limit boundary with these two direct reader inputs.
@@ -41,6 +46,19 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 		if got := readProviderStderr(strings.NewReader(input)); got != want {
 			t.Errorf("bounded first diagnostic = %q, want %q", got, want)
 		}
+	}
+
+	// Codex's gate reproduction at 6f3049ec: a completed first diagnostic
+	// must not stop stderr draining before provider init.
+	exe := acquireTestFixture(t, `printf '%s\n' 'Startup notice' >&2
+/usr/bin/head -c 524288 /dev/zero >&2
+printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
+exec /bin/sleep 30`)
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel2()
+	result, initErr := Acquire(ctx2, exe, t.TempDir())
+	if initErr != nil || result.ConversationID != "034db48d-88f0-42cb-9a5d-23224a12bb3b" {
+		t.Fatalf("stderr backpressure blocked init: %#v, %v", result, initErr)
 	}
 
 }

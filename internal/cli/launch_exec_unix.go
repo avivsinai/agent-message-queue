@@ -10,6 +10,7 @@ import (
 	"os"
 	"syscall"
 
+	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -73,6 +74,7 @@ func runLaunchExec(args []string) error {
 	}
 	prepared, err := launch.PrepareExecution(root, *handleFlag, *nonceFlag, envelope)
 	if err != nil {
+		_ = agyidentity.WriteProviderStderrForPane(os.Stderr, err)
 		return ActionRequiredError("refusing managed launch execution: %v", err)
 	}
 	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)

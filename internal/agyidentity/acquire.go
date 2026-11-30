@@ -18,6 +18,10 @@ var StopDelay = 5 * time.Second
 // provider identity. An os.Pipe, rather than StdoutPipe, allows Wait to run
 // without closing buffered output before the stream decoder observes it.
 func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
+	return acquire(ctx, executable, cwd)
+}
+
+func acquire(ctx context.Context, executable, cwd string) (event Event, returnErr error) {
 	if err := validateAcquirePlatform(); err != nil {
 		return Event{}, err
 	}
@@ -50,6 +54,11 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	_ = stderrWriter.Close()
 	stderrDone := make(chan string, 1)
 	go func() { stderrDone <- readProviderStderr(stderr) }()
+	defer func() {
+		if returnErr != nil {
+			returnErr = errors.Join(returnErr, providerStderrError(<-stderrDone))
+		}
+	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
 	defer stopScanner()
 	stream := Read(streamCtx, stdout, false, nil)
@@ -93,7 +102,14 @@ func Acquire(ctx context.Context, executable, cwd string) (Event, error) {
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Event{}, errors.Join(ctxErr, stopErr, wait.err, inspectErr, providerStderrError(<-stderrDone))
+		var cleanupErr error
+		if stopErr != nil {
+			cleanupErr = acquisitionCleanupError{error: stopErr}
+		}
+		if inspectErr != nil {
+			cleanupErr = errors.Join(cleanupErr, acquisitionCleanupError{error: inspectErr})
+		}
+		return Event{}, errors.Join(ctxErr, cleanupErr, wait.err, inspectErr, stopErr)
 	}
 	if stopErr != nil || inspectErr != nil {
 		return Event{}, errors.Join(stopErr, inspectErr)

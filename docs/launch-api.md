@@ -184,10 +184,11 @@ permission dialogs. For a fresh seat, the launch wrapper performs one bounded
 headless start in the same cwd, saves its `init` provider conversation event,
 stops the probe, and starts that exact saved `--conversation` interactively.
 No prompt, model content, credential, or shell environment enters evidence.
-The seat inherits the environment of the shell that runs `amq launch`; if a
-Google CLI needs sign-in variables and cannot report its conversation within
-15 seconds, it refuses with `Google CLI did not report its conversation within
-15s; it said: <first diagnostic line>`.
+The seat inherits the environment of the shell that runs `amq launch`.
+A fresh seat that cannot report its conversation within 15 seconds refuses with
+`Google CLI did not report its conversation within 15s`. On failed acquisition
+only, its terminal separately shows `Google CLI said: <first diagnostic line>`;
+provider output never enters the returned error, ticket evidence or stored logs.
 Declared conversation, resume/continue, print, input/output-format and
 permission-protocol flags are refused; allowed `--model`, `--mode`, and
 `--effort` remain passthrough declarations. A version older than 1.5.20 or
