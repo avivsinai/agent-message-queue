@@ -198,13 +198,18 @@ With no dead pane or pending attempt, explicit `amq launch` focuses the layout
 as usual. Otherwise it recovers retained dead seats one at a time, in declaration
 order. Each attempt rechecks the layout, saved ID, former process and wake.
 Other proven-dead seats wait in their original panes. Launch stops on the first
-refusal and reports completed recoveries and seats still awaiting an attempt. Pi supplies its running ID
-through the Pi bridge. Claude Code supplies it through its process session
-record. Each live neighbor must still own its pane, conversation and wake.
-Only the replacement reports its running session ID. The attempt records each
-neighbor’s exec, saved conversation, generation and wake for comparison on retry.
-An unconfirmed wake, a live shell, or a replacement adapter without running-session evidence
-returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
+refusal and reports completed recoveries and seats still awaiting an attempt.
+Only Pi and Claude Code seats recover in place: Pi supplies its running ID
+through the Pi bridge, and Claude Code supplies it through its process session
+record. Any other exited adapter refuses recovery before respawn with
+`runtime conversation evidence unavailable for <adapter>` (reported as
+`seat <handle>: runtime conversation evidence unavailable for <adapter>`) and
+exit 6; live seats of other adapters still qualify as neighbors while a Pi or
+Claude Code seat recovers. Each live neighbor must still own its pane,
+conversation and wake. Only the replacement reports its running session ID. The
+attempt records each neighbor’s exec, saved conversation, generation and wake
+for comparison on retry. An unconfirmed wake, a live shell, or a replacement
+adapter without running-session evidence returns exit 6. Use `amq wake check --me HANDLE` to inspect a wake that survived
 its seat. Linux requires a live wake in the exec’s process tree or, for a dead
 seat, an absent wake lock. Linux locks omit the PID namespace, and process
 ancestry is unavailable after exit. Darwin has one PID space and also accepts a
