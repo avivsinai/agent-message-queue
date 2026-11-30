@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.185.0](https://github.com/avivsinai/agent-message-queue/compare/v0.184.0...v0.185.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **board:** show seats of a queue with no sessions on the Floor ([77861b4](https://github.com/avivsinai/agent-message-queue/commit/77861b486e99826421c5289a0bbfeca8532edda8))
+* **board:** show seats of a queue with no sessions on the Floor ([#1752](https://github.com/avivsinai/agent-message-queue/issues/1752)) ([77861b4](https://github.com/avivsinai/agent-message-queue/commit/77861b486e99826421c5289a0bbfeca8532edda8))
+
+
+### Performance Improvements
+
+* **board:** the watch reads the sources when something changes, not every minute ([#1753](https://github.com/avivsinai/agent-message-queue/issues/1753)) ([c3e4f6b](https://github.com/avivsinai/agent-message-queue/commit/c3e4f6b4c407bdc8c5ab754b3e7b7dfc76097966))
+
 ## [0.184.0](https://github.com/avivsinai/agent-message-queue/compare/v0.183.0...v0.184.0) (2026-11-30)
 
 
