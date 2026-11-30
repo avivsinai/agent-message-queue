@@ -1,90 +1,79 @@
 package dirwatch
 
 import (
+	"errors"
 	"fmt"
-	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-type directoryFD struct {
-	path string
-	fd   int
+const directoryOpenMode = unix.O_RDONLY
+
+const vnodeLoss = unix.NOTE_DELETE | unix.NOTE_RENAME | unix.NOTE_REVOKE
+
+type nativeWatch struct {
+	queue  int
+	stop   int
+	events [64]unix.Kevent_t
 }
 
-type watcherResources []directoryFD
-
-var watchFlagsUdata uint8
-var watchFlags uint32 = syscall.NOTE_WRITE | syscall.NOTE_DELETE | syscall.NOTE_RENAME | syscall.NOTE_EXTEND | syscall.NOTE_LINK
-
-func open(paths []string) (*Watcher, error) {
-	kq, err := syscall.Kqueue()
+func newNativeWatch(stop int) (*nativeWatch, error) {
+	queue, err := unix.Kqueue()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open directory kqueue: %w", err)
 	}
-	resources := watcherResources{}
-	for _, path := range paths {
-		fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			for _, resource := range resources {
-				_ = syscall.Close(resource.fd)
-			}
-			_ = syscall.Close(kq)
-			return nil, fmt.Errorf("watch %s: %w", path, err)
-		}
-		resources = append(resources, directoryFD{path, fd})
-		change := syscall.Kevent_t{Ident: uint64(fd), Filter: syscall.EVFILT_VNODE, Flags: syscall.EV_ADD | syscall.EV_ENABLE | syscall.EV_CLEAR | syscall.EV_RECEIPT, Fflags: watchFlags, Udata: &watchFlagsUdata}
-		var reply syscall.Kevent_t
-		n, registerErr := syscall.Kevent(kq, []syscall.Kevent_t{change}, []syscall.Kevent_t{reply}, nil)
-		if registerErr != nil || n != 1 || reply.Flags&syscall.EV_ERROR != 0 {
-			for _, resource := range resources {
-				_ = syscall.Close(resource.fd)
-			}
-			_ = syscall.Close(kq)
-			return nil, fmt.Errorf("watch %s: %v (event flags %#x)", path, registerErr, reply.Flags)
-		}
+	unix.CloseOnExec(queue)
+	change := unix.Kevent_t{Ident: uint64(stop), Filter: unix.EVFILT_READ, Flags: unix.EV_ADD}
+	if _, err := unix.Kevent(queue, []unix.Kevent_t{change}, nil, nil); err != nil {
+		return nil, errors.Join(fmt.Errorf("register directory watch stop pipe: %w", err), unix.Close(queue))
 	}
-	w := newWatcher(kq, resources)
-	go w.dispatch(w.native)
-	return w, nil
+	return &nativeWatch{queue: queue, stop: stop}, nil
 }
 
-func (w *Watcher) native() error {
-	defer func() {
-		for _, resource := range w.resources {
-			_ = syscall.Close(resource.fd)
-		}
-		_ = syscall.Close(w.fd)
-	}()
-	events := make([]syscall.Kevent_t, 16)
-	for {
-		n, err := syscall.Kevent(w.fd, nil, events, nil)
-		if err != nil {
-			if err == syscall.EINTR {
-				continue
-			}
-			select {
-			case <-w.closed:
-				return nil
-			default:
-			}
-			return fmt.Errorf("directory event: %w", err)
-		}
-		for _, event := range events[:n] {
-			for i, resource := range w.resources {
-				if event.Ident != uint64(resource.fd) {
-					continue
-				}
-				path := resource.path
-				if event.Flags&syscall.EV_EOF != 0 || event.Fflags&syscall.NOTE_DELETE != 0 || event.Flags&syscall.EV_ERROR != 0 {
-					_ = syscall.Close(resource.fd)
-					w.resources = append(w.resources[:i], w.resources[i+1:]...)
-					w.report(fmt.Errorf("watch lost: %s", path))
-				} else if event.Fflags&watchFlags != 0 {
-					w.changed(path)
-				}
-				break
-			}
-		}
+// add takes ownership of fd, including if registration fails.
+func (n *nativeWatch) add(fd int) (int, error) {
+	change := unix.Kevent_t{
+		Ident:  uint64(fd),
+		Filter: unix.EVFILT_VNODE,
+		Flags:  unix.EV_ADD | unix.EV_CLEAR,
+		Fflags: unix.NOTE_WRITE | unix.NOTE_EXTEND | unix.NOTE_LINK | vnodeLoss,
 	}
+	if _, err := unix.Kevent(n.queue, []unix.Kevent_t{change}, nil, nil); err != nil {
+		return 0, errors.Join(err, unix.Close(fd))
+	}
+	return fd, nil
 }
 
-func (w *Watcher) stop(int) { _ = syscall.Close(w.fd) }
+func (n *nativeWatch) wait(events map[int]bool, timeout time.Duration) (bool, error) {
+	wait := unix.NsecToTimespec(max(0, timeout).Nanoseconds())
+	count, err := unix.Kevent(n.queue, nil, n.events[:], &wait)
+	if errors.Is(err, unix.EINTR) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read directory kqueue: %w", err)
+	}
+	stopped := false
+	for _, event := range n.events[:count] {
+		key := int(event.Ident)
+		if event.Filter == unix.EVFILT_READ && key == n.stop {
+			stopped = true
+		}
+		if event.Filter == unix.EVFILT_VNODE {
+			lost := event.Flags&(unix.EV_EOF|unix.EV_ERROR) != 0 || event.Fflags&vnodeLoss != 0
+			events[key] = events[key] || lost
+		}
+	}
+	return stopped, nil
+}
+
+func (n *nativeWatch) remove(key int) error { return unix.Close(key) }
+
+func (n *nativeWatch) close(dirs map[int][]directory) error {
+	var err error
+	for fd := range dirs {
+		err = errors.Join(err, unix.Close(fd))
+	}
+	return errors.Join(err, unix.Close(n.queue))
+}
