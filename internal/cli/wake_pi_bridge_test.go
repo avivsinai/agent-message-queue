@@ -297,6 +297,53 @@ func (h *wakePiBridgeHarness) fullLineTyped() bool {
 // (absent, wrong surface, no doorbell capability) the terminal path runs and
 // publishes nothing under doorbell/. An owner proof failure while a capable
 // bridge heartbeat is present holds by R2 instead of typing.
+func TestLateParkedOfferClaimPreservesRevivedCohort(t *testing.T) {
+	// Regression from the sd9k Codex gate: claim class follows publication,
+	// not the cohort phase when the late claim arrives.
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.deliverPending()
+	state := &h.cfg.doorbell
+	for range wakeDoorbellInitialAttemptBudget {
+		state.recordAttempt(h.now)
+	}
+	h.advance(wakeDoorbellAttentionRetryMax)
+	h.deliver()
+	if requests := h.publishedRequests(); len(requests) != 1 {
+		t.Fatalf("parked cohort did not publish its open offer: %v", requests)
+	}
+
+	h.advance(time.Millisecond)
+	h.pending["added.md"] = wakeDoorbellTestFiles(t, "added.md")["added.md"]
+	h.cfg.cohortIDs = []string{"m1", "m2"}
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogUnknown, nil }
+	h.deliver()
+	if requests := h.publishedRequests(); state.phase != wakeDoorbellRetrying || len(requests) != 1 {
+		t.Fatalf("addition did not revive under its dialog hold: phase=%v requests=%v", state.phase, requests)
+	}
+
+	h.bridgeDecision = "claimed"
+	h.respond()
+	h.cfg.collectPiBridgeResults()
+	if !strings.Contains(h.ledgerLog(), "presented by the pi bridge") {
+		t.Fatal("the late claim was not collected")
+	}
+	if state.reminderAttempts != 4 || state.parkedOffers != 0 ||
+		state.phase != wakeDoorbellRetrying {
+		t.Fatalf("late parked offer spent the revived cohort's budget: %v", state)
+	}
+	// One ordinary reminder (5s after its first attempt) followed by four
+	// capped-retry attempts leaves an 80s ladder deadline (5+10+20+40). The
+	// revived addition rides that existing deadline; the dialog recheck is 2s.
+	h.advance(80 * time.Second)
+	h.advance(wakeDialogRecheck)
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogClosed, nil }
+	h.deliver()
+	if requests := h.publishedRequests(); len(requests) != 2 {
+		t.Fatalf("revived cohort did not receive its due ask: %v", requests)
+	}
+}
+
 func TestWakePiBridgeNoCapableBridgeTakesTodaysPath(t *testing.T) {
 	for name, setup := range map[string]func(*wakePiBridgeHarness){
 		"absent": func(h *wakePiBridgeHarness) {},
@@ -851,7 +898,7 @@ func TestWakePiBridgePruneKeepsOutstandingGroups(t *testing.T) {
 
 	seen := map[string]bool{"doorbell-claim-done.result.json": true}
 	processed := map[string]bool{"doorbell-withdrawn": true, "doorbell-refused": true, "doorbell-claim-done": true}
-	pruneWakePiBridgeAttempts(dir, seen, processed, time.Now())
+	pruneWakePiBridgeAttempts(dir, seen, processed, nil, time.Now())
 
 	for _, kept := range []string{"doorbell-garbage", "doorbell-undecided", "doorbell-claim-open"} {
 		if _, err := os.Stat(filepath.Join(dir, kept+".json")); err != nil {
@@ -1205,7 +1252,7 @@ func TestWakePiBridgeTurnFileRetirement(t *testing.T) {
 	writeTurn("doorbell-a", "ended", ended)
 	writeTurn("doorbell-b", "running", running)
 	writeTurn("doorbell-c", "running", ended)
-	pruneWakePiBridgeAttempts(dir, nil, nil, time.Now())
+	pruneWakePiBridgeAttempts(dir, nil, nil, nil, time.Now())
 
 	if _, err := os.Stat(filepath.Join(dir, "doorbell-a.turn.json")); !os.IsNotExist(err) {
 		t.Fatal("an ended attestation outlived its group")

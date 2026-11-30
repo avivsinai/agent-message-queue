@@ -261,6 +261,10 @@ func TestWakePassiveAdditionLeavesCohortUnchanged(t *testing.T) {
 			before := h.cfg.doorbell
 			h.deliver("fyi.md", "fyi", format.PriorityNormal, format.NotifyPassive, nil)
 			h.scan(h.cfg)
+			// The parked offer's bounded wake deadline is independent of
+			// passive-mail handling; all pre-existing doorbell state stays put.
+			h.cfg.doorbell.nextParkedOffer = time.Time{}
+			before.nextParkedOffer = time.Time{}
 			if got := h.rings(); got != 0 || !reflect.DeepEqual(h.cfg.doorbell, before) {
 				t.Fatalf("passive addition rang %d times and left state %+v, want %+v", got, h.cfg.doorbell, before)
 			}

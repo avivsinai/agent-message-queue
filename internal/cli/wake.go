@@ -85,6 +85,7 @@ type wakeConfig struct {
 	piBridgeOwnerProof            func(pid int) error                              // proves the bridge pid is the wake owner process; nil = the real proof
 	piBridgeResultsSeen           map[string]bool                                  // doorbell result files the attempt ledger already recorded
 	piBridgeAttemptsProcessed     map[string]bool                                  // doorbell attempts whose decision this wake already acted on
+	piBridgeParkedAttempts        map[string]bool                                  // attempt ids published as non-stacking offers, retained until their groups retire
 	piBridgeCadenceDone           map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
 	piBridgeHold                  wakePiBridgeHoldLog                              // the last logged hold and its unread cohort
 	piBridgeHoldActive            bool                                             // the uncertain bridge owns the held-notice ladder
