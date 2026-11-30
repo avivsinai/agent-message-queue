@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.190.0](https://github.com/avivsinai/agent-message-queue/compare/v0.189.0...v0.190.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **launch:** preserve nonterminal identity acquisition ([f4ba4f9](https://github.com/avivsinai/agent-message-queue/commit/f4ba4f9179415ce6557bb3b2530cb8876e8a5634))
+* **setup:** accept the main layout ([fcc6480](https://github.com/avivsinai/agent-message-queue/commit/fcc648050c7080c3f0ecee5c71ffadd4ae548f56))
+* **wake:** avoid false parked offer ordinals ([1914456](https://github.com/avivsinai/agent-message-queue/commit/1914456f652a92ba22ccbb7c50584391299d288b))
+
+
+### Performance Improvements
+
+* **board:** checkpoint watch usage reads ([b6de0b3](https://github.com/avivsinai/agent-message-queue/commit/b6de0b3c429afd5aeb23481998eedec7ca6aca4a))
+
 ## [0.189.0](https://github.com/avivsinai/agent-message-queue/compare/v0.188.0...v0.189.0) (2026-11-30)
 
 
