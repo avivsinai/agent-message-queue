@@ -1421,6 +1421,11 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	switch inspection.Status {
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
+		if ghostty, ok := backend.(*GhosttyBackend); ok && binding.Backend == selected {
+			if remedy, present := ghostty.missingSeatRemedy(request.Context, binding, request.ProjectRoot, request.Session); present {
+				result.Reason = "inspect_unknown: " + remedy
+			}
+		}
 		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected && tmux.hasRecoveryTarget(request, binding) {
 			recordSeatRefusal(result, errors.New(inspection.Evidence))
 			for pane, handle := range tmuxPersistedPaneHandles(binding) {

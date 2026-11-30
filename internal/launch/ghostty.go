@@ -423,6 +423,60 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	return InspectResult{Status: InspectPresent, Evidence: "ghostty window and terminal inventory match"}, nil
 }
 
+// missingSeatRemedy observes the bound window and reports a recovery remedy
+// only when (a) the window is still present, (b) every present terminal is
+// declared in the binding (no foreign surface in the fleet window), and (c)
+// one or more declared seats have no terminal. Any other mismatch (foreign
+// terminal, ambiguous nonce, missing window) falls through the unchanged
+// inspect_unknown path.
+func (b *GhosttyBackend) missingSeatRemedy(ctx context.Context, binding BindingRecord, project, session string) (string, bool) {
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		return "", false
+	}
+	listed, err := b.listWindowIDs(ctx)
+	if err != nil || !slices.Contains(listed, windowID) {
+		return "", false
+	}
+	live, err := b.windowTerminals(ctx, windowID)
+	if err != nil {
+		return "", false
+	}
+	boundIDs := ghosttyBoundTerminals(binding)
+	bound := make(map[string]string, len(boundIDs))
+	for _, r := range binding.Resources.Resources {
+		if r.Agent == "" {
+			continue
+		}
+		id, parseErr := parseGhosttyTerminalResource(r.OpaqueID)
+		if parseErr != nil {
+			return "", false
+		}
+		bound[id] = r.Agent
+	}
+	missing := make([]string, 0)
+	liveSet := make(map[string]bool, len(live))
+	for _, id := range live {
+		if _, ok := bound[id]; !ok {
+			// Foreign surface present: caller keeps the generic inspect_unknown.
+			return "", false
+		}
+		liveSet[id] = true
+	}
+	for id, agent := range bound {
+		if !liveSet[id] {
+			missing = append(missing, agent)
+		}
+	}
+	if len(missing) == 0 {
+		return "", false
+	}
+	slices.Sort(missing)
+	cmd := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session) + " --launcher ghostty"
+	remedy := "missing seat(s) " + strings.Join(missing, ", ") + " in Ghostty window " + windowID + "; let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
+	return remedy, true
+}
+
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {
 	return checkBindingContext(binding, LauncherGhostty, GhosttyProfile(), b.hostname,
 		func() string { return b.Detect().InstanceIdentity }, "ghostty AppleScript is unreachable")
