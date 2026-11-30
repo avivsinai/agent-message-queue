@@ -194,8 +194,14 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("agent %q: an acp seat runs amq-acp as its wrapper and takes no other", agent.Handle)
 		}
 	}
-	if cfg.Layout.Type != LayoutColumns && cfg.Layout.Type != LayoutMain {
-		return fmt.Errorf("unsupported layout intent %q", cfg.Layout.Type)
+	return ValidateLayoutIntent(cfg.Layout.Type)
+}
+
+// ValidateLayoutIntent rejects a layout outside the committed grammar.
+// It is shared by the committed declaration and the setup command.
+func ValidateLayoutIntent(layout string) error {
+	if layout != LayoutColumns && layout != LayoutMain {
+		return fmt.Errorf("unsupported --layout %q; accepted layouts: %s, %s", layout, LayoutColumns, LayoutMain)
 	}
 	return nil
 }

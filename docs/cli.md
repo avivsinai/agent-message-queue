@@ -200,7 +200,7 @@ Options:
   -launcher-preference string
         Comma-separated launcher preference
   -layout string
-        Advisory layout intent (default "columns")
+        Advisory layout intent (columns or main) (default "columns")
   -no-gitignore
         Do not modify .gitignore
   -preview
