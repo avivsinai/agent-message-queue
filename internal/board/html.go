@@ -479,11 +479,25 @@ func buildPage(m Model, regenerate string) pageData {
 	// under a disclosure on the Floor view instead of their own view.
 	p.Floor.Roster, p.Floor.QuietRoster = p.Roster, p.QuietRoster
 	p.Floor.QuietTitle, p.Floor.RosterNote = p.QuietTitle, p.RosterNote
-	p.Floor.Fleet, p.Floor.Limits = p.Fleet, p.Limits
 	p.Cost = buildCostPage(m.Usage, now)
 	// Limit and fleet disclosures belong under their Cost table, not Floor.
-	p.Cost.Fleet, p.Cost.LimitsNotes = p.Floor.Fleet, p.Floor.Limits
-	p.Floor.Fleet, p.Floor.Limits = "", nil
+	p.Cost.Fleet = p.Fleet
+	// The Limits table holds each account limit once. This disclosure keeps
+	// fleet totals and other-session coverage that the table does not carry.
+	if m.Usage != nil && len(m.Usage.Fleet) > 0 {
+		for _, a := range m.Usage.Accounts {
+			if a.OtherSessions == 0 {
+				continue
+			}
+			text := accountName(a.Key) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, now, false)
+			if a.Detail != "" {
+				text += " · " + a.Detail
+			}
+			p.Cost.OtherSessions = append(p.Cost.OtherSessions, clean(text))
+		}
+	}
+	p.Fleet = ""
+	p.Limits = nil
 	p.Requests = buildRequestsPage(m, now)
 	if m.SuggestionDiagnostic.Status != "" {
 		p.SuggestionDiagnostic = clean(m.SuggestionDiagnostic.Status + ": " + m.SuggestionDiagnostic.Detail)
