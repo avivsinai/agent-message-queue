@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -51,7 +53,7 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	cfg := board.DefaultFileConfig()
 	cfg.SourceGitHub = false
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return cfg, nil }, Now: time.Now, Logf: func(string, ...any) {}}
-	return &syncRun{dir: home, env: env, store: store, loader: loader, memos: map[string]*providerMemo{}, limits: &serveLimits{}, watch: true, held: initial, memo: board.NewRequestMemo(), hasHeld: true}, loader
+	return &syncRun{dir: home, env: env, store: store, loader: loader, memos: map[string]*providerMemo{}, limits: &serveLimits{}, watch: true, held: initial}, loader
 }
 
 func publicationFiles(t *testing.T, store board.Store) map[string]time.Time {
@@ -131,5 +133,45 @@ func TestWatchHeldStateReloadsAnotherWritersGeneration(t *testing.T) {
 	}
 	if len(state.Tasks) != 1 {
 		t.Fatalf("held state did not read the other writer's publication: %d tasks", len(state.Tasks))
+	}
+}
+
+// x36b.19 (live watch profile): an unchanged publication replayed every
+// journal operation on each watch pass, even with verified state in memory.
+func TestWatchRetainedPublicationAvoidsReplay(t *testing.T) {
+	run, _ := watchFixture(t)
+	ctx := t.Context()
+	generation := run.held.Generation + 1
+	type op struct {
+		Path  []string `json:"p"`
+		Value any      `json:"v"`
+	}
+	ops := []op{{Path: []string{"generation"}, Value: generation}}
+	for i := range 512 {
+		ops = append(ops, op{Path: []string{"dismissed", fmt.Sprint(i)}, Value: true})
+	}
+	record, err := json.Marshal(struct {
+		Generation uint64 `json:"generation"`
+		Ops        []op   `json:"ops"`
+	}{generation, ops})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.store.Dir, "journal.jsonl"), append(record, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.loadState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(5, func() {
+		got, err := run.loadState(ctx)
+		if err != nil || got.Generation != generation || len(got.Dismissed) != 512 {
+			t.Fatalf("retained publication = generation %d, %d dismissals, error %v", got.Generation, len(got.Dismissed), err)
+		}
+	})
+	// Leave headroom for bounded file reads and locking. Replaying the
+	// ordinary record would allocate for each of its 512 independent paths.
+	if allocs > 200 {
+		t.Fatalf("unchanged publication allocated %.0f times, want no journal replay", allocs)
 	}
 }

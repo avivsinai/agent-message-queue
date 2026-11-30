@@ -15,12 +15,12 @@ import (
 // safe and count toward capacity; the later commit revalidates every reference.
 // It does not write the evidence of pruned messages, which the commit will
 // not take.
-func (s Store) stageEvidence(ctx context.Context, blobs [][]byte, messages []Message) (map[string]bool, error) {
+func (s Store) stageEvidence(ctx context.Context, blobs [][]byte, messages []Message, held Snapshot) (map[string]bool, error) {
 	if len(blobs) == 0 {
 		return nil, nil
 	}
 	// Validate initialized state before creating even an evidence lock file.
-	state, err := s.ReadContext(ctx)
+	state, err := s.ReadPublication(ctx, held)
 	if err != nil {
 		return nil, err
 	}

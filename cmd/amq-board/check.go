@@ -130,7 +130,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
 		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Projected: func(state board.Snapshot, now time.Time) board.Model {
-			return state.ProjectFreshCached(cfg, now, "notice", run.store.Freshness(), run.memo)
+			return state.ProjectCheck(cfg, now, run.store.Freshness())
 		}}), nil
 	}, log: log}
 }

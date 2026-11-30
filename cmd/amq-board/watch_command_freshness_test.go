@@ -27,7 +27,7 @@ func TestWatchCommandReadsACompletedQuietPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run.held, run.hasHeld = state, true
+	run.held = state
 	later := published.Add(31 * time.Minute)
 	run.env.Now = func() time.Time { return later }
 	run.loader.Now = func() time.Time { return later }

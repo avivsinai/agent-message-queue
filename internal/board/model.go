@@ -332,7 +332,10 @@ func Build(in Input) Model {
 		for _, s := range amqCtx.Sessions {
 			m.Sessions = append(m.Sessions, s.Name)
 		}
-		m.Gates = append(m.Gates, amqCtx.Gates...)
+		for _, gate := range amqCtx.Gates {
+			gate.OldestAgeSeconds = ageFromTime(in.Now, gate.OldestAt, gate.OldestAgeSeconds)
+			m.Gates = append(m.Gates, gate)
+		}
 		m.Conversations = amqCtx.Conversations
 	}
 	if amqStatus != StatusOK && len(roster) == 0 {
@@ -391,7 +394,7 @@ func Build(in Input) Model {
 		m.Columns = append(m.Columns, cv)
 	}
 
-	m.Roster = buildRoster(amqCtx, roster, items, in.Config)
+	m.Roster = buildRoster(amqCtx, roster, items, in.Config, in.Now)
 	m.Next = selectNext(m.Columns)
 	m.SeenTasks = map[string]bool{}
 	buildInbox(&m, nil, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
@@ -635,7 +638,7 @@ func feeds(cols []Column, col Column) bool {
 	return false
 }
 
-func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config) []RosterSession {
+func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config, now time.Time) []RosterSession {
 	out := []RosterSession{}
 	if ctx == nil {
 		return out
@@ -657,6 +660,14 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 		for _, e := range roster {
 			if e.Session != s.Name {
 				continue
+			}
+			e.OldestUnreadAgeSeconds = ageFromTime(now, e.OldestUnreadAt, e.OldestUnreadAgeSeconds)
+			e.OldestEligibleUnreadAgeSeconds = ageFromTime(now, e.OldestEligibleUnreadAt, e.OldestEligibleUnreadAgeSeconds)
+			e.PresenceAgeSeconds = ageFromTime(now, e.PresenceAt, e.PresenceAgeSeconds)
+			if e.Dialog != nil {
+				dialog := *e.Dialog
+				dialog.AgeSeconds = ageFromTime(now, deadlineTime(dialog.OpenedAt), dialog.AgeSeconds)
+				e.Dialog = &dialog
 			}
 			key := [2]string{e.Session, e.Handle}
 			a := RosterAgent{RosterEntry: e, Obligations: owes[key]}

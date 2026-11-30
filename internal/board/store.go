@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -127,7 +129,8 @@ type Snapshot struct {
 	FactsDigest string `json:"facts_digest,omitempty"`
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
-	newBase bool
+	newBase     bool
+	publication publicationIdentity
 }
 
 type Task struct {
@@ -329,76 +332,84 @@ func (s Store) Read() (Snapshot, error) {
 // because a 0.176.0 binary takes writer.lock exclusive for its whole update,
 // which includes the swap this change narrowed to a window inside it.
 func (s Store) ReadContext(ctx context.Context) (Snapshot, error) {
-	var state Snapshot
+	return s.ReadPublication(ctx, Snapshot{})
+}
+
+// ReadPublication returns held when its validated publication is still current.
+// On a miss it fully verifies the new publication.
+func (s Store) ReadPublication(ctx context.Context, held Snapshot) (Snapshot, error) {
 	if err := s.validateIdentity(ctx); err != nil {
-		return state, err
+		return Snapshot{}, err
 	}
 	if err := s.safeDirectory(); err != nil {
-		return state, err
+		return Snapshot{}, err
 	}
-	var doc document
+	var raw rawPublication
+	var content publicationContent
+	var reused bool
 	err := lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		var err error
-		if err = s.validateIdentity(ctx); err != nil {
+		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
-		// readPendingDocument fail-closes on the write-pending marker and
-		// reads the published bytes; parsing happens after the lock below.
-		doc, err = s.readPendingDocument()
-		return err
+		var err error
+		raw, err = s.readPendingPublication()
+		if err != nil {
+			return err
+		}
+		content = raw.content()
+		reused = s.matchesPublication(held, content)
+		return nil
 	})
 	if err != nil {
-		return state, err
+		return Snapshot{}, err
 	}
-	state, err = s.readParsed(ctx, doc)
-	return state, err
+	if reused {
+		return held, nil
+	}
+	doc, err := raw.document(content)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("board snapshot recovery required: %w", err)
+	}
+	if err := s.validatePublicationBase(doc.base); err != nil {
+		return Snapshot{}, err
+	}
+	return s.readParsed(ctx, doc, nil)
 }
 
 // document is the published state as readers reconstruct it: the base
 // snapshot with the journal replayed over it.
 type document struct {
-	data           []byte
-	baseSchema     string
-	baseGeneration uint64
-	baseBytes      int64
-	journalBytes   int64
+	data         []byte
+	base         publicationHeader
+	content      publicationContent
+	baseBytes    int64
+	journalBytes int64
 	// generation is the effective published generation: the last journal
 	// record's, or the base's when the journal is empty or absent.
 	generation uint64
 }
 
-func (s Store) readDocument() (document, error) {
-	base, err := readBounded(filepath.Join(s.Dir, "snapshot.json"), snapshotLimit)
-	if err != nil {
+func (raw rawPublication) document(content publicationContent) (document, error) {
+	var head publicationHeader
+	if err := json.Unmarshal(raw.base, &head); err != nil {
 		return document{}, err
 	}
-	var head struct {
-		Schema     string `json:"schema"`
-		Generation uint64 `json:"generation"`
+	doc := document{
+		data: raw.base, base: head, content: content, generation: head.Generation,
+		baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
 	}
-	if err = json.Unmarshal(base, &head); err != nil {
-		return document{}, err
-	}
-	doc := document{data: base, baseSchema: head.Schema, baseGeneration: head.Generation, baseBytes: int64(len(base)), generation: head.Generation}
-	journal, err := readBounded(filepath.Join(s.Dir, journalName), snapshotLimit)
-	if os.IsNotExist(err) {
+	if raw.journal == nil {
 		return doc, nil
-	} else if err != nil {
-		return document{}, err
 	}
-	doc.journalBytes = int64(len(journal))
 	var records []journalRecord
 	var lastGeneration uint64
-	for rest := journal; len(rest) > 0; {
+	for rest := raw.journal; len(rest) > 0; {
 		i := bytes.IndexByte(rest, '\n')
 		if i < 0 {
 			return document{}, errors.New("board journal ends in a partial record")
 		}
 		var r journalRecord
-		if err = json.Unmarshal(rest[:i], &r); err != nil {
+		if err := json.Unmarshal(rest[:i], &r); err != nil {
 			return document{}, fmt.Errorf("board journal record unreadable: %w", err)
 		}
 		records = append(records, r)
@@ -408,7 +419,8 @@ func (s Store) readDocument() (document, error) {
 	if len(records) > 0 {
 		doc.generation = lastGeneration
 	}
-	if doc.data, err = replayJournal(base, head.Generation, records); err != nil {
+	var err error
+	if doc.data, err = replayJournal(raw.base, head.Generation, records); err != nil {
 		return document{}, err
 	}
 	if len(doc.data) > snapshotLimit {
@@ -420,52 +432,41 @@ func (s Store) readDocument() (document, error) {
 // readUnlocked reads and fully verifies the published state, including the
 // evidence walk. Callers hold the commit or publish lock as appropriate.
 func (s Store) readUnlocked(ctx context.Context) (Snapshot, document, error) {
-	var state Snapshot
+	return s.readForUpdate(ctx, Snapshot{})
+}
+
+func (s Store) readForUpdate(ctx context.Context, held Snapshot) (Snapshot, document, error) {
 	if err := s.safeDirectory(); err != nil {
-		return state, document{}, err
+		return Snapshot{}, document{}, err
 	}
-	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
-		return state, document{}, errors.New("board publication interrupted; recovery required")
-	}
-	doc, err := s.readDocument()
+	doc, err := s.readPendingDocument()
 	if err != nil {
-		return state, document{}, fmt.Errorf("board snapshot recovery required: %w", err)
+		return Snapshot{}, document{}, err
 	}
-	state, err = s.readParsed(ctx, doc)
+	var verified map[string]Message
+	if s.matchesPublication(held, doc.content) {
+		verified = held.Messages
+	}
+	state, err := s.readParsed(ctx, doc, verified)
 	return state, doc, err
 }
 
-// readPendingDocument checks the interrupted-publication marker and reads the
-// published bytes under the caller's publish lock. No parse here: the marker
-// plus one committed pair of files is the whole publication contract.
 func (s Store) readPendingDocument() (document, error) {
-	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
-		return document{}, errors.New("board publication interrupted; recovery required")
+	raw, err := s.readPendingPublication()
+	if err != nil {
+		return document{}, err
 	}
-	doc, err := s.readDocument()
+	doc, err := raw.document(raw.content())
 	if err != nil {
 		return document{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
 	return doc, nil
 }
 
-// samePublishedDocument reports whether current, read at swap time, is still
-// the published document the caller's diff was computed from. Bytes and
-// effective generation both decide: prev.data is the effective published
-// bytes (base replayed through the journal) this writer read, and a same-
-// bytes publication still bumps the generation. An empty prev requires an
-// absent publication.
-func samePublishedDocument(current document, prev document) bool {
-	if prev.data == nil {
-		return current.data == nil && current.generation == 0
-	}
-	return current.data != nil && bytes.Equal(current.data, prev.data) && current.generation == prev.generation
-}
-
 // readParsed decodes and validates the document a reader already holds:
 // schema, migrations, identity, and the snapshot's own maps. It verifies and
 // restores referenced evidence after the caller releases the publish lock.
-func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
+func (s Store) readParsed(ctx context.Context, doc document, verified map[string]Message) (Snapshot, error) {
 	var state Snapshot
 	if err := s.safeDirectory(); err != nil {
 		return state, err
@@ -481,7 +482,7 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 	if state.Schema == v2SnapshotSchema {
 		state.Schema = SnapshotSchema
 	}
-	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || state.Messages == nil || state.Dismissed == nil || state.ActionCancelled == nil || state.Withdrawals == nil || state.Facts == nil {
+	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Generation != doc.generation || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || state.Messages == nil || state.Dismissed == nil || state.ActionCancelled == nil || state.Withdrawals == nil || state.Facts == nil {
 		return state, errors.New("board identity or state invalid; recovery required")
 	}
 	// A reboot can renumber the base root's device; the next publish records
@@ -532,27 +533,28 @@ func (s Store) readParsed(ctx context.Context, doc document) (Snapshot, error) {
 		return state, err
 	}
 	state.hydrateAuthorities()
-	if err := s.verifyMessages(ctx, &state); err != nil {
+	if err := s.verifyMessages(ctx, &state, verified); err != nil {
 		return state, err
 	}
 	if err := state.validateModelBindings(); err != nil {
 		return state, err
 	}
+	state.publication = publicationIdentity{content: doc.content, generation: state.Generation, directory: s.Dir}
 	return state, nil
 }
 
 func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
 	// Same retry contract as CommitState: after an interleaved old-version
 	// writer publishes once, this update replays on the new state.
-	_, err := s.updateState(ctx, change)
+	_, err := s.updateState(ctx, Snapshot{}, change)
 	if errors.Is(err, errPublishedConcurrently) {
-		_, err = s.updateState(ctx, change)
+		_, err = s.updateState(ctx, Snapshot{}, change)
 	}
 	return err
 }
 
 // updateState returns the snapshot it published.
-func (s Store) updateState(ctx context.Context, change func(*Snapshot) error) (published Snapshot, err error) {
+func (s Store) updateState(ctx context.Context, held Snapshot, change func(*Snapshot) error) (published Snapshot, err error) {
 	if ctx.Err() != nil {
 		return published, ctx.Err()
 	}
@@ -566,10 +568,11 @@ func (s Store) updateState(ctx context.Context, change func(*Snapshot) error) (p
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
-		state, doc, err := s.readUnlocked(ctx)
+		state, doc, err := s.readForUpdate(ctx, held)
 		if err != nil {
 			return err
 		}
+		verified := maps.Clone(state.Messages)
 		if err = change(&state); err != nil {
 			return err
 		}
@@ -577,7 +580,7 @@ func (s Store) updateState(ctx context.Context, change func(*Snapshot) error) (p
 			return err
 		}
 		state.hydrateAuthorities()
-		if err = s.verifyMessages(ctx, &state); err != nil {
+		if err = s.verifyMessages(ctx, &state, verified); err != nil {
 			return err
 		}
 		if err = state.validateModelBindings(); err != nil {
@@ -669,7 +672,7 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}
-	compact := prev.data == nil || prev.baseSchema != SnapshotSchema || len(state.RetiredEvidence) > 0 || state.newBase
+	compact := prev.data == nil || prev.base.Schema != SnapshotSchema || len(state.RetiredEvidence) > 0 || state.newBase
 	var record []byte
 	if !compact {
 		ops, err := diffRaw(prev.data, data, nil, nil)
@@ -690,7 +693,7 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 		if gen == 0 {
 			state.RetiredEvidence[hash] = state.Generation
 			changed = true
-		} else if prev.data != nil && gen <= prev.baseGeneration {
+		} else if prev.data != nil && gen <= prev.base.Generation {
 			delete(state.RetiredEvidence, hash)
 			changed = true
 		}
@@ -704,18 +707,21 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 	// The swap runs under the publish lock (writer.lock, EXCLUSIVE): readers
 	// take it SHARED only for this span, so every reader sees one committed
 	// pair of published bytes.
+	var publishedContent publicationContent
 	swapErr := s.withPublishSwap(context.Background(), func() error {
 		// Revalidate before the first durable step: if the published document
 		// moved past prev while this writer held only the commit lock, a swap
 		// now would revert that publication. Fail closed and let the caller
 		// retry from a fresh read. A first publication (empty prev) has
 		// nothing to revert; its directory is create-exclusive to this store.
+		var current rawPublication
 		if prev.data != nil {
-			current, err := s.readPendingDocument()
+			var err error
+			current, err = s.readPendingPublication()
 			if err != nil {
 				return err
 			}
-			if !samePublishedDocument(current, prev) {
+			if current.content() != prev.content {
 				return errPublishedConcurrently
 			}
 		}
@@ -732,14 +738,20 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 			if err := s.keepBackup(); err != nil {
 				return err
 			}
-			if _, err := s.writeFile("snapshot.json", append(data, '\n'), 0o600); err != nil {
+			base := append(data, '\n')
+			if _, err := s.writeFile("snapshot.json", base, 0o600); err != nil {
 				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
 			}
 			if err := os.Remove(filepath.Join(s.Dir, journalName)); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
 			}
-		} else if err := s.appendJournal(record); err != nil {
-			return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+			publishedContent = rawPublication{base: base}.content()
+		} else {
+			if err := s.appendJournal(record); err != nil {
+				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+			}
+			publishedContent = prev.content
+			publishedContent.journal = journalContent(current.journal, record)
 		}
 		if err := fsq.SyncDir(s.Dir); err != nil {
 			return err
@@ -756,6 +768,7 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 	if swapErr != nil {
 		return swapErr
 	}
+	state.publication = publicationIdentity{content: publishedContent, generation: state.Generation, directory: s.Dir}
 	if compact {
 		// Leftover evidence is immutable and safe, so a crash or a failed
 		// sweep only leaks it until the next new base.
@@ -1024,6 +1037,12 @@ func (s Store) Commit(ctx context.Context, a Acquisition) error {
 
 // CommitState publishes an acquisition and returns its committed snapshot.
 func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error) {
+	return s.CommitStateFrom(ctx, a, Snapshot{})
+}
+
+// CommitStateFrom reuses previously verified evidence from the exact held
+// publication. A different committed pair is read in full before updating.
+func (s Store) CommitStateFrom(ctx context.Context, a Acquisition, held Snapshot) (Snapshot, error) {
 	if a.ProjectID == "" {
 		return Snapshot{}, errors.New("acquisition requires the published project identity captured before source reads")
 	}
@@ -1036,9 +1055,9 @@ func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error)
 	// separate update it once had made every commit publish twice. Views
 	// fold it out of the seats on every projection, and the value may change
 	// across restarts of the same store.
-	state, err := s.commit(ctx, a)
+	state, err := s.commit(ctx, a, held)
 	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
-		state, err = s.commit(ctx, a)
+		state, err = s.commit(ctx, a, held)
 	}
 	if errors.Is(err, errPublishedConcurrently) {
 		return Snapshot{}, errors.New("another writer published during this commit; run the command again")
@@ -1046,9 +1065,9 @@ func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error)
 	return state, err
 }
 
-func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
+func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot) (Snapshot, error) {
 	digest := FactsDigestVersion + ":" + DigestFacts(a)
-	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages)
+	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages, held)
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
 		// still past the bound after it is pressure.
@@ -1063,14 +1082,14 @@ func (s Store) commit(ctx context.Context, a Acquisition) (Snapshot, error) {
 			}); err != nil {
 				return Snapshot{}, err
 			}
-			_, stageErr = s.stageEvidence(ctx, a.Evidence, a.Messages)
+			_, stageErr = s.stageEvidence(ctx, a.Evidence, a.Messages, held)
 		}
 	}
 	if stageErr != nil && !errors.Is(stageErr, errEvidenceBound) {
 		return Snapshot{}, stageErr
 	}
 	stopped := false
-	state, err := s.updateState(ctx, func(state *Snapshot) error {
+	state, err := s.updateState(ctx, held, func(state *Snapshot) error {
 		// The observer handle rides this update; see Commit.
 		if a.NotifierHandle != "" {
 			state.NotifierHandle = a.NotifierHandle
@@ -1474,23 +1493,29 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 // WIP counts. Forge items that no task claims as the same work become Flow
 // cards, never tasks.
 func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
-	return projectSnapshot(s, cfg, now, version, Freshness{}, nil)
+	return projectSnapshot(s, cfg, now, version, Freshness{}, nil, false)
 }
 
 // ProjectFresh lets current successful reads age from this watch's last
 // completed pass. Its stamp must name this exact generation. Failed reads
 // remain at their last successful observation.
 func (s Snapshot) ProjectFresh(cfg Config, now time.Time, version string, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, nil)
+	return projectSnapshot(s, cfg, now, version, fresh, nil, false)
 }
 
 // ProjectFreshCached reuses one reader's request index for a generation;
 // the snapshot remains a value and never owns that process memory.
 func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, memo)
+	return projectSnapshot(s, cfg, now, version, fresh, memo, false)
 }
 
-func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo) Model {
+// ProjectCheck projects the facts used by Check and watch notice routing.
+// Flow still places the cards that seat and one-way door checks use.
+func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model {
+	return projectSnapshot(s, cfg, now, "notice", fresh, nil, true)
+}
+
+func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, checkOnly bool) Model {
 	s = s.projectionSnapshot()
 	input := s.Input
 	measurements := make(map[string]time.Time, len(input.Results))
@@ -1533,8 +1558,10 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		m.Columns[i].Cards = []Card{}
 	}
 	m.Historical = []Card{}
-	m.Catalogue = s.Catalogue()
-	m.Redirects = s.redirects()
+	if !checkOnly {
+		m.Catalogue = s.Catalogue()
+		m.Redirects = s.redirects()
+	}
 	attached := map[string]bool{}
 	ids := make([]string, 0, len(s.Tasks))
 	for id := range s.Tasks {
@@ -1674,20 +1701,24 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.Asks = asks
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
-	m.Requests = s.requestViewWithMemo(now, open, memo)
-	var unattached []Message
-	for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
-		for _, r := range list {
-			if !attached[r.Message.Key] {
-				unattached = append(unattached, r.Message)
+	if !checkOnly {
+		m.Requests = s.requestViewWithMemo(now, open, memo)
+		var unattached []Message
+		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
+			for _, r := range list {
+				if !attached[r.Message.Key] {
+					unattached = append(unattached, r.Message)
+				}
 			}
 		}
+		relateAsks(m.Columns, unattached, input.Known)
 	}
-	relateAsks(m.Columns, unattached, input.Known)
 	for i := range m.Columns {
 		sortCards(m.Columns[i].ID, m.Columns[i].Cards)
 	}
-	m.Next = selectNext(m.Columns)
+	if !checkOnly {
+		m.Next = selectNext(m.Columns)
+	}
 	var amqCtx *AMQContext
 	for _, nr := range input.Results {
 		if nr.Name == "amq" && nr.Result.AMQ != nil {
@@ -1704,7 +1735,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
-	buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+	if !checkOnly {
+		buildInbox(&m, s.Messages, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+	}
 	return m
 }
 
@@ -1852,7 +1885,7 @@ func MessageFromEntry(base, root, session string, entry thread.Entry, hash strin
 	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Notify: entry.Notify, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
 }
 
-func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
+func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map[string]Message) error {
 	if len(state.Messages) > 0 {
 		info, err := os.Lstat(filepath.Join(s.Dir, "evidence"))
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -1863,6 +1896,11 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
 	for key, message := range state.Messages {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if previous, ok := verified[key]; ok && sameVerifiedEvidence(message, previous) {
+			previous.Copies = message.Copies
+			state.Messages[key] = previous
+			continue
 		}
 		hash := message.EvidenceHash
 		if len(hash) != 64 {
@@ -1908,6 +1946,18 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot) error {
 		state.Messages[key] = expected
 	}
 	return nil
+}
+
+// sameVerifiedEvidence compares the fields that the evidence proves.
+// Copies belong to the acquisition, not to the evidence file. The body is
+// absent on a stored reference and present in its previously verified value.
+func sameVerifiedEvidence(message, verified Message) bool {
+	if message.Body != "" && message.Body != verified.Body {
+		return false
+	}
+	message.Body, verified.Body = "", ""
+	message.Copies, verified.Copies = nil, nil
+	return reflect.DeepEqual(message, verified)
 }
 
 // evidenceMemo keeps the verified decode of an evidence file, keyed by path

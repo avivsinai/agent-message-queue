@@ -179,7 +179,7 @@ func runSync(args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, memo: board.NewRequestMemo(), hasHeld: true}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial}
 	floor := floorStep(run, *as, recipients, log)
 	if *watch {
 		logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
@@ -223,8 +223,6 @@ type syncRun struct {
 	watch    bool
 	notifier string
 	held     board.Snapshot
-	memo     *board.RequestMemo
-	hasHeld  bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -238,31 +236,13 @@ func (r *syncRun) sourceOptions() sourceOptions {
 	return sourceOptions{githubTimeout: oneShotGitHubTimeout, limits: oneShotLimits}
 }
 
-// loadState returns this process's publication, or a complete read after a
-// different writer changes the generation. A probe already validates the
-// live and pinned store identity.
+// loadState reuses the verified publication until the committed pair changes.
 func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
-	if !r.hasHeld {
-		state, err := r.store.ReadContext(ctx)
-		if err == nil {
-			r.memo = board.NewRequestMemo()
-			r.held, r.hasHeld = state, true
-		}
-		return state, err
-	}
-	generation, err := r.store.PublishedGeneration(ctx)
-	if err != nil {
-		return board.Snapshot{}, err
-	}
-	if generation != r.held.Generation {
-		state, err := r.store.ReadContext(ctx)
-		if err != nil {
-			return board.Snapshot{}, err
-		}
+	state, err := r.store.ReadPublication(ctx, r.held)
+	if err == nil {
 		r.held = state
-		r.memo = board.NewRequestMemo()
 	}
-	return r.held, nil
+	return state, err
 }
 
 // pass acquires and publishes one generation and returns the published state.
@@ -315,12 +295,11 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
 			return board.Snapshot{}, err
 		}
-		r.held, r.hasHeld = state, true
 		return state, nil
 	}
-	state, err = store.CommitState(ctx, acquisition)
+	state, err = store.CommitStateFrom(ctx, acquisition, state)
 	if err == nil {
-		r.held, r.hasHeld = state, true
+		r.held = state
 		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
 			return state, err
 		}

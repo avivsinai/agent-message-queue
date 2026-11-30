@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
 	"time"
 
@@ -75,6 +76,9 @@ func DigestFacts(a Acquisition) string {
 			r.Detail = ""
 		}
 		r.Items = canonicalItems(r.Items)
+		if nr.Name == "amq" {
+			r = canonicalAMQClocks(r)
+		}
 		in.Results = append(in.Results, factsDigestResult{Name: nr.Name, Result: r})
 	}
 	msgs := append([]Message(nil), a.Messages...)
@@ -93,6 +97,41 @@ func DigestFacts(a Acquisition) string {
 	b, _ := json.Marshal(in)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// canonicalAMQClocks drops ages only when the source supplied the precise
+// timestamp that the projection uses instead. Legacy snapshots and producers
+// with relative-only readings still use those observations as evidence.
+func canonicalAMQClocks(r Result) Result {
+	r.Roster = slices.Clone(r.Roster)
+	for i := range r.Roster {
+		entry := &r.Roster[i]
+		if !entry.OldestUnreadAt.IsZero() {
+			entry.OldestUnreadAgeSeconds = 0
+		}
+		if !entry.OldestEligibleUnreadAt.IsZero() {
+			entry.OldestEligibleUnreadAgeSeconds = 0
+		}
+		if !entry.PresenceAt.IsZero() {
+			entry.PresenceAgeSeconds = 0
+		}
+		if entry.Dialog != nil && !deadlineTime(entry.Dialog.OpenedAt).IsZero() {
+			dialog := *entry.Dialog
+			dialog.AgeSeconds = 0
+			entry.Dialog = &dialog
+		}
+	}
+	if r.AMQ != nil {
+		amq := *r.AMQ
+		amq.Gates = slices.Clone(amq.Gates)
+		for i := range amq.Gates {
+			if !amq.Gates[i].OldestAt.IsZero() {
+				amq.Gates[i].OldestAgeSeconds = 0
+			}
+		}
+		r.AMQ = &amq
+	}
+	return r
 }
 
 // canonicalItems sorts a source's items without trusting read order. The
@@ -166,7 +205,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 // uses. Any change to the fact or projection leases bumps it: an older
 // generation cannot enter a new no-change algorithm with bytes it never
 // compared.
-const FactsDigestVersion = "v4"
+const FactsDigestVersion = "v5"
 
 // SameFacts reports whether a just-acquired result equals the published
 // one. Older markers stay on the always-commit compatibility branch until

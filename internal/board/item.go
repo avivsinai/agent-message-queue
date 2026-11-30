@@ -234,17 +234,20 @@ type RosterEntry struct {
 	// is above zero, parseDoctorOps sets EligibleCount = UnreadCount and
 	// OldestEligibleUnreadAgeSeconds = OldestUnreadAgeSeconds: the board
 	// then behaves as it always has.
-	EligibleCount                  int     `json:"eligible_count"`
-	PassiveCount                   int     `json:"passive_count"`
-	OldestEligibleUnreadAgeSeconds float64 `json:"oldest_eligible_unread_age_seconds,omitzero"`
-	DLQCount                       int     `json:"dlq_count"`
-	PresenceStatus                 string  `json:"presence_status,omitempty"`
-	PresenceAgeSeconds             float64 `json:"presence_age_seconds"`
-	PresenceSource                 string  `json:"presence_source,omitempty"`
-	NotifierStatus                 string  `json:"notifier_status,omitempty"`
-	NotifierMode                   string  `json:"notifier_mode,omitempty"`
-	NotifierReason                 string  `json:"notifier_reason,omitempty"`
-	DoorbellParked                 bool    `json:"doorbell_parked,omitempty"`
+	EligibleCount                  int       `json:"eligible_count"`
+	PassiveCount                   int       `json:"passive_count"`
+	OldestEligibleUnreadAgeSeconds float64   `json:"oldest_eligible_unread_age_seconds,omitzero"`
+	DLQCount                       int       `json:"dlq_count"`
+	PresenceStatus                 string    `json:"presence_status,omitempty"`
+	PresenceAgeSeconds             float64   `json:"presence_age_seconds"`
+	PresenceSource                 string    `json:"presence_source,omitempty"`
+	NotifierStatus                 string    `json:"notifier_status,omitempty"`
+	NotifierMode                   string    `json:"notifier_mode,omitempty"`
+	NotifierReason                 string    `json:"notifier_reason,omitempty"`
+	DoorbellParked                 bool      `json:"doorbell_parked,omitempty"`
+	OldestUnreadAt                 time.Time `json:"oldest_unread_at,omitzero"`
+	OldestEligibleUnreadAt         time.Time `json:"oldest_eligible_unread_at,omitzero"`
+	PresenceAt                     time.Time `json:"presence_at,omitzero"`
 	// LastSentAt is when the seat last sent a message, and LastReadAt when
 	// it last read mail, as doctor --ops dated them at the AMQ read; zero
 	// when doctor reports none.
@@ -299,9 +302,10 @@ type SessionInfo struct {
 // Gate is the per-session count of unread messages in the reserved user
 // inbox. It overlaps obligations and is never added to a card count.
 type Gate struct {
-	Session          string  `json:"session"`
-	OpenCount        int     `json:"open_count"`
-	OldestAgeSeconds float64 `json:"oldest_age_seconds"`
+	Session          string    `json:"session"`
+	OpenCount        int       `json:"open_count"`
+	OldestAgeSeconds float64   `json:"oldest_age_seconds"`
+	OldestAt         time.Time `json:"oldest_at,omitzero"`
 }
 
 // Conversation is one harness session that an exact AMQ record ties to an
@@ -409,4 +413,11 @@ func (e RosterEntry) splitUnread() (eligible int, passive int, oldestEligible fl
 		oldestEligible = oldest
 	}
 	return
+}
+
+func ageFromTime(now, at time.Time, legacyAge float64) float64 {
+	if at.IsZero() || now.IsZero() {
+		return legacyAge
+	}
+	return max(0, now.Sub(at).Seconds())
 }
