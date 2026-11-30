@@ -393,3 +393,20 @@ type Source interface {
 type BeadResolver interface {
 	ResolveBeads(ctx context.Context, env Env, ids []string) (map[string]string, error)
 }
+
+// splitUnread returns the entry's EligibleCount and PassiveCount with the
+// matching oldest-eligible age, normalizing any entry that has not yet
+// split: an entry decoded from a legacy snapshot or hand-built without the
+// new fields, where EligibleCount and PassiveCount are both zero but
+// UnreadCount > 0. parseDoctorOps already applies the same fallback for an
+// older doctor output; this helper covers the parallel read paths so a
+// persisted or reconstructed RosterEntry behaves the same way.
+func (e RosterEntry) splitUnread() (eligible int, passive int, oldestEligible float64, oldest float64) {
+	eligible, passive = e.EligibleCount, e.PassiveCount
+	oldestEligible, oldest = e.OldestEligibleUnreadAgeSeconds, e.OldestUnreadAgeSeconds
+	if eligible == 0 && passive == 0 && e.UnreadCount > 0 {
+		eligible = e.UnreadCount
+		oldestEligible = oldest
+	}
+	return
+}

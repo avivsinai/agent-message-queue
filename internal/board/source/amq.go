@@ -361,13 +361,14 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	var out struct {
 		Ops *struct {
 			Agents []struct {
-				Handle                         string    `json:"handle"`
-				UnreadCount                    int       `json:"unread_count"`
-				UnreadCountError               string    `json:"unread_count_error"`
-				OldestUnreadAgeSeconds         float64   `json:"oldest_unread_age_seconds"`
-				EligibleCount                  int       `json:"eligible_count"`
-				PassiveCount                   int       `json:"passive_count"`
-				OldestEligibleUnreadAgeSeconds float64   `json:"oldest_eligible_unread_age_seconds"`
+				Handle                 string  `json:"handle"`
+				UnreadCount            int     `json:"unread_count"`
+				UnreadCountError       string  `json:"unread_count_error"`
+				OldestUnreadAgeSeconds float64 `json:"oldest_unread_age_seconds"`
+				EligibleCount          int     `json:"eligible_count"`
+				PassiveCount           int     `json:"passive_count"`
+				// Pointer: missing key distinguishes "amq without this field, fall back to the union age" from "amq with this field, no eligible mail yet".
+				OldestEligibleUnreadAgeSeconds *float64  `json:"oldest_eligible_unread_age_seconds"`
 				DLQCount                       int       `json:"dlq_count"`
 				DLQCountError                  string    `json:"dlq_count_error"`
 				PresenceStatus                 string    `json:"presence_status"`
@@ -410,12 +411,21 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			countErrs = append(countErrs, "dlq: "+a.DLQCountError)
 		}
 		countErr := strings.Join(countErrs, "; ")
-		// Older amq: no eligible/passive split while unread is above zero.
-		// Behave as the board always has: all unread is eligible at the
-		// union age. The rule lives here, not in the rules downstream.
-		eligible, oldestEligible := a.EligibleCount, a.OldestEligibleUnreadAgeSeconds
+		// Older amq without an eligible/passive split: behave as the board
+		// always has — all unread is eligible at the union age. Mixed amq
+		// where eligible exists but the new age field is missing: same
+		// fallback so the stall rule has a real age to read. The rule lives
+		// here, not in the rules downstream.
+		eligible := a.EligibleCount
+		oldestEligible := 0.0
+		if a.OldestEligibleUnreadAgeSeconds != nil {
+			oldestEligible = *a.OldestEligibleUnreadAgeSeconds
+		}
 		if a.EligibleCount == 0 && a.PassiveCount == 0 && a.UnreadCount > 0 {
-			eligible, oldestEligible = a.UnreadCount, a.OldestUnreadAgeSeconds
+			eligible = a.UnreadCount
+			oldestEligible = a.OldestUnreadAgeSeconds
+		} else if eligible > 0 && a.OldestEligibleUnreadAgeSeconds == nil {
+			oldestEligible = a.OldestUnreadAgeSeconds
 		}
 		entries = append(entries, board.RosterEntry{
 			Session:                        session,

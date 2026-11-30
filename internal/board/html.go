@@ -862,8 +862,11 @@ func buildSession(rs RosterSession, now time.Time) pageSession {
 			counts = append(counts, "not counted: "+a.CountError)
 		case !a.Counted:
 			counts = append(counts, "unread not counted")
-		case a.EligibleCount > 0 || a.PassiveCount > 0:
-			counts = append(counts, unreadLine(a.EligibleCount, seconds(a.OldestEligibleUnreadAgeSeconds), a.PassiveCount))
+		default:
+			eligible, passive, oldestEligible, _ := a.splitUnread()
+			if eligible > 0 || passive > 0 {
+				counts = append(counts, unreadLine(eligible, seconds(oldestEligible), passive))
+			}
 		}
 		if a.DLQCount > 0 {
 			counts = append(counts, strconv.Itoa(a.DLQCount)+" in DLQ")

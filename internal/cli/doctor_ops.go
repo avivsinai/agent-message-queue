@@ -296,7 +296,11 @@ func runOpsChecksWithSchema(
 		agent.UnreadCount, agent.OldestUnreadAgeSeconds, agent.UnreadCountError = opsMailboxCount(inboxNew, mailboxPresent, now, unreadSplit.count)
 		agent.EligibleCount, agent.PassiveCount = unreadSplit.eligible, unreadSplit.passive
 		if !unreadSplit.oldestEligibleMod.IsZero() {
-			agent.OldestEligibleUnreadAgeSeconds = now.Sub(unreadSplit.oldestEligibleMod).Seconds()
+			age := now.Sub(unreadSplit.oldestEligibleMod).Seconds()
+			if age < 0 {
+				age = 0
+			}
+			agent.OldestEligibleUnreadAgeSeconds = age
 		}
 		agent.DLQCount, agent.OldestDLQAgeSeconds, agent.DLQCountError = opsMailboxCount(fsq.AgentDLQNew(root, handle), mailboxPresent, now, nil)
 		agent.LastSentAgeSeconds = opsLastSentAge(fsq.AgentOutboxSent(root, handle), now)

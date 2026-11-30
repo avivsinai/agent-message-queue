@@ -34,6 +34,10 @@ func TestStallRuleIgnoresPassiveOnlyMail(t *testing.T) {
 	if st.State == StationStalled {
 		t.Fatalf("passive-only unread must not be Stalled: state=%s why=%q", st.State, st.StateWhy)
 	}
+	summary := summarizeStation(st, nil, cfg, now)
+	if summary.Inbox != "3 passive" {
+		t.Errorf("summarizeStation.Inbox = %q, want the passive split text \"3 passive\" (no age: nobody acts on the age of passive mail)", summary.Inbox)
+	}
 }
 
 // The stall trigger and the stall text read eligible mail only. One old
@@ -61,6 +65,32 @@ func TestStallRuleFiresOnOldEligibleMail(t *testing.T) {
 	}
 	if st.Eligible != 1 || st.Passive != 3 {
 		t.Errorf("station split = %d eligible %d passive, want 1 and 3", st.Eligible, st.Passive)
+	}
+}
+
+// A seat whose row was reconstructed from a 0.185.0 snapshot (no eligible/
+// passive fields persisted) must behave exactly like the live doctor read
+// of the same mailbox: splitUnread fills eligible=unread and the eligible
+// age=union age, so the stall state survives the snapshot round-trip.
+func TestLegacySnapshotEntryWithoutSplitStillStalls(t *testing.T) {
+	cfg := DefaultConfig()
+	now := time.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
+	observed := now.Add(-time.Minute)
+	m := Model{Config: cfg}
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "owed", ValidHandle: true, Counted: true,
+		UnreadCount:            4,
+		OldestUnreadAgeSeconds: (2 * time.Hour).Seconds(),
+		PresenceStatus:         "unknown",
+		LastSentAt:             now.Add(-4 * time.Hour),
+		LastReadAt:             now.Add(-4 * time.Hour),
+	}}
+	st := newStation(&m, a, false, observed, cfg, now)
+	if st.State != StationStalled {
+		t.Fatalf("legacy entry without the split must still Stall: state=%s", st.State)
+	}
+	if st.Eligible != 4 || st.Passive != 0 {
+		t.Errorf("splitUnread filled %d eligible %d passive, want 4 / 0", st.Eligible, st.Passive)
 	}
 }
 
