@@ -2729,6 +2729,7 @@ Options:
 
 ```text
 $ amq integration kanban bridge --help
+amq integration kanban bridge leaves in the next release; there is no replacement
 Usage:
   amq integration kanban bridge --me <agent> [options]
 

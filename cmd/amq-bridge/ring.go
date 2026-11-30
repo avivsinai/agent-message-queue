@@ -14,6 +14,7 @@ func runRing(args []string) error {
 		return fmt.Errorf("ring adapter is required (grokbot, slack)")
 	}
 	adapter := args[0]
+	fmt.Fprintln(os.Stderr, "amq-bridge ring leaves in the next release; there is no replacement")
 	fs := flag.NewFlagSet("amq-bridge ring", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	keyFile := fs.String("key-file", "", "mode-0600 webhook credential file")

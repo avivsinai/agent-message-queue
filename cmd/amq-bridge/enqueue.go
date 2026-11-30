@@ -14,6 +14,7 @@ import (
 )
 
 func runEnqueue(args []string) error {
+	fmt.Fprintln(os.Stderr, "amq-bridge enqueue leaves in the next release; there is no replacement")
 	if err := rejectPromptControlledEnqueueFlags(args); err != nil {
 		return err
 	}

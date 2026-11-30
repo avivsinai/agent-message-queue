@@ -111,6 +111,9 @@ func runSymphonyInit(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
+	if err := warnRemoval("amq integration symphony init", ""); err != nil {
+		return err
+	}
 
 	// Resolve root for pinning in hook lines
 	resolvedRoot := resolveRoot(*rootFlag)
@@ -183,6 +186,9 @@ func runSymphonyEmit(args []string) error {
 	me, err := normalizeHandle(*meFlag)
 	if err != nil {
 		return UsageError("--me: %v", err)
+	}
+	if err := warnRemoval("amq integration symphony emit", "amq send"); err != nil {
+		return err
 	}
 
 	root := resolveRoot(*rootFlag)

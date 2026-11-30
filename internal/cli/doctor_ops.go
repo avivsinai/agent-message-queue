@@ -389,8 +389,8 @@ func runOpsChecksWithSchema(
 	result.Hints = append(result.Hints, checkBaseBacklogHints(root)...)
 	result.Hints = append(result.Hints, checkWorktreeDivergenceHints(root, rowHandles)...)
 	result.Hints = append(result.Hints, checkGlobalRootHint()...)
-	result.Hints = append(result.Hints, checkKanbanHint()...)
-	result.Hints = append(result.Hints, checkSymphonyHint()...)
+	result.Hints = append(result.Hints, checkKanbanRemovedHint()...)
+	result.Hints = append(result.Hints, checkSymphonyRemovedHint()...)
 
 	return result
 }
@@ -1254,7 +1254,10 @@ func checkGlobalRootHint() []opsHint {
 	}}
 }
 
-func checkKanbanHint() []opsHint {
+// The kanban and symphony adapters leave in the next release (bead
+// agent-message-queue-32u3.g3), so doctor no longer promotes them: it stays
+// quiet unless a machine still carries their artifacts.
+func checkKanbanRemovedHint() []opsHint {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:3484", 500*time.Millisecond)
 	if err != nil {
 		return nil // Kanban not running, no hint needed
@@ -1263,11 +1266,11 @@ func checkKanbanHint() []opsHint {
 	return []opsHint{{
 		Code:    "kanban_detected",
 		Status:  "warn",
-		Message: "Cline Kanban appears to be running on 127.0.0.1:3484. Use the experimental 'amq integration kanban bridge' adapter to connect.",
+		Message: "Cline Kanban appears to be running on 127.0.0.1:3484. The 'amq integration kanban bridge' adapter leaves in the next release.",
 	}}
 }
 
-func checkSymphonyHint() []opsHint {
+func checkSymphonyRemovedHint() []opsHint {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil
@@ -1281,13 +1284,9 @@ func checkSymphonyHint() []opsHint {
 	if strings.Contains(content, "BEGIN AMQ MANAGED") {
 		return []opsHint{{
 			Code:    "symphony_hooks_installed",
-			Status:  "ok",
-			Message: "WORKFLOW.md has AMQ integration hooks installed",
+			Status:  "warn",
+			Message: "WORKFLOW.md has AMQ integration hooks installed. The 'amq integration symphony' adapter leaves in the next release.",
 		}}
 	}
-	return []opsHint{{
-		Code:    "symphony_workflow_detected",
-		Status:  "warn",
-		Message: "WORKFLOW.md found but no AMQ hooks. Use 'amq integration symphony init' to install.",
-	}}
+	return nil
 }

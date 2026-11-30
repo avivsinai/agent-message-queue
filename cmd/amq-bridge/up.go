@@ -18,6 +18,7 @@ import (
 )
 
 func runUp(args []string) error {
+	fmt.Fprintln(os.Stderr, "amq-bridge up leaves in the next release; there is no replacement")
 	fs := flag.NewFlagSet("amq-bridge up", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
