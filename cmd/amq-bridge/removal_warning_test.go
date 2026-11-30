@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,24 +18,47 @@ import (
 // The group-3 removal warnings follow the ruling (claude 2026-11-30, option
 // A): the HTTPS rendezvous loop and ring leave, the v3 peer exchange stays.
 // Each warning prints once, on stderr, and never changes the outcome.
+// writeRingKeyFile writes a valid mode-0600 grokbot key file whose webhook
+// is a loopback httptest server that accepts the post, so the ring run
+// completes with progress accepted instead of dying on a missing file.
+func writeRingKeyFile(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	keyFile := filepath.Join(t.TempDir(), "ring-key.json")
+	creds := fmt.Sprintf(`{"url": %q, "key": "test-key"}`, server.URL)
+	if err := os.WriteFile(keyFile, []byte(creds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return keyFile
+}
+
 func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		run  func(t *testing.T) error
-		want string
+		name       string
+		run        func(t *testing.T) error
+		want       string
+		wantRunErr string
 	}{
 		{
+			// A real 0600 key file and a loopback webhook: the run must
+			// succeed end to end with exactly one warning.
 			name: "ring",
 			run: func(t *testing.T) error {
-				return runRing([]string{"grokbot", "--key-file", "/tmp/amq-ring-test.json", "some-agent", "1"})
+				return runRing([]string{"grokbot", "--key-file", writeRingKeyFile(t), "some-agent", "1"})
 			},
 			want: "amq-bridge ring leaves in the next release",
 		},
 		{
-			// Every invocation warns, including the no-adapter usage error.
-			name: "ring without adapter",
-			run:  func(t *testing.T) error { return runRing([]string{}) },
-			want: "amq-bridge ring leaves in the next release",
+			// Every invocation warns, including the no-adapter usage
+			// error. The usage error is this row's expected outcome, so
+			// the table's no-error check is skipped via wantRunErr.
+			name:       "ring without adapter",
+			run:        func(t *testing.T) error { return runRing([]string{}) },
+			want:       "amq-bridge ring leaves in the next release",
+			wantRunErr: "ring adapter is required",
 		},
 		{
 			// Only the unpinned HTTPS-spool fallback warns; the pinned path
@@ -100,15 +126,23 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 			name: "rendezvous loop at start",
 			run: func(t *testing.T) error {
 				// The real top-level entry: parseFlags, warning,
-				// NewCourier, then the interval check stops before any
-				// loop starts. errExitUsage carries the exit code main
-				// would map to os.Exit(2).
-				err := runBridge([]string{"--root", t.TempDir(), "--rendezvous", "https://example.invalid", "--interval", "0"})
+				// NewCourier with a valid courier config (host-id
+				// fixture, dest alias), then the interval check stops
+				// before any loop starts. The interval check is the
+				// deterministic stop: errExitUsage carries the exit code
+				// main maps to os.Exit(2).
+				err := runBridge([]string{
+					"--root", hostIDRoot(t, "mac"),
+					"--rendezvous", "https://example.invalid",
+					"--dest-alias", "mac/claude",
+					"--allow-dest", "mac/claude",
+					"--interval", "0",
+				})
 				var exit exitError
-				if errors.As(err, &exit) && exit.code == 2 {
-					return nil
+				if !errors.As(err, &exit) || exit.code != 2 {
+					return err
 				}
-				return err
+				return nil
 			},
 			want: "the amq-bridge HTTPS rendezvous loop leaves in the next release",
 		},
@@ -128,8 +162,15 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 				t.Fatal(err)
 			}
 			stderr := buf.String()
+			if test.wantRunErr == "" {
+				if runErr != nil {
+					t.Fatalf("run failed, the warning must not mask its outcome: %v", runErr)
+				}
+			} else if runErr == nil || !strings.Contains(runErr.Error(), test.wantRunErr) {
+				t.Fatalf("run err = %v, want %q", runErr, test.wantRunErr)
+			}
 			if !strings.Contains(stderr, test.want) {
-				t.Fatalf("stderr = %q, want removal warning %q (run err %v)", stderr, test.want, runErr)
+				t.Fatalf("stderr = %q, want removal warning %q", stderr, test.want)
 			}
 			if strings.Count(stderr, "leaves in the next release") != 1 {
 				t.Fatalf("warning must print once per process, got %q", stderr)
