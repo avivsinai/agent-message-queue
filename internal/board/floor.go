@@ -566,7 +566,7 @@ func offWhy(st Station, a RosterAgent, now time.Time) string {
 	}
 	name := factName(st, a)
 	if a.StartedAt.Equal(at) {
-		name = "Started"
+		name = "started"
 	}
 	return "No wake. Last activity: " + name + " " + age(now.Sub(at)) + " ago."
 }
@@ -576,12 +576,12 @@ func offWhy(st Station, a RosterAgent, now time.Time) string {
 // named it before this ran.
 func factName(st Station, a RosterAgent) string {
 	if st.WorkActivity.Equal(st.EvidenceAt) && !st.WorkActivity.IsZero() {
-		return "Usage"
+		return "usage"
 	}
 	if a.LastReadAt.Equal(st.EvidenceAt) && !a.LastReadAt.IsZero() {
-		return "Read mail"
+		return "read mail"
 	}
-	return "Sent mail"
+	return "sent mail"
 }
 
 // whyNotMeasured explains why the board has no work evidence for a seat
