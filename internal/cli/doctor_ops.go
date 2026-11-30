@@ -78,10 +78,15 @@ type opsAgent struct {
 	// EligibleCount and PassiveCount split UnreadCount by the wake rule:
 	// eligible mail may start a turn, passive mail never rings. When
 	// UnreadCountError is set, both stay zero and mean nothing.
-	EligibleCount       int     `json:"eligible_count"`
-	PassiveCount        int     `json:"passive_count"`
-	DLQCount            int     `json:"dlq_count"`
-	OldestDLQAgeSeconds float64 `json:"oldest_dlq_age_seconds"`
+	EligibleCount int `json:"eligible_count"`
+	PassiveCount  int `json:"passive_count"`
+	// OldestEligibleUnreadAgeSeconds is the age of the oldest eligible
+	// unread message, computed in the same pass as OldestUnreadAgeSeconds.
+	// Only eligible mail marks a seat stalled, so the board reads this
+	// field, not the union age. Zero when no eligible mail is present.
+	OldestEligibleUnreadAgeSeconds float64 `json:"oldest_eligible_unread_age_seconds"`
+	DLQCount                       int     `json:"dlq_count"`
+	OldestDLQAgeSeconds            float64 `json:"oldest_dlq_age_seconds"`
 	// DLQCountError is UnreadCountError for the DLQ.
 	DLQCountError string `json:"dlq_count_error,omitempty"`
 	// LastSentAgeSeconds is the age of the newest message in the agent's
@@ -290,6 +295,13 @@ func runOpsChecksWithSchema(
 		unreadSplit := &unreadBacklogSplit{dir: inboxNew}
 		agent.UnreadCount, agent.OldestUnreadAgeSeconds, agent.UnreadCountError = opsMailboxCount(inboxNew, mailboxPresent, now, unreadSplit.count)
 		agent.EligibleCount, agent.PassiveCount = unreadSplit.eligible, unreadSplit.passive
+		if !unreadSplit.oldestEligibleMod.IsZero() {
+			age := now.Sub(unreadSplit.oldestEligibleMod).Seconds()
+			if age < 0 {
+				age = 0
+			}
+			agent.OldestEligibleUnreadAgeSeconds = age
+		}
 		agent.DLQCount, agent.OldestDLQAgeSeconds, agent.DLQCountError = opsMailboxCount(fsq.AgentDLQNew(root, handle), mailboxPresent, now, nil)
 		agent.LastSentAgeSeconds = opsLastSentAge(fsq.AgentOutboxSent(root, handle), now)
 		agent.LastReadAgeSeconds = opsLastReadAge(fsq.AgentReceipts(root, handle), handle, now)
@@ -325,6 +337,7 @@ func runOpsChecksWithSchema(
 
 		// Round to reasonable precision
 		agent.OldestUnreadAgeSeconds = math.Round(agent.OldestUnreadAgeSeconds)
+		agent.OldestEligibleUnreadAgeSeconds = math.Round(agent.OldestEligibleUnreadAgeSeconds)
 		agent.OldestDLQAgeSeconds = math.Round(agent.OldestDLQAgeSeconds)
 		agent.PresenceAgeSeconds = math.Round(agent.PresenceAgeSeconds)
 
@@ -604,20 +617,25 @@ func followUpRowNote(a opsAgent, now time.Time) string {
 // pass. Eligible and passive split by the wake rule over the header only:
 // eligible mail may start a turn, passive mail never rings. An unreadable or
 // corrupt header stays eligible, as wakeEligible preserves it for
-// notification.
+// notification. The split also tracks the oldest eligible message's age,
+// because only eligible mail marks a seat stalled.
 type unreadBacklogSplit struct {
-	dir      string
-	eligible int
-	passive  int
+	dir               string
+	eligible          int
+	passive           int
+	oldestEligibleMod time.Time
 }
 
-func (s *unreadBacklogSplit) count(e os.DirEntry) {
+func (s *unreadBacklogSplit) count(e os.DirEntry, info os.FileInfo) {
 	header, err := format.ReadHeaderFile(filepath.Join(s.dir, e.Name()))
 	if err == nil && !wakeEligible(header) {
 		s.passive++
 		return
 	}
 	s.eligible++
+	if info != nil && (s.oldestEligibleMod.IsZero() || info.ModTime().Before(s.oldestEligibleMod)) {
+		s.oldestEligibleMod = info.ModTime()
+	}
 }
 
 // opsMailboxCount counts the messages of one mailbox directory and the age of
@@ -627,7 +645,7 @@ func (s *unreadBacklogSplit) count(e os.DirEntry) {
 // eligible mail may start a turn and passive never rings, by the wake rule
 // over the header only; an unreadable header stays eligible, as wakeEligible
 // preserves it for notification.
-func opsMailboxCount(dir string, mailboxPresent bool, now time.Time, classify func(os.DirEntry)) (int, float64, string) {
+func opsMailboxCount(dir string, mailboxPresent bool, now time.Time, classify func(os.DirEntry, os.FileInfo)) (int, float64, string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) && !mailboxPresent {
@@ -641,13 +659,15 @@ func opsMailboxCount(dir string, mailboxPresent bool, now time.Time, classify fu
 			continue
 		}
 		count++
-		if classify != nil {
-			classify(e)
-		}
-		if info, err := e.Info(); err == nil {
-			if age := now.Sub(info.ModTime()).Seconds(); age > oldest {
+		var info os.FileInfo
+		if fi, err := e.Info(); err == nil {
+			info = fi
+			if age := now.Sub(fi.ModTime()).Seconds(); age > oldest {
 				oldest = age
 			}
+		}
+		if classify != nil {
+			classify(e, info)
 		}
 	}
 	return count, oldest, ""

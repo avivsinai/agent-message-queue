@@ -130,6 +130,13 @@ type Station struct {
 	// OldestUnreadAgeSeconds is the oldest unread message's age at the
 	// projection time, dated from when AMQ was read.
 	OldestUnreadAgeSeconds float64 `json:"oldest_unread_age_seconds,omitempty"`
+	// Eligible, Passive and OldestEligibleUnreadAgeSeconds split the seat's
+	// unread by the wake rule (only eligible mail may start a turn),
+	// projected the same way. The stall trigger and the stall text read
+	// these; Unread stays the total for the chip pool.
+	Eligible                       int     `json:"eligible"`
+	Passive                        int     `json:"passive"`
+	OldestEligibleUnreadAgeSeconds float64 `json:"oldest_eligible_unread_age_seconds,omitempty"`
 	// LastActivity is the newest activity fact of any kind, LastSentAt and
 	// LastReadAt included; ActivitySource names it.
 	LastActivity   time.Time `json:"last_activity,omitzero"`
@@ -345,11 +352,15 @@ func olderStatus(status string) string {
 // names this seat; observed is when AMQ was read, which dates the unread
 // ages.
 func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg Config, now time.Time) Station {
+	// Legacy snapshots and hand-built entries may lack the split;
+	// splitUnread normalizes them at the projection boundary so the stall
+	// rule has a real eligible count and age, matching the live doctor read.
+	eligibleCount, passiveCount, oldestEligibleAge, _ := a.splitUnread()
 	st := Station{
 		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
-		Unread: a.UnreadCount,
-		Wake:   StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked},
+		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
+		Wake: StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked},
 	}
 	// The published station keeps the seat's own status and note whatever
 	// their age (P1-A). What the plate hides past the freshness window,
@@ -435,7 +446,15 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	if a.UnreadCount > 0 {
 		st.OldestUnreadAgeSeconds = oldest.Seconds()
 	}
-	freshMail := a.Counted && a.UnreadCount > 0 && oldest < cfg.StaleAfter && !staleActivity
+	// Eligible-only view: only mail that may start a turn marks a seat
+	// stalled or makes it look recently attended. Passive mail never
+	// appears on these paths; the chip pool still keeps the total.
+	eligibleArrived := read.Add(-seconds(oldestEligibleAge))
+	oldestEligible := now.Sub(eligibleArrived)
+	if eligibleCount > 0 {
+		st.OldestEligibleUnreadAgeSeconds = oldestEligible.Seconds()
+	}
+	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
 	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
 		st.State = stationDormant
 		return st
@@ -458,11 +477,12 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			st.LimitNote += "; the account was active since then"
 		}
 	}
-	unread := pluralize(a.UnreadCount, "unread message") + ", oldest " + age(oldest)
+	unread := unreadLine(eligibleCount, oldestEligible, passiveCount)
 	switch {
-	case a.Counted && a.UnreadCount > 0 && oldest > cfg.LivenessWindow && known && last.Before(arrived):
-		// Unread mail past the bound is evidence by itself, whatever the
-		// seat's work coverage: the stall rule never needs usage.
+	case a.Counted && eligibleCount > 0 && oldestEligible > cfg.LivenessWindow && known && last.Before(eligibleArrived):
+		// Unread ELIGIBLE mail past the bound is evidence by itself,
+		// whatever the seat's work coverage: the stall rule never needs
+		// usage. Passive mail never starts a turn, so it never stalls.
 		st.State, st.StateWhy = StationStalled, unread+"; last activity "+age(now.Sub(last))+" ago"
 	case workRecent:
 		// The newest usage record inside the liveness window is the one
@@ -477,7 +497,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		if a.CountError != "" {
 			st.StateWhy += ": " + a.CountError
 		}
-	case a.UnreadCount > 0 && !known:
+	case eligibleCount > 0 && !known:
 		st.State, st.StateWhy = StationUnknown, unread+"; activity not observed"
 	case !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now):
 		// No live wake and no fact of any kind - usage, mail, the seat's
@@ -918,10 +938,10 @@ func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Ti
 	switch {
 	case !st.Counted:
 		s.Inbox = "not counted"
-	case st.Unread == 0:
+	case st.Eligible == 0 && st.Passive == 0:
 		s.Inbox = "empty"
 	default:
-		s.Inbox = strconv.Itoa(st.Unread) + " unread · oldest " + age(seconds(st.OldestUnreadAgeSeconds))
+		s.Inbox = unreadLine(st.Eligible, seconds(st.OldestEligibleUnreadAgeSeconds), st.Passive)
 	}
 	s.Activity = "activity not observed"
 	if !st.LastActivity.IsZero() {

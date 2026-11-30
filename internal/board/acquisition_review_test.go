@@ -80,7 +80,7 @@ func TestNextQuietPassReportsAStalledSeatAtTheCurrentTime(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
 	start := time.Now().UTC().Add(-time.Second)
 	input := acquisitionTestInput(t.TempDir(), start)
-	input.Results = append(input.Results, NamedResult{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: start, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "sample", Path: store.BaseRoot}}}, Roster: []RosterEntry{{Handle: "worker", Session: "sample", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 1500, LastSentAt: start.Add(-time.Hour), PresenceSource: "notifier_live"}}}})
+	input.Results = append(input.Results, NamedResult{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: start, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "sample", Path: store.BaseRoot}}}, Roster: []RosterEntry{{Handle: "worker", Session: "sample", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 1500, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 1500, LastSentAt: start.Add(-time.Hour), PresenceSource: "notifier_live"}}}})
 	state, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input})
 	if err != nil {
 		t.Fatal(err)

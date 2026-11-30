@@ -59,3 +59,27 @@ func TestBuildAMQSeatsOfABaseQueueAppear(t *testing.T) {
 		t.Fatalf("alice.UnreadCount = %d, want 3 (carried from doctor)", alice.UnreadCount)
 	}
 }
+
+// Codex review, lqdo round 1: an amq that already emits eligible_count
+// and passive_count but not yet the new eligible age field (a mixed
+// upgrade) must not zero out the age and silently disable the stall
+// trigger downstream. The reader falls back to the union age whenever
+// eligible is nonzero and the age key is missing.
+func TestParseDoctorOpsMixedVersionFallsBackToUnionAge(t *testing.T) {
+	observed := time.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
+	rows, _, err := parseDoctorOps("session1", []byte(
+		`{"ops":{"agents":[{"handle":"codex","unread_count":2,"eligible_count":1,"passive_count":1,"oldest_unread_age_seconds":3600}]}}`), observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("parseDoctorOps rows = %d, want 1", len(rows))
+	}
+	r := rows[0]
+	if r.EligibleCount != 1 || r.PassiveCount != 1 {
+		t.Fatalf("counts preserved: eligible=%d passive=%d, want 1 / 1", r.EligibleCount, r.PassiveCount)
+	}
+	if r.OldestEligibleUnreadAgeSeconds != 3600 {
+		t.Errorf("OldestEligibleUnreadAgeSeconds = %v, want 3600 (union age fallback for a mixed doctor output)", r.OldestEligibleUnreadAgeSeconds)
+	}
+}

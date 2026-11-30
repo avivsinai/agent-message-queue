@@ -352,7 +352,7 @@ func TestUnchangedNoticeLedgerIsNotRewritten(t *testing.T) {
 	plan, _ := noticeTestPlan(t, store)
 	start := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
 	amq := Result{Status: StatusOK, ObservedAt: start, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: store.BaseRoot}}}, Roster: []RosterEntry{
-		{Session: "s1", Handle: "floor", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 301, LastReadAt: start.Add(-time.Hour)},
+		{Session: "s1", Handle: "floor", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 301, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 301, LastReadAt: start.Add(-time.Hour)},
 		{Session: "s1", Handle: "lead", ValidHandle: true, Counted: true},
 		{Session: "s1", Handle: "alt", ValidHandle: true, Counted: true},
 	}}

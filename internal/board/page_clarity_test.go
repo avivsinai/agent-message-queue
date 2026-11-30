@@ -90,7 +90,7 @@ func TestPageClarityLogic(t *testing.T) {
 		// Defect 6: the off plate names its last activity without contradicting later unread mail.
 		m := healthFixture(now)
 		m.Asks, m.Stations = nil, nil
-		a := RosterAgent{RosterEntry: RosterEntry{Session: "s", Handle: "agy", Harness: "agy", ValidHandle: true, Counted: true, LastReadAt: now.Add(-24 * time.Hour), PresenceSource: "polling", UnreadCount: 1, OldestUnreadAgeSeconds: (30 * time.Minute).Seconds()}}
+		a := RosterAgent{RosterEntry: RosterEntry{Session: "s", Handle: "agy", Harness: "agy", ValidHandle: true, Counted: true, LastReadAt: now.Add(-24 * time.Hour), PresenceSource: "polling", UnreadCount: 1, OldestUnreadAgeSeconds: (30 * time.Minute).Seconds(), EligibleCount: 1, OldestEligibleUnreadAgeSeconds: (30 * time.Minute).Seconds()}}
 		st := newStation(&m, a, false, now, DefaultConfig(), now)
 		m.Stations = []Station{st}
 		html := renderClarityPage(t, m)

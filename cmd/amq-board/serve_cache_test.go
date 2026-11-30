@@ -158,7 +158,7 @@ func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := initial.PublishedAt
-	initial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: start, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "sample", Path: base}}}, Roster: []board.RosterEntry{{Handle: "worker", Session: "sample", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 1500, LastSentAt: start.Add(-time.Hour), PresenceSource: "notifier_live"}}}}}
+	initial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: start, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "sample", Path: base}}}, Roster: []board.RosterEntry{{Handle: "worker", Session: "sample", ValidHandle: true, Counted: true, UnreadCount: 1, OldestUnreadAgeSeconds: 1500, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 1500, LastSentAt: start.Add(-time.Hour), PresenceSource: "notifier_live"}}}}}
 	if _, err = store.CommitState(ctx, board.Acquisition{ProjectID: initial.ProjectID, Input: initial.Input}); err != nil {
 		t.Fatal(err)
 	}

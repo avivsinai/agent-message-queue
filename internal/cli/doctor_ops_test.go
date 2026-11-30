@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -544,15 +545,21 @@ func TestRunOpsChecksSplitsUnreadIntoEligibleAndPassive(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	deliver := func(name string, header format.Header) {
+	deliver := func(name string, header format.Header, mtime time.Time) {
 		t.Helper()
 		msg := format.Message{Header: header, Body: "body"}
 		data, err := msg.Marshal()
 		if err != nil {
 			t.Fatalf("marshal %s: %v", name, err)
 		}
-		if _, err := deliverToInboxForTest(t, root, "carol", name, data); err != nil {
+		path, err := deliverToInboxForTest(t, root, "carol", name, data)
+		if err != nil {
 			t.Fatalf("deliver %s: %v", name, err)
+		}
+		if !mtime.IsZero() {
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatalf("chtimes %s: %v", name, err)
+			}
 		}
 	}
 	base := format.Header{
@@ -568,18 +575,18 @@ func TestRunOpsChecksSplitsUnreadIntoEligibleAndPassive(t *testing.T) {
 	urgent.ID = "urgent-1"
 	urgent.Notify = format.NotifyPassive
 	urgent.Priority = format.PriorityUrgent
-	deliver("urgent-passive.md", urgent)
+	deliver("urgent-passive.md", urgent, time.Time{})
 
 	for _, id := range []string{"normal-1", "normal-2"} {
 		normal := base
 		normal.ID = id
-		deliver(id+".md", normal)
+		deliver(id+".md", normal, time.Time{})
 	}
 	for _, id := range []string{"passive-1", "passive-2", "passive-3"} {
 		passive := base
 		passive.ID = id
 		passive.Notify = format.NotifyPassive
-		deliver(id+".md", passive)
+		deliver(id+".md", passive, time.Time{})
 	}
 
 	result := runOpsChecks(root, "test_source", false)
@@ -594,5 +601,128 @@ func TestRunOpsChecksSplitsUnreadIntoEligibleAndPassive(t *testing.T) {
 	}
 	if carol.UnreadCount != 6 || carol.EligibleCount != 3 || carol.PassiveCount != 3 {
 		t.Fatalf("carol unread=%d eligible=%d passive=%d, want 6/3/3", carol.UnreadCount, carol.EligibleCount, carol.PassiveCount)
+	}
+}
+
+// The eligible-oldest age tracks only eligible mail (not the older passive
+// neighbor), and is zero when only passive mail waits — no eligible unread
+// to mark anyone stalled.
+func TestRunOpsChecksComputesOldestEligibleUnreadAge(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatalf("ensure root dirs: %v", err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "carol"); err != nil {
+		t.Fatalf("ensure agent dirs: %v", err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{
+		Version: 1,
+		Agents:  []string{"carol"},
+	}, true); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	base := format.Header{
+		Schema:  1,
+		From:    "dan",
+		To:      []string{"carol"},
+		Thread:  "p2p/carol__dan",
+		Subject: "Test",
+		Created: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	deliver := func(name string, header format.Header, mtime time.Time) {
+		t.Helper()
+		msg := format.Message{Header: header, Body: "body"}
+		data, err := msg.Marshal()
+		if err != nil {
+			t.Fatalf("marshal %s: %v", name, err)
+		}
+		path, err := deliverToInboxForTest(t, root, "carol", name, data)
+		if err != nil {
+			t.Fatalf("deliver %s: %v", name, err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatalf("chtimes %s: %v", name, err)
+		}
+	}
+	now := time.Now()
+	// Three passives, the oldest 2 hours. One eligible, 30 minutes. The
+	// oldest eligible age must be ~30 min, not 2 h.
+	for i, h := range []int{2, 1, 1} {
+		passive := base
+		passive.ID = fmt.Sprintf("passive-%d", i)
+		passive.Notify = format.NotifyPassive
+		deliver(passive.ID+".md", passive, now.Add(-time.Duration(h)*time.Hour))
+	}
+	newer := base
+	newer.ID = "newer-normal"
+	deliver("newer-normal.md", newer, now.Add(-30*time.Minute))
+	result := runOpsChecks(root, "test_source", false)
+	var carol *opsAgent
+	for i := range result.Agents {
+		if result.Agents[i].Handle == "carol" {
+			carol = &result.Agents[i]
+		}
+	}
+	if carol == nil {
+		t.Fatal("carol missing from ops agents")
+	}
+	age := carol.OldestEligibleUnreadAgeSeconds
+	if age < 25*60 || age > 35*60 {
+		t.Errorf("OldestEligibleUnreadAgeSeconds = %.0f, want ~1800 (oldest eligible only, not the older passive neighbor)", age)
+	}
+}
+
+// When only passive mail waits, OldestEligibleUnreadAgeSeconds is zero:
+// no eligible unread message exists, so there is no age to mark anyone
+// stalled.
+func TestRunOpsChecksOldestEligibleZeroForPassiveOnly(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatalf("ensure root dirs: %v", err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "carol"); err != nil {
+		t.Fatalf("ensure agent dirs: %v", err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{
+		Version: 1,
+		Agents:  []string{"carol"},
+	}, true); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	base := format.Header{
+		Schema:  1,
+		From:    "dan",
+		To:      []string{"carol"},
+		Thread:  "p2p/carol__dan",
+		Subject: "Test",
+		Created: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	passive := base
+	passive.ID = "passive-1"
+	passive.Notify = format.NotifyPassive
+	msg := format.Message{Header: passive, Body: "body"}
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	path, err := deliverToInboxForTest(t, root, "carol", "passive-1.md", data)
+	if err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	if err := os.Chtimes(path, time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour)); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	result := runOpsChecks(root, "test_source", false)
+	var carol *opsAgent
+	for i := range result.Agents {
+		if result.Agents[i].Handle == "carol" {
+			carol = &result.Agents[i]
+		}
+	}
+	if carol == nil {
+		t.Fatal("carol missing from ops agents")
+	}
+	if carol.OldestEligibleUnreadAgeSeconds != 0 {
+		t.Errorf("OldestEligibleUnreadAgeSeconds = %.0f, want 0 (passive-only)", carol.OldestEligibleUnreadAgeSeconds)
 	}
 }

@@ -14,7 +14,7 @@ func TestFloorLabelsTheBaseRootGroup(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
 	m := Model{Config: cfg, GeneratedAt: now}
-	base := RosterAgent{RosterEntry: RosterEntry{Session: "", Handle: "oldseat", ValidHandle: true, Counted: true, UnreadCount: 2, PresenceStatus: "unknown"}}
+	base := RosterAgent{RosterEntry: RosterEntry{Session: "", Handle: "oldseat", ValidHandle: true, Counted: true, UnreadCount: 2, EligibleCount: 2, OldestUnreadAgeSeconds: 3600, OldestEligibleUnreadAgeSeconds: 3600, PresenceStatus: "unknown"}}
 	named := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", PresenceStatus: "active", PresenceAgeSeconds: 30}}
 	for _, a := range []RosterAgent{base, named} {
 		m.Stations = append(m.Stations, newStation(&m, a, false, now, cfg, now))
