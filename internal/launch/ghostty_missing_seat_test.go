@@ -117,6 +117,36 @@ func TestGhosttyMissingSeatRemedyRequiresLiveUnambiguousInventory(t *testing.T) 
 	}
 }
 
+// Regression rows from codex's bound-inventory review: two bound terminals
+// with one normalized identity, or one handle attached to two terminals,
+// cannot identify a unique missing seat.
+func TestGhosttyMissingSeatRemedyRequiresUniqueBoundSeats(t *testing.T) {
+	for _, kind := range []string{"same handle in two terminals", "same terminal for two handles"} {
+		t.Run(kind, func(t *testing.T) {
+			_, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+			for i, resource := range binding.Resources.Resources {
+				if resource.Agent != "codex" {
+					continue
+				}
+				if kind == "same handle in two terminals" {
+					binding.Resources.Resources[i].Agent = "claude"
+				} else {
+					id := ghosttyTerminalPrefix + "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+					binding.Resources.Resources[i].OpaqueID = id
+					binding.Resources.Resources = append(binding.Resources.Resources, ResourceIdentity{OpaqueID: strings.ToLower(id), Agent: "spare"})
+				}
+				break
+			}
+			fake.windows[0].terminals = fake.windows[0].terminals[:1]
+			writeGhosttyMissingSeatBinding(t, request, binding)
+			got, err := Reconcile(request)
+			if err != nil || got.AggregateCode != 6 || got.Reason != "inspect_unknown" || got.Remedy != "" {
+				t.Fatalf("ambiguous persisted binding acquired a close-window remedy: %q err=%v", got.Remedy, err)
+			}
+		})
+	}
+}
+
 func seedGhosttyMissingSeatRefusal(t *testing.T) (*GhosttyBackend, *fakeGhostty, ReconcileRequest, BindingRecord) {
 	t.Helper()
 	backend, fake := newFakeGhosttyBackend(t)

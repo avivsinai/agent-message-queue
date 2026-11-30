@@ -442,6 +442,7 @@ func ghosttyMissingSeats(binding BindingRecord, live []string) []GhosttySeatEvid
 		liveSet[id] = true
 	}
 	bound := make(map[string]string)
+	boundHandles := make(map[string]bool)
 	for _, resource := range binding.Resources.Resources {
 		if resource.Agent == "" {
 			continue
@@ -450,7 +451,11 @@ func ghosttyMissingSeats(binding BindingRecord, live []string) []GhosttySeatEvid
 		if err != nil {
 			return nil
 		}
+		if _, duplicateID := bound[id]; duplicateID || boundHandles[resource.Agent] {
+			return nil
+		}
 		bound[id] = resource.Agent
+		boundHandles[resource.Agent] = true
 	}
 	for id := range liveSet {
 		if _, ok := bound[id]; !ok {
