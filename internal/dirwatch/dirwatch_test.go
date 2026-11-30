@@ -24,7 +24,7 @@ func TestMailboxDirectoryChanges(t *testing.T) {
 	if watch, err = Open(paths); err != nil {
 		t.Fatal(err)
 	}
-	defer watch.Close()
+	defer func() { _ = watch.Close() }()
 	write := func(dir string) string {
 		file := filepath.Join(dir, "message")
 		if err := os.WriteFile(file, []byte("message"), 0o600); err != nil {
