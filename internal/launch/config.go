@@ -165,7 +165,7 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("agent %q has no adapter", agent.Handle)
 		}
 		if len(agent.Command) == 0 || (agent.Adapter != ACPProvider && !adapterExecutableMatches(agent.Adapter, agent.Command[0])) {
-			return fmt.Errorf("agent %q command must select its adapter-known executable", agent.Handle)
+			return fmt.Errorf("agent %q command must select its adapter-known executable; declare the program in the user alias file and use its name as the adapter", agent.Handle)
 		}
 		for _, arg := range agent.Command {
 			if arg == "" || strings.ContainsRune(arg, 0) {

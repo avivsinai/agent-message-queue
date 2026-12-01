@@ -266,6 +266,9 @@ Without the flag:
 
 The adapter set supports Claude Code, Codex CLI, Cursor CLI, Grok Build, Google
 CLI (`agy`), and pi, plus adapter `acp` for any Agent Client Protocol agent.
+The seat's `command[0]` must match `adapter`, except for Cursor's `agent` and
+`cursor-agent` names and `acp`. For a renamed harness, see
+[renamed harness executables](configuration.md#renamed-harness-executables).
 
 An `acp` seat in committed `.amq/launch.json` names the agent's ACP command,
 for example `{"handle": "grok", "adapter": "acp", "resume_policy": "fresh",
