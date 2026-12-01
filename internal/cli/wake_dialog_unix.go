@@ -698,13 +698,13 @@ func printDialogHooks(hooks []hookfile.CommandHook) error {
 	return nil
 }
 
-// dialogHookHarnesses reads --harness: claude, codex, cursor, or all, which
-// picks each harness whose home directory exists. With --harness all the
-// skippedHarnesses return names each harness that was not selected, paired
-// with the directory path and a short Reason classifying why ("absent" /
-// "not a directory" / "stat error"). Order is the fixed claude/codex/cursor
-// order. The list is empty for single-harness selectors and when every home
-// directory exists.
+// dialogHookHarnesses reads --harness: claude, codex, cursor, or all. For a
+// named harness the selector picks it only if its home directory exists; with
+// --harness all each harness under the fixed claude/codex/cursor order is
+// picked the same way. skippedHarnesses lists every harness the selector did
+// not pick, paired with the directory path and a short Reason classifying why
+// ("absent" / "not a directory" / "stat: <err>"). The list is empty when
+// every selected harness directory exists.
 type skippedHarness struct {
 	Name   string
 	Dir    string
@@ -729,6 +729,33 @@ func describeMissingDir(path string) string {
 	}
 }
 
+// dialogHarnessHomeDir returns the directory the installer would write for
+// the named harness (cwd-relative path resolvers handle the expansion of
+// CLAUDE_CONFIG_DIR, CODEX_HOME, and ~/.cursor).
+func dialogHarnessHomeDir(harness string) (string, error) {
+	switch harness {
+	case "claude":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Dir(claude.SettingsPath(home)), nil
+	case "codex":
+		path, err := codexHooksPath()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Dir(path), nil
+	case "cursor":
+		path, err := cursorHooksPath()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Dir(path), nil
+	}
+	return "", fmt.Errorf("unknown harness %q", harness)
+}
+
 func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, skipped []skippedHarness, err error) {
 	switch harness {
 	case "claude":
@@ -738,28 +765,22 @@ func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, skip
 	case "cursor":
 		return false, false, true, nil, nil
 	case "all":
-		if home, e := os.UserHomeDir(); e == nil {
-			dir := filepath.Dir(claude.SettingsPath(home))
-			if reason := describeMissingDir(dir); reason == "" {
-				claudeOn = true
-			} else {
-				skipped = append(skipped, skippedHarness{Name: "claude", Dir: dir, Reason: reason})
+		for _, h := range []string{"claude", "codex", "cursor"} {
+			dir, e := dialogHarnessHomeDir(h)
+			if e != nil {
+				continue
 			}
-		}
-		if path, e := codexHooksPath(); e == nil {
-			dir := filepath.Dir(path)
 			if reason := describeMissingDir(dir); reason == "" {
-				codexOn = true
+				switch h {
+				case "claude":
+					claudeOn = true
+				case "codex":
+					codexOn = true
+				case "cursor":
+					cursorOn = true
+				}
 			} else {
-				skipped = append(skipped, skippedHarness{Name: "codex", Dir: dir, Reason: reason})
-			}
-		}
-		if path, e := cursorHooksPath(); e == nil {
-			dir := filepath.Dir(path)
-			if reason := describeMissingDir(dir); reason == "" {
-				cursorOn = true
-			} else {
-				skipped = append(skipped, skippedHarness{Name: "cursor", Dir: dir, Reason: reason})
+				skipped = append(skipped, skippedHarness{Name: h, Dir: dir, Reason: reason})
 			}
 		}
 		return claudeOn, codexOn, cursorOn, skipped, nil

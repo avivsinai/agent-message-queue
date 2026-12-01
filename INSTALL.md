@@ -401,7 +401,9 @@ amq-keepalive install-hook                 # keepalive SessionStart hooks
 `--harness all` reads each harness's configuration directory and writes hooks only
 where it exists. When a directory is absent, the installer prints one stdout line
 per skipped harness, naming the harness, the absent directory and why it was not
-selected (absent / not a directory / stat error). Exit stays 0.
+selected (absent / not a directory / stat error). Exit stays 0. A named-harness
+install is unchanged: the underlying installer creates the harness directory if
+it does not exist, so a named selector never reads as a silent skip.
 
 `amq-keepalive install-hook` accepts `--agent claude`, `--agent codex`, or the
 default both. In Codex, open `/hooks` once afterwards and approve the AMQ
