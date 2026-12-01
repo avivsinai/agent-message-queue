@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.200.0](https://github.com/avivsinai/agent-message-queue/compare/v0.199.0...v0.200.0) (2026-12-01)
+
+
+### Features
+
+* **launch:** resume an exited Ghostty seat in its window ([d47594b](https://github.com/avivsinai/agent-message-queue/commit/d47594bf780a319689cb71a1bc5b0095ddb6497f))
+
+
+### Bug Fixes
+
+* **launch:** preserve authorized identity in committed results ([ee6d771](https://github.com/avivsinai/agent-message-queue/commit/ee6d771ccc491bacb61181ed84aee89150dc654d))
+* **lint:** wait for another lint runner ([534d959](https://github.com/avivsinai/agent-message-queue/commit/534d9590ba6e0238858c34716d2c2022e47a5f50))
+
 ## [0.199.0](https://github.com/avivsinai/agent-message-queue/compare/v0.198.0...v0.199.0) (2026-12-01)
 
 
