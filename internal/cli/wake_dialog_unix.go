@@ -698,13 +698,15 @@ func printDialogHooks(hooks []hookfile.CommandHook) error {
 	return nil
 }
 
-// dialogHookHarnesses reads --harness: claude, codex, cursor, or all. For a
-// named harness the selector picks it only if its home directory exists; with
-// --harness all each harness under the fixed claude/codex/cursor order is
-// picked the same way. skippedHarnesses lists every harness the selector did
-// not pick, paired with the directory path and a short Reason classifying why
-// ("absent" / "not a directory" / "stat: <err>"). The list is empty when
-// every selected harness directory exists.
+// dialogHookHarnesses reads --harness: claude, codex, cursor, or all. Named
+// selectors always select that harness with no skipped Harnesses; the
+// underlying installer creates its directory on absence (InstallCommandHooksAt).
+// With --harness all each harness under the fixed claude/codex/cursor order
+// is selected only when its directory exists; skippedHarnesses names every
+// harness under that order that was not selected, paired with the directory
+// path and a short Reason classifying why ("absent" / "not a directory" /
+// "stat: <err>"). The list is empty when every selected harness directory
+// exists.
 type skippedHarness struct {
 	Name   string
 	Dir    string

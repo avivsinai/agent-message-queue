@@ -991,12 +991,13 @@ func TestWakeDialogEntryInstallRemovesStaleTempDir(t *testing.T) {
 }
 
 // Regression for agent-message-queue-aq6w: a quiet "skipped" on --harness all
-// or --harness <named> made a missing harness look as if the guard was set
-// up everywhere. The installer and the uninstaller must print one stdout
-// line per skipped harness in fixed claude/codex/cursor order, naming the
-// harness, the absent directory and the classification (absent / not a
-// directory / stat error). Single-named selectors print the same single
-// notice when the named directory is absent. Exit 0 unchanged.
+// made a missing harness look as if the guard was set up everywhere. The
+// installer and the uninstaller now print one stdout line per skipped
+// harness under fixed claude/codex/cursor order, naming the harness, the
+// absent directory and the classification (absent / not a directory / stat
+// error). Named selectors keep their prior behavior and never print a skip
+// line; the underlying installer creates the named directory on absence.
+// Exit 0 unchanged.
 func TestWakeDialogHookSkippedHarnessAnnouncements(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -1078,23 +1079,30 @@ func TestWakeDialogHookSkippedHarnessAnnouncements(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s --harness %s: %v", tc.verb, tc.harness, err)
 			}
-			// wantSkips order in stdout must match slice order.
+			// Each skip line names the harness, the absent directory, and
+			// its classifier on the SAME line. Map harness → dir classifier
+			// from the configured setup path.
+			dirOf := map[string]string{
+				"claude": filepath.Join(home, ".claude"),
+				"codex":  os.Getenv("CODEX_HOME"),
+				"cursor": filepath.Join(home, ".cursor"),
+			}
 			lastIdx := -1
-			for _, h := range tc.wantSkips {
-				needle := "skipped harness " + h
+			for i, h := range tc.wantSkips {
+				dir := dirOf[h]
+				if dir == "" {
+					t.Fatalf("row %s missing CODEX_HOME for skipped harness codex", tc.name)
+				}
+				classifier := tc.wantClassifiers[i]
+				needle := fmt.Sprintf("skipped harness %s (directory %s %s)", h, dir, classifier)
 				idx := strings.Index(out, needle)
 				if idx < 0 {
-					t.Fatalf("missing skip notice for %s in %q", h, out)
+					t.Fatalf("missing skip line %q in %q", needle, out)
 				}
 				if idx <= lastIdx {
-					t.Fatalf("skip notice for %s out of order in %q", h, out)
+					t.Fatalf("skip line %q out of order in %q", needle, out)
 				}
 				lastIdx = idx
-			}
-			for _, cls := range tc.wantClassifiers {
-				if !strings.Contains(out, cls) {
-					t.Errorf("classifier %q missing from %q", cls, out)
-				}
 			}
 			if tc.wantInstall != "" {
 				if !strings.Contains(out, "dialog hook installed") {
