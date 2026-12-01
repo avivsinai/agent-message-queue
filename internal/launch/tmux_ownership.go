@@ -2,7 +2,9 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 )
 
@@ -16,6 +18,45 @@ func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, er
 		return "", fmt.Errorf("tmux launch nonce marker is missing")
 	}
 	return value, nil
+}
+
+// sessionIDsWithNonce lists only sessions carrying this launch generation's
+// environment marker. Display names are user-mutable and not ownership evidence.
+func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]string, error) {
+	out, err := b.run(ctx, b.args("list-sessions", "-F", tmuxFormat("session_id", "AMQ_LAUNCH_NONCE"))...)
+	if err != nil {
+		if tmuxNoServer(out, b.socketPath(), err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	ids := make([]string, 0)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Split(line, tmuxFieldSeparator)
+		if len(fields) != 2 || fields[0] == "" {
+			return nil, fmt.Errorf("invalid tmux session marker inventory line %q", line)
+		}
+		if fields[1] == nonce {
+			ids = append(ids, fields[0])
+		}
+	}
+	return ids, nil
+}
+
+// tmuxNoServer accepts only a complete raw tmux diagnostic for this exact
+// socket. Searching the wrapped error could find these words in argv instead.
+func tmuxNoServer(out, socket string, err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		return false
+	}
+	out = strings.TrimRight(out, "\r\n")
+	return out == "error connecting to "+socket+" (No such file or directory)" ||
+		out == "no server running" ||
+		out == "no server running on "+socket
 }
 
 func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) error {
