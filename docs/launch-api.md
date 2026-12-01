@@ -445,6 +445,10 @@ program that embeds `launchapi` sets it, because its own binary is not `amq`.
 - The execution ticket records the path and identity and checks them again
   when the pane starts.
 
+`execution.integrations.symphony` (`events`, `workspace_key`) is accepted for
+compatibility with launch API v1 and has no effect; the orchestrator adapter
+it was wired to is gone (bead agent-message-queue-kj68).
+
 ### Go example
 
 ```go
