@@ -270,7 +270,9 @@ func claimMailboxDirsExist(root *fsq.DeliveryRoot, me string) (bool, error) {
 // non-nil error means the outcome stands but its receipt is still owed.
 func emitReceipt(root *fsq.DeliveryRoot, consumer string, item *inboxItem, stage, detail string) error {
 	sender := ""
-	if strings.TrimSpace(item.From) != "" {
+	if _, _, ok := splitPeerFrom(item.From); ok {
+		sender = strings.TrimSpace(item.From)
+	} else if strings.TrimSpace(item.From) != "" {
 		var err error
 		sender, err = normalizeHandle(item.From)
 		if err != nil {
