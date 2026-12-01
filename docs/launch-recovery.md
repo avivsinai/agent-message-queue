@@ -38,9 +38,9 @@ definite-pre-create error that proves no resource was made. That definite
 pre-create path also removes the pending execution tickets. Partial creation is
 never adoptable. An indeterminate `Create` error preserves the journal and returns
 `action_required` (exit 6); the definite pre-create path retains its general-error
-code. `Close` or `Focus` errors during rebind likewise return `action_required`
-and preserve the binding. A Ghostty crash between window creation and binding
-persistence leaves that window for manual close; AMQ never treats the gap as
+code. A `Focus` error on an existing binding or a `Close` error during rebind
+likewise returns `action_required` and preserves the binding. A Ghostty crash
+between window creation and binding persistence leaves that window for manual close; AMQ never treats the gap as
 proven absence and never creates a duplicate.
 
 Cmux Create uses `--focus false` and restores the previously selected workspace

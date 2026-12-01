@@ -507,7 +507,7 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 			if operation == "focus" && err != nil {
 				t.Fatalf("focus returned general error instead of structured action required: %v", err)
 			}
-			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != failure.Error() {
+			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != failure.Error() || result.Agents[0].Reason != "backend_reconciliation_failed" || result.Agents[0].Code != 6 {
 				t.Fatalf("result=%#v err=%v", result, err)
 			}
 			binding, err := LoadBinding(req.Root)
@@ -1040,7 +1040,7 @@ func TestReconcileCreateFailureClassificationControlsJournalClear(t *testing.T) 
 				if result.AggregateCode != 1 || result.Outcome != "" || result.Reason != (&DefinitePreCreateError{Err: backend.createErr}).Error() {
 					t.Fatalf("definite result=%#v", result)
 				}
-			} else if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != "create failed" {
+			} else if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != "create failed" || result.Agents[0].Reason != "backend_create_failed" {
 				t.Fatalf("uncertain result=%#v", result)
 			}
 			_, journalErr := LoadJournal(req.Root)
