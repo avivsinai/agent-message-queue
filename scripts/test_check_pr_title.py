@@ -137,10 +137,21 @@ def test_fenced_code_block_home_path_is_checked() -> None:
 
 
 def test_bare_filename_file_reference_fails() -> None:
-    for body in ("@pr-body.md\n", "@./pr-body.md\n", "@notes/plan.md\n"):
+    for body in (
+        "@pr-body.md\n",
+        "@./pr-body.md\n",
+        "@notes/plan.md\n",
+        "@~/pr-body.md\n",
+        "@docs/pr+body.md\n",
+    ):
         errors = check_pr_title.validate_body(body)
         assert errors, body
         assert "file reference" in errors[0], (body, errors)
+
+
+def test_prose_handles_are_not_file_references() -> None:
+    for body in ("@maintainer\n", "@v1\n", "@maintainer.\n"):
+        assert check_pr_title.validate_body(body) == [], body
 
 
 def test_bare_home_directory_fails() -> None:
@@ -193,6 +204,7 @@ if __name__ == "__main__":
     test_prose_at_mention_is_not_a_file_reference()
     test_home_directory_boundary_passes()
     test_bare_filename_file_reference_fails()
+    test_prose_handles_are_not_file_references()
     test_bare_home_directory_fails()
     test_home_path_words_are_not_home_paths()
     test_file_reference_body_fails()

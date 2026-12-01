@@ -50,10 +50,13 @@ FENCE_PATTERN = re.compile(r"^(```|~~~)")
 # directory at end of input (/home/example) — the directory itself is still a
 # user path under the CLAUDE.md rule.
 HOME_PATH_PATTERN = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b|$)")
-# A whole-body file reference: an @ token naming a path, with or without a
-# leading ./ or directory part. A prose @mention ("@maintainer reviewed …")
-# is followed by a space and is not a reference.
-FILE_REFERENCE_PATTERN = re.compile(r"^@(?:\./|/)?[\w.-]+(?:/[\w.-]+)*$")
+# A whole-body file reference: an @ token naming a path. A path has a slash
+# anywhere (any non-whitespace token: @~/x, @docs/pr+body.md, @./x, @/abs) or
+# is a bare filename whose single segment ends in an extension (@pr-body.md).
+# A prose @mention ("@maintainer reviewed …") carries whitespace, and a bare
+# handle (@maintainer, @v1) has neither, so both pass.
+FILE_REFERENCE_PATTERN = re.compile(r"^@(?:\./|/)?\S+$")
+BARE_FILENAME_PATTERN = re.compile(r"[\w-]+\.[\w-]+$")
 
 
 def is_valid_title(title: str) -> bool:
@@ -145,9 +148,13 @@ def validate_body(body: str) -> list[str]:
     non_empty = [i for i, line in enumerate(lines) if line.strip()]
     if len(non_empty) == 1:
         only = lines[non_empty[0]].strip()
-        if only in ("@",) or (
-            only.startswith("@") and FILE_REFERENCE_PATTERN.match(only)
-        ):
+        token = only[1:] if only.startswith("@") else None
+        is_reference = only == "@" or (
+            token is not None
+            and FILE_REFERENCE_PATTERN.fullmatch(only) is not None
+            and ("/" in token or BARE_FILENAME_PATTERN.search(token) is not None)
+        )
+        if is_reference:
             errors.append(
                 f"line {non_empty[0] + 1}: the PR body is a file reference, not "
                 "text; pass it with --body-file"
