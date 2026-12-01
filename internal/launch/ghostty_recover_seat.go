@@ -312,6 +312,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return nil
 	}
 	if state != LeaseStale {
+		if state == LeaseValid {
+			result.Remedy = fmt.Sprintf("Seat %s is waiting for process %d to exit. After it exits, rerun amq launch to retry recovery.", handle, t.GhosttySeat.Holder.PID)
+		}
 		return fmt.Errorf("seat %s is missing but process %d is not proven gone: %s", handle, t.GhosttySeat.Holder.PID, detail)
 	}
 	if r.CheckSeatRuntime == nil {
