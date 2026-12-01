@@ -48,6 +48,13 @@ func validateCreate(req CreateRequest) error {
 // agentCommand is the shell line a backend types into an agent's terminal:
 // `amq coop exec` for the agent, carrying its launch nonce.
 func agentCommand(req CreateRequest, agent AgentPlan) string {
+	env, argv := agentExec(req, agent)
+	return commandLine(agent.Cwd, env, argv)
+}
+
+// agentExec is the environment and argv of `amq coop exec` for an agent: its
+// overlay plus the launch nonce. The returned map is a copy.
+func agentExec(req CreateRequest, agent AgentPlan) (map[string]string, []string) {
 	amq := req.AMQPath
 	if strings.TrimSpace(amq) == "" {
 		amq = "amq"
@@ -57,7 +64,7 @@ func agentCommand(req CreateRequest, agent AgentPlan) string {
 		env = make(map[string]string, 1)
 	}
 	env[InternalLaunchNonceEnv] = agent.LaunchNonce
-	return commandLine(agent.Cwd, env, coopExecArgv(amq, req.Root.Base(), agent.Handle, agent.Argv, agent.Execution))
+	return env, coopExecArgv(amq, req.Root.Base(), agent.Handle, agent.Argv, agent.Execution)
 }
 
 // sleepContext waits for delay or until ctx ends.

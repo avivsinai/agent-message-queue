@@ -237,6 +237,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		}
 	}
 	sourceProject := ""
+	fromSessionBase := ""
 	if fromSession != "" {
 		if targetProject != "" {
 			return UsageError("--from-session is not supported with --project")
@@ -255,11 +256,13 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 			return WithExitCode(GetExitCode(err), fmt.Errorf("source session %q: %w", fromSession, err))
 		}
 		sourceSession = fromSession
+		fromSessionBase = root
 	}
 	noteActingHandle(sourceRoot, me)
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
 			MirrorPeerSession: true,
+			SourceBaseRoot:    fromSessionBase,
 		})
 		if err != nil {
 			return routeRefusal(err)

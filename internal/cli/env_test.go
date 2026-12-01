@@ -42,17 +42,27 @@ func captureEnvStdout(t *testing.T, fn func() error) (string, error) {
 	}
 	os.Stdout = w
 	t.Cleanup(func() { os.Stdout = oldStdout })
+	out := drainPipe(r)
 
 	runErr := fn()
 
 	_ = w.Close()
 	os.Stdout = oldStdout
 
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	_ = r.Close()
+	return <-out, runErr
+}
 
-	return buf.String(), runErr
+// drainPipe reads r to EOF while the captured command runs. A command that
+// writes more than the pipe holds would otherwise block with no reader.
+func drainPipe(r *os.File) <-chan string {
+	done := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r)
+		_ = r.Close()
+		done <- buf.String()
+	}()
+	return done
 }
 
 func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, runErr error) {
@@ -74,6 +84,7 @@ func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, run
 		os.Stdout = oldStdout
 		os.Stderr = oldStderr
 	})
+	out, errOut := drainPipe(rOut), drainPipe(rErr)
 
 	runErr = fn()
 
@@ -82,15 +93,7 @@ func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, run
 	os.Stdout = oldStdout
 	os.Stderr = oldStderr
 
-	var outBuf bytes.Buffer
-	_, _ = outBuf.ReadFrom(rOut)
-	_ = rOut.Close()
-
-	var errBuf bytes.Buffer
-	_, _ = errBuf.ReadFrom(rErr)
-	_ = rErr.Close()
-
-	return outBuf.String(), errBuf.String(), runErr
+	return <-out, <-errOut, runErr
 }
 
 func runEnvJSONForTest(t *testing.T, args ...string) envOutput {

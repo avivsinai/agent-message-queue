@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.198.0](https://github.com/avivsinai/agent-message-queue/compare/v0.197.0...v0.198.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **send:** route from-session over custom base ([b4d4b7c](https://github.com/avivsinai/agent-message-queue/commit/b4d4b7cf6dc19c055b717d4e3803b737d35e9fae))
+
+## [0.197.0](https://github.com/avivsinai/agent-message-queue/compare/v0.196.0...v0.197.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **launch:** give each fresh Grok seat its own conversation id ([2175e70](https://github.com/avivsinai/agent-message-queue/commit/2175e705b07706d2ad9187d8e172197abdfb4c06))
+* **launch:** return action-required for uncertain backend mutations ([a458824](https://github.com/avivsinai/agent-message-queue/commit/a458824018dacb325b0696e5874284ae9d930a0e))
+
 ## [0.196.0](https://github.com/avivsinai/agent-message-queue/compare/v0.195.0...v0.196.0) (2026-12-01)
 
 
