@@ -44,11 +44,14 @@ func (intent ghosttySeatIntent) validate(j LaunchJournal) error {
 		return nil
 	}
 	candidate := *j.CandidateBinding
+	if reflect.DeepEqual(candidate, base) {
+		return nil
+	}
 	if err := candidate.Validate(); err != nil {
 		return err
 	}
 	_, newID, err := ghosttySeatIndex(candidate, intent.Handle)
-	if err != nil || old == newID || slices.Contains(ghosttyBoundTerminals(base), newID) {
+	if err != nil || old == newID {
 		return errors.New("invalid replacement Ghostty terminal")
 	}
 	expected := base
@@ -98,7 +101,7 @@ func settleGhosttyIntent(r ReconcileRequest, j LaunchJournal, result ReconcileRe
 		result.Evidence = err.Error()
 		return result
 	}
-	if j.CandidateBinding == nil || r.HeldLease != nil {
+	if j.CandidateBinding == nil || reflect.DeepEqual(*j.CandidateBinding, j.GhosttySeat.Baseline) || r.HeldLease != nil {
 		return result
 	}
 	if err := clearPublishedGhosttyIntent(r, j); err != nil {
@@ -209,11 +212,21 @@ func (b *GhosttyBackend) recoverSeats(r ReconcileRequest, outer *Lease, generati
 	if err := outer.Release(); err != nil {
 		return err
 	}
+	base, err := LoadBinding(r.Root)
+	if err != nil {
+		return err
+	}
+	missing = ghosttyPresentSeatCandidates(r, base, missing)
 	for _, declared := range r.Config.Agents {
 		if !slices.ContainsFunc(missing, func(seat GhosttySeatEvidence) bool { return seat.Handle == declared.Handle }) {
 			continue
 		}
 		if err := b.recoverOneSeat(r, declared.Handle, generation, result); err != nil {
+			var busy *ghosttyPaneBusyError
+			if errors.As(err, &busy) {
+				result.Evidence = busy.Error()
+				result.Remedy = busy.remedy()
+			}
 			return err
 		}
 	}
@@ -305,7 +318,14 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
 	}
 	state, detail := InspectHolder(*t.GhosttySeat.Holder)
-	if slices.Contains(live, old) {
+	inPane := slices.Contains(live, old)
+	presentSeat := inPane && state == LeaseStale
+	if presentSeat {
+		if err := r.ghosttyPaneIdle(target.plan.Handle, old); err != nil {
+			return err
+		}
+	}
+	if inPane && !presentSeat {
 		if state != LeaseValid {
 			return fmt.Errorf("seat %s retains terminal %s without its confirmed process: %s", handle, old, detail)
 		}
@@ -313,6 +333,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	}
 	if state != LeaseStale {
 		if state == LeaseValid {
+			if inPane {
+				return nil
+			}
 			result.Remedy = fmt.Sprintf("Seat %s is waiting for process %d to exit. After it exits, rerun amq launch to retry recovery.", handle, t.GhosttySeat.Holder.PID)
 		}
 		return fmt.Errorf("seat %s is missing but process %d is not proven gone: %s", handle, t.GhosttySeat.Holder.PID, detail)
@@ -334,16 +357,20 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err != nil {
 		return err
 	}
-	if !sameStringSet(live, before) || slices.Contains(before, old) {
-		return errors.New("bound window changed before Ghostty split")
+	if !sameStringSet(live, before) || !inPane && slices.Contains(before, old) || inPane && !slices.Contains(before, old) {
+		return errors.New("bound window changed before Ghostty recovery")
+	}
+	if inPane {
+		if err := r.ghosttyPaneIdle(target.plan.Handle, old); err != nil {
+			return err
+		}
 	}
 	if state, _ := InspectHolder(*t.GhosttySeat.Holder); state != LeaseStale {
-		return errors.New("exited process identity changed before Ghostty split")
+		return errors.New("exited process identity changed before Ghostty recovery")
 	}
 	if _, err = r.CheckSeatRuntime(t, SeatExited); err != nil {
 		return err
 	}
-	parent := before[len(before)-1]
 	if err = r.Context.Err(); err != nil {
 		return err
 	}
@@ -355,19 +382,28 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 			result.Remedy = j.ghosttyRecoveryRemedy()
 		}
 	}()
-	raw, err := b.run(r.Context, "split", parent, target.plan.Cwd, paneSplitDirection(base.Placement.Effective.Layout))
-	if err != nil {
-		return err
-	}
-	newID, err := parseGhosttyTerminalID(raw)
-	if err != nil || slices.Contains(ghosttyBoundTerminals(base), newID) {
-		return errors.New("ghostty did not return a distinct replacement terminal")
-	}
+	var newID string
 	candidate := base
 	candidate.Resources.Resources = slices.Clone(base.Resources.Resources)
-	candidate.Resources.Resources[idx].OpaqueID = ghosttyTerminalPrefix + newID
+	if inPane {
+		newID = old
+	} else {
+		raw, splitErr := b.run(r.Context, "split", before[len(before)-1], target.plan.Cwd, paneSplitDirection(base.Placement.Effective.Layout))
+		if splitErr != nil {
+			return splitErr
+		}
+		var parseErr error
+		newID, parseErr = parseGhosttyTerminalID(raw)
+		if parseErr != nil || slices.Contains(ghosttyBoundTerminals(base), newID) {
+			return errors.New("ghostty did not return a distinct replacement terminal")
+		}
+		candidate.Resources.Resources[idx].OpaqueID = ghosttyTerminalPrefix + newID
+	}
 	j.CandidateBinding = &candidate
-	expected := append(slices.Clone(before), newID)
+	expected := slices.Clone(before)
+	if !inPane {
+		expected = append(before, newID)
+	}
 	verifyWindow := func() error {
 		if _, err := b.seatAuthority(r, base); err != nil {
 			return err
@@ -387,8 +423,10 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err = verifyWindow(); err != nil {
 		return err
 	}
-	if err = b.waitHealthy(r.Context, []string{newID}); err != nil {
-		return err
+	if !inPane {
+		if err = b.waitHealthy(r.Context, []string{newID}); err != nil {
+			return err
+		}
 	}
 	replacement.GhosttySeat = &ghosttyExecution{Layout: base.LaunchNonce, Terminal: newID}
 	if err = WriteExecutionTicket(r.Root, lease, replacement); err != nil {
@@ -402,6 +440,11 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return err
 	}
 	line := agentCommand(CreateRequest{Root: r.Root, AMQPath: r.AMQPath, ProjectRoot: r.ProjectRoot, Session: r.Session}, target.plan)
+	if inPane {
+		if _, err = b.run(r.Context, "send-control-c", old); err != nil {
+			return err
+		}
+	}
 	if _, err = b.run(r.Context, "input-text", newID, line); err != nil {
 		return err
 	}

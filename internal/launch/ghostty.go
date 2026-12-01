@@ -581,7 +581,15 @@ func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (
 	return live, nil
 }
 
+var ghosttyTerminalProcesses = func(ctx context.Context, tty string) (string, error) {
+	output, err := exec.CommandContext(ctx, "/bin/ps", "-t", tty, "-o", "pid=,ppid=,pgid=,tpgid=").Output()
+	return string(output), err
+}
+
 func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string, error) {
+	if args[0] == "terminal-processes" {
+		return ghosttyTerminalProcesses(ctx, args[1])
+	}
 	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("ghostty backend requires macOS")
 	}

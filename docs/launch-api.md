@@ -31,6 +31,8 @@ terms, each an operator (`>=`, `<=`, `>`, `<`, `=`) followed by a full
 A caller must require every feature it uses. Contract semver alone does not
 claim that an unadvertised feature is available.
 
+If an enabled Ghostty recovery finds a present idle terminal for a proven-exited supported seat, reconciliation resumes that same terminal without changing its UUID or binding; a busy or unreadable tty becomes `action_required` before key input.
+
 The build derives the advertised feature set from the platform
 implementation that the build can call:
 
