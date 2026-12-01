@@ -427,6 +427,11 @@ func TestCodexDaemonDoesNotRepeatAnUncertainThreadStart(t *testing.T) {
 
 func seedPendingCodexDaemonExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {
 	t.Helper()
+	return seedCodexDaemonTicket(t, fixture, nonce, CommandsProfile())
+}
+
+func seedCodexDaemonTicket(t *testing.T, fixture executionFixture, nonce string, profile Profile) (ExecutionTicket, ExecutionEnvelope) {
+	t.Helper()
 	provider := filepath.Join(filepath.Dir(fixture.provider), "codex")
 	if err := os.Rename(fixture.provider, provider); err != nil {
 		t.Fatal(err)
@@ -437,12 +442,15 @@ func seedPendingCodexDaemonExecution(t *testing.T, fixture executionFixture, non
 	}
 	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
 		Handle: plan.Handle, LaunchNonce: nonce, Mode: plan.AdapterMode, Provider: CodexProvider, ProviderVersion: CodexDaemonMinimumVersion,
-		PreSpawnAcquire: plan.PreSpawnAcquire, Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
+		PreSpawnAcquire: plan.PreSpawnAcquire, Backend: profile.Backend, Profile: profile.Identity(),
 		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd, ProviderExecutable: provider, AMQExecutable: fixture.amq,
 		TargetArgv: plan.Argv, DynamicArgv: plan.DynamicArgv,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if profile.Backend == LauncherGhostty {
+		ticket.GhosttySeat = &ghosttyExecution{Layout: nonce}
 	}
 	lease, err := AcquireLease(fixture.root, nonce)
 	if err != nil {
@@ -856,6 +864,38 @@ func TestCodexDaemonRetriesAfterCreationWasNotRequested(t *testing.T) {
 	prepared, err := PrepareExecution(fixture.root, "codex", nonce, envelope)
 	if err != nil || prepared.State != ExecutionAcknowledged || calls != 2 || registrations != 1 {
 		t.Fatalf("retry = %#v, %v; acquisition=%d registration=%d", prepared, err, calls, registrations)
+	}
+}
+
+// The second Ghostty seat review reproduced loss of an acknowledged Codex daemon ticket on replan.
+func TestGhosttyReplanPreservesAcknowledgedDaemonTicket(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := testLaunchNonce
+	ticket, envelope := seedCodexDaemonTicket(t, fixture, nonce, GhosttyProfile())
+	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
+	prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
+	if err != nil || prepared.GhosttySeat.Holder == nil {
+		t.Fatalf("prepare = %+v, %v", prepared, err)
+	}
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(ticket.Handle); err != nil {
+		t.Fatal(err)
+	}
+	plan := AgentPlan{Handle: ticket.Handle, LaunchNonce: nonce, AdapterMode: ticket.Mode, Cwd: ticket.Cwd, ResumePolicy: ResumeEnabled,
+		PreSpawnAcquire: true, Argv: ticket.TargetArgv, DynamicArgv: ticket.DynamicArgv}
+	req := ReconcileRequest{Root: fixture.root, ProjectRoot: fixture.project}
+	req.Config.RecoverExitedSeats = true
+	planned := []plannedAgent{{plan: plan, adapter: NewCodexAdapter(ticket.ProviderExecutable), providerVersion: CodexDaemonMinimumVersion}}
+	if err := writeExecutionTickets(req, lease, planned, fixture.amq, LauncherGhostty, GhosttyProfile().Identity()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := LoadExecutionTicket(fixture.root, ticket.Handle)
+	if err != nil || !reflect.DeepEqual(after, prepared) {
+		t.Fatalf("lost daemon progress: %+v, %v", after, err)
 	}
 }
 

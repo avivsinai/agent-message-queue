@@ -43,7 +43,7 @@ func NewGhosttyBackend() *GhosttyBackend {
 		hostname: os.Hostname, getenv: os.Getenv,
 		generations: make(map[string]string),
 	}
-	b.run = b.runAppleScript
+	b.run = b.runCommand
 	return b
 }
 
@@ -418,7 +418,7 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 		return InspectResult{}, err
 	}
 	if !sameStringSet(live, want) {
-		return InspectResult{Status: InspectUnknown, Evidence: "ghostty window exists but terminal inventory differs from binding", ActionRequired: true, MissingSeats: ghosttyMissingSeats(binding, live)}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: "ghostty window exists but terminal inventory differs from binding", ActionRequired: true, MissingSeats: ghosttyMissingSeats(binding, live), ghosttyUnbound: ghosttyIDsNotIn(live, want)}, nil
 	}
 	return InspectResult{Status: InspectPresent, Evidence: "ghostty window and terminal inventory match"}, nil
 }
@@ -581,12 +581,22 @@ func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (
 	return live, nil
 }
 
-func (b *GhosttyBackend) runAppleScript(ctx context.Context, args ...string) (string, error) {
+func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("ghostty backend requires macOS")
 	}
 	if len(args) == 0 {
 		return "", fmt.Errorf("ghostty op is required")
+	}
+	if args[0] == "process-tty" {
+		if len(args) != 2 {
+			return "", fmt.Errorf("process-tty requires a holder PID")
+		}
+		output, err := exec.CommandContext(ctx, "/bin/ps", "-p", args[1], "-o", "tty=").Output()
+		if err != nil {
+			return "", fmt.Errorf("read holder controlling terminal: %w", err)
+		}
+		return strings.TrimSpace(string(output)), nil
 	}
 	script, err := ghosttyScript(args[0])
 	if err != nil {

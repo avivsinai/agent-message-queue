@@ -117,7 +117,7 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 
 	nonce := ""
 	if journal, present, loadErr := loadOptionalJournal(state.sessionRoot); loadErr != nil {
-		return ApplyResult{}, loadErr
+		return applyUnreadableJournal(request, loadErr), nil
 	} else if present {
 		nonce = journal.LaunchNonce
 	} else if !applyRequestsRebind(request) {
@@ -150,6 +150,18 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 			return ApplyResult{}, err
 		}
 		return applyActionResult(PrepareResult{}, "subject_changed"), nil
+	}
+	// Inspect under the lease, before any session or roster mutation.
+	if lease != nil {
+		j, present, err := loadOptionalJournal(state.sessionRoot)
+		if err != nil {
+			return applyUnreadableJournal(request, err), nil
+		}
+		if present && j.GhosttySeat != nil {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "ghostty_seat_recovery_unfinished")
+			result.FailureDetail = j.ghosttyRecoveryRemedy()
+			return result, nil
+		}
 	}
 	if beforeApplyAuthorizeApplyForTest != nil {
 		beforeApplyAuthorizeApplyForTest()
@@ -828,6 +840,12 @@ func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
 	result.Outcome = ApplyOutcomeActionRequired
 	result.ReasonCode = "lease_release_failed"
 	result.FailureDetail = releaseErr.Error()
+}
+
+func applyUnreadableJournal(request ApplyRequest, err error) ApplyResult {
+	result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "launch_journal_unreadable")
+	result.FailureDetail = err.Error()
+	return result
 }
 
 func applyActionResult(prepared PrepareResult, reason string) ApplyResult {
