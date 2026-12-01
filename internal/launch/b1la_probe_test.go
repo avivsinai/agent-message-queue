@@ -20,6 +20,7 @@ func TestTmuxCompleteBindingRequiresGenerationBeforeAction(t *testing.T) {
 		{name: "user-renamed-session", live: "session", action: "hold"},
 		{name: "genuine-absence", live: "absent", action: "recreate"},
 		{name: "foreign-marker-before-matching-id", live: "session", action: "hold"},
+		{name: "nonmatching-bound-session-id", live: "session", action: "hold"},
 		{name: "marker-inventory-fails", live: "session", action: "hold"},
 		{name: "bound-server-epoch-changed", live: "session", action: "hold"},
 	} {
@@ -41,6 +42,9 @@ func TestTmuxCompleteBindingRequiresGenerationBeforeAction(t *testing.T) {
 			t.Setenv("AMQ_TEST_B1LA_STATE", stateDir)
 			t.Setenv("AMQ_TEST_B1LA_MARKERS", tmuxFormat("@amq_pane_agent", "@amq_launch_nonce"))
 			t.Setenv("AMQ_TEST_B1LA_EPOCH", "12345")
+			if tc.name == "nonmatching-bound-session-id" {
+				t.Setenv("AMQ_TEST_B1LA_FOREIGN_ONLY", "1")
+			}
 			switch tc.name {
 			case "foreign-marker-before-matching-id":
 				t.Setenv("AMQ_TEST_B1LA_FOREIGN_MARKER", "1")
@@ -85,8 +89,8 @@ case "$cmd" in
  list-sessions)
   [ "$#" -eq 2 ] && [ "$1" = "-F" ] && [ "$2" = "#{session_id}|#{AMQ_LAUNCH_NONCE}" ] || nocheck_cmd "$cmd" "$@"
   if [ "${AMQ_TEST_B1LA_INVENTORY:-}" = fail ]; then printf 'marker read refused\n' >&2; exit 2; fi
-  if [ "${AMQ_TEST_B1LA_FOREIGN_MARKER:-}" = 1 ]; then printf '$9|'; cat .nonce; printf '\n'; fi
-  if [ -s .session-name ]; then printf '$1|'; cat .nonce; printf '\n'; fi
+  if [ "${AMQ_TEST_B1LA_FOREIGN_MARKER:-}" = 1 ] || [ "${AMQ_TEST_B1LA_FOREIGN_ONLY:-}" = 1 ]; then printf '$9|'; cat .nonce; printf '\n'; fi
+  if [ -s .session-name ] && [ "${AMQ_TEST_B1LA_FOREIGN_ONLY:-}" != 1 ]; then printf '$1|'; cat .nonce; printf '\n'; fi
  ;;
  list-windows)
   expected="$(cat .session-name)"
@@ -191,6 +195,16 @@ esac
 				t.Fatalf("renamed bound launch result=%+v creates=%q", result, count)
 			}
 			wantEvidence := "tmux session $1 carries this launch under another name; rename it back to " + recordedName + " or close it"
+			if tc.name == "nonmatching-bound-session-id" {
+				const unresolved = "tmux session identity is unresolved; marker inventory does not contain the bound session ID"
+				if result.Evidence != unresolved || strings.Contains(result.Evidence, "rename it back") {
+					t.Fatalf("nonmatching markers evidence=%q", result.Evidence)
+				}
+				if closeResult, err := backend.Close(CloseRequest{Binding: record, Root: req.Root}); err != nil || closeResult.Outcome != OutcomeActionRequired || closeResult.Reason != unresolved {
+					t.Fatalf("nonmatching markers close=%+v err=%v", closeResult, err)
+				}
+				return
+			}
 			if tc.name == "marker-inventory-fails" {
 				if !strings.Contains(result.Evidence, "marker read refused") || strings.Contains(result.Evidence, "rename it back") {
 					t.Fatalf("failed inventory evidence=%q", result.Evidence)

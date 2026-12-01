@@ -50,10 +50,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		if slices.Contains(ids, sessionID) {
 			return InspectResult{Status: InspectUnknown, Evidence: fmt.Sprintf("tmux session %s carries this launch under another name; rename it back to %s or close it", sessionID, name), ActionRequired: true, nameLookupFailed: true}, nil
 		}
-		if len(ids) > 0 {
-			return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; marker inventory does not contain the bound session ID", ActionRequired: true, nameLookupFailed: true}, nil
-		}
-		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; the bound session ID is absent", ActionRequired: true, nameLookupFailed: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; marker inventory does not contain the bound session ID", ActionRequired: true, nameLookupFailed: true}, nil
 	}
 	nonce, err := b.sessionNonce(ctx, name)
 	if err != nil {
