@@ -25,7 +25,7 @@ func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, er
 func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]string, error) {
 	out, err := b.run(ctx, b.args("list-sessions", "-F", tmuxFormat("session_id", "AMQ_LAUNCH_NONCE"))...)
 	if err != nil {
-		if tmuxNoServer(err) {
+		if tmuxNoServer(out, b.socketPath(), err) {
 			return nil, nil
 		}
 		return nil, err
@@ -46,17 +46,17 @@ func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]
 	return ids, nil
 }
 
-// tmuxNoServer distinguishes a proven absent server from temporary or
-// ambiguous server errors. It is local to a session-list recovery query;
-// existing target-missing rules retain their ownership fences.
-func tmuxNoServer(err error) bool {
+// tmuxNoServer accepts only a complete raw tmux diagnostic for this exact
+// socket. Searching the wrapped error could find these words in argv instead.
+func tmuxNoServer(out, socket string, err error) bool {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		return false
 	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "error connecting") && strings.Contains(message, "no such file or directory") ||
-		strings.Contains(message, "no server running")
+	out = strings.TrimRight(out, "\r\n")
+	return out == "error connecting to "+socket+" (No such file or directory)" ||
+		out == "no server running" ||
+		out == "no server running on "+socket
 }
 
 func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) error {
