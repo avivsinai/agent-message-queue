@@ -8,6 +8,18 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.199.0](https://github.com/avivsinai/agent-message-queue/compare/v0.198.0...v0.199.0) (2026-12-01)
+
+
+### Features
+
+* **launch:** open agents in Rex tabs and panes with amq launch ([e72845f](https://github.com/avivsinai/agent-message-queue/commit/e72845f0cceec09b0bf85729d2dc5256937b6988))
+
+
+### Performance Improvements
+
+* **board:** reuse thread evidence when projecting requests ([894555d](https://github.com/avivsinai/agent-message-queue/commit/894555d105a4b42bd5d2232327ac053d2daf05a4))
+
 ## [0.198.0](https://github.com/avivsinai/agent-message-queue/compare/v0.197.0...v0.198.0) (2026-12-01)
 
 
