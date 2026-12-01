@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.196.0](https://github.com/avivsinai/agent-message-queue/compare/v0.195.0...v0.196.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **launch:** keep terminal control out of machine output ([6a3f5b6](https://github.com/avivsinai/agent-message-queue/commit/6a3f5b617b8ce38e8559395e81a85891cd3858ad))
+* **swarm:** enforce bridge and error contracts ([89b6a68](https://github.com/avivsinai/agent-message-queue/commit/89b6a68fc9fbc64763552913d22d7c8bbc56a65a))
+
 ## [0.195.0](https://github.com/avivsinai/agent-message-queue/compare/v0.194.0...v0.195.0) (2026-12-01)
 
 
