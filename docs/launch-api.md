@@ -399,6 +399,11 @@ outside the capture range (`capture_version_unsupported`: Codex below its
 floor, Cursor other than its exact version). The other seats still plan, and a
 `stale_conversation` action for the refused seat stays.
 
+Mint-mode adapters do not have a capture probe. If planning a fresh mint-mode
+seat encounters project containment, Prepare instead returns a
+`provider_project_contained` request error (exit 1, no result JSON); it does
+not degrade the phase into a seat-local `unsupported` result.
+
 `SubjectSchemaV2` is the schema for new Prepare calls. A caller copies the
 returned schema and never omits the field to select legacy behavior. An Apply
 request with no `subject_schema` is read as `SubjectSchemaV1` and reports
@@ -519,6 +524,14 @@ Apply results carry a typed mutation disposition
 binding generation. These fields describe the launch backend binding only, not
 session or roster durability. A post-commit failure is an action-required
 result with exit code `6`, not a bare error.
+
+Identity is the authorized prepared subject, plan, trust digest and backend,
+even when reconciliation is uncertain and the current observations differ. A
+pre-prepare refusal such as `subject_changed` or `launch_binding_unreadable` returns `action_required` with `not_applied`, empty
+identity strings and empty roster arrays: no prepared identity exists to copy.
+The requested subject is not itself a prepared identity. Prepared refusals and
+all applied, command and uncertain results keep complete valid digests and a
+nonempty backend; partially empty identity is invalid.
 
 ## CLI
 

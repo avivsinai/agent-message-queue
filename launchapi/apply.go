@@ -19,8 +19,8 @@ func Apply(ctx context.Context, request ApplyRequestV1) (ApplyResultV1, error) {
 		return ApplyResultV1{}, err
 	}
 	prepared.SubjectSchema = internallaunch.SubjectSchemaV1
-	if request.SubjectSchema != 0 {
-		prepared.SubjectSchema = request.SubjectSchema
+	if request.SubjectSchema == SubjectSchemaV2 {
+		prepared.SubjectSchema = internallaunch.SubjectSchemaV2
 	}
 	decisions := make([]internallaunch.ApplyDecision, 0, len(request.Decisions))
 	for _, decision := range request.Decisions {
@@ -50,6 +50,17 @@ func fromInternalApplyResult(result internallaunch.ApplyResult) ApplyResultV1 {
 		FollowUps:     make([]RequiredActionV1, 0, len(result.RequiredActions)),
 		Evidence:      make([]EvidenceRefV1, 0, len(result.Evidence)),
 		CallerContext: cloneStringMap(result.CallerContext),
+	}
+	for _, values := range []*[]string{&public.Roster.Desired, &public.Roster.Present, &public.Roster.Missing, &public.Roster.Extra} {
+		if *values == nil {
+			*values = []string{}
+		}
+	}
+	if public.Observations == nil {
+		public.Observations = []ParticipantObservationV1{}
+	}
+	if public.FollowUps == nil {
+		public.FollowUps = []RequiredActionV1{}
 	}
 	if result.SubjectSchema == SubjectSchemaV1 {
 		public.Hints = []ResultHintV1{HintReprepareRecommended}

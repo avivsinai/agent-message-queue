@@ -102,6 +102,11 @@ func WriteBinding(root *fsq.DeliveryRoot, lease *Lease, record BindingRecord) er
 	return err
 }
 
+type bindingDecodeError struct{ err error }
+
+func (err *bindingDecodeError) Error() string { return err.err.Error() }
+func (err *bindingDecodeError) Unwrap() error { return err.err }
+
 func LoadBinding(root *fsq.DeliveryRoot) (BindingRecord, error) {
 	if root == nil {
 		return BindingRecord{}, fmt.Errorf("missing pinned session root")
@@ -120,7 +125,7 @@ func LoadBinding(root *fsq.DeliveryRoot) (BindingRecord, error) {
 	}
 	var record BindingRecord
 	if err := decodeStrict(data, &record); err != nil {
-		return BindingRecord{}, fmt.Errorf("decode launch binding: %w", err)
+		return BindingRecord{}, fmt.Errorf("decode launch binding: %w", &bindingDecodeError{err: err})
 	}
 	if err := record.Validate(); err != nil {
 		return BindingRecord{}, err
