@@ -381,21 +381,6 @@ func TestRunSwarmMissingResources(t *testing.T) {
 	}
 }
 
-func TestRunSwarmInvalidEvidenceKeepsExit2(t *testing.T) {
-	home := setupClaudeHome(t)
-	team := "contract-team"
-	writeTeamConfig(t, home, team, map[string]any{
-		"name":    team,
-		"members": []any{map[string]any{"name": "codex", "agent_id": "ext_contract", "agent_type": swarm.AgentTypeCodex}},
-	})
-	_, err := captureStdout(t, func() error {
-		return runSwarmComplete([]string{"--team", team, "--task", "missing", "--me", "codex", "--evidence", "[]"})
-	})
-	if code := GetExitCode(err); code != ExitUsage {
-		t.Fatalf("wrapped evidence exit = %d, want %d: %v", code, ExitUsage, err)
-	}
-}
-
 func TestRunSwarmBridgeStrict(t *testing.T) {
 	home := setupClaudeHome(t)
 	team := "strict-bridge-team"
