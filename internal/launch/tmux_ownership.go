@@ -2,7 +2,9 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 )
 
@@ -23,7 +25,7 @@ func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, er
 func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]string, error) {
 	out, err := b.run(ctx, b.args("list-sessions", "-F", tmuxFormat("session_id", "AMQ_LAUNCH_NONCE"))...)
 	if err != nil {
-		if tmuxTargetMissing(err) {
+		if tmuxNoServer(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -34,14 +36,27 @@ func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]
 			continue
 		}
 		fields := strings.Split(line, tmuxFieldSeparator)
-		if len(fields) != 2 {
+		if len(fields) != 2 || fields[0] == "" {
 			return nil, fmt.Errorf("invalid tmux session marker inventory line %q", line)
 		}
-		if fields[0] != "" && fields[1] == nonce {
+		if fields[1] == nonce {
 			ids = append(ids, fields[0])
 		}
 	}
 	return ids, nil
+}
+
+// tmuxNoServer distinguishes a proven absent server from temporary or
+// ambiguous server errors. It is local to a session-list recovery query;
+// existing target-missing rules retain their ownership fences.
+func tmuxNoServer(err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "error connecting") && strings.Contains(message, "no such file or directory") ||
+		strings.Contains(message, "no server running")
 }
 
 func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) error {
