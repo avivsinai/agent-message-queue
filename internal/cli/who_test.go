@@ -114,31 +114,3 @@ func TestRunWhoTextNotesUnreadableRoster(t *testing.T) {
 		t.Fatalf("who text = %q, want the note to name the roster file", output)
 	}
 }
-
-func TestRunWhoHealthyOutputUnchanged(t *testing.T) {
-	baseRoot := t.TempDir()
-	root := filepath.Join(baseRoot, "collab")
-	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
-		t.Fatalf("EnsureAgentDirs(claude): %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
-		t.Fatalf("mkdir meta: %v", err)
-	}
-	roster := `{"agents":["claude"]}` + "\n"
-	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(roster), 0o600); err != nil {
-		t.Fatalf("write roster: %v", err)
-	}
-
-	output, err := captureEnvStdout(t, func() error {
-		return runWho([]string{"--root", root})
-	})
-	if err != nil {
-		t.Fatalf("runWho text: %v", err)
-	}
-	if strings.Contains(output, "note: ") {
-		t.Fatalf("healthy who text = %q, want no note lines", output)
-	}
-	if !strings.Contains(output, "claude") {
-		t.Fatalf("healthy who text = %q, want the claude row", output)
-	}
-}

@@ -181,9 +181,9 @@ func runWho(args []string) error {
 				return err
 			}
 		}
-		// Registration diagnostics apply to the whole session's roster, not
-		// to one row: print each distinct entry once, in first-seen order,
-		// so a text reader sees why rows show [unregistered].
+		// Each distinct registration diagnostic of a session's rows
+		// prints once, in first-seen order, so a text reader sees why
+		// rows show [unregistered].
 		seen := make(map[string]bool)
 		for _, a := range s.Agents {
 			for _, d := range a.RegistrationDiagnostics {
