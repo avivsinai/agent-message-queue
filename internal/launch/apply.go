@@ -340,7 +340,12 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 	result.SubjectDigest = request.SubjectDigest
 	result.RequiredActions = nil
 	result.Commands = slices.Clone(reconciled.Commands)
-	result.Backend, result.TrustDigest = reconciled.Backend, reconciled.SemanticDigest
+	if reconciled.Backend != "" {
+		result.Backend = reconciled.Backend
+	}
+	if reconciled.SemanticDigest != "" {
+		result.TrustDigest = reconciled.SemanticDigest
+	}
 	classified := classifyApplyMutation(result, root)
 	result.Disposition, result.BindingGeneration = classified.Disposition, classified.BindingGeneration
 	result.Evidence, err = collectApplyEvidenceRefs(root, handles)
@@ -875,7 +880,12 @@ func classifyApplyMutation(result ApplyResult, root *fsq.DeliveryRoot) ApplyResu
 
 func applyPostCommitFailure(result ApplyResult, request ApplyRequest, root *fsq.DeliveryRoot, reconciled ReconcileResult, reason string, err error) ApplyResult {
 	result.SubjectDigest = request.SubjectDigest
-	result.Backend, result.TrustDigest = reconciled.Backend, reconciled.SemanticDigest
+	if reconciled.Backend != "" {
+		result.Backend = reconciled.Backend
+	}
+	if reconciled.SemanticDigest != "" {
+		result.TrustDigest = reconciled.SemanticDigest
+	}
 	result.Outcome, result.ReasonCode, result.FailureDetail = ApplyOutcomeActionRequired, reason, err.Error()
 	return classifyApplyMutation(result, root)
 }

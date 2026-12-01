@@ -15,6 +15,24 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+// Round seven: a close_old action-required result lost this identity when
+// reconciliation had not reached trust computation.
+func TestApplyPostCommitFailureRetainsPreparedIdentity(t *testing.T) {
+	_, root := openTestRoot(t)
+	prepared := PrepareResult{
+		SubjectSchema: SubjectSchemaV2,
+		SubjectDigest: "sha256:" + strings.Repeat("a", 64),
+		PlanDigest:    "sha256:" + strings.Repeat("b", 64),
+		TrustDigest:   "sha256:" + strings.Repeat("c", 64),
+		Backend:       LauncherCommands, Profile: "commands/any/v1",
+	}
+	request := ApplyRequest{SubjectDigest: prepared.SubjectDigest}
+	result := applyPostCommitFailure(applyResultFromPrepare(prepared), request, root, ReconcileResult{}, "post_commit_prepare_failed", errors.New("re-prepare failed"))
+	if result.TrustDigest != prepared.TrustDigest || result.Backend != prepared.Backend || result.PlanDigest != prepared.PlanDigest || result.SubjectDigest != request.SubjectDigest {
+		t.Fatalf("Apply result lost the subject it applied: %#v", result)
+	}
+}
+
 func TestApplyRestartsAfterBaseCreationBeforeSessionPublication(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

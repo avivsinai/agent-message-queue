@@ -382,6 +382,11 @@ outside the capture range (`capture_version_unsupported`: Codex below its
 floor, Cursor other than its exact version). The other seats still plan, and a
 `stale_conversation` action for the refused seat stays.
 
+Mint-mode adapters do not have a capture probe. If planning a fresh mint-mode
+seat encounters project containment, Prepare instead returns a
+`provider_project_contained` request error (exit 1, no result JSON); it does
+not degrade the phase into a seat-local `unsupported` result.
+
 `SubjectSchemaV2` is the schema for new Prepare calls. A caller copies the
 returned schema and never omits the field to select legacy behavior. An Apply
 request with no `subject_schema` is read as `SubjectSchemaV1` and reports
