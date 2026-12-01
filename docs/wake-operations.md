@@ -100,9 +100,10 @@ The wake child appends full runtime diagnostics to the private
 `agents/<agent>/.wake.log`; the controlling terminal receives only
 terminal-safe attention output, so fatal-error text stays out of full-screen
 agent composers. A wake that ends with a known reason writes its final
-`amq wake: ended: <reason>` line; no such line means it was killed or the
-machine stopped. A wake prints notice text and runtime diagnostics to a
-terminal only when it is that terminal's foreground process group, for
+`amq wake: ended: <reason>` line. Missing output can also mean the wake was
+killed, the machine stopped, output was suppressed, or a log write failed.
+A wake prints notice text and runtime diagnostics to a terminal only when it
+is that terminal's foreground process group, for example a wake that runs in
 example a wake that runs in the foreground of its own pane; each notice line
 then ends with CR LF. A wake that runs behind a harness, such as a background
 job (`&`) or the wake of `amq coop exec`, writes only non-printing signals to

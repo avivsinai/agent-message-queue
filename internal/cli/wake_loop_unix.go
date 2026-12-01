@@ -66,18 +66,27 @@ func runWakeLoop(cfg wakeConfig) error {
 func runWakeLoopWithSignals(cfg wakeConfig, rawSignals <-chan os.Signal) (returnErr error) {
 	var reason wakeExitReason
 	signalDone := make(chan struct{})
-	signalObserverDone := make(chan struct{})
+	var signalObserverDone chan struct{}
 	defer func() {
 		close(signalDone)
-		<-signalObserverDone
+		if signalObserverDone != nil {
+			<-signalObserverDone
+		}
+		if cfg.ownerClosed != nil {
+			returnErr = errors.Join(returnErr, cfg.ownerClosed())
+		}
 		if returnErr != nil {
-			reason.record("error: " + returnErr.Error())
+			reason.reset("error: " + returnErr.Error())
 		} else if reason.text() == "" {
-			select {
-			case <-cfg.ownerExited:
-				reason.record("harness exited")
-			default:
-				reason.record("control stopped")
+			if cfg.ownerObservationFailed != "" {
+				reason.record("wake owner observation ended: " + cfg.ownerObservationFailed)
+			} else {
+				select {
+				case <-cfg.ownerExited:
+					reason.record("harness exited")
+				default:
+					reason.record("control stopped")
+				}
 			}
 		}
 		_ = writeWakeDiagnostic(&cfg, "amq wake: ended: %s\n", reason.text())
@@ -90,6 +99,7 @@ func runWakeLoopWithSignals(cfg wakeConfig, rawSignals <-chan os.Signal) (return
 	// readiness callback so an early parent death cannot be lost.
 	signal.Ignore(syscall.SIGTTOU, syscall.SIGTSTP, syscall.SIGTTIN)
 	sigCh := make(chan os.Signal, 1)
+	signalObserverDone = make(chan struct{})
 	go func() {
 		defer close(signalObserverDone)
 		for {
@@ -858,6 +868,9 @@ func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
 		case <-l.cfg.controlStop:
 			return nil
 		case <-l.sigCh:
+			if l.cfg.testSignalReturnErr != nil {
+				return l.cfg.testSignalReturnErr
+			}
 			// Clean exit on SIGHUP/SIGTERM
 			return nil
 		case request := <-l.cfg.healthRequests:

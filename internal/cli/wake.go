@@ -36,6 +36,12 @@ func (reason *wakeExitReason) record(text string) {
 	reason.mu.Unlock()
 }
 
+func (reason *wakeExitReason) reset(text string) {
+	reason.mu.Lock()
+	reason.reason = text
+	reason.mu.Unlock()
+}
+
 func (reason *wakeExitReason) text() string {
 	reason.mu.Lock()
 	defer reason.mu.Unlock()
@@ -68,6 +74,9 @@ type wakeConfig struct {
 	lastInterrupt             time.Time
 	controlStop               <-chan struct{}
 	ownerExited               <-chan struct{}
+	ownerObservationFailed    string
+	ownerClosed               func() error // close retained observation before its terminal reason is classified
+	testSignalReturnErr       error        // test-only: force an error from the signal return boundary
 	healthRequests            <-chan wakeHealthRequest
 	restartSignals            chan os.Signal
 	beforeTerminalWrite       func() error
