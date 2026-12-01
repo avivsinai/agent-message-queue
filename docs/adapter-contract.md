@@ -23,8 +23,8 @@ Adapter metadata lives under `context.orchestrator`.
 {
   "orchestrator": {
     "version": 1,
-    "name": "kanban",
-    "transport": "bridge",
+    "name": "my-orchestrator",
+    "transport": "hook",
     "event": "task_ready_for_review",
     "workspace": {
       "id": "workspace-123",
@@ -47,8 +47,8 @@ Required top-level adapter fields:
 | Field | Type | Meaning |
 |------|------|---------|
 | `version` | integer | Adapter envelope version. Current value: `1`. |
-| `name` | string | Origin system name, for example `symphony` or `kanban`. |
-| `transport` | string | Adapter transport mode, for example `hook` or `bridge`. |
+| `name` | string | Origin system name, for example `my-orchestrator`. |
+| `transport` | string | Adapter transport mode, for example `hook`. |
 | `event` | string | External lifecycle or task event name. |
 
 Optional top-level adapter fields:
@@ -60,36 +60,13 @@ Optional top-level adapter fields:
 
 ## Built-in Adapters
 
-The built-in `amq integration symphony` (`init`, `emit`) and `amq integration
-kanban bridge` CLI adapters are deprecated and will be removed; there is no replacement.
-External orchestrators should emit ordinary AMQ messages directly with
-`amq send` instead.
-
-### Symphony
-
-Symphony is a **lightweight optional hook adapter** (deprecated and will be removed; no replacement).
-
-- `name`: `symphony`
-- `transport`: `hook`
-- Events: `after_create`, `before_run`, `after_run`, `before_remove`
-- Workspace shape: `path`, `key`
-- Task shape: `id`, optional `state`
-
-### Cline Kanban
-
-Kanban is **experimental** (deprecated and will be removed; no replacement).
-
-- `name`: `kanban`
-- `transport`: `bridge`
-- Event sources: `task_sessions_updated`, `task_ready_for_review`
-- Workspace shape: `id`, `path`
-- Task shape: `id`, optional `prompt`, `column`, `state`, `review_reason`, `agent_id`
-
-Because it depends on a fast-moving preview WebSocket surface, its event mapping may evolve more aggressively than the core AMQ CLI.
+AMQ ships no orchestrator adapter. An external orchestrator sends an ordinary
+message with `amq send --context @file.json --labels ...` and this envelope;
+AMQ transports it without inspecting its provenance.
 
 ## Labels
 
-Adapter messages should remain filterable with generic AMQ primitives. Built-in adapters use:
+Adapter messages should remain filterable with generic AMQ primitives. An adapter uses:
 
 - `orchestrator`
 - `orchestrator:<name>`
@@ -99,13 +76,10 @@ Adapter messages should remain filterable with generic AMQ primitives. Built-in 
 
 ## Threading and Delivery
 
-Built-in adapters use **self-delivery** (`from=<me>`, `to=<me>`) so the
-receiving agent can process adapter events from its own inbox.
+An adapter uses **self-delivery** (`from=<me>`, `to=<me>`) so the receiving
+agent can process adapter events from its own inbox.
 
-Threading rules:
-
-- Symphony: `task/<workspace-key>`
-- Kanban: `task/<task-id>`
+Threading: `task/<task or workspace id>`.
 
 ## Notification Intent
 
@@ -117,8 +91,6 @@ eligibility.
 
 | Generator | `wake` | `passive` |
 |-----------|--------|-----------|
-| Symphony | events sent at normal priority (`after_run`, `before_remove`) | events sent at low priority |
-| Kanban | blocking and handoff todos | low-priority status updates |
 | Swarm bridge | `task_assigned`, `task_unblocked`, `task_failed`, `task_blocked` | `task_added`, `task_completed` |
 | ACP cockpit prompts, steering and replies | all | none |
 | Remote prompts | all | none |
@@ -141,5 +113,3 @@ The v1 adapter contract does **not** define:
 - adapter capability handshake, schema negotiation, or source-version checks
 - built-in fan-out / watcher semantics such as "also notify coordinator X"
 - automatic reply routing back into every upstream orchestrator
-
-If AMQ grows additional adapters later, changes should extend this document first and preserve the message-first product boundary.

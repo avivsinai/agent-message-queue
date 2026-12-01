@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -402,8 +401,6 @@ func runOpsChecksWithSchema(
 	result.Hints = append(result.Hints, checkBaseBacklogHints(root)...)
 	result.Hints = append(result.Hints, checkWorktreeDivergenceHints(root, rowHandles)...)
 	result.Hints = append(result.Hints, checkGlobalRootHint()...)
-	result.Hints = append(result.Hints, checkKanbanRemovedHint()...)
-	result.Hints = append(result.Hints, checkSymphonyRemovedHint()...)
 
 	return result
 }
@@ -1271,40 +1268,4 @@ func checkGlobalRootHint() []opsHint {
 		Status:  "ok",
 		Message: "Global root configured via ~/.amqrc",
 	}}
-}
-
-// Doctor stays quiet about the deprecated kanban and symphony adapters unless
-// a machine still carries their artifacts.
-func checkKanbanRemovedHint() []opsHint {
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:3484", 500*time.Millisecond)
-	if err != nil {
-		return nil // Kanban not running, no hint needed
-	}
-	_ = conn.Close()
-	return []opsHint{{
-		Code:    "kanban_detected",
-		Status:  "warn",
-		Message: "Cline Kanban appears to be running on 127.0.0.1:3484. The 'amq integration kanban bridge' adapter is deprecated and will be removed; there is no replacement.",
-	}}
-}
-
-func checkSymphonyRemovedHint() []opsHint {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil
-	}
-	workflowPath := filepath.Join(cwd, "WORKFLOW.md")
-	data, err := os.ReadFile(workflowPath)
-	if err != nil {
-		return nil // No WORKFLOW.md
-	}
-	content := string(data)
-	if strings.Contains(content, "BEGIN AMQ MANAGED") {
-		return []opsHint{{
-			Code:    "symphony_hooks_installed",
-			Status:  "warn",
-			Message: "WORKFLOW.md has AMQ integration hooks installed. The 'amq integration symphony' adapter is deprecated and will be removed; there is no replacement.",
-		}}
-	}
-	return nil
 }
