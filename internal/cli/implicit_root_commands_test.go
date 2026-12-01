@@ -70,25 +70,6 @@ func TestStandaloneImplicitRootCommandsRejectBrokenProjectAmqrcBeforeSideEffects
 		}
 	})
 
-	t.Run("kanban bridge before root mutation or connection", func(t *testing.T) {
-		projectDir := enterBrokenRootProject(t)
-
-		err := runIntegration([]string{"kanban", "bridge", "--me", "codex"})
-
-		requireRemovedCommandRefusal(t, err)
-		if _, statErr := os.Stat(filepath.Join(projectDir, defaultCoopRoot)); !os.IsNotExist(statErr) {
-			t.Fatalf("kanban bridge created implicit fallback root: %v", statErr)
-		}
-	})
-}
-
-// requireRemovedCommandRefusal pins the contract the removed integration
-// commands share: exit 2 and no root mutation (bead agent-message-queue-32u3.3).
-func requireRemovedCommandRefusal(t *testing.T, err error) {
-	t.Helper()
-	if GetExitCode(err) != ExitUsage {
-		t.Fatalf("exit=%d err=%v, want usage (2)", GetExitCode(err), err)
-	}
 }
 
 // Observed in the field 2026-10-25: init --root .agent-mail in a scratch

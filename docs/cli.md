@@ -1198,7 +1198,6 @@ With --ops, also checks runtime health:
   - Presence freshness
   - Git worktree mailbox divergence
   - Wake lock health
-  - Integration hints (Kanban, Symphony)
 
 With --migrate-home, move <legacy>/launch to ~/.amq/state/launch in one
 rename, so launches keep their trust. It refuses (exit 6) and changes

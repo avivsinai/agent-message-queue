@@ -301,8 +301,6 @@ amq send --me orchestrator --to codex --subject "Task ready" --body "Review task
 amq doctor --ops
 ```
 
-The `amq integration` adapters were removed; emit ordinary AMQ messages directly with `amq send` instead.
-
 See the public launch contract for typed launch requests and placement values:
 [docs/launch-api.md](docs/launch-api.md).
 

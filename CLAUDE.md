@@ -76,7 +76,7 @@ CLI & routing           internal/{cli,route,sessionguard,agentidentity,claudeide
 wake & terminal         internal/{harness,dialogguard,desktopnotice,notificationattempt,wakecmd,wakelock,terminalrelay,hookfile,selfupgrade,update,semver}
 launch & supervision    internal/{launch,codexlaunch,keepalive,loginservice}
 fleet board & usage     internal/{board,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
-companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm,integration}
+companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm}
 layering & test         internal/{archtest,testenv}
 ```
 

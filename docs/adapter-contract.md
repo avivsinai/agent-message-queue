@@ -48,7 +48,7 @@ Required top-level adapter fields:
 |------|------|---------|
 | `version` | integer | Adapter envelope version. Current value: `1`. |
 | `name` | string | Origin system name, for example `my-orchestrator`. |
-| `transport` | string | Adapter transport mode, for example `hook`. |
+| `transport` | string | Adapter transport mode, for example `hook` or `bridge`. |
 | `event` | string | External lifecycle or task event name. |
 
 Optional top-level adapter fields:
@@ -57,8 +57,6 @@ Optional top-level adapter fields:
 |------|------|---------|
 | `workspace` | object | Adapter-specific workspace provenance such as `path`, `key`, or `id`. |
 | `task` | object | Adapter-specific task provenance such as `id`, `state`, `prompt`, or `agent_id`. |
-
-## Built-in Adapters
 
 AMQ ships no orchestrator adapter. An external orchestrator sends an ordinary
 message with `amq send --context @file.json --labels ...` and this envelope;
@@ -76,7 +74,7 @@ Adapter messages should remain filterable with generic AMQ primitives. An adapte
 
 ## Threading and Delivery
 
-An adapter uses **self-delivery** (`from=<me>`, `to=<me>`) so the receiving
+An adapter should use **self-delivery** (`from=<me>`, `to=<me>`) so the receiving
 agent can process adapter events from its own inbox.
 
 Threading: `task/<task or workspace id>`.

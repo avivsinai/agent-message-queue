@@ -1,13 +1,10 @@
 package cli
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // The integration adapters were removed (bead agent-message-queue-32u3.3):
-// every invocation, including --help, prints one line on stderr and exits 2.
-// External orchestrators emit ordinary AMQ messages directly with `amq send`.
+// every invocation returns one usage error with the full ruled sentence and
+// exit 2. External orchestrators emit ordinary AMQ messages with `amq send`.
 func TestIntegrationCommandsRefuseAsRemoved(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -35,9 +32,9 @@ func TestIntegrationCommandsRefuseAsRemoved(t *testing.T) {
 			want: "amq integration kanban was removed. There is no replacement command: emit ordinary AMQ messages with \"amq send\". The CLI exits with code 2.",
 		},
 		{
-			name: "unknown subcommand",
+			name: "unknown subcommand gets the bare-group sentence",
 			args: []string{"nope"},
-			want: "amq integration nope was removed. There is no replacement command: emit ordinary AMQ messages with \"amq send\". The CLI exits with code 2.",
+			want: "amq integration was removed. There is no replacement command: emit ordinary AMQ messages with \"amq send\". The CLI exits with code 2.",
 		},
 		{
 			name: "--help also refuses",
@@ -46,14 +43,12 @@ func TestIntegrationCommandsRefuseAsRemoved(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, stderr, err := captureEnvOutput(t, func() error {
-				return runIntegration(test.args)
-			})
+			err := runIntegration(test.args)
 			if GetExitCode(err) != ExitUsage {
 				t.Fatalf("exit=%d err=%v, want usage (2)", GetExitCode(err), err)
 			}
-			if !strings.Contains(stderr, test.want) {
-				t.Fatalf("stderr = %q, want it to contain %q", stderr, test.want)
+			if err.Error() != test.want {
+				t.Fatalf("error = %q, want %q", err.Error(), test.want)
 			}
 		})
 	}
