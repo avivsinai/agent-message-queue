@@ -2314,7 +2314,7 @@ Usage:
 
 Mark a task as failed in the shared task list.
 
-Only the current assignee can fail an in-progress task.
+The current assignee, or any member while the task has no assignee, can fail an in-progress task.
 
 Options:
   -agent-id string
@@ -2340,7 +2340,7 @@ Usage:
 
 Mark a task as blocked in the shared task list.
 
-Only the current assignee can block an in-progress task.
+The current assignee, or any member while the task has no assignee, can block an in-progress task.
 
 Options:
   -agent-id string

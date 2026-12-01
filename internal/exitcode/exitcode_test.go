@@ -2,6 +2,7 @@ package exitcode
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -18,6 +19,8 @@ func TestGetExitCode(t *testing.T) {
 		{"timeout error", TimeoutError("timed out"), ExitTimeout},
 		{"context mismatch", ContextMismatchError("unsafe context"), ExitContextMismatch},
 		{"wrapped exit code", WithExitCode(ExitNotFound, errors.New("custom")), ExitNotFound},
+		// agent-message-queue-lafd: --evidence '[]' was wrapped by runSwarmComplete.
+		{"wrapped usage error", fmt.Errorf("--evidence: %w", UsageError("want a JSON object")), ExitUsage},
 	}
 
 	for _, tt := range tests {

@@ -2,7 +2,10 @@
 // carry them.
 package exitcode
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Exit codes for CLI commands.
 // These provide semantic meaning for scripting and automation.
@@ -66,7 +69,8 @@ func GetExitCode(err error) int {
 	if err == nil {
 		return ExitSuccess
 	}
-	if exitErr, ok := err.(*ExitCodeError); ok {
+	var exitErr *ExitCodeError
+	if errors.As(err, &exitErr) {
 		return exitErr.Code
 	}
 	return ExitError
