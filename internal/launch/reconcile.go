@@ -547,6 +547,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 				}
 			}
 			code := reconcileErrorCode(err)
+			if journalActive && definite == nil {
+				code = 6
+				result.Outcome = OutcomeActionRequired
+			}
 			markPlannedAgents(&result, planned, code, "backend_create_failed")
 			result.AggregateCode, result.Reason = code, err.Error()
 			return result, nil
@@ -1469,7 +1473,9 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			}
 			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
 			if err != nil {
-				return selected, backend, detect, false, err
+				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
+				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()
+				return selected, backend, detect, false, nil
 			}
 			if focused.Outcome != OutcomeAttached {
 				result.Outcome, result.Reason = OutcomeActionRequired, "bound_resource_not_focused"
@@ -1494,7 +1500,9 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		if disposition == RebindClose {
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			if err != nil {
-				return selected, backend, detect, false, err
+				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
+				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()
+				return selected, backend, detect, false, nil
 			}
 			if closed.Outcome == OutcomeUnsupported || closed.Outcome == OutcomeActionRequired {
 				result.Outcome, result.Reason = OutcomeActionRequired, "bound_resource_not_closed"
