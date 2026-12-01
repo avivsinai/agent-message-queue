@@ -285,7 +285,9 @@ the first refusal. Provider confirmation waits up to 15 seconds within the
 seat's 30-second backend operation budget. A timeout leaves the original
 binding authoritative and the intent and candidate terminal available for
 inspection. After explicit journal cleanup, launch lists any unbound
-terminals still present in the window.
+terminals still present in the window. If the replacement ticket was written
+before the intent was abandoned and the candidate terminal has since closed,
+use the whole-window recovery procedure.
 
 | Last durable action | What the next launch does |
 | --- | --- |

@@ -1440,7 +1440,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	// A seat transaction can install its intent between planning and lease acquisition.
 	// Preserve that intent even if the window disappeared during the handoff.
-	if binding.Backend == LauncherGhostty {
+	if request.Config.RecoverExitedSeats && binding.Backend == LauncherGhostty {
 		journal, exists, err := loadOptionalJournal(request.Root)
 		if err != nil || exists && journal.GhosttySeat != nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_changed"
