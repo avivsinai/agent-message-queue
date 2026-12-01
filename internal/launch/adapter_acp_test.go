@@ -59,6 +59,25 @@ func TestLaunchPlansAnACPSeatAsAHostWithWakeDisabled(t *testing.T) {
 	}
 }
 
+func TestLaunchACPWithManagedBackendRecordsEvidenceSource(t *testing.T) {
+	req, _, _ := acpSeatFixture(t, false)
+	req.Backends = map[string]Backend{"test": &reconcileBackend{name: "test"}}
+	req.Launcher = "test"
+	req.Preferences = []string{"test"}
+
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("ACP managed launch = %#v, %v", result, err)
+	}
+	if len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != DispositionUnsupported || result.Agents[0].Reason != string(CaptureReasonEvidenceSource) {
+		t.Fatalf("ACP managed result = %#v", result.Agents)
+	}
+	record, err := LoadConversation(req.Root, "grok")
+	if err != nil || record.State != CaptureUnsupported || record.Reason != CaptureReasonEvidenceSource {
+		t.Fatalf("ACP conversation = %#v, %v", record, err)
+	}
+}
+
 // recordingProbe resolves amq-acp to path and records every execution.
 type recordingProbe struct {
 	path string

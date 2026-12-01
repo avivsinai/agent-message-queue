@@ -843,9 +843,8 @@ func finalizeCreatedState(root *fsq.DeliveryRoot, create CreateResult, backendNa
 				return nil, ticketErr
 			}
 		}
-		if agent.plan.AdapterMode == AdapterModeCapture && agent.write && !agent.plan.PreSpawnAcquire {
-			// No backend observes provider identity at create. The seat stays
-			// pending until its provider-owned capture receiver binds it.
+		if agent.write && !agent.plan.PreSpawnAcquire && agent.plan.AdapterMode != AdapterModeMint {
+			// The adapter owns conversation provenance even when AMQ captures none.
 			capture := agent.adapter.CaptureIdentity(CaptureRequest{
 				LaunchNonce: agent.plan.LaunchNonce, ExpectedProviderVersion: agent.providerVersion,
 			})
