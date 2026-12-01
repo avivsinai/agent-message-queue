@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.201.0](https://github.com/avivsinai/agent-message-queue/compare/v0.200.0...v0.201.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **board:** verify message evidence when a read needs it ([2933103](https://github.com/avivsinai/agent-message-queue/commit/29331033471a8f86ed9526246e12c07a878b10c1))
+* **launch:** tell Ghostty users to wait for a live seat process ([846e0d2](https://github.com/avivsinai/agent-message-queue/commit/846e0d2fc0c4c84e7fcee7b3ec611967ca793f05))
+* **wake:** name each skipped harness when --harness all is absent ([0bab200](https://github.com/avivsinai/agent-message-queue/commit/0bab200400f6d7c2a078756846cf662c18ab3720))
+
 ## [0.200.0](https://github.com/avivsinai/agent-message-queue/compare/v0.199.0...v0.200.0) (2026-12-01)
 
 
