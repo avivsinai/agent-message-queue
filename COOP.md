@@ -242,7 +242,9 @@ root. Do not rely on a parent worktree's queue being discovered. Use
 `amq doctor --ops` when a delivery receipt times out and the sessions may have
 diverged.
 
-Participating commands refuse a conflicting session pin. Prefer named routing:
+Participating commands refuse a conflicting session pin. Prefer named routing.
+Both commands run inside a seat; supply `--me <handle>` to run them from
+outside one:
 
 ```sh
 amq list --session auth --new
@@ -266,9 +268,11 @@ configuration](docs/configuration.md#renamed-harness-executables). On a direct
 launch, `coop exec` prints which harness the alias selects. `amq who --json`
 shows the observed harness and its original basename in `identity.user_alias`.
 
-Provider arguments follow `--`. Permission-bypass arguments are operator-only
-and are rejected from committed `.amq/launch.json`; use the committed safe
-provider settings or consult `amq coop exec --help` before using a bypass.
+Provider arguments follow `--`. The command comes first:
+`amq coop exec [options] <command> [-- <command-flags>]`. Permission-bypass
+arguments are operator-only and are rejected from committed
+`.amq/launch.json`; use the committed safe provider settings or consult
+`amq coop exec --help` before using a bypass.
 
 Seat naming of the Cursor CLI creates the chat first: `coop exec` runs
 `create-chat` and starts the CLI with `--resume <id>`, so the name is set on
@@ -335,7 +339,7 @@ that commit. Install `amq` and `amq-board` on your PATH first
 For a fresh project, run these commands once in the project directory:
 
 ```sh
-amq coop init --root .agent-mail --agents lead,builder,reviewer
+amq coop init --root .agent-mail --agents lead,builder,reviewer,floor
 amq session create factory
 ```
 
@@ -356,10 +360,7 @@ The cost of fleet mail is the turn a doorbell starts, not its text. Pick
 `--priority` by what the receiver must do: `urgent` to act now (a blocker, a
 red build on main, a stop), `normal` when a decision is needed before work
 continues, and `low` for a completed result or informational copy (`--kind
-status` defaults to `low`). On an expensive seat such as the lead, configure
-`hold_normal` and `hold_low` (`amq wake config --me lead --hold-normal 2m
---hold-low 10m`; see [Hold by priority](docs/wake-operations.md#hold-by-priority))
-so routine results can share a turn. Urgent mail bypasses these priority holds.
+status` defaults to `low`). Urgent mail bypasses these priority holds.
 
 ```sh
 amq coop exec --session factory --me lead --no-wake sh
@@ -372,6 +373,15 @@ omit `--no-wake` for doorbell delivery. If a launcher already starts your
 seats, declare the three handles there and follow [Running co-op mode](#running-co-op-mode).
 In each seat, run `amq env --json` and check `me` and `session_name`, then
 run `amq drain --for-turn` once.
+
+On an expensive seat such as the lead, configure `hold_normal` and
+`hold_low` so routine results can share a turn (see
+[Hold by priority](docs/wake-operations.md#hold-by-priority)). Run this
+inside the lead's `factory` seat:
+
+```sh
+amq wake config --me lead --hold-normal 2m --hold-low 10m
+```
 
 ### Brief the builder and check the floor
 
@@ -434,20 +444,20 @@ amq-board check
 amq thread open
 ```
 
-An operator's schedule can notify both `lead` and `alt` about each new
-incident. The dedicated `floor` mailbox must be in the live board session;
-never use a working seat as the sender:
+An operator's schedule can notify `lead` about each new incident. The
+`floor` mailbox is the dedicated sender for these notices; it is never a
+working seat. Initialize once, then check on each board change:
 
 ```sh
-amq-board sync && amq-board check --notify lead,alt --as floor
+amq-board sync
+amq-board check --notify lead --as floor
 ```
 
-Both listed recipients see every incident with its original observer text;
-there is no rotation. Same handles are refused and all handles resolve before
-the first send. A failed pair retries after the other sends, and stale data
-sends `board_stale` while retaining earlier pairs. A send–record crash can
-repeat one notice on retry. An unread notice itself affects later seat
-activity observations. Plain check's text, JSON and exits are unchanged.
+The listed recipient sees every incident with its original observer text;
+the same handle is refused twice, and handles resolve before the first send.
+Stale data sends `board_stale` while retaining earlier sends. A send–record
+crash can repeat a notice on retry. An unread notice itself affects later
+seat activity observations. Plain check's text, JSON and exits are unchanged.
 
 Read the board's source ages and coverage. Exit 6 from `amq-board check`
 means there are problems to investigate, 0 means none were detected, and
@@ -621,7 +631,9 @@ messages and preserve the `spec/<topic>` thread.
 
 ## Troubleshooting
 
-Inspect routing, unread messages, and wake state before changing anything:
+Inspect routing, unread messages, and wake state before changing anything;
+each command runs inside a seat. Outside one, pass `--me <handle>` (and
+`--root <path>` for commands that need a root):
 
 ```sh
 amq doctor --ops
