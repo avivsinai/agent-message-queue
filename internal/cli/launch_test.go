@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -144,6 +146,42 @@ func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 		launchHostname = os.Hostname
 	})
 	return project, state
+}
+
+func TestOutputLaunchResult(t *testing.T) {
+	tests := []struct {
+		name   string
+		result launch.ReconcileResult
+		want   string
+	}{
+		{
+			name: "recovery evidence is printed once without aggregate seat repetition",
+			result: launch.ReconcileResult{Session: "session1", Backend: launch.LauncherTMux,
+				Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Reason: "inspect_unknown",
+				Agents: []launch.AgentReconcileResult{
+					{Handle: "claude", ConversationDisposition: launch.DispositionResumed, Reason: "inspect_unknown"},
+					{Handle: "codex", ConversationDisposition: launch.DispositionFresh, Reason: "inspect_unknown"},
+				},
+				Recovery: &launch.RecoveryReport{Status: launch.ReclaimIncomplete, Evidence: "partial journal entry"},
+			},
+			want: "Session session1: action_required via tmux\n  claude: resumed\n  codex: fresh\nRecovery: incomplete: partial journal entry\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// agent-message-queue-y8bh: the renderer exposed this inspection only through JSON.
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stdout != tt.want {
+				t.Fatalf("output =\n%s\nwant\n%s", stdout, tt.want)
+			}
+			if tt.result.Recovery != nil && strings.Count(stdout, fmt.Sprintf("Recovery: %s: %s", tt.result.Recovery.Status, tt.result.Recovery.Evidence)) != 1 {
+				t.Fatalf("recovery evidence should occur exactly once: %q", stdout)
+			}
+		})
+	}
 }
 
 func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {

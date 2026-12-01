@@ -145,7 +145,11 @@ cleanup still work. A CLI at or above 0.167.0 runs a new or recovered
 execution when the daemon reports a release at or above 0.167.0 too. The CLI
 and the daemon need not be the same release: Codex updates the daemon package
 by itself, and a daemon newer than the seat CLI is a normal state.
-Recovery refusals use exit 6 and name the retry or cleanup command.
+Recovery refusals use exit 6 and name the retry or cleanup command. When a
+recovery report includes evidence, human output prints it after the seat lines
+as `Recovery: STATUS: EVIDENCE`. Each seat prints its reason only when it
+differs from the aggregate reason. JSON includes the unchanged structured
+recovery, aggregate, and per-seat reasons.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before
