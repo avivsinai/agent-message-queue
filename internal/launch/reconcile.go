@@ -50,10 +50,14 @@ type ConfirmTrustFunc func(Plan, string) (bool, error)
 type ConfirmRebindFunc func(BindingRecord, bool) (RebindDisposition, bool, error)
 
 type ReconcileRequest struct {
-	Context              context.Context
-	ProjectRoot          string
-	Session              string
-	AMQPath              string
+	Context     context.Context
+	ProjectRoot string
+	Session     string
+	AMQPath     string
+	// Interactive reports that this invocation owns a terminal for a person.
+	// Only the terminal CLI sets it; API and JSON callers leave it false so a
+	// backend does not inherit this process's stdio for an interactive attach.
+	Interactive          bool
 	Root                 *fsq.DeliveryRoot
 	Config               ProjectConfig
 	Launcher             string
@@ -256,7 +260,8 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		markPlannedAgents(&result, planned, 6, "untrusted_config_digest")
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
-		result.Reason = "launch plan requires local trust confirmation"
+		result.Reason = "untrusted_config_digest"
+		result.Remedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
 		return result, nil
 	}
 
@@ -1462,7 +1467,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				result.Outcome, result.Reason = OutcomeActionRequired, "bound_launcher_cannot_focus"
 				return selected, backend, detect, false, nil
 			}
-			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root})
+			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
 			if err != nil {
 				return selected, backend, detect, false, err
 			}

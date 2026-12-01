@@ -172,6 +172,7 @@ type reconcileBackend struct {
 	closes                    int
 	focuses                   int
 	focusEvidence             string
+	focusInteractive          bool
 	createGate                chan struct{}
 	createStart               chan struct{}
 	invalidBind               bool
@@ -261,9 +262,10 @@ func (b *reconcileBackend) Close(CloseRequest) (CloseResult, error) {
 	b.mu.Unlock()
 	return CloseResult{Outcome: Outcome("closed")}, nil
 }
-func (b *reconcileBackend) Focus(FocusRequest) (FocusResult, error) {
+func (b *reconcileBackend) Focus(req FocusRequest) (FocusResult, error) {
 	b.mu.Lock()
 	b.focuses++
+	b.focusInteractive = req.Interactive
 	b.mu.Unlock()
 	return FocusResult{Outcome: OutcomeAttached, Evidence: b.focusEvidence}, nil
 }
@@ -381,11 +383,13 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 		ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
 	})
 	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
+	// A run shares one terminal fact; the CLI owns it and every backend Focus receives it.
+	req.Interactive = true
 	result, err := Reconcile(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || result.Evidence != "focus guidance" {
+	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || !backend.focusInteractive || result.Evidence != "focus guidance" {
 		t.Fatalf("result=%#v creates=%d closes=%d focuses=%d", result, backend.creates, backend.closes, backend.focuses)
 	}
 }
@@ -740,6 +744,10 @@ func TestReconcileUntrustedAndRosterDriftAreStructured(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.AggregateCode != 6 || backend.creates != 0 {
+		t.Fatalf("untrusted result=%#v", result)
+	}
+	// Keep the documented machine cause in reason; tell a person how to decide in remedy.
+	if result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply" {
 		t.Fatalf("untrusted result=%#v", result)
 	}
 	req.Adapters["claude"] = reconcileAdapter{name: "claude", mode: AdapterModeMint, reason: "executable_not_found"}

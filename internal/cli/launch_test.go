@@ -216,7 +216,7 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 		t.Fatalf("exit=%d err=%v output=%s", GetExitCode(err), err, stdout)
 	}
 	var result launch.ReconcileResult
-	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "launch plan requires local trust confirmation" {
+	if json.Unmarshal([]byte(stdout), &result) != nil || result.AggregateCode != ExitActionRequired || result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply" {
 		t.Fatalf("result=%s", stdout)
 	}
 	if _, err := os.Stat(filepath.Join(root, "meta", "launch", "conversations", "claude.json")); !os.IsNotExist(err) {

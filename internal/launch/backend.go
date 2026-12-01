@@ -224,8 +224,9 @@ type CloseResult struct {
 }
 
 type FocusRequest struct {
-	Binding BindingRecord
-	Root    *fsq.DeliveryRoot
+	Binding     BindingRecord
+	Root        *fsq.DeliveryRoot
+	Interactive bool
 }
 
 type FocusResult struct {

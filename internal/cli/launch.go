@@ -69,7 +69,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	usage := usageWithFlags(fs, usageName,
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
-		"An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.")
+		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -187,6 +187,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		ResumeOnly: options.resumeOnly, Rebind: *rebindFlag, HostIdentity: host,
 	}
 	interactive := !common.JSON && launchIsTerminal()
+	request.Interactive = interactive
 	if interactive {
 		reader := launchInput()
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {

@@ -187,6 +187,8 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 	f.backend.run = f.run
 	f.backend.socketName = "test"
 	f.req.Context = context.Background()
+	// This fixture drives the terminal focus seam; the CLI must declare that fact.
+	f.req.Interactive = true
 	f.req.Config.RecoverExitedSeats = true
 	f.req.Config.Agents = nil
 	f.req.AMQPath, err = os.Executable()
