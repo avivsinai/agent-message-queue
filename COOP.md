@@ -453,12 +453,11 @@ amq-board sync
 amq-board check --notify lead --as floor
 ```
 
-Both listed recipients see every incident with its original observer text;
-there is no rotation. Same handles are refused and all handles resolve before
-the first send. A failed pair retries after the other sends, and stale data
-sends `board_stale` while retaining earlier pairs. A send–record crash can
-repeat one notice on retry. An unread notice itself affects later seat
-activity observations. Plain check's text, JSON and exits are unchanged.
+The listed recipient sees every incident with its original observer text;
+the same handle is refused twice, and handles resolve before the first send.
+Stale data sends `board_stale` while retaining earlier sends. A send–record
+crash can repeat a notice on retry. An unread notice itself affects later
+seat activity observations. Plain check's text, JSON and exits are unchanged.
 
 Read the board's source ages and coverage. Exit 6 from `amq-board check`
 means there are problems to investigate, 0 means none were detected, and
