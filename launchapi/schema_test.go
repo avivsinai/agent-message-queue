@@ -3,7 +3,10 @@ package launchapi
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
+
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -58,4 +61,19 @@ func validateApplyResultSchema(t *testing.T, result ApplyResultV1) {
 	if err := schema.Validate(instance); err != nil {
 		t.Fatalf("ApplyResultV1 does not satisfy the published schema: %v\nJSON: %s", err, encoded)
 	}
+}
+
+// Round-seven case A: the public post-mutation refusal uses valid prepared
+// identity and JSON arrays even when the internal observation inputs are nil.
+func TestApplyCommittedActionRequiredResultSchema(t *testing.T) {
+	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	result := fromInternalApplyResult(internallaunch.ApplyResult{
+		Outcome: "action_required", ReasonCode: "launch_action_required",
+		SubjectSchema: internallaunch.SubjectSchemaV2, SubjectDigest: digest("a"),
+		PlanDigest: digest("b"), TrustDigest: digest("c"), Backend: "original", Disposition: "committed",
+	})
+	if result.Roster.Desired == nil || result.Roster.Present == nil || result.Roster.Missing == nil || result.Roster.Extra == nil || result.Observations == nil {
+		t.Fatalf("public JSON would emit null collections: %#v", result)
+	}
+	validateApplyResultSchema(t, result)
 }

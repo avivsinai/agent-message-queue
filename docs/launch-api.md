@@ -510,8 +510,7 @@ result with exit code `6`, not a bare error.
 
 Identity is the authorized prepared subject, plan, trust digest and backend,
 even when reconciliation is uncertain and the current observations differ. A
-pre-prepare refusal such as `subject_changed`, `launch_journal_unreadable`, or
-`launch_binding_unreadable` returns `action_required` with `not_applied`, empty
+pre-prepare refusal such as `subject_changed` or `launch_binding_unreadable` returns `action_required` with `not_applied`, empty
 identity strings and empty roster arrays: no prepared identity exists to copy.
 The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
