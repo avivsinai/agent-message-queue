@@ -301,9 +301,7 @@ amq send --me orchestrator --to codex --subject "Task ready" --body "Review task
 amq doctor --ops
 ```
 
-The `amq integration symphony` (`init`, `emit`) and `amq integration kanban
-bridge` commands are deprecated and will be removed; there is no replacement. Emit
-ordinary AMQ messages directly with `amq send` instead.
+The `amq integration` adapters were removed; emit ordinary AMQ messages directly with `amq send` instead.
 
 See the public launch contract for typed launch requests and placement values:
 [docs/launch-api.md](docs/launch-api.md).
