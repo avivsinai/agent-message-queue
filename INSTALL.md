@@ -398,6 +398,11 @@ amq-remote doctor --fix                    # AMQ Remote Stop/permission/prompt h
 amq-keepalive install-hook                 # keepalive SessionStart hooks
 ```
 
+With `--harness all`, the installer picks each harness whose configuration
+directory exists (`$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or
+`~/.codex`, `~/.cursor`); any harness whose directory is missing is skipped
+without an entry in the output. Install only the harnesses you have.
+
 `amq-keepalive install-hook` accepts `--agent claude`, `--agent codex`, or the
 default both. In Codex, open `/hooks` once afterwards and approve the AMQ
 entries again: their command trust hash changed with the rewrite, and Codex
