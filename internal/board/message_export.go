@@ -1,0 +1,91 @@
+package board
+
+import "fmt"
+
+// FillInbox verifies the answers and replies printed by a detailed inbox.
+// The compact text face prints only counts. Detailed text bounds decisions,
+// while HTML and JSON include the entire window.
+func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
+	if s.evidence == nil {
+		return nil
+	}
+	for i := range inbox.Answered {
+		row := &inbox.Answered[i]
+		row.Answer = answerText(s.verifiedMessage(row.ID))
+	}
+	rows := inbox.Decided
+	if bounded {
+		rows = rows[:min(len(rows), decidedViewLimit)]
+	}
+	for i := range rows {
+		if key := rows[i].replyKey; key != "" {
+			rows[i].Replied = firstLine(s.verifiedMessage(key).Body)
+		}
+	}
+	return s.EvidenceError()
+}
+
+// FillCard checks every adopted quote against its recorded byte span. A JSON
+// card additionally exposes complete attached messages.
+func (s Snapshot) FillCard(card *Card, bodies bool) error {
+	if s.evidence == nil {
+		return nil
+	}
+	if err := s.CheckQuotes(card.ModelAttachments); err != nil {
+		return err
+	}
+	if bodies {
+		for i := range card.Attachments {
+			a := &card.Attachments[i]
+			a.Message = s.verifiedMessage(a.Message.Key)
+			a.Message.Derived = nil
+		}
+	}
+	return s.EvidenceError()
+}
+
+// FillModel prepares the complete HTML or JSON publication before rendering.
+// Only JSON includes the full request and attachment bodies.
+func (s Snapshot) FillModel(m *Model, bodies bool) error {
+	if s.evidence == nil {
+		return nil
+	}
+	if err := s.FillInbox(&m.Inbox, false); err != nil {
+		return err
+	}
+	if bodies {
+		for _, rows := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
+			for i := range rows {
+				rows[i].Message = s.verifiedMessage(rows[i].Message.Key)
+				rows[i].Message.Derived = nil
+			}
+		}
+	}
+	lists := [][]Card{m.Historical, m.Forge}
+	for _, col := range m.Columns {
+		lists = append(lists, col.Cards)
+	}
+	for _, cards := range lists {
+		for i := range cards {
+			if err := s.FillCard(&cards[i], bodies); err != nil {
+				return err
+			}
+		}
+	}
+	return s.EvidenceError()
+}
+
+// CheckQuotes verifies the adopted spans selected for a card or catalogue row.
+func (s Snapshot) CheckQuotes(bindings []ModelAttachment) error {
+	for _, binding := range bindings {
+		unit := binding.Unit
+		body := s.verifiedMessage(unit.MessageKey).Body
+		if err := s.EvidenceError(); err != nil {
+			return err
+		}
+		if !unitMatchesBody(unit, body) {
+			return fmt.Errorf("model attachment evidence invalid for %s; recovery required", unit.MessageKey)
+		}
+	}
+	return s.EvidenceError()
+}

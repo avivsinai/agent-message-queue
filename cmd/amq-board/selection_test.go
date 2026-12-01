@@ -44,14 +44,14 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	} {
 		t.Run(tc.view, func(t *testing.T) {
 			var out strings.Builder
-			if err := writeSelection(&out, m, tc.view, "", false); err != nil {
+			if err := writeSelection(&out, board.Snapshot{}, m, tc.view, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.HasPrefix(out.String(), "STALE") || !strings.Contains(out.String(), tc.start) || strings.Contains(out.String(), tc.end) {
 				t.Fatalf("wrong section for %s: %s", tc.view, out.String())
 			}
 			out.Reset()
-			if err := writeSelection(&out, m, tc.view, "", true); err != nil {
+			if err := writeSelection(&out, board.Snapshot{}, m, tc.view, "", true); err != nil {
 				t.Fatal(err)
 			}
 			var got map[string]json.RawMessage
@@ -105,7 +105,7 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			var out strings.Builder
-			err := writeSelection(&out, m, "", tc.query, true)
+			err := writeSelection(&out, board.Snapshot{}, m, "", tc.query, true)
 			if tc.want == "" {
 				if exitcode.GetExitCode(err) != exitcode.ExitNotFound || out.Len() != 0 {
 					t.Fatalf("missing task: output %q, err %v", out.String(), err)
@@ -128,7 +128,7 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 		other, _ := board.GitHubRepoRef("example/another", 1664)
 		m.Historical = append(m.Historical, board.Card{ID: "historical-pr", Refs: []board.Ref{other}})
 		var out strings.Builder
-		err := writeSelection(&out, m, "", "#1664", true)
+		err := writeSelection(&out, board.Snapshot{}, m, "", "#1664", true)
 		if exitcode.GetExitCode(err) != exitcode.ExitUsage || !strings.Contains(err.Error(), forge.String()) || !strings.Contains(err.Error(), "historical-pr") || out.Len() != 0 {
 			t.Fatalf("ambiguous match returned %q, %v", out.String(), err)
 		}
@@ -136,7 +136,7 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 	t.Run("stale redirect", func(t *testing.T) {
 		m.Stale = true
 		var out strings.Builder
-		if err := writeSelection(&out, m, "", "old", false); err != nil {
+		if err := writeSelection(&out, board.Snapshot{}, m, "", "old", false); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasPrefix(out.String(), board.StalenessText(m)+"\nRedirected ") {

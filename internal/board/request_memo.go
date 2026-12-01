@@ -31,9 +31,11 @@ func (s Snapshot) requestIndexFor(m *RequestMemo) requestIndex {
 	m.reset(s.Generation)
 	if m.index == nil {
 		x := newRequestIndex(s)
+		x.s = Snapshot{} // The caller supplies the current read context on each projection.
 		m.index = &x
 	}
 	out := *m.index
+	out.s = s
 	// Only the immutable request graphs are shared. The helper memos are
 	// mutable during a projection and stay private to this caller.
 	out.senders = map[string]senderMemo{}
@@ -55,7 +57,7 @@ func (m *RequestMemo) reset(generation uint64) {
 
 func (m *RequestMemo) request(x requestIndex, key string, now time.Time) Request {
 	if m == nil || x.s.Generation == 0 {
-		return x.request(key, nil, now)
+		return x.request(key, now)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -65,9 +67,7 @@ func (m *RequestMemo) request(x requestIndex, key string, now time.Time) Request
 	}
 	r, ok := m.requests[key]
 	if !ok {
-		// The outer request lock owns this cached computation. The inner
-		// digest memo is shared too, so x does not reacquire it.
-		r = x.request(key, nil, now)
+		r = x.request(key, now)
 		m.requests[key] = r
 	}
 	r.Age = requestAge(r.Message, now)

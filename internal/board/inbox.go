@@ -77,6 +77,7 @@ type DecidedRecord struct {
 	// Replied marks a record the owner already answered: an owner reply whose
 	// refs name the record. It shows the reply in place of the overrule
 	// control, because the decision is no longer open.
+	replyKey   string
 	Replied    string `json:"replied,omitempty"`
 	RepliedAge string `json:"replied_age,omitempty"`
 	// NoOverrule says why the row has no overrule command, in the same words
@@ -149,8 +150,9 @@ type Inbox struct {
 // Decided records the messages that carry a taken option: a record asks for
 // nothing, so it never counts as waiting. Answered questions are likewise
 // closed history, not another obligation.
-func buildInbox(m *Model, messages map[string]Message, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
+func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
 	inbox := Inbox{Items: []OwnerItem{}}
+	messages := s.Messages
 	seenTasks := m.SeenTasks
 	if seenTasks == nil {
 		seenTasks = map[string]bool{}
@@ -175,8 +177,8 @@ func buildInbox(m *Model, messages map[string]Message, answerReceipts map[string
 		if !a.Human {
 			continue
 		}
-		message := messages[a.Key]
-		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: Sentence(message.Body), From: participantLabel(a.From), Since: a.Opened}
+		message := s.messageEnvelope(a.Key)
+		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
 		if it.Title == "" {
 			it.Title = a.Kind + " from " + it.From
 		}
@@ -249,12 +251,22 @@ func buildInbox(m *Model, messages map[string]Message, answerReceipts map[string
 		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
 	})
 	inbox.Answered = answeredItems(messages, answerReceipts, now)
-	inbox.Decided = decidedRecords(messages, now, decidedWindow, peers, sessionPaths)
+	inbox.Decided = s.decidedRecords(now, decidedWindow, peers, sessionPaths)
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
 }
 
 const answeredWindow = 12 * time.Hour
+
+func answerText(answer Message) string {
+	if _, ok, _ := readDecision(answer); ok {
+		return strings.TrimSpace(answer.Body)
+	}
+	if text := firstLine(answer.Body); text != "" {
+		return text
+	}
+	return "Decision taken; the original question holds its terms"
+}
 
 // answeredItems pairs recent owner answers with their original questions.
 // Only the matching receipt in the asker's exact mailbox proves a read.
@@ -273,15 +285,7 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 		if !ok || question.Kind != "question" || !slices.Contains(question.To, reservedHuman) {
 			continue
 		}
-		it := AnsweredItem{ID: key, Title: cleanTitle(question.Subject), From: question.From, Answer: firstLine(answer.Body), AnsweredAt: answeredAt}
-		if it.Answer == "" {
-			it.Answer = "Decision taken; the original question holds its terms"
-		}
-		if _, ok, _ := readDecision(answer); ok {
-			// Abridged answers carry only the chosen option; preserve their
-			// complete exact block rather than dropping the stated reasons.
-			it.Answer = strings.TrimSpace(answer.Body)
-		}
+		it := AnsweredItem{ID: key, Title: cleanTitle(question.Subject), From: question.From, Answer: answerText(answer), AnsweredAt: answeredAt}
 		if it.Title == "" {
 			it.Title = "Question answered"
 		}
@@ -371,6 +375,16 @@ func readDecision(m Message) (d format.Decision, ok bool, why string) {
 	return d, true, ""
 }
 
+// Decision envelope checks can need legacy timers and notification intent.
+// Messages without a decision block can be classified from the record.
+func (s Snapshot) messageDecision(key string) (format.Decision, bool, string) {
+	m := s.Messages[key]
+	if _, present := m.Context["decision"]; present {
+		m = s.messageEnvelope(key)
+	}
+	return readDecision(m)
+}
+
 // decidedRecords collects the decision records inside the window, newest
 // first. A record is a message of kind decision whose context.decision
 // carries the option taken; an agent cannot decide a one-way door, so every
@@ -378,12 +392,13 @@ func readDecision(m Message) (d format.Decision, ok bool, why string) {
 // records and records between agents are not listed: only what an agent
 // decided for the owner waits here. The overrule command replies with kind
 // todo: the answer opens an obligation the decider owes.
-func decidedRecords(messages map[string]Message, now time.Time, window time.Duration, peers map[string]bool, sessionPaths map[string]string) []DecidedRecord {
+func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[string]bool, sessionPaths map[string]string) []DecidedRecord {
 	if window <= 0 {
 		return nil
 	}
 	cutoff := now.Add(-window)
 	var out []DecidedRecord
+	messages := s.Messages
 	for key, m := range messages {
 		if m.Kind != format.KindDecision {
 			continue
@@ -395,12 +410,12 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 		if err != nil || created.Before(cutoff) {
 			continue
 		}
-		d, ok, _ := readDecision(m)
+		d, ok, _ := s.messageDecision(key)
 		if !ok || d.Decided == "" || d.IsOneWayDoor() {
 			continue
 		}
 		rec := DecidedRecord{
-			ID: key, Title: m.Subject, Summary: Sentence(m.Body), Since: created,
+			ID: key, Title: m.Subject, Summary: s.messageSummary(key), Since: created,
 			Decided: d.Decided, Undo: d.Undo,
 		}
 		if ref, ok, _ := format.ParseTaskRef(m.Context); ok {
@@ -419,6 +434,7 @@ func decidedRecords(messages map[string]Message, now time.Time, window time.Dura
 			}
 		}
 		if reply, ok := ownerReply(messages, m.ID, now); ok {
+			rec.replyKey = reply.Key
 			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
 		} else {
 			var reason string

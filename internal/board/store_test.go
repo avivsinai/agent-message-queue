@@ -400,7 +400,9 @@ func TestOldSnapshotWithoutReplyByReadsDeadlineFromEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	const deadline = "2026-11-18T17:35:00Z"
-	entry := thread.Entry{ID: "clock", Thread: "clock", Subject: "a question", Kind: "question", ReplyBy: deadline}
+	now := time.Date(2026, 11, 18, 18, 0, 0, 0, time.UTC)
+	state.PublishedAt = now
+	entry := thread.Entry{ID: "clock", Thread: "clock", Subject: "a question", Kind: "question", From: "lead", To: []string{"worker"}, Created: now.Add(-time.Hour).Format(time.RFC3339), ReplyBy: deadline}
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		t.Fatal(err)
@@ -430,6 +432,26 @@ func TestOldSnapshotWithoutReplyByReadsDeadlineFromEvidence(t *testing.T) {
 	if got := read.Messages[message.Key].ReplyBy; got != deadline {
 		t.Fatalf("reply_by = %q, want %q from evidence", got, deadline)
 	}
+	// r414: check lost this timed agent obligation when the read became lazy.
+	view, err := store.ReadView(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	model := view.ProjectCheck(cfg, now, Freshness{})
+	if err := view.EvidenceError(); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := Check(model, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range problems {
+		if problem.Kind == ProblemReplyOverdue && problem.Request == message.Key {
+			return
+		}
+	}
+	t.Fatalf("check omitted overdue request %s: %v", message.Key, problems)
 }
 
 // The ratified design review observed that cache loss would allocate fresh

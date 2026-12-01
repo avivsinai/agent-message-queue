@@ -68,7 +68,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	}
 	state, err := c.state, error(nil)
 	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
-		state, err = c.store.ReadContext(ctx)
+		state, err = c.store.ReadView(ctx)
 		if err == nil {
 			c.memo = board.NewRequestMemo()
 		}
@@ -88,7 +88,14 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			stop()
 		}
 	}
+	retained := state
+	state = state.ViewContext(ctx)
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
+	if evidenceErr := state.FillModel(&model, true); evidenceErr != nil {
+		model = c.model // Serve only a previously verified model after a failed refresh.
+		logf("snapshot evidence not revalidated: %v", evidenceErr)
+		err = evidenceErr
+	}
 	if err != nil {
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the
@@ -96,7 +103,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
 	} else {
-		c.state, c.cfg = state, cfg.Board
+		c.state, c.cfg = retained, cfg.Board
 		c.fresh = fresh
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
