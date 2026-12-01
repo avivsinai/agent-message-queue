@@ -332,7 +332,14 @@ func (b *TmuxBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: err.Error()}, nil
 	}
 	if !present {
-		return ReclaimResult{Status: ReclaimAbsent, Evidence: "deterministic tmux session is absent"}, nil
+		ids, markerErr := b.sessionIDsWithNonce(ctx, req.Journal.LaunchNonce)
+		if markerErr != nil {
+			return ReclaimResult{Status: ReclaimUnknown, Evidence: markerErr.Error()}, nil
+		}
+		if len(ids) != 0 {
+			return ReclaimResult{Status: ReclaimUnknown, Evidence: "tmux session launch nonce matches the journal but the deterministic name is absent"}, nil
+		}
+		return ReclaimResult{Status: ReclaimAbsent, Evidence: "deterministic tmux session and launch nonce are absent"}, nil
 	}
 	nonce, err := b.sessionNonce(ctx, name)
 	if err != nil {

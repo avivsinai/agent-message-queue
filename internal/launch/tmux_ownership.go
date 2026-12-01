@@ -18,6 +18,32 @@ func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, er
 	return value, nil
 }
 
+// sessionIDsWithNonce lists only sessions carrying this launch generation's
+// environment marker. Display names are user-mutable and not ownership evidence.
+func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]string, error) {
+	out, err := b.run(ctx, b.args("list-sessions", "-F", tmuxFormat("session_id", "AMQ_LAUNCH_NONCE"))...)
+	if err != nil {
+		if tmuxTargetMissing(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	ids := make([]string, 0)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Split(line, tmuxFieldSeparator)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("invalid tmux session marker inventory line %q", line)
+		}
+		if fields[0] != "" && fields[1] == nonce {
+			ids = append(ids, fields[0])
+		}
+	}
+	return ids, nil
+}
+
 func (b *TmuxBackend) markWindow(ctx context.Context, windowID, handle string) error {
 	if _, err := b.run(ctx, b.args("set-option", "-w", "-t", windowID, "@amq_agent", handle)...); err != nil {
 		return fmt.Errorf("mark tmux window for %s: %w", handle, err)
