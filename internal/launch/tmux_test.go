@@ -254,6 +254,65 @@ func stopTmuxTestServer(t *testing.T, backend *TmuxBackend) {
 	}
 }
 
+func TestTmuxInsideWithoutClientDoesNotFocusHealthySession(t *testing.T) {
+	b := NewTmuxBackend("tmux")
+	b.hostname = func() (string, error) { return "host", nil }
+	b.getenv = func(name string) string {
+		if name == "TMUX" {
+			return "/owned/socket,1,0"
+		}
+		return ""
+	}
+	var commands []string
+	b.run = func(_ context.Context, args ...string) (string, error) {
+		args = args[2:] // Production resolves the caller's own socket.
+		commands = append(commands, strings.Join(args, " "))
+		switch args[0] {
+
+		case "has-session":
+			return "", nil
+		case "show-environment":
+			return "AMQ_LAUNCH_NONCE=nonce\n", nil
+		case "list-clients":
+			return "", nil
+		case "display-message":
+			return "1\n", nil
+		case "list-panes":
+			return "$1|amq-project-demo|%1|claude\n", nil
+		case "switch-client":
+			return "", errors.New("no current client")
+		default:
+			t.Fatalf("unexpected tmux query %v", args)
+			return "", nil
+		}
+	}
+	result, err := b.Focus(FocusRequest{Binding: BindingRecord{
+		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host", InstanceIdentity: "tmux-socket:/owned/socket",
+		Profile: TmuxProfile().Identity(), LaunchNonce: "nonce",
+		Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
+			{OpaqueID: tmuxSessionResource("$1", "amq-project-demo")}, {OpaqueID: tmuxPaneResource("%1"), Agent: "claude"},
+		}},
+	}})
+	if err != nil {
+		t.Fatalf("healthy session with no attached client cannot be focused: %v; commands: %v", err, commands)
+	}
+	if result.Outcome != OutcomeAttached || result.Evidence != "no tmux client is attached; run tmux attach -t amq-project-demo" {
+		t.Fatalf("focus = %#v", result)
+	}
+	wantCommands := []string{"has-session", "show-environment", "list-panes", "list-clients"}
+	if len(commands) != len(wantCommands) {
+		t.Fatalf("no-client query must replace switch-client: %v", commands)
+	}
+	for i, command := range commands {
+		if !strings.HasPrefix(command, wantCommands[i]+" ") {
+			t.Fatalf("unexpected focus query: %v", commands)
+		}
+	}
+	if commands[len(commands)-1] != "list-clients -F #{client_name}" {
+		t.Fatalf("wrong client fact query: %v", commands)
+	}
+}
+
 func TestTmuxRespawnsOneRetainedGeneration(t *testing.T) {
 	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
 		t.Skip("set AMQ_TMUX_LIVE=1 for the real tmux respawn boundary")

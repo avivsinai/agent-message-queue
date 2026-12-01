@@ -171,6 +171,7 @@ type reconcileBackend struct {
 	creates                   int
 	closes                    int
 	focuses                   int
+	focusEvidence             string
 	createGate                chan struct{}
 	createStart               chan struct{}
 	invalidBind               bool
@@ -264,7 +265,7 @@ func (b *reconcileBackend) Focus(FocusRequest) (FocusResult, error) {
 	b.mu.Lock()
 	b.focuses++
 	b.mu.Unlock()
-	return FocusResult{Outcome: OutcomeAttached}, nil
+	return FocusResult{Outcome: OutcomeAttached, Evidence: b.focusEvidence}, nil
 }
 func (b *reconcileBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	b.mu.Lock()
@@ -372,7 +373,7 @@ func TestReconcileInspectUnknownMakesZeroBackendMutations(t *testing.T) {
 }
 
 func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
-	backend := &reconcileBackend{name: "test", inspect: InspectPresent}
+	backend := &reconcileBackend{name: "test", inspect: InspectPresent, focusEvidence: "focus guidance"}
 	req := reconcileFixture(t, backend)
 	writeReconcileConversation(t, req, ConversationRecord{
 		Version: ConversationVersion, Handle: "claude", State: CaptureReady,
@@ -384,7 +385,7 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 {
+	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || result.Evidence != "focus guidance" {
 		t.Fatalf("result=%#v creates=%d closes=%d focuses=%d", result, backend.creates, backend.closes, backend.focuses)
 	}
 }

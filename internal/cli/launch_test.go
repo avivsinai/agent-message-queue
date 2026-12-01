@@ -164,6 +164,14 @@ func TestOutputLaunchResult(t *testing.T) {
 			want: "Session session1: action_required via tmux\n  claude: resumed\nObserved: tmux session $1 carries this launch under another name; rename it back to amq-test or close it\n",
 		},
 		{
+			name: "attached session offers no-client guidance",
+			result: launch.ReconcileResult{Session: "accept", Backend: launch.LauncherTMux, Outcome: launch.OutcomeAttached, AggregateCode: ExitSuccess,
+				Evidence: "no tmux client is attached; run tmux attach -t accept",
+				Agents:   []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionResumed}},
+			},
+			want: "Session accept: attached via tmux\n  claude: resumed\nObserved: no tmux client is attached; run tmux attach -t accept\n",
+		},
+		{
 			name: "inspect evidence sanitizes terminal controls",
 			result: launch.ReconcileResult{Session: "session1", Reason: "inspect_unknown", AggregateCode: ExitActionRequired,
 				Evidence: "tmux session $1\x1b]2;foreign title\arefused\nsecond line",

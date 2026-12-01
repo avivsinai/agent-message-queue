@@ -331,7 +331,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 			return err
 		}
 	}
-	if result.Evidence != "" && result.AggregateCode != ExitSuccess {
+	if result.Evidence != "" {
 		if err := writeStdout("Observed: %s\n", sanitizeForTTY(result.Evidence)); err != nil {
 			return err
 		}
