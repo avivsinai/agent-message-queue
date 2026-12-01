@@ -673,7 +673,7 @@ func writeSwarmBridgeStart(cfg swarm.BridgeConfig, asJSON bool) error {
 	if err := writeStdout("Mode: %s\n", mode); err != nil {
 		return err
 	}
-	if mode == "polling" {
+	if cfg.UsePoll {
 		if err := writeStdout("Poll interval: %s\n", cfg.PollInterval); err != nil {
 			return err
 		}

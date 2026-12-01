@@ -433,6 +433,14 @@ func TestWriteSwarmBridgeJSONStart(t *testing.T) {
 	if got["mode"] != "polling" || got["poll_interval"] != "3s" {
 		t.Fatalf("automatic polling startup = %#v, want mode=polling and poll_interval=3s", got)
 	}
+	out, err = captureStdout(t, func() error { return writeSwarmBridgeStart(fallback, false) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLegacyFallback := "Starting swarm bridge for team \"json-bridge-team\" (agent=codex, id=ext_json)\nAMQ root: /bridge/root\nMode: polling\nPress Ctrl+C to stop.\n"
+	if out != wantLegacyFallback {
+		t.Fatalf("legacy fallback text = %q, want byte-equal legacy %q", out, wantLegacyFallback)
+	}
 	out, err = captureStdout(t, func() error { return writeSwarmBridgeStart(cfg, false) })
 	want := "Starting swarm bridge for team \"json-bridge-team\" (agent=codex, id=ext_json)\nAMQ root: /bridge/root\nMode: polling\nPoll interval: 3s\nPress Ctrl+C to stop.\n"
 	if err != nil || out != want {
