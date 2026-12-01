@@ -233,9 +233,15 @@ regression test fails on pre-fix code before shipping.
 - Never commit placeholders, weaken validators, regenerate goldens to hide a
   defect, or split code from its test.
 - PR titles, bodies, and commits state the user-visible change and reason (at
-  most one trailing bead/finding reference; no review-round narration). Test
-  names describe behavior, not bead ids. Production comments state invariants,
-  not provenance.
+  most one trailing bead/finding reference; no review-round narration). A PR
+  body has no paragraph that starts with a conventional-commit header
+  (`type(scope): ` or `type: `) outside a BEGIN_COMMIT_OVERRIDE block — the
+  release tool makes each such paragraph its own changelog row, duplicating
+  the PR title's row — and never a literal `@file` reference or a user home
+  path; the PR gate (`scripts/check_pr_title.py`) enforces all three. Pass
+  bodies to `gh` with `--body-file`, not `--body @file`. Test names describe
+  behavior, not bead ids. Production comments state invariants, not
+  provenance.
 - Docs: `README.md` (onboarding), `INSTALL.md` (install/companions/platforms),
   `COOP.md` (co-op/fleet operations), `CLAUDE.md` (agent contract/index),
   `docs/` (evergreen architecture, contracts, and operational references in
