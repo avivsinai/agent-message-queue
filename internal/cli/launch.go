@@ -331,6 +331,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 			return err
 		}
 	}
+	if result.Evidence != "" && result.AggregateCode != ExitSuccess {
+		if err := writeStdout("Observed: %s\n", result.Evidence); err != nil {
+			return err
+		}
+	}
 	for _, command := range result.Commands {
 		if err := writeStdout("  %s\n", command.Line); err != nil {
 			return err

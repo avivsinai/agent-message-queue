@@ -36,6 +36,13 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{}, err
 	}
 	if !present {
+		ids, err := b.sessionIDsWithNonce(ctx, binding.LaunchNonce)
+		if err != nil {
+			return InspectResult{}, err
+		}
+		if len(ids) > 0 {
+			return InspectResult{Status: InspectUnknown, Evidence: fmt.Sprintf("tmux session %s carries this launch under another name; rename it back to %s or close it", ids[0], name), ActionRequired: true, renamedSessionID: ids[0]}, nil
+		}
 		return InspectResult{Status: InspectAbsent, Evidence: "tmux session is absent"}, nil
 	}
 	nonce, err := b.sessionNonce(ctx, name)

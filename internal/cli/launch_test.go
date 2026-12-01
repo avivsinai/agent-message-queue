@@ -155,6 +155,15 @@ func TestOutputLaunchResult(t *testing.T) {
 		want   string
 	}{
 		{
+			name: "inspect evidence names the blocked live state",
+			result: launch.ReconcileResult{Session: "session1", Backend: launch.LauncherTMux,
+				Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Reason: "inspect_unknown",
+				Evidence: "tmux session $1 carries this launch under another name; rename it back to amq-test or close it",
+				Agents:   []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionResumed, Reason: "inspect_unknown"}},
+			},
+			want: "Session session1: action_required via tmux\n  claude: resumed\nObserved: tmux session $1 carries this launch under another name; rename it back to amq-test or close it\n",
+		},
+		{
 			name: "recovery evidence is printed once without aggregate seat repetition",
 			result: launch.ReconcileResult{Session: "session1", Backend: launch.LauncherTMux,
 				Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Reason: "inspect_unknown",

@@ -119,11 +119,14 @@ type AgentReconcileResult struct {
 }
 
 type ReconcileResult struct {
-	Session        string                 `json:"session"`
-	Backend        string                 `json:"backend"`
-	Outcome        Outcome                `json:"outcome"`
-	AggregateCode  int                    `json:"aggregate_code"`
-	Reason         string                 `json:"reason"`
+	Session       string  `json:"session"`
+	Backend       string  `json:"backend"`
+	Outcome       Outcome `json:"outcome"`
+	AggregateCode int     `json:"aggregate_code"`
+	Reason        string  `json:"reason"`
+	// Evidence is what the inspection of the bound layout observed on an
+	// action-required outcome. Reason stays the stable machine code.
+	Evidence       string                 `json:"evidence,omitempty"`
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
 	Plan           *Plan                  `json:"plan"`
@@ -1424,6 +1427,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	switch inspection.Status {
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
+		result.Evidence = inspection.Evidence
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)
 		}
