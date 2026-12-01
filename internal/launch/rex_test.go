@@ -59,6 +59,9 @@ type fakeRex struct {
 	inventoryN  int
 	// repeat lists the first "window" or "block" of the inventory twice.
 	repeat string
+	// noSessionList answers as the inventory script does when session.list
+	// comes back without its sessions member.
+	noSessionList bool
 	// lostReply performs the named method, then fails the call as a lost reply.
 	lostReply string
 	focused   string
@@ -124,6 +127,9 @@ func (f *fakeRex) run(_ context.Context, stdin string, args ...string) (string, 
 		}
 		if f.inventoryErr != nil {
 			return "", f.inventoryErr
+		}
+		if f.noSessionList {
+			return f.emit(map[string]any{"error": "session.list: the answer has no sessions list"})
 		}
 		return f.emit(map[string]any{"instance_id": f.instance, "api_revision": 24, "sessions": f.reads()})
 	case rexGuardedScript:
@@ -813,6 +819,112 @@ func TestReconcileNamesWhyExplicitRexIsUnavailable(t *testing.T) {
 	}
 	if result.Reason != "launcher_not_available" || result.Detail != "rex CLI not found" || !reflect.DeepEqual(f.calls, []string{"whoami"}) {
 		t.Fatalf("result=%#v calls=%v", result, f.calls)
+	}
+}
+
+// rexReconcileRequest reconciles one seat with b as the selected launcher.
+func rexReconcileRequest(t *testing.T, b *RexBackend) ReconcileRequest {
+	t.Helper()
+	req := reconcileFixture(t, &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent})
+	req.Launcher, req.Preferences, req.HostIdentity = LauncherRex, []string{LauncherRex}, "host.test"
+	req.Backends[LauncherRex] = b
+	return req
+}
+
+func rexLaunchedTabs(f *fakeRex) int {
+	tabs := 0
+	for _, s := range f.sessions {
+		for _, w := range s.Windows {
+			if strings.HasPrefix(w.Label, "amq-") {
+				tabs++
+			}
+		}
+	}
+	return tabs
+}
+
+// PR #1664 third review: Create probed the server again and made the tab on
+// the generation it then saw, so a restart after the journal was written left
+// a tab on a generation the journal does not name.
+func TestReconcileCreatesNoRexTabOnAnotherGeneration(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexReconcileRequest(t, b)
+	req.CrashHook = func(stage string) error {
+		if stage == "journal_written" {
+			f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff"
+		}
+		return nil
+	}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome == OutcomeCreated || !strings.Contains(result.Reason, "no tab was created") || rexLaunchedTabs(f) != 0 {
+		t.Fatalf("result=%#v tabs=%d", result, rexLaunchedTabs(f))
+	}
+}
+
+// PR #1664 third review: a session.list answer without its sessions list read
+// as a server with no sessions, so a bound layout looked absent and Reconcile
+// made a second tab.
+func TestReconcileKeepsRexBindingWhenSessionListIsIncomplete(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexReconcileRequest(t, b)
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("first launch: result=%#v err=%v", result, err)
+	}
+	f.noSessionList = true
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Reason != "inspect_unknown" || rexLaunchedTabs(f) != 1 {
+		t.Fatalf("result=%#v tabs=%d", result, rexLaunchedTabs(f))
+	}
+}
+
+// PR #1664 third review: Reconcile kept only the machine code of a refused
+// focus or close, so the changed generation and the panes already closed
+// never reached the operator.
+func TestReconcileCarriesRexFocusAndCloseRefusalDetail(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, detail string
+		arm                  func(*ReconcileRequest)
+	}{
+		{name: "focus", reason: "bound_resource_not_focused", detail: "this call changed nothing"},
+		{name: "close", reason: "bound_resource_not_closed", detail: "no pane was closed before it", arm: func(req *ReconcileRequest) {
+			req.Launcher, req.Rebind = LauncherTMux, true
+			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, f := newFakeRexBackend(t)
+			req := rexReconcileRequest(t, b)
+			if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+				t.Fatalf("first launch: result=%#v err=%v", result, err)
+			}
+			f.onGuarded = func(int) { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }
+			var result ReconcileResult
+			var err error
+			if tc.arm != nil {
+				tc.arm(&req)
+				result, err = Reconcile(req)
+			} else {
+				// Focus needs a conversation that is safe to attach to, which
+				// this fixture's adapter never records.
+				binding, loadErr := LoadBinding(req.Root)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, true, &result)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Reason != tc.reason || !strings.Contains(result.Detail, tc.detail) {
+				t.Fatalf("reason=%q detail=%q", result.Reason, result.Detail)
+			}
+		})
 	}
 }
 

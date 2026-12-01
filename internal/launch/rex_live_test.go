@@ -53,8 +53,18 @@ if not result then return {error = "session.detach_block: " .. tostring(err)} en
 return {detached = true}
 `
 
+// rexLiveNoSessionList makes the script that follows it see a session.list
+// answer without its sessions member.
+const rexLiveNoSessionList = `local call = rex.call
+rex.call = function(method, params)
+  if method == "session.list" then return {} end
+  return call(method, params)
+end
+`
+
 // TestRexLiveLifecycle drives a real Rex server through Create, Inspect,
-// Reclaim, a renamed tab, a user's pane, a detached pane, and Close. It must run inside a pane
+// Reclaim, an incomplete session list, a renamed tab, a user's pane, a
+// detached pane, and Close. It must run inside a pane
 // of a scratch Rex session; it opens one tab there and closes everything it
 // opened, also on failure.
 func TestRexLiveLifecycle(t *testing.T) {
@@ -136,6 +146,15 @@ func TestRexLiveLifecycle(t *testing.T) {
 	reclaimed, err := backend.Reclaim(ReclaimRequest{Context: context.Background(), Journal: journal, Root: req.Root})
 	if err != nil || reclaimed.Status != ReclaimAdoptable || !reflect.DeepEqual(reclaimed.Binding, created.Binding) {
 		t.Fatalf("Reclaim = %#v, %v; want binding %#v", reclaimed, err, created.Binding)
+	}
+
+	// The inventory script runs only on a real server. An answer without its
+	// sessions list is an error there, not a server with no sessions.
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	incomplete, err := backend.script(ctx, rexLiveNoSessionList+rexInventoryScript, struct{}{})
+	cancel()
+	if err != nil || !strings.Contains(string(incomplete), "no sessions list") {
+		t.Fatalf("inventory of an incomplete session list = %s, %v", incomplete, err)
 	}
 
 	// An agent that exits leaves its pane, so the layout still reads as present.

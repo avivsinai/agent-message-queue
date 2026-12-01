@@ -32,14 +32,16 @@ const (
 
 // rexInventoryScript reads the server generation and, for every session, its
 // view and its blocks over one control connection. The block list also names
-// panes detached from their tab, which keep running. It changes nothing:
+// panes detached from their tab, which keep running. An answer without its
+// sessions list is an error, never an empty server. It changes nothing:
 // session.attach only makes the connection a reader of the session.
 const rexInventoryScript = `local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
 local list, err = rex.call("session.list")
 if not list then return {error = "session.list: " .. tostring(err)} end
+if type(list.sessions) ~= "table" then return {error = "session.list: the answer has no sessions list"} end
 local out = {instance_id = st.instance_id, api_revision = st.api_revision, sessions = {}}
-for _, s in ipairs(list.sessions or {}) do
+for _, s in ipairs(list.sessions) do
   local a, err = rex.call("session.attach", {session_id = s.session_id})
   if not a then return {error = "session.attach: " .. tostring(err)} end
   local b, err = rex.call("session.list_blocks", {session_id = s.session_id})
@@ -202,6 +204,12 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	detect := b.detectProbe(p)
 	if !detect.Available {
 		return CreateResult{}, &DefinitePreCreateError{Err: errors.New(detect.Degradations[0].Reason)}
+	}
+	// The tab belongs to the generation the caller selected and journaled; the
+	// guarded call below holds the server to that same generation.
+	if req.InstanceIdentity != "" && detect.InstanceIdentity != req.InstanceIdentity {
+		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("rex server generation is %s, not %s as this launch selected; no tab was created",
+			strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), strings.TrimPrefix(req.InstanceIdentity, rexInstancePrefix))}
 	}
 	session := *p.SessionID
 	nonce := req.Plan.Agents[0].LaunchNonce

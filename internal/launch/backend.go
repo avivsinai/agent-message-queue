@@ -149,6 +149,10 @@ type CreateRequest struct {
 	Plan        Plan
 	AMQPath     string
 	Root        *fsq.DeliveryRoot
+	// InstanceIdentity is the backend generation the caller selected and, for
+	// a journaled create, wrote into the journal. A backend that fences its
+	// changes by generation creates nothing on another one. Empty means none.
+	InstanceIdentity string
 	// Placement is the caller-requested tuple. Nil preserves v0.61 Create.
 	Placement *Placement
 	// JoinBinding, when set, adds Plan agents into this owned session instead

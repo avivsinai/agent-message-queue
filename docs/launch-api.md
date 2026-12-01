@@ -365,10 +365,12 @@ and `rex`.
   `trust_exact_subject` decision for the prepared subject without a terminal).
 
 In the project declaration (`.amq/launch.json`), the optional top-level boolean
-`recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. Rex ignores it: a Rex pane stays open after its agent exits, and AMQ does not start the seat again in it. An explicit launch checks them
+`recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
+Rex pane stays open after its agent exits, and AMQ does not start the seat again
+in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 
 ## After upgrading a Claude launch plan
 

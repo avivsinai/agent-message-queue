@@ -57,7 +57,8 @@ exact `tmux attach-session` command.
 
 Rex is a preview backend. A Rex binding records the Rex server generation,
 and each change AMQ makes to a Rex layout checks that generation on the
-connection that makes the change. Rex restores tabs and panes after a server
+connection that makes the change. A create runs only on the generation its
+journal names. Rex restores tabs and panes after a server
 restart with new programs, so the restored tab is a different backend context
 and `amq launch` reports `foreign_binding`.
 `amq launch --launcher rex --rebind` starts a fresh generation; the operator
@@ -66,9 +67,10 @@ closes the restored tab.
 Rex recovery finds a journaled layout by its recorded tab and pane identities.
 A renamed tab, a pane of any kind that is added, moved, detached or missing, or
 a changed generation returns `action_required` and preserves the journal. A
-journal with no recorded identities is unknown, not absent: a Rex create whose
-result was lost may have made a tab, a user can rename that tab, and no Rex
-inventory field carries the launch nonce. Rex Create has no partial result to
+journal with no recorded identities is never absent. A tab that carries the
+launch's name is foreign. With no such tab the launch is unknown: a Rex create
+whose result was lost may have made a tab, a user can rename that tab, and no
+Rex inventory field carries the launch nonce. Rex Create has no partial result to
 roll back, and Rex Close closes only the panes the binding owns, never the
 tab. A close or focus that meets a changed generation returns
 `action_required`, and an interrupted close names the panes it closed.
