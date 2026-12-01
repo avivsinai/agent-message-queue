@@ -1,30 +1,13 @@
 package cli
 
 import (
-	"bytes"
-	"os"
 	"strings"
 	"testing"
 )
 
 func captureCompletionStdout(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
-
-	oldStdout := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	os.Stdout = w
-
-	runErr := fn()
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	return buf.String(), runErr
+	return captureEnvStdout(t, fn)
 }
 
 func TestCompletionBash(t *testing.T) {

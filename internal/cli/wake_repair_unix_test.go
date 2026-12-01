@@ -5,7 +5,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -443,33 +442,5 @@ func TestRunWakeRepairCLIRepairsStaleWakeWithJSON(t *testing.T) {
 
 func captureWakeRepairOutput(t *testing.T, fn func() error) (stdout, stderr string, runErr error) {
 	t.Helper()
-
-	oldStdout := os.Stdout
-	oldStderr := os.Stderr
-	rOut, wOut, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe stdout: %v", err)
-	}
-	rErr, wErr, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe stderr: %v", err)
-	}
-	os.Stdout = wOut
-	os.Stderr = wErr
-
-	defer func() {
-		_ = wOut.Close()
-		_ = wErr.Close()
-		os.Stdout = oldStdout
-		os.Stderr = oldStderr
-	}()
-
-	runErr = fn()
-	_ = wOut.Close()
-	_ = wErr.Close()
-	outBytes, _ := io.ReadAll(rOut)
-	errBytes, _ := io.ReadAll(rErr)
-	_ = rOut.Close()
-	_ = rErr.Close()
-	return string(outBytes), string(errBytes), runErr
+	return captureEnvOutput(t, fn)
 }

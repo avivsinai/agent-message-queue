@@ -56,25 +56,7 @@ func writeTasksList(t *testing.T, home, team string, tasks []map[string]any) {
 
 func captureStdout(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
-
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	t.Cleanup(func() { os.Stdout = old })
-
-	runErr := fn()
-
-	_ = w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	_ = r.Close()
-
-	return buf.String(), runErr
+	return captureEnvStdout(t, fn)
 }
 
 func TestRunSwarm_ListJoinLeaveTasksClaimComplete_JSON(t *testing.T) {

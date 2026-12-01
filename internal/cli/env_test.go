@@ -41,13 +41,12 @@ func captureEnvStdout(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	t.Cleanup(func() { os.Stdout = oldStdout })
 	out := drainPipe(r)
 
 	runErr := fn()
 
-	_ = w.Close()
 	os.Stdout = oldStdout
+	_ = w.Close()
 
 	return <-out, runErr
 }
@@ -65,6 +64,23 @@ func drainPipe(r *os.File) <-chan string {
 	return done
 }
 
+func TestCaptureEnvOutputReadsBothChannelsWhileCommandRuns(t *testing.T) {
+	want := bytes.Repeat([]byte("x"), 1<<20)
+	gotOut, gotErr, err := captureEnvOutput(t, func() error {
+		if _, err := os.Stdout.Write(want); err != nil {
+			return err
+		}
+		_, err := os.Stderr.Write(want)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if !bytes.Equal([]byte(gotOut), want) || !bytes.Equal([]byte(gotErr), want) {
+		t.Fatalf("got stdout %d and stderr %d bytes, want %d each", len(gotOut), len(gotErr), len(want))
+	}
+}
+
 func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, runErr error) {
 	t.Helper()
 
@@ -80,18 +96,14 @@ func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, run
 	}
 	os.Stdout = wOut
 	os.Stderr = wErr
-	t.Cleanup(func() {
-		os.Stdout = oldStdout
-		os.Stderr = oldStderr
-	})
 	out, errOut := drainPipe(rOut), drainPipe(rErr)
 
 	runErr = fn()
 
-	_ = wOut.Close()
-	_ = wErr.Close()
 	os.Stdout = oldStdout
 	os.Stderr = oldStderr
+	_ = wOut.Close()
+	_ = wErr.Close()
 
 	return <-out, <-errOut, runErr
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ func writeUnreadBacklogForTest(t *testing.T, root string, age time.Duration) {
 func TestDoctorOpsOutputsIncludeUnreadBacklogNoNotifierHint(t *testing.T) {
 	root := healthyDoctorMailboxRoot(t, "alice")
 	writeUnreadBacklogForTest(t, root, 90*time.Second)
+	fixtureAt := time.Now()
 	clearDoctorSessionPin(t)
 
 	output, err := captureEnvStdout(t, func() error {
@@ -40,13 +43,24 @@ func TestDoctorOpsOutputsIncludeUnreadBacklogNoNotifierHint(t *testing.T) {
 	}
 	for _, want := range []string{
 		"alice has 1 unread message",
-		"oldest 90s",
 		"amq wake check --root " + shellQuoteArg(root) + " --me alice",
 		unreadBacklogNoNotifierRemedy,
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("human output missing %q:\n%s", want, output)
 		}
+	}
+	match := regexp.MustCompile(`\boldest ([0-9]+)s\b`).FindStringSubmatch(output)
+	if match == nil {
+		t.Fatalf("human output missing unread age:\n%s", output)
+	}
+	ageSeconds, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatalf("parse unread age %q: %v", match[1], err)
+	}
+	maxAgeSeconds := 90 + int(time.Since(fixtureAt)/time.Second) + 1
+	if ageSeconds < 90 || ageSeconds > maxAgeSeconds {
+		t.Fatalf("unread age %ds outside [%ds, %ds] measured since fixture:\n%s", ageSeconds, 90, maxAgeSeconds, output)
 	}
 
 	output, err = captureEnvStdout(t, func() error {
