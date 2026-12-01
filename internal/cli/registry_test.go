@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"bytes"
-	"os"
 	"strings"
 	"testing"
 )
@@ -32,23 +30,10 @@ func TestPrintUsageRegistry(t *testing.T) {
 func captureRegistryStdout(t *testing.T, fn func() error) string {
 	t.Helper()
 
-	oldStdout := os.Stdout
-	r, w, err := os.Pipe()
+	output, err := captureEnvStdout(t, fn)
+
 	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+		t.Fatalf("captured function error: %v", err)
 	}
-	os.Stdout = w
-
-	runErr := fn()
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
-	if runErr != nil {
-		t.Fatalf("captured function error: %v", runErr)
-	}
-
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	return buf.String()
+	return output
 }

@@ -40,13 +40,17 @@ func TestDoctorOpsOutputsIncludeUnreadBacklogNoNotifierHint(t *testing.T) {
 	}
 	for _, want := range []string{
 		"alice has 1 unread message",
-		"oldest 90s",
 		"amq wake check --root " + shellQuoteArg(root) + " --me alice",
 		unreadBacklogNoNotifierRemedy,
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("human output missing %q:\n%s", want, output)
 		}
+	}
+	if !strings.Contains(output, "oldest 90s") && !strings.Contains(output, "oldest 91s") {
+		// The human report rounds age down to seconds; fixture creation and
+		// rendering may cross the one-second output-format boundary.
+		t.Fatalf("human output missing an age within one output unit:\n%s", output)
 	}
 
 	output, err = captureEnvStdout(t, func() error {
