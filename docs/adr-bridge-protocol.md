@@ -85,7 +85,7 @@ Keep the layers distinct:
 
 | State | Meaning |
 | --- | --- |
-| `destination_maildir_committed` | `ApplyEnvelope` committed `xfer-<source_host>-<transfer_id>.md` into the destination Maildir. `amq-bridge apply-file` writes this receipt at `bridge/receipts/` and the same receipt. |
+| `destination_maildir_committed` | `ApplyEnvelope` committed `xfer-<source_host>-<transfer_id>.md` into the destination Maildir. `amq-bridge apply-file` writes this receipt under `bridge/receipts/`. |
 | `STORED` | A v3 receiver filed the record into its Maildir. The sender verifies the signed receipt and only then removes the record from `bridge/tx/<peer>/`. |
 | consumer-local drain/start/complete | Optional; may stay on the consuming host. |
 
