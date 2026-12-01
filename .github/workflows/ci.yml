@@ -148,8 +148,17 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # hpkn: capture load averages around the test step so a red macOS run
+      # names its cause (cross-package contention vs. runner stall) without
+      # chasing wild hypotheses. Paired with the goroutine dumps the two
+      # real-time tests (internal/remote/machineagent and cmd/amq-remote)
+      # now emit on their deadline timeouts.
+      - name: Load before macOS tests
+        run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Test
         run: go test ./...
+      - name: Load after macOS tests
+        run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Hook script and wake process tests (serial)
         # Real SessionStart bash script and fake amq wake child processes;
         # wall-clock sensitive, so they run alone with -p 1 instead of inside
