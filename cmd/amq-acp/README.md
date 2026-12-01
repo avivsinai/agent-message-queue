@@ -16,7 +16,7 @@ ACP **version 2**. `initialize` answers `protocolVersion: 2`.
 | --- | --- |
 | `initialize` | Answers `protocolVersion: 2`. Unknown top-level params are rejected. |
 | `session/new` | Returns a `sessionId` and the durable thread. |
-| `session/set_model` | Accepts the sole advertised model: the mailbox recipient or `amq-remote:<target>`. |
+| `session/set_model` | Accepts the sole advertised model: `amq:<recipient>` or `amq-remote:<target>`. |
 | `session/prompt` | Queues a prompt on the cockpit thread and holds it open for a bounded reply. |
 | `_session/steering` | Delivers steering as untrusted task guidance, urgent during a turn and normal while idle. |
 | `session/cancel` | Ends the in-flight turn. The queued prompt is not retracted. |
