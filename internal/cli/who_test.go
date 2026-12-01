@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -83,5 +84,33 @@ func TestRunWhoRendersUserAsHuman(t *testing.T) {
 	}
 	if strings.Contains(text, "user  stale") {
 		t.Fatalf("text output should not render user as stale, got:\n%s", text)
+	}
+}
+
+func TestRunWhoTextNotesUnreadableRoster(t *testing.T) {
+	baseRoot := t.TempDir()
+	root := filepath.Join(baseRoot, "collab")
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatalf("EnsureAgentDirs(claude): %v", err)
+	}
+	metaDir := filepath.Join(root, "meta")
+	if err := os.MkdirAll(metaDir, 0o700); err != nil {
+		t.Fatalf("mkdir meta: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(metaDir, "config.json"), []byte("corrupt{{{"), 0o600); err != nil {
+		t.Fatalf("write corrupt roster: %v", err)
+	}
+
+	output, err := captureEnvStdout(t, func() error {
+		return runWho([]string{"--root", root})
+	})
+	if err != nil {
+		t.Fatalf("runWho text: %v", err)
+	}
+	if !strings.Contains(output, "note: ") {
+		t.Fatalf("who text = %q, want a note line naming the roster failure", output)
+	}
+	if !strings.Contains(output, filepath.Join(root, "meta", "config.json")) {
+		t.Fatalf("who text = %q, want the note to name the roster file", output)
 	}
 }

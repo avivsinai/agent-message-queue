@@ -181,6 +181,21 @@ func runWho(args []string) error {
 				return err
 			}
 		}
+		// Each distinct registration diagnostic of a session's rows
+		// prints once, in first-seen order, so a text reader sees why
+		// rows show [unregistered].
+		seen := make(map[string]bool)
+		for _, a := range s.Agents {
+			for _, d := range a.RegistrationDiagnostics {
+				if d == "" || seen[d] {
+					continue
+				}
+				seen[d] = true
+				if err := writeStdout("    note: %s\n", d); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }
