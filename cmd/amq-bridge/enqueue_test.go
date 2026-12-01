@@ -234,6 +234,9 @@ func TestRunEnqueueUnitReadsStdin(t *testing.T) {
 		return runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
 	})
 	spoolPath := strings.TrimSpace(string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := os.ReadFile(spoolPath)
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +300,9 @@ func TestRunEnqueueWritesTxForPinnedPeer(t *testing.T) {
 	out, err := captureTestStdout(t, func() error {
 		return runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("pinned enqueue wrote a v2 spool path %q", strings.TrimSpace(string(out)))
 	}
