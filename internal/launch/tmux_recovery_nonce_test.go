@@ -89,7 +89,7 @@ case "$cmd" in
   printf '$1|';cat .session-name;printf '|@1|claude\n'
  ;;
  list-panes)
-  printf '$1|';cat .session-name;printf '|%1|claude|';cat .nonce;printf '\n'
+  printf '$1|';cat .session-name;printf '|%%1|claude|';cat .nonce;printf '\n'
  ;;
  display-message)
   [ "$#" -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "#{pid}" ] || nocheck_cmd "$cmd" "$@"
