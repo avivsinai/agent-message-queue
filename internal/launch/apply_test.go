@@ -15,21 +15,23 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Round seven: a close_old action-required result lost this identity when
-// reconciliation had not reached trust computation.
-func TestApplyPostCommitFailureRetainsPreparedIdentity(t *testing.T) {
-	_, root := openTestRoot(t)
-	prepared := PrepareResult{
-		SubjectSchema: SubjectSchemaV2,
-		SubjectDigest: "sha256:" + strings.Repeat("a", 64),
-		PlanDigest:    "sha256:" + strings.Repeat("b", 64),
-		TrustDigest:   "sha256:" + strings.Repeat("c", 64),
-		Backend:       LauncherCommands, Profile: "commands/any/v1",
+// Round seven Codex finding: post-mutation plan identity must not accompany
+// the old authorized subject in an action-required result.
+func TestApplyReconciledResultKeepsAuthorizedIdentity(t *testing.T) {
+	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	authorized := PrepareResult{SubjectSchema: SubjectSchemaV2, SubjectDigest: digest("a"), PlanDigest: digest("b"), TrustDigest: digest("c"), Backend: "authorized", Profile: "before"}
+	observed := PrepareResult{PlanDigest: digest("d"), TrustDigest: digest("e"), Backend: "after", Profile: "after", Observations: []PrepareObservation{{Handle: "seat", Mailbox: "present"}}}
+	request := ApplyRequest{SubjectDigest: authorized.SubjectDigest}
+	result := applyReconciledResult(authorized, observed, request, ReconcileResult{})
+	if result.TrustDigest != authorized.TrustDigest || result.Backend != authorized.Backend || result.PlanDigest != authorized.PlanDigest || result.SubjectDigest != authorized.SubjectDigest {
+		t.Fatalf("uncomputed reconciliation changed authorized identity: %#v", result)
 	}
-	request := ApplyRequest{SubjectDigest: prepared.SubjectDigest}
-	result := applyPostCommitFailure(applyResultFromPrepare(prepared), request, root, ReconcileResult{}, "post_commit_prepare_failed", errors.New("re-prepare failed"))
-	if result.TrustDigest != prepared.TrustDigest || result.Backend != prepared.Backend || result.PlanDigest != prepared.PlanDigest || result.SubjectDigest != request.SubjectDigest {
-		t.Fatalf("Apply result lost the subject it applied: %#v", result)
+	if result.Observations[0] != observed.Observations[0] || result.Profile != observed.Profile {
+		t.Fatalf("current observations/profile lost: %#v", result)
+	}
+	actual := applyReconciledResult(authorized, observed, request, ReconcileResult{Backend: "executed", SemanticDigest: digest("f")})
+	if actual.TrustDigest != digest("f") || actual.Backend != "executed" || actual.PlanDigest != authorized.PlanDigest {
+		t.Fatalf("actual reconciliation identity lost: %#v", actual)
 	}
 }
 

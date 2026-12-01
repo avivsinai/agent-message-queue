@@ -331,26 +331,17 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			}
 			return classifyApplyMutation(applyActionResult(prepared, "subject_changed"), root), nil
 		}
-		return applyPostCommitFailure(applyResultFromPrepare(prepared), request, root, reconciled, "post_commit_prepare_failed", err), nil
+		return applyPostCommitFailure(prepared, prepared, request, root, reconciled, "post_commit_prepare_failed", err), nil
 	}
 	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction && !authorizedIdentitiesEqual(prepared, finalPrepared) {
 		return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
 	}
-	result = applyResultFromPrepare(finalPrepared)
-	result.SubjectDigest = request.SubjectDigest
-	result.RequiredActions = nil
-	result.Commands = slices.Clone(reconciled.Commands)
-	if reconciled.Backend != "" {
-		result.Backend = reconciled.Backend
-	}
-	if reconciled.SemanticDigest != "" {
-		result.TrustDigest = reconciled.SemanticDigest
-	}
+	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
 	result.Disposition, result.BindingGeneration = classified.Disposition, classified.BindingGeneration
 	result.Evidence, err = collectApplyEvidenceRefs(root, handles)
 	if err != nil {
-		return applyPostCommitFailure(result, request, root, reconciled, "post_commit_evidence_failed", err), nil
+		return applyPostCommitFailure(prepared, finalPrepared, request, root, reconciled, "post_commit_evidence_failed", err), nil
 	}
 	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction {
 		result.Outcome = ApplyOutcomeApplied
@@ -878,14 +869,28 @@ func classifyApplyMutation(result ApplyResult, root *fsq.DeliveryRoot) ApplyResu
 	return result
 }
 
-func applyPostCommitFailure(result ApplyResult, request ApplyRequest, root *fsq.DeliveryRoot, reconciled ReconcileResult, reason string, err error) ApplyResult {
+func applyReconciledResult(authorized, observed PrepareResult, request ApplyRequest, reconciled ReconcileResult) ApplyResult {
+	result := applyResultFromPrepare(authorized)
 	result.SubjectDigest = request.SubjectDigest
-	if reconciled.Backend != "" {
-		result.Backend = reconciled.Backend
+	result.RequiredActions = nil
+	result.Commands = slices.Clone(reconciled.Commands)
+	result.Backend, result.TrustDigest = reconciled.Backend, reconciled.SemanticDigest
+	// Action required can stop before trust computation. Preserve the subject
+	// that authorized Apply, never the changed plan reported afterward.
+	if result.Backend == "" {
+		result.Backend = authorized.Backend
 	}
-	if reconciled.SemanticDigest != "" {
-		result.TrustDigest = reconciled.SemanticDigest
+	if result.TrustDigest == "" {
+		result.TrustDigest = authorized.TrustDigest
 	}
+	result.Roster = observed.Roster
+	result.Observations = slices.Clone(observed.Observations)
+	result.Profile = observed.Profile
+	return result
+}
+
+func applyPostCommitFailure(authorized, observed PrepareResult, request ApplyRequest, root *fsq.DeliveryRoot, reconciled ReconcileResult, reason string, err error) ApplyResult {
+	result := applyReconciledResult(authorized, observed, request, reconciled)
 	result.Outcome, result.ReasonCode, result.FailureDetail = ApplyOutcomeActionRequired, reason, err.Error()
 	return classifyApplyMutation(result, root)
 }

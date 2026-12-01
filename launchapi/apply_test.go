@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -592,4 +593,65 @@ func applyTreeFingerprint(t *testing.T, root string, allowed map[string]bool) st
 	}
 	sum := sha256.Sum256(snapshot.Bytes())
 	return hex.EncodeToString(sum[:])
+}
+
+// Round-seven public API finding: preserve its real JSON fields and their
+// schema constraints, not just the internal identity values.
+func TestApplyActionRequiredJSONKeepsDigests(t *testing.T) {
+	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	result := fromInternalApplyResult(internallaunch.ApplyResult{
+		Outcome: internallaunch.ApplyOutcomeActionRequired, ReasonCode: "launch_action_required",
+		SubjectSchema: internallaunch.SubjectSchemaV2, SubjectDigest: digest("a"),
+		PlanDigest: digest("b"), TrustDigest: digest("c"), Backend: "commands",
+		Disposition: internallaunch.MutationCommitted, Profile: "commands/any/v1",
+	})
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(encoded, &object); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"trust_digest": digest("c"), "semantic_digest": digest("c"), "plan_digest": digest("b"), "subject_digest": digest("a")}
+	for field, value := range want {
+		if object[field] != value {
+			t.Fatalf("JSON field %q lost the authorized digest: %s", field, encoded)
+		}
+	}
+	if object["backend"] != "commands" {
+		t.Fatalf("JSON backend = %#v", object["backend"])
+	}
+	schema, err := os.ReadFile(filepath.Join("..", "schemas", "launch-api-v1.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var constraints map[string]any
+	if err := json.Unmarshal(schema, &constraints); err != nil {
+		t.Fatal(err)
+	}
+	resultDefinition := constraints["$defs"].(map[string]any)["ApplyResultV1"].(map[string]any)
+	requiredSlice := resultDefinition["required"].([]any)
+	required := make(map[string]bool, len(requiredSlice))
+	for _, name := range requiredSlice {
+		required[name.(string)] = true
+	}
+	for field := range want {
+		if !required[field] || object[field] == nil {
+			t.Fatalf("required public field %q missing: %s", field, encoded)
+		}
+	}
+	if !required["backend"] {
+		t.Fatal("published schema no longer requires backend")
+	}
+	reference := resultDefinition["properties"].(map[string]any)["trust_digest"].(map[string]any)["$ref"].(string)
+	if reference != "#/$defs/Digest" {
+		t.Fatalf("unexpected digest schema reference %q", reference)
+	}
+	pattern := constraints["$defs"].(map[string]any)["Digest"].(map[string]any)["pattern"].(string)
+	for _, field := range []string{"trust_digest", "semantic_digest"} {
+		if matches, err := regexp.MatchString(pattern, object[field].(string)); err != nil || !matches {
+			t.Fatalf("%s does not satisfy schema %q: %s", field, pattern, encoded)
+		}
+	}
 }
