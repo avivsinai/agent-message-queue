@@ -36,9 +36,12 @@ On the next launch, AMQ holds the session lease and follows these rules:
 `Create` failures preserve the journal unless the backend returns the typed
 definite-pre-create error that proves no resource was made. That definite
 pre-create path also removes the pending execution tickets. Partial creation is
-never adoptable. A Ghostty crash between window creation and binding persistence
-leaves that window for manual close; AMQ never treats the gap as proven absence
-and never creates a duplicate.
+never adoptable. An indeterminate `Create` error preserves the journal and returns
+`action_required` (exit 6); the definite pre-create path retains its general-error
+code. `Close` or `Focus` errors during rebind likewise return `action_required`
+and preserve the binding. A Ghostty crash between window creation and binding
+persistence leaves that window for manual close; AMQ never treats the gap as
+proven absence and never creates a duplicate.
 
 Cmux Create uses `--focus false` and restores the previously selected workspace
 after Create, including on failure cleanup. Focus then Close can leave a

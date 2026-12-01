@@ -184,6 +184,8 @@ type reconcileBackend struct {
 	createErr                 error
 	definiteErr               bool
 	leaveJournalOnCreateError bool
+	closeErr                  error
+	focusErr                  error
 	joined                    bool
 	joinBindingSeen           bool
 	planNonce                 string
@@ -259,14 +261,22 @@ func (b *reconcileBackend) Inspect(InspectRequest) (InspectResult, error) {
 func (b *reconcileBackend) Close(CloseRequest) (CloseResult, error) {
 	b.mu.Lock()
 	b.closes++
+	err := b.closeErr
 	b.mu.Unlock()
+	if err != nil {
+		return CloseResult{}, err
+	}
 	return CloseResult{Outcome: Outcome("closed")}, nil
 }
 func (b *reconcileBackend) Focus(req FocusRequest) (FocusResult, error) {
 	b.mu.Lock()
 	b.focuses++
 	b.focusInteractive = req.Interactive
+	err := b.focusErr
 	b.mu.Unlock()
+	if err != nil {
+		return FocusResult{}, err
+	}
 	return FocusResult{Outcome: OutcomeAttached, Evidence: b.focusEvidence}, nil
 }
 func (b *reconcileBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
@@ -455,6 +465,56 @@ func TestReconcileOnLiveKeepJoinWritesTicketsUnderLeaseNonce(t *testing.T) {
 	}
 	if err := held.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
+	for _, operation := range []string{"close", "focus"} {
+		t.Run(operation, func(t *testing.T) {
+			old := &reconcileBackend{name: "old", inspect: InspectPresent}
+			backend := &reconcileBackend{name: "new", inspect: InspectPresent}
+			req := reconcileFixture(t, backend)
+			req.Backends["old"] = old
+			req.Launcher = backend.name
+			writeReconcileBinding(t, req, old, old.Detect().Profile.Identity())
+			failure := errors.New(operation + " reply lost")
+			result := ReconcileResult{Session: req.Session, Agents: []AgentReconcileResult{{Handle: "claude", ConversationDisposition: DispositionFresh}}}
+			var err error
+			if operation == "close" {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(old, testLaunchNonce),
+				})
+				result, err = Reconcile(func() ReconcileRequest {
+					req.Rebind = true
+					req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+					old.closeErr = failure
+					return req
+				}())
+			} else {
+				// The direct focus result used to come back as a general Go error,
+				// leaving the CLI to disclose an exit 1 on an uncertain reply.
+				old.focusErr = failure
+				req.Launcher = "old"
+				plan := AgentPlan{Handle: "claude", LaunchNonce: testLaunchNonce, Argv: []string{"provider"}}
+				binding, loadErr := LoadBinding(req.Root)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, true, &result)
+			}
+			if operation == "focus" && err != nil {
+				t.Fatalf("focus returned general error instead of structured action required: %v", err)
+			}
+			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != failure.Error() {
+				t.Fatalf("result=%#v err=%v", result, err)
+			}
+			binding, err := LoadBinding(req.Root)
+			if err != nil || binding.Backend != "old" || binding.LaunchNonce != testLaunchNonce || backend.creates != 0 || (operation == "close" && old.closes != 1) || (operation == "focus" && old.focuses != 1) {
+				t.Fatalf("binding=%#v creates=%d old closes=%d focuses=%d err=%v", binding, backend.creates, old.closes, old.focuses, err)
+			}
+		})
 	}
 }
 
@@ -972,8 +1032,16 @@ func TestReconcileCreateFailureClassificationControlsJournalClear(t *testing.T) 
 			backend := &reconcileBackend{name: "test", inspect: InspectAbsent, createErr: errors.New("create failed"), definiteErr: definite}
 			req := reconcileFixture(t, backend)
 			result, err := Reconcile(req)
-			if err != nil || result.AggregateCode != 1 {
+			if err != nil {
 				t.Fatalf("result=%#v err=%v", result, err)
+			}
+			if definite {
+				// The proven no-resource path remains exactly the general error it was.
+				if result.AggregateCode != 1 || result.Outcome != "" || result.Reason != (&DefinitePreCreateError{Err: backend.createErr}).Error() {
+					t.Fatalf("definite result=%#v", result)
+				}
+			} else if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != "create failed" {
+				t.Fatalf("uncertain result=%#v", result)
 			}
 			_, journalErr := LoadJournal(req.Root)
 			if definite && !errors.Is(journalErr, os.ErrNotExist) {
