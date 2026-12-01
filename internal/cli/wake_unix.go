@@ -1917,6 +1917,7 @@ type wakeStart struct {
 	repairFloorAuthority wakeRepairFloorAuthority
 
 	controlStop                   <-chan struct{}
+	ownerExited                   <-chan struct{}
 	currentWake                   wakeLockInspection
 	startupSettings               wakeSettingsStartup
 	machineSettingsPath           string
@@ -2725,8 +2726,9 @@ func (s *wakeStart) reuseExistingWake(
 
 func (s *wakeStart) inspectAcquiredWake() error {
 	s.controlStop = s.privateStop
+	s.ownerExited = s.ownerObservation.Done()
 	if s.requestedOwner != nil {
-		s.controlStop = mergeWakeStopChannels(s.controlStop, s.ownerObservation.Done())
+		s.controlStop = mergeWakeStopChannels(s.controlStop, s.ownerExited)
 	}
 	return s.activeAgentDir.withFD(func(dirfd int) error {
 		s.currentWake = inspectWakeLockAt(dirfd, s.activeAgentDir, s.root, s.me)
@@ -2904,6 +2906,7 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		debug:               *s.flags.debug,
 		interruptKey:        s.interruptKey,
 		controlStop:         s.controlStop,
+		ownerExited:         s.ownerExited,
 		healthRequests:      s.healthRequests,
 		restartSignals:      s.restartSignals,
 		inspectTerminalGeneration: func() wakeLockInspection {

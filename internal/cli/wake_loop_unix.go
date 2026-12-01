@@ -26,7 +26,7 @@ import (
 // never closes a watcher, stops a timer, or stops signal delivery.
 type wakeLoop struct {
 	cfg       wakeConfig
-	sigCh     chan os.Signal
+	sigCh     <-chan os.Signal
 	restartCh chan os.Signal
 	inboxNew  string
 
@@ -55,6 +55,33 @@ type wakeLoop struct {
 }
 
 func runWakeLoop(cfg wakeConfig) error {
+	rawSignals := make(chan os.Signal, 1)
+	signal.Notify(rawSignals, syscall.SIGHUP, syscall.SIGTERM)
+	defer signal.Stop(rawSignals)
+	return runWakeLoopWithSignals(cfg, rawSignals)
+}
+
+// runWakeLoopWithSignals keeps the signal channel buffered for startup retry
+// helpers, and records a signal before any of those helpers consumes it.
+func runWakeLoopWithSignals(cfg wakeConfig, rawSignals <-chan os.Signal) (returnErr error) {
+	var reason wakeExitReason
+	signalDone := make(chan struct{})
+	signalObserverDone := make(chan struct{})
+	defer func() {
+		close(signalDone)
+		<-signalObserverDone
+		if returnErr != nil {
+			reason.record("error: " + returnErr.Error())
+		} else if reason.text() == "" {
+			select {
+			case <-cfg.ownerExited:
+				reason.record("harness exited")
+			default:
+				reason.record("control stopped")
+			}
+		}
+		_ = writeWakeDiagnostic(&cfg, "amq wake: ended: %s\n", reason.text())
+	}()
 	retainedAgent, ok := cfg.retainedAgent.(*wakeAgentDir)
 	if !ok || retainedAgent == nil {
 		return fmt.Errorf("wake loop requires a retained agent directory capability")
@@ -63,8 +90,22 @@ func runWakeLoop(cfg wakeConfig) error {
 	// readiness callback so an early parent death cannot be lost.
 	signal.Ignore(syscall.SIGTTOU, syscall.SIGTSTP, syscall.SIGTTIN)
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
+	go func() {
+		defer close(signalObserverDone)
+		for {
+			select {
+			case sig := <-rawSignals:
+				reason.record("signal " + sig.String())
+				select {
+				case sigCh <- sig:
+				case <-signalDone:
+					return
+				}
+			case <-signalDone:
+				return
+			}
+		}
+	}()
 	restartCh := cfg.restartSignals
 	if restartCh == nil {
 		restartCh = make(chan os.Signal, 1)

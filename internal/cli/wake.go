@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -19,6 +20,27 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/wakecmd"
 )
+
+// wakeExitReason retains the first fact the wake loop knows about its end.
+// The signal observer and the return path can both inspect it.
+type wakeExitReason struct {
+	mu     sync.Mutex
+	reason string
+}
+
+func (reason *wakeExitReason) record(text string) {
+	reason.mu.Lock()
+	if reason.reason == "" {
+		reason.reason = text
+	}
+	reason.mu.Unlock()
+}
+
+func (reason *wakeExitReason) text() string {
+	reason.mu.Lock()
+	defer reason.mu.Unlock()
+	return reason.reason
+}
 
 type wakeConfig struct {
 	me            string
@@ -45,6 +67,7 @@ type wakeConfig struct {
 	interruptKey              string
 	lastInterrupt             time.Time
 	controlStop               <-chan struct{}
+	ownerExited               <-chan struct{}
 	healthRequests            <-chan wakeHealthRequest
 	restartSignals            chan os.Signal
 	beforeTerminalWrite       func() error
