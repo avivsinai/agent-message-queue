@@ -41,13 +41,12 @@ func captureEnvStdout(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	t.Cleanup(func() { os.Stdout = oldStdout })
 	out := drainPipe(r)
 
 	runErr := fn()
 
-	_ = w.Close()
 	os.Stdout = oldStdout
+	_ = w.Close()
 
 	return <-out, runErr
 }
@@ -97,18 +96,14 @@ func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, run
 	}
 	os.Stdout = wOut
 	os.Stderr = wErr
-	t.Cleanup(func() {
-		os.Stdout = oldStdout
-		os.Stderr = oldStderr
-	})
 	out, errOut := drainPipe(rOut), drainPipe(rErr)
 
 	runErr = fn()
 
-	_ = wOut.Close()
-	_ = wErr.Close()
 	os.Stdout = oldStdout
 	os.Stderr = oldStderr
+	_ = wOut.Close()
+	_ = wErr.Close()
 
 	return <-out, <-errOut, runErr
 }

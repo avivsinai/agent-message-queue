@@ -321,11 +321,11 @@ func captureWakeStderr(t *testing.T, fn func()) string {
 		t.Fatalf("os.Pipe: %v", err)
 	}
 	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = oldStderr })
 	out := drainPipe(r)
 
 	fn()
 
+	os.Stderr = oldStderr
 	if err := w.Close(); err != nil {
 		t.Fatalf("close stderr writer: %v", err)
 	}

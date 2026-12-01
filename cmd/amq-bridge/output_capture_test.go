@@ -25,11 +25,10 @@ func captureTestStdout(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	t.Cleanup(func() { os.Stdout = old })
 	out := drainTestPipe(r)
 	runErr := fn()
-	_ = w.Close()
 	os.Stdout = old
+	_ = w.Close()
 	return <-out, runErr
 }
 
@@ -41,11 +40,10 @@ func captureTestStderr(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = old })
 	out := drainTestPipe(r)
 	runErr := fn()
-	_ = w.Close()
 	os.Stderr = old
+	_ = w.Close()
 	return <-out, runErr
 }
 
@@ -61,12 +59,11 @@ func captureTestOutput(t *testing.T, fn func()) (stdout, stderr string) {
 		t.Fatal(err)
 	}
 	os.Stdout, os.Stderr = wOut, wErr
-	t.Cleanup(func() { os.Stdout, os.Stderr = oldOut, oldErr })
 	out, errOut := drainTestPipe(rOut), drainTestPipe(rErr)
 	fn()
+	os.Stdout, os.Stderr = oldOut, oldErr
 	_ = wOut.Close()
 	_ = wErr.Close()
-	os.Stdout, os.Stderr = oldOut, oldErr
 	return <-out, <-errOut
 }
 
