@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.193.0](https://github.com/avivsinai/agent-message-queue/compare/v0.192.0...v0.193.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **launch:** fence tmux recreation behind generation evidence ([98b7eb9](https://github.com/avivsinai/agent-message-queue/commit/98b7eb909347f2fbfed084401302505fc063e1f9))
+* **launch:** print recovery evidence in human output ([d0e7df2](https://github.com/avivsinai/agent-message-queue/commit/d0e7df269dc7dfcddc441579c171bf0fdf8bf81d))
+* **scripts:** gate PR bodies against changelog doubles and file references ([355c63a](https://github.com/avivsinai/agent-message-queue/commit/355c63a1585d39dbb8217841e1243d154ce95688))
+
 ## [0.192.0](https://github.com/avivsinai/agent-message-queue/compare/v0.191.0...v0.192.0) (2026-12-01)
 
 
