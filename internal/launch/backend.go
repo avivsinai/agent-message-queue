@@ -204,6 +204,8 @@ type InspectResult struct {
 	// subset of the bound fleet resources. Remedies derive only from that
 	// observation; other unknown states leave it empty.
 	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
+	// ghosttyUnbound names observed terminals without attributing ownership.
+	ghosttyUnbound []string
 	// nameLookupFailed retains the identity precondition bypassed when a
 	// recorded display name no longer resolves. A later Close cannot use
 	// that lookup failure as permission to enter pane cleanup.

@@ -117,7 +117,7 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 
 	nonce := ""
 	if journal, present, loadErr := loadOptionalJournal(state.sessionRoot); loadErr != nil {
-		return ApplyResult{}, loadErr
+		return applyUnreadableJournal(request, loadErr), nil
 	} else if present {
 		nonce = journal.LaunchNonce
 	} else if !applyRequestsRebind(request) {
@@ -153,6 +153,18 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 			return ApplyResult{}, err
 		}
 		return applyPrePrepareResult(request, "subject_changed"), nil
+	}
+	// Inspect under the lease, before any session or roster mutation.
+	if lease != nil {
+		j, present, err := loadOptionalJournal(state.sessionRoot)
+		if err != nil {
+			return applyUnreadableJournal(request, err), nil
+		}
+		if present && j.GhosttySeat != nil {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "ghostty_seat_recovery_unfinished")
+			result.FailureDetail = j.ghosttyRecoveryRemedy()
+			return result, nil
+		}
 	}
 	if beforeApplyAuthorizeApplyForTest != nil {
 		beforeApplyAuthorizeApplyForTest()
@@ -832,15 +844,20 @@ func applyPrePrepareResult(request ApplyRequest, reason string) ApplyResult {
 	return applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, reason)
 }
 
-func applyUnreadableState(request ApplyRequest, reason string, err error) ApplyResult {
-	prepared := PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}
-	result := applyActionResult(prepared, reason)
+func applyUnreadableJournal(request ApplyRequest, err error) ApplyResult {
+	result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "launch_journal_unreadable")
 	result.FailureDetail = err.Error()
 	return result
 }
 
-// Only a JSON decode error is a pre-launch unreadable state. Ownership or
-// snapshot-identity failures retain their earlier explicit error behavior.
+func applyUnreadableState(request ApplyRequest, reason string, err error) ApplyResult {
+	result := applyPrePrepareResult(request, reason)
+	result.FailureDetail = err.Error()
+	return result
+}
+
+// Only a structural binding decode becomes a typed early refusal.
+// Permission, ownership and snapshot errors remain explicit Go errors.
 func isUnreadableState(err error) bool {
 	var decodeErr *bindingDecodeError
 	return errors.As(err, &decodeErr)
