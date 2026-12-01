@@ -158,6 +158,9 @@ jobs:
       - name: Test
         run: go test ./...
       - name: Load after macOS tests
+        # Run even after the test step fails: the load sample on red is the
+        # incident's evidence; keep the test's own exit status as the job's.
+        if: ${{ !cancelled() }}
         run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Hook script and wake process tests (serial)
         # Real SessionStart bash script and fake amq wake child processes;
