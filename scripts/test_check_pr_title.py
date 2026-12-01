@@ -16,25 +16,25 @@ spec.loader.exec_module(check_pr_title)
 
 
 def _observed_body(name: str) -> str:
-    """Reproduce the observed squash-commit shapes from bead g3x4."""
+    """The actual PR bodies (gh api) whose squash commits doubled 0.188.0 rows.
+
+    Each body opens with a paragraph that restates the conventional header —
+    exactly the paragraph release-please promotes to a second changelog row.
+    """
     return {
         "pr1768": (
             "fix(launch): name the missing-seat remedy for Ghostty "
-            "inspect_unknown (#1768)\n\n"
-            "fix(launch): name the missing-seat remedy for Ghostty "
             "inspect_unknown\n\n"
             "## User-visible change\n\n"
-            "amq launch exit 6 keeps reason inspect_unknown.\n"
+            "amq launch exit 6 keeps reason inspect_unknown and names the "
+            "missing seats.\n"
         ),
         "pr1769": (
-            "feat(cli): announce the removal of the integration commands and "
-            "the bridge courier (#1769)\n\n"
             "feat(cli): announce the removal of the integration commands and\n"
             "the bridge courier\n\n"
             "One-release warnings: warn now, remove next release.\n"
         ),
         "pr1770": (
-            "fix(board): an ended seat shows Off, not Stalled (#1770)\n\n"
             "fix(board): an ended seat shows Off, not Stalled\n\n"
             "## User-visible change\n\n"
             "A worker whose process ended now stays Off.\n"
@@ -58,9 +58,38 @@ def test_override_body_and_bead_first_body_pass() -> None:
         "END_COMMIT_OVERRIDE\n"
     )
     assert check_pr_title.validate_body(override_body) == []
+    # The gate sees the PR body, which never contains the squash title line;
+    # a body that opens with prose and carries the bead line passes.
     assert check_pr_title.validate_body(
-        "fix(wake): avoid false parked offer ordinals\n\nBead: sd9k\n"
+        "## User-visible change\n\nA seat whose doorbell turns end without a "
+        "drain is rung again once the provider answers.\n\nBead: sd9k\n"
     ) == []
+
+
+def test_two_entry_override_bodies_pass() -> None:
+    for markers in (
+        "BEGIN_COMMIT_OVERRIDE\n{}\nEND_COMMIT_OVERRIDE",
+        "<!--BEGIN_COMMIT_OVERRIDE-->\n{}\n<!--END_COMMIT_OVERRIDE-->",
+    ):
+        body = markers.format("feat(board)!: one\n\nfeat(board)!: two")
+        assert check_pr_title.validate_body(body) == [], body
+
+
+def test_paragraphs_outside_an_override_are_discarded_by_the_release_tool() -> None:
+    assert check_pr_title.validate_body(
+        "fix(x): restated title\n\n"
+        "BEGIN_COMMIT_OVERRIDE\n"
+        "feat(y)!: the real entry\n"
+        "END_COMMIT_OVERRIDE\n"
+    ) == []
+
+
+def test_prose_at_mention_is_not_a_file_reference() -> None:
+    assert check_pr_title.validate_body("@maintainer reviewed the migration.\n") == []
+
+
+def test_home_directory_boundary_passes() -> None:
+    assert check_pr_title.validate_body("docs live in /home/example\n") == []
 
 
 def test_file_reference_body_fails() -> None:
@@ -139,4 +168,15 @@ def test_invalid_titles() -> None:
 if __name__ == "__main__":
     test_valid_titles()
     test_invalid_titles()
+    test_bodies_that_doubled_changelog_rows_fail()
+    test_override_body_and_bead_first_body_pass()
+    test_two_entry_override_bodies_pass()
+    test_paragraphs_outside_an_override_are_discarded_by_the_release_tool()
+    test_prose_at_mention_is_not_a_file_reference()
+    test_home_directory_boundary_passes()
+    test_file_reference_body_fails()
+    test_home_path_in_body_fails_and_names_the_line()
+    test_relative_and_tilde_paths_pass()
+    test_fenced_code_block_header_is_not_checked()
+    test_fenced_code_block_home_path_is_checked()
     print("PR title tests ok")

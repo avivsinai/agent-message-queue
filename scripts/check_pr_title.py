@@ -30,14 +30,24 @@ TITLE_PATTERN = re.compile(
 # The release tool (release-please splitMessages) turns every paragraph of a
 # squash-merge message that starts with a conventional-commit header into its
 # own changelog row, so such a paragraph in a PR body duplicates the row the
-# PR title already produces.
+# PR title already produces. When a BEGIN_COMMIT_OVERRIDE block is present,
+# release-please replaces the whole message with the override content, so
+# paragraphs outside the block never reach the changelog and only the
+# override entries are checked.
 BODY_HEADER_PATTERN = re.compile(
     rf"(?:{TYPE_PATTERN})(?:\([a-zA-Z0-9._/-]*\))?!?: \S"
 )
 OVERRIDE_BEGIN_MARKER = "BEGIN_COMMIT_OVERRIDE"
 OVERRIDE_END_MARKER = "END_COMMIT_OVERRIDE"
+# Same marker grammar as check_commit_overrides: a plain marker or an
+# HTML-comment marker alone on its own line.
+_MARKER_LINE_TEMPLATE = r"^[ \t]*(?:{marker}|<!--[ \t]*{marker}[ \t]*-->)[ \t]*$"
+OVERRIDE_BEGIN_LINE = re.compile(_MARKER_LINE_TEMPLATE.format(marker=OVERRIDE_BEGIN_MARKER))
+OVERRIDE_END_LINE = re.compile(_MARKER_LINE_TEMPLATE.format(marker=OVERRIDE_END_MARKER))
+OVERRIDE_MARKERS = (OVERRIDE_BEGIN_MARKER, OVERRIDE_END_MARKER)
 FENCE_PATTERN = re.compile(r"^(```|~~~)")
 HOME_PATH_PATTERN = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")
+FILE_REFERENCE_PATTERN = re.compile(r"^@\S*/\S*$")
 
 
 def is_valid_title(title: str) -> bool:
@@ -84,31 +94,37 @@ def _stripped_blocks(body: str) -> list[tuple[str, int]]:
     return blocks
 
 
-def _override_spans(body: str) -> list[tuple[int, int]]:
-    """Line-number spans (inclusive begin, exclusive end) of override blocks."""
-    spans: list[tuple[int, int]] = []
-    begin = 0
+def _override_span_lines(body: str) -> tuple[int, int] | None:
+    """Line numbers of the begin and end markers of the override block.
+
+    Uses the same marker grammar as check_commit_overrides: each marker is a
+    plain or HTML-comment marker alone on its own line. Returns None when the
+    body has no well-formed override block.
+    """
+    begin = end = 0
     for number, line in enumerate(body.splitlines(), start=1):
-        stripped = line.strip()
-        if stripped == OVERRIDE_BEGIN_MARKER or stripped == f"<!-- {OVERRIDE_BEGIN_MARKER} -->":
+        if OVERRIDE_BEGIN_LINE.match(line):
             begin = number
-        elif stripped == OVERRIDE_END_MARKER or stripped == f"<!-- {OVERRIDE_END_MARKER} -->":
-            spans.append((begin, number + 1))
-    return spans
-
-
-def _in_override(spans: list[tuple[int, int]], line: int) -> bool:
-    return any(begin <= line < end for begin, end in spans)
+        elif OVERRIDE_END_LINE.match(line):
+            end = number
+    if begin and end and begin < end:
+        return begin, end
+    return None
 
 
 def validate_body(body: str) -> list[str]:
     """Reject PR bodies that duplicate changelog rows or leak user paths."""
     errors: list[str] = []
     lines = body.splitlines()
-    override_spans = _override_spans(body)
+    override_span = _override_span_lines(body)
+
+    def in_override(line: int) -> bool:
+        return override_span is not None and override_span[0] <= line <= override_span[1]
 
     for text, start in _stripped_blocks(body):
-        if _in_override(override_spans, start):
+        if override_span is not None:
+            # release-please replaces the whole message with the override
+            # content; paragraphs outside the block are discarded.
             continue
         header = text.splitlines()[0]
         if BODY_HEADER_PATTERN.match(header):
@@ -121,11 +137,15 @@ def validate_body(body: str) -> list[str]:
             )
 
     non_empty = [i for i, line in enumerate(lines) if line.strip()]
-    if len(non_empty) == 1 and lines[non_empty[0]].startswith("@"):
-        errors.append(
-            f"line {non_empty[0] + 1}: the PR body is a file reference, not "
-            "text; pass it with --body-file"
-        )
+    if len(non_empty) == 1:
+        only = lines[non_empty[0]].strip()
+        if only in ("@",) or (
+            only.startswith("@") and FILE_REFERENCE_PATTERN.match(only)
+        ):
+            errors.append(
+                f"line {non_empty[0] + 1}: the PR body is a file reference, not "
+                "text; pass it with --body-file"
+            )
 
     for number, line in enumerate(lines, start=1):
         match = HOME_PATH_PATTERN.search(line)
