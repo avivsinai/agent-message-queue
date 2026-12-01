@@ -123,6 +123,9 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	} else if !applyRequestsRebind(request) {
 		binding, hasBinding, bindErr := loadOptionalBinding(state.sessionRoot)
 		if bindErr != nil {
+			if isUnreadableState(bindErr) {
+				return applyUnreadableState(request, "launch_binding_unreadable", bindErr), nil
+			}
 			return ApplyResult{}, bindErr
 		}
 		if hasBinding {
@@ -149,7 +152,7 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 		if !isPrepareAuthorityDrift(err) {
 			return ApplyResult{}, err
 		}
-		return applyActionResult(PrepareResult{}, "subject_changed"), nil
+		return applyPrePrepareResult(request, "subject_changed"), nil
 	}
 	if beforeApplyAuthorizeApplyForTest != nil {
 		beforeApplyAuthorizeApplyForTest()
@@ -174,8 +177,7 @@ func authorizeApply(ctx context.Context, request ApplyRequest, dependencies Appl
 	prepared, err := prepareAtTarget(ctx, request.Prepare, prepareDependencies, state, subjectSchema)
 	if err != nil {
 		if isPrepareAuthorityDrift(err) {
-			refusal := applyActionResult(PrepareResult{SubjectSchema: subjectSchema}, "subject_changed")
-			refusal.SubjectDigest = request.SubjectDigest
+			refusal := applyPrePrepareResult(request, "subject_changed")
 			return PrepareResult{}, nil, refusal, false, nil
 		}
 		return PrepareResult{}, nil, ApplyResult{}, false, err
@@ -826,7 +828,34 @@ func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
 	result.FailureDetail = releaseErr.Error()
 }
 
+func applyPrePrepareResult(request ApplyRequest, reason string) ApplyResult {
+	return applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, reason)
+}
+
+func applyUnreadableState(request ApplyRequest, reason string, err error) ApplyResult {
+	prepared := PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}
+	result := applyActionResult(prepared, reason)
+	result.FailureDetail = err.Error()
+	return result
+}
+
+// Only a JSON decode error is a pre-launch unreadable state. Ownership or
+// snapshot-identity failures retain their earlier explicit error behavior.
+func isUnreadableState(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
 func applyActionResult(prepared PrepareResult, reason string) ApplyResult {
+	if prepared.SubjectDigest == "" && prepared.PlanDigest == "" {
+		prepared.Roster.Desired = append([]string{}, prepared.Roster.Desired...)
+		prepared.Roster.Present = append([]string{}, prepared.Roster.Present...)
+		prepared.Roster.Missing = append([]string{}, prepared.Roster.Missing...)
+		prepared.Roster.Extra = append([]string{}, prepared.Roster.Extra...)
+		prepared.Observations = append([]PrepareObservation{}, prepared.Observations...)
+		prepared.RequiredActions = append([]PrepareRequiredAction{}, prepared.RequiredActions...)
+	}
 	result := applyResultFromPrepare(prepared)
 	result.Outcome = ApplyOutcomeActionRequired
 	result.ReasonCode = reason
