@@ -15,6 +15,51 @@ import (
 // Regression: #1080, unrelated Claude/Cursor agents directories
 // made who scan the base's parent and report no sessions. Classifier-only tests
 // missed the display heuristic used by the command.
+// Regression: co1t. A configured base beside another queue root was displayed
+// as a session of the parent, hiding the actual sessions below the base.
+func TestRunWhoUsesConfiguredBaseBesideSiblingQueue(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "project")
+	base := filepath.Join(home, "mail", "current")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	configData, err := json.Marshal(map[string]string{"root": base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), configData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(filepath.Join(base, "onboarding"), "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(filepath.Join(home, "mail", "other"), "codex"); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := captureEnvStdout(t, func() error {
+		return runWho([]string{"--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scopes []struct {
+		Name  string `json:"name"`
+		Scope string `json:"scope"`
+		Root  string `json:"root"`
+	}
+	if err := json.Unmarshal([]byte(output), &scopes); err != nil {
+		t.Fatal(err)
+	}
+	if len(scopes) != 1 || scopes[0].Name != "onboarding" || scopes[0].Root != filepath.Join(base, "onboarding") {
+		t.Errorf("who must list the configured base's sessions, got %s", output)
+	}
+}
+
 func TestRunWhoPreservesBaseBesideUnrelatedAgents(t *testing.T) {
 	for _, test := range []struct {
 		name    string

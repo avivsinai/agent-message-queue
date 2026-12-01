@@ -113,6 +113,11 @@ func classifyRootForDisplay(root string) string {
 		return ""
 	}
 	resolvedRoot := absPath(resolveRoot(root))
+	// Working-directory configuration is a fact; a sibling is only a hint.
+	if configured, found, err := resolveDiscoveredBaseRoot(); err == nil && found &&
+		absPath(resolveRoot(configured)) == resolvedRoot {
+		return resolvedRoot
+	}
 	parent := filepath.Dir(resolvedRoot)
 	// Check if root looks like a session: parent has sibling dirs with agents/.
 	entries, err := os.ReadDir(parent)
