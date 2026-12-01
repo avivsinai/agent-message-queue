@@ -51,35 +51,23 @@ func runEnqueue(args []string) error {
 		return usageError("message exceeds maximum size")
 	}
 
-	result, err := enqueueMessage(cfg, *destAlias, message)
-	if err != nil {
-		return err
-	}
-	if result.Path != "" {
-		fmt.Println(result.Path)
-	}
-	return nil
+	return enqueueMessage(cfg, *destAlias, message)
 }
 
-func enqueueMessage(cfg bridge.EnqueueConfig, destAlias string, message []byte) (bridge.EnqueueResult, error) {
+func enqueueMessage(cfg bridge.EnqueueConfig, destAlias string, message []byte) error {
 	dest, destErr := xferv3.ParseDest(destAlias)
 	if destErr == nil {
-		_, peerErr := xferv3.LoadPeer(cfg.Root, dest.Host())
-		switch {
-		case peerErr == nil:
+		if _, peerErr := xferv3.LoadPeer(cfg.Root, dest.Host()); peerErr == nil {
 			if _, ok := cfg.AllowedDestSet()[destAlias]; !ok {
-				return bridge.EnqueueResult{}, fmt.Errorf("dest alias %s is not allowlisted", destAlias)
+				return fmt.Errorf("dest alias %s is not allowlisted", destAlias)
 			}
-			if err := putPinned(cfg, dest, message); err != nil {
-				return bridge.EnqueueResult{}, err
-			}
-			return bridge.EnqueueResult{}, nil
-		case !errors.Is(peerErr, xferv3.ErrNoPeer):
-			return bridge.EnqueueResult{}, peerErr
+			return putPinned(cfg, dest, message)
+		} else if !errors.Is(peerErr, xferv3.ErrNoPeer) {
+			return peerErr
 		}
 	}
-	fmt.Fprintln(os.Stderr, "amq-bridge enqueue is deprecated and will be removed for an unpinned destination; use 'amq-bridge peer add' to pin the peer and keep using the v3 peer exchange instead")
-	return bridge.Enqueue(cfg, destAlias, message)
+	fmt.Fprintln(os.Stderr, `amq-bridge: unpinned enqueue was removed. Pin the peer with "amq-bridge peer add". The CLI exits with code 2.`)
+	return exitError{code: 2}
 }
 
 func putPinned(cfg bridge.EnqueueConfig, dest xferv3.Dest, message []byte) error {

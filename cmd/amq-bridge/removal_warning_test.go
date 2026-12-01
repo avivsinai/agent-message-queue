@@ -3,161 +3,76 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
-	"io"
 	"os"
-	"strings"
+	"path/filepath"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// The group-3 removal warnings follow the ruling (claude 2026-11-30, option
-// A): the HTTPS rendezvous loop and ring leave, the v3 peer exchange stays.
-// Each warning prints once, on stderr, and never changes the outcome.
-func TestRemovalWarningsFollowTheRuling(t *testing.T) {
-	for _, test := range []struct {
-		name           string
-		run            func(t *testing.T) error
-		want           string
-		wantRunErr     string
-		wantDiagnostic string
+func TestRemovedBridgeCommandsRefuseWithReplacement(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "queue")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	config := writeEnqueueConfigFile(t, t.TempDir(), EnqueueConfigFile{
+		Root: root, SourceHost: "host-a", SourceHandle: "sender", AllowedDestAliases: []string{"host-b/receiver"},
+	})
+	stdin := testMessage(t, "removed-enqueue", "thread-removed", "sender", "must not be written")
+	tests := []struct {
+		name string
+		args []string
+		want string
 	}{
-		{
-			// Top-level routing handles flag.ErrHelp as success.
-			name: "ring help",
-			run: func(t *testing.T) error {
-				return runBridge([]string{"ring", "grokbot", "--help"})
-			},
-			want: "amq-bridge ring is deprecated and will be removed",
-		},
-		{
-			// Every invocation warns, including the no-adapter usage
-			// error. The usage error is this row's expected outcome, so
-			// the table's no-error check is skipped via wantRunErr.
-			name:       "ring without adapter",
-			run:        func(t *testing.T) error { return runRing([]string{}) },
-			want:       "amq-bridge ring is deprecated and will be removed",
-			wantRunErr: "ring adapter is required",
-		},
-		{
-			// Only the unpinned HTTPS-spool fallback warns; the pinned path
-			// takes the v3 exchange with no warning (that absence is
-			// enforced by the pinned-path tests, which assert the spool is
-			// never touched).
-			name: "enqueue fallback to the HTTPS spool",
-			run: func(t *testing.T) error {
-				root := t.TempDir()
-				if err := fsq.EnsureRootDirs(root); err != nil {
-					return err
-				}
-				configPath := writeEnqueueConfigFile(t, root, EnqueueConfigFile{
-					Root:               root,
-					SourceHost:         "grok-host",
-					SourceHandle:       "codex",
-					AllowedDestAliases: []string{"mac/claude"},
-				})
-				// Same stdin fixture as TestRunEnqueueUnitReadsStdin: the
-				// run must reach the spool write, not stop at an empty
-				// stdin.
-				message := testMessage(t, "warn-enqueue", "thread-warn", "codex", "stdin")
-				oldStdin := os.Stdin
-				rMsg, wMsg, err := os.Pipe()
-				if err != nil {
-					return err
-				}
-				os.Stdin = rMsg
-				t.Cleanup(func() { os.Stdin = oldStdin })
-				go func() {
-					_, _ = wMsg.Write(message)
-					_ = wMsg.Close()
-				}()
-
-				// Capture the spool path runEnqueue prints on stdout.
-				oldStdout := os.Stdout
-				pr, pw, err := os.Pipe()
-				if err != nil {
-					return err
-				}
-				os.Stdout = pw
-				runErr := runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
-				_ = pw.Close()
-				os.Stdout = oldStdout
-				out, readErr := io.ReadAll(pr)
-				if readErr != nil {
-					return readErr
-				}
-				if runErr != nil {
-					return runErr
-				}
-				spoolPath := strings.TrimSpace(string(out))
-				got, readErr := os.ReadFile(spoolPath)
-				if readErr != nil {
-					return readErr
-				}
-				if string(got) != string(message) {
-					return fmt.Errorf("spool = %q, want %q", got, message)
-				}
-				return nil
-			},
-			want: "amq-bridge enqueue is deprecated and will be removed for an unpinned destination",
-		},
-		{
-			name: "rendezvous loop at start",
-			run: func(t *testing.T) error {
-				// The real top-level entry: parseFlags, warning,
-				// NewCourier with a valid courier config (host-id
-				// fixture, dest alias), then the interval check stops
-				// before any loop starts. The interval check is the
-				// deterministic stop: errExitUsage carries the exit code
-				// main maps to os.Exit(2).
-				err := runBridge([]string{
-					"--root", hostIDRoot(t, "mac"),
-					"--rendezvous", "https://example.invalid",
-					"--dest-alias", "mac/claude",
-					"--allow-dest", "mac/claude",
-					"--interval", "0",
-				})
-				var exit exitError
-				if !errors.As(err, &exit) || exit.code != 2 {
-					return fmt.Errorf("rendezvous startup returned %v, want exit 2", err)
-				}
-				return nil
-			},
-			want:           "the amq-bridge HTTPS rendezvous loop is deprecated and will be removed",
-			wantDiagnostic: "amq-bridge: interval must be positive",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			oldStderr := os.Stderr
-			r, w, err := os.Pipe()
+		{name: "ring", args: []string{"ring", "grokbot", "--help"}, want: "amq-bridge ring was removed. There is no replacement command. The CLI exits with code 2.\n"},
+		{name: "top_level_loop", args: []string{"--rendezvous", "https://example.invalid"}, want: "amq-bridge: the HTTPS rendezvous loop was removed. Use the v3 peer exchange (amq-bridge peer, sync, apply-file). The CLI exits with code 2.\n"},
+		{name: "unpinned_enqueue", args: []string{"enqueue", "--config", config, "--dest-alias", "host-b/receiver"}, want: "amq-bridge: unpinned enqueue was removed. Pin the peer with \"amq-bridge peer add\". The CLI exits with code 2.\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldStderr, oldStdout, oldStdin := os.Stderr, os.Stdout, os.Stdin
+			rIn, wIn, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
-			os.Stderr = w
-			runErr := test.run(t)
-			_ = w.Close()
-			os.Stderr = oldStderr
-			var buf bytes.Buffer
-			if _, err := buf.ReadFrom(r); err != nil {
+			rErr, wErr, err := os.Pipe()
+			if err != nil {
 				t.Fatal(err)
 			}
-			stderr := buf.String()
-			if test.wantDiagnostic != "" && !strings.Contains(stderr, test.wantDiagnostic) {
-				t.Fatalf("stderr = %q, want %q", stderr, test.wantDiagnostic)
+			rOut, wOut, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
 			}
-			if test.wantRunErr == "" {
-				if runErr != nil {
-					t.Fatalf("run failed, the warning must not mask its outcome: %v", runErr)
+			if _, err := wIn.Write(stdin); err != nil {
+				t.Fatal(err)
+			}
+			_ = wIn.Close()
+			os.Stdin, os.Stderr, os.Stdout = rIn, wErr, wOut
+			err = runBridge(tc.args)
+			_ = wErr.Close()
+			_ = wOut.Close()
+			os.Stdin, os.Stderr, os.Stdout = oldStdin, oldStderr, oldStdout
+			_ = rIn.Close()
+			var stderr, stdout bytes.Buffer
+			if _, err := stderr.ReadFrom(rErr); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stdout.ReadFrom(rOut); err != nil {
+				t.Fatal(err)
+			}
+			_ = rErr.Close()
+			_ = rOut.Close()
+			var exit exitError
+			if !errors.As(err, &exit) || exit.code != 2 {
+				t.Fatalf("error=%v, want exit 2", err)
+			}
+			if stderr.String() != tc.want || stdout.Len() != 0 {
+				t.Fatalf("stderr=%q want=%q stdout=%q", stderr.String(), tc.want, stdout.String())
+			}
+			if tc.name == "unpinned_enqueue" {
+				if _, err := os.Stat(filepath.Join(root, "bridge", "outbox")); !os.IsNotExist(err) {
+					t.Fatalf("unpinned enqueue wrote an outbox: %v", err)
 				}
-			} else if runErr == nil || !strings.Contains(runErr.Error(), test.wantRunErr) {
-				t.Fatalf("run err = %v, want %q", runErr, test.wantRunErr)
-			}
-			if !strings.Contains(stderr, test.want) {
-				t.Fatalf("stderr = %q, want removal warning %q", stderr, test.want)
-			}
-			if strings.Count(stderr, "is deprecated and will be removed") != 1 {
-				t.Fatalf("warning must print once per process, got %q", stderr)
 			}
 		})
 	}

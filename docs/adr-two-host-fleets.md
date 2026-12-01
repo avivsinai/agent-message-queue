@@ -59,14 +59,6 @@ frozen in [the companion bridge protocol ADR](adr-bridge-protocol.md).
 The manually operated `amq-bridge apply-file` path remains available for
 recovery and file-based exchange.
 
-HTTPS store-and-forward remains implemented as an optional courier class for
-an operator-provided rendezvous. It is not the live peer-exchange hop or the
-live architecture. Git is not the default cross-host transport. Core has no
-sockets. The top-level `amq-bridge` rendezvous loop, the HTTPS-spool
-fallback of `amq-bridge enqueue` for an unpinned destination (pin the peer
-with `amq-bridge peer add`), and `amq-bridge ring` are deprecated and will be
-removed; the v3 peer exchange (`peer`, `sync`, pinned `enqueue`) and
-the manual `apply-file` recovery path stay.
 
 ### Routing aliases
 
@@ -106,21 +98,16 @@ Receipt states stay distinct. They are not collapsed:
 
 | State | Meaning |
 | --- | --- |
-| `transport_accepted` | The HTTPS rendezvous accepted a pushed envelope. |
 | `destination_maildir_committed` | The destination host applied the message into its Maildir. |
 | `STORED` | A v3 peer filed the record into its Maildir. |
-| `destination_rejected` | Reserved and not emitted. |
 | consumer-local `drain` / `start` / `complete` | A consumer on that host ingested or progressed the work. |
 
-`transport_accepted` is not `destination_maildir_committed`, and destination
-commit is not consumer-local evidence. A v3 sender removes an outbox record
-only after it verifies the signed `STORED` receipt; no outcome retires an
-envelope v2 object (see
-[the bridge protocol ADR](adr-bridge-protocol.md#receipts)). Consumer
+Destination commit is not consumer-local evidence. A v3 sender removes an outbox record
+only after it verifies the signed `STORED` receipt. Consumer
 evidence may stay local; a remote party must not treat a wake, a transport
 ACK, or a missing remote drain receipt as proof of consumption.
 
-`sent/` is an HTTPS-only archive. Trusted peer keys use one flat `trusted/<host>` file
+Trusted peer keys use one flat `trusted/<host>` file
 holding the peer's single active generation; rotation replaces it
 atomically via `amq-bridge trust add --replace` (generations are decimal
 integers compared numerically; a downgrade is refused), and envelopes
@@ -164,12 +151,12 @@ v1 does not:
 - Companion `amq-bridge` exists beside `amq`, as `amq-keepalive` does.
   Core stays a local CLI.
 - Receipt APIs and docs name transport, destination commit, and consumer
-  evidence separately. Callers that need destination commit wait for
-  `destination_maildir_committed`, not for `transport_accepted`.
+  evidence separately. Callers that need destination commit use the `apply-file` destination
+  receipt or the signed v3 `STORED` receipt.
 - Adapters continue to emit local messages. They do not become a remote
   workflow engine or a foreign-host drain.
 - Inbound SSH to the initiator, git-by-default, and sockets in Core stay out
-  of the courier design.
+  of the companion exchange design.
 - Wake adapters, when specified elsewhere, advertise real capability. They
   do not substitute a weaker path and do not drive GUI automation from prompt
   text.

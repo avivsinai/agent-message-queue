@@ -9,6 +9,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 )
 
+const defaultKeyGeneration = "1"
+
 func runIdentity(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("identity subcommand is required (init or public)")
