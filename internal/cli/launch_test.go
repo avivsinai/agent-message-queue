@@ -166,10 +166,10 @@ func TestOutputLaunchResult(t *testing.T) {
 		{
 			name: "attached session offers no-client guidance",
 			result: launch.ReconcileResult{Session: "accept", Backend: launch.LauncherTMux, Outcome: launch.OutcomeAttached, AggregateCode: ExitSuccess,
-				Evidence: "no tmux client is attached; run tmux attach -t accept",
+				Evidence: "no tmux client is attached; from a terminal outside tmux, run tmux -S /private/accept.sock attach-session -t =amq-project-accept",
 				Agents:   []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionResumed}},
 			},
-			want: "Session accept: attached via tmux\n  claude: resumed\nObserved: no tmux client is attached; run tmux attach -t accept\n",
+			want: "Session accept: attached via tmux\n  claude: resumed\nObserved: no tmux client is attached; from a terminal outside tmux, run tmux -S /private/accept.sock attach-session -t =amq-project-accept\n",
 		},
 		{
 			name: "inspect evidence sanitizes terminal controls",

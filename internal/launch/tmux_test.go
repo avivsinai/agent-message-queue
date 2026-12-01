@@ -259,7 +259,7 @@ func TestTmuxInsideWithoutClientDoesNotFocusHealthySession(t *testing.T) {
 	b.hostname = func() (string, error) { return "host", nil }
 	b.getenv = func(name string) string {
 		if name == "TMUX" {
-			return "/owned/socket,1,0"
+			return "/owned/socket with spaces,1,0"
 		}
 		return ""
 	}
@@ -287,7 +287,7 @@ func TestTmuxInsideWithoutClientDoesNotFocusHealthySession(t *testing.T) {
 		}
 	}
 	result, err := b.Focus(FocusRequest{Binding: BindingRecord{
-		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host", InstanceIdentity: "tmux-socket:/owned/socket",
+		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host", InstanceIdentity: "tmux-socket:/owned/socket with spaces",
 		Profile: TmuxProfile().Identity(), LaunchNonce: "nonce",
 		Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
 			{OpaqueID: tmuxSessionResource("$1", "amq-project-demo")}, {OpaqueID: tmuxPaneResource("%1"), Agent: "claude"},
@@ -296,7 +296,7 @@ func TestTmuxInsideWithoutClientDoesNotFocusHealthySession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("healthy session with no attached client cannot be focused: %v; commands: %v", err, commands)
 	}
-	if result.Outcome != OutcomeAttached || result.Evidence != "no tmux client is attached; run tmux attach -t amq-project-demo" {
+	if result.Outcome != OutcomeAttached || result.Evidence != "no tmux client is attached; from a terminal outside tmux, run tmux -S '/owned/socket with spaces' attach-session -t =amq-project-demo" {
 		t.Fatalf("focus = %#v", result)
 	}
 	wantCommands := []string{"has-session", "show-environment", "list-panes", "list-clients"}

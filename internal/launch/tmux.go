@@ -288,7 +288,7 @@ func (b *TmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
 	if strings.TrimSpace(b.getenv("TMUX")) != "" {
 		clients, err := b.run(ctx, b.args("list-clients", "-F", "#{client_name}")...)
 		if err == nil && strings.TrimSpace(clients) == "" {
-			return FocusResult{Outcome: OutcomeAttached, Evidence: "no tmux client is attached; run tmux attach -t " + name}, nil
+			return FocusResult{Outcome: OutcomeAttached, Evidence: "no tmux client is attached; from a terminal outside tmux, run tmux " + commandLine("", nil, b.args("attach-session", "-t", "="+name))}, nil
 		}
 	}
 	if err := b.focus(ctx, sessionID); err != nil {
