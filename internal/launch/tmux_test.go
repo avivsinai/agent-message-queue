@@ -254,6 +254,62 @@ func stopTmuxTestServer(t *testing.T, backend *TmuxBackend) {
 	}
 }
 
+func TestTmuxFocusHonorsTerminalForPerson(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		interactive bool
+		want        string
+	}{
+		{name: "interactive", interactive: true},
+		{name: "no terminal", want: "this run has no terminal for a person; from a terminal outside tmux, run tmux -L 'vuaw socket with spaces' attach-session -t =amq-project-demo"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewTmuxBackend("tmux")
+			b.socketName = "vuaw socket with spaces"
+			b.hostname = func() (string, error) { return "host", nil }
+			b.getenv = func(string) string { return "" }
+			var focused string
+			b.focus = func(_ context.Context, id string) error { focused = id; return nil }
+			var commands []string
+			b.run = func(_ context.Context, args ...string) (string, error) {
+				args = args[2:] // Explicit private socket.
+				commands = append(commands, strings.Join(args, " "))
+				switch args[0] {
+				case "has-session":
+					return "", nil
+				case "show-environment":
+					return "AMQ_LAUNCH_NONCE=nonce\n", nil
+				case "display-message":
+					return "$1\n", nil
+				case "list-panes":
+					return "$1|amq-project-demo|%1|claude\n", nil
+				default:
+					t.Fatalf("unexpected tmux query %v", args)
+					return "", nil
+				}
+			}
+			result, err := b.Focus(FocusRequest{Interactive: tt.interactive, Binding: BindingRecord{
+				Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host", InstanceIdentity: "tmux-socket:" + b.socketPath(),
+				Profile: TmuxProfile().Identity(), LaunchNonce: "nonce",
+				Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
+					{OpaqueID: tmuxSessionResource("$1", "amq-project-demo")}, {OpaqueID: tmuxPaneResource("%1"), Agent: "claude"},
+				}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Outcome != OutcomeAttached || result.Evidence != tt.want || focused != map[bool]string{true: "$1"}[tt.interactive] {
+				t.Fatalf("focus=%#v called=%q", result, focused)
+			}
+			for _, command := range commands {
+				if strings.HasPrefix(command, "switch-client ") || strings.HasPrefix(command, "attach-session ") {
+					t.Fatalf("focus sent terminal access through the command reader: %v", commands)
+				}
+			}
+		})
+	}
+}
+
 func TestTmuxInsideWithoutClientDoesNotFocusHealthySession(t *testing.T) {
 	b := NewTmuxBackend("tmux")
 	b.hostname = func() (string, error) { return "host", nil }
