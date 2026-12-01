@@ -297,6 +297,8 @@ newer compatible version to resume its seats.
 Recovery requires a bound terminal that has disappeared, a recorded managed
 process that has exited, and an absent or verifiably stale wake. If the
 window still contains all its bound terminals, launch focuses it as usual.
+If a terminal has disappeared and its managed process is still running, launch
+names the seat and PID and asks you to retry after the process exits.
 To recover an exited seat whose shell remains open, close that seat's terminal
 and run launch again. A ticket without the process identity triggers the
 whole-window remedy. When the ticket records a holder for an unsupported

@@ -183,7 +183,13 @@ func writeGhosttyMissingSeatBinding(t *testing.T, request ReconcileRequest, bind
 // o7g5: exercise the provider handoff and publication through the public reconcile path.
 func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
-	f.exitSeat(t, "first")
+	f.closeSeatTerminal(t, "first")
+	// mcsw: Ghostty can remove the terminal while its managed process still runs.
+	wantRemedy := "Seat first is waiting for process " + strconv.Itoa(os.Getpid()) + " to exit. After it exits, rerun amq launch to retry recovery."
+	if got := f.refused(t, false); got.Remedy != wantRemedy {
+		t.Fatalf("live holder remedy = %q, want %q", got.Remedy, wantRemedy)
+	}
+	f.markSeatProcessExited(t, "first")
 	before := f.binding(t)
 	beforeOps := len(f.fake.ops())
 	got, err := Reconcile(f.request)
@@ -346,7 +352,7 @@ func (f *ghosttyRecoveryFixture) binding(t *testing.T) BindingRecord {
 	return b
 }
 
-func (f *ghosttyRecoveryFixture) exitSeat(t *testing.T, handle string) {
+func (f *ghosttyRecoveryFixture) closeSeatTerminal(t *testing.T, handle string) {
 	t.Helper()
 	b := f.binding(t)
 	_, id, err := ghosttySeatIndex(b, handle)
@@ -356,6 +362,10 @@ func (f *ghosttyRecoveryFixture) exitSeat(t *testing.T, handle string) {
 	if _, err = f.fake.run(context.Background(), "close-terminal", id); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *ghosttyRecoveryFixture) markSeatProcessExited(t *testing.T, handle string) {
+	t.Helper()
 	ticket, err := LoadExecutionTicket(f.request.Root, handle)
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +453,8 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 		}},
 		// fba63e3e: the second missing seat was acted on with the first seat's stale inventory and lease.
 		{"fresh observations per seat", []string{"first", "second", "neighbor"}, func(t *testing.T, f *ghosttyRecoveryFixture) {
-			f.exitSeat(t, "second")
+			f.closeSeatTerminal(t, "second")
+			f.markSeatProcessExited(t, "second")
 			second, err := LoadExecutionTicket(f.request.Root, "second")
 			if err != nil {
 				t.Fatal(err)
@@ -608,7 +619,8 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 			f := newGhosttyRecoveryFixture(t, handles...)
 			f.backend.sleep = func(context.Context, time.Duration) error { return errors.New("end bounded observation") }
-			f.exitSeat(t, "first")
+			f.closeSeatTerminal(t, "first")
+			f.markSeatProcessExited(t, "first")
 			tc.check(t, f)
 		})
 	}
