@@ -496,6 +496,70 @@ func TestRunDrainCorruptMessage(t *testing.T) {
 	}
 }
 
+// Regression: bead agent-message-queue-envj. Bridge writes keep their peer-qualified sender in the drained receipt without a normalization warning; local receipts keep today's bytes.
+func TestRunDrainRecordsSender(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		from      string
+		want      string
+		wantBytes bool
+	}{
+		{name: "local", from: "bob", want: "bob", wantBytes: true},
+		{name: "bridge_peer", from: "  host-a/sender  ", want: "host-a/sender"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			data, err := (format.Message{
+				Header: format.Header{
+					Schema:  format.CurrentSchema,
+					ID:      "receipt-sender",
+					From:    tc.from,
+					To:      []string{"alice"},
+					Thread:  "acceptance-194-cross-host",
+					Created: "2026-12-01T14:25:00Z",
+				},
+				Body: "Cross-host acceptance on installed 0.194.0.",
+			}).Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := deliverToInboxForTest(t, root, "alice", "receipt-sender.md", data); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr := captureOutput(t, func() error {
+				result := runDrainJSON(t, root, "alice", 0, false)
+				if result.Count != 1 {
+					t.Fatalf("drained count = %d, want 1", result.Count)
+				}
+				return nil
+			})
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want no normalization warning", stderr)
+			}
+			records, err := receipt.List(root, "alice", receipt.ListFilter{MsgID: "receipt-sender", Stage: receipt.StageDrained})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(records) != 1 || records[0].Sender != tc.want {
+				t.Fatalf("drained receipts = %#v, want one sender %q", records, tc.want)
+			}
+			if tc.wantBytes {
+				raw, err := records[0].Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []byte("{\n  \"schema\": 1,\n  \"msg_id\": \"receipt-sender\",\n  \"thread\": \"acceptance-194-cross-host\",\n  \"sender\": \"bob\",\n  \"consumer\": \"alice\",\n  \"stage\": \"drained\",\n  \"emitted_at\": \"" + records[0].EmittedAt + "\"\n}\n")
+				if !bytes.Equal(raw, want) {
+					t.Fatalf("local receipt bytes = %s, want %s", raw, want)
+				}
+			}
+		})
+	}
+}
+
 func runDrainCapture(t *testing.T, args []string) string {
 	t.Helper()
 	oldStdout := os.Stdout
