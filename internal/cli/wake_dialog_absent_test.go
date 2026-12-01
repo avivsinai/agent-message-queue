@@ -44,7 +44,7 @@ func TestWakeInstallDialogHookAllNamesEachSkippedHarness(t *testing.T) {
 	if claudePos < 0 || codexPos < 0 || cursorPos < 0 {
 		t.Fatalf("missing one or more skip notices in %q", out)
 	}
-	if !(claudePos < codexPos && codexPos < cursorPos) {
+	if claudePos >= codexPos || codexPos >= cursorPos {
 		t.Errorf("skip notices not in harness order: claude=%d codex=%d cursor=%d in %q", claudePos, codexPos, cursorPos, out)
 	}
 }
