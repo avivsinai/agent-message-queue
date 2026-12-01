@@ -243,8 +243,8 @@ root. Do not rely on a parent worktree's queue being discovered. Use
 diverged.
 
 Participating commands refuse a conflicting session pin. Prefer named routing.
-The next two commands run inside a seat (they read that seat's identity from
-the environment); pass `--me <handle>` when you run them from outside one:
+Both commands run inside a seat; supply `--me <handle>` to run them from
+outside one:
 
 ```sh
 amq list --session auth --new
@@ -268,9 +268,8 @@ configuration](docs/configuration.md#renamed-harness-executables). On a direct
 launch, `coop exec` prints which harness the alias selects. `amq who --json`
 shows the observed harness and its original basename in `identity.user_alias`.
 
-Provider arguments follow `--`. The command comes first, before the `--`:
-`amq coop exec [options] <command> [-- <command-flags>]`. `amq coop exec --
-sh ...` is a usage error (exit 2, "command required"). Permission-bypass
+Provider arguments follow `--`. The command comes first:
+`amq coop exec [options] <command> [-- <command-flags>]`. Permission-bypass
 arguments are operator-only and are rejected from committed
 `.amq/launch.json`; use the committed safe provider settings or consult
 `amq coop exec --help` before using a bypass.
@@ -378,15 +377,11 @@ run `amq drain --for-turn` once.
 On an expensive seat such as the lead, configure `hold_normal` and
 `hold_low` so routine results can share a turn (see
 [Hold by priority](docs/wake-operations.md#hold-by-priority)). Run this
-inside the lead's `factory` seat so it writes the lead's session mailbox
-rather than the base mailbox:
+inside the lead's `factory` seat:
 
 ```sh
 amq wake config --me lead --hold-normal 2m --hold-low 10m
 ```
-
-To set it without entering the seat, name the session root explicitly with
-`--root` (the path `amq env --json` reports for that seat).
 
 ### Brief the builder and check the floor
 
@@ -450,8 +445,8 @@ amq thread open
 ```
 
 An operator's schedule can notify `lead` about each new incident. The
-dedicated `floor` mailbox was declared at `coop init` time; it is never a
-working seat. Run this once per change to initialize and then check:
+`floor` mailbox is the dedicated sender for these notices; it is never a
+working seat. Initialize once, then check on each board change:
 
 ```sh
 amq-board sync
@@ -637,10 +632,9 @@ messages and preserve the `spec/<topic>` thread.
 
 ## Troubleshooting
 
-Inspect routing, unread messages, and wake state before changing anything.
-These three commands run inside a seat (they read that seat's identity from
-the environment); add `--me <handle>` and, when needed, `--root <path>` when
-you run them from outside one:
+Inspect routing, unread messages, and wake state before changing anything;
+each command runs inside a seat. Outside one, pass `--me <handle>` (and
+`--root <path>` for commands that need a root):
 
 ```sh
 amq doctor --ops
