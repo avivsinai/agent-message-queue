@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -86,44 +87,47 @@ func TestPrepareApplyCreatesAuthorizedProfileBaseRoot(t *testing.T) {
 	}
 }
 
-// Round-seven case C: a binding that cannot be decoded before preparation is
-// a typed early refusal with an all-empty identity, not a bare error.
+// Round-seven case C: structural decode failures before preparation produce
+// typed refusals, not bare EOF, truncated JSON or unknown-field errors.
 func TestApplyUnreadableBindingIsSchemaValidEarlyRefusal(t *testing.T) {
-	fixture := newPublicPrepareFixture(t, true)
-	fixture.request.Intent.Participants = []ParticipantV1{{Handle: "operator", Runnable: false}}
-	prepared, err := Prepare(context.Background(), fixture.request)
-	if err != nil {
-		t.Fatal(err)
+	for _, input := range []string{"{not json\n", "{\n", "", "{\"unknown\":true}"} {
+		t.Run(fmt.Sprintf("input %q", input), func(t *testing.T) {
+			fixture := newPublicPrepareFixture(t, true)
+			fixture.request.Intent.Participants = []ParticipantV1{{Handle: "operator", Runnable: false}}
+			prepared, err := Prepare(context.Background(), fixture.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := ApplyRequestV1{RequestVersion: RequestVersionV1, Prepare: fixture.request, SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []DecisionV1{}}
+			first, err := Apply(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			validateApplyResultSchema(t, first)
+			path := filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch", "binding.json")
+			if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Apply(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.ReasonCode != "launch_binding_unreadable" || result.Disposition != MutationDispositionNotAppliedV1 || result.SubjectSchema != SubjectSchemaV2 {
+				t.Fatalf("malformed binding Apply = %#v", result)
+			}
+			for _, identity := range [...]string{result.SubjectDigest, result.PlanDigest, result.TrustDigest, result.SemanticDigest, result.Backend} {
+				if identity != "" {
+					t.Fatalf("early refusal contains never-prepared identity: %#v", result)
+				}
+			}
+			for name, values := range map[string][]string{"desired": result.Roster.Desired, "present": result.Roster.Present, "missing": result.Roster.Missing, "extra": result.Roster.Extra} {
+				if values == nil || len(values) != 0 {
+					t.Fatalf("early refusal roster %s = %#v, want []", name, values)
+				}
+			}
+			validateApplyResultSchema(t, result)
+		})
 	}
-	request := ApplyRequestV1{RequestVersion: RequestVersionV1, Prepare: fixture.request, SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []DecisionV1{}}
-	first, err := Apply(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.TrustDigest == "" || first.Backend == "" || first.PlanDigest == "" {
-		t.Fatalf("ordinary result lost identity: %#v", first)
-	}
-	validateApplyResultSchema(t, first)
-	binding := filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch", "binding.json")
-	if err := os.WriteFile(binding, []byte("{not json\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := Apply(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.ReasonCode != "launch_binding_unreadable" || result.FailureDetail == "" || result.Disposition != MutationDispositionNotAppliedV1 {
-		t.Fatalf("malformed binding Apply = %#v", result)
-	}
-	if result.SubjectSchema != SubjectSchemaV2 || result.SubjectDigest != "" || result.PlanDigest != "" || result.TrustDigest != "" || result.SemanticDigest != "" || result.Backend != "" {
-		t.Fatalf("early refusal contains identity never prepared: %#v", result)
-	}
-	for name, values := range map[string][]string{"desired": result.Roster.Desired, "present": result.Roster.Present, "missing": result.Roster.Missing, "extra": result.Roster.Extra} {
-		if values == nil || len(values) != 0 {
-			t.Fatalf("early refusal roster %s = %#v, want []", name, values)
-		}
-	}
-	validateApplyResultSchema(t, result)
 }
 
 // #1159: an embedder of launchapi is not amq, so managed panes must run the

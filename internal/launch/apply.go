@@ -297,14 +297,14 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		}
 	}
 	if len(runnable) == 0 {
-		prepared, err = prepareApplyStatus(ctx, request.Prepare, dependencies.PrepareDependencies, state)
+		observed, err := prepareApplyStatus(ctx, request.Prepare, dependencies.PrepareDependencies, state)
 		if err != nil {
 			if isPrepareAuthorityDrift(err) {
 				return applyActionResult(prepared, "subject_changed"), nil
 			}
 			return ApplyResult{}, err
 		}
-		result := applyResultFromPrepare(prepared)
+		result := applyResultFromPrepare(observed)
 		result.SubjectDigest = request.SubjectDigest
 		result.Outcome = ApplyOutcomeProvisionedNoRunnable
 		result.ReasonCode = ""
@@ -842,9 +842,8 @@ func applyUnreadableState(request ApplyRequest, reason string, err error) ApplyR
 // Only a JSON decode error is a pre-launch unreadable state. Ownership or
 // snapshot-identity failures retain their earlier explicit error behavior.
 func isUnreadableState(err error) bool {
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+	var decodeErr *bindingDecodeError
+	return errors.As(err, &decodeErr)
 }
 
 func applyActionResult(prepared PrepareResult, reason string) ApplyResult {

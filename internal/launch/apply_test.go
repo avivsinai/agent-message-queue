@@ -35,6 +35,52 @@ func TestApplyReconciledResultKeepsAuthorizedIdentity(t *testing.T) {
 	}
 }
 
+func TestApplyPostPrepareAuthorityDriftKeepsAuthorizedIdentity(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	base := filepath.Join(root, "mail")
+	for _, path := range []string{project, base} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := ApplyRequest{Prepare: PrepareRequest{
+		Target:        PrepareTarget{ProjectRoot: project, SessionRoot: filepath.Join(base, "collab"), Session: "collab"},
+		SubjectSchema: SubjectSchemaV2, Launcher: LauncherCommands, IntentDigest: "sha256:" + string(bytes.Repeat([]byte{'b'}, 64)),
+		Participants: []PrepareParticipant{{Handle: "operator", Runnable: false}},
+	}}
+	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		Backends:     map[string]Backend{LauncherCommands: &prepareTestBackend{}},
+		AdapterFor:   func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
+		HostIdentity: "host:test",
+	}}
+	prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SubjectDigest = prepared.SubjectDigest
+	beforeApplySessionPublishForTest = func() {
+		if err := os.Rename(project, project+"-original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(project, 0o700); err != nil {
+			t.Fatalf("create racing session: %v", err)
+		}
+	}
+	t.Cleanup(func() { beforeApplySessionPublishForTest = nil })
+
+	result, err := Apply(context.Background(), request, dependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "subject_changed" {
+		t.Fatalf("racing Apply result = %#v", result)
+	}
+	if result.SubjectSchema != prepared.SubjectSchema || result.SubjectDigest != prepared.SubjectDigest || result.PlanDigest != prepared.PlanDigest {
+		t.Fatalf("after authorization got schema=%d subject=%q plan=%q, want schema %d and preserved prepared identity", result.SubjectSchema, result.SubjectDigest, result.PlanDigest, prepared.SubjectSchema)
+	}
+}
+
 func TestApplyRestartsAfterBaseCreationBeforeSessionPublication(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
