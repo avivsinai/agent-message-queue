@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,9 @@ import (
 )
 
 func TestSendFromSessionPreBootCrossSession(t *testing.T) {
-	baseRoot := filepath.Join(t.TempDir(), ".agent-mail")
+	// A custom base is valid for this explicit route even when no ancestor
+	// .amqrc identifies it (tijf).
+	baseRoot := filepath.Join(t.TempDir(), "custom-mail")
 	sourceRoot := filepath.Join(baseRoot, "cto")
 	targetRoot := filepath.Join(baseRoot, "qa")
 	ensureSendSessionAgent(t, sourceRoot, "alice")
@@ -68,6 +71,23 @@ func TestSendFromSessionPreBootCrossSession(t *testing.T) {
 	}
 	if header.Thread != "p2p/cto:alice__qa:bob" {
 		t.Fatalf("thread = %q, want p2p/cto:alice__qa:bob", header.Thread)
+	}
+}
+
+// A nested project base must not become a session of its parent (Codex review
+// of tijf): an explicit outer base must not override known classification.
+func TestSendFromSessionKnownNestedBaseRefused(t *testing.T) {
+	baseRoot := filepath.Join(t.TempDir(), "custom-mail")
+	ensureSendSessionAgent(t, filepath.Join(baseRoot, "cto", "bob"), "bob")
+	if err := os.MkdirAll(baseRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseRoot, ".amqrc"), []byte("{\"root\":\"cto\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runSend([]string{"--me", "alice", "--root", baseRoot, "--from-session", "cto", "--session", "qa", "--to", "bob", "--body", "must not deliver"})
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "--session requires a session context") {
+		t.Fatalf("exit=%d err=%v, want unchanged route-context refusal", GetExitCode(err), err)
 	}
 }
 
