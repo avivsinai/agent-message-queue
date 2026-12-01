@@ -332,7 +332,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 		}
 	}
 	if result.Evidence != "" && result.AggregateCode != ExitSuccess {
-		if err := writeStdout("Observed: %s\n", result.Evidence); err != nil {
+		if err := writeStdout("Observed: %s\n", sanitizeForTTY(result.Evidence)); err != nil {
 			return err
 		}
 	}

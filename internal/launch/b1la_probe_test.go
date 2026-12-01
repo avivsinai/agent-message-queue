@@ -19,6 +19,9 @@ func TestTmuxCompleteBindingRequiresGenerationBeforeAction(t *testing.T) {
 	}{
 		{name: "user-renamed-session", live: "session", action: "hold"},
 		{name: "genuine-absence", live: "absent", action: "recreate"},
+		{name: "foreign-marker-before-matching-id", live: "session", action: "hold"},
+		{name: "marker-inventory-fails", live: "session", action: "hold"},
+		{name: "bound-server-epoch-changed", live: "session", action: "hold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			binDir := t.TempDir()
@@ -37,6 +40,13 @@ func TestTmuxCompleteBindingRequiresGenerationBeforeAction(t *testing.T) {
 			}
 			t.Setenv("AMQ_TEST_B1LA_STATE", stateDir)
 			t.Setenv("AMQ_TEST_B1LA_MARKERS", tmuxFormat("@amq_pane_agent", "@amq_launch_nonce"))
+			t.Setenv("AMQ_TEST_B1LA_EPOCH", "12345")
+			switch tc.name {
+			case "foreign-marker-before-matching-id":
+				t.Setenv("AMQ_TEST_B1LA_FOREIGN_MARKER", "1")
+			case "marker-inventory-fails":
+				t.Setenv("AMQ_TEST_B1LA_INVENTORY", "fail")
+			}
 			req := reconcileFixture(t, backend)
 			req.HostIdentity = backend.Detect().HostIdentity
 			var err error
@@ -74,6 +84,8 @@ case "$cmd" in
  ;;
  list-sessions)
   [ "$#" -eq 2 ] && [ "$1" = "-F" ] && [ "$2" = "#{session_id}|#{AMQ_LAUNCH_NONCE}" ] || nocheck_cmd "$cmd" "$@"
+  if [ "${AMQ_TEST_B1LA_INVENTORY:-}" = fail ]; then printf 'marker read refused\n' >&2; exit 2; fi
+  if [ "${AMQ_TEST_B1LA_FOREIGN_MARKER:-}" = 1 ]; then printf '$9|'; cat .nonce; printf '\n'; fi
   if [ -s .session-name ]; then printf '$1|'; cat .nonce; printf '\n'; fi
  ;;
  list-windows)
@@ -92,7 +104,7 @@ case "$cmd" in
  display-message)
   if [ "$#" -eq 4 ] && [ "$1" = "-p" ] && [ "$2" = "-t" ] && [ "$3" = '%1' ] && [ "$4" = "$AMQ_TEST_B1LA_MARKERS" ]; then printf 'claude|'; cat .nonce; printf '\n'; exit 0; fi
   [ "$#" -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "#{pid}" ] || nocheck_cmd "$cmd" "$@"
-  printf '12345\n'
+  printf '%s\n' "$AMQ_TEST_B1LA_EPOCH"
  ;;
  set-option|select-layout) ;;
  switch-client)
@@ -128,6 +140,9 @@ esac
 				t.Fatalf("second launch did not attach: %+v err=%v", second, err)
 			}
 
+			if tc.name == "bound-server-epoch-changed" {
+				t.Setenv("AMQ_TEST_B1LA_EPOCH", "67890")
+			}
 			switch tc.live {
 			case "session":
 				writeFile(t, filepath.Join(stateDir, ".session-name"), "user-renamed-session")
@@ -166,8 +181,9 @@ esac
 				if strings.TrimSpace(string(count)) != "2" {
 					t.Fatalf("genuine absence did not recreate: creates=%q", count)
 				}
-				if os.IsNotExist(err) {
-					t.Fatal("missing replacement binding")
+				replaced, err := LoadBinding(req.Root)
+				if err != nil || replaced.LaunchNonce == record.LaunchNonce || replaced.LaunchNonce == ticket.LaunchNonce {
+					t.Fatalf("replacement binding=%+v err=%v old nonce=%s", replaced, err, record.LaunchNonce)
 				}
 				return
 			}
@@ -175,6 +191,24 @@ esac
 				t.Fatalf("renamed bound launch result=%+v creates=%q", result, count)
 			}
 			wantEvidence := "tmux session $1 carries this launch under another name; rename it back to " + recordedName + " or close it"
+			if tc.name == "marker-inventory-fails" {
+				if !strings.Contains(result.Evidence, "marker read refused") || strings.Contains(result.Evidence, "rename it back") {
+					t.Fatalf("failed inventory evidence=%q", result.Evidence)
+				}
+				if closeResult, err := backend.Close(CloseRequest{Binding: record, Root: req.Root}); err != nil || closeResult.Outcome != OutcomeActionRequired || !strings.Contains(closeResult.Reason, "marker read refused") {
+					t.Fatalf("failed inventory close=%+v err=%v", closeResult, err)
+				}
+				return
+			}
+			if tc.name == "bound-server-epoch-changed" {
+				if result.Evidence != tmuxServerEpochMismatch {
+					t.Fatalf("epoch evidence=%q", result.Evidence)
+				}
+				if closeResult, err := backend.Close(CloseRequest{Binding: record, Root: req.Root}); err != nil || closeResult.Outcome != OutcomeActionRequired || closeResult.Reason != tmuxServerEpochMismatch {
+					t.Fatalf("epoch close=%+v err=%v", closeResult, err)
+				}
+				return
+			}
 			if result.Evidence != wantEvidence {
 				t.Fatalf("reconcile evidence=%q, want %q", result.Evidence, wantEvidence)
 			}

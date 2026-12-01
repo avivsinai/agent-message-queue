@@ -200,9 +200,10 @@ type InspectResult struct {
 	// subset of the bound fleet resources. Remedies derive only from that
 	// observation; other unknown states leave it empty.
 	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
-	// renamedSessionID identifies a bound session discovered under its
-	// original immutable ID after its user-mutable display name changed.
-	renamedSessionID string
+	// nameLookupFailed retains the identity precondition bypassed when a
+	// recorded display name no longer resolves. A later Close cannot use
+	// that lookup failure as permission to enter pane cleanup.
+	nameLookupFailed bool
 }
 
 // GhosttySeatEvidence identifies a bound seat that is absent from Ghostty's
