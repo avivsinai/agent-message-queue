@@ -328,13 +328,28 @@ func TestGrokPlansUseExactMintAndResumeShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFreshTail := []string{"--session-id", testLaunchNonce}
+	wantFreshTail := []string{"--session-id", fresh.ConversationID}
 	if !reflect.DeepEqual(fresh.Argv[len(fresh.Argv)-2:], wantFreshTail) {
 		t.Fatalf("fresh argv = %q", fresh.Argv)
 	}
-	if fresh.AdapterMode != AdapterModeMint || fresh.ConversationID != testLaunchNonce ||
-		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgLaunchNonce {
+	if fresh.AdapterMode != AdapterModeMint || fresh.ConversationID == testLaunchNonce || fresh.ConversationID == "" ||
+		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("fresh plan = %#v", fresh)
+	}
+
+	other := request
+	other.Handle = "grok-two"
+	second, err := adapter.PlanFresh(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bead agent-message-queue-rfbo: every fresh Grok seat needs its own
+	// conversation; existing goldens use only one handle.
+	if second.ConversationID == fresh.ConversationID || second.ConversationID == testLaunchNonce {
+		t.Fatalf("fresh Grok seats share conversation %q", second.ConversationID)
+	}
+	if len(second.DynamicArgv) != 1 || second.DynamicArgv[0].Kind != DynamicArgConversationID || second.Argv[second.DynamicArgv[0].Index] != second.ConversationID {
+		t.Fatalf("second seat plan = %#v", second)
 	}
 
 	resume, err := adapter.PlanResume(ResumeRequest{
