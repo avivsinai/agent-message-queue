@@ -44,6 +44,14 @@ Cmux Create uses `--focus false` and restores the previously selected workspace
 after Create, including on failure cleanup. Focus then Close can leave a
 neighbor workspace selected.
 
+A renamed bound tmux session is fenced by its immutable session ID, launch
+nonce, and server epoch: inspection returns `inspect_unknown` (exit 6) naming
+the session ID and recorded name to rename back or close, `Focus` and `Close`
+refuse, and AMQ does not create a duplicate session. When `amq launch` runs
+inside tmux against a healthy bound session on a server with no attached tmux
+clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
+exact `tmux attach-session` command.
+
 If an operator chooses to abandon recovery evidence, first inspect the exact
 target without mutation:
 
@@ -150,8 +158,9 @@ recovery report includes evidence, human output prints it after the seat lines
 as `Recovery: STATUS: EVIDENCE`. Each seat prints its reason only when it
 differs from the aggregate reason. JSON includes the unchanged structured
 recovery, aggregate, and per-seat reasons. Action-required inspection of a
-bound layout adds its observation as `Observed: EVIDENCE` on human output and
-as the optional `evidence` field in JSON.
+bound layout, and an attached tmux launch on a server with no attached clients,
+print their observation as `Observed: EVIDENCE` on human output (sanitized to
+one line) and carry it in the optional `evidence` field in JSON.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before

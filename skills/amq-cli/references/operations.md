@@ -346,7 +346,10 @@ Bulk JSON separates `retried`, `already_delivered`, and `skipped`, and its
 inspector verifies a live `amq wake` process identity. That proves prompt
 notification, not message consumption. `hook_live` means a co-op wait hook of
 the agent's Claude Code session or Codex chat waits to wake it. `recent_activity` means only
-that `last_seen` is fresh. Use `drain` or `monitor` when consumption is required;
+that `last_seen` is fresh. When a session's roster (`meta/config.json`) cannot
+be read, `amq who` marks affected handles `[unregistered]` and prints each
+distinct reason once after that session's rows as `note: <diagnostic>`
+(matching `registration_diagnostics` in `amq who --json`). Use `drain` or `monitor` when consumption is required;
 run long-lived wake/monitor commands under launchd, systemd, or another
 supervisor rather than treating AMQ itself as a daemon.
 
