@@ -67,6 +67,8 @@ height equals the height of one split-tree branch, so a single lower row leaves
 the lead at half the window and a two-row lower grid leaves the lead at one
 third. On tmux the followers form a single flat lower row with the lead set to
 exactly half the window through `main-pane-height 50%` and `main-horizontal`.
+On Rex the lead takes the top half and the followers form a single flat lower
+row.
 cmux does not support it and uses its default columns layout with
 `layout_fallback` and one printed warning; the effective placement stays in
 the subject digest and the binding. Clients translate their own placement
@@ -335,15 +337,25 @@ and pi are unnamed under managed launch.
 
 ### Launchers
 
-The registered launcher backends are `commands`, `tmux`, `cmux`, and
-`ghostty`.
+The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,
+and `rex`.
 
 - `--launcher <name>` wins over `--launcher auto`, which walks
   `launcher_preference` from local `.amq/launch.local.json` (gitignored local
   config, not the committed `.amq/launch.json` fleet declaration).
 - Under `auto`, `CMUX_SURFACE_ID` prepends `cmux` ahead of `ghostty`;
-  otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`.
+  otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`, and otherwise
+  `TERM_PROGRAM=rex` prepends `rex`.
 - Selection still requires Detect Available.
+- Rex is a preview backend: its only proof is the opt-in live test, which CI
+  does not run. It is available only on macOS, from inside a Rex pane, with
+  Rex API revision 24 or later. Outside a pane, `auto` falls through to the
+  next preference.
+- Rex Create opens one unfocused tab in the caller's Rex session and starts
+  each agent as the command of its own pane. One call creates every pane or
+  none. A pane stays open, with its output, after its agent exits, and the
+  launch still reads as running: close those panes before you launch the
+  agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
@@ -356,7 +368,9 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 `recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
+Rex pane stays open after its agent exits, and AMQ does not start the seat again
+in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 
 ## After upgrading a Claude launch plan
 

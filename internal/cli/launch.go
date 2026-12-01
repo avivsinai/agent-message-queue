@@ -232,6 +232,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if reason == "" {
 		reason = "launch did not complete"
 	}
+	if result.Detail != "" {
+		reason += ": " + result.Detail
+	}
 	if result.Remedy != "" {
 		reason += "\n" + result.Remedy
 	}

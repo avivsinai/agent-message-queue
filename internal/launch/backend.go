@@ -149,6 +149,10 @@ type CreateRequest struct {
 	Plan        Plan
 	AMQPath     string
 	Root        *fsq.DeliveryRoot
+	// InstanceIdentity is the backend generation the caller selected and, for
+	// a journaled create, wrote into the journal. A backend that fences its
+	// changes by generation creates nothing on another one. Empty means none.
+	InstanceIdentity string
 	// Placement is the caller-requested tuple. Nil preserves v0.61 Create.
 	Placement *Placement
 	// JoinBinding, when set, adds Plan agents into this owned session instead
@@ -276,17 +280,21 @@ func DefaultBackends() map[string]Backend {
 		LauncherTMux:     NewTmuxBackend("tmux"),
 		LauncherCMux:     NewCmuxBackend(""),
 		LauncherGhostty:  NewGhosttyBackend(),
+		LauncherRex:      NewRexBackend(""),
 	}
 }
 
-// prependInsideSurfacePreference puts the in-surface launcher first. Inside
-// cmux beats inside Ghostty. Selection still requires Detect availability.
+// prependInsideSurfacePreference puts the in-surface launcher first: cmux,
+// then Ghostty, then Rex. Selection requires Detect availability.
 func prependInsideSurfacePreference(prefs []string) []string {
 	if strings.TrimSpace(os.Getenv("CMUX_SURFACE_ID")) != "" {
 		return prependLauncherPreference(prefs, LauncherCMux)
 	}
 	if strings.TrimSpace(os.Getenv("TERM_PROGRAM")) == "ghostty" {
 		return prependLauncherPreference(prefs, LauncherGhostty)
+	}
+	if strings.TrimSpace(os.Getenv("TERM_PROGRAM")) == "rex" {
+		return prependLauncherPreference(prefs, LauncherRex)
 	}
 	return prefs
 }
