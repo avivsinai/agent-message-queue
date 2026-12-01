@@ -57,7 +57,7 @@ is true for this pass; the source's name is the incident identity.
 | Selector | Answer |
 | --- | --- |
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
-| `--json` | Every field: Suggestions, History, full Roster. |
+| `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
 | `--view flow` | Every stage of current work, including the former Needs you, Marked in progress, Blocked, Backlog and Requested columns. Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
@@ -464,8 +464,7 @@ A single 16 MiB acquisition byte budget covers task payloads and session scope
 reads across all homes. A stopped or incomplete scope preserves prior facts.
 The filesystem adapter cannot certify other backends are empty. Native file
 absence retains the prior task fact; it does not complete or cancel a task.
-Native acquisition does not use model inference. Optional local suggestions
-are a separate owner-adopted surface.
+Native acquisition does not use model inference.
 
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
@@ -488,7 +487,7 @@ harness home for a harness that writes no record; for example
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
 Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
-Suggestions, History and Sources under More. Every figure comes from
+History and Sources under More. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
