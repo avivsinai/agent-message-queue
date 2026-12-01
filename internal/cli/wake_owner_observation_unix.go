@@ -84,6 +84,14 @@ func (observation *wakeOwnerObservation) Done() <-chan struct{} {
 	return observation.done
 }
 
+func (observation *wakeOwnerObservation) Err() error {
+	// Valid only after Done closes: finish sets monitorErr before done closes.
+	if observation == nil || observation.monitor == nil {
+		return nil
+	}
+	return observation.monitor.monitorErr
+}
+
 func (observation *wakeOwnerObservation) Close() error {
 	if observation == nil {
 		return nil

@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/fsnotify/fsnotify"
+	"golang.org/x/sys/unix"
 )
 
 // wakeLoop is the state of one running wake event loop. Its methods are the
@@ -54,7 +55,38 @@ type wakeLoop struct {
 	preconditionCheck  func(*wakeConfig) error
 }
 
-func runWakeLoop(cfg wakeConfig) error {
+func logWakeEnded(cfg *wakeConfig, reason string) {
+	_ = writeWakeDiagnostic(cfg, "amq wake: ended: %s\n", reason)
+}
+
+func wakeSignalEndReason(sig os.Signal) string {
+	if value, ok := sig.(syscall.Signal); ok {
+		if name := unix.SignalName(value); name != "" {
+			return "signal " + name
+		}
+	}
+	return "signal " + sig.String()
+}
+
+func wakeEndPending(cfg *wakeConfig, sigCh <-chan os.Signal) bool {
+	select {
+	case <-cfg.controlStop:
+		logWakeEnded(cfg, cfg.stopReason())
+		return true
+	case sig := <-sigCh:
+		logWakeEnded(cfg, wakeSignalEndReason(sig))
+		return true
+	default:
+		return false
+	}
+}
+
+func runWakeLoop(cfg wakeConfig) (err error) {
+	defer func() {
+		if err != nil {
+			logWakeEnded(&cfg, "error: "+err.Error())
+		}
+	}()
 	retainedAgent, ok := cfg.retainedAgent.(*wakeAgentDir)
 	if !ok || retainedAgent == nil {
 		return fmt.Errorf("wake loop requires a retained agent directory capability")
@@ -72,14 +104,9 @@ func runWakeLoop(cfg wakeConfig) error {
 		defer signal.Stop(restartCh)
 		cfg.restartSignals = restartCh
 	}
-	select {
-	case <-cfg.controlStop:
+	if wakeEndPending(&cfg, sigCh) {
 		return nil
-	case <-sigCh:
-		return nil
-	default:
 	}
-
 	l := &wakeLoop{
 		cfg:                 cfg,
 		sigCh:               sigCh,
@@ -143,7 +170,7 @@ func runWakeLoop(cfg wakeConfig) error {
 	l.promoteFollowUps()
 
 	// Notify if messages already exist
-	err := l.attemptNotification()
+	err = l.attemptNotification()
 	if err == nil {
 		err = l.run(maintenanceTicks, settingsTicks)
 	}
@@ -277,7 +304,7 @@ func (l *wakeLoop) armMainWatcher() (bool, error) {
 			err,
 			delay,
 		)
-		if !waitWakeRetry(l.cfg.controlStop, l.sigCh, delay) {
+		if !waitWakeRetry(&l.cfg, l.sigCh, delay) {
 			return false, nil
 		}
 	}
@@ -360,7 +387,7 @@ func (l *wakeLoop) prepareStartupBaseline() (bool, error) {
 			prepareErr,
 			delay,
 		)
-		if !waitWakeRetry(l.cfg.controlStop, l.sigCh, delay) {
+		if !waitWakeRetry(&l.cfg, l.sigCh, delay) {
 			return false, nil
 		}
 	}
@@ -417,24 +444,16 @@ func (l *wakeLoop) publishAdmission() (bool, error) {
 	}
 	// This closes the already-pending stop case only; a stop or process death can
 	// still race immediately after readiness publication.
-	select {
-	case <-l.cfg.controlStop:
+	if wakeEndPending(&l.cfg, l.sigCh) {
 		return false, nil
-	case <-l.sigCh:
-		return false, nil
-	default:
 	}
 	if l.cfg.onPrepared != nil {
 		if err := l.cfg.onPrepared(l.watcher); err != nil {
 			return false, err
 		}
 	}
-	select {
-	case <-l.cfg.controlStop:
+	if wakeEndPending(&l.cfg, l.sigCh) {
 		return false, nil
-	case <-l.sigCh:
-		return false, nil
-	default:
 	}
 	return true, nil
 }
@@ -815,9 +834,10 @@ func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
 
 		select {
 		case <-l.cfg.controlStop:
+			logWakeEnded(&l.cfg, l.cfg.stopReason())
 			return nil
-		case <-l.sigCh:
-			// Clean exit on SIGHUP/SIGTERM
+		case sig := <-l.sigCh:
+			logWakeEnded(&l.cfg, wakeSignalEndReason(sig))
 			return nil
 		case request := <-l.cfg.healthRequests:
 			status := l.healthStatus()

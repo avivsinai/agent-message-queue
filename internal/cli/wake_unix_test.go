@@ -870,7 +870,7 @@ func TestRunWakeWithLoopWaitsForAcquiredInboxToReturnWithoutRecreatingIt(t *test
 	retryObserved := make(chan struct{}, 1)
 	originalWaitWakeRetry := waitWakeRetry
 	waitWakeRetry = func(
-		controlStop <-chan struct{},
+		cfg *wakeConfig,
 		signals <-chan os.Signal,
 		delay time.Duration,
 	) bool {
@@ -878,7 +878,7 @@ func TestRunWakeWithLoopWaitsForAcquiredInboxToReturnWithoutRecreatingIt(t *test
 		case retryObserved <- struct{}{}:
 		default:
 		}
-		return originalWaitWakeRetry(controlStop, signals, delay)
+		return originalWaitWakeRetry(cfg, signals, delay)
 	}
 	t.Cleanup(func() { waitWakeRetry = originalWaitWakeRetry })
 
@@ -958,6 +958,53 @@ func TestRunWakeWithLoopWaitsForAcquiredInboxToReturnWithoutRecreatingIt(t *test
 	})
 	if !errors.Is(err, errDone) {
 		t.Fatalf("expected loop sentinel error, got %v", err)
+	}
+}
+
+func TestWakeLoopLogsWhyItEnded(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		stopping bool
+		reason   string
+	}{
+		{name: "stop", stopping: true, reason: "harness exited"},
+		{name: "signal", reason: "signal SIGTERM"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stop := make(chan struct{})
+			signals := make(chan os.Signal, 1)
+			if test.stopping {
+				close(stop)
+			} else {
+				signals <- syscall.SIGTERM
+			}
+			cfg := wakeConfig{controlStop: stop, controlStopReason: func() string { return test.reason }}
+			loop := wakeLoop{cfg: cfg, sigCh: signals}
+			oldStderr := os.Stderr
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			copied := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(&output, read)
+				close(copied)
+			}()
+			os.Stderr = write
+			defer func() { os.Stderr = oldStderr; _ = read.Close(); _ = write.Close() }()
+			if err := loop.run(make(chan time.Time), make(chan time.Time)); err != nil {
+				t.Fatal(err)
+			}
+			os.Stderr = oldStderr
+			if err := write.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-copied
+			if got := strings.TrimSuffix(strings.TrimSpace(output.String()), "\n"); !strings.HasSuffix(got, "amq wake: ended: "+test.reason) {
+				t.Fatalf("log = %q, want final ending reason %q", got, test.reason)
+			}
+		})
 	}
 }
 

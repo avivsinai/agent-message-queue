@@ -2904,8 +2904,31 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		debug:               *s.flags.debug,
 		interruptKey:        s.interruptKey,
 		controlStop:         s.controlStop,
-		healthRequests:      s.healthRequests,
-		restartSignals:      s.restartSignals,
+		controlStopReason: func() string {
+			var reasons []string
+			select {
+			case <-s.privateStop:
+				reasons = append(reasons, "stop requested")
+			default:
+			}
+			if s.requestedOwner != nil {
+				select {
+				case <-s.ownerObservation.Done():
+					if err := s.ownerObservation.Err(); err != nil {
+						reasons = append(reasons, "owner observation failed: "+err.Error())
+					} else {
+						reasons = append(reasons, "harness exited")
+					}
+				default:
+				}
+			}
+			if len(reasons) == 0 {
+				return "stop requested"
+			}
+			return strings.Join(reasons, "; ")
+		},
+		healthRequests: s.healthRequests,
+		restartSignals: s.restartSignals,
 		inspectTerminalGeneration: func() wakeLockInspection {
 			return inspectWakeTerminalGeneration(root, me)
 		},
@@ -3570,16 +3593,18 @@ func parseInterruptKey(raw string) (string, error) {
 }
 
 var waitWakeRetry = func(
-	controlStop <-chan struct{},
+	cfg *wakeConfig,
 	signals <-chan os.Signal,
 	delay time.Duration,
 ) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
-	case <-controlStop:
+	case <-cfg.controlStop:
+		logWakeEnded(cfg, cfg.stopReason())
 		return false
-	case <-signals:
+	case sig := <-signals:
+		logWakeEnded(cfg, wakeSignalEndReason(sig))
 		return false
 	case <-timer.C:
 		return true

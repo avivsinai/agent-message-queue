@@ -43,6 +43,7 @@ type wakeConfig struct {
 	legacyTIOCSTIDemoted      bool
 	debug                     bool
 	interruptKey              string
+	controlStopReason         func() string
 	lastInterrupt             time.Time
 	controlStop               <-chan struct{}
 	healthRequests            <-chan wakeHealthRequest
@@ -1759,6 +1760,13 @@ func retryPendingWakeDoorbellStatus(cfg *wakeConfig) error {
 	cfg.reportedDoorbellStatus = pending
 	cfg.pendingDoorbellStatus = nil
 	return nil
+}
+
+func (cfg *wakeConfig) stopReason() string {
+	if cfg.controlStopReason == nil {
+		return "stop requested"
+	}
+	return cfg.controlStopReason()
 }
 
 func (cfg *wakeConfig) wakeDoorbellNow() time.Time {
