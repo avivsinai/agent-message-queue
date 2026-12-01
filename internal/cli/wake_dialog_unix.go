@@ -700,13 +700,33 @@ func printDialogHooks(hooks []hookfile.CommandHook) error {
 
 // dialogHookHarnesses reads --harness: claude, codex, cursor, or all, which
 // picks each harness whose home directory exists. With --harness all the
-// skippedHarnesses return names each harness whose directory is missing,
-// paired with the directory path it requires, in fixed claude/codex/cursor
+// skippedHarnesses return names each harness that was not selected, paired
+// with the directory path and a short Reason classifying why ("absent" /
+// "not a directory" / "stat error"). Order is the fixed claude/codex/cursor
 // order. The list is empty for single-harness selectors and when every home
 // directory exists.
 type skippedHarness struct {
-	Name string
-	Dir  string
+	Name   string
+	Dir    string
+	Reason string
+}
+
+// describeMissingDir returns Reason "" when path is an existing directory,
+// or the classification of why the path cannot act as a harness home.
+// os.Stat errors that are not IsNotExist are surfaced as the underlying
+// errno so a permission error does not read as an absent directory.
+func describeMissingDir(path string) string {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.IsDir():
+		return ""
+	case os.IsNotExist(err):
+		return "absent"
+	case err != nil:
+		return "stat: " + err.Error()
+	default:
+		return "not a directory"
+	}
 }
 
 func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, skipped []skippedHarness, err error) {
@@ -718,26 +738,28 @@ func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, skip
 	case "cursor":
 		return false, false, true, nil, nil
 	case "all":
-		isDir := func(path string) bool {
-			info, err := os.Stat(path)
-			return err == nil && info.IsDir()
-		}
 		if home, e := os.UserHomeDir(); e == nil {
 			dir := filepath.Dir(claude.SettingsPath(home))
-			if claudeOn = isDir(dir); !claudeOn {
-				skipped = append(skipped, skippedHarness{Name: "claude", Dir: dir})
+			if reason := describeMissingDir(dir); reason == "" {
+				claudeOn = true
+			} else {
+				skipped = append(skipped, skippedHarness{Name: "claude", Dir: dir, Reason: reason})
 			}
 		}
 		if path, e := codexHooksPath(); e == nil {
 			dir := filepath.Dir(path)
-			if codexOn = isDir(dir); !codexOn {
-				skipped = append(skipped, skippedHarness{Name: "codex", Dir: dir})
+			if reason := describeMissingDir(dir); reason == "" {
+				codexOn = true
+			} else {
+				skipped = append(skipped, skippedHarness{Name: "codex", Dir: dir, Reason: reason})
 			}
 		}
 		if path, e := cursorHooksPath(); e == nil {
 			dir := filepath.Dir(path)
-			if cursorOn = isDir(dir); !cursorOn {
-				skipped = append(skipped, skippedHarness{Name: "cursor", Dir: dir})
+			if reason := describeMissingDir(dir); reason == "" {
+				cursorOn = true
+			} else {
+				skipped = append(skipped, skippedHarness{Name: "cursor", Dir: dir, Reason: reason})
 			}
 		}
 		return claudeOn, codexOn, cursorOn, skipped, nil
@@ -745,12 +767,11 @@ func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, skip
 	return false, false, false, nil, UsageError("--harness must be claude, codex, cursor or all")
 }
 
-// reportSkippedHarnesses prints one stdout line per skipped harness so --harness
-// all never reads as an all-disabled session when the machine only has some
-// harness homes present. Order matches the fixed selector order.
+// reportSkippedHarnesses prints one stdout line per skipped harness in the
+// fixed selector order.
 func reportSkippedHarnesses(skipped []skippedHarness, verb string) error {
 	for _, s := range skipped {
-		if err := writeStdout("%s-dialog-hook: skipped harness %s (directory %s absent)\n", verb, s.Name, s.Dir); err != nil {
+		if err := writeStdout("%s-dialog-hook: skipped harness %s (directory %s %s)\n", verb, s.Name, s.Dir, s.Reason); err != nil {
 			return err
 		}
 	}

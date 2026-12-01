@@ -989,3 +989,169 @@ func TestWakeDialogEntryInstallRemovesStaleTempDir(t *testing.T) {
 		t.Fatalf("entry not installed: %v", err)
 	}
 }
+
+// Regression for agent-message-queue-aq6w: --harness all silently skipped
+// every harness whose configuration directory was missing, so a setup with
+// only some harness homes present read as if all hooks were installed.
+// Asserts one skip notice per absent harness in fixed claude/codex/cursor
+// order plus the actual condition describing why the directory was not
+// selected.
+func TestWakeInstallDialogHookAllNamesEachSkippedHarness(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	absentCodex := filepath.Join(home, "not-a-codex-dir")
+	t.Setenv("CODEX_HOME", absentCodex)
+
+	out, err := captureStdout(t, func() error {
+		return runWakeInstallDialogHook([]string{"--harness", "all"})
+	})
+	if err != nil {
+		t.Fatalf("install-dialog-hook --harness all: %v", err)
+	}
+	for _, want := range []struct{ harness, dir string }{
+		{"claude", filepath.Join(home, ".claude")},
+		{"codex", absentCodex},
+		{"cursor", filepath.Join(home, ".cursor")},
+	} {
+		if !strings.Contains(out, want.harness) {
+			t.Errorf("stdout missing skip notice for %s: %q", want.harness, out)
+		}
+		if !strings.Contains(out, want.dir) {
+			t.Errorf("stdout missing skip directory %s: %q", want.dir, out)
+		}
+		if !strings.Contains(out, "absent") {
+			t.Errorf("stdout missing classification (absent) in %q", out)
+		}
+	}
+	claudePos := strings.Index(out, "claude")
+	codexPos := strings.Index(out, "codex")
+	cursorPos := strings.Index(out, "cursor")
+	if claudePos < 0 || codexPos < 0 || cursorPos < 0 {
+		t.Fatalf("missing one or more skip notices in %q", out)
+	}
+	if claudePos >= codexPos || codexPos >= cursorPos {
+		t.Errorf("skip notices out of order: claude=%d codex=%d cursor=%d in %q", claudePos, codexPos, cursorPos, out)
+	}
+}
+
+// Regression for agent-message-queue-aq6w: an existing regular file at the
+// directory path is observable contradictory evidence, not an absent
+// directory; the skip notice must say so.
+func TestWakeInstallDialogHookAllReportsNonDirectoryAsNonDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// Turn ~/.claude into a regular file, not a directory.
+	if err := os.WriteFile(filepath.Join(home, ".claude"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(home, "no-codex"))
+
+	out, err := captureStdout(t, func() error {
+		return runWakeInstallDialogHook([]string{"--harness", "all"})
+	})
+	if err != nil {
+		t.Fatalf("install-dialog-hook --harness all on regular-file home: %v", err)
+	}
+	if !strings.Contains(out, "claude") || !strings.Contains(out, "not a directory") {
+		t.Errorf("claude skip must report not-a-directory, got %q", out)
+	}
+	if !strings.Contains(out, "codex") || !strings.Contains(out, "absent") {
+		t.Errorf("codex skip must still report absent, got %q", out)
+	}
+}
+
+// Regression for agent-message-queue-aq6w: a mixed-home machine has some
+// harness directories present, so the selector picks one and announces the
+// remaining skips in order. Covers the row where claude is installed but
+// codex and cursor have no home.
+func TestWakeInstallDialogHookAllMixedHomeInstallsOneSkipsTwo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", filepath.Join(home, "no-codex"))
+	fakeClaudeOnPath(t, "2.1.310")
+	// Create only the claude home; the selector should pick it and announce
+	// codex/cursor as absent.
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := captureStdout(t, func() error {
+		return runWakeInstallDialogHook([]string{"--harness", "all"})
+	})
+	if err != nil {
+		t.Fatalf("install-dialog-hook --harness all on mixed home: %v", err)
+	}
+	// Claude was selected, not skipped; only codex and cursor should name
+	// themselves as skipped.
+	if strings.Contains(out, "skipped harness claude") {
+		t.Errorf("claude must not appear as skipped when its home exists: %q", out)
+	}
+	if !strings.Contains(out, "dialog hook installed") {
+		t.Errorf("claude install line missing from %q", out)
+	}
+	codexPos := strings.Index(out, "skipped harness codex")
+	cursorPos := strings.Index(out, "skipped harness cursor")
+	if codexPos < 0 || cursorPos < 0 {
+		t.Fatalf("codex and cursor must both be skipped, got %q", out)
+	}
+	if codexPos >= cursorPos {
+		t.Errorf("codex must precede cursor in the skip notice, got %q", out)
+	}
+}
+
+// Regression for agent-message-queue-aq6w: a named-harness selector is
+// unchanged. Even when the named directory does not exist, codex install
+// creates it via InstallCommandHooksAt, so there is no skip notice and the
+// hook install lands in the new directory.
+func TestWakeInstallDialogHookNamedHarnessInstallsIntoAbsentDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	absent := filepath.Join(home, "no-codex")
+	t.Setenv("CODEX_HOME", absent)
+
+	out, err := captureStdout(t, func() error {
+		return runWakeInstallDialogHook([]string{"--harness", "codex"})
+	})
+	if err != nil {
+		t.Fatalf("install-dialog-hook --harness codex with absent home: %v", err)
+	}
+	if strings.Contains(out, "skipped harness") {
+		t.Errorf("single-named selector must not print skip notices, got %q", out)
+	}
+	if !strings.Contains(out, "dialog hook installed") {
+		t.Errorf("codex named install must still succeed, got %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(absent, "hooks.json")); err != nil {
+		t.Fatalf("named harness install must create %s/hooks.json: %v", absent, err)
+	}
+}
+
+// Regression for agent-message-queue-aq6w: --harness all on uninstall uses
+// the same selector and must name absent directories in the same fixed
+// order. Exit 0 unchanged.
+func TestWakeUninstallDialogHookAllNamesEachSkippedHarness(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", filepath.Join(home, "no-codex"))
+
+	out, err := captureStdout(t, func() error {
+		return runWakeUninstallDialogHook([]string{"--harness", "all"})
+	})
+	if err != nil {
+		t.Fatalf("uninstall-dialog-hook --harness all: %v", err)
+	}
+	if !strings.Contains(out, "claude") || !strings.Contains(out, ".claude") || !strings.Contains(out, "absent") {
+		t.Errorf("claude skip missing in %q", out)
+	}
+	if !strings.Contains(out, "codex") || !strings.Contains(out, "no-codex") {
+		t.Errorf("codex skip missing in %q", out)
+	}
+	if !strings.Contains(out, "cursor") || !strings.Contains(out, ".cursor") {
+		t.Errorf("cursor skip missing in %q", out)
+	}
+}
