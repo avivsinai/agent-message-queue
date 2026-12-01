@@ -419,6 +419,20 @@ func TestWriteSwarmBridgeJSONStart(t *testing.T) {
 			t.Errorf("start[%q] = %v, want %v", key, got[key], want)
 		}
 	}
+	// lafd: automatic polling fallback omitted the interval from startup JSON.
+	fallback := cfg
+	fallback.UsePoll = false // The absent team directory forces BridgeMode to polling.
+	out, err = captureStdout(t, func() error { return writeSwarmBridgeStart(fallback, true) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["mode"] != "polling" || got["poll_interval"] != "3s" {
+		t.Fatalf("automatic polling startup = %#v, want mode=polling and poll_interval=3s", got)
+	}
 	out, err = captureStdout(t, func() error { return writeSwarmBridgeStart(cfg, false) })
 	want := "Starting swarm bridge for team \"json-bridge-team\" (agent=codex, id=ext_json)\nAMQ root: /bridge/root\nMode: polling\nPoll interval: 3s\nPress Ctrl+C to stop.\n"
 	if err != nil || out != want {

@@ -655,7 +655,7 @@ func writeSwarmBridgeStart(cfg swarm.BridgeConfig, asJSON bool) error {
 			"agent": cfg.AgentHandle, "agent_id": cfg.AgentID,
 			"root": cfg.AMQRoot, "mode": mode,
 		}
-		if cfg.UsePoll {
+		if mode == "polling" {
 			line["poll_interval"] = cfg.PollInterval.String()
 		}
 		data, err := json.Marshal(line)
@@ -673,7 +673,7 @@ func writeSwarmBridgeStart(cfg swarm.BridgeConfig, asJSON bool) error {
 	if err := writeStdout("Mode: %s\n", mode); err != nil {
 		return err
 	}
-	if cfg.UsePoll {
+	if mode == "polling" {
 		if err := writeStdout("Poll interval: %s\n", cfg.PollInterval); err != nil {
 			return err
 		}
