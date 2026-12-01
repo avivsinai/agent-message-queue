@@ -1917,7 +1917,6 @@ type wakeStart struct {
 	repairFloorAuthority wakeRepairFloorAuthority
 
 	controlStop                   <-chan struct{}
-	ownerExited                   <-chan struct{}
 	currentWake                   wakeLockInspection
 	startupSettings               wakeSettingsStartup
 	machineSettingsPath           string
@@ -2270,11 +2269,6 @@ func runWakeWithLoop(args []string, loop wakeLoopFunc) (returnErr error) {
 		defer func() { _ = s.terminalAuthority.Close() }()
 	}
 	cfg := s.newLoopConfig()
-	cfg.ownerClosed = func() error {
-		closeErr := s.ownerObservation.Close()
-		cfg.ownerObservationFailed = s.ownerObservation.monitor.failureText()
-		return closeErr
-	}
 	// Adopt any possibly submitted files before a restart can ring existing mail.
 	if _, err := os.Lstat(filepath.Join(fsq.AgentBase(cfg.root, cfg.me), heldHookFile)); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
@@ -2731,9 +2725,8 @@ func (s *wakeStart) reuseExistingWake(
 
 func (s *wakeStart) inspectAcquiredWake() error {
 	s.controlStop = s.privateStop
-	s.ownerExited = s.ownerObservation.Done()
 	if s.requestedOwner != nil {
-		s.controlStop = mergeWakeStopChannels(s.controlStop, s.ownerExited)
+		s.controlStop = mergeWakeStopChannels(s.controlStop, s.ownerObservation.Done())
 	}
 	return s.activeAgentDir.withFD(func(dirfd int) error {
 		s.currentWake = inspectWakeLockAt(dirfd, s.activeAgentDir, s.root, s.me)
@@ -2911,9 +2904,31 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		debug:               *s.flags.debug,
 		interruptKey:        s.interruptKey,
 		controlStop:         s.controlStop,
-		ownerExited:         s.ownerExited,
-		healthRequests:      s.healthRequests,
-		restartSignals:      s.restartSignals,
+		controlStopReason: func() string {
+			var reasons []string
+			select {
+			case <-s.privateStop:
+				reasons = append(reasons, "stop requested")
+			default:
+			}
+			if s.requestedOwner != nil {
+				select {
+				case <-s.ownerObservation.Done():
+					if err := s.ownerObservation.Err(); err != nil {
+						reasons = append(reasons, "owner observation failed: "+err.Error())
+					} else {
+						reasons = append(reasons, "harness exited")
+					}
+				default:
+				}
+			}
+			if len(reasons) == 0 {
+				return "stop requested"
+			}
+			return strings.Join(reasons, "; ")
+		},
+		healthRequests: s.healthRequests,
+		restartSignals: s.restartSignals,
 		inspectTerminalGeneration: func() wakeLockInspection {
 			return inspectWakeTerminalGeneration(root, me)
 		},
@@ -3578,16 +3593,18 @@ func parseInterruptKey(raw string) (string, error) {
 }
 
 var waitWakeRetry = func(
-	controlStop <-chan struct{},
+	cfg *wakeConfig,
 	signals <-chan os.Signal,
 	delay time.Duration,
 ) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
-	case <-controlStop:
+	case <-cfg.controlStop:
+		logWakeEnded(cfg, cfg.stopReason())
 		return false
-	case <-signals:
+	case sig := <-signals:
+		logWakeEnded(cfg, wakeSignalEndReason(sig))
 		return false
 	case <-timer.C:
 		return true

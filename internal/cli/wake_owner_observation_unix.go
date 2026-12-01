@@ -44,20 +44,6 @@ func (monitor *wakeOwnerObservationMonitor) Done() <-chan struct{} {
 	return monitor.done
 }
 
-func (monitor *wakeOwnerObservationMonitor) failureText() string {
-	if monitor == nil {
-		return ""
-	}
-	select {
-	case <-monitor.joined:
-		if monitor.monitorErr != nil {
-			return monitor.monitorErr.Error()
-		}
-	default:
-	}
-	return ""
-}
-
 func (monitor *wakeOwnerObservationMonitor) Close() error {
 	if monitor == nil {
 		return nil
@@ -96,6 +82,14 @@ func (observation *wakeOwnerObservation) Done() <-chan struct{} {
 		return observation.monitor.Done()
 	}
 	return observation.done
+}
+
+func (observation *wakeOwnerObservation) Err() error {
+	// Valid only after Done closes: finish sets monitorErr before done closes.
+	if observation == nil || observation.monitor == nil {
+		return nil
+	}
+	return observation.monitor.monitorErr
 }
 
 func (observation *wakeOwnerObservation) Close() error {

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -20,33 +19,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/wakecmd"
 )
-
-// wakeExitReason retains the first fact the wake loop knows about its end.
-// The signal observer and the return path can both inspect it.
-type wakeExitReason struct {
-	mu     sync.Mutex
-	reason string
-}
-
-func (reason *wakeExitReason) record(text string) {
-	reason.mu.Lock()
-	if reason.reason == "" {
-		reason.reason = text
-	}
-	reason.mu.Unlock()
-}
-
-func (reason *wakeExitReason) reset(text string) {
-	reason.mu.Lock()
-	reason.reason = text
-	reason.mu.Unlock()
-}
-
-func (reason *wakeExitReason) text() string {
-	reason.mu.Lock()
-	defer reason.mu.Unlock()
-	return reason.reason
-}
 
 type wakeConfig struct {
 	me            string
@@ -71,12 +43,9 @@ type wakeConfig struct {
 	legacyTIOCSTIDemoted      bool
 	debug                     bool
 	interruptKey              string
+	controlStopReason         func() string
 	lastInterrupt             time.Time
 	controlStop               <-chan struct{}
-	ownerExited               <-chan struct{}
-	ownerObservationFailed    string
-	ownerClosed               func() error // close retained observation before its terminal reason is classified
-	testSignalReturnErr       error        // test-only: force an error from the signal return boundary
 	healthRequests            <-chan wakeHealthRequest
 	restartSignals            chan os.Signal
 	beforeTerminalWrite       func() error
@@ -1791,6 +1760,13 @@ func retryPendingWakeDoorbellStatus(cfg *wakeConfig) error {
 	cfg.reportedDoorbellStatus = pending
 	cfg.pendingDoorbellStatus = nil
 	return nil
+}
+
+func (cfg *wakeConfig) stopReason() string {
+	if cfg.controlStopReason == nil {
+		return "stop requested"
+	}
+	return cfg.controlStopReason()
 }
 
 func (cfg *wakeConfig) wakeDoorbellNow() time.Time {
