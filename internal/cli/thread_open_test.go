@@ -652,6 +652,7 @@ func writeThreadOpenMessages(t *testing.T, base string, messages []threadOpenMes
 		ids[m.name] = newID(times[i])
 	}
 	sessions := []string{}
+	madeDirectory := map[string]bool{}
 	for i, m := range messages {
 		from, fromSession, _ := strings.Cut(m.from, "@")
 		var to []string
@@ -684,26 +685,41 @@ func writeThreadOpenMessages(t *testing.T, base string, messages []threadOpenMes
 		if err != nil {
 			t.Fatal(err)
 		}
-		fromRoot := filepath.Join(base, fromSession)
-		if err := fsq.EnsureAgentDirs(fromRoot, from); err != nil {
-			t.Fatal(err)
+		type copyTarget struct{ root, agent, dir string }
+		copies := []copyTarget{{root: filepath.Join(base, fromSession), agent: from, dir: fsq.AgentOutboxSent(filepath.Join(base, fromSession), from)}}
+		for _, recipient := range strings.Split(m.to, ",") {
+			if m.noInbox {
+				break
+			}
+			handle, toSession, _ := strings.Cut(recipient, "@")
+			copies = append(copies, copyTarget{root: filepath.Join(base, toSession), agent: handle, dir: fsq.AgentInboxNew(filepath.Join(base, toSession), handle)})
 		}
-		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(fromRoot, from), id+".md"), data, 0o600); err != nil {
-			t.Fatal(err)
+		// A shared message may be marked read after writing, so each real
+		// recipient inbox needs the preexisting cur peer too, not only new.
+		directories := []string{copies[0].dir}
+		for _, c := range copies[1:] {
+			directories = append(directories, c.dir, fsq.AgentInboxCur(c.root, c.agent))
+		}
+		// Ensure each mailbox directory once even when many messages share it.
+		for _, dir := range directories {
+			if !madeDirectory[dir] {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				madeDirectory[dir] = true
+			}
+		}
+		for _, c := range copies {
+			if err := os.WriteFile(filepath.Join(c.dir, id+".md"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		sessions = append(sessions, fromSession)
 		for _, recipient := range strings.Split(m.to, ",") {
 			if m.noInbox {
 				break
 			}
-			handle, toSession, _ := strings.Cut(recipient, "@")
-			toRoot := filepath.Join(base, toSession)
-			if err := fsq.EnsureAgentDirs(toRoot, handle); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(toRoot, handle), id+".md"), data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			_, toSession, _ := strings.Cut(recipient, "@")
 			sessions = append(sessions, toSession)
 		}
 	}

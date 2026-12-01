@@ -343,10 +343,13 @@ func TestWakeDialogHoldByMarkerAge(t *testing.T) {
 				}
 			}
 			if tt.claudeHook {
-				home := t.TempDir()
+				home := filepath.Join(t.TempDir(), "home")
+				if err := os.Mkdir(home, 0o700); err != nil {
+					t.Fatal(err)
+				}
 				t.Setenv("HOME", home)
 				t.Setenv("CLAUDE_CONFIG_DIR", "")
-				bin := filepath.Join(t.TempDir(), "amq")
+				bin := filepath.Join(home, "amq")
 				if err := os.WriteFile(bin, nil, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -361,7 +364,10 @@ func TestWakeDialogHoldByMarkerAge(t *testing.T) {
 			t.Cleanup(func() { _ = agentDir.Close() })
 			h.cfg.dialogSource = wakeDialogSourceInDir(agentDir, "")
 			opened := h.now.Add(-tt.age)
-			paths := t.TempDir()
+			paths := filepath.Join(t.TempDir(), "transcripts")
+			if err := os.Mkdir(paths, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			// The session s1 and its subagent a1, as Claude Code lays them out.
 			transcript := filepath.Join(paths, "s1.jsonl")
 			agentPath := tt.agentPath

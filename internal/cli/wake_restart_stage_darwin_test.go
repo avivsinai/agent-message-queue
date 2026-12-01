@@ -19,11 +19,18 @@ func newDarwinWakeRestartStageRecordForTest(t *testing.T) wakeRestartRecord {
 }
 
 func newDarwinWakeRestartStageRecordForRootTest(t *testing.T, root, agent string) wakeRestartRecord {
+	return newDarwinWakeRestartStageRecordAtRootTest(t, root, agent, t.TempDir())
+}
+
+func newDarwinWakeRestartStageRecordAtRootTest(t *testing.T, root, agent, imageDir string) wakeRestartRecord {
 	t.Helper()
 	if os.Getenv("AMQ_TEST_DARWIN_WAKE_STAGE_STATE") == "" {
-		setDarwinWakeRestartStateHomeForTest(t, t.TempDir())
+		setDarwinWakeRestartStateHomeForTest(t, filepath.Join(t.TempDir(), "state"))
+		if err := os.Mkdir(filepath.Join(os.Getenv("AMQ_TEST_DARWIN_WAKE_STAGE_STATE")), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	path := filepath.Join(t.TempDir(), "amq")
+	path := filepath.Join(imageDir, "amq")
 	copyTestAMQ(t, path)
 	candidate, err := captureWakeImageEvidence(path, "stage-reclaim-test")
 	if err != nil {
@@ -52,35 +59,43 @@ func setDarwinWakeRestartStateHomeForTest(t *testing.T, stateHome string) {
 }
 
 type consecutiveDarwinWakeRestartFixture struct {
-	root             string
-	agent            string
-	agentDir         *wakeAgentDir
-	record           wakeRestartRecord
-	previousEvidence wakeImageEvidenceV1
-	currentEvidence  wakeImageEvidenceV1
-	lockPath         string
-	stale            wakeLockInspection
+	root            string
+	agent           string
+	agentDir        *wakeAgentDir
+	record          wakeRestartRecord
+	currentEvidence wakeImageEvidenceV1
+	lockPath        string
+	stale           wakeLockInspection
 }
 
 func newConsecutiveDarwinWakeRestartFixture(t *testing.T) consecutiveDarwinWakeRestartFixture {
+	return newDarwinWakeRestartFixtureWithHistory(t, true)
+}
+
+func newDarwinWakeRestartFixtureWithHistory(t *testing.T, withPrevious bool) consecutiveDarwinWakeRestartFixture {
 	t.Helper()
 	root := canonicalWakeRoot(t.TempDir())
 	const agent = "codex"
-	previousRecord := newDarwinWakeRestartStageRecordForRootTest(t, root, agent)
-	previousBound, err := bindWakeRestartCandidateAtPlatform(
-		previousRecord.Candidate,
-		previousRecord.StagePath,
-	)
-	if err != nil {
-		t.Fatal(err)
+	var previousEvidence *wakeImageEvidenceV1
+	if withPrevious {
+		previousRecord := newDarwinWakeRestartStageRecordForRootTest(t, root, agent)
+		previousBound, err := bindWakeRestartCandidateAtPlatform(
+			previousRecord.Candidate,
+			previousRecord.StagePath,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence := previousBound.evidence
+		previousEvidence = &evidence
+		if err := previousBound.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		previousBound.file = nil
 	}
-	previousEvidence := previousBound.evidence
-	if err := previousBound.file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	previousBound.file = nil
 
-	currentRecord := newDarwinWakeRestartStageRecordForRootTest(t, root, agent)
+	currentRecord := newDarwinWakeRestartStageRecordAtRootTest(t, root, agent, root)
+	var err error
 	currentRecord.RequestID = "fedcba9876543210fedcba9876543210"
 	currentRecord.StagePath, err = planWakeRestartStageForRecordPlatform(currentRecord)
 	if err != nil {
@@ -112,7 +127,9 @@ func newConsecutiveDarwinWakeRestartFixture(t *testing.T) consecutiveDarwinWakeR
 	record.SuccessorGeneration = "fedcba9876543210fedcba9876543210"
 	record.Owner = validWakeResumeOwnerForTest()
 	record.BoundImage = &currentEvidence
-	record.PreviousBoundImage = &previousEvidence
+	if previousEvidence != nil {
+		record.PreviousBoundImage = previousEvidence
+	}
 	agentDir, err := openWakeAgentDir(root, agent)
 	if err != nil {
 		t.Fatal(err)
@@ -141,14 +158,13 @@ func newConsecutiveDarwinWakeRestartFixture(t *testing.T) consecutiveDarwinWakeR
 		t.Fatalf("wake status = %s, want stale", stale.Status)
 	}
 	return consecutiveDarwinWakeRestartFixture{
-		root:             root,
-		agent:            agent,
-		agentDir:         agentDir,
-		record:           record,
-		previousEvidence: previousEvidence,
-		currentEvidence:  currentEvidence,
-		lockPath:         lockPath,
-		stale:            stale,
+		root:            root,
+		agent:           agent,
+		agentDir:        agentDir,
+		record:          record,
+		currentEvidence: currentEvidence,
+		lockPath:        lockPath,
+		stale:           stale,
 	}
 }
 
