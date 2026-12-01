@@ -694,13 +694,19 @@ func writeThreadOpenMessages(t *testing.T, base string, messages []threadOpenMes
 			handle, toSession, _ := strings.Cut(recipient, "@")
 			copies = append(copies, copyTarget{root: filepath.Join(base, toSession), agent: handle, dir: fsq.AgentInboxNew(filepath.Join(base, toSession), handle)})
 		}
+		// A shared message may be marked read after writing, so each real
+		// recipient inbox needs the preexisting cur peer too, not only new.
+		directories := []string{copies[0].dir}
+		for _, c := range copies[1:] {
+			directories = append(directories, c.dir, fsq.AgentInboxCur(c.root, c.agent))
+		}
 		// Ensure each mailbox directory once even when many messages share it.
-		for _, c := range copies {
-			if !madeDirectory[c.dir] {
-				if err := os.MkdirAll(c.dir, 0o700); err != nil {
+		for _, dir := range directories {
+			if !madeDirectory[dir] {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				madeDirectory[c.dir] = true
+				madeDirectory[dir] = true
 			}
 		}
 		for _, c := range copies {
