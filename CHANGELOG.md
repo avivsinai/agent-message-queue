@@ -8,6 +8,16 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.194.0](https://github.com/avivsinai/agent-message-queue/compare/v0.193.0...v0.194.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **cli:** keep configured queue root in status displays ([a84bd8c](https://github.com/avivsinai/agent-message-queue/commit/a84bd8cf0642cd4ba461a7fa12b0fc53ad502054))
+* **launch:** fence renamed tmux sessions by generation ([10ac609](https://github.com/avivsinai/agent-message-queue/commit/10ac6095bb004526972dfe940bc92d892050b4e6))
+* **launch:** let ACP own its conversation record ([67b1ca6](https://github.com/avivsinai/agent-message-queue/commit/67b1ca6a26e8af02d6749cf88421cc0e31be3ea5))
+* **wake:** log why a wake ends ([332e717](https://github.com/avivsinai/agent-message-queue/commit/332e717b76560c2094edb0ec23e027a461dd26e4))
+
 ## [0.193.0](https://github.com/avivsinai/agent-message-queue/compare/v0.192.0...v0.193.0) (2026-12-01)
 
 
