@@ -74,12 +74,13 @@ func (adapter *GrokAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
-	argv = append(argv, "--session-id", request.LaunchNonce)
+	id := mintSessionID(GrokProvider, request.LaunchNonce, request.Handle)
+	argv = append(argv, "--session-id", id)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
-		LaunchNonce: request.LaunchNonce, ConversationID: request.LaunchNonce,
-		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgLaunchNonce}},
+		LaunchNonce: request.LaunchNonce, ConversationID: id,
+		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 	}
 	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
 		return AgentPlan{}, err

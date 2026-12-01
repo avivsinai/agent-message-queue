@@ -185,7 +185,7 @@ For Cursor, setup uses the `agent` command when it is on `PATH`; otherwise it
 falls back to the legacy `cursor-agent` command and the preview says so.
 
 Grok Build is supported by the managed launch adapter. It mints an exact
-`--session-id` from the AMQ launch nonce and resumes only with the stored
+`--session-id` from the AMQ launch nonce and seat handle, and resumes only with the stored
 `--resume <UUID>`; `--continue`, `--always-approve`, and `--yolo` are rejected
 from committed launch arguments. Grok tool policy uses its canonical
 `--tools` and `--disallowed-tools` flags; do not translate those values through
