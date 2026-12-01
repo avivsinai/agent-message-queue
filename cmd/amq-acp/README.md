@@ -64,10 +64,11 @@ server process's environment. Configuration is fail-closed: a missing or
 relative root, an unauthenticated pin, or a root that contradicts its
 session pin refuses with exit code 5 before a message is written.
 
-`~/.amq/acp.settings` overrides the three durations at the next prompt.
-Keys match the `AMQ_ACP_*` names above and hold positive Go durations.
-Invalid JSON, unknown keys or non-positive durations keep the last good
-values. A startup value remains until the next prompt.
+`~/.amq/acp.settings` overrides the durations at the next prompt. Its
+JSON keys are `turn_timeout`, `poll_interval` and `heartbeat_interval`;
+values are positive Go durations. Invalid JSON, unknown keys or
+non-positive durations keep the last good values. A startup value remains
+until the next prompt.
 
 ```sh
 # Replace the placeholder root with the absolute queue root on this machine.
@@ -80,10 +81,12 @@ use the `amq-acp_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset; see
 
 ## Remote mode
 
-Set `AMQ_ACP_REMOTE_TARGET` to `amq-remote:<target>`. A remote session
-shares the target's native session; the owner confirms the share with a
-passkey or an allowlist. A `session/prompt` posts into that session. The
-endpoint's session id must match `AMQ_ACP_REMOTE_NATIVE_SESSION`.
+Set `AMQ_ACP_REMOTE_TARGET` to the bare target name. The advertised
+model and the value `session/set_model` accepts are `amq-remote:<target>`;
+the bridge supplies that prefix. A remote session shares the target's
+native session; the owner confirms the share with a passkey or an
+allowlist. A `session/prompt` posts into that session. The endpoint's
+session id must match `AMQ_ACP_REMOTE_NATIVE_SESSION`.
 
 A `session/cancel` attempts to cancel the remote prompt. A prompt records
 its delivery but not that the remote agent has acted.
@@ -91,18 +94,22 @@ its delivery but not that the remote agent has acted.
 ## Host mode
 
 `amq-acp host` runs an ACP agent as the mailbox participant whose handle
-is `AM_ME`. Each inbox message is one ACP turn; the answer becomes a reply
-on the same thread.
+is `AM_ME`. Only a `question`, `review_request`, `todo`, `brainstorm`, or
+message with no kind runs a turn. The host consumes other messages without
+running one; for example, a `status` runs no turn. It answers each turn on
+the original message's thread.
 
 ```sh
 AM_ROOT=/absolute/path/to/.agent-mail/collab AM_ME=assistant \
   amq-acp host -- my-agent-command
 ```
 
-The `AM_ME` mailbox is used only for those turns. A steering message can post
-mid-turn with the `buzz-steer` label. Host mode inherits the queue root's
-access control: any writer on it can post to the mailbox. The agent
-executed by `--` is not an access boundary.
+The host runs one mailbox turn at a time. A steering message can arrive
+while a turn is open with the `buzz-steer` label; it becomes the next
+prompt after that turn ends. Host mode inherits the queue root's access
+control: any writer on it can post to the mailbox. The agent executed by
+`--` is not an access boundary.
 
-Each prompt runs in `{cwd}/agents/{handle}` by default. `--cwd` overrides
-the root. `--check` verifies that the process can start, without a turn.
+The agent starts in the launch directory by default. `--cwd` selects its
+working directory. `--check` verifies that the process can start,
+without a turn.
