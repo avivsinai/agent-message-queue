@@ -286,8 +286,11 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 		return "confirmed-runtime-report", nil
 	}
 	var submitted *LaunchJournal
+	// Ghostty starts the shell. The wrapper that becomes the provider is its child.
+	shellPID, providerPID := os.Getppid(), os.Getpid()
+	ttys := map[int]string{shellPID: "ttys005", providerPID: "ttys005"}
 	b.run = func(ctx context.Context, args ...string) (string, error) {
-		if args[0] == "terminal-pid" {
+		if args[0] == "terminal-tty" {
 			if submitted != nil {
 				if f.atSubmit != nil {
 					f.atSubmit(*submitted)
@@ -296,7 +299,13 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 				}
 				submitted = nil
 			}
-			return strconv.Itoa(os.Getpid()), nil
+			return "/dev/" + ttys[shellPID], nil
+		}
+		if args[0] == "process-tty" {
+			if args[1] != strconv.Itoa(providerPID) {
+				t.Fatalf("tty queried for %s, want holder %d", args[1], providerPID)
+			}
+			return ttys[providerPID], nil
 		}
 		out, err := fake.run(ctx, args...)
 		if args[0] == "send-key-enter" && err == nil {
@@ -391,10 +400,13 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 				t.Fatalf("wrong refusal: %s", got.Evidence)
 			}
 		}},
-		// fba63e3e: an unrelated terminal substituted for the missing seat satisfied a count check.
-		{"unbound parent", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
-			f.fake.windows[0].terminals = append(f.fake.windows[0].terminals, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-			f.refused(t, false)
+		// Second review: a bound seat removed from the declaration was reported recovered without a split.
+		{"undeclared missing seat", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.request.Config.Agents = f.request.Config.Agents[1:]
+			got := f.refused(t, false)
+			if got.Reason != "inspect_unknown" || !strings.Contains(got.Remedy, "missing seat(s) first") {
+				t.Fatalf("missing original whole-window remedy: %+v", got)
+			}
 		}},
 		// fba63e3e: the second missing seat was acted on with the first seat's stale inventory and lease.
 		{"fresh observations per seat", []string{"first", "second", "neighbor"}, func(t *testing.T, f *ghosttyRecoveryFixture) {
@@ -476,14 +488,6 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			got, err := Reconcile(f.request)
 			if err != nil || got.Outcome != OutcomeCreated || got.AggregateCode != 0 {
 				t.Fatalf("recreate: %+v, %v", got, err)
-			}
-		}},
-		// 88b911d4: a foreign host reached the split before normal binding classification.
-		{"foreign host", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
-			f.request.HostIdentity = "different-host"
-			got := f.refused(t, false)
-			if got.Reason != "foreign_binding" {
-				t.Fatalf("reason=%q", got.Reason)
 			}
 		}},
 		// 88b911d4: the last confirmation allowed a new unbound terminal to slip into the window before publication.

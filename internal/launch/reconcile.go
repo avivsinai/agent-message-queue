@@ -196,7 +196,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	var planned []plannedAgent
 	if hasJournal {
 		if journal.GhosttySeat != nil {
-			return settleGhosttyIntent(request, journal, result)
+			return settleGhosttyIntent(request, journal, result), nil
 		}
 		if err := journal.ValidateRequest(request); err != nil {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
@@ -305,15 +305,6 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		return result, err
 	}
 
-	if !hasJournal {
-		if current, exists, err := loadOptionalJournal(request.Root); err != nil || exists {
-			if current.GhosttySeat != nil {
-				result.Remedy = current.ghosttyRecoveryRemedy()
-			}
-			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_changed"
-			return result, nil
-		}
-	}
 	binding, hasBinding, err := loadOptionalBinding(request.Root)
 	if err != nil {
 		markPlannedAgents(&result, planned, 6, "binding_unreadable")
@@ -917,7 +908,7 @@ func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []pl
 		created := errors.Is(priorErr, os.ErrNotExist)
 		ticket, err := plannedExecutionTicket(request, agent, amqPath, backend, profile)
 		if err != nil {
-			return errors.Join(fmt.Errorf("build execution ticket for %s: %w", agent.plan.Handle, err), removeExecutionTickets(request.Root, lease, written))
+			return errors.Join(err, removeExecutionTickets(request.Root, lease, written))
 		}
 		ticket.RecoveryAttempt = attempt
 		if err := WriteExecutionTicket(request.Root, lease, ticket); err != nil {
@@ -936,7 +927,7 @@ func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []pl
 func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPath, backend, profile string) (ExecutionTicket, error) {
 	provider, err := providerExecutable(agent.plan)
 	if err != nil {
-		return ExecutionTicket{}, err
+		return ExecutionTicket{}, fmt.Errorf("resolve provider executable for %s: %w", agent.plan.Handle, err)
 	}
 	ticketRequest := ExecutionTicketRequest{
 		Handle: agent.plan.Handle, LaunchNonce: agent.plan.LaunchNonce,
@@ -954,14 +945,14 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 	}
 	ticket, err := NewExecutionTicket(ticketRequest)
 	if err != nil {
-		return ExecutionTicket{}, err
+		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: %w", agent.plan.Handle, err)
 	}
 	if request.Config.RecoverExitedSeats && ticket.Backend == LauncherGhostty {
 		ticket.GhosttySeat = &ghosttyExecution{Layout: ticket.LaunchNonce}
 	}
 	ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
 	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
-		return ExecutionTicket{}, errors.New("authorized amq executable identity changed")
+		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle)
 	}
 	return ticket, nil
 }
@@ -1447,6 +1438,20 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		}
 		return selected, backend, detect, true, nil
 	}
+	// A seat transaction can install its intent between planning and lease acquisition.
+	// Preserve that intent even if the window disappeared during the handoff.
+	if binding.Backend == LauncherGhostty {
+		journal, exists, err := loadOptionalJournal(request.Root)
+		if err != nil || exists && journal.GhosttySeat != nil {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_changed"
+			if err != nil {
+				result.Evidence = err.Error()
+			} else {
+				result.Remedy = journal.ghosttyRecoveryRemedy()
+			}
+			return selected, backend, detect, false, nil
+		}
+	}
 	inspection, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})
 	if err != nil {
 		return selected, backend, detect, false, err
@@ -1458,8 +1463,13 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)
 		}
+		if request.Config.RecoverExitedSeats && binding.Backend == LauncherGhostty && len(inspection.ghosttyUnbound) > 0 {
+			window, _, _ := parseGhosttyWindowResource(binding)
+			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
+		}
 		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats &&
-			!request.Rebind && request.HeldLease == nil && selected == binding.Backend && binding.Profile == detect.Profile.Identity() && len(inspection.MissingSeats) > 0 {
+			!request.Rebind && request.HeldLease == nil && selected == binding.Backend && binding.Profile == detect.Profile.Identity() && len(inspection.MissingSeats) > 0 &&
+			ghosttyRosterMatches(request.Config.Agents, binding, inspection.MissingSeats) {
 			err := ghostty.recoverSeats(request, lease, binding.LaunchNonce, inspection.MissingSeats, result)
 			if err == nil {
 				result.Outcome, result.AggregateCode, result.Backend = OutcomeRecovered, 0, selected
@@ -1486,12 +1496,6 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		return selected, backend, detect, false, nil
 	case InspectPresent:
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
-			if selected == LauncherGhostty && request.Config.RecoverExitedSeats && !request.Rebind {
-				if err := inspectPresentGhosttySeats(request, binding); err != nil {
-					result.Outcome, result.Reason, result.Evidence = OutcomeActionRequired, "inspect_unknown", err.Error()
-					return selected, backend, detect, false, nil
-				}
-			}
 			if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats {
 				handled, err := tmux.recoverExitedSeat(request, lease, planned, binding, result)
 				if err != nil {

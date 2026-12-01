@@ -266,19 +266,26 @@ newer compatible version to resume its seats.
 
 Recovery requires a bound terminal that has disappeared, a recorded managed
 process that has exited, and an absent or verifiably stale wake. If the
-terminal remains after the process exits, close that seat's terminal and run
-launch again. If an older ticket lacks the process identity, the refusal gives
-the whole-window remedy. A provider without a running conversation report
-gets a refusal naming the provider before AMQ splits the window. When the
-whole window is absent, ordinary layout recovery handles it.
+window still contains all its bound terminals, launch focuses it as usual.
+To recover an exited seat whose shell remains open, close that seat's terminal
+and run launch again. A ticket without the process identity triggers the
+whole-window remedy. When the ticket records a holder for an unsupported
+provider, the refusal names that provider before any split. Ordinary layout
+recovery handles an absent window.
 
 Each seat has its own lease and journaled attempt. AMQ checks the bound
 window, process identity and saved conversation again for each seat. After
-sending the resume command, it confirms the foreground process, the replacement
-wake and the provider's report of the same conversation ID. Under the
+sending the resume command, AMQ checks that the recorded provider process uses
+the split's controlling terminal and that its start identity still matches.
+It confirms the replacement wake and the provider's report of the same
+conversation ID. Under the
 publication lease it verifies those facts and the window's terminal inventory
 again before updating the one terminal in the binding. Recovery stops at
-the first refusal.
+the first refusal. Provider confirmation waits up to 15 seconds within the
+seat's 30-second backend operation budget. A timeout leaves the original
+binding authoritative and the intent and candidate terminal available for
+inspection. After explicit journal cleanup, launch lists any unbound
+terminals still present in the window.
 
 | Last durable action | What the next launch does |
 | --- | --- |

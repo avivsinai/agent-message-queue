@@ -566,6 +566,10 @@ func writeExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 			template.State, template.Reason = ExecutionPending, ""
 			template.TargetEnv = cloneExecutionEnv(template.TargetEnv)
 			template.EvidenceRefs = nil
+			if seat := template.GhosttySeat; seat != nil {
+				// The wrapper adds the holder after dispatch. Compare only the authorized layout and terminal.
+				template.GhosttySeat = &ghosttyExecution{Layout: seat.Layout, Terminal: seat.Terminal}
+			}
 			if !CodexDaemonResume(template) {
 				template.ConversationID = ""
 			}
