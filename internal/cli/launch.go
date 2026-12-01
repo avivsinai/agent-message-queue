@@ -305,7 +305,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 				return err
 			}
 		}
-		if agent.Reason != "" {
+		if agent.Reason != "" && agent.Reason != result.Reason {
 			if err := writeStdout(" (%s)", agent.Reason); err != nil {
 				return err
 			}
@@ -324,6 +324,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 			if err := writeStdout("  %s: %s\n", agent.Handle, launch.CodexReviewerLine(agent.ApprovalReviewer)); err != nil {
 				return err
 			}
+		}
+	}
+	if result.Recovery != nil && result.Recovery.Evidence != "" && result.AggregateCode != ExitSuccess {
+		if err := writeStdout("Recovery: %s: %s\n", result.Recovery.Status, result.Recovery.Evidence); err != nil {
+			return err
 		}
 	}
 	for _, command := range result.Commands {
