@@ -191,7 +191,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if interactive {
 		reader := launchInput()
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
-			data, err := json.MarshalIndent(plan, "", "  ")
+			data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
 			if err != nil {
 				return false, err
 			}
@@ -246,6 +246,33 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	default:
 		return WithExitCode(ExitError, errors.New(reason))
 	}
+}
+
+// trustPlanView is the plan printed at the trust question. Each seat that
+// names a role shows the role and the file it resolved to; neither is part of
+// the plan or its digest, which cover the resolved fields.
+type trustPlanView struct {
+	launch.Plan
+	Agents []trustAgentView `json:"agents"`
+}
+
+type trustAgentView struct {
+	launch.AgentPlan
+	Role     string `json:"role,omitempty"`
+	RoleFile string `json:"role_file,omitempty"`
+}
+
+func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanView {
+	roles := make(map[string]launch.ProjectAgentConfig, len(cfg.Agents))
+	for _, agent := range cfg.Agents {
+		roles[agent.Handle] = agent
+	}
+	view := trustPlanView{Plan: plan, Agents: make([]trustAgentView, len(plan.Agents))}
+	for i, agent := range plan.Agents {
+		seat := roles[agent.Handle]
+		view.Agents[i] = trustAgentView{AgentPlan: agent, Role: seat.Role, RoleFile: seat.RoleFile}
+	}
+	return view
 }
 
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {

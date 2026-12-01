@@ -38,13 +38,19 @@ type ProjectConfig struct {
 }
 
 type ProjectAgentConfig struct {
-	Handle       string               `json:"handle"`
-	Adapter      string               `json:"adapter"`
-	Command      []string             `json:"command"`
+	Handle string `json:"handle"`
+	// Role names the role file this seat's command, adapter, env, resume
+	// policy, initial input and wrapper come from. Parsing fills those fields
+	// from the role and RoleFile with the file it resolved to; the seat entry
+	// itself sets none of them.
+	Role         string               `json:"role,omitempty"`
+	RoleFile     string               `json:"-"`
+	Adapter      string               `json:"adapter,omitempty"`
+	Command      []string             `json:"command,omitempty"`
 	Named        *bool                `json:"named,omitempty"`
 	Env          map[string]string    `json:"env,omitempty"`
 	Cwd          string               `json:"cwd,omitempty"`
-	ResumePolicy ResumePolicy         `json:"resume_policy"`
+	ResumePolicy ResumePolicy         `json:"resume_policy,omitempty"`
 	InitialInput *InitialInputRequest `json:"initial_input,omitempty"`
 	Wrapper      *Wrapper             `json:"wrapper,omitempty"`
 }
@@ -86,7 +92,10 @@ func (e *ConfigAuthorityConflictError) Error() string {
 
 var canonicalSessionPattern = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]*$`)
 
-func ParseProjectConfig(data []byte) (ProjectConfig, error) {
+// ParseProjectConfig decodes the declaration read from declarationPath, the
+// .amq/launch.json of a project, and resolves each seat's role before the
+// seats are validated, so a plan built from the result is the resolved plan.
+func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, error) {
 	var cfg ProjectConfig
 	if err := decodeStrictJSON(data, &cfg); err != nil {
 		return ProjectConfig{}, fmt.Errorf("decode launch config: %w", err)
@@ -106,17 +115,29 @@ func ParseProjectConfig(data []byte) (ProjectConfig, error) {
 		cfg.Layout.Type = LayoutColumns
 	}
 	for i, agentFields := range fields.Agents {
-		if _, ok := agentFields["adapter"]; !ok && len(cfg.Agents[i].Command) > 0 {
-			cfg.Agents[i].Adapter = cfg.Agents[i].Command[0]
+		if _, ok := agentFields["role"]; ok {
+			if err := resolveSeatRole(declarationPath, &cfg.Agents[i], agentFields); err != nil {
+				return ProjectConfig{}, err
+			}
+			continue
 		}
-		if _, ok := agentFields["resume_policy"]; !ok {
-			cfg.Agents[i].ResumePolicy = ResumeEnabled
-		}
+		applySeatDefaults(&cfg.Agents[i], agentFields)
 	}
 	if err := cfg.Validate(); err != nil {
 		return ProjectConfig{}, err
 	}
 	return cfg, nil
+}
+
+// applySeatDefaults fills the adapter from the command and the resume policy
+// when the entry that supplies them, fields, does not set them.
+func applySeatDefaults(agent *ProjectAgentConfig, fields map[string]json.RawMessage) {
+	if _, ok := fields["adapter"]; !ok && len(agent.Command) > 0 {
+		agent.Adapter = agent.Command[0]
+	}
+	if _, ok := fields["resume_policy"]; !ok {
+		agent.ResumePolicy = ResumeEnabled
+	}
 }
 
 func ParseLocalConfig(path string, data []byte) (LocalConfig, error) {
@@ -244,11 +265,23 @@ func (cfg LocalConfig) Validate() error {
 	return nil
 }
 
+// MarshalProjectConfig writes the declaration form of cfg: a seat that names a
+// role is written without the fields its role supplies, so the role file stays
+// the one place they are declared. Validate requires adapter, command and
+// resume_policy on every seat, so their omitempty tags drop them only here.
 func MarshalProjectConfig(cfg ProjectConfig) ([]byte, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return marshalConfig(cfg)
+	declared := cfg
+	declared.Agents = slices.Clone(cfg.Agents)
+	for i := range declared.Agents {
+		if agent := &declared.Agents[i]; agent.Role != "" {
+			agent.Adapter, agent.Command, agent.Env, agent.ResumePolicy = "", nil, nil, ""
+			agent.InitialInput, agent.Wrapper = nil, nil
+		}
+	}
+	return marshalConfig(declared)
 }
 
 func MarshalLocalConfig(cfg LocalConfig) ([]byte, error) {

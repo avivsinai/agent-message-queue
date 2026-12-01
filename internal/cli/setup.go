@@ -40,6 +40,7 @@ type setupPreview struct {
 	QueueRoot          string                      `json:"queue_root"`
 	DefaultSession     string                      `json:"default_session"`
 	Agents             []launch.ProjectAgentConfig `json:"agents"`
+	Roles              []launch.RoleSource         `json:"roles,omitempty"`
 	Layout             launch.LayoutIntent         `json:"layout"`
 	LauncherPreference []string                    `json:"launcher_preference"`
 	AvailableLaunchers []string                    `json:"available_launchers"`
@@ -69,6 +70,7 @@ type setupState struct {
 	projectRoot     string
 	queueRoot       string
 	projectConfig   launch.ProjectConfig
+	roles           []launch.RoleSource
 	localConfig     launch.LocalConfig
 	projectData     []byte
 	localData       []byte
@@ -291,7 +293,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err := validateSetupConfigDirectory(); err != nil {
 		return setupState{}, err
 	}
-	existingProject, existingProjectData, projectExists, err := loadOptionalProjectConfig(setupConfigPath)
+	existingProject, existingProjectData, projectExists, err := loadOptionalProjectConfig(options.projectRoot, setupConfigPath)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -305,6 +307,10 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 
 	root, amqrcData, amqrcExists, err := setupRoot(options.root, options.rootExplicit, options.projectRoot, options.projectRootExplicit)
+	if err != nil {
+		return setupState{}, err
+	}
+	roles, err := launch.ListRoles(options.projectRoot)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -401,7 +407,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		return setupState{}, err
 	}
 	state := setupState{
-		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig,
+		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig, roles: roles,
 		localConfig: localConfig, projectData: projectData, localData: localData,
 		amqrcData: amqrcData, gitignoreData: gitignoreData,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
@@ -428,6 +434,7 @@ func (state setupState) preview() (setupPreview, error) {
 		ProjectRoot: state.projectRoot, QueueRoot: state.queueRoot,
 		DefaultSession:     state.projectConfig.DefaultSession,
 		Agents:             append([]launch.ProjectAgentConfig(nil), state.projectConfig.Agents...),
+		Roles:              append([]launch.RoleSource(nil), state.roles...),
 		Layout:             state.projectConfig.Layout,
 		LauncherPreference: append([]string(nil), state.localConfig.LauncherPreference...),
 		AvailableLaunchers: append([]string(nil), state.available...),
@@ -483,6 +490,11 @@ func printSetupPreview(preview setupPreview) error {
 	}
 	if err := writeStdout("Agents: %s\n", strings.Join(projectAgentHandles(preview.Agents), ", ")); err != nil {
 		return err
+	}
+	for _, role := range preview.Roles {
+		if err := writeStdout("Role %s (%s): %s\n", role.Name, role.Scope, role.Path); err != nil {
+			return err
+		}
 	}
 	if err := writeStdout("Default session: %s\n", preview.DefaultSession); err != nil {
 		return err
@@ -944,12 +956,15 @@ func validateSetupConfigDirectory() error {
 	return nil
 }
 
-func loadOptionalProjectConfig(path string) (launch.ProjectConfig, []byte, bool, error) {
+// loadOptionalProjectConfig reads the declaration at path, relative to the
+// working directory, which is projectRoot; its seat roles resolve against
+// projectRoot.
+func loadOptionalProjectConfig(projectRoot, path string) (launch.ProjectConfig, []byte, bool, error) {
 	data, exists, err := readOptionalRegular(path)
 	if err != nil || !exists {
 		return launch.ProjectConfig{}, nil, exists, err
 	}
-	cfg, err := launch.ParseProjectConfig(data)
+	cfg, err := launch.ParseProjectConfig(filepath.Join(projectRoot, path), data)
 	return cfg, data, true, err
 }
 

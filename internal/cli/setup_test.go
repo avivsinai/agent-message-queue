@@ -73,7 +73,7 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectConfig, err := launch.ParseProjectConfig(projectRaw)
+	projectConfig, err := launch.ParseProjectConfig(".amq/launch.json", projectRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	if projectRaw, err = os.ReadFile(projectPath); err != nil {
 		t.Fatal(err)
 	}
-	if projectConfig, err = launch.ParseProjectConfig(projectRaw); err != nil {
+	if projectConfig, err = launch.ParseProjectConfig(".amq/launch.json", projectRaw); err != nil {
 		t.Fatal(err)
 	}
 	for i, agent := range projectConfig.Agents {
@@ -190,7 +190,7 @@ func TestSetupNamesAgentApartFromItsAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectConfig, err := launch.ParseProjectConfig(projectRaw)
+	projectConfig, err := launch.ParseProjectConfig(".amq/launch.json", projectRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := launch.ParseProjectConfig(raw)
+			cfg, err := launch.ParseProjectConfig(".amq/launch.json", raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -380,7 +380,7 @@ func TestSetupInteractiveRerunCanChangeRosterAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := launch.ParseProjectConfig(raw)
+	cfg, err := launch.ParseProjectConfig(".amq/launch.json", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
