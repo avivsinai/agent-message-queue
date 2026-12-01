@@ -72,10 +72,10 @@ graph: only `cmd/amq` links `internal/cli`, and `internal/remote` does not link
 ```text
 cmd/                    amq (CLI), amq-board (fleet snapshot), amq-remote & amq-owner-sign (remote sessions), amq-bridge (cross-host courier), amq-acp (preview ACP v2), amq-keepalive (macOS wake supervisor)
 core queue              internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode}
-CLI & routing           internal/{cli,route,sessionguard,agentidentity,claudeidentity,codexidentity,execidentity,writerlock}
+CLI & routing           internal/{cli,route,sessionguard,agentidentity,agyidentity,claudeidentity,codexidentity,execidentity,writerlock}
 wake & terminal         internal/{harness,dialogguard,desktopnotice,notificationattempt,wakecmd,wakelock,terminalrelay,hookfile,selfupgrade,update,semver}
 launch & supervision    internal/{launch,codexlaunch,keepalive,loginservice}
-fleet board & usage     internal/{board,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
+fleet board & usage     internal/{board,dirwatch,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
 companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm,integration}
 layering & test         internal/{archtest,testenv}
 ```
@@ -167,7 +167,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
-| Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages), `integration symphony\|kanban` |
+| Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages), `integration symphony\|kanban` |
 
 - Exit codes: `0` success, `1` general error, `2` usage, `3` not found, `4`
   timeout, `5` context mismatch, `6` action required (`--json` preserves exit

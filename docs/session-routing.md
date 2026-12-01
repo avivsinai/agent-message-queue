@@ -23,7 +23,9 @@ only repo-local implicit state is eligible. A nested or linked Git worktree
 is its own discovery ceiling: a parent checkout's `.amqrc` or `.agent-mail`
 is not adopted. An unreadable or invalid project `.amqrc` blocks
 lower-precedence fallback; an explicit `--root` or `AM_ROOT` can override it
-intentionally.
+intentionally. Status displays (`amq who`, `amq doctor`) keep the working
+directory's configured `.amqrc` root as its own base even when a sibling
+directory beside it also contains a queue.
 
 A direct `--root` selects a queue. It is not a federation route. `send` refuses
 an explicit root in a different base tree when the caller has an active
