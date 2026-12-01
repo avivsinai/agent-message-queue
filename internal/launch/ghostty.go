@@ -637,6 +637,16 @@ on run argv
 	end tell
 end run
 `, nil
+	case "terminal-pid":
+		return `
+on run argv
+	tell application "Ghostty"
+		set matches to terminals whose id is (item 1 of argv)
+		if (count of matches) is not 1 then error "ghostty terminal not unique"
+		return pid of item 1 of matches
+	end tell
+end run
+`, nil
 	case "terminal-tty":
 		return `
 on run argv

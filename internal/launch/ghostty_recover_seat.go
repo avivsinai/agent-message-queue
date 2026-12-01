@@ -1,0 +1,577 @@
+package launch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+// The original binding remains authoritative until the candidate is published.
+// The attempt nonce belongs to the seat's wrapper, not to the whole window.
+type ghosttySeatIntent struct {
+	Handle   string        `json:"handle"`
+	Baseline BindingRecord `json:"baseline"`
+}
+
+func (intent ghosttySeatIntent) validate(j LaunchJournal) error {
+	base := intent.Baseline
+	if j.Phase != JournalIntent || j.JoinBinding != nil || j.Binding != nil || j.Backend != LauncherGhostty ||
+		base.Backend != j.Backend || base.HostIdentity != j.HostIdentity || base.InstanceIdentity != j.InstanceIdentity ||
+		base.Profile != j.Profile || base.LaunchNonce == j.LaunchNonce || !reflect.DeepEqual(base.CallerContext, j.CallerContext) ||
+		!slices.ContainsFunc(j.Plan.Agents, func(a AgentPlan) bool { return a.Handle == intent.Handle }) {
+		return errors.New("invalid Ghostty seat recovery intent")
+	}
+	if err := base.Validate(); err != nil {
+		return err
+	}
+	_, layout, err := parseGhosttyWindowResource(base)
+	if err != nil || layout != base.LaunchNonce || !j.Plan.RecoverExitedSeats {
+		return errors.New("invalid Ghostty layout generation in seat intent")
+	}
+	index, old, err := ghosttySeatIndex(base, intent.Handle)
+	if err != nil {
+		return err
+	}
+	if j.CandidateBinding == nil {
+		return nil
+	}
+	candidate := *j.CandidateBinding
+	if err := candidate.Validate(); err != nil {
+		return err
+	}
+	_, newID, err := ghosttySeatIndex(candidate, intent.Handle)
+	if err != nil || old == newID || slices.Contains(ghosttyBoundTerminals(base), newID) {
+		return errors.New("invalid replacement Ghostty terminal")
+	}
+	expected := base
+	expected.Resources.Resources = slices.Clone(base.Resources.Resources)
+	expected.Resources.Resources[index].OpaqueID = ghosttyTerminalPrefix + newID
+	if !reflect.DeepEqual(expected, candidate) {
+		return errors.New("ghostty seat candidate changes other binding resources")
+	}
+	return nil
+}
+
+func ghosttySeatIndex(b BindingRecord, handle string) (int, string, error) {
+	idx := -1
+	for i, r := range b.Resources.Resources {
+		if r.Agent != handle {
+			continue
+		}
+		if idx != -1 {
+			return -1, "", fmt.Errorf("multiple Ghostty terminals for %s", handle)
+		}
+		idx = i
+	}
+	if idx < 0 {
+		return -1, "", fmt.Errorf("no bound terminal for %s", handle)
+	}
+	id, err := parseGhosttyTerminalResource(b.Resources.Resources[idx].OpaqueID)
+	return idx, id, err
+}
+
+func (j LaunchJournal) ghosttyRecoveryRemedy() string {
+	window, _, _ := parseGhosttyWindowResource(j.GhosttySeat.Baseline)
+	seat := j.GhosttySeat.Handle
+	target := "the window for a partial split"
+	if j.CandidateBinding != nil {
+		_, id, _ := ghosttySeatIndex(*j.CandidateBinding, seat)
+		target = "terminal " + id
+	}
+	return fmt.Sprintf("inspect %s for seat %s in Ghostty window %s. Let surviving turns finish before closing the window. "+
+		"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run. After resolving the partial launch, "+
+		"repeat without --dry-run to abandon it and run amq launch --session %s from %s",
+		target, seat, window, shellQuote(j.RootIdentity), shellQuote(j.Session), shellQuote(j.ProjectIdentity))
+}
+
+func settleGhosttyIntent(r ReconcileRequest, j LaunchJournal, result ReconcileResult) (_ ReconcileResult, returned error) {
+	result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, "ghostty_seat_recovery_unfinished", j.ghosttyRecoveryRemedy()
+	if j.CandidateBinding == nil || r.HeldLease != nil || j.ValidateRequest(r) != nil {
+		return result, nil
+	}
+	lease, err := AcquireLease(r.Root, j.LaunchNonce)
+	if err != nil {
+		return result, nil
+	}
+	defer func() { returned = errors.Join(returned, lease.Release()) }()
+	if err = lease.LockHandles(j.GhosttySeat.Handle); err != nil {
+		return result, err
+	}
+	current, err := LoadJournal(r.Root)
+	if err != nil || !reflect.DeepEqual(current, j) {
+		return result, nil
+	}
+	b, err := LoadBinding(r.Root)
+	if err != nil || !reflect.DeepEqual(b, *j.CandidateBinding) {
+		return result, nil
+	}
+	backend, ok := r.Backends[LauncherGhostty].(*GhosttyBackend)
+	if !ok {
+		return result, nil
+	}
+	if _, err = backend.seatAuthority(r, b); err != nil {
+		return result, nil
+	}
+	if err = ClearJournal(r.Root, lease, j); err != nil {
+		return result, err
+	}
+	result.Backend, result.AggregateCode, result.Outcome, result.Reason, result.Remedy = LauncherGhostty, 0, OutcomeRecovered, "", ""
+	return result, nil
+}
+
+func (b *GhosttyBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (DetectResult, error) {
+	d := b.Detect()
+	if !d.Available || d.HostIdentity != binding.HostIdentity || d.InstanceIdentity != binding.InstanceIdentity ||
+		d.Profile.Identity() != binding.Profile || r.HostIdentity != "" && r.HostIdentity != d.HostIdentity ||
+		binding.Backend != LauncherGhostty || r.Launcher != "" && r.Launcher != LauncherAuto && r.Launcher != LauncherGhostty ||
+		!reflect.DeepEqual(binding.CallerContext, r.CallerContext) {
+		return d, errors.New("ghostty binding identity changed")
+	}
+	return d, nil
+}
+
+// Read and validate every terminal, including duplicates. A partial window
+// must have at least one surviving bound terminal to supply a split parent.
+func (b *GhosttyBackend) seatInventory(ctx context.Context, binding BindingRecord) (string, []string, error) {
+	window, nonce, err := parseGhosttyWindowResource(binding)
+	if err != nil || nonce != binding.LaunchNonce {
+		return "", nil, errors.New("ghostty window generation differs from binding")
+	}
+	windows, err := b.listWindowIDs(ctx)
+	if err != nil || !slices.Contains(windows, window) {
+		return "", nil, errors.New("bound Ghostty window is unavailable")
+	}
+	ids, err := b.windowTerminals(ctx, window)
+	if err != nil {
+		return "", nil, err
+	}
+	if !sameStringSet(ids, ghosttyBoundTerminals(binding)) && len(ghosttyMissingSeats(binding, ids)) == 0 {
+		return "", nil, errors.New("invalid or unbound Ghostty terminal inventory")
+	}
+	seen := make(map[string]bool)
+	for _, id := range ids {
+		if seen[id] {
+			return "", nil, errors.New("duplicate Ghostty terminal")
+		}
+		seen[id] = true
+	}
+	if len(ids) == 0 {
+		return "", nil, errors.New("no bound split parent")
+	}
+	return window, ids, nil
+}
+
+var errGhosttyHolderUnavailable = errors.New("missing Ghostty seat process identity")
+
+// A retained shell leaves the surface present after the managed exec dies.
+// Legacy healthy layouts still focus normally; their tickets cannot authorize a split.
+func inspectPresentGhosttySeats(r ReconcileRequest, binding BindingRecord) error {
+	for _, res := range binding.Resources.Resources {
+		if res.Agent == "" {
+			continue
+		}
+		t, err := LoadExecutionTicket(r.Root, res.Agent)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if t.GhosttySeat == nil {
+			continue
+		}
+		id, err := parseGhosttyTerminalResource(res.OpaqueID)
+		if err != nil {
+			return err
+		}
+		g := t.GhosttySeat
+		if g.Holder == nil || g.Layout != binding.LaunchNonce || (g.Terminal != "" && g.Terminal != id) || (g.Terminal == "" && t.LaunchNonce != g.Layout) {
+			return fmt.Errorf("seat %s has no confirmed exec in terminal %s", res.Agent, id)
+		}
+		state, detail := InspectHolder(*g.Holder)
+		if state == LeaseStale {
+			return fmt.Errorf("seat %s exited; close its remaining Ghostty terminal %s and run amq launch again", res.Agent, id)
+		}
+		if state != LeaseValid {
+			return fmt.Errorf("seat %s terminal %s: %s", res.Agent, id, detail)
+		}
+	}
+	return nil
+}
+
+func (b *GhosttyBackend) recoverSeats(r ReconcileRequest, outer *Lease, generation string, missing []GhosttySeatEvidence, result *ReconcileResult) error {
+	if err := outer.Release(); err != nil {
+		return err
+	}
+	for _, declared := range r.Config.Agents {
+		if !slices.ContainsFunc(missing, func(seat GhosttySeatEvidence) bool { return seat.Handle == declared.Handle }) {
+			continue
+		}
+		if err := b.recoverOneSeat(r, declared.Handle, generation, result); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation string, result *ReconcileResult) (returned error) {
+	ctx, stop := context.WithTimeout(r.Context, backendCreateTimeout)
+	defer stop()
+	r.Context = ctx
+	nonce, err := generateNonce()
+	if err != nil {
+		return err
+	}
+	lease, err := AcquireLease(r.Root, nonce)
+	if err != nil {
+		return err
+	}
+	defer func() { returned = errors.Join(returned, lease.Release()) }()
+	if err = lease.LockHandles(handle); err != nil {
+		return err
+	}
+	currentIntent, exists, err := loadOptionalJournal(r.Root)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if currentIntent.GhosttySeat != nil {
+			result.Remedy = currentIntent.ghosttyRecoveryRemedy()
+		}
+		return errors.New("another launch intent requires inspection")
+	}
+	base, err := LoadBinding(r.Root)
+	if err != nil {
+		return err
+	}
+	if base.LaunchNonce != generation {
+		return errors.New("ghostty window generation changed")
+	}
+	detect, err := b.seatAuthority(r, base)
+	if err != nil {
+		return err
+	}
+	window, live, err := b.seatInventory(r.Context, base)
+	if err != nil {
+		result.Remedy = ""
+		return err
+	}
+	result.Remedy = ghosttyMissingSeatRemedy(ghosttyMissingSeats(base, live), r.ProjectRoot, r.Session)
+	idx, old, err := ghosttySeatIndex(base, handle)
+	if err != nil {
+		return err
+	}
+	target, j, err := ghosttyRecoveryPlan(r, base, detect, handle, nonce, result)
+	if err != nil {
+		return err
+	}
+	t, err := LoadExecutionTicket(r.Root, handle)
+	if errors.Is(err, os.ErrNotExist) {
+		return errGhosttyHolderUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	_, projectID, err := canonicalDirectory(r.ProjectRoot)
+	if err != nil {
+		return err
+	}
+	_, sessionID, err := canonicalDirectory(r.Root.Base())
+	if err != nil {
+		return err
+	}
+	if t.GhosttySeat == nil {
+		return errGhosttyHolderUnavailable
+	}
+	if !slices.Contains(live, old) && t.Provider != ClaudeProvider && t.Provider != PiProvider {
+		return fmt.Errorf("runtime conversation evidence unavailable for %s", t.Provider)
+	}
+	if t.GhosttySeat.Holder == nil {
+		return errGhosttyHolderUnavailable
+	}
+	if t.Handle != handle || t.Backend != LauncherGhostty || t.Profile != base.Profile ||
+		t.ProjectIdentity != projectID || t.SessionIdentity != sessionID ||
+		t.GhosttySeat.Layout != base.LaunchNonce || t.GhosttySeat.Terminal == "" && t.LaunchNonce != base.LaunchNonce || t.GhosttySeat.Terminal != "" && t.GhosttySeat.Terminal != old ||
+		t.State != ExecutionAcknowledged ||
+		target.record.State != CaptureReady || target.record.Identity.Provider != t.Provider || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
+		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
+	}
+	state, detail := InspectHolder(*t.GhosttySeat.Holder)
+	if slices.Contains(live, old) {
+		if state != LeaseValid {
+			return fmt.Errorf("seat %s retains terminal %s without its confirmed process: %s", handle, old, detail)
+		}
+		return nil
+	}
+	if state != LeaseStale {
+		return fmt.Errorf("seat %s is missing but process %d is not proven gone: %s", handle, t.GhosttySeat.Holder.PID, detail)
+	}
+	if r.CheckSeatRuntime == nil {
+		return errors.New("provider runtime evidence unavailable")
+	}
+	if _, err := r.CheckSeatRuntime(t, SeatExited); err != nil {
+		return err
+	}
+	if err = WriteJournal(r.Root, lease, j); err != nil {
+		return err
+	}
+	defer func() {
+		if returned != nil {
+			result.Remedy = j.ghosttyRecoveryRemedy()
+		}
+	}()
+	if _, err = b.seatAuthority(r, base); err != nil {
+		return err
+	}
+	_, before, err := b.seatInventory(r.Context, base)
+	if err != nil {
+		return err
+	}
+	if !sameStringSet(live, before) || slices.Contains(before, old) {
+		return errors.New("bound window changed before Ghostty split")
+	}
+	if state, _ := InspectHolder(*t.GhosttySeat.Holder); state != LeaseStale {
+		return errors.New("exited process identity changed before Ghostty split")
+	}
+	if _, err = r.CheckSeatRuntime(t, SeatExited); err != nil {
+		return err
+	}
+	parent := before[len(before)-1]
+	raw, err := b.run(r.Context, "split", parent, target.plan.Cwd, paneSplitDirection(base.Placement.Effective.Layout))
+	if err != nil {
+		return err
+	}
+	newID, err := parseGhosttyTerminalID(raw)
+	if err != nil || slices.Contains(ghosttyBoundTerminals(base), newID) {
+		return errors.New("ghostty did not return a distinct replacement terminal")
+	}
+	candidate := base
+	candidate.Resources.Resources = slices.Clone(base.Resources.Resources)
+	candidate.Resources.Resources[idx].OpaqueID = ghosttyTerminalPrefix + newID
+	j.CandidateBinding = &candidate
+	expected := append(slices.Clone(before), newID)
+	verifyWindow := func() error {
+		if _, err := b.seatAuthority(r, base); err != nil {
+			return err
+		}
+		observed, ids, err := b.seatInventory(r.Context, candidate)
+		if err != nil {
+			return err
+		}
+		if observed != window || !sameStringSet(ids, expected) {
+			return errors.New("ghostty window inventory changed during seat replacement")
+		}
+		return nil
+	}
+	if err = WriteJournal(r.Root, lease, j); err != nil {
+		return err
+	}
+	if err = verifyWindow(); err != nil {
+		return err
+	}
+	if err = b.waitHealthy(r.Context, []string{newID}); err != nil {
+		return err
+	}
+	replacement, err := plannedExecutionTicket(r, target, r.AMQPath, LauncherGhostty, base.Profile)
+	if err != nil {
+		return err
+	}
+	replacement.GhosttySeat = &ghosttyExecution{Layout: base.LaunchNonce, Terminal: newID}
+	if err = WriteExecutionTicket(r.Root, lease, replacement); err != nil {
+		return err
+	}
+	replacement, err = LoadExecutionTicket(r.Root, handle)
+	if err != nil {
+		return err
+	}
+	if err = verifyWindow(); err != nil {
+		return err
+	}
+	line := agentCommand(CreateRequest{Root: r.Root, AMQPath: r.AMQPath, ProjectRoot: r.ProjectRoot, Session: r.Session}, target.plan)
+	if _, err = b.run(r.Context, "input-text", newID, line); err != nil {
+		return err
+	}
+	if _, err = b.run(r.Context, "send-key-enter", newID); err != nil {
+		return err
+	}
+	if err = lease.Release(); err != nil {
+		return err
+	}
+	prove := func(ctx context.Context) (string, error) {
+		return b.proveReplacement(ctx, r, replacement)
+	}
+	timeout, poll := b.healthBudget()
+	ctx, cancel := context.WithTimeout(r.Context, timeout)
+	defer cancel()
+	var observed string
+	for {
+		observed, err = prove(ctx)
+		if err == nil {
+			break
+		}
+		if b.doSleep(ctx, poll) != nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	publish, err := acquireExecutionLease(r.Root, nonce)
+	if err != nil {
+		return err
+	}
+	defer func() { returned = errors.Join(returned, publish.Release()) }()
+	if err = publish.LockHandles(handle); err != nil {
+		return err
+	}
+	current, err := LoadJournal(r.Root)
+	if err != nil || !reflect.DeepEqual(current, j) {
+		return errors.New("ghostty seat intent changed before publication")
+	}
+	binding, err := LoadBinding(r.Root)
+	if err != nil || !reflect.DeepEqual(binding, base) {
+		return errors.New("ghostty binding changed before publication")
+	}
+	record, err := LoadConversation(r.Root, handle)
+	if err != nil || !reflect.DeepEqual(record, target.record) {
+		return errors.New("saved conversation changed before publication")
+	}
+	confirmed, err := prove(r.Context)
+	if err != nil {
+		return err
+	}
+	if observed != confirmed {
+		return errors.New("replacement wake changed before publication")
+	}
+	if err = verifyWindow(); err != nil {
+		return err
+	}
+	if err = WriteBinding(r.Root, publish, candidate); err != nil {
+		return err
+	}
+	for i := range result.Agents {
+		if result.Agents[i].Handle == handle {
+			result.Agents[i].RecoveredPane = newID
+			result.Agents[i].ResumedID = target.record.Identity.ID
+		}
+	}
+	return ClearJournal(r.Root, publish, j)
+}
+
+func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult, handle, nonce string, result *ReconcileResult) (plannedAgent, LaunchJournal, error) {
+	var target plannedAgent
+	staged := ReconcileResult{}
+	agents, err := buildReconcilePlan(r, nonce, &staged)
+	if err != nil {
+		return target, LaunchJournal{}, err
+	}
+	plan := Plan{Version: PlanVersion, RecoverExitedSeats: true}
+	if len(agents) != len(r.Config.Agents) || len(agents) != len(ghosttyBoundTerminals(base)) {
+		return target, LaunchJournal{}, errors.New("ghostty recovery requires the complete declared fleet")
+	}
+	for i, a := range agents {
+		if _, _, err := ghosttySeatIndex(base, a.plan.Handle); err != nil {
+			return target, LaunchJournal{}, err
+		}
+		if a.write || i >= len(result.Plan.Agents) || a.plan.ConversationID != result.Plan.Agents[i].ConversationID {
+			return target, LaunchJournal{}, errors.New("ghostty recovery requires saved conversations")
+		}
+		plan.Agents = append(plan.Agents, a.plan)
+		if a.plan.Handle == handle {
+			target = a
+		}
+	}
+	authorized, err := plan.SemanticDigest()
+	if err != nil {
+		return target, LaunchJournal{}, err
+	}
+	prior, err := result.Plan.SemanticDigest()
+	if err != nil || authorized != prior {
+		return target, LaunchJournal{}, errors.New("ghostty resume plan changed")
+	}
+	digest, err := ExecutionTrustDigestWithAuthority(plan, r.Session, r.Root, r.TrustAuthorityDigest)
+	if err != nil || digest != result.SemanticDigest {
+		return target, LaunchJournal{}, errors.New("ghostty launch authority changed")
+	}
+	if _, trusted, err := r.TrustStore.LoadForDigest(digest); err != nil || !trusted {
+		return target, LaunchJournal{}, errors.New("ghostty launch plan is no longer trusted")
+	}
+	j, err := NewLaunchJournal(r, LauncherGhostty, detect, plan, authorized, nonce, plannedAgentResults(staged.Agents, agents), plannedConversations(agents), time.Now())
+	if err != nil {
+		return target, j, err
+	}
+	j.GhosttySeat = &ghosttySeatIntent{Handle: handle, Baseline: base}
+	return target, j, nil
+}
+
+// The wrapper consumes a replacement ticket only while its exact split is pending.
+func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error {
+	j, err := LoadJournal(root)
+	if err != nil {
+		return err
+	}
+	g := ticket.GhosttySeat
+	if ticket.State != ExecutionPending || j.GhosttySeat == nil || j.CandidateBinding == nil || j.LaunchNonce != ticket.LaunchNonce ||
+		j.GhosttySeat.Handle != ticket.Handle || j.GhosttySeat.Baseline.LaunchNonce != g.Layout {
+		return errors.New("ghostty ticket differs from pending seat recovery")
+	}
+	_, terminal, err := ghosttySeatIndex(*j.CandidateBinding, ticket.Handle)
+	if err != nil || terminal != g.Terminal {
+		return errors.New("ghostty terminal differs from pending seat recovery")
+	}
+	base, err := LoadBinding(root)
+	if err != nil || !reflect.DeepEqual(base, j.GhosttySeat.Baseline) {
+		return errors.New("original Ghostty binding changed before dispatch")
+	}
+	return nil
+}
+
+func (b *GhosttyBackend) proveReplacement(ctx context.Context, r ReconcileRequest, sent ExecutionTicket) (string, error) {
+	raw, err := b.run(ctx, "terminal-pid", sent.GhosttySeat.Terminal)
+	if err != nil {
+		return "", err
+	}
+	t, err := LoadExecutionTicket(r.Root, sent.Handle)
+	if err != nil {
+		return "", err
+	}
+	if t.State != ExecutionAcknowledged || t.GhosttySeat == nil || t.GhosttySeat.Holder == nil {
+		return "", errors.New("replacement provider is not acknowledged")
+	}
+	// The wrapper advances the state, adds its holder, and timestamps Pi dispatch.
+	// Everything else must still describe the command that went to this terminal.
+	sent.GhosttySeat = &ghosttyExecution{Layout: sent.GhosttySeat.Layout, Terminal: sent.GhosttySeat.Terminal, Holder: t.GhosttySeat.Holder}
+	sent.State, sent.Reason = t.State, t.Reason
+	if t.PiAlias() != "" {
+		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
+	}
+	if !reflect.DeepEqual(sent, t) {
+		return "", errors.New("replacement execution ticket changed")
+	}
+	holder := *t.GhosttySeat.Holder
+	pid, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || !ProcessRunsUnder(pid, holder) {
+		return "", errors.New("replacement foreground process differs from the recorded holder")
+	}
+	image, err := ProcessExecutable(holder.PID)
+	if err != nil {
+		return "", err
+	}
+	path, identity, err := canonicalFile(image)
+	if err != nil || path == t.AMQExecutable || identity == t.AMQExecutableIdentity {
+		return "", errors.New("replacement has not left the launch wrapper")
+	}
+	wake, err := r.CheckSeatRuntime(t, SeatReplacement)
+	if err != nil {
+		return "", err
+	}
+	if wake == "" {
+		return "", errors.New("replacement provider conversation is not confirmed")
+	}
+	return wake, nil
+}

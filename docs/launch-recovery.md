@@ -252,6 +252,47 @@ For a shared tmux session the refusal names only the owned window
 pane and resumed ID after the replacement is live, and exposes them in the
 per-seat JSON result.
 
+## Recover an exited Ghostty seat
+
+With `"recover_exited_seats": true`, an explicit `amq launch` can resume a
+saved Pi or Claude Code conversation in a new split of its original Ghostty
+window. AMQ uses the last surviving bound terminal as the split parent. The
+window and surviving terminals keep their identities. The replacement can
+occupy a different position from the exited seat.
+
+Older releases refuse to execute tickets containing the Ghostty process field
+from an opted-in launch, so use the AMQ version that started the layout or a
+newer compatible version to resume its seats.
+
+Recovery requires a bound terminal that has disappeared, a recorded managed
+process that has exited, and an absent or verifiably stale wake. If the
+terminal remains after the process exits, close that seat's terminal and run
+launch again. If an older ticket lacks the process identity, the refusal gives
+the whole-window remedy. A provider without a running conversation report
+gets a refusal naming the provider before AMQ splits the window. When the
+whole window is absent, ordinary layout recovery handles it.
+
+Each seat has its own lease and journaled attempt. AMQ checks the bound
+window, process identity and saved conversation again for each seat. After
+sending the resume command, it confirms the foreground process, the replacement
+wake and the provider's report of the same conversation ID. Under the
+publication lease it verifies those facts and the window's terminal inventory
+again before updating the one terminal in the binding. Recovery stops at
+the first refusal.
+
+| Last durable action | What the next launch does |
+| --- | --- |
+| Before the seat intent | Checks the current binding and processes again. |
+| Intent recorded, split outcome unknown | Returns exit 6 and identifies the seat and window for inspection. A split may already exist. |
+| Candidate recorded, command sent, or wrapper acknowledged | Returns exit 6 and identifies the candidate terminal. The original binding remains authoritative. |
+| Candidate binding published, journal still present | Verifies the request and exact published binding, clears the matching intent under the lease, and returns `recovered`. |
+| Journal cleared | Uses the updated binding for subsequent seats. |
+
+For an unfinished attempt, inspect the window and the exact journal with the
+printed `amq cleanup --launch-journal --root <session-root> --dry-run`
+command. Let surviving turns finish and resolve any partial split before
+confirming journal cleanup and relaunching from the project directory.
+
 ## Native resume settings
 
 A daemon seat's settings have two carriers. The Codex terminal takes `--model <value>` and `--no-alt-screen` in its arguments. It refuses permission settings on a daemon resume, so AMQ sets `--sandbox`, `--ask-for-approval`, `-c approvals_reviewer=...` and `-c model_reasoning_effort=...` on the thread, in the request that starts or resumes it, and refuses the seat when the daemon's answer does not hold them: `codex daemon thread <id> does not hold the seat's pins (<setting>: want <value>, daemon has <value>)`. The execution ticket keeps the settings in their order, followed by the thread ID and any initial prompt; the terminal is started without the ones the thread carries.

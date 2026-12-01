@@ -3,9 +3,13 @@ package launch
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestGhosttyMissingSeatRefusalNamesSeatsAndCommand is the happy path of the
@@ -174,4 +178,370 @@ func writeGhosttyMissingSeatBinding(t *testing.T, request ReconcileRequest, bind
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// o7g5: exercise the provider handoff and publication through the public reconcile path.
+func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.exitSeat(t, "first")
+	before := f.binding(t)
+	beforeOps := len(f.fake.ops())
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
+		t.Fatalf("recover = %+v, %v", got, err)
+	}
+	after := f.binding(t)
+	first, old, _ := ghosttySeatIndex(before, "first")
+	_, replaced, _ := ghosttySeatIndex(after, "first")
+	if old == replaced || len(f.dispatched) != 1 || f.dispatched[0] != "first" {
+		t.Fatalf("old=%s replacement=%s dispatched=%v", old, replaced, f.dispatched)
+	}
+	recovered := got.Agents[0]
+	if recovered.RecoveredPane != replaced || recovered.ResumedID == "" {
+		t.Fatalf("missing resumed terminal or conversation in result: %+v", recovered)
+	}
+	var split, command, enter int
+	for _, op := range f.fake.ops()[beforeOps:] {
+		switch op[0] {
+		case "split":
+			split++
+		case "input-text":
+			command++
+			if op[1] != replaced || !strings.Contains(op[2], recovered.ResumedID) || !strings.Contains(op[2], InternalLaunchNonceEnv) {
+				t.Fatalf("resume command = %v", op)
+			}
+		case "send-key-enter":
+			enter++
+			if op[1] != replaced {
+				t.Fatalf("submitted to %s", op[1])
+			}
+		}
+	}
+	if split != 1 || command != 1 || enter != 1 {
+		t.Fatalf("splits=%d commands=%d submissions=%d", split, command, enter)
+	}
+	after.Resources.Resources[first] = before.Resources.Resources[first]
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("neighbor or window binding changed")
+	}
+	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+		t.Fatalf("remaining intent = %t, %v", present, err)
+	}
+}
+
+type ghosttyRecoveryFixture struct {
+	request    ReconcileRequest
+	backend    *GhosttyBackend
+	fake       *fakeGhostty
+	dispatched []string
+	atSubmit   func(LaunchJournal)
+}
+
+type ghosttyTestClaude struct{ reconcileAdapter }
+
+func (a ghosttyTestClaude) PlanFresh(r PlanRequest) (AgentPlan, error) {
+	id, err := generateNonce()
+	if err != nil {
+		return AgentPlan{}, err
+	}
+	return a.PlanResume(ResumeRequest{PlanRequest: r, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: id}})
+}
+
+func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecoveryFixture {
+	t.Helper()
+	b, fake := newFakeGhosttyBackend(t)
+	r := reconcileFixture(t, b)
+	r.Root = tmuxTestRoot(t, handles...)
+	r.HostIdentity = b.Detect().HostIdentity
+	r.Config.RecoverExitedSeats = true
+	r.Adapters[ClaudeProvider] = ghosttyTestClaude{reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
+	r.Config.Agents = nil
+	r.AMQPath = writeGhosttySleepAMQ(t)
+	for _, h := range handles {
+		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
+	}
+	result, err := Reconcile(r)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("first launch = %+v, %v", result, err)
+	}
+	f := &ghosttyRecoveryFixture{request: r, backend: b, fake: fake}
+	for _, h := range handles {
+		f.acknowledge(t, h)
+	}
+	runtimeReport := make(map[string]string)
+	for _, h := range handles {
+		record, err := LoadConversation(r.Root, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimeReport[h] = record.Identity.ID
+	}
+	f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			return "", nil
+		}
+		if ticket.ConversationID != runtimeReport[ticket.Handle] {
+			return "", errors.New("provider has another conversation")
+		}
+		return "confirmed-runtime-report", nil
+	}
+	var submitted *LaunchJournal
+	b.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "terminal-pid" {
+			if submitted != nil {
+				if f.atSubmit != nil {
+					f.atSubmit(*submitted)
+				} else {
+					f.acknowledge(t, submitted.GhosttySeat.Handle)
+				}
+				submitted = nil
+			}
+			return strconv.Itoa(os.Getpid()), nil
+		}
+		out, err := fake.run(ctx, args...)
+		if args[0] == "send-key-enter" && err == nil {
+			j, err := LoadJournal(r.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.dispatched = append(f.dispatched, j.GhosttySeat.Handle)
+			submitted = &j
+		}
+		return out, err
+	}
+	return f
+}
+
+func (f *ghosttyRecoveryFixture) acknowledge(t *testing.T, handle string) {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(f.request.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := []string{}
+	for k, v := range ticket.TargetEnv {
+		env = append(env, k+"="+v)
+	}
+	_, err = PrepareExecution(f.request.Root, handle, ticket.LaunchNonce, ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *ghosttyRecoveryFixture) binding(t *testing.T) BindingRecord {
+	t.Helper()
+	b, err := LoadBinding(f.request.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (f *ghosttyRecoveryFixture) exitSeat(t *testing.T, handle string) {
+	t.Helper()
+	b := f.binding(t)
+	_, id, err := ghosttySeatIndex(b, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.fake.run(context.Background(), "close-terminal", id); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.request.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := AcquireLease(f.request.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Release() }()
+	if err = l.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	// A reused PID with a different process start proves the previous holder exited.
+	ticket.GhosttySeat.Holder.ProcessStart = "previous process start"
+	if err = WriteExecutionTicket(f.request.Root, l, ticket); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGhosttySeatRecoveryTransactions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handles []string
+		check   func(*testing.T, *ghosttyRecoveryFixture)
+	}{
+		// fba63e3e: a matching holder was accepted while the wrapper was still spawning.
+		{"unacknowledged exec", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.atSubmit = func(j LaunchJournal) {
+				l, err := AcquireLease(f.request.Root, j.LaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = l.Release() }()
+				if err = l.LockHandles("first"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = CompareAndSwapExecutionTicket(f.request.Root, l, "first", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := f.refused(t, true); !strings.Contains(got.Evidence, "not acknowledged") {
+				t.Fatalf("wrong refusal: %s", got.Evidence)
+			}
+		}},
+		// fba63e3e: an unrelated terminal substituted for the missing seat satisfied a count check.
+		{"unbound parent", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.fake.windows[0].terminals = append(f.fake.windows[0].terminals, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+			f.refused(t, false)
+		}},
+		// fba63e3e: the second missing seat was acted on with the first seat's stale inventory and lease.
+		{"fresh observations per seat", []string{"first", "second", "neighbor"}, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.exitSeat(t, "second")
+			second, err := LoadExecutionTicket(f.request.Root, "second")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var firstNonce string
+			run := f.backend.run
+			f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+				if firstNonce != "" && args[0] == "window-terminals" {
+					if _, exists, err := loadOptionalJournal(f.request.Root); err == nil && !exists {
+						lease, err := inspectLeaseLocked(f.request.Root)
+						if err != nil || lease.State != LeaseValid || lease.Nonce == firstNonce {
+							t.Fatalf("next seat inventory under lease %+v, first nonce %s, error %v", lease, firstNonce, err)
+						}
+						firstNonce = ""
+						f.fake.windows[0].terminals = append(f.fake.windows[0].terminals, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+					}
+				}
+				return run(ctx, args...)
+			}
+			f.atSubmit = func(j LaunchJournal) { firstNonce = j.LaunchNonce; f.acknowledge(t, j.GhosttySeat.Handle) }
+			got, err := Reconcile(f.request)
+			if err != nil || got.AggregateCode != 6 || !slices.Equal(f.dispatched, []string{"first"}) {
+				t.Fatalf("result=%+v err=%v sends=%v", got, err, f.dispatched)
+			}
+			current, err := LoadExecutionTicket(f.request.Root, "second")
+			if err != nil || !reflect.DeepEqual(current, second) {
+				t.Fatal("second ticket changed")
+			}
+			if _, exists, err := loadOptionalJournal(f.request.Root); err != nil || exists {
+				t.Fatal("second seat journaled before inventory check")
+			}
+		}},
+		// fba63e3e: replay routed an already-published candidate to ordinary whole-layout recovery.
+		{"publication before journal clear", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			var saved LaunchJournal
+			f.atSubmit = func(j LaunchJournal) { saved = j; f.acknowledge(t, j.GhosttySeat.Handle) }
+			result, err := Reconcile(f.request)
+			if err != nil || result.Outcome != OutcomeRecovered {
+				t.Fatalf("publish: %+v, %v", result, err)
+			}
+			lease, err := AcquireLease(f.request.Root, saved.LaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = WriteJournal(f.request.Root, lease, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err = lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			result, err = Reconcile(f.request)
+			if err != nil || result.Outcome != OutcomeRecovered || len(f.dispatched) != 1 {
+				t.Fatalf("replay: %+v, %v; sends=%v", result, err, f.dispatched)
+			}
+			if _, exists, err := loadOptionalJournal(f.request.Root); err != nil || exists {
+				t.Fatal("published intent retained")
+			}
+		}},
+		// 88b911d4: an acknowledged wrapper and an advertised image basename claimed provider success.
+		{"acknowledged wrapper without provider report", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.request.CheckSeatRuntime = func(_ ExecutionTicket, state SeatRuntimeState) (string, error) {
+				if state == SeatExited {
+					return "", nil
+				}
+				return "", errors.New("provider has not reported the saved conversation")
+			}
+			if got := f.refused(t, true); !strings.Contains(got.Evidence, "has not reported") {
+				t.Fatalf("wrong refusal: %s", got.Evidence)
+			}
+		}},
+		// 88b911d4: losing the whole window passed a released launch lease to Create.
+		{"whole window absent", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.fake.windows = nil
+			f.backend.run = f.fake.run
+			got, err := Reconcile(f.request)
+			if err != nil || got.Outcome != OutcomeCreated || got.AggregateCode != 0 {
+				t.Fatalf("recreate: %+v, %v", got, err)
+			}
+		}},
+		// 88b911d4: a foreign host reached the split before normal binding classification.
+		{"foreign host", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			f.request.HostIdentity = "different-host"
+			got := f.refused(t, false)
+			if got.Reason != "foreign_binding" {
+				t.Fatalf("reason=%q", got.Reason)
+			}
+		}},
+		// 88b911d4: the last confirmation allowed a new unbound terminal to slip into the window before publication.
+		{"inventory changes under publication lease", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+			check := f.request.CheckSeatRuntime
+			proofs := 0
+			f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+				if state == SeatReplacement {
+					proofs++
+					if proofs == 2 {
+						f.fake.windows[0].terminals = append(f.fake.windows[0].terminals, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+					}
+				}
+				return check(ticket, state)
+			}
+			f.refused(t, true)
+			if proofs != 2 {
+				t.Fatalf("provider confirmations=%d", proofs)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handles := tc.handles
+			if handles == nil {
+				handles = []string{"first", "neighbor"}
+			}
+			f := newGhosttyRecoveryFixture(t, handles...)
+			f.backend.sleep = func(context.Context, time.Duration) error { return errors.New("end bounded observation") }
+			f.exitSeat(t, "first")
+			tc.check(t, f)
+		})
+	}
+}
+
+func (f *ghosttyRecoveryFixture) refused(t *testing.T, dispatched bool) ReconcileResult {
+	t.Helper()
+	beforeOps := len(f.fake.ops())
+	before := f.binding(t)
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired || !reflect.DeepEqual(before, f.binding(t)) {
+		t.Fatalf("refusal: %+v, %v", got, err)
+	}
+	if !dispatched {
+		for _, op := range f.fake.ops()[beforeOps:] {
+			if op[0] == "split" {
+				t.Fatalf("split before refusal: %v", op)
+			}
+		}
+	}
+	if dispatched != (len(f.dispatched) > 0) {
+		t.Fatalf("dispatched=%v; result=%+v", f.dispatched, got)
+	}
+	j, exists, err := loadOptionalJournal(f.request.Root)
+	if err != nil || exists != dispatched {
+		t.Fatalf("intent present=%t error=%v", exists, err)
+	}
+	if exists && (j.GhosttySeat == nil || !strings.Contains(got.Remedy, "--dry-run")) {
+		t.Fatalf("missing interrupted recovery remedy: %+v", got)
+	}
+	return got
 }

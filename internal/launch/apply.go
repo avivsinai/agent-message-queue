@@ -151,6 +151,18 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 		}
 		return applyActionResult(PrepareResult{}, "subject_changed"), nil
 	}
+	// Inspect under the lease, before any session or roster mutation.
+	if lease != nil {
+		j, present, err := loadOptionalJournal(state.sessionRoot)
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		if present && j.GhosttySeat != nil {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "ghostty_seat_recovery_unfinished")
+			result.FailureDetail = j.ghosttyRecoveryRemedy()
+			return result, nil
+		}
+	}
 	if beforeApplyAuthorizeApplyForTest != nil {
 		beforeApplyAuthorizeApplyForTest()
 	}

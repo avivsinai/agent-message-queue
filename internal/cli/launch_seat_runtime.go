@@ -20,7 +20,11 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRun
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
-	exec := ticket.TmuxPane.Exec
+	holder := ticket.SeatExecHolder()
+	if holder == nil {
+		return "", fmt.Errorf("seat has no recorded exec holder")
+	}
+	exec := *holder
 	observation := inspectWakeLock(root, handle)
 	if exited && !observation.Exists && observation.Status == wakeLockMissing {
 		return "", nil

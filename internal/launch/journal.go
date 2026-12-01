@@ -68,7 +68,8 @@ type LaunchJournal struct {
 	CallerContext map[string]string `json:"caller_context,omitempty"`
 	// CandidateBinding is an immutable backend marker for an exact resource
 	// discovered before reconciliation can publish the created phase.
-	CandidateBinding *BindingRecord `json:"candidate_binding,omitempty"`
+	CandidateBinding *BindingRecord     `json:"candidate_binding,omitempty"`
+	GhosttySeat      *ghosttySeatIntent `json:"ghostty_seat,omitempty"`
 }
 
 // JoinDelta is the durable proof for one window added to an existing managed
@@ -226,6 +227,9 @@ func (record LaunchJournal) Validate() error {
 				return fmt.Errorf("launch journal kept seat %q has a join delta", handle)
 			}
 		}
+	}
+	if record.GhosttySeat != nil {
+		return record.GhosttySeat.validate(record)
 	}
 	if record.Phase == JournalIntent {
 		if record.Binding != nil {
