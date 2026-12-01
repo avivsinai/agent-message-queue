@@ -1,6 +1,9 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"sort"
 	"strconv"
@@ -112,8 +115,9 @@ type requestIndex struct {
 	lastRef  map[string][]string // namespace#id -> keys whose last ref is id
 	referrer map[string][]string // namespace#id -> keys that ref id
 	tasks    map[string][]RequestTask
-	// byThreadOldest is byThread stably ordered by creation text.
-	byThreadOldest map[string][]string
+	// These maps belong to a single projection, including when the request index is shared.
+	threads map[string]*requestThread
+	encoded map[string][]byte
 	// Memos of per-message derivations; an index is used by one goroutine.
 	senders map[string]senderMemo
 	times   map[string]timeMemo
@@ -148,7 +152,7 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 }
 
 func newRequestIndex(s Snapshot) requestIndex {
-	x := requestIndex{s: s, byID: map[string][]string{}, byThread: map[string][]string{}, lastRef: map[string][]string{}, referrer: map[string][]string{}, tasks: map[string][]RequestTask{}, byThreadOldest: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	x := requestIndex{s: s, byID: map[string][]string{}, byThread: map[string][]string{}, lastRef: map[string][]string{}, referrer: map[string][]string{}, tasks: map[string][]RequestTask{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
 	for _, nr := range s.Input.Results {
 		if nr.Name == "amq" && nr.Result.AMQ != nil {
 			x.project = nr.Result.AMQ.Project
@@ -182,11 +186,6 @@ func newRequestIndex(s Snapshot) requestIndex {
 		if n := len(m.Refs); n > 0 && m.Refs[n-1] != "" {
 			x.lastRef[m.Namespace+"#"+m.Refs[n-1]] = append(x.lastRef[m.Namespace+"#"+m.Refs[n-1]], key)
 		}
-	}
-	for thread, thKeys := range x.byThread {
-		oldest := append([]string(nil), thKeys...)
-		sort.SliceStable(oldest, func(i, j int) bool { return s.Messages[oldest[i]].Created < s.Messages[oldest[j]].Created })
-		x.byThreadOldest[thread] = oldest
 	}
 	ids := make([]string, 0, len(s.Tasks))
 	for id := range s.Tasks {
@@ -310,15 +309,8 @@ func (x requestIndex) request(key string, memo *RequestMemo, now time.Time) Requ
 		}
 		rec.LaterAssessed = scoped && dated && m.Thread != ""
 		if rec.LaterAssessed {
-			for _, other := range x.byThread[m.Namespace+"#"+m.Thread] {
-				at, ok := x.timeOfKey(other)
-				if other == key || !ok || !at.After(created) {
-					continue
-				}
-				if p, ok := x.senderOfKey(other); ok && p == rec.participant() {
-					rec.LaterMessages = append(rec.LaterMessages, other)
-				}
-			}
+			thread := x.thread(m)
+			rec.LaterMessages = thread.laterFrom(rec.participant(), created)
 		}
 		r.NoDirectReply = r.NoDirectReply || rec.unreplied()
 		r.Recipients = append(r.Recipients, rec)
@@ -327,64 +319,120 @@ func (x requestIndex) request(key string, memo *RequestMemo, now time.Time) Requ
 	return r
 }
 
-// evidence lists the messages an opinion about key depends on, by role:
-// the request, its direct parent, direct replies, later messages of its
-// thread, and other messages that refer to it. A message whose order
-// against the request is unknown counts as later.
-func (x requestIndex) evidence(key string) [][2]string {
-	m := x.s.Messages[key]
-	created, dated := messageTime(m)
-	out := [][2]string{{key, "request"}}
-	seen := map[string]bool{key: true}
-	add := func(role string, keys []string, presorted bool) {
-		sorted := keys
-		if !presorted {
-			sorted = append([]string(nil), keys...)
-			sort.SliceStable(sorted, func(i, j int) bool { return x.s.Messages[sorted[i]].Created < x.s.Messages[sorted[j]].Created })
-		}
-		for _, k := range sorted {
-			if !seen[k] {
-				seen[k] = true
-				out = append(out, [2]string{k, role})
-			}
-		}
-	}
-	if n := len(m.Refs); n > 0 {
-		add("parent", x.byID[m.Namespace+"#"+m.Refs[n-1]], false)
-	}
-	add("direct_reply", x.lastRef[m.Namespace+"#"+m.ID], false)
-	if m.Thread != "" {
-		var later []string
-		for _, other := range x.byThreadOldest[m.Namespace+"#"+m.Thread] {
-			if at, ok := x.timeOfKey(other); dated && ok && at.Before(created) {
-				continue
-			}
-			later = append(later, other)
-		}
-		add("later", later, true)
-	}
-	add("referrer", x.referrer[m.Namespace+"#"+m.ID], false)
-	return out
+// Keys in a thread are in evidence-digest order. Most histories also put
+// creation times in order. Imported, undated and out-of-order mail retains
+// key order and uses individual time comparisons.
+type requestThread struct {
+	rows     []timedKey
+	ordered  bool
+	bySender map[Participant][]timedKey
 }
 
-// digest covers every input of the request's observations and of an
-// opinion about it: each evidence message with its resolved sender scope,
-// including messages omitted from a classification slice, the recipient
-// scopes, bound task states, and structured coverage. It excludes the
-// clock, free text outside the messages, and the opinions themselves.
-func (x requestIndex) digest(r Request) string {
-	type evidence struct {
+type timedKey struct {
+	key   string
+	time  time.Time
+	dated bool
+}
+
+func (x requestIndex) thread(m Message) *requestThread {
+	id := m.Namespace + "#" + m.Thread
+	if t := x.threads[id]; t != nil {
+		return t
+	}
+	t := &requestThread{ordered: true, bySender: map[Participant][]timedKey{}}
+	for _, key := range x.byThread[id] {
+		at, ok := x.timeOfKey(key)
+		if !ok || len(t.rows) > 0 && at.Before(t.rows[len(t.rows)-1].time) {
+			t.ordered = false
+		}
+		row := timedKey{key, at, ok}
+		t.rows = append(t.rows, row)
+		if sender, scoped := x.senderOfKey(key); scoped && ok {
+			t.bySender[sender] = append(t.bySender[sender], row)
+		}
+	}
+	x.threads[id] = t
+	return t
+}
+
+func (t *requestThread) laterFrom(sender Participant, after time.Time) []string {
+	rows := t.bySender[sender]
+	if t.ordered {
+		rows = rows[sort.Search(len(rows), func(i int) bool { return rows[i].time.After(after) }):]
+	}
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if t.ordered || row.time.After(after) {
+			keys = append(keys, row.key)
+		}
+	}
+	return keys
+}
+
+// encodedEvidence is the canonical v1 JSON for one message plus its array separator.
+func (x requestIndex) encodedEvidence(key string) []byte {
+	if data := x.encoded[key]; data != nil {
+		return data
+	}
+	sender, ok := x.senderOfKey(key)
+	data, _ := json.Marshal(struct {
 		Key, Hash string
 		Sender    Participant
 		Scoped    bool
+	}{key, x.s.Messages[key].EvidenceHash, sender, ok})
+	data = append(data, ',')
+	x.encoded[key] = data
+	return data
+}
+
+// digest merges the request, its parent and referrers with the eligible
+// thread suffix. Both inputs are in key order, as required by the v1 digest.
+func (x requestIndex) digest(r Request) string {
+	m := r.Message
+	extra := []string{m.Key}
+	if n := len(m.Refs); n > 0 {
+		extra = append(extra, x.byID[m.Namespace+"#"+m.Refs[n-1]]...)
 	}
-	var messages []evidence
-	for _, e := range x.evidence(r.Message.Key) {
-		m := x.s.Messages[e[0]]
-		sender, ok := x.senderOfKey(e[0])
-		messages = append(messages, evidence{e[0], m.EvidenceHash, sender, ok})
+	// Direct replies already appear in the referrer index.
+	extra = append(extra, x.referrer[m.Namespace+"#"+m.ID]...)
+	slices.Sort(extra)
+	extra = slices.Compact(extra)
+	h := sha256.New()
+	h.Write([]byte(`{"Schema":"amq/board-request-evidence/v1","Messages":[`))
+	// Delay the last row to omit its trailing comma.
+	var previous []byte
+	write := func(key string) {
+		if previous != nil {
+			h.Write(previous)
+		}
+		previous = x.encodedEvidence(key)
 	}
-	sort.Slice(messages, func(i, j int) bool { return messages[i].Key < messages[j].Key })
+	if m.Thread != "" {
+		t := x.thread(m)
+		rows := t.rows
+		at, dated := x.timeOfKey(m.Key)
+		if dated && t.ordered {
+			rows = rows[sort.Search(len(rows), func(i int) bool { return !rows[i].time.Before(at) }):]
+		}
+		for _, row := range rows {
+			if !t.ordered && dated && row.dated && row.time.Before(at) {
+				continue
+			}
+			for len(extra) > 0 && extra[0] < row.key {
+				write(extra[0])
+				extra = extra[1:]
+			}
+			if len(extra) > 0 && extra[0] == row.key {
+				extra = extra[1:]
+			}
+			write(row.key)
+		}
+	}
+	for _, key := range extra {
+		write(key)
+	}
+	h.Write(previous[:len(previous)-1])
+	h.Write([]byte("],"))
 	type scope struct {
 		Handle, Session string
 		Scoped          bool
@@ -402,16 +450,16 @@ func (x requestIndex) digest(r Request) string {
 	for _, t := range r.Tasks {
 		tasks = append(tasks, task{t.TaskID, t.Binding, t.State, t.Cancelled})
 	}
-	return digestValue(struct {
-		Schema     string
-		Messages   []evidence
+	tail, _ := json.Marshal(struct {
 		Recipients []scope
 		Tasks      []task
 		Dismissed  bool
 		Cancelled  bool
 		Complete   bool
 		Omitted    int
-	}{"amq/board-request-evidence/v1", messages, recipients, tasks, x.s.Dismissed[r.Message.Key], x.s.ActionCancelled[r.Message.Key], x.coverage.Complete, x.coverage.Omitted})
+	}{recipients, tasks, x.s.Dismissed[m.Key], x.s.ActionCancelled[m.Key], x.coverage.Complete, x.coverage.Omitted})
+	h.Write(tail[1:])
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // RequestView projects every request the owner has not dismissed or
@@ -429,6 +477,8 @@ func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestVie
 
 func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo) RequestView {
 	x := s.requestIndexFor(memo)
+	x.threads = map[string]*requestThread{}
+	x.encoded = map[string][]byte{}
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
