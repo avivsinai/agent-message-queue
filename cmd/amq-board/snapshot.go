@@ -22,7 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
-func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness, error) {
+func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.FileConfig, board.Freshness, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return board.Snapshot{}, board.FileConfig{}, board.Freshness{}, err
@@ -32,11 +32,11 @@ func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness,
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
 	printDeprecations(cfg)
-	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
+	store, err := resolveStore(runCtx, newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Snapshot{}, cfg, board.Freshness{}, err
 	}
-	state, err := store.Read()
+	state, err := store.ReadView(runCtx)
 	return state, cfg, store.Freshness(), err
 }
 
@@ -392,7 +392,9 @@ func runOwner(kind string, args []string) int {
 	}
 	switch kind {
 	case "catalogue":
-		state, readErr := store.ReadContext(ctx)
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		state, readErr := store.ReadView(readCtx)
 		if readErr != nil {
 			err = readErr
 			break
@@ -411,6 +413,14 @@ func runOwner(kind string, args []string) int {
 				}
 			}
 			catalogue = selected
+		}
+		for _, entry := range catalogue {
+			if err = state.CheckQuotes(entry.ModelAttachments); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
 		}
 		err = json.NewEncoder(os.Stdout).Encode(struct {
 			Generation  uint64                     `json:"generation"`

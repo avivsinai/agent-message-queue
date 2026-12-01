@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"time"
 	"unicode/utf8"
 )
@@ -192,7 +192,7 @@ func (s Snapshot) validateModelBindings() error {
 	for _, task := range s.Tasks {
 		for _, b := range task.ModelAttachments {
 			if !unitValid(s, b.Unit) || !validAttachmentRole(b.Role) {
-				return errors.New("model attachment evidence invalid; recovery required")
+				return fmt.Errorf("model attachment evidence invalid for %s; recovery required", b.Unit.MessageKey)
 			}
 		}
 	}
@@ -211,11 +211,23 @@ func validAttachmentRole(role string) bool {
 // message body.
 func unitValid(s Snapshot, u EvidenceUnit) bool {
 	m, ok := s.Messages[u.MessageKey]
-	if !ok || m.EvidenceHash != u.Revision || u.Field != "body" || u.Start < 0 || u.End <= u.Start || u.End > len(m.Body) {
+	if !ok || m.EvidenceHash != u.Revision || u.Field != "body" || u.Start < 0 || u.End <= u.Start {
 		return false
 	}
-	return utf8.ValidString(m.Body[:u.Start]) && utf8.ValidString(m.Body[:u.End]) && m.Body[u.Start:u.End] == u.Quote && u.ID == "unit-"+digestValue(struct {
+	id := u.ID == "unit-"+digestValue(struct {
 		Key, Revision, Field string
 		Start, End           int
 	}{u.MessageKey, u.Revision, u.Field, u.Start, u.End})[:32]
+	if !id {
+		return false
+	}
+	// On a view the quote is checked when a renderer selects this card.
+	return s.evidence != nil || unitMatchesBody(u, m.Body)
+}
+
+func unitMatchesBody(u EvidenceUnit, body string) bool {
+	if u.Start < 0 || u.End <= u.Start || u.End > len(body) {
+		return false
+	}
+	return utf8.ValidString(body[:u.Start]) && utf8.ValidString(body[:u.End]) && body[u.Start:u.End] == u.Quote
 }

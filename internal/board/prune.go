@@ -229,7 +229,26 @@ func (s Snapshot) openRequests() map[string]bool {
 func (s Snapshot) openObligations(cutoff time.Time) iter.Seq2[string, *thread.Obligation] {
 	return func(yield func(string, *thread.Obligation) bool) {
 		for _, ns := range s.requestNamespaces() {
-			for _, ob := range ns.obligations(s, cutoff) {
+			obligations := ns.obligations(s, cutoff)
+			// The reducer checks for news from the owner only for entries with
+			// a news timer. Restore an evidence-only timer on an open legacy
+			// entry before using the reducer's recipient and routing rules.
+			if s.evidence != nil {
+				recoveredNews := false
+				for _, ob := range obligations {
+					if !ob.Open() || ob.Opener.NewsBy != "" {
+						continue
+					}
+					if news := s.messageEnvelope(ns.keys[ob.Opener.ID]).NewsBy; news != "" {
+						ob.Opener.NewsBy = news
+						recoveredNews = true
+					}
+				}
+				if recoveredNews {
+					obligations = ns.obligations(s, cutoff)
+				}
+			}
+			for _, ob := range obligations {
 				if ob.Open() && !yield(ns.keys[ob.Opener.ID], ob) {
 					return
 				}

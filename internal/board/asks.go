@@ -107,7 +107,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask) {
 	asks := []Ask{}
 	for key, ob := range s.openObligations(cutoff) {
 		open[key] = true
-		m := s.Messages[key]
+		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
 		due, news := replyTime(m), deadlineTime(m.NewsBy)
 		if !human && due.IsZero() && news.IsZero() {

@@ -33,23 +33,23 @@ func TestCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
 			}{
 				{"page", func(w *bytes.Buffer) error { return board.WriteHTML(w, model, "test") }},
 				{"text default view", func(w *bytes.Buffer) error { return board.WriteText(w, model) }},
-				{"--view inbox", func(w *bytes.Buffer) error { return writeSelection(w, model, "inbox", "", false) }},
-				{"--view flow", func(w *bytes.Buffer) error { return writeSelection(w, model, "flow", "", false) }},
-				{"--view floor", func(w *bytes.Buffer) error { return writeSelection(w, model, "floor", "", false) }},
-				{"--view cost", func(w *bytes.Buffer) error { return writeSelection(w, model, "cost", "", false) }},
-				{"--view requests", func(w *bytes.Buffer) error { return writeSelection(w, model, "requests", "", false) }},
-				{"--view sources", func(w *bytes.Buffer) error { return writeSelection(w, model, "sources", "", false) }},
-				{"--view next", func(w *bytes.Buffer) error { return writeSelection(w, model, "next", "", false) }},
+				{"--view inbox", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "inbox", "", false) }},
+				{"--view flow", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "flow", "", false) }},
+				{"--view floor", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "floor", "", false) }},
+				{"--view cost", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "cost", "", false) }},
+				{"--view requests", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "requests", "", false) }},
+				{"--view sources", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "sources", "", false) }},
+				{"--view next", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "next", "", false) }},
 				{"--view each JSON", func(w *bytes.Buffer) error {
 					for _, view := range viewNames {
-						if err := writeSelection(w, model, view, "", true); err != nil {
+						if err := writeSelection(w, board.Snapshot{}, model, view, "", true); err != nil {
 							return err
 						}
 					}
 					return nil
 				}},
-				{"--task", func(w *bytes.Buffer) error { return writeSelection(w, model, "", "fresh-123", false) }},
-				{"--task JSON", func(w *bytes.Buffer) error { return writeSelection(w, model, "", "fresh-123", true) }},
+				{"--task", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "", "fresh-123", false) }},
+				{"--task JSON", func(w *bytes.Buffer) error { return writeSelection(w, board.Snapshot{}, model, "", "fresh-123", true) }},
 				{"--json view check", func(w *bytes.Buffer) error {
 					if model.Stale {
 						t.Fatal("model JSON faces stale")

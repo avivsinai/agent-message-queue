@@ -172,12 +172,22 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
-	state, err := store.Read()
+	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	state, err := store.ReadView(readCtx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
-	model := state.ProjectFresh(cfg.Board, time.Now(), version, store.Freshness())
+	project := state.ProjectSummary
+	if *asJSON && view == "" && task == "" {
+		project = state.ProjectFresh
+	}
+	model := project(cfg.Board, time.Now(), version, store.Freshness())
+	if err := state.EvidenceError(); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitGeneral
+	}
 	if NeedsRequest(model, model.GeneratedAt) {
 		if err := requestRefresh(&store, model.Generation, model.GeneratedAt); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board: requesting a source pass:", err)
@@ -186,7 +196,7 @@ func run(args []string) int {
 
 	switch {
 	case view != "" || task != "":
-		if err := writeSelection(os.Stdout, model, view, task, *asJSON); err != nil {
+		if err := writeSelection(os.Stdout, state, model, view, task, *asJSON); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitcode.GetExitCode(err)
 		}
@@ -197,11 +207,17 @@ func run(args []string) int {
 			_, err = os.Stdout.Write(data)
 		}
 	case *asJSON:
+		if err := state.FillModel(&model, true); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitGeneral
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(model)
 	case *asHTML:
-		err = writePage(model, *out)
+		if err = state.FillModel(&model, false); err == nil {
+			err = writePage(model, *out)
+		}
 	default:
 		err = board.WriteText(os.Stdout, model)
 	}
