@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -44,22 +45,29 @@ func runSwarm(args []string) error {
 	case "join":
 		return runSwarmJoin(args[1:])
 	case "leave":
-		return runSwarmLeave(args[1:])
+		return swarmError(runSwarmLeave(args[1:]))
 	case "tasks":
 		return runSwarmTasks(args[1:])
 	case "claim":
-		return runSwarmClaim(args[1:])
+		return swarmError(runSwarmClaim(args[1:]))
 	case "complete":
-		return runSwarmComplete(args[1:])
+		return swarmError(runSwarmComplete(args[1:]))
 	case "fail":
-		return runSwarmFail(args[1:])
+		return swarmError(runSwarmFail(args[1:]))
 	case "block":
-		return runSwarmBlock(args[1:])
+		return swarmError(runSwarmBlock(args[1:]))
 	case "bridge":
 		return runSwarmBridge(args[1:])
 	default:
 		return formatUnknownSubcommand("swarm", args[0])
 	}
+}
+
+func swarmError(err error) error {
+	if errors.Is(err, swarm.ErrNotFound) {
+		return WithExitCode(ExitNotFound, err)
+	}
+	return err
 }
 
 // --- list ---
@@ -417,7 +425,7 @@ func runSwarmFail(args []string) error {
 	usage := usageWithFlags(fs, "amq swarm fail --team <name> --task <id> --me <agent> [options]",
 		"Mark a task as failed in the shared task list.",
 		"",
-		"Only the current assignee can fail an in-progress task.")
+		"The current assignee, or any member while the task has no assignee, can fail an in-progress task.")
 
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -472,7 +480,7 @@ func runSwarmBlock(args []string) error {
 	usage := usageWithFlags(fs, "amq swarm block --team <name> --task <id> --me <agent> [options]",
 		"Mark a task as blocked in the shared task list.",
 		"",
-		"Only the current assignee can block an in-progress task.")
+		"The current assignee, or any member while the task has no assignee, can block an in-progress task.")
 
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -587,6 +595,9 @@ func runSwarmBridge(args []string) error {
 	if root == "" || !dirExists(root) {
 		return fmt.Errorf("AMQ root %q does not exist (run 'amq init' first)", root)
 	}
+	if err := validateKnownHandles(root, common.Strict, me); err != nil {
+		return err
+	}
 
 	// Auto-detect agent_id from team config
 	agentID := *agentIDFlag
@@ -611,21 +622,7 @@ func runSwarmBridge(args []string) error {
 		UsePoll:      *pollFlag,
 	}
 
-	if err := writeStdout("Starting swarm bridge for team %q (agent=%s, id=%s)\n", *teamFlag, me, agentID); err != nil {
-		return err
-	}
-	if err := writeStdout("AMQ root: %s\n", root); err != nil {
-		return err
-	}
-	if err := writeStdout("Mode: %s\n", swarm.BridgeMode(cfg)); err != nil {
-		return err
-	}
-	if cfg.UsePoll {
-		if err := writeStdout("Poll interval: %s\n", cfg.PollInterval); err != nil {
-			return err
-		}
-	}
-	if err := writeStdoutLine("Press Ctrl+C to stop."); err != nil {
+	if err := writeSwarmBridgeStart(cfg, common.JSON); err != nil {
 		return err
 	}
 
@@ -646,4 +643,40 @@ func runSwarmBridge(args []string) error {
 		return err
 	}
 	return nil
+}
+
+// writeSwarmBridgeStart writes the bridge startup facts at the existing
+// stdout boundary; in JSON mode those facts are one event object.
+func writeSwarmBridgeStart(cfg swarm.BridgeConfig, asJSON bool) error {
+	mode := swarm.BridgeMode(cfg)
+	if asJSON {
+		line := map[string]any{
+			"event": "started", "team": cfg.TeamName,
+			"agent": cfg.AgentHandle, "agent_id": cfg.AgentID,
+			"root": cfg.AMQRoot, "mode": mode,
+		}
+		if cfg.UsePoll {
+			line["poll_interval"] = cfg.PollInterval.String()
+		}
+		data, err := json.Marshal(line)
+		if err != nil {
+			return err
+		}
+		return writeStdout("%s\n", data)
+	}
+	if err := writeStdout("Starting swarm bridge for team %q (agent=%s, id=%s)\n", cfg.TeamName, cfg.AgentHandle, cfg.AgentID); err != nil {
+		return err
+	}
+	if err := writeStdout("AMQ root: %s\n", cfg.AMQRoot); err != nil {
+		return err
+	}
+	if err := writeStdout("Mode: %s\n", mode); err != nil {
+		return err
+	}
+	if cfg.UsePoll {
+		if err := writeStdout("Poll interval: %s\n", cfg.PollInterval); err != nil {
+			return err
+		}
+	}
+	return writeStdoutLine("Press Ctrl+C to stop.")
 }

@@ -288,7 +288,7 @@ func updateTaskRaw(teamName, taskID string, mutate func(map[string]any) error) e
 	entries, err := os.ReadDir(tasksDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("task %q not found in team %q", taskID, teamName)
+			return fmt.Errorf("task %q %w in team %q", taskID, ErrNotFound, teamName)
 		}
 		return fmt.Errorf("read tasks directory: %w", err)
 	}
@@ -335,7 +335,7 @@ func updateTaskRaw(teamName, taskID string, mutate func(map[string]any) error) e
 		}
 	}
 
-	return fmt.Errorf("task %q not found in team %q", taskID, teamName)
+	return fmt.Errorf("task %q %w in team %q", taskID, ErrNotFound, teamName)
 }
 
 func updateTaskInList(path string, data []byte, taskID, teamName string, mutate func(map[string]any) error) error {
@@ -367,7 +367,7 @@ func updateTaskInList(path string, data []byte, taskID, teamName string, mutate 
 	}
 
 	if !found {
-		return fmt.Errorf("task %q not found in team %q", taskID, teamName)
+		return fmt.Errorf("task %q %w in team %q", taskID, ErrNotFound, teamName)
 	}
 
 	return atomicWriteJSON(path, wrapper)

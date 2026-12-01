@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/swarm"
 )
@@ -355,3 +357,86 @@ func TestRunSwarmFailAndBlock_JSON(t *testing.T) {
 }
 
 // --- Error-path tests ---
+
+func TestRunSwarmMissingResources(t *testing.T) {
+	home := setupClaudeHome(t)
+	team := "contract-team"
+	writeTeamConfig(t, home, team, map[string]any{
+		"name":    team,
+		"members": []any{map[string]any{"name": "codex", "agent_id": "ext_contract", "agent_type": swarm.AgentTypeCodex}},
+	})
+	taskErr := runSwarm([]string{"claim", "--team", team, "--task", "missing", "--me", "codex"})
+	if code := GetExitCode(taskErr); code != ExitNotFound {
+		t.Fatalf("missing task exit = %d, want %d: %v", code, ExitNotFound, taskErr)
+	}
+	if want := `task "missing" not found in team "contract-team"`; taskErr.Error() != want {
+		t.Fatalf("missing task error = %q, want %q", taskErr, want)
+	}
+	memberErr := runSwarm([]string{"leave", "--team", team, "--agent-id", "missing"})
+	if code := GetExitCode(memberErr); code != ExitNotFound {
+		t.Fatalf("missing member exit = %d, want %d: %v", code, ExitNotFound, memberErr)
+	}
+	if want := `member with agent ID "missing" not found in team "contract-team"`; memberErr.Error() != want {
+		t.Fatalf("missing member error = %q, want %q", memberErr, want)
+	}
+}
+
+func TestRunSwarmInvalidEvidenceKeepsExit2(t *testing.T) {
+	home := setupClaudeHome(t)
+	team := "contract-team"
+	writeTeamConfig(t, home, team, map[string]any{
+		"name":    team,
+		"members": []any{map[string]any{"name": "codex", "agent_id": "ext_contract", "agent_type": swarm.AgentTypeCodex}},
+	})
+	_, err := captureStdout(t, func() error {
+		return runSwarmComplete([]string{"--team", team, "--task", "missing", "--me", "codex", "--evidence", "[]"})
+	})
+	if code := GetExitCode(err); code != ExitUsage {
+		t.Fatalf("wrapped evidence exit = %d, want %d: %v", code, ExitUsage, err)
+	}
+}
+
+func TestRunSwarmBridgeStrict(t *testing.T) {
+	home := setupClaudeHome(t)
+	team := "strict-bridge-team"
+	writeTeamConfig(t, home, team, map[string]any{
+		"name":    team,
+		"members": []any{map[string]any{"name": "codex", "agent_id": "ext_strict", "agent_type": swarm.AgentTypeCodex}},
+	})
+	root := filepath.Join(home, ".amq-test")
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"agents":["codex"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runSwarmBridge([]string{"--team", team, "--me", "guest", "--agent-id", "does-not-matter", "--root", root, "--strict", "--json"})
+	if err == nil {
+		t.Fatal("unknown strict mailbox started bridge")
+	}
+	if want := `handle "guest" not in config.json agents [codex user]`; err.Error() != want {
+		t.Fatalf("strict error = %q, want %q", err, want)
+	}
+}
+
+func TestWriteSwarmBridgeJSONStart(t *testing.T) {
+	cfg := swarm.BridgeConfig{TeamName: "json-bridge-team", AgentHandle: "codex", AgentID: "ext_json", AMQRoot: "/bridge/root", UsePoll: true, PollInterval: 3 * time.Second}
+	out, err := captureStdout(t, func() error { return writeSwarmBridgeStart(cfg, true) })
+	if err != nil || strings.Count(out, "\n") != 1 {
+		t.Fatalf("JSON output = %q, err %v", out, err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("JSON line = %q, %v", out, err)
+	}
+	for key, want := range map[string]any{"event": "started", "team": cfg.TeamName, "agent": "codex", "agent_id": "ext_json", "root": cfg.AMQRoot, "mode": "polling", "poll_interval": "3s"} {
+		if got[key] != want {
+			t.Errorf("start[%q] = %v, want %v", key, got[key], want)
+		}
+	}
+	out, err = captureStdout(t, func() error { return writeSwarmBridgeStart(cfg, false) })
+	want := "Starting swarm bridge for team \"json-bridge-team\" (agent=codex, id=ext_json)\nAMQ root: /bridge/root\nMode: polling\nPoll interval: 3s\nPress Ctrl+C to stop.\n"
+	if err != nil || out != want {
+		t.Fatalf("text startup = %q, %v; want %q", out, err, want)
+	}
+}
