@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.195.0](https://github.com/avivsinai/agent-message-queue/compare/v0.194.0...v0.195.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **cli:** who text names why registration fell back to unregistered ([c67920a](https://github.com/avivsinai/agent-message-queue/commit/c67920aadb2aef416a04b5b50bf297c11c4536c3))
+* **launch:** attach without a tmux client ([95918f0](https://github.com/avivsinai/agent-message-queue/commit/95918f0d6fa21264d13b18bde2fd8d760b652809))
+* **receipts:** retain bridged sender on drain ([b9464f1](https://github.com/avivsinai/agent-message-queue/commit/b9464f18f14eaae3f0e6c5faff02a6f6ffebfaea))
+
 ## [0.194.0](https://github.com/avivsinai/agent-message-queue/compare/v0.193.0...v0.194.0) (2026-12-01)
 
 
