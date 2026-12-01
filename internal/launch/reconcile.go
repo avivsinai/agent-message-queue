@@ -549,7 +549,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			code := reconcileErrorCode(err)
 			markPlannedAgents(&result, planned, code, "backend_create_failed")
 			result.AggregateCode, result.Reason = code, err.Error()
-			if definite == nil {
+			if journalActive && definite == nil {
 				result.AggregateCode, result.Outcome = 6, OutcomeActionRequired
 				markPlannedAgents(&result, planned, 6, result.Reason)
 			}
