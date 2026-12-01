@@ -149,7 +149,9 @@ Recovery refusals use exit 6 and name the retry or cleanup command. When a
 recovery report includes evidence, human output prints it after the seat lines
 as `Recovery: STATUS: EVIDENCE`. Each seat prints its reason only when it
 differs from the aggregate reason. JSON includes the unchanged structured
-recovery, aggregate, and per-seat reasons.
+recovery, aggregate, and per-seat reasons. Action-required inspection of a
+bound layout adds its observation as `Observed: EVIDENCE` on human output and
+as the optional `evidence` field in JSON.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before

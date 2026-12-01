@@ -218,6 +218,9 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 	if inspectErr == nil && inspection.Status == InspectAbsent {
 		return CloseResult{Outcome: OutcomeClosed, Reason: "tmux resources already absent"}, nil
 	}
+	if inspectErr == nil && inspection.nameLookupFailed {
+		return CloseResult{Outcome: OutcomeActionRequired, Reason: inspection.Evidence}, nil
+	}
 	if err := b.checkBindingEpoch(ctx, req.Binding); err != nil {
 		reason := err.Error()
 		if errors.Is(err, errTmuxServerEpochMismatch) {
