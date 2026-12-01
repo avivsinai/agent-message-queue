@@ -89,7 +89,10 @@ def test_prose_at_mention_is_not_a_file_reference() -> None:
 
 
 def test_home_directory_boundary_passes() -> None:
-    assert check_pr_title.validate_body("docs live in /home/example\n") == []
+    # Superseded by test_bare_home_directory_fails: a bare home directory is
+    # itself a user home path. Kept name-free; the pass case is that a path
+    # under a different segment (e.g. /homebase) is not a user path.
+    assert check_pr_title.validate_body("docs live in /homebase and /users/x\n") == []
 
 
 def test_file_reference_body_fails() -> None:
@@ -98,7 +101,10 @@ def test_file_reference_body_fails() -> None:
         "x36b26-headstart-pr.md\n"
     )
     assert errors
-    assert "file reference" in errors[0], errors
+    # The observed body trips both rules: it is a file reference and it
+    # carries a user home path. Either error alone must block the merge.
+    assert any("file reference" in e for e in errors), errors
+    assert any("home path" in e for e in errors), errors
 
 
 def test_home_path_in_body_fails_and_names_the_line() -> None:
@@ -138,6 +144,26 @@ def test_fenced_code_block_home_path_is_checked() -> None:
     assert "home path" in errors[0], errors
 
 
+def test_bare_filename_file_reference_fails() -> None:
+    for body in ("@pr-body.md\n", "@./pr-body.md\n", "@notes/plan.md\n"):
+        errors = check_pr_title.validate_body(body)
+        assert errors, body
+        assert "file reference" in errors[0], (body, errors)
+
+
+def test_bare_home_directory_fails() -> None:
+    errors = check_pr_title.validate_body("Read the notes at /home/example\n")
+    assert errors
+    assert "home path" in errors[0], errors
+    assert "/home/example" in errors[0], errors
+
+
+def test_home_path_words_are_not_home_paths() -> None:
+    assert check_pr_title.validate_body(
+        "visits /homebase and /users/x, lives in /home\n"
+    ) == []
+
+
 def test_valid_titles() -> None:
     titles = [
         "feat: add zero-input wake mode",
@@ -174,6 +200,9 @@ if __name__ == "__main__":
     test_paragraphs_outside_an_override_are_discarded_by_the_release_tool()
     test_prose_at_mention_is_not_a_file_reference()
     test_home_directory_boundary_passes()
+    test_bare_filename_file_reference_fails()
+    test_bare_home_directory_fails()
+    test_home_path_words_are_not_home_paths()
     test_file_reference_body_fails()
     test_home_path_in_body_fails_and_names_the_line()
     test_relative_and_tilde_paths_pass()

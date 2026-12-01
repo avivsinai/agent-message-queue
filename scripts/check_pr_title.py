@@ -46,8 +46,14 @@ OVERRIDE_BEGIN_LINE = re.compile(_MARKER_LINE_TEMPLATE.format(marker=OVERRIDE_BE
 OVERRIDE_END_LINE = re.compile(_MARKER_LINE_TEMPLATE.format(marker=OVERRIDE_END_MARKER))
 OVERRIDE_MARKERS = (OVERRIDE_BEGIN_MARKER, OVERRIDE_END_MARKER)
 FENCE_PATTERN = re.compile(r"^(```|~~~)")
-HOME_PATH_PATTERN = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")
-FILE_REFERENCE_PATTERN = re.compile(r"^@\S*/\S*$")
+# A user home path: /Users/<name>/ or /home/<name>/, including a bare home
+# directory at end of input (/home/example) — the directory itself is still a
+# user path under the CLAUDE.md rule.
+HOME_PATH_PATTERN = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b|$)")
+# A whole-body file reference: an @ token naming a path, with or without a
+# leading ./ or directory part. A prose @mention ("@maintainer reviewed …")
+# is followed by a space and is not a reference.
+FILE_REFERENCE_PATTERN = re.compile(r"^@(?:\./|/)?[\w.-]+(?:/[\w.-]+)*$")
 
 
 def is_valid_title(title: str) -> bool:
