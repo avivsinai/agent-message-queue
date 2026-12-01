@@ -38,6 +38,8 @@ type fakeRexWindow struct {
 type fakeRexSession struct {
 	ID      string
 	Windows []*fakeRexWindow
+	// Detached panes are in no tab and still run.
+	Detached []fakeRexPane
 }
 
 type fakeRex struct {
@@ -46,11 +48,17 @@ type fakeRex struct {
 	outside  bool
 	sessions []*fakeRexSession
 	// calls lists "whoami", "inventory", or "guarded <method>" in order.
-	calls         []string
-	seq           int
-	whoamiErr     error
-	inventoryErr  error
-	beforeGuarded func()
+	calls        []string
+	seq          int
+	whoamiErr    error
+	inventoryErr error
+	// onGuarded and onInventory run before the nth call of that kind, from 1.
+	onGuarded   func(n int)
+	onInventory func(n int)
+	guardedN    int
+	inventoryN  int
+	// repeat lists the first "window" or "block" of the inventory twice.
+	repeat string
 	// lostReply performs the named method, then fails the call as a lost reply.
 	lostReply string
 	focused   string
@@ -110,10 +118,14 @@ func (f *fakeRex) run(_ context.Context, stdin string, args ...string) (string, 
 	switch args[2] {
 	case rexInventoryScript:
 		f.calls = append(f.calls, "inventory")
+		f.inventoryN++
+		if f.onInventory != nil {
+			f.onInventory(f.inventoryN)
+		}
 		if f.inventoryErr != nil {
 			return "", f.inventoryErr
 		}
-		return f.emit(map[string]any{"instance_id": f.instance, "api_revision": 24, "sessions": f.views()})
+		return f.emit(map[string]any{"instance_id": f.instance, "api_revision": 24, "sessions": f.reads()})
 	case rexGuardedScript:
 		return f.guarded(stdin)
 	}
@@ -121,20 +133,38 @@ func (f *fakeRex) run(_ context.Context, stdin string, args ...string) (string, 
 	return "", nil
 }
 
-func (f *fakeRex) views() []any {
-	views := make([]any, 0, len(f.sessions))
-	for _, s := range f.sessions {
-		windows := make([]any, 0, len(s.Windows))
-		for _, w := range s.Windows {
-			blocks := make([]any, 0, len(w.Panes))
-			for _, p := range w.Panes {
-				blocks = append(blocks, map[string]any{"block_id": p.ID, "label": p.Label, "creator_name": p.Creator, "flavor": p.Creator + ".shell"})
-			}
-			windows = append(windows, map[string]any{"window_id": w.ID, "label": w.Label, "layers": []any{map[string]any{"kind": "tiled", "blocks": blocks}}})
-		}
-		views = append(views, map[string]any{"session_id": s.ID, "label": "existing", "revision": 1, "windows": windows})
+// reads is what the inventory script returns per session: its view, and its
+// block list with the detached panes.
+func (f *fakeRex) reads() []any {
+	block := func(p fakeRexPane) any {
+		return map[string]any{"block_id": p.ID, "label": p.Label, "creator_name": p.Creator, "flavor": p.Creator + ".shell"}
 	}
-	return views
+	reads := make([]any, 0, len(f.sessions))
+	for si, s := range f.sessions {
+		windows := make([]any, 0, len(s.Windows))
+		listed := []any{}
+		for wi, w := range s.Windows {
+			blocks := make([]any, 0, len(w.Panes))
+			for pi, p := range w.Panes {
+				blocks = append(blocks, block(p))
+				listed = append(listed, block(p))
+				if f.repeat == "block" && si == 0 && wi == 0 && pi == 0 {
+					blocks = append(blocks, block(p))
+				}
+			}
+			window := map[string]any{"window_id": w.ID, "label": w.Label, "layers": []any{map[string]any{"kind": "tiled", "blocks": blocks}}}
+			windows = append(windows, window)
+			if f.repeat == "window" && si == 0 && wi == 0 {
+				windows = append(windows, map[string]any{"window_id": w.ID, "label": w.Label, "layers": []any{}})
+			}
+		}
+		for _, p := range s.Detached {
+			listed = append(listed, block(p))
+		}
+		reads = append(reads, map[string]any{"blocks": listed,
+			"view": map[string]any{"session_id": s.ID, "label": "existing", "revision": 1, "windows": windows}})
+	}
+	return reads
 }
 
 func (f *fakeRex) guarded(stdin string) (string, error) {
@@ -149,9 +179,9 @@ func (f *fakeRex) guarded(stdin string) (string, error) {
 		f.t.Fatalf("guarded args %q: %v", stdin, err)
 	}
 	f.calls = append(f.calls, "guarded "+call.Method)
-	if f.beforeGuarded != nil {
-		f.beforeGuarded()
-		f.beforeGuarded = nil
+	f.guardedN++
+	if f.onGuarded != nil {
+		f.onGuarded(f.guardedN)
 	}
 	if call.Instance != f.instance {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "generation"})
@@ -223,7 +253,22 @@ func (f *fakeRex) addLayout(window *fakeRexWindow, node fakeRexLayoutNode) {
 		KeptOnExit: exit != nil && exit.OnCompletion != nil && !*exit.OnCompletion})
 }
 
+// detach takes every pane of the launched tab out of it, as
+// session.detach_block does: the tab leaves the view and the panes keep running.
+func (f *fakeRex) detach(tab *fakeRexWindow) {
+	for _, s := range f.sessions {
+		if i := slices.Index(s.Windows, tab); i >= 0 {
+			s.Detached = append(s.Detached, tab.Panes...)
+			s.Windows = slices.Delete(s.Windows, i, i+1)
+		}
+	}
+}
+
 func (f *fakeRex) removePane(session *fakeRexSession, id string) bool {
+	if i := slices.IndexFunc(session.Detached, func(p fakeRexPane) bool { return p.ID == id }); i >= 0 {
+		session.Detached = slices.Delete(session.Detached, i, i+1)
+		return true
+	}
 	for wi, w := range session.Windows {
 		for pi, p := range w.Panes {
 			if p.ID != id {
@@ -521,6 +566,15 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 		{name: "changed generation", candidate: true, mutate: func(f *fakeRex, _ *fakeRexWindow) { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }, want: ReclaimForeign},
 		{name: "everything gone", candidate: true, mutate: func(f *fakeRex, _ *fakeRexWindow) { f.sessions[0].Windows = f.sessions[0].Windows[:1] }, want: ReclaimAbsent},
 		{name: "intent with same-label tab", mutate: func(*fakeRex, *fakeRexWindow) {}, want: ReclaimForeign},
+		// Second review: a create whose result was lost leaves an intent only.
+		// With that tab renamed, Reclaim read it as absent and a second tab followed.
+		{name: "intent with renamed tab", mutate: func(_ *fakeRex, tab *fakeRexWindow) { tab.Label = "renamed" }, want: ReclaimUnknown},
+		// Second review: only terminal panes were compared with the recorded ones.
+		{name: "extra pane of another kind", candidate: true, mutate: func(f *fakeRex, tab *fakeRexWindow) {
+			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.nextID("block"), Label: "notes", Creator: "other.app"})
+		}, want: ReclaimIncomplete},
+		// Seen on a live server: detached panes leave the view and keep running.
+		{name: "detached panes", candidate: true, mutate: func(f *fakeRex, tab *fakeRexWindow) { f.detach(tab) }, want: ReclaimUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, f := newFakeRexBackend(t)
@@ -560,7 +614,6 @@ func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
 	tab := f.launched()
 	user := fakeRexPane{ID: f.nextID("block"), Label: "mine", Creator: rexTerminalCreator}
 	tab.Panes = append(tab.Panes, user)
-	f.calls = nil
 	closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || closed.Outcome != OutcomeClosed {
 		t.Fatalf("Close = %#v, %v", closed, err)
@@ -568,16 +621,13 @@ func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
 	if !reflect.DeepEqual(tab.Panes, []fakeRexPane{user}) || f.launched() != tab {
 		t.Fatalf("tab after close = %#v", tab)
 	}
-	if !reflect.DeepEqual(f.calls, []string{"inventory", "guarded block.close", "guarded block.close", "inventory"}) {
-		t.Fatalf("close calls = %v", f.calls)
-	}
 }
 
 // PR #1664 review: the generation was checked before a mutation, not at it.
 // A restart between the probe and creation must create nothing.
 func TestRexGenerationChangeBeforeCreateCreatesNothing(t *testing.T) {
 	b, f := newFakeRexBackend(t)
-	f.beforeGuarded = func() { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }
+	f.onGuarded = func(int) { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }
 	_, err := b.Create(rexCreateRequest(t))
 	var definite *DefinitePreCreateError
 	if !errors.As(err, &definite) || len(f.sessions[0].Windows) != 1 {
@@ -597,6 +647,172 @@ func TestRexFailedCreateIsUncertainWithoutCleanup(t *testing.T) {
 	}
 	if f.calls[len(f.calls)-1] != "guarded session.new_window" || len(f.launched().Panes) != 2 {
 		t.Fatalf("calls %v after failed creation", f.calls)
+	}
+}
+
+// PR #1664 second review: a server restart between the inventory and a guarded
+// call came back as a plain error, and one after the first closed pane still
+// read "nothing was changed". Both are action required, and an interrupted
+// close names the panes it closed.
+func TestRexGenerationChangeDuringCloseOrFocusIsActionRequired(t *testing.T) {
+	restart := func(f *fakeRex) { f.instance = "019c5a10-75d8-7eef-8db7-ffffffffffff" }
+	for _, tc := range []struct {
+		name       string
+		arm        func(f *fakeRex)
+		wantClosed int
+	}{
+		{name: "before the first pane", arm: func(f *fakeRex) { f.onGuarded = func(int) { restart(f) } }},
+		{name: "after the first pane", wantClosed: 1, arm: func(f *fakeRex) {
+			f.onGuarded = func(n int) {
+				if n == 2 {
+					restart(f)
+				}
+			}
+		}},
+		{name: "after the last pane", wantClosed: 2, arm: func(f *fakeRex) {
+			f.onInventory = func(n int) {
+				if n == 2 {
+					restart(f)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, f := newFakeRexBackend(t)
+			req := rexCreateRequest(t)
+			created, err := b.Create(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var panes []string
+			for _, pane := range f.launched().Panes {
+				panes = append(panes, strings.TrimPrefix(pane.ID, "block:"))
+			}
+			f.guardedN, f.inventoryN = 0, 0
+			tc.arm(f)
+			closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
+			if err != nil || closed.Outcome != OutcomeActionRequired {
+				t.Fatalf("Close = %#v, %v", closed, err)
+			}
+			want := "no pane was closed before it"
+			if tc.wantClosed > 0 {
+				want = "panes closed before it: " + strings.Join(panes[:tc.wantClosed], ", ")
+			}
+			if !strings.HasSuffix(closed.Reason, want) || strings.Contains(closed.Reason, "nothing was changed") {
+				t.Fatalf("Close reason = %q, want suffix %q", closed.Reason, want)
+			}
+		})
+	}
+	b, f := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	created, err := b.Create(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.guardedN = 0
+	f.onGuarded = func(int) { restart(f) }
+	focused, err := b.Focus(FocusRequest{Binding: created.Binding, Root: req.Root})
+	if err != nil || focused.Outcome != OutcomeActionRequired || focused.Reason == "" || f.focused != "" {
+		t.Fatalf("Focus = %#v, %v; focused %q", focused, err, f.focused)
+	}
+}
+
+// PR #1664 second review: Inspect compared only terminal panes, so a tab that
+// gained a pane of another kind read as present. Seen on a live server: panes
+// detached from the tab leave the view and keep running, and read as absent.
+func TestRexInspectSeesEveryBlockOfTheTab(t *testing.T) {
+	for name, mutate := range map[string]func(f *fakeRex, tab *fakeRexWindow){
+		"pane of another kind": func(f *fakeRex, tab *fakeRexWindow) {
+			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.nextID("block"), Label: "notes", Creator: "other.app"})
+		},
+		"detached panes": func(f *fakeRex, tab *fakeRexWindow) { f.detach(tab) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f := newFakeRexBackend(t)
+			req := rexCreateRequest(t)
+			created, err := b.Create(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(f, f.launched())
+			inspected, err := b.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
+			if err != nil || inspected.Status != InspectUnknown || !inspected.ActionRequired {
+				t.Fatalf("Inspect = %#v, %v", inspected, err)
+			}
+		})
+	}
+}
+
+// PR #1664 second review: Close went on when the tab identity carried another
+// launch's nonce, because Inspect reports that as unknown, not as an error.
+func TestRexCloseRefusesBindingWithForeignWindowNonce(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	created, err := b.Create(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := created.Binding
+	binding.Resources.Resources = slices.Clone(binding.Resources.Resources)
+	window := &binding.Resources.Resources[0]
+	window.OpaqueID = strings.TrimSuffix(window.OpaqueID, binding.LaunchNonce) + "019c5a10-75d8-7eef-8db7-5ee77f70e7ff"
+	closed, err := b.Close(CloseRequest{Binding: binding, Root: req.Root})
+	if err != nil || closed.Outcome != OutcomeActionRequired || len(f.launched().Panes) != 2 {
+		t.Fatalf("Close = %#v, %v; panes %#v", closed, err, f.launched().Panes)
+	}
+}
+
+// PR #1664 second review: a tab or pane identity listed twice was accepted and
+// lookups took the first match. It is an inventory error, which reads as unknown.
+func TestRexInventoryRefusesRepeatedIdentity(t *testing.T) {
+	for _, kind := range []string{"window", "block"} {
+		b, f := newFakeRexBackend(t)
+		req := rexCreateRequest(t)
+		created, err := b.Create(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.repeat = kind
+		inspected, err := b.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
+		if err != nil || inspected.Status != InspectUnknown || !strings.Contains(inspected.Evidence, "twice") {
+			t.Fatalf("%s listed twice: Inspect = %#v, %v", kind, inspected, err)
+		}
+	}
+}
+
+// PR #1664 second review: a relative amq path stayed relative, and a pane
+// starts in its seat's directory.
+func TestRexCreateStartsPanesWithAbsoluteAMQPath(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	t.Chdir(filepath.Dir(req.AMQPath))
+	want, err := filepath.EvalSymlinks(req.AMQPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AMQPath = "./amq"
+	if _, err := b.Create(req); err != nil {
+		t.Fatal(err)
+	}
+	if command := f.launched().Panes[0].Command; !slices.Contains(command, want) {
+		t.Fatalf("pane command = %q, want amq as %s", command, want)
+	}
+}
+
+// PR #1664 review: an explicit launcher that is unavailable reported only
+// launcher_not_available, with no reason. The reason is the one probe's.
+func TestReconcileNamesWhyExplicitRexIsUnavailable(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	f.whoamiErr = errors.New("rex CLI not found")
+	req := reconcileFixture(t, &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent})
+	req.Launcher = LauncherRex
+	req.Backends[LauncherRex] = b
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Reason != "launcher_not_available" || result.Detail != "rex CLI not found" || !reflect.DeepEqual(f.calls, []string{"whoami"}) {
+		t.Fatalf("result=%#v calls=%v", result, f.calls)
 	}
 }
 

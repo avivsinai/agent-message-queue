@@ -44,8 +44,17 @@ if not process then return {error = "process: " .. tostring(err)} end
 return {exited = process.last_exit ~= nil}
 `
 
+// rexLiveDetachScript takes one pane out of its tab without closing it.
+const rexLiveDetachScript = `local a = rex.args
+local attached, err = rex.call("session.attach", {session_id = a.session})
+if not attached then return {error = "session.attach: " .. tostring(err)} end
+local result, err = rex.call("session.detach_block", {session_id = a.session, block_id = a.block})
+if not result then return {error = "session.detach_block: " .. tostring(err)} end
+return {detached = true}
+`
+
 // TestRexLiveLifecycle drives a real Rex server through Create, Inspect,
-// Reclaim, a renamed tab, a user's pane, and Close. It must run inside a pane
+// Reclaim, a renamed tab, a user's pane, a detached pane, and Close. It must run inside a pane
 // of a scratch Rex session; it opens one tab there and closes everything it
 // opened, also on failure.
 func TestRexLiveLifecycle(t *testing.T) {
@@ -86,7 +95,8 @@ func TestRexLiveLifecycle(t *testing.T) {
 	}
 	renamed := name + "-renamed"
 	var tabID string
-	t.Cleanup(func() { rexLiveCloseTabs(t, rexPath, backend, tabID, name, renamed) })
+	var blocks []string
+	t.Cleanup(func() { rexLiveCloseTabs(t, rexPath, backend, tabID, blocks, name, renamed) })
 
 	activeBefore := rexLiveActiveWindow(t, backend, session)
 	created, err := backend.Create(req)
@@ -100,7 +110,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tab resource: %v", err)
 	}
-	blocks, err := rexBoundBlocks(created.Binding)
+	blocks, err = rexBoundBlocks(created.Binding)
 	if err != nil || len(blocks) != len(req.Plan.Agents) {
 		t.Fatalf("pane resources = %v, %v", blocks, err)
 	}
@@ -156,6 +166,19 @@ func TestRexLiveLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A pane detached from its tab keeps running: the layout is neither present
+	// nor absent, and Close still closes that pane.
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	detached, err := backend.script(ctx, rexLiveDetachScript, map[string]string{"session": "session:" + session, "block": "block:" + blocks[1]})
+	cancel()
+	if err != nil || !strings.Contains(string(detached), `"detached"`) {
+		t.Fatalf("detach pane %s: %s, %v", blocks[1], detached, err)
+	}
+	inspected, err = backend.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
+	if err != nil || inspected.Status != InspectUnknown {
+		t.Fatalf("Inspect with a detached pane = %#v, %v", inspected, err)
+	}
+
 	closedResult, err := backend.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || closedResult.Outcome != OutcomeClosed {
 		t.Fatalf("Close = %#v, %v", closedResult, err)
@@ -169,7 +192,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 	if _, alive := inv.sessionOf(userPane); !alive {
 		t.Fatalf("Close closed the user's pane %s", userPane)
 	}
-	if rexLiveOwned(inv.Windows, blocks) != 0 {
+	if inv.live(blocks) != 0 {
 		t.Fatalf("owned panes survived Close: %v", blocks)
 	}
 
@@ -202,16 +225,18 @@ func rexLiveActiveWindow(t *testing.T, backend *RexBackend, session string) stri
 	}
 	var parsed struct {
 		Sessions []struct {
-			SessionID      string `json:"session_id"`
-			ActiveWindowID string `json:"active_window_id"`
+			View struct {
+				SessionID      string `json:"session_id"`
+				ActiveWindowID string `json:"active_window_id"`
+			} `json:"view"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range parsed.Sessions {
-		if s.SessionID == "session:"+session {
-			return s.ActiveWindowID
+		if s.View.SessionID == "session:"+session {
+			return s.View.ActiveWindowID
 		}
 	}
 	t.Fatalf("session %s is not in the inventory", session)
@@ -219,8 +244,8 @@ func rexLiveActiveWindow(t *testing.T, backend *RexBackend, session string) stri
 }
 
 // rexLiveCloseTabs closes every pane of the tab this test created, found by
-// its id or by either label the test gave it.
-func rexLiveCloseTabs(t *testing.T, rexPath string, backend *RexBackend, tabID string, labels ...string) {
+// its id or by either label the test gave it, and the panes it detached.
+func rexLiveCloseTabs(t *testing.T, rexPath string, backend *RexBackend, tabID string, blocks []string, labels ...string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	inv, err := backend.inventory(ctx)
@@ -238,6 +263,13 @@ func rexLiveCloseTabs(t *testing.T, rexPath string, backend *RexBackend, tabID s
 		}
 		if out, err := exec.CommandContext(ctx, rexPath, args...).CombinedOutput(); err != nil {
 			t.Logf("cleanup close of tab %s: %v: %s", window.ID, err, out)
+		}
+	}
+	for _, block := range blocks {
+		if session, detached := inv.Detached[block]; detached {
+			if out, err := exec.CommandContext(ctx, rexPath, "--autostart=false", "block", "close", "-s", "session:"+session, "block:"+block).CombinedOutput(); err != nil {
+				t.Logf("cleanup close of detached pane %s: %v: %s", block, err, out)
+			}
 		}
 	}
 }

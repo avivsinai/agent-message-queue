@@ -30,8 +30,10 @@ const (
 	rexEnvProgram          = "/usr/bin/env"
 )
 
-// rexInventoryScript reads the server generation and every session view over
-// one control connection. It changes nothing.
+// rexInventoryScript reads the server generation and, for every session, its
+// view and its blocks over one control connection. The block list also names
+// panes detached from their tab, which keep running. It changes nothing:
+// session.attach only makes the connection a reader of the session.
 const rexInventoryScript = `local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
 local list, err = rex.call("session.list")
@@ -40,7 +42,9 @@ local out = {instance_id = st.instance_id, api_revision = st.api_revision, sessi
 for _, s in ipairs(list.sessions or {}) do
   local a, err = rex.call("session.attach", {session_id = s.session_id})
   if not a then return {error = "session.attach: " .. tostring(err)} end
-  out.sessions[#out.sessions + 1] = a.view
+  local b, err = rex.call("session.list_blocks", {session_id = s.session_id})
+  if not b then return {error = "session.list_blocks: " .. tostring(err)} end
+  out.sessions[#out.sessions + 1] = {view = a.view, blocks = b.blocks}
 end
 return out
 `
@@ -177,6 +181,11 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("resolve amq executable: %w", err)}
 	}
 	if resolvedAMQ, err = filepath.EvalSymlinks(resolvedAMQ); err != nil {
+		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("resolve amq executable identity: %w", err)}
+	}
+	// A pane starts in its seat's directory, so a relative path would name
+	// another file there.
+	if resolvedAMQ, err = filepath.Abs(resolvedAMQ); err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("resolve amq executable identity: %w", err)}
 	}
 	// env(1) reads an operand containing '=' as an assignment, not as the program.
@@ -416,12 +425,12 @@ func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord
 		return InspectResult{Status: InspectUnknown, ActionRequired: true, Evidence: "rex window nonce differs from binding"}, inv, nil
 	}
 	if window, ok := inv.window(windowID); ok {
-		if sameStringSet(window.Terminals, want) {
+		if window.holdsExactly(want) {
 			return InspectResult{Status: InspectPresent, Evidence: "rex window and pane inventory match"}, inv, nil
 		}
 		return InspectResult{Status: InspectUnknown, ActionRequired: true, Evidence: "rex window exists but pane inventory differs from binding"}, inv, nil
 	}
-	if rexLiveOwned(inv.Windows, want) > 0 {
+	if inv.live(want) > 0 {
 		return InspectResult{Status: InspectUnknown, ActionRequired: true, Evidence: "rex window is absent while bound panes remain"}, inv, nil
 	}
 	return InspectResult{Status: InspectAbsent, Evidence: "rex window is absent"}, inv, nil
@@ -429,12 +438,17 @@ func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord
 
 // Close closes only the bound panes, each at a call that rechecks the bound
 // server generation. It never closes a tab: one that gained a user's pane
-// keeps that pane.
+// keeps that pane. A close that stops part way names the panes it closed.
 func (b *RexBackend) Close(req CloseRequest) (CloseResult, error) {
 	owned, _ := rexBoundBlocks(req.Binding)
+	// A tab identity that carries another launch's nonce names no launch.
+	if _, nonce, err := parseRexWindowResource(req.Binding); err == nil && nonce != req.Binding.LaunchNonce {
+		return CloseResult{Outcome: OutcomeActionRequired, Reason: "rex window nonce differs from binding; no pane was closed"}, nil
+	}
 	instance := strings.TrimPrefix(req.Binding.InstanceIdentity, rexInstancePrefix)
 	var inv rexInventory
-	return ownedTerminalClose{backend: "rex", container: "window", terminal: "pane",
+	var closed []string
+	result, err := ownedTerminalClose{backend: "rex", container: "window", terminal: "pane",
 		inspect: func(ctx context.Context) (InspectResult, error) {
 			result, listed, err := b.inspectInventory(ctx, req.Binding)
 			inv = listed
@@ -451,6 +465,9 @@ func (b *RexBackend) Close(req CloseRequest) (CloseResult, error) {
 				return errRexPaneMissing
 			}
 			_, _, err := b.guarded(ctx, instance, session, "block.close", map[string]any{"session_id": "session:" + session, "block_id": "block:" + id})
+			if err == nil {
+				closed = append(closed, id)
+			}
 			return err
 		},
 		targetMissing: rexPaneMissing,
@@ -459,9 +476,29 @@ func (b *RexBackend) Close(req CloseRequest) (CloseResult, error) {
 			if err != nil {
 				return 0, err
 			}
-			return rexLiveOwned(listed.Windows, owned), nil
+			// A restarted server restores the closed panes under the same IDs.
+			if listed.Instance != instance {
+				return 0, fmt.Errorf("rex server generation changed to %s after the close; %s", listed.Instance, rexClosedPanes(closed))
+			}
+			return listed.live(owned), nil
 		},
 	}.run()
+	if err == nil {
+		return result, nil
+	}
+	var refused *rexRefusedError
+	if errors.As(err, &refused) {
+		return CloseResult{Outcome: OutcomeActionRequired, Reason: fmt.Sprintf("%v; %s", err, rexClosedPanes(closed))}, nil
+	}
+	return CloseResult{}, fmt.Errorf("%w; %s", err, rexClosedPanes(closed))
+}
+
+// rexClosedPanes names the panes an interrupted close had already closed.
+func rexClosedPanes(closed []string) string {
+	if len(closed) == 0 {
+		return "no pane was closed before it"
+	}
+	return "panes closed before it: " + strings.Join(closed, ", ")
 }
 
 func (b *RexBackend) Focus(req FocusRequest) (FocusResult, error) {
@@ -484,6 +521,10 @@ func (b *RexBackend) Focus(req FocusRequest) (FocusResult, error) {
 	}
 	instance := strings.TrimPrefix(req.Binding.InstanceIdentity, rexInstancePrefix)
 	if _, _, err := b.guarded(ctx, instance, session, "session.focus_block", map[string]any{"session_id": "session:" + session, "block_id": "block:" + blocks[0]}); err != nil {
+		var refused *rexRefusedError
+		if errors.As(err, &refused) {
+			return FocusResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
+		}
 		return FocusResult{}, err
 	}
 	return FocusResult{Outcome: OutcomeAttached}, nil
@@ -491,8 +532,9 @@ func (b *RexBackend) Focus(req FocusRequest) (FocusResult, error) {
 
 // Reclaim recovers a journaled create by its recorded window, pane, nonce,
 // profile, host, and server generation, never by tab label alone. Absence
-// requires the recorded window, every recorded pane, and any tab with the
-// deterministic label to be gone.
+// requires recorded identities, and the recorded window, every recorded pane,
+// and any tab with the deterministic label to be gone. A journal without
+// recorded identities proves nothing.
 func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	parent := req.Context
 	if parent == nil {
@@ -535,7 +577,9 @@ func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		if labeled > 0 {
 			return ReclaimResult{Status: ReclaimForeign, Evidence: "journal intent must not adopt a same-name rex window"}, nil
 		}
-		return ReclaimResult{Status: ReclaimAbsent, Evidence: "deterministic rex window is absent"}, nil
+		// The label is the only trace of a tab whose create result was lost, and
+		// a user can change it. No inventory field carries the launch nonce.
+		return ReclaimResult{Status: ReclaimUnknown, Evidence: "journal has no rex tab or pane identities, so a tab the interrupted launch created cannot be ruled out"}, nil
 	}
 	resources := slices.Clone(recorded.Resources.Resources)
 	host, hostErr := b.hostname()
@@ -558,12 +602,12 @@ func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		if window.Label != name {
 			return ReclaimResult{Status: ReclaimUnknown, Evidence: "recorded rex tab label no longer carries the launch nonce", Resources: resources}, nil
 		}
-		if !sameStringSet(window.Terminals, panes) {
+		if !window.holdsExactly(panes) {
 			return ReclaimResult{Status: ReclaimIncomplete, Evidence: "recorded rex tab pane inventory differs from the recorded panes", Resources: resources}, nil
 		}
 		return ReclaimResult{Status: ReclaimAdoptable, Evidence: "recorded rex tab, panes, nonce, and server generation match", Resources: resources, Binding: *recorded}, nil
 	}
-	if rexLiveOwned(inv.Windows, panes) > 0 {
+	if inv.live(panes) > 0 {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: "recorded rex tab is absent while recorded panes remain", Resources: resources}, nil
 	}
 	if labeled > 0 {
@@ -572,15 +616,19 @@ func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	return ReclaimResult{Status: ReclaimAbsent, Evidence: "recorded rex tab, panes, and deterministic tab name are absent", Resources: resources}, nil
 }
 
-// rexInventory is one read of the server: its generation and every tab.
+// rexInventory is one read of the server: its generation, every tab, and the
+// panes that are in no tab.
 type rexInventory struct {
 	Instance    string
 	APIRevision int
 	Windows     []rexListedWindow
+	// Detached maps a pane that is in no tab to its session. Its program still
+	// runs.
+	Detached map[string]string
 }
 
-// rexListedWindow is one tab. Terminals are its terminal panes in layer order;
-// Blocks is every pane, so a bound pane that changed type still counts as live.
+// rexListedWindow is one tab. Blocks is every pane of every layer; Terminals
+// are the terminal panes among them.
 type rexListedWindow struct {
 	Session   string
 	ID        string
@@ -598,13 +646,31 @@ func (inv rexInventory) window(id string) (rexListedWindow, bool) {
 	return rexListedWindow{}, false
 }
 
+// holdsExactly reports whether the tab's panes are exactly panes, all of them
+// terminals. A pane of any other kind in the tab is a difference.
+func (w rexListedWindow) holdsExactly(panes []string) bool {
+	return sameStringSet(w.Blocks, panes) && sameStringSet(w.Terminals, panes)
+}
+
 func (inv rexInventory) sessionOf(block string) (string, bool) {
 	for _, window := range inv.Windows {
 		if slices.Contains(window.Blocks, block) {
 			return window.Session, true
 		}
 	}
-	return "", false
+	session, ok := inv.Detached[block]
+	return session, ok
+}
+
+// live counts the panes of owned that still exist, in a tab or detached.
+func (inv rexInventory) live(owned []string) int {
+	count := 0
+	for _, id := range owned {
+		if _, ok := inv.sessionOf(id); ok {
+			count++
+		}
+	}
+	return count
 }
 
 // rexList decodes a JSON array. Rex encodes an empty Lua table as {}, which
@@ -651,19 +717,26 @@ type rexView struct {
 	Windows   rexList[rexViewWindow] `json:"windows"`
 }
 
-// inventory reads the generation and all views over one connection. Every
-// field an ownership decision uses must be present; a missing one is an error,
-// which callers treat as unknown state, never as absence.
+// rexSessionRead is one session of the inventory: its view and its block list.
+type rexSessionRead struct {
+	View   *rexView              `json:"view"`
+	Blocks rexList[rexViewBlock] `json:"blocks"`
+}
+
+// inventory reads the generation, all views, and all block lists over one
+// connection. Every field an ownership decision uses must be present and every
+// identity must be unique; anything else is an error, which callers treat as
+// unknown state, never as absence.
 func (b *RexBackend) inventory(ctx context.Context) (rexInventory, error) {
 	raw, err := b.script(ctx, rexInventoryScript, struct{}{})
 	if err != nil {
 		return rexInventory{}, fmt.Errorf("list rex sessions: %w", err)
 	}
 	var parsed struct {
-		Error       *string          `json:"error"`
-		InstanceID  *string          `json:"instance_id"`
-		APIRevision *int             `json:"api_revision"`
-		Sessions    rexList[rexView] `json:"sessions"`
+		Error       *string                 `json:"error"`
+		InstanceID  *string                 `json:"instance_id"`
+		APIRevision *int                    `json:"api_revision"`
+		Sessions    rexList[rexSessionRead] `json:"sessions"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return rexInventory{}, fmt.Errorf("parse rex inventory: %w", err)
@@ -674,16 +747,17 @@ func (b *RexBackend) inventory(ctx context.Context) (rexInventory, error) {
 	if parsed.InstanceID == nil || !validUUID(*parsed.InstanceID) || parsed.APIRevision == nil || parsed.Sessions == nil {
 		return rexInventory{}, fmt.Errorf("rex inventory requires instance_id, api_revision, and sessions")
 	}
-	inv := rexInventory{Instance: strings.ToLower(*parsed.InstanceID), APIRevision: *parsed.APIRevision}
-	for _, view := range parsed.Sessions {
-		if view.SessionID == nil || view.Windows == nil {
-			return rexInventory{}, fmt.Errorf("rex session view requires session_id and windows")
+	inv := rexInventory{Instance: strings.ToLower(*parsed.InstanceID), APIRevision: *parsed.APIRevision, Detached: map[string]string{}}
+	windows, placed := map[string]bool{}, map[string]string{}
+	for _, read := range parsed.Sessions {
+		if read.View == nil || read.View.SessionID == nil || read.View.Windows == nil || read.Blocks == nil {
+			return rexInventory{}, fmt.Errorf("rex session read requires a view with session_id and windows, and blocks")
 		}
-		session, err := parseRexID(*view.SessionID, "session")
+		session, err := parseRexID(*read.View.SessionID, "session")
 		if err != nil {
 			return rexInventory{}, err
 		}
-		for _, window := range view.Windows {
+		for _, window := range read.View.Windows {
 			if window.ID == nil || window.Label == nil || window.Layers == nil {
 				return rexInventory{}, fmt.Errorf("rex window view requires window_id, label, and layers")
 			}
@@ -691,37 +765,66 @@ func (b *RexBackend) inventory(ctx context.Context) (rexInventory, error) {
 			if err != nil {
 				return rexInventory{}, err
 			}
+			if windows[id] {
+				return rexInventory{}, fmt.Errorf("rex inventory lists window %s twice", id)
+			}
+			windows[id] = true
 			record := rexListedWindow{Session: session, ID: id, Label: *window.Label}
 			for _, layer := range window.Layers {
 				if layer.Blocks == nil {
 					return rexInventory{}, fmt.Errorf("rex layer view requires blocks")
 				}
 				for _, block := range layer.Blocks {
-					if block.ID == nil || block.Creator == nil {
-						return rexInventory{}, fmt.Errorf("rex block view requires block_id and creator_name")
-					}
-					id, err := parseRexID(*block.ID, "block")
+					id, terminal, err := parseRexBlock(block)
 					if err != nil {
 						return rexInventory{}, err
 					}
+					if _, dup := placed[id]; dup {
+						return rexInventory{}, fmt.Errorf("rex inventory lists block %s twice", id)
+					}
+					placed[id] = session
 					record.Blocks = append(record.Blocks, id)
-					if *block.Creator == rexTerminalCreator {
+					if terminal {
 						record.Terminals = append(record.Terminals, id)
 					}
 				}
 			}
 			inv.Windows = append(inv.Windows, record)
 		}
+		listed := map[string]bool{}
+		for _, block := range read.Blocks {
+			id, _, err := parseRexBlock(block)
+			if err != nil {
+				return rexInventory{}, err
+			}
+			owner, inTab := placed[id]
+			_, detached := inv.Detached[id]
+			if listed[id] || detached || (inTab && owner != session) {
+				return rexInventory{}, fmt.Errorf("rex inventory lists block %s twice", id)
+			}
+			listed[id] = true
+			if !inTab {
+				inv.Detached[id] = session
+			}
+		}
 	}
 	return inv, nil
 }
 
+func parseRexBlock(block rexViewBlock) (id string, terminal bool, err error) {
+	if block.ID == nil || block.Creator == nil {
+		return "", false, fmt.Errorf("rex block requires block_id and creator_name")
+	}
+	id, err = parseRexID(*block.ID, "block")
+	return id, *block.Creator == rexTerminalCreator, err
+}
+
 // rexRefusedError means the server generation differed from the expected one,
-// so the guarded call changed nothing.
+// so the one guarded call that returned it changed nothing.
 type rexRefusedError struct{ instance string }
 
 func (e *rexRefusedError) Error() string {
-	return fmt.Sprintf("rex server generation changed to %s; nothing was changed", e.instance)
+	return fmt.Sprintf("rex server generation changed to %s, so this call changed nothing", e.instance)
 }
 
 // rexScriptError is a failed call inside a script, as "<method>: <text>".
@@ -852,22 +955,6 @@ func rexBoundBlocks(binding BindingRecord) ([]string, error) {
 		blocks = append(blocks, strings.ToLower(id))
 	}
 	return blocks, nil
-}
-
-func rexLiveOwned(windows []rexListedWindow, owned []string) int {
-	live := make(map[string]bool)
-	for _, window := range windows {
-		for _, block := range window.Blocks {
-			live[block] = true
-		}
-	}
-	count := 0
-	for _, id := range owned {
-		if live[id] {
-			count++
-		}
-	}
-	return count
 }
 
 // runCommand is the one process seam: every call refuses to start a server and

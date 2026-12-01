@@ -64,10 +64,14 @@ and `amq launch` reports `foreign_binding`.
 closes the restored tab.
 
 Rex recovery finds a journaled layout by its recorded tab and pane identities.
-A renamed tab, an added, moved or missing pane, or a changed generation returns
-`action_required` and preserves the journal. Rex Create has no partial result
-to roll back, and Rex Close closes only the panes the binding owns, never the
-tab.
+A renamed tab, a pane of any kind that is added, moved, detached or missing, or
+a changed generation returns `action_required` and preserves the journal. A
+journal with no recorded identities is unknown, not absent: a Rex create whose
+result was lost may have made a tab, a user can rename that tab, and no Rex
+inventory field carries the launch nonce. Rex Create has no partial result to
+roll back, and Rex Close closes only the panes the binding owns, never the
+tab. A close or focus that meets a changed generation returns
+`action_required`, and an interrupted close names the panes it closed.
 
 A managed Rex agent starts with an empty `OSC7577_TOKEN`, so programs in that
 environment send no authenticated program resume report. Rex session restore

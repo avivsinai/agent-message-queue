@@ -139,7 +139,9 @@ type ReconcileResult struct {
 	Recovery       *RecoveryReport        `json:"recovery"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
-	Remedy string            `json:"remedy,omitempty"`
+	Remedy string `json:"remedy,omitempty"`
+	// Detail says, for the human error text, why Reason applies.
+	Detail string            `json:"-"`
 	Seats  []SeatDisposition `json:"-"`
 }
 
@@ -1391,6 +1393,9 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	if !detect.Available {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
+		if requested != LauncherAuto && len(detect.Degradations) > 0 {
+			result.Detail = detect.Degradations[0].Reason
+		}
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {

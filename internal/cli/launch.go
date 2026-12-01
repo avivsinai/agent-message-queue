@@ -232,7 +232,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if reason == "" {
 		reason = "launch did not complete"
 	}
-	reason += unavailableLauncherDetail(request, result.Reason)
+	if result.Detail != "" {
+		reason += ": " + result.Detail
+	}
 	if result.Remedy != "" {
 		reason += "\n" + result.Remedy
 	}
@@ -253,24 +255,6 @@ func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
 	// Leave the target empty so ResolvePlacement fills the backend's legacy
 	// default per backend (Ghostty new_window, tmux session, cmux current).
 	return &launch.Placement{Layout: launch.PlacementLayoutMain}
-}
-
-// unavailableLauncherDetail names why an explicitly requested launcher is
-// unavailable, as ": <reason>", for the error text only. The result reason
-// stays the stable code.
-func unavailableLauncherDetail(request launch.ReconcileRequest, reason string) string {
-	if reason != "launcher_not_available" || request.Launcher == "" || request.Launcher == launch.LauncherAuto {
-		return ""
-	}
-	backend := request.Backends[request.Launcher]
-	if backend == nil {
-		return ""
-	}
-	detect := backend.Detect()
-	if detect.Available || len(detect.Degradations) == 0 {
-		return ""
-	}
-	return ": " + detect.Degradations[0].Reason
 }
 
 func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
