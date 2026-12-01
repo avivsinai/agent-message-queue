@@ -229,8 +229,9 @@ type FocusRequest struct {
 }
 
 type FocusResult struct {
-	Outcome Outcome `json:"outcome"`
-	Reason  string  `json:"reason,omitempty"`
+	Outcome  Outcome `json:"outcome"`
+	Reason   string  `json:"reason,omitempty"`
+	Evidence string  `json:"evidence,omitempty"`
 }
 
 type ReclaimStatus string

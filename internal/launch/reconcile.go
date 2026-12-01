@@ -1471,6 +1471,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				return selected, backend, detect, false, nil
 			}
 			result.Backend, result.Outcome, result.AggregateCode = selected, OutcomeAttached, 0
+			result.Evidence = focused.Evidence
 			return selected, backend, detect, false, nil
 		}
 		if !request.Rebind || request.ConfirmRebind == nil {
