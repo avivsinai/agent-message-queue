@@ -135,7 +135,7 @@ before_unpinned=$(count_pinned)
 out=$(AMQ_BRIDGE_ENQUEUE_CONFIG="$config" PATH="$tmp_dir:$PATH" \
   "$wrapper" --dest-alias grok/claude <<<"$(make_message)" 2>&1) && status=0 || status=$?
 [[ "$status" -eq 2 ]] || fail "unpinned destination: expected exit 2, got $status"
-expected='amq-bridge: unpinned enqueue was removed. Pin the peer with "amq-bridge peer add". The CLI exits with code 2.'
+expected='amq-bridge enqueue: an unpinned destination was removed. Pin the peer with "amq-bridge peer add". The CLI exits with code 2.'
 [[ "$out" == "$expected" ]] || fail "unpinned line: $out"
 [[ "$(count_pinned)" -eq "$before_unpinned" ]] || fail "unpinned request wrote a transfer"
 [[ ! -d "$bridge_root/bridge/outbox" ]] || fail "unpinned request wrote an outbox"

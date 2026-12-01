@@ -66,7 +66,7 @@ func enqueueMessage(cfg bridge.EnqueueConfig, destAlias string, message []byte) 
 			return peerErr
 		}
 	}
-	fmt.Fprintln(os.Stderr, `amq-bridge: unpinned enqueue was removed. Pin the peer with "amq-bridge peer add". The CLI exits with code 2.`)
+	fmt.Fprintln(os.Stderr, `amq-bridge enqueue: an unpinned destination was removed. Pin the peer with "amq-bridge peer add". The CLI exits with code 2.`)
 	return exitError{code: 2}
 }
 

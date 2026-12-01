@@ -26,7 +26,7 @@ func TestRemovedBridgeCommandsRefuseWithReplacement(t *testing.T) {
 	}{
 		{name: "ring", args: []string{"ring", "grokbot", "--help"}, want: "amq-bridge ring was removed. There is no replacement command. The CLI exits with code 2.\n"},
 		{name: "top_level_loop", args: []string{"--rendezvous", "https://example.invalid"}, want: "amq-bridge: the HTTPS rendezvous loop was removed. Use the v3 peer exchange (amq-bridge peer, sync, apply-file). The CLI exits with code 2.\n"},
-		{name: "unpinned_enqueue", args: []string{"enqueue", "--config", config, "--dest-alias", "host-b/receiver"}, want: "amq-bridge: unpinned enqueue was removed. Pin the peer with \"amq-bridge peer add\". The CLI exits with code 2.\n"},
+		{name: "unpinned_enqueue", args: []string{"enqueue", "--config", config, "--dest-alias", "host-b/receiver"}, want: "amq-bridge enqueue: an unpinned destination was removed. Pin the peer with \"amq-bridge peer add\". The CLI exits with code 2.\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
