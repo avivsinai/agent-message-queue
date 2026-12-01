@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +106,11 @@ func TestStrictShareBundleEnrollsAndDoctorIsClean(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("relay status = %+v err=%v, want authenticated with the DM surface open", doc, err)
+			var stack bytes.Buffer
+			if p := pprof.Lookup("goroutine"); p != nil {
+				_ = p.WriteTo(&stack, 2)
+			}
+			t.Fatalf("relay status = %+v err=%v, want authenticated with the DM surface open\n\ngoroutine stacks at timeout:\n%s", doc, err, stack.Bytes())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
