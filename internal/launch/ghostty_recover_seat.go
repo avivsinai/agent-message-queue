@@ -208,6 +208,21 @@ func ghosttyRosterMatches(declared []ProjectAgentConfig, binding BindingRecord, 
 	return sameStringSet(bound, configured)
 }
 
+func recordGhosttySeatRefusal(result *ReconcileResult, err error) {
+	result.AggregateCode = 6
+	refusal, _ := errors.AsType[*seatRecoveryError](err)
+	markSeatRefusalRows(result, refusal)
+	if refusal != nil && refusal.detail != nil {
+		err = refusal.detail
+	}
+	if !errors.Is(err, errGhosttyHolderUnavailable) || result.Evidence == "" {
+		result.Evidence = err.Error()
+	}
+	if busy, ok := errors.AsType[*ghosttyPaneBusyError](err); ok {
+		result.Remedy = busy.remedy()
+	}
+}
+
 func (b *GhosttyBackend) recoverSeats(r ReconcileRequest, outer *Lease, generation string, missing []GhosttySeatEvidence, result *ReconcileResult) error {
 	if err := outer.Release(); err != nil {
 		return err
@@ -222,12 +237,7 @@ func (b *GhosttyBackend) recoverSeats(r ReconcileRequest, outer *Lease, generati
 			continue
 		}
 		if err := b.recoverOneSeat(r, declared.Handle, generation, result); err != nil {
-			var busy *ghosttyPaneBusyError
-			if errors.As(err, &busy) {
-				result.Evidence = busy.Error()
-				result.Remedy = busy.remedy()
-			}
-			return err
+			return seatRefusal(declared.Handle, result.Reason, err)
 		}
 	}
 	return nil
@@ -304,7 +314,9 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if t.GhosttySeat == nil {
 		return errGhosttyHolderUnavailable
 	}
-	if !slices.Contains(live, old) && t.Provider != ClaudeProvider && t.Provider != PiProvider {
+	inPane := slices.Contains(live, old)
+	unsupported := t.Provider != ClaudeProvider && t.Provider != PiProvider
+	if !inPane && unsupported {
 		return fmt.Errorf("runtime conversation evidence unavailable for %s", t.Provider)
 	}
 	if t.GhosttySeat.Holder == nil {
@@ -313,13 +325,19 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if t.Handle != handle || t.Backend != LauncherGhostty || t.Profile != base.Profile ||
 		t.ProjectIdentity != projectID || t.SessionIdentity != sessionID ||
 		t.GhosttySeat.Layout != base.LaunchNonce || t.GhosttySeat.Terminal == "" && t.LaunchNonce != base.LaunchNonce || t.GhosttySeat.Terminal != "" && t.GhosttySeat.Terminal != old ||
-		t.State != ExecutionAcknowledged ||
-		target.record.State != CaptureReady || target.record.Identity.Provider != t.Provider || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
-		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
+		target.record.Identity.Provider != t.Provider {
+		return fmt.Errorf("seat %s lacks a matching Ghostty execution ticket", handle)
 	}
 	state, detail := InspectHolder(*t.GhosttySeat.Holder)
-	inPane := slices.Contains(live, old)
 	presentSeat := inPane && state == LeaseStale
+	if presentSeat && unsupported {
+		result.Reason = "ghostty_seat_recovery_unsupported"
+		result.Remedy = ghosttyRecreateWindowRemedy(r.ProjectRoot, r.Session)
+		return fmt.Errorf("seat %s in Ghostty window %s, terminal %s: process %d exited. Automatic recovery is unavailable for %s", handle, window, old, t.GhosttySeat.Holder.PID, t.Provider)
+	}
+	if t.State != ExecutionAcknowledged || target.record.State != CaptureReady || !ticketNamesConversation(t, target.record) || target.plan.ConversationID != target.record.Identity.ID {
+		return fmt.Errorf("seat %s lacks exact managed conversation and process evidence", handle)
+	}
 	if presentSeat {
 		if err := r.ghosttyPaneIdle(target.plan.Handle, old); err != nil {
 			return err
@@ -507,6 +525,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	}
 	for i := range result.Agents {
 		if result.Agents[i].Handle == handle {
+			result.Agents[i].Reason = "recovered"
 			result.Agents[i].RecoveredPane = newID
 			result.Agents[i].ResumedID = target.record.Identity.ID
 		}

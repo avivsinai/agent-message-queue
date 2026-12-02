@@ -379,6 +379,69 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 	}
 }
 
+// slm2: a bound Codex terminal remained after its process exited and launch reported it resumed.
+func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	r := reconcileFixture(t, backend)
+	r.Root = tmuxTestRoot(t, "codex")
+	r.HostIdentity = backend.Detect().HostIdentity
+	r.Config.RecoverExitedSeats = true
+	r.Config.Agents = []ProjectAgentConfig{{Handle: "codex", Adapter: CodexProvider, Command: []string{"codex"}, ResumePolicy: ResumeEnabled}}
+	r.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+	r.AMQPath = writeGhosttySleepAMQ(t)
+	if result, err := Reconcile(r); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("create = %+v, %v", result, err)
+	}
+	f := ghosttyRecoveryFixture{request: r, fake: fake}
+	f.acknowledge(t, "codex")
+	home := t.TempDir()
+	writeCodexRollout(t, home, testConversationID, r.ProjectRoot)
+	if _, err := RecordCodexNotify(r.Root, "codex", r.AMQPath, home, codexNotifyTestPayload(testConversationID, r.ProjectRoot)); err != nil {
+		t.Fatal(err)
+	}
+	f.markSeatProcessExited(t, "codex")
+	_, terminal, err := ghosttySeatIndex(f.binding(t), "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOps := len(fake.ops())
+	got, err := Reconcile(r)
+	if err != nil || got.Outcome != OutcomeActionRequired || got.AggregateCode != 6 || got.Reason != "ghostty_seat_recovery_unsupported" {
+		t.Fatalf("exited Codex seat = %+v, %v", got, err)
+	}
+	row := got.Agents[0]
+	if row.Handle != "codex" || row.Code != 6 || row.ConversationDisposition != DispositionActionRequired || row.Reason != got.Reason {
+		t.Fatalf("seat result = %+v", row)
+	}
+	for _, part := range []string{"codex", terminal, strconv.Itoa(os.Getpid()), "exited"} {
+		if !strings.Contains(got.Evidence, part) {
+			t.Fatalf("evidence %q omits %q", got.Evidence, part)
+		}
+	}
+	command := "cd " + shellQuote(r.ProjectRoot) + " && amq launch --session " + shellQuote(r.Session) + " --launcher ghostty"
+	if !strings.Contains(got.Remedy, "close this window") || !strings.Contains(got.Remedy, command) {
+		t.Fatalf("remedy = %q", got.Remedy)
+	}
+	for _, op := range fake.ops()[beforeOps:] {
+		switch op[0] {
+		case "input-text", "send-key-enter", "send-control-c":
+			t.Fatalf("exited Codex seat received input: %v", op)
+		}
+	}
+
+	// Follow the remedy against the bound window, then attach to the replacement.
+	if _, err := fake.run(context.Background(), "close-window", fake.windows[0].id); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := Reconcile(r); err != nil || created.Outcome != OutcomeCreated || created.AggregateCode != 0 || created.Plan.Agents[0].ConversationID != testConversationID {
+		t.Fatalf("recreate = %+v, %v", created, err)
+	}
+	f.acknowledge(t, "codex")
+	if live, err := Reconcile(r); err != nil || live.Outcome != OutcomeAttached || live.AggregateCode != 0 {
+		t.Fatalf("attach after recreation = %+v, %v", live, err)
+	}
+}
+
 // The foreground process belongs to another job: do not send keys or mint a ticket.
 func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
@@ -453,6 +516,31 @@ func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
 	mixedResult, err := Reconcile(mixed.request)
 	if err != nil || mixedResult.AggregateCode != 0 || len(mixed.dispatched) != 2 {
 		t.Fatalf("mixed recovery failed: %+v %v dispatched=%v", mixedResult, err, mixed.dispatched)
+	}
+
+	// slm2 review: refusing the second seat attributed its error to the recovered first seat.
+	partial := newGhosttyRecoveryFixture(t, "first", "second", "third")
+	partial.useIdleShell(t, "9999 1 9999 9999\n")
+	for _, handle := range []string{"first", "second", "third"} {
+		partial.markSeatProcessExited(t, handle)
+	}
+	original := partial.request.CheckSeatRuntime
+	refusal := errors.New("second seat has no runtime evidence")
+	partial.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if ticket.Handle == "second" && state == SeatExited {
+			return "", refusal
+		}
+		return original(ticket, state)
+	}
+	stopped, err := Reconcile(partial.request)
+	if err != nil || stopped.Outcome != OutcomeActionRequired || stopped.AggregateCode != 6 || len(stopped.Agents) != 3 {
+		t.Fatalf("partial recovery = %+v, %v", stopped, err)
+	}
+	first, second, third := stopped.Agents[0], stopped.Agents[1], stopped.Agents[2]
+	if first.Code != 0 || first.RecoveredPane == "" || first.Reason != "recovered" || first.DebugDetail != "" ||
+		second.Code != 6 || second.ConversationDisposition != DispositionActionRequired || second.Reason != "inspect_unknown" || second.DebugDetail != refusal.Error() ||
+		third.Code != 0 || third.ConversationDisposition != DispositionNotAttempted {
+		t.Fatalf("partial recovery rows = %+v", stopped.Agents)
 	}
 }
 

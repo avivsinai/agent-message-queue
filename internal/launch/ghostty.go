@@ -491,8 +491,12 @@ func ghosttyMissingSeatRemedy(missing []GhosttySeatEvidence, project, session st
 	for i, seat := range missing {
 		handles[i] = seat.Handle
 	}
+	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; " + ghosttyRecreateWindowRemedy(project, session)
+}
+
+func ghosttyRecreateWindowRemedy(project, session string) string {
 	cmd := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session) + " --launcher ghostty"
-	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
+	return "let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
 }
 
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {

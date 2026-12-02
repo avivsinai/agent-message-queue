@@ -375,6 +375,7 @@ other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
 Rex pane stays open after its agent exits, and AMQ does not start the seat again
 in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 If an enabled Ghostty recovery finds a present idle terminal for a proven-exited supported seat, reconciliation resumes that same terminal without changing its UUID or binding; a busy or unreadable tty becomes `action_required` before key input.
+Ghostty automatically resumes Claude Code and Pi in place, and for other providers whose process has exited in a bound terminal it returns exit `6` with the command to recreate the window using saved conversations.
 
 ## After upgrading a Claude launch plan
 

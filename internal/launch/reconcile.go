@@ -1508,11 +1508,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				result.Outcome, result.AggregateCode, result.Backend = OutcomeRecovered, 0, selected
 				result.Reason, result.Evidence, result.Remedy = "", "", ""
 			} else {
-				if !errors.Is(err, errGhosttyHolderUnavailable) {
-					result.Evidence = err.Error()
-				}
-				markPlannedAgents(result, planned, 6, result.Reason)
-				result.AggregateCode = 6
+				recordGhosttySeatRefusal(result, err)
 			}
 			return selected, backend, detect, false, nil
 		}
@@ -1547,22 +1543,10 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 						result.Reason, result.Evidence, result.Remedy = "", "", ""
 					}
 				} else {
-					var busy *ghosttyPaneBusyError
-					if !errors.As(err, &busy) {
-						result.Evidence = err.Error()
-					}
-					if errors.As(err, &busy) {
-						result.Remedy = busy.remedy()
-					} else if result.Remedy == "" {
+					recordGhosttySeatRefusal(result, err)
+					if result.Remedy == "" {
 						result.Remedy = fmt.Sprintf("inspect the launch state in session %s and retry amq launch", request.Session)
 					}
-					for i := range result.Agents {
-						if slices.ContainsFunc(present, func(seat GhosttySeatEvidence) bool { return seat.Handle == result.Agents[i].Handle }) {
-							result.Agents[i].Code = 6
-							result.Agents[i].DebugDetail = err.Error()
-						}
-					}
-					result.AggregateCode = 6
 				}
 				if presentable || err != nil {
 					return selected, backend, detect, false, nil
@@ -1687,6 +1671,34 @@ func loadOptionalBinding(root *fsq.DeliveryRoot) (BindingRecord, bool, error) {
 		return BindingRecord{}, false, nil
 	}
 	return record, err == nil, err
+}
+
+type seatRecoveryError struct {
+	handle, reason string
+	detail         error
+}
+
+func (e *seatRecoveryError) Error() string { return fmt.Sprintf("seat %s: %s", e.handle, e.reason) }
+func seatRefusal(handle, reason string, detail error) error {
+	return &seatRecoveryError{handle, reason, detail}
+}
+
+func markSeatRefusalRows(result *ReconcileResult, refusal *seatRecoveryError) {
+	for i := range result.Agents {
+		row := &result.Agents[i]
+		if row.ConversationDisposition == DispositionResumed && row.RecoveredPane == "" {
+			row.ConversationDisposition = DispositionNotAttempted
+		}
+		if refusal != nil && row.Handle == refusal.handle {
+			row.Code, row.Reason = 6, refusal.reason
+			if row.RecoveredPane == "" {
+				row.ConversationDisposition = DispositionActionRequired
+			}
+			if refusal.detail != nil {
+				row.DebugDetail = refusal.detail.Error()
+			}
+		}
+	}
 }
 
 func markPlannedAgents(result *ReconcileResult, planned []plannedAgent, code int, reason string) {
