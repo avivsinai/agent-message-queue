@@ -7,7 +7,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Memo retains successfully listed agents and verified credentials. Its
+// Memo retains verified credentials for agents in the latest successful
+// listing, which it does not hold. Its
 // caller serializes the calls. Every read first checks the metadata of all
 // paths that supplied the held answer; an unsettled or changed version reads
 // the files and verifies them again. Grant windows are deliberately not
@@ -31,6 +32,19 @@ type memoCredential struct {
 // NewMemo returns a memo for the credentials below home.
 func NewMemo(home string) *Memo {
 	return &Memo{home: home, loaded: map[string]memoCredential{}, verify: checkTag}
+}
+
+// Retain forgets every held answer whose agent is not in agents.
+func (m *Memo) Retain(agents []string) {
+	keep := make(map[string]bool, len(agents))
+	for _, agent := range agents {
+		keep[agent] = true
+	}
+	for held := range m.loaded {
+		if !keep[held] {
+			delete(m.loaded, held)
+		}
+	}
 }
 
 func (m *Memo) root() string {

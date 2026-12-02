@@ -196,6 +196,7 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 		return st, nil, false
 	}
 	delete(ms.said, "agents")
+	ms.creds.Retain(agents)
 	if ms.run != nil && ms.run.started {
 		if st, ok := ms.keep(agents, now); ok {
 			return st, []string{ms.run.id.Agent}, true

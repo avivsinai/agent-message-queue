@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package machinecred
 
 import (
@@ -51,11 +53,19 @@ func TestMemoReusesVerifiedCredentialUntilReplacement(t *testing.T) {
 	if checks != 1 || first.Tag.OwnerPubKey != second.Tag.OwnerPubKey {
 		t.Fatalf("two unchanged loads verified %d times; want one", checks)
 	}
-	grant(now.Add(2 * time.Hour).Unix())
+	// agent-message-queue-kpsu: retain only the latest successful listing.
+	m.Retain(nil)
 	if _, err := m.Load(agent); err != nil {
 		t.Fatal(err)
 	}
 	if checks != 2 {
+		t.Fatalf("a removed entry was retained: checks = %d", checks)
+	}
+	grant(now.Add(2 * time.Hour).Unix())
+	if _, err := m.Load(agent); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 3 {
 		t.Fatalf("a replaced grant did not verify again: checks = %d", checks)
 	}
 }
