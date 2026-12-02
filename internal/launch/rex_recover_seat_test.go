@@ -365,7 +365,7 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 				tc.arm(t, f)
 				got, err := Reconcile(f.request)
 				if err != nil || got.Outcome != OutcomeActionRequired || got.AggregateCode != 6 || !reflect.DeepEqual(before, f.binding(t)) ||
-					!strings.Contains(got.Remedy, old) {
+					!strings.Contains(got.Remedy, old) || !strings.Contains(got.Remedy, "the binding still names panes") {
 					t.Fatalf("first launch: %+v, %v", got, err)
 				}
 				if saved, err = LoadJournal(f.request.Root); err != nil || saved.RexSeat == nil || (saved.CandidateBinding != nil) != tc.candidate || saved.RexSeat.OldOpen != tc.oldOpen {

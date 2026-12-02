@@ -200,13 +200,13 @@ func (j LaunchJournal) rexRecoveryRemedy(root *fsq.DeliveryRoot) string {
 	bound, _ := rexBoundBlocks(intent.Baseline)
 	var current BindingRecord
 	var loadErr error
-	confirmed := "no root is available to read the binding"
+	unconfirmed := "no root is available to read the binding"
 	if root != nil {
 		current, loadErr = LoadBinding(root)
 		if loadErr != nil {
-			confirmed = loadErr.Error()
+			unconfirmed = loadErr.Error()
 		} else {
-			confirmed = "it names other panes"
+			unconfirmed = "it names other panes"
 		}
 	}
 	if loadErr == nil && j.CandidateBinding != nil && reflect.DeepEqual(current, *j.CandidateBinding) {
@@ -235,7 +235,7 @@ func (j LaunchJournal) rexRecoveryRemedy(root *fsq.DeliveryRoot) string {
 	}
 	return fmt.Sprintf("inspect %s; the binding could not be confirmed (%s); the recovery began from panes %s. "+
 		"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run",
-		target, confirmed, strings.Join(bound, ", "), shellQuote(j.RootIdentity))
+		target, unconfirmed, strings.Join(bound, ", "), shellQuote(j.RootIdentity))
 }
 
 // settleRexIntent answers a launch that finds a Rex seat intent. Only an
