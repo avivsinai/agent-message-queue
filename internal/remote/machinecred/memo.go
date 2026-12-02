@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 )
 
 // Memo retains successfully listed agents and verified credentials. Its
@@ -33,12 +32,8 @@ type memoCredential struct {
 }
 
 // NewMemo returns a memo for the credentials below home.
-func NewMemo(home string, verify func(agent, owner, conditions, sig string) (bodykey.AuthTag, error)) *Memo {
-	check := checkTag
-	if verify != nil {
-		check = verify
-	}
-	return &Memo{home: home, loaded: map[string]memoCredential{}, verify: check}
+func NewMemo(home string) *Memo {
+	return &Memo{home: home, loaded: map[string]memoCredential{}, verify: checkTag}
 }
 
 func (m *Memo) root() string {
@@ -47,8 +42,9 @@ func (m *Memo) root() string {
 
 func (m *Memo) versions(paths []string) ([]memoVersion, bool) {
 	versions := make([]memoVersion, 0, len(paths))
+	now := time.Now()
 	for _, path := range paths {
-		v, stable, err := fsq.LstatVersion(path, time.Now())
+		v, stable, err := fsq.LstatVersion(path, now)
 		if err != nil || !stable {
 			return nil, false
 		}
@@ -66,6 +62,17 @@ func (m *Memo) same(versions []memoVersion) bool {
 		}
 	}
 	return true
+}
+
+// retained returns versions only when neither side of the actual read saw
+// an unsettled or changed path. This never associates old bytes with new
+// file versions after a read/write race.
+func (m *Memo) retained(paths []string, before []memoVersion, beforeStable bool) []memoVersion {
+	after, afterStable := m.versions(paths)
+	if !beforeStable || !afterStable || !slices.Equal(before, after) {
+		return nil
+	}
+	return before
 }
 
 func (m *Memo) agentPaths(agent string) (dir, key, grant string) {
@@ -88,32 +95,58 @@ func (m *Memo) Agents() ([]string, error) {
 		dir, key, _ := m.agentPaths(agent)
 		paths = append(paths, dir, key)
 	}
-	versions, ok := m.versions(paths)
-	if !ok {
-		return agents, nil
+	before, beforeStable := m.versions(paths)
+	agents, err = Agents(m.home)
+	if err != nil {
+		return nil, err
 	}
-	m.agents, m.listed = slices.Clone(agents), versions
+	versions := m.retained(paths, before, beforeStable)
+	if beforeStable && versions == nil {
+		// The first read was made across a change; return the fresh answer.
+		agents, err = Agents(m.home)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if versions != nil {
+		m.agents, m.listed = slices.Clone(agents), versions
+	}
 	return agents, nil
 }
 
-// Load reads and verifies an agent credential, reusing a successful answer
-// only while the directory and both files have stable, equal versions.
+// Load reads and verifies an agent credential from its own root, directory,
+// key and grant versions. It does not depend on an Agents result.
 func (m *Memo) Load(agent string) (Credential, error) {
 	cached, found := m.loaded[agent]
-	if found && m.listed != nil && slices.Contains(m.agents, agent) && m.same(m.listed) && m.same(cached.versions) {
+	if found && m.same(cached.versions) {
 		return cached.cred, nil
 	}
+	// keyDir checks the agent name, its ancestors and its link format before
+	// any credential read. Both key and grant readers reject links themselves.
+	dir, err := keyDir(m.home, agent)
+	if err != nil {
+		delete(m.loaded, agent)
+		return Credential{}, err
+	}
+	paths := []string{filepath.Join(m.home, "remote"), m.root(), dir, filepath.Join(dir, keyFile), filepath.Join(dir, grantFile)}
+	before, beforeStable := m.versions(paths)
 	cred, err := load(m.home, agent, m.verify)
 	if err != nil {
 		delete(m.loaded, agent)
 		return Credential{}, err
 	}
-	parent := filepath.Join(m.home, "remote")
-	paths := []string{parent, m.root()}
-	dir, key, grant := m.agentPaths(agent)
-	paths = append(paths, dir, key, grant)
-	versions, ok := m.versions(paths)
-	if !ok {
+	versions := m.retained(paths, before, beforeStable)
+	if beforeStable && versions == nil {
+		// A changed or unsettled version was seen on both sides after a
+		// previously stable start; read and verify the fresh answer.
+		cred, err = load(m.home, agent, m.verify)
+		if err != nil {
+			delete(m.loaded, agent)
+			return Credential{}, err
+		}
+		return cred, nil
+	}
+	if versions == nil {
 		delete(m.loaded, agent)
 		return cred, nil
 	}
