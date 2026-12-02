@@ -284,6 +284,8 @@ per-seat JSON result.
 
 ## Recover an exited Ghostty seat
 
+A stale conversation is one that AMQ cannot resume safely. If a launch refuses it, the remedy uses `--allow-fresh-fallback` (not global `--fresh`) so saved seats resume while only the stale seat starts a new conversation; a present window must be closed before that command can safely rebuild the fleet.
+
 With `"recover_exited_seats": true`, an explicit `amq launch` can resume a
 saved Pi or Claude Code conversation in a new split of its original Ghostty
 window. A Claude seat that never saved a conversation starts again under its

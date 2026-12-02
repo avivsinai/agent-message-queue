@@ -600,6 +600,91 @@ func TestReconcileStaleHandleFailsClosedWhilePeerContinues(t *testing.T) {
 	if result.Agents[0].Reason != "stale_conversation" || result.Agents[1].ConversationDisposition != DispositionResumed {
 		t.Fatalf("agent results=%#v", result.Agents)
 	}
+	// agent-message-queue-5485: live5 exited-before-first-turn refusal omitted the next step.
+	command := "cd " + shellQuote(req.ProjectRoot) + " && amq launch --session " + shellQuote(req.Session) + " --launcher test --allow-fresh-fallback"
+	want := "seat(s) claude have no saved conversation to resume; run " + command + " to start them with a new conversation"
+	if result.Remedy != want {
+		t.Fatalf("remedy=%q want %q", result.Remedy, want)
+	}
+}
+
+// agent-message-queue-5485: live5/6 fallback with the old window still present had no next step.
+func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
+	pendingFixture := func(t *testing.T) *ghosttyRecoveryFixture {
+		f := newGhosttyRecoveryFixture(t, "first", "codex")
+		f.request.Config.Agents[1].Adapter = CodexProvider
+		f.request.Config.Agents[1].Command = []string{CodexProvider}
+		f.request.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+		before, err := LoadConversation(f.request.Root, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeReconcileConversation(t, f.request, ConversationRecord{Version: ConversationVersion, Handle: "codex", State: CapturePending, LaunchNonce: before.LaunchNonce, ProviderVersion: before.ProviderVersion})
+		return f
+	}
+	f := pendingFixture(t)
+	// Preserve the live5 route: the departed provider's terminal is still
+	// present even though its saved identity never became resumable. Disabling
+	// recovery avoids changing that scenario into the separate live6 candidate.
+	f.request.Config.RecoverExitedSeats = false
+	attached, err := Reconcile(f.request)
+	if err != nil || attached.Outcome != OutcomeAttached || attached.AggregateCode != 6 {
+		t.Fatalf("attached stale result = %+v, %v", attached, err)
+	}
+	if attached.Agents[0].ConversationDisposition != DispositionResumed || attached.Agents[1].Reason != ReasonStaleConversation {
+		t.Fatalf("stale rows changed: %+v", attached.Agents)
+	}
+	command := "cd " + shellQuote(f.request.ProjectRoot) + " && amq launch --session " + shellQuote(f.request.Session) + " --launcher ghostty --allow-fresh-fallback"
+	want := "seat(s) codex have no saved conversation to resume; let the other seats finish their turns, close this session's window, then run " + command + " from a separate terminal: saved seats resume and codex start a new conversation"
+	if attached.Remedy != want {
+		t.Fatalf("attached remedy=%q want %q", attached.Remedy, want)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("dispatched before site 3: %v", f.dispatched)
+	}
+
+	// The sibling tmux case proved absent after its pane died. Fresh fallback
+	// must use the present form, and must not turn this refusal into global fresh.
+	f.request.AllowFreshFallback = true
+	refused, err := Reconcile(f.request)
+	if err != nil || refused.AggregateCode != 6 || refused.Reason != "binding_present_without_resumable_conversation" {
+		t.Fatalf("fallback refusal = %+v, %v", refused, err)
+	}
+	if len(refused.Agents) != 2 || refused.Agents[0].ConversationDisposition != DispositionResumed || refused.Agents[1].ConversationDisposition != DispositionFreshAfterStale {
+		t.Fatalf("fallback rows changed: %+v", refused.Agents)
+	}
+	if refused.Remedy != want {
+		t.Fatalf("present fallback remedy=%q want %q", refused.Remedy, want)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("fallback sent provider input: %v", f.dispatched)
+	}
+
+	// A valid saved neighbor admits the recovery path, then the inner
+	// complete-fleet rebuild hits the same pre-turn record. Row/reason remain
+	// exactly as live6; only the retry remedy must change.
+	innerFixture := pendingFixture(t)
+	innerFixture.closeSeatTerminal(t, "codex")
+	inner, err := Reconcile(innerFixture.request)
+	if err != nil || inner.AggregateCode != 6 || inner.Reason != "inspect_unknown" || inner.Evidence != "ghostty recovery requires the complete declared fleet" {
+		t.Fatalf("inner refusal = %+v, %v", inner, err)
+	}
+	expectedRows := []AgentReconcileResult{{
+		Handle: "first", Code: 0, ConversationDisposition: DispositionNotAttempted,
+	}, {
+		Handle: "codex", Code: 6, ConversationDisposition: DispositionActionRequired,
+		Reason: "inspect_unknown", DebugDetail: "ghostty recovery requires the complete declared fleet",
+	}}
+	if !reflect.DeepEqual(inner.Agents, expectedRows) {
+		t.Fatalf("live6 rows or unchanged error changed: got %+v; want %+v", inner.Agents, expectedRows)
+	}
+	innerWant := "seat(s) codex have no saved conversation to resume; let the other seats finish their turns, close this session's window, then run cd " + shellQuote(innerFixture.request.ProjectRoot) + " && amq launch --session " + shellQuote(innerFixture.request.Session) + " --launcher ghostty --allow-fresh-fallback from a separate terminal: saved seats resume and codex start a new conversation"
+	if inner.Remedy != innerWant {
+		t.Fatalf("inner remedy=%q want %q", inner.Remedy, innerWant)
+	}
+	if len(innerFixture.dispatched) != 0 {
+		t.Fatalf("inner refusal dispatched to Ghostty: %v", innerFixture.dispatched)
+	}
 }
 
 func TestReconcileStaleAllowsExplicitFreshFallback(t *testing.T) {
