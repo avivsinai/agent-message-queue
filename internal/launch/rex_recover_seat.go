@@ -191,22 +191,31 @@ func rexSeatIndex(b BindingRecord, handle string) (int, string, error) {
 	return index, id, nil
 }
 
-// rexRecoveryRemedy names the seat, the replaced pane, the replacement when
-// one was recorded, and the panes the binding in root names: the baseline's,
-// or the candidate's once it is published and only the intent is left.
+// rexRecoveryRemedy names the panes of a binding only after it matches the
+// journal's baseline, or its published candidate and the intent is all that
+// remains. An unread or differing binding names no current panes.
 func (j LaunchJournal) rexRecoveryRemedy(root *fsq.DeliveryRoot) string {
 	intent := j.RexSeat
 	window, _, _ := parseRexWindowResource(intent.Baseline)
 	bound, _ := rexBoundBlocks(intent.Baseline)
-	if j.CandidateBinding != nil && root != nil {
-		if current, err := LoadBinding(root); err == nil && reflect.DeepEqual(current, *j.CandidateBinding) {
-			_, id, _ := rexSeatIndex(current, intent.Handle)
-			named, _ := rexBoundBlocks(current)
-			return fmt.Sprintf("pane %s took the place of pane %s in Rex tab %s for seat %s, and the binding already names panes %s; "+
-				"only the saved intent is left. Run amq launch --session %s from %s again to clear it, or inspect it with "+
-				"amq cleanup --launch-journal --root %s --dry-run",
-				id, intent.Block, window, intent.Handle, strings.Join(named, ", "), shellQuote(j.Session), shellQuote(j.ProjectIdentity), shellQuote(j.RootIdentity))
+	var current BindingRecord
+	var loadErr error
+	unconfirmed := "no root is available to read the binding"
+	if root != nil {
+		current, loadErr = LoadBinding(root)
+		if loadErr != nil {
+			unconfirmed = loadErr.Error()
+		} else {
+			unconfirmed = "it names other panes"
 		}
+	}
+	if loadErr == nil && j.CandidateBinding != nil && reflect.DeepEqual(current, *j.CandidateBinding) {
+		_, id, _ := rexSeatIndex(current, intent.Handle)
+		named, _ := rexBoundBlocks(current)
+		return fmt.Sprintf("pane %s took the place of pane %s in Rex tab %s for seat %s, and the binding already names panes %s; "+
+			"only the saved intent is left. Run amq launch --session %s from %s again to clear it, or inspect it with "+
+			"amq cleanup --launch-journal --root %s --dry-run",
+			id, intent.Block, window, intent.Handle, strings.Join(named, ", "), shellQuote(j.Session), shellQuote(j.ProjectIdentity), shellQuote(j.RootIdentity))
 	}
 	target := fmt.Sprintf("Rex tab %s for seat %s: a new pane may have been split off pane %s, and pane %s may have been closed",
 		window, intent.Handle, intent.Block, intent.Block)
@@ -218,10 +227,15 @@ func (j LaunchJournal) rexRecoveryRemedy(root *fsq.DeliveryRoot) string {
 				id, intent.Block, window, intent.Handle, id, intent.Block, intent.Block)
 		}
 	}
-	return fmt.Sprintf("inspect %s; the binding still names panes %s. Let surviving turns finish before closing the tab's panes. "+
-		"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run. After resolving the partial recovery, "+
-		"repeat without --dry-run to abandon it and run amq launch --session %s from %s",
-		target, strings.Join(bound, ", "), shellQuote(j.RootIdentity), shellQuote(j.Session), shellQuote(j.ProjectIdentity))
+	if loadErr == nil && reflect.DeepEqual(current, intent.Baseline) {
+		return fmt.Sprintf("inspect %s; the binding still names panes %s. Let surviving turns finish before closing the tab's panes. "+
+			"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run. After resolving the partial recovery, "+
+			"repeat without --dry-run to abandon it and run amq launch --session %s from %s",
+			target, strings.Join(bound, ", "), shellQuote(j.RootIdentity), shellQuote(j.Session), shellQuote(j.ProjectIdentity))
+	}
+	return fmt.Sprintf("inspect %s; the binding could not be confirmed (%s); the recovery began from panes %s. "+
+		"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run",
+		target, unconfirmed, strings.Join(bound, ", "), shellQuote(j.RootIdentity))
 }
 
 // settleRexIntent answers a launch that finds a Rex seat intent. Only an
