@@ -329,14 +329,7 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 
 func (f *ghosttyRecoveryFixture) useIdleShell(t *testing.T, rows string) {
 	t.Helper()
-	original := ghosttyTerminalProcesses
-	ghosttyTerminalProcesses = func(_ context.Context, tty string) (string, error) {
-		if tty != "ttys005" {
-			return "", errors.New("terminal tty = " + tty)
-		}
-		return rows, nil
-	}
-	t.Cleanup(func() { ghosttyTerminalProcesses = original })
+	f.fake.processes = rows
 }
 
 // o7g5: live2 on installed 0.200.0 printed resumed without starting the seat's program after it exited back to a shell (23:20Z-23:26Z).
@@ -390,7 +383,7 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
 	f.markSeatProcessExited(t, "first")
-	f.useIdleShell(t, "500 1 500 600\n600 500 600 600\n700 600 700 600\n")
+	f.useIdleShell(t, "500 1 500 700\n600 500 600 700\n700 600 700 700\n701 700 700 700\n")
 	before := f.binding(t)
 	beforeTicket, err := LoadExecutionTicket(f.request.Root, "first")
 	if err != nil {
@@ -401,7 +394,7 @@ func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
 	if err != nil || got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired {
 		t.Fatalf("busy pane = %+v, %v", got, err)
 	}
-	for _, value := range []string{"first", "600", "process"} {
+	for _, value := range []string{"first", "700", "process"} {
 		if !strings.Contains(got.Evidence, value) {
 			t.Fatalf("evidence %q does not name %q", got.Evidence, value)
 		}
@@ -428,6 +421,59 @@ func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
 	ticket, err := LoadExecutionTicket(f.request.Root, "first")
 	if err != nil || !reflect.DeepEqual(ticket, beforeTicket) {
 		t.Fatal("busy pane changed execution ticket")
+	}
+}
+
+func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.request.OnLive = map[string]string{"first": OnLiveKeep, "neighbor": OnLiveKeep}
+	f.markSeatProcessExited(t, "first")
+	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	before := f.binding(t)
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
+		t.Fatalf("recovery/refusal unexpected: %+v %v", got, err)
+	}
+	if len(f.dispatched) != 1 || !reflect.DeepEqual(f.binding(t), before) {
+		t.Fatalf("changed dispatch or binding: %v", f.dispatched)
+	}
+	var handles []string
+	for _, row := range got.Agents {
+		handles = append(handles, row.Handle)
+	}
+	if !slices.Equal(handles, []string{"first", "neighbor"}) {
+		t.Fatalf("ordinary kept participant lost: %+v", got.Agents)
+	}
+
+	mixed := newGhosttyRecoveryFixture(t, "first", "second")
+	mixed.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	mixed.markSeatProcessExited(t, "first")
+	mixed.markSeatProcessExited(t, "second")
+	mixed.closeSeatTerminal(t, "second")
+	mixedResult, err := Reconcile(mixed.request)
+	if err != nil || mixedResult.AggregateCode != 0 || len(mixed.dispatched) != 2 {
+		t.Fatalf("mixed recovery failed: %+v %v dispatched=%v", mixedResult, err, mixed.dispatched)
+	}
+}
+
+func TestGhosttyInPaneRecoveryRequiresRuntimeEvidence(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.markSeatProcessExited(t, "first")
+	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	original := f.request.CheckSeatRuntime
+	f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if ticket.Handle == "first" && state == SeatExited {
+			return "", errors.New("provider cannot prove saved conversation")
+		}
+		return original(ticket, state)
+	}
+	before := f.binding(t)
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired {
+		t.Fatalf("expected refusal: %+v %v", got, err)
+	}
+	if len(f.dispatched) != 0 || !reflect.DeepEqual(f.binding(t), before) {
+		t.Fatal("mutation despite provider inability")
 	}
 }
 

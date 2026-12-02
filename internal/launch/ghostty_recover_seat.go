@@ -51,7 +51,7 @@ func (intent ghosttySeatIntent) validate(j LaunchJournal) error {
 		return err
 	}
 	_, newID, err := ghosttySeatIndex(candidate, intent.Handle)
-	if err != nil || old == newID {
+	if err != nil || old == newID || slices.Contains(ghosttyBoundTerminals(base), newID) {
 		return errors.New("invalid replacement Ghostty terminal")
 	}
 	expected := base
@@ -500,8 +500,10 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err = verifyWindow(); err != nil {
 		return err
 	}
-	if err = WriteBinding(r.Root, publish, candidate); err != nil {
-		return err
+	if !inPane {
+		if err = WriteBinding(r.Root, publish, candidate); err != nil {
+			return err
+		}
 	}
 	for i := range result.Agents {
 		if result.Agents[i].Handle == handle {

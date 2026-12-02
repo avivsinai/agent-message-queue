@@ -31,8 +31,6 @@ terms, each an operator (`>=`, `<=`, `>`, `<`, `=`) followed by a full
 A caller must require every feature it uses. Contract semver alone does not
 claim that an unadvertised feature is available.
 
-If an enabled Ghostty recovery finds a present idle terminal for a proven-exited supported seat, reconciliation resumes that same terminal without changing its UUID or binding; a busy or unreadable tty becomes `action_required` before key input.
-
 The build derives the advertised feature set from the platform
 implementation that the build can call:
 
@@ -376,6 +374,7 @@ and no recovery is pending. Only Pi and Claude Code seats recover in place;
 other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
 Rex pane stays open after its agent exits, and AMQ does not start the seat again
 in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+If an enabled Ghostty recovery finds a present idle terminal for a proven-exited supported seat, reconciliation resumes that same terminal without changing its UUID or binding; a busy or unreadable tty becomes `action_required` before key input.
 
 ## After upgrading a Claude launch plan
 

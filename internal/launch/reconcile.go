@@ -211,7 +211,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		}
 	}
 	if hasJournal {
-		if journal.GhosttySeat != nil && (journal.CandidateBinding == nil || !reflect.DeepEqual(*journal.CandidateBinding, journal.GhosttySeat.Baseline)) {
+		if journal.GhosttySeat != nil {
 			return settleGhosttyIntent(request, journal, result), nil
 		}
 		if err := journal.ValidateRequest(request); err != nil {
@@ -434,7 +434,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 						planned[i].write = false
 					}
 				}
-				if ghosttyPresentSeatCandidates(request, binding, nil) != nil {
+				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
 					joinBinding = nil
 				}
 			}
@@ -1528,7 +1528,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
-		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats && !request.Rebind && request.HeldLease == nil && ghosttyRosterMatches(request.Config.Agents, binding, nil) {
+		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats && !request.Rebind && request.HeldLease == nil && binding.Backend == selected && binding.Profile == detect.Profile.Identity() && ghosttyRosterMatches(request.Config.Agents, binding, nil) {
 			presentable := false
 			present := ghosttyPresentSeatCandidates(request, binding, nil)
 			if len(present) > 0 {
@@ -1553,7 +1553,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 					}
 					if errors.As(err, &busy) {
 						result.Remedy = busy.remedy()
-					} else {
+					} else if result.Remedy == "" {
 						result.Remedy = fmt.Sprintf("inspect the launch state in session %s and retry amq launch", request.Session)
 					}
 					for i := range result.Agents {

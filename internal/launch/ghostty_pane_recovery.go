@@ -53,9 +53,13 @@ func ghosttyPaneForeground(raw string) (int, error) {
 			return ids[0], errors.New("duplicate terminal process id")
 		}
 		processes[ids[0]] = terminalProcess{ids[0], ids[1], ids[2]}
+		if ids[3] <= 0 {
+			return ids[0], errors.New("foreground process group is unavailable")
+		}
 		if ids[2] == ids[3] {
-			// In a shell ancestry, the deepest matching PID is the current
-			// foreground job. Multiple jobs at the same level are rejected below.
+			if foreground != 0 {
+				return foreground, errors.New("multiple foreground processes")
+			}
 			foreground = ids[0]
 		}
 	}
@@ -81,12 +85,15 @@ func ghosttyPaneForeground(raw string) (int, error) {
 }
 
 func (r ReconcileRequest) ghosttyPaneIdle(handle, terminal string) error {
-	b := r.Backends[LauncherGhostty].(*GhosttyBackend)
-	tty, err := b.run(r.Context, "terminal-tty", terminal)
+	backend, ok := r.Backends[LauncherGhostty].(*GhosttyBackend)
+	if !ok {
+		return &ghosttyPaneBusyError{handle: handle, terminal: terminal, reason: errors.New("ghostty backend unavailable")}
+	}
+	tty, err := backend.run(r.Context, "terminal-tty", terminal)
 	if err != nil || !strings.HasPrefix(tty, "/dev/") {
 		return &ghosttyPaneBusyError{handle: handle, terminal: terminal, reason: errors.New("terminal tty unreadable")}
 	}
-	raw, err := b.runCommand(r.Context, "terminal-processes", strings.TrimPrefix(tty, "/dev/"))
+	raw, err := backend.run(r.Context, "terminal-processes", strings.TrimPrefix(tty, "/dev/"))
 	foreground := 0
 	if err == nil {
 		foreground, err = ghosttyPaneForeground(raw)
@@ -113,14 +120,18 @@ func ghosttyRecoveryCandidates(config []ProjectAgentConfig, missing, present []G
 	return result
 }
 
-func ghosttyWindowResource(binding BindingRecord) string {
-	window, _, _ := parseGhosttyWindowResource(binding)
-	return window
-}
-
 func ghosttyPresentSeatCandidates(r ReconcileRequest, binding BindingRecord, missing []GhosttySeatEvidence) []GhosttySeatEvidence {
 	targets := slices.Clone(missing)
-	if !r.Config.RecoverExitedSeats || r.Rebind || r.HeldLease != nil || binding.Backend != LauncherGhostty || !ghosttyRosterMatches(r.Config.Agents, binding, nil) {
+	backend, ok := r.Backends[LauncherGhostty].(*GhosttyBackend)
+	if !ok || !r.Config.RecoverExitedSeats || r.Rebind || r.HeldLease != nil || binding.Backend != LauncherGhostty || !ghosttyRosterMatches(r.Config.Agents, binding, nil) {
+		return targets
+	}
+	window, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		return targets
+	}
+	terminals, err := backend.windowTerminals(r.Context, window)
+	if err != nil {
 		return targets
 	}
 	for _, cfg := range r.Config.Agents {
@@ -128,15 +139,7 @@ func ghosttyPresentSeatCandidates(r ReconcileRequest, binding BindingRecord, mis
 			continue
 		}
 		_, terminal, indexErr := ghosttySeatIndex(binding, cfg.Handle)
-		if indexErr != nil {
-			continue
-		}
-		backend, ok := r.Backends[LauncherGhostty].(*GhosttyBackend)
-		if !ok {
-			continue
-		}
-		terminals, terminalErr := backend.windowTerminals(r.Context, ghosttyWindowResource(binding))
-		if terminalErr != nil || !slices.Contains(terminals, terminal) {
+		if indexErr != nil || !slices.Contains(terminals, terminal) {
 			continue
 		}
 		ticket, err := LoadExecutionTicket(r.Root, cfg.Handle)

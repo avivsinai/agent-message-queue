@@ -25,6 +25,7 @@ type fakeGhostty struct {
 	seq       int
 	fail      string
 	unhealthy bool
+	processes string
 	reuseNext string
 }
 
@@ -84,6 +85,11 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 			}
 		}
 		return "", nil
+	case "terminal-processes":
+		if args[1] != "ttys005" || f.processes == "" {
+			return "", errors.New("terminal process table unavailable")
+		}
+		return f.processes, nil
 	case "terminal-count":
 		if f.unhealthy {
 			return "0", nil
