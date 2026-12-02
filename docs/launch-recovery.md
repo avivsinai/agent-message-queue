@@ -282,54 +282,89 @@ For a shared tmux session the refusal names only the owned window
 pane and resumed ID after the replacement is live, and exposes them in the
 per-seat JSON result.
 
+## Stale conversations
+
+A stale conversation is one that AMQ cannot resume safely (for example, an
+uncaptured Codex launch). When `amq launch` refuses a stale seat (exit `6`), it
+prints one operator remedy sentence (and records it in JSON `remedy`) naming
+the stale handle(s), instructing the operator to let the other seats finish
+their turns and close the session window if open, and giving the exact
+`cd <project> && amq launch --session <session> [--launcher <launcher>] --allow-fresh-fallback`
+command to run from a separate terminal (omitting `--launcher` when
+`--launcher auto` has no bound or newly created backend). AMQ does not close
+windows or run the command itself.
+
+`--allow-fresh-fallback` (the public API's `fresh_once` decision) starts a fresh
+conversation only for stale seats while resuming seats that have saved
+conversations. `--fresh` starts fresh conversations for every seat in the
+launch and is mutually exclusive with `--allow-fresh-fallback`.
+
 ## Recover an exited Ghostty seat
 
-A stale conversation is one that AMQ cannot resume safely. If a launch refuses it, the remedy closes a still-open window after the other seats finish their turns, then uses `--allow-fresh-fallback` from a separate terminal (not global `--fresh`) so saved seats resume while only the stale seat starts a new conversation.
-
 With `"recover_exited_seats": true`, an explicit `amq launch` can resume a
-saved Pi or Claude Code conversation in a new split of its original Ghostty
-window. A Claude seat that never saved a conversation starts again under its
-recorded ID instead of asking Claude to resume that unsaved ID.
-AMQ uses the last surviving bound terminal as the split parent. The
-window and surviving terminals keep their identities. The replacement can
-occupy a different position from the exited seat.
+saved Pi or Claude Code conversation whose recorded managed process has exited,
+either in a new split of its original Ghostty window (when its bound terminal
+disappeared) or in its existing pane (when its bound terminal is still present).
+A Claude seat that never saved a conversation starts again with `--session-id`
+under its recorded ID instead of asking Claude to resume that unsaved ID. For a
+missing terminal, AMQ uses the last surviving bound terminal as the split
+parent; the window and surviving terminals keep their identities, and the
+replacement can occupy a different position from the exited seat.
 
 Older releases refuse to execute tickets containing the Ghostty process field
 from an opted-in launch, so use the AMQ version that started the layout or a
 newer compatible version to resume its seats.
 
-Recovery requires a bound terminal that has disappeared, a recorded managed
-process that has exited, and an absent or verifiably stale wake. If the
-window still contains all its bound terminals, launch focuses it as usual.
-If a terminal has disappeared and its managed process is still running, launch
-names the seat and PID and asks you to retry after the process exits.
-If the seat terminal is still present and its foreground job and other tty processes form one idle shell ancestry, AMQ instead resumes that seat in its existing pane after proving its holder exited; a busy or unprovable tty returns `action_required` naming the seat, terminal, and foreground process and receives no key input. A ticket without the process identity triggers the
-whole-window remedy. When the ticket records a holder for an unsupported
-provider, the refusal names that provider before any split. Ordinary layout
-recovery handles an absent window.
+Recovery requires a recorded managed process that has exited and an absent or
+verifiably stale wake. When the window still contains all its bound terminals
+and no seat has a proven-exited holder (or `"recover_exited_seats"` is false),
+launch focuses the window as usual. If a bound terminal has disappeared and its
+managed process is still running, launch names the seat and PID and asks you to
+retry after the process exits. If a bound terminal is still present and its
+recorded holder has exited:
+
+- For a Claude Code or Pi seat whose foreground job and other tty processes
+  form one idle shell ancestry, AMQ sends Ctrl-C and resumes that seat in its
+  existing pane without changing its terminal UUID or binding. A busy or
+  unprovable tty returns `action_required` (exit `6`) naming the seat,
+  terminal, and foreground process and receives no key input.
+- For any other provider (such as Codex), AMQ returns `action_required` (exit
+  `6`, `ghostty_seat_recovery_unsupported`) naming the handle, window,
+  terminal, exited PID, and provider, sends no key input, and prints the
+  whole-window recreate command.
+- A present seat whose ticket has no recorded process holder is skipped and
+  focused as usual.
+
+For a disappeared terminal, a ticket for an unsupported provider refuses with
+`runtime conversation evidence unavailable for <provider>` before checking the
+holder or splitting, and a ticket without a recorded process holder triggers
+the whole-window remedy. Ordinary layout recovery handles an absent window.
 
 Each seat has its own lease and journaled attempt. AMQ checks the bound
 window, process identity and saved conversation again for each seat. After
 sending the resume command, AMQ checks that the recorded provider process uses
-the split's controlling terminal and that its start identity still matches.
-It confirms the replacement wake and the provider's report of the same
-conversation ID. Under the
-publication lease it verifies those facts and the window's terminal inventory
-again before updating the one terminal in the binding. Recovery stops at
-the first refusal. Provider confirmation waits up to 15 seconds within the
-seat's 30-second backend operation budget. A timeout leaves the original
-binding authoritative and the intent and candidate terminal available for
-inspection. After explicit journal cleanup, launch lists any unbound
-terminals still present in the window. If the replacement ticket was written
-before the intent was abandoned and the candidate terminal has since closed,
-use the whole-window recovery procedure.
+the target terminal's controlling tty (the new split or the existing pane) and
+that its start identity still matches. It confirms the replacement wake and the
+provider's report of the same conversation ID. Under the publication lease it
+verifies those facts and the window's terminal inventory again; split recovery
+updates the one terminal in the binding, while in-pane recovery leaves the
+unchanged binding as is. Recovery stops at the first refusal, keeping earlier
+completed seats as `recovered` (code `0`), marking the refused seat
+`action_required` (code `6`), and marking unattempted seats `not_attempted`.
+Provider confirmation waits up to 15 seconds within the seat's 30-second
+backend operation budget. A timeout leaves the original binding authoritative
+and the intent and candidate terminal available for inspection. After explicit
+journal cleanup, launch lists any unbound terminals still present in the
+window. If the replacement ticket was written before the intent was abandoned
+and the candidate terminal has since closed, use the whole-window recovery
+procedure.
 
 | Last durable action | What the next launch does |
 | --- | --- |
 | Before the seat intent | Checks the current binding and processes again. |
-| Intent recorded, split outcome unknown | Returns exit 6 and identifies the seat and window for inspection. A split may already exist. |
-| Candidate recorded, command sent, or wrapper acknowledged | Returns exit 6 and identifies the candidate terminal. The original binding remains authoritative. |
-| Candidate binding published, journal still present | Verifies the request and exact published binding, clears the matching intent under the lease, and returns `recovered`. |
+| Intent recorded, split outcome unknown | Returns exit 6 (`ghostty_seat_recovery_unfinished`) and identifies the seat and window for inspection. A split may already exist. |
+| Candidate recorded, command sent, or wrapper acknowledged (or any unfinished in-pane intent before journal clear) | Returns exit 6 (`ghostty_seat_recovery_unfinished`) and identifies the candidate terminal. The original binding remains authoritative; in-pane recovery keeps the baseline binding unchanged, so it never auto-clears on retry. |
+| Split candidate binding published, journal still present | Verifies the request and exact published binding, clears the matching intent under the lease, and returns `recovered`. |
 | Journal cleared | Uses the updated binding for subsequent seats. |
 
 For an unfinished attempt, inspect the window and the exact journal with the
@@ -360,7 +395,9 @@ Once confirmed, the ID stays ready across resumes. AMQ trusts the program
 to continue honoring it, as it trusts stock Pi. A missing report on resume
 leaves that evidence intact. A contradictory report in the observation window
 makes the conversation stale and the next resume identifies both IDs. Use
-`--fresh` or the public API’s `fresh_once` decision to start a new conversation.
+`--allow-fresh-fallback` (the public API’s `fresh_once` decision) to start a
+new conversation only for the stale seat while saved peers resume, or `--fresh`
+to start fresh conversations for every seat in the launch.
 
 The heartbeat has no authenticated launch nonce, so a process running as the
 same user can report a descendant PID and the requested ID visible in argv,

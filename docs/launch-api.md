@@ -384,13 +384,11 @@ and no recovery is pending. Only Pi and Claude Code seats recover in place;
 other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
 Rex pane stays open after its agent exits, and AMQ does not start the seat again
 in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
-If an enabled Ghostty recovery finds a present idle terminal for a proven-exited supported seat, reconciliation resumes that same terminal without changing its UUID or binding; a busy or unreadable tty becomes `action_required` before key input.
-Ghostty automatically resumes Claude Code and Pi in place, and for other providers whose process has exited in a bound terminal it returns exit `6` with the command to recreate the window using saved conversations.
+For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 
-## After upgrading a Claude launch plan
+## Claude launch plan trust and preview placeholder
 
-After upgrade, each saved Claude launch plan needs confirmation once more, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until someone confirms it.
-Prepare an older plan again before applying it because the `--prepare --json` placeholder for a fresh Claude seat’s `--session-id` is now `${conversation_id}`.
+When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
 ## Prepare and Apply
 
