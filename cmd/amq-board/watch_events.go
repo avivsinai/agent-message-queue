@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -26,15 +28,16 @@ const (
 )
 
 type watchDirectories struct {
-	Paths    []string
-	Agents   map[string]bool
-	Requests string
+	Paths     []string
+	Agents    map[string]bool
+	Mailboxes map[string]bool
+	Requests  string
 }
 
 // WatchDirectories returns only canonical queue directories already named
 // by the publication and the pinned route. It never scans arbitrary roots.
 func WatchDirectories(state board.Snapshot, root boardContext, current string) (watchDirectories, error) {
-	answer := watchDirectories{Agents: map[string]bool{}, Requests: filepath.Join(current, refreshRequestDir)}
+	answer := watchDirectories{Agents: map[string]bool{}, Mailboxes: map[string]bool{}, Requests: filepath.Join(current, refreshRequestDir)}
 	if state.BaseRoot == "" || root.BaseRoot != state.BaseRoot {
 		return answer, errors.New("watch roots do not match the pinned publication")
 	}
@@ -136,6 +139,7 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
 			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			answer.Mailboxes[mailbox] = true
 			// Presence and a prompt marker are direct children of the mailbox.
 			// Directory watches do not observe those files from their parent.
 			if err := addExisting(mailbox); err != nil {
@@ -233,22 +237,25 @@ func (t watchTiming) next() time.Time {
 // eventScheduler performs all source reads serially. A directory event tells
 // only the board to acquire: never the OS watcher to certify a fact.
 type eventScheduler struct {
-	run       *syncRun
-	acquire   func(context.Context) (board.Snapshot, error)
-	floor     *floorNotifier
-	log       func(string, ...any)
-	open      directoryWatchOpener
-	root      func() (boardContext, error)
-	now       func() time.Time
-	timer     func(time.Duration) (<-chan time.Time, func())
-	watcher   directoryWatch
-	events    <-chan string
-	watchErr  <-chan error
-	lastCause string
-	timing    watchTiming
-	lastPass  time.Time
-	nextPass  time.Time
-	nextFloor time.Time
+	run          *syncRun
+	acquire      func(context.Context) (board.Snapshot, error)
+	floor        *floorNotifier
+	log          func(string, ...any)
+	open         directoryWatchOpener
+	root         func() (boardContext, error)
+	now          func() time.Time
+	timer        func(time.Duration) (<-chan time.Time, func())
+	watcher      directoryWatch
+	events       <-chan string
+	watchErr     <-chan error
+	lastCause    string
+	watchPaths   []string
+	mailboxFacts map[string]mailboxFacts
+	timing       watchTiming
+	mailboxes    map[string]bool
+	lastPass     time.Time
+	nextPass     time.Time
+	nextFloor    time.Time
 }
 
 func (s *eventScheduler) report(format string, args ...any) {
@@ -276,6 +283,62 @@ func (s *eventScheduler) membership(path string) bool {
 	return filepath.Clean(path) == filepath.Clean(s.run.held.BaseRoot) || filepath.Base(path) == "agents"
 }
 
+type mailboxFacts struct {
+	presence    map[string]any
+	markerType  os.FileMode
+	markerMtime time.Time
+}
+
+// readMailboxFacts reads only the direct-child mailbox facts used by the
+// board projection. LastSeen is heartbeat time, not a source fact.
+func readMailboxFacts(path string) (mailboxFacts, error) {
+	var facts mailboxFacts
+	data, err := fsq.ReadRegularNoFollowBounded(filepath.Join(path, "presence.json"), 64<<10)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &facts.presence); err != nil {
+			return mailboxFacts{}, err
+		}
+		delete(facts.presence, "last_seen")
+	case !os.IsNotExist(err):
+		return mailboxFacts{}, err
+	}
+	info, err := os.Lstat(filepath.Join(path, ".wake.dialog"))
+	if err != nil && !os.IsNotExist(err) {
+		return mailboxFacts{}, err
+	}
+	if err == nil {
+		facts.markerType = info.Mode().Type()
+		facts.markerMtime = info.ModTime()
+	}
+	return facts, nil
+}
+
+func (s *eventScheduler) changed(path string) {
+	path = filepath.Clean(path)
+	if s.mailboxes[path] {
+		facts, err := readMailboxFacts(path)
+		if err == nil {
+			if reflect.DeepEqual(facts, s.mailboxFacts[path]) {
+				return
+			}
+		}
+	}
+	s.timing.changed(s.now(), s.membership(path))
+}
+
+func sameWatchDirectories(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for _, path := range left {
+		if !slices.Contains(right, path) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *eventScheduler) closeWatch() {
 	if s.watcher != nil {
 		w := s.watcher
@@ -283,7 +346,7 @@ func (s *eventScheduler) closeWatch() {
 		// Changes before a rebuild are still real requests. Retain one
 		// follow-up even if the old watch's delivery overlapped its close.
 		for path := range w.Events() {
-			s.timing.changed(s.now(), s.membership(path))
+			s.changed(path)
 		}
 		for err := range w.Errors() {
 			if err != nil {
@@ -292,26 +355,46 @@ func (s *eventScheduler) closeWatch() {
 		}
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
+	s.watchPaths, s.mailboxes, s.mailboxFacts = nil, nil, nil
+}
+
+func (s *eventScheduler) refreshMailboxFacts() {
+	s.mailboxFacts = make(map[string]mailboxFacts, len(s.mailboxes))
+	for path := range s.mailboxes {
+		if facts, err := readMailboxFacts(path); err == nil {
+			s.mailboxFacts[path] = facts
+		}
+	}
 }
 
 func (s *eventScheduler) rebuild(state board.Snapshot) error {
-	s.closeWatch()
 	root, err := s.root()
 	if err != nil {
+		s.closeWatch()
 		return err
 	}
 	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
 	if err != nil {
+		s.closeWatch()
 		return err
 	}
 	if err := os.MkdirAll(dirs.Requests, 0o700); err != nil {
+		s.closeWatch()
 		return err
 	}
+	if s.watcher != nil && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
+		s.lastCause = ""
+		s.mailboxes = dirs.Mailboxes
+		return nil
+	}
+	s.closeWatch()
 	watcher, err := s.open(dirs.Paths)
 	if err != nil {
 		return err
 	}
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
+	s.watchPaths, s.mailboxes = dirs.Paths, dirs.Mailboxes
+	s.refreshMailboxFacts()
 	s.lastCause = ""
 	return nil
 }
@@ -383,6 +466,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.timing.lastEventPass = now
 			}
 			s.timing.pending = false
+			s.refreshMailboxFacts()
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
@@ -418,7 +502,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			// A mailbox addition/removal needs no debounce: it must reopen the
 			// directory set before an event in its new mailbox can be missed.
-			s.timing.changed(s.now(), s.membership(path))
+			s.changed(path)
 		case err, ok := <-s.watchErr:
 			stop()
 			cause := "directory error stream closed"

@@ -138,7 +138,7 @@ func (f *fakeDirectoryWatch) Close() {
 	}
 }
 
-func TestEventSchedulerClosesTheWatcherBeforeAReopenAndReopensOnMembership(t *testing.T) {
+func TestEventSchedulerKeepsUnchangedDirectoriesAndReopensOnMembership(t *testing.T) {
 	state := board.Snapshot{BaseRoot: t.TempDir()}
 	root, err := filepath.EvalSymlinks(state.BaseRoot)
 	if err != nil {
@@ -170,15 +170,74 @@ func TestEventSchedulerClosesTheWatcherBeforeAReopenAndReopensOnMembership(t *te
 	if err := scheduler.rebuild(state); err != nil {
 		t.Fatal(err)
 	}
-	watches[1].changed <- filepath.Join(root, "agents", "quiet-seat", "inbox", "new")
+	if len(watches) != 1 {
+		t.Fatal("unchanged directories closed the watcher")
+	}
+	first := watches[0]
+	first.changed <- filepath.Join(root, "agents", "quiet-seat", "inbox", "new")
+	scheduler.changed(filepath.Join(root, "agents", "quiet-seat", "inbox", "new"))
 	if err := scheduler.rebuild(state); err != nil {
 		t.Fatal(err)
 	}
-	if len(watches) != 3 || watches[0].closed.Load() != 1 {
-		t.Fatalf("old directory descriptors not closed before reopen: %+v", watches)
+	for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
+		if err := os.MkdirAll(filepath.Join(root, "agents", "quiet-seat", dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: root}}},
+		Roster: []board.RosterEntry{{Handle: "quiet-seat", ValidHandle: true}},
+	}}}
+	first.changed <- filepath.Join(root, "agents")
+	if err := scheduler.rebuild(state); err != nil {
+		t.Fatal(err)
+	}
+	if len(watches) != 2 || first.closed.Load() != 1 || watches[1].closed.Load() != 0 {
+		t.Fatalf("unchanged watches were replaced or changed watches retained: %+v", watches)
 	}
 	if !scheduler.timing.pending {
 		t.Fatal("a change delivered during the prior pass was discarded on reopen")
+	}
+}
+
+func TestWatchFilterDropsHeartbeatButKeepsNoteChange(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailbox := filepath.Join(root, "agents", "worker")
+	if err := os.MkdirAll(mailbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mailbox, "presence.json"), []byte(`{"last_seen":"before","status":"busy","note":"working"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &eventScheduler{run: &syncRun{held: board.Snapshot{BaseRoot: root, Input: board.Input{Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Path: root}}}, Roster: []board.RosterEntry{{Handle: "worker", ValidHandle: true}},
+	}}}}}}, now: time.Now}
+	dirs, err := WatchDirectories(s.run.held, boardContext{BaseRoot: root, Root: root}, filepath.Join(root, "extensions", "board"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mailboxes, s.mailboxFacts = dirs.Mailboxes, map[string]mailboxFacts{mailbox: {}}
+	facts, err := readMailboxFacts(mailbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mailboxFacts[mailbox] = facts
+	if err := os.WriteFile(filepath.Join(mailbox, "presence.json"), []byte(`{"last_seen":"after","status":"busy","note":"working"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.changed(mailbox)
+	if s.timing.pending {
+		t.Fatal("a last_seen-only heartbeat requested a full pass")
+	}
+	if err := os.WriteFile(filepath.Join(mailbox, "presence.json"), []byte(`{"last_seen":"after","status":"busy","note":"done"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.changed(mailbox)
+	if !s.timing.pending {
+		t.Fatal("a presence note change did not request a pass")
 	}
 }
 
@@ -281,18 +340,16 @@ func TestEventBurstWhilePassRunsCoalesces(t *testing.T) {
 	started := make(chan struct{})
 	resume := make(chan struct{})
 	second := make(chan struct{})
-	opens := atomic.Int32{}
 	passes := atomic.Int32{}
 	s.open = func([]string) (directoryWatch, error) {
-		if opens.Add(1) >= 3 {
-			close(second)
-		}
 		w := &fakeDirectoryWatch{changed: make(chan string, 64), errors: make(chan error)}
 		active.Store(w)
 		return w, nil
 	}
 	s.acquire = func(context.Context) (board.Snapshot, error) {
-		passes.Add(1)
+		if passes.Add(1) == 2 {
+			close(second)
+		}
 		select {
 		case <-started:
 		default:
