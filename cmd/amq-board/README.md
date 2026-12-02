@@ -59,7 +59,7 @@ is true for this pass; the source's name is the incident identity.
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
-| `--view flow` | Every stage of current work, including the former Needs you, Marked in progress, Blocked, Backlog and Requested columns. Shipped lists the newest twelve and counts the rest. |
+| `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
@@ -167,9 +167,9 @@ changes, not liveness.
 
 Seats whose mailbox sits directly under the base root (no session) form
 one group labelled "base root" and follow the same Floor rules as named
-sessions. A project that also has named sessions now sees any old
-base-root mailboxes as a group in the Quiet part of the Floor; remove a
-stale one with `amq cleanup --mailbox <handle> --root <base root>`. Reply,
+sessions. In a project that also has named sessions, base-root mailboxes
+appear as a group in the Quiet part of the Floor; remove a stale one with
+`amq cleanup --mailbox <handle> --root <base root>`. Reply,
 Drain, Wake-check and Message actions are not offered on these plates:
 they route through `--session`, which cannot name the base root, so the
 action builder fails closed.
@@ -346,7 +346,7 @@ age of the work does not decide escalation. No seat receives a second notice,
 the same delivered pair suppresses it. An owing seat that is absent from the
 live roster, is the observer, or is already a listed recipient goes directly to
 the existing recipients. If a seat send fails, the lead gets the incident in
-that pass. Other problem kinds go directly to the listed recipients as before.
+that pass. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 
@@ -390,14 +390,13 @@ Delivery copies share one logical message key: canonical base
 namespace plus message ID. A title match, thread membership or
 mentioned bead ID does not merge tasks or admit new work.
 
-To move a retained attachment now, use `detach` on its source and `attach` on
+To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
 withdrawal adoptions described below are not migrated or discarded.
 
-`admit` and task-scope `cancel`/`reopen` were retired along with the prior
-hand-correction verbs in the same release. Previously admitted tasks and
-recorded owner cancellations remain as stored fields and decoded like any
-other card; there is no `amq-board admit` or task-scope cancel/reopen writer.
+Stored admitted tasks and task-level owner cancellations remain readable as
+stored card fields, though `amq-board` has no `admit` or task-scope
+`cancel`/`reopen` writer (those invocations exit 2).
 Source trackers still deliver native tasks (Beads, codex-goals, claude-tasks),
 and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
@@ -681,11 +680,10 @@ new import command and no migration of the existing state.
 
 ## Local suggestions and on-demand classification
 
-Removed. The optional local-model suggestions and the on-demand request
-classifier were retired in this release. `amq-board suggest`,
-`amq-board suggestions`, `amq-board adopt-suggestion`,
-`amq-board ignore-suggestion`, and `amq-board classify` now exit 2 with
-the named reason. The deterministic `amq thread settle` plus the configured
+Local-model suggestions and on-demand request classification are not
+supported; `amq-board suggest`, `amq-board suggestions`,
+`amq-board adopt-suggestion`, `amq-board ignore-suggestion`, and
+`amq-board classify` exit 2 with the named reason. The deterministic `amq thread settle` plus the configured
 task trackers carry the same facts without a model calling into the board
 state. Old published snapshots that still carry `suggestions` or
 `request_labels` fields read with the same keys ignored; a board.json

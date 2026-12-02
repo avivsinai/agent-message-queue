@@ -1,9 +1,57 @@
 package presence
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+func TestReadTreatsCutPresenceAsAbsent(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "agents", "alice", "presence.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"", `{"schema":1,"handle":"ali`} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(root, "alice"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Read(cut file) error=%v, want absence", err)
+		}
+	}
+}
+
+func TestSetStatusReplacesCutPresenceDeliveredRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "agents", "alice", "presence.json")
+	if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveredRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveredRoot.Close() }()
+	if _, err := SetStatusDeliveryRoot(deliveredRoot, "alice", "working", "present"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(root, "alice")
+	if err != nil || got.Status != "working" || got.Note != "present" {
+		t.Fatalf("after replace: p=%+v err=%v", got, err)
+	}
+}
 
 func TestPresenceWriteRead(t *testing.T) {
 	root := t.TempDir()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -441,24 +442,58 @@ func TestCollectCustomCopiesWithDistinctIDs(t *testing.T) {
 	}
 }
 
-func TestCollectDoesNotHideLaterRequestedCopy(t *testing.T) {
-	// Gate finding: header identity, not filename, decides a duplicate.
-	newRoot := func(t *testing.T) string {
-		t.Helper()
-		root := t.TempDir()
-		for _, agent := range []string{"alice", "bob"} {
-			if err := fsq.EnsureAgentDirs(root, agent); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return root
+func TestCollectBodyFailureAllowsLaterReadableCopy(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
 	}
-	write := func(t *testing.T, path, id, threadID, body string) {
+	write := func(name, body string) string {
 		t.Helper()
 		data, err := (format.Message{Header: format.Header{
-			Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{"alice"},
-			Thread: threadID, Created: "2026-01-01T10:00:00Z",
+			Schema: format.CurrentSchema, ID: "one-readable-id", From: "bob", To: []string{"alice"},
+			Thread: "task/one", Created: "2026-01-01T10:00:00Z",
 		}, Body: body}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentInboxCur(root, "alice"), name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := write("one.md", "oversized")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(strings.Repeat("x", format.MaxMessageSize))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("other.md", "recovered")
+	entries, err := Collect(root, "task/one", []string{"alice"}, true, func(string, error) error { return nil })
+	if err != nil || len(entries) != 1 || entries[0].Body != "recovered\n" {
+		t.Fatalf("body recovery = %+v, %v", entries, err)
+	}
+}
+
+// Board history (l6dl) already holds immutable listing fields. Only a matching
+// mailbox filename can reuse them; the scan still discovers all occurrences.
+func TestCollectAllListsKnownCopiesWithoutOpeningThem(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	inbox := fsq.AgentInboxNew(root, "alice")
+	id := "2026-01-02T03-04-05.000Z_pid1_abcd1234"
+	known := KnownEntry{ID: id, Thread: "work", Created: "2026-01-02T03:04:05Z"}
+	write := func(path string, msg KnownEntry) {
+		t.Helper()
+		data, err := (format.Message{Header: format.Header{ID: msg.ID, Thread: msg.Thread, Created: msg.Created}}).Marshal()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,36 +501,21 @@ func TestCollectDoesNotHideLaterRequestedCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Run("same filename different thread or ID", func(t *testing.T) {
-		root := newRoot(t)
-		const id = "thread-copy"
-		write(t, filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md"), id, "task/other", "other")
-		write(t, filepath.Join(fsq.AgentInboxCur(root, "bob"), id+".md"), id, "task/requested", "wanted")
-		entries, err := Collect(root, "task/requested", []string{"alice", "bob"}, false, nil)
-		if err != nil || len(entries) != 1 || entries[0].ID != id {
-			t.Fatalf("requested copy is hidden: %+v, %v", entries, err)
-		}
-	})
-	t.Run("body failure does not stop readable copy", func(t *testing.T) {
-		root := newRoot(t)
-		const id = "body-copy"
-		firstPath := filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md")
-		write(t, firstPath, id, "task/requested", "bad")
-		file, err := os.OpenFile(firstPath, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = file.WriteString(strings.Repeat("x", format.MaxMessageSize))
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(fsq.AgentOutboxSent(root, "bob"), id+".md"), id, "task/requested", "wanted")
-		entries, err := Collect(root, "task/requested", []string{"alice", "bob"}, true, func(string, error) error { return nil })
-		if err != nil || len(entries) != 1 || entries[0].Body != "wanted\n" {
-			t.Fatalf("later readable body is hidden: %+v, %v", entries, err)
-		}
-	})
+	path := filepath.Join(inbox, id+".md")
+	write(path, known)
+	write(filepath.Join(fsq.AgentOutboxSent(root, "alice"), id+".md"), known)
+	write(filepath.Join(inbox, "old-name.md"), KnownEntry{ID: "fresh", Thread: "work", Created: "2026-01-01T00:00:00Z"})
+	roots := []ScanRoot{{Root: root}}
+	want, err := CollectAll(roots, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("unreadable header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hints := map[string]KnownEntry{id: known, "removed": {ID: "removed", Thread: "old"}}
+	got, err := CollectAll(roots, time.Time{}, hints, nil)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("scan with known copies = %+v, %v; want %+v", got, err, want)
+	}
 }

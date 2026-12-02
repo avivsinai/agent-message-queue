@@ -42,12 +42,12 @@ type Participant struct {
 // the request time, or the recipient scope is missing: later messages were
 // not looked for, so their absence says nothing.
 type RequestRecipient struct {
-	Handle        string   `json:"handle"`
-	Session       string   `json:"session,omitempty"`
-	Scoped        bool     `json:"scoped"`
-	LaterAssessed bool     `json:"later_assessed"`
-	DirectReplies []string `json:"direct_replies"`
-	LaterMessages []string `json:"later_messages"`
+	Handle            string   `json:"handle"`
+	Session           string   `json:"session,omitempty"`
+	Scoped            bool     `json:"scoped"`
+	LaterAssessed     bool     `json:"later_assessed"`
+	DirectReplies     []string `json:"direct_replies"`
+	LaterMessageCount int      `json:"later_message_count"`
 }
 
 func (r RequestRecipient) participant() Participant {
@@ -300,7 +300,7 @@ func (x requestIndex) request(key string, now time.Time) Request {
 		}
 		seen[handle] = true
 		session, scoped := x.recipientOf(m, handle)
-		rec := RequestRecipient{Handle: handle, Scoped: scoped, DirectReplies: []string{}, LaterMessages: []string{}}
+		rec := RequestRecipient{Handle: handle, Scoped: scoped, DirectReplies: []string{}}
 		if scoped {
 			rec.Session = session
 			for _, reply := range x.lastRef[m.Namespace+"#"+m.ID] {
@@ -312,7 +312,7 @@ func (x requestIndex) request(key string, now time.Time) Request {
 		rec.LaterAssessed = scoped && dated && m.Thread != ""
 		if rec.LaterAssessed {
 			thread := x.thread(m)
-			rec.LaterMessages = thread.laterFrom(rec.participant(), created)
+			rec.LaterMessageCount = thread.laterMessageCount(rec.participant(), created)
 		}
 		r.NoDirectReply = r.NoDirectReply || rec.unreplied()
 		r.Recipients = append(r.Recipients, rec)
@@ -356,18 +356,20 @@ func (x requestIndex) thread(m Message) *requestThread {
 	return t
 }
 
-func (t *requestThread) laterFrom(sender Participant, after time.Time) []string {
+// laterMessageCount counts the participant's messages in this thread after
+// the given time. A count needs no per-recipient list of keys.
+func (t *requestThread) laterMessageCount(sender Participant, after time.Time) int {
 	rows := t.bySender[sender]
 	if t.ordered {
-		rows = rows[sort.Search(len(rows), func(i int) bool { return rows[i].time.After(after) }):]
+		return len(rows) - sort.Search(len(rows), func(i int) bool { return rows[i].time.After(after) })
 	}
-	keys := make([]string, 0, len(rows))
+	count := 0
 	for _, row := range rows {
-		if t.ordered || row.time.After(after) {
-			keys = append(keys, row.key)
+		if row.time.After(after) {
+			count++
 		}
 	}
-	return keys
+	return count
 }
 
 // encodedEvidence is the canonical v1 JSON for one message plus its array separator.
@@ -703,10 +705,10 @@ func requestFacts(r Request) []requestFact {
 			f.Text += "; no thread"
 		case !rec.LaterAssessed:
 			f.Text += "; request time unknown"
-		case len(rec.LaterMessages) == 0:
+		case rec.LaterMessageCount == 0:
 			f.Text += "; no later message in this thread"
 		default:
-			f.Text += "; " + pluralize(len(rec.LaterMessages), "later message") + " in this thread"
+			f.Text += "; " + pluralize(rec.LaterMessageCount, "later message") + " in this thread"
 		}
 		f.Text = participantLabel(rec.participant()) + ": " + f.Text
 		out = append(out, f)

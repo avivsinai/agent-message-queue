@@ -124,7 +124,7 @@ func askVersions(dirs []string, now time.Time) (map[string]fsq.FileVersion, bool
 func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time) bool {
 	cutoff := now.Add(-thread.DefaultObligationMaxAge)
 	roots := []thread.ScanRoot{{Root: root}}
-	scan, err := thread.CollectAll(roots, cutoff, func(string, error) error { return nil })
+	scan, err := thread.CollectAll(roots, cutoff, nil, func(string, error) error { return nil })
 	if err != nil {
 		return false
 	}

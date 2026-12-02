@@ -11,13 +11,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-func alreadyReadFilename(name string, byID map[string]int) bool {
-	if _, ok := byID[strings.TrimSuffix(name, ".md")]; ok {
-		return true
-	}
-	return false
-}
-
 // Entry is a thread message entry.
 type Entry struct {
 	ID           string         `json:"id"`
@@ -48,6 +41,19 @@ type Entry struct {
 	// Occurrences lists every copy of the message that a scan saw. Only
 	// CollectAll fills it.
 	Occurrences []Occurrence `json:"-"`
+}
+
+// KnownEntry contains the immutable header fields used to list and order threads.
+type KnownEntry struct {
+	ID      string `json:"id"`
+	Thread  string `json:"thread"`
+	Created string `json:"created"`
+}
+
+// Valid reports whether the entry names an exact message file and a thread.
+func (k KnownEntry) Valid() bool {
+	return k.ID != "" && strings.TrimSpace(k.ID) == k.ID &&
+		fsq.ValidateMessageFilename(k.ID+".md") == nil && strings.TrimSpace(k.Thread) != ""
 }
 
 // Occurrence is one copy of a message in a mailbox directory.
@@ -118,9 +124,7 @@ func (e Entry) GetRawTime() time.Time {
 // onError is called when a message cannot be parsed; returning a non-nil error aborts the scan.
 func Collect(root, threadID string, agents []string, includeBody bool, onError func(path string, err error) error) ([]Entry, error) {
 	entries := []Entry{}
-	seen := make(map[string]struct{})
-	seenFiles := make(map[string]int)
-	standardCopies := make(map[string]bool)
+	settled := make(map[string]struct{})
 	for _, agent := range agents {
 		dirs := []string{
 			fsq.AgentInboxNew(root, agent),
@@ -143,7 +147,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 				if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 					continue
 				}
-				if standardCopies[name] {
+				if _, ok := settled[strings.TrimSuffix(name, ".md")]; ok {
 					continue
 				}
 				path := filepath.Join(dir, name)
@@ -157,13 +161,11 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					}
 					continue
 				}
-				if alreadyReadFilename(header.ID+".md", seenFiles) {
+				if _, ok := settled[header.ID]; ok {
 					continue
 				}
 				if header.Thread != threadID {
-					continue
-				}
-				if _, ok := seen[header.ID]; ok {
+					settled[header.ID] = struct{}{}
 					continue
 				}
 				entry := EntryFromHeader(header)
@@ -182,11 +184,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					entry = EntryFromHeader(msg.Header)
 					entry.Body = msg.Body
 				}
-				seenFiles[header.ID] = 0
-				if header.ID == strings.TrimSuffix(name, ".md") {
-					standardCopies[name] = true
-				}
-				seen[header.ID] = struct{}{}
+				settled[header.ID] = struct{}{}
 				entries = append(entries, entry)
 			}
 		}
@@ -203,7 +201,9 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 // counted in Pruned and never opened; a zero cutoff reads every file. Bodies
 // are never decoded. onError is called for a file whose header cannot be
 // read; returning a non-nil error aborts the scan.
-func CollectAll(roots []ScanRoot, cutoff time.Time, onError func(path string, err error) error) (ScanResult, error) {
+// With known entries, standard-named regular copies supply just the listing
+// fields. Only observed copies enter the result. Full-header consumers pass nil.
+func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry, onError func(path string, err error) error) (ScanResult, error) {
 	result := ScanResult{Entries: []Entry{}, Pruned: map[string]int{}}
 	byID := make(map[string]int)
 	leaves := []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
@@ -238,12 +238,18 @@ func CollectAll(roots []ScanRoot, cutoff time.Time, onError func(path string, er
 					occurrence := Occurrence{Session: scanRoot.Session, Agent: agent, Dir: leaf, Path: path}
 					// Every copy of a message is named <id>.md, so a copy of an
 					// id already read is recorded without opening it again.
-					if alreadyReadFilename(name, byID) {
-						idx := byID[strings.TrimSuffix(name, ".md")]
+					filenameID := strings.TrimSuffix(name, ".md")
+					if idx, ok := byID[filenameID]; ok {
 						result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
 						continue
 					}
-					header, err := format.ReadHeaderFile(path)
+					var header format.Header
+					var err error
+					if k, ok := known[filenameID]; ok && file.Type().IsRegular() {
+						header = format.Header{ID: k.ID, Thread: k.Thread, Created: k.Created}
+					} else {
+						header, err = format.ReadHeaderFile(path)
+					}
 					if err != nil {
 						if onError == nil {
 							return ScanResult{}, fmt.Errorf("parse message %s: %w", path, err)

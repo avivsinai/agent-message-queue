@@ -1374,12 +1374,15 @@ Usage:
 
 List retained thread IDs and their message IDs.
 Read-only: scans inbox/new, inbox/cur, and outbox/sent message headers. It includes closed and withdrawn messages. Use 'amq thread --id <thread_id> --include-body --json' to read message bodies.
+With --known-entries, supply the exact id, thread and created strings from a previous read of the same mailboxes. Listing still discovers every copy and omits IDs that are no longer present.
 
 Options:
   -all-sessions
         Scan every canonical session under the base root
   -json
         Emit JSON output
+  -known-entries string
+        Read trusted immutable entries from a JSON Lines file (- for stdin), with id, thread, and original created fields
   -me string
         Agent handle (or AM_ME)
   -root string

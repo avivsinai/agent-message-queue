@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"sort"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -45,9 +48,11 @@ func runThreadList(args []string) error {
 	fs := flag.NewFlagSet("thread list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	allSessions := fs.Bool("all-sessions", false, "Scan every canonical session under the base root")
+	knownFile := fs.String("known-entries", "", "Read trusted immutable entries from a JSON Lines file (- for stdin), with id, thread, and original created fields")
 	usage := usageWithFlags(fs, "amq thread list [--all-sessions] [options]",
 		"List retained thread IDs and their message IDs.",
-		"Read-only: scans inbox/new, inbox/cur, and outbox/sent message headers. It includes closed and withdrawn messages. Use 'amq thread --id <thread_id> --include-body --json' to read message bodies.")
+		"Read-only: scans inbox/new, inbox/cur, and outbox/sent message headers. It includes closed and withdrawn messages. Use 'amq thread --id <thread_id> --include-body --json' to read message bodies.",
+		"With --known-entries, supply the exact id, thread and created strings from a previous read of the same mailboxes. Listing still discovers every copy and omits IDs that are no longer present.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -101,7 +106,15 @@ func runThreadList(args []string) error {
 		rootBySession[scanRoot.Session] = scanRoot.Root
 	}
 
-	scan, err := thread.CollectAll(scanRoots, time.Time{}, func(path string, parseErr error) error {
+	var known map[string]thread.KnownEntry
+	if flagWasVisited(fs, "known-entries") {
+		var err error
+		known, err = readKnownEntries(*knownFile)
+		if err != nil {
+			return err
+		}
+	}
+	scan, err := thread.CollectAll(scanRoots, time.Time{}, known, func(path string, parseErr error) error {
 		result.Coverage.Skipped = append(result.Coverage.Skipped, threadOpenSkipped{Path: path, Error: parseErr.Error()})
 		return nil
 	})
@@ -180,4 +193,44 @@ func runThreadList(args []string) error {
 		}
 	}
 	return nil
+}
+
+func readKnownEntries(path string) (map[string]thread.KnownEntry, error) {
+	if path == "" {
+		return nil, UsageError("--known-entries requires a file or -")
+	}
+	input := os.Stdin
+	if path != "-" {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		input = file
+	}
+	entries := make(map[string]thread.KnownEntry)
+	lines := bufio.NewScanner(input)
+	lines.Buffer(nil, format.MaxMessageSize)
+	for line := 1; lines.Scan(); line++ {
+		var row struct {
+			ID      string  `json:"id"`
+			Thread  string  `json:"thread"`
+			Created *string `json:"created"`
+		}
+		if err := json.Unmarshal(lines.Bytes(), &row); err != nil || row.Created == nil {
+			return nil, UsageError("--known-entries: expected a JSON object with id, thread and created at line %d", line)
+		}
+		entry := thread.KnownEntry{ID: row.ID, Thread: row.Thread, Created: *row.Created}
+		if !entry.Valid() {
+			return nil, UsageError("--known-entries: invalid id or thread at line %d", line)
+		}
+		if prior, ok := entries[entry.ID]; ok && prior != entry {
+			return nil, UsageError("--known-entries: conflicting entry at line %d", line)
+		}
+		entries[entry.ID] = entry
+	}
+	if err := lines.Err(); err != nil {
+		return nil, UsageError("--known-entries: %v", err)
+	}
+	return entries, nil
 }

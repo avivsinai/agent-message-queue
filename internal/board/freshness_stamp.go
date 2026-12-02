@@ -35,6 +35,23 @@ func (f Freshness) appliesTo(generation uint64, publishedAt time.Time) bool {
 	return f.valid() && f.Generation == generation && !f.At.Before(publishedAt)
 }
 
+// passFreshness records the stamp result independently of a durable commit.
+type passFreshness struct {
+	now func() time.Time
+	err error
+}
+
+// stampNewPublication stamps a pair just made durable under writer.lock.
+func (s Store) stampNewPublication(generation uint64, at time.Time) error {
+	if err := s.safeDirectory(); err != nil {
+		return err
+	}
+	if err := s.validateIdentity(context.Background()); err != nil {
+		return err
+	}
+	return s.writeFreshnessLocked(Freshness{Generation: generation, At: at.UTC()})
+}
+
 // WriteFreshness stamps the completed pass for the current publication. The
 // check and replacement share the publication lock, so a stronger answer
 // cannot be overwritten by a watch that started on an older generation.
@@ -57,17 +74,26 @@ func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
 		if !s.matchesPublication(state, current.content()) {
 			return errPublishedConcurrently
 		}
-		if older := s.Freshness(); older.Generation == stamp.Generation && older.At.After(stamp.At) {
-			return nil
-		}
-		data, err := json.Marshal(stamp)
-		if err != nil {
-			return err
-		}
-		data = append(data, '\n')
-		_, err = fsq.WriteStateFile(filepath.Dir(s.Dir), filepath.Base(s.Dir)+"/"+FreshnessFile, data, 0o600)
-		return err
+		return s.writeFreshnessLocked(stamp)
 	})
+}
+
+// writeFreshnessLocked runs under the exclusive publication lock after the
+// caller verified the pair or finished publishing it in that same section.
+func (s Store) writeFreshnessLocked(stamp Freshness) error {
+	if !stamp.valid() {
+		return errors.New("board freshness requires a published generation and time")
+	}
+	if older := s.Freshness(); older.Generation == stamp.Generation && older.At.After(stamp.At) {
+		return nil
+	}
+	data, err := json.Marshal(stamp)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	_, err = fsq.WriteStateFile(filepath.Dir(s.Dir), filepath.Base(s.Dir)+"/"+FreshnessFile, data, 0o600)
+	return err
 }
 
 // Freshness reads the stamp, or returns the zero value when it is absent,
