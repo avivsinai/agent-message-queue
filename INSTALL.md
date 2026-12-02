@@ -394,7 +394,7 @@ AMQ owns, in place; your other hooks are untouched, and nothing runs twice.
 ```sh
 amq coop install-hooks --harness claude    # and --harness codex if you co-op in Codex
 amq wake install-dialog-hook --harness all # dialog guard: Claude Code, Codex, Cursor
-amq-remote doctor --fix                    # AMQ Remote Stop/permission/prompt hooks
+amq-remote doctor --fix                    # AMQ Remote Stop/permission/prompt hooks, Claude dialog guard, and login service
 amq-keepalive install-hook                 # keepalive SessionStart hooks
 ```
 

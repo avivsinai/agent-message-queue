@@ -153,8 +153,10 @@ Mailbox layout:
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,
-  `--root`, `--inject-*`) restart-only. Do not add configuration that a running
-  process reads only at startup; which processes reload what is in
+  `--root`, `--harness`, `--inject-mode`, `--inject-via`, `--inject-arg`,
+  `--inject-cmd`, `--interrupt-cmd`, `--retry-until`, `--no-self-upgrade`)
+  restart-only. Do not add configuration that a running process reads only at
+  startup; which processes reload what is in
   [configuration.md](docs/configuration.md#hot-reload).
 
 ## CLI Surface and Coordination
