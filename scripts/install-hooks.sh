@@ -21,6 +21,21 @@ hook_body() {
 #!/bin/sh
 # Pre-push hook: runs the static gates before allowing push; CI runs tests
 
+# The local ref of a deletion is "(delete)". Read all rows to distinguish a
+# mixed push, and keep the complete checks for an empty or malformed input.
+has_ref=0
+has_new_ref=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  has_ref=1
+  if [ "$local_ref" != "(delete)" ]; then
+    has_new_ref=1
+  fi
+done
+if [ "$has_ref" -eq 1 ] && [ "$has_new_ref" -eq 0 ]; then
+  echo "pre-push: deletion-only push: no build checks required"
+  exit 0
+fi
+
 # git exports repo-selection variables into hooks; an inherited GIT_DIR
 # would point the checks' git commands at this repository itself.
 # Config-injection variables are scrubbed too so hook-launched git sees
@@ -44,7 +59,7 @@ EOF
 if [ -e "$HOOK" ] || [ -L "$HOOK" ]; then
   if [ "$force" -eq 0 ]; then
     if [ -L "$HOOK" ] || ! hook_body | cmp -s - "$HOOK"; then
-      echo "refusing to replace existing pre-push hook: $HOOK" >&2
+      echo "refusing to replace existing pre-push hook: $HOOK (pass --force to replace it)" >&2
       exit 1
     fi
   elif [ -L "$HOOK" ]; then

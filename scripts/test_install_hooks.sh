@@ -19,7 +19,7 @@ err="$(cd "$REPO" && sh "$ROOT/scripts/install-hooks.sh" 2>&1)"
 code=$?
 set -e
 named="$(git -C "$REPO" rev-parse --git-dir)/hooks/pre-push"
-if [ "$code" -eq 0 ] || ! printf '%s\n' "$err" | grep -F -q "$named"; then
+if [ "$code" -eq 0 ] || ! printf '%s\n' "$err" | grep -F -q "$named (pass --force to replace it)"; then
   echo "FAIL: foreign hook was not refused (exit=$code)"
   printf '%s\n' "$err"
   exit 1
@@ -51,4 +51,4 @@ if ! grep -q "Running pre-push checks" "$HOOK"; then
   exit 1
 fi
 
-echo "install-hooks keeps a foreign pre-push hook"
+echo "install-hooks keeps a foreign pre-push hook unless --force replaces it"
