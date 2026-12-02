@@ -196,6 +196,20 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	}
 	var nonce string
 	var planned []plannedAgent
+	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
+	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
+		candidates := ghosttyPresentSeatCandidates(request, boundary, nil)
+		if len(candidates) > 0 && request.CheckSeatRuntime != nil {
+			originalSeatRuntime = request.CheckSeatRuntime
+			request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+				if state == SeatExited && slices.ContainsFunc(candidates, func(seat GhosttySeatEvidence) bool { return seat.Handle == ticket.Handle }) {
+					return "", nil
+				}
+				return originalSeatRuntime(ticket, state)
+			}
+			defer func() { request.CheckSeatRuntime = originalSeatRuntime }()
+		}
+	}
 	if hasJournal {
 		if journal.GhosttySeat != nil {
 			return settleGhosttyIntent(request, journal, result), nil
@@ -218,6 +232,11 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		}
 		if err == nil {
 			planned, err = buildReconcilePlan(request, nonce, &result)
+			// Per-seat planning skips only an already proven exited observation.
+			// The old recovery transaction still owns complete runtime/wake proof.
+			if originalSeatRuntime != nil {
+				request.CheckSeatRuntime = originalSeatRuntime
+			}
 		}
 	}
 	if err != nil {
@@ -414,6 +433,9 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 					if kept[planned[i].plan.Handle] {
 						planned[i].write = false
 					}
+				}
+				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
+					joinBinding = nil
 				}
 			}
 		}
@@ -1477,10 +1499,11 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			window, _, _ := parseGhosttyWindowResource(binding)
 			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
 		}
+		potential := ghosttyRecoveryCandidates(request.Config.Agents, inspection.MissingSeats, ghosttyPresentSeatCandidates(request, binding, nil))
 		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats &&
-			!request.Rebind && request.HeldLease == nil && selected == binding.Backend && binding.Profile == detect.Profile.Identity() && len(inspection.MissingSeats) > 0 &&
-			ghosttyRosterMatches(request.Config.Agents, binding, inspection.MissingSeats) {
-			err := ghostty.recoverSeats(request, lease, binding.LaunchNonce, inspection.MissingSeats, result)
+			!request.Rebind && request.HeldLease == nil && selected == binding.Backend && binding.Profile == detect.Profile.Identity() && len(potential) > 0 &&
+			ghosttyRosterMatches(request.Config.Agents, binding, potential) {
+			err := ghostty.recoverSeats(request, lease, binding.LaunchNonce, potential, result)
 			if err == nil {
 				result.Outcome, result.AggregateCode, result.Backend = OutcomeRecovered, 0, selected
 				result.Reason, result.Evidence, result.Remedy = "", "", ""
@@ -1505,6 +1528,47 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
+		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats && !request.Rebind && request.HeldLease == nil && binding.Backend == selected && binding.Profile == detect.Profile.Identity() && ghosttyRosterMatches(request.Config.Agents, binding, nil) {
+			presentable := false
+			present := ghosttyPresentSeatCandidates(request, binding, nil)
+			if len(present) > 0 {
+				result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
+				err := ghostty.recoverSeats(request, lease, binding.LaunchNonce, present, result)
+				if err == nil {
+					for _, seat := range present {
+						for _, row := range result.Agents {
+							if row.Handle == seat.Handle && row.RecoveredPane != "" {
+								presentable = true
+							}
+						}
+					}
+					if presentable {
+						result.Outcome, result.AggregateCode, result.Backend = OutcomeRecovered, 0, selected
+						result.Reason, result.Evidence, result.Remedy = "", "", ""
+					}
+				} else {
+					var busy *ghosttyPaneBusyError
+					if !errors.As(err, &busy) {
+						result.Evidence = err.Error()
+					}
+					if errors.As(err, &busy) {
+						result.Remedy = busy.remedy()
+					} else if result.Remedy == "" {
+						result.Remedy = fmt.Sprintf("inspect the launch state in session %s and retry amq launch", request.Session)
+					}
+					for i := range result.Agents {
+						if slices.ContainsFunc(present, func(seat GhosttySeatEvidence) bool { return seat.Handle == result.Agents[i].Handle }) {
+							result.Agents[i].Code = 6
+							result.Agents[i].DebugDetail = err.Error()
+						}
+					}
+					result.AggregateCode = 6
+				}
+				if presentable || err != nil {
+					return selected, backend, detect, false, nil
+				}
+			}
+		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
 			if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats {
 				handled, err := tmux.recoverExitedSeat(request, lease, planned, binding, result)

@@ -582,11 +582,21 @@ func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (
 }
 
 func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string, error) {
-	if runtime.GOOS != "darwin" {
-		return "", fmt.Errorf("ghostty backend requires macOS")
-	}
 	if len(args) == 0 {
 		return "", fmt.Errorf("ghostty op is required")
+	}
+	if args[0] == "terminal-processes" {
+		if len(args) != 2 || args[1] == "" {
+			return "", fmt.Errorf("terminal-processes requires a tty")
+		}
+		output, err := exec.CommandContext(ctx, "/bin/ps", "-t", args[1], "-o", "pid=,ppid=,pgid=,tpgid=").Output()
+		if err != nil {
+			return string(output), fmt.Errorf("read terminal process table: %w", err)
+		}
+		return string(output), nil
+	}
+	if runtime.GOOS != "darwin" {
+		return "", fmt.Errorf("ghostty backend requires macOS")
 	}
 	if args[0] == "process-tty" {
 		if len(args) != 2 {
@@ -722,6 +732,16 @@ on run argv
 		set matches to terminals whose id is targetID
 		if (count of matches) is not 1 then error "ghostty terminal not unique"
 		input text payload to (item 1 of matches)
+	end tell
+end run
+`, nil
+	case "send-control-c":
+		return `
+on run argv
+	tell application "Ghostty"
+		set matches to terminals whose id is (item 1 of argv)
+		if (count of matches) is not 1 then error "ghostty terminal not unique"
+		send key "c" modifiers "control" to (item 1 of matches)
 	end tell
 end run
 `, nil

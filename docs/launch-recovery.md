@@ -299,8 +299,7 @@ process that has exited, and an absent or verifiably stale wake. If the
 window still contains all its bound terminals, launch focuses it as usual.
 If a terminal has disappeared and its managed process is still running, launch
 names the seat and PID and asks you to retry after the process exits.
-To recover an exited seat whose shell remains open, close that seat's terminal
-and run launch again. A ticket without the process identity triggers the
+If the seat terminal is still present and its foreground job and other tty processes form one idle shell ancestry, AMQ instead resumes that seat in its existing pane after proving its holder exited; a busy or unprovable tty returns `action_required` naming the seat, terminal, and foreground process and receives no key input. A ticket without the process identity triggers the
 whole-window remedy. When the ticket records a holder for an unsupported
 provider, the refusal names that provider before any split. Ordinary layout
 recovery handles an absent window.
