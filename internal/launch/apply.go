@@ -167,7 +167,7 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 		}
 		if present && j.RexSeat != nil {
 			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "rex_seat_recovery_unfinished")
-			result.FailureDetail = j.rexRecoveryRemedy()
+			result.FailureDetail = j.rexRecoveryRemedy(state.sessionRoot)
 			return result, nil
 		}
 	}

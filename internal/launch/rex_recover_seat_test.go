@@ -213,6 +213,20 @@ func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 		}, reason: "seat first: missing bound pane or saved conversation"},
 		{name: "provider without runtime evidence", handles: []string{"first", "grok"}, exited: []string{"grok"},
 			reason: "seat grok: runtime conversation evidence unavailable for grok"},
+		// PR #1864 review: one opted-in seat whose ticket does not read, and a
+		// pane read that fails, read as nothing to recover.
+		{name: "ticket does not read", handles: []string{"first"}, exited: []string{"first"}, arm: func(t *testing.T, f *rexRecoveryFixture) {
+			if err := os.Chmod(ExecutionTicketPath(f.request.Root.Base(), "first"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f.fake.processErr = "stream is not attached (status=409)"
+		}, reason: "seat first: cannot read the execution ticket", evidence: "permissions are 0644"},
+		// PR #1864 review, defensive: Rex has not been seen to report last_exit
+		// beside a running child, and such an answer is not an exited pane.
+		{name: "pane reports last_exit and a running child", exited: []string{"first"}, arm: func(_ *testing.T, f *rexRecoveryFixture) {
+			tab := f.fake.launched()
+			tab.Panes[0].PID = os.Getpid()
+		}, reason: "seat first: cannot inspect the bound panes", evidence: "reports last_exit and a running process"},
 		{name: "pane read fails", exited: []string{"first"}, arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.processErr = "stream is not attached (status=409)"
 		}, reason: "seat first: cannot inspect the bound panes", evidence: "stream is not attached"},
@@ -313,13 +327,19 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 		// candidate is whether the first launch recorded a replacement pane, and
 		// oldOpen whether that launch left the old pane's close unconfirmed.
 		candidate, oldOpen bool
-		// published is whether the next launch completes the seat.
-		published bool
-		evidence  string
+		// published is whether the next launch completes the seat, and keepsOld
+		// whether the first launch leaves the old pane in the tab.
+		published, keepsOld bool
+		evidence            string
 	}{
 		{name: "intent recorded and replacement never ran", arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.replaceErr = errors.New("rex do: signal: killed")
 		}, evidence: "signal: killed"},
+		// PR #1864 review, defensive: Rex has not been seen to answer a split
+		// with a bound pane, and such an answer leaves the old pane open.
+		{name: "split answer names a bound pane", keepsOld: true, arm: func(t *testing.T, f *rexRecoveryFixture) {
+			f.fake.splitIDs = []string{f.pane(t, "second")}
+		}, evidence: "names bound pane"},
 		// A real Rex can refuse to close a pane.
 		{name: "split made and close refused", candidate: true, oldOpen: true, arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.closeRefused = true
@@ -367,6 +387,9 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 				if !strings.Contains(got.Evidence, evidence) {
 					t.Fatalf("first launch evidence %q, want %q", got.Evidence, evidence)
 				}
+				if tc.keepsOld && !slices.ContainsFunc(f.fake.launched().Panes, func(p fakeRexPane) bool { return p.ID == "block:"+old }) {
+					t.Fatalf("the first launch closed pane %s", old)
+				}
 			} else {
 				f.wrapper = func(handle, block string) {
 					var err error
@@ -388,6 +411,15 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 				if err := lease.Release(); err != nil {
 					t.Fatal(err)
 				}
+				// PR #1864 review: while the intent cannot be cleared, the remedy
+				// names the panes of the published binding.
+				f.fake.whoamiErr = errors.New("rex CLI not found")
+				_, replacement, _ := rexSeatIndex(*saved.CandidateBinding, "first")
+				if got, err := Reconcile(f.request); err != nil || got.Reason != "rex_seat_recovery_unfinished" ||
+					!strings.Contains(got.Remedy, "the binding already names panes "+replacement) || strings.Contains(got.Remedy, "still names") {
+					t.Fatalf("launch that cannot clear the published intent: %+v, %v", got, err)
+				}
+				f.fake.whoamiErr = nil
 			}
 			f.fake.replaceErr, f.fake.lostReply, f.wrapper = nil, "", nil
 			replacements := strings.Count(strings.Join(f.fake.calls, " "), "replace")

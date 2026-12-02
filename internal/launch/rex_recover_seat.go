@@ -16,8 +16,9 @@ import (
 
 // rexProcessScript reads, on one connection, the server generation and for
 // each named pane whether its program exited and which process it runs. A
-// pane whose program exited reports last_exit; a running one reports its child
-// process. An answer of any other shape is an error, never a reading.
+// pane whose program exited reports last_exit and no child or foreground; a
+// running one reports its child process. An answer of any other shape is an
+// error, never a reading.
 const rexProcessScript = `local a = rex.args
 local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
@@ -31,6 +32,7 @@ for _, id in ipairs(a.blocks) do
   local row = {block_id = id, exited = false}
   if p.last_exit ~= nil then
     if type(p.last_exit) ~= "table" then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: last_exit of " .. id .. " is not a table"} end
+    if p.child ~= nil or p.foreground ~= nil then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: " .. id .. " reports last_exit and a running process"} end
     row.exited = true
   else
     if type(p.child) ~= "table" or type(p.child.pid) ~= "number" then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: running pane " .. id .. " reports no child process"} end
@@ -44,10 +46,15 @@ return {instance_id = st.instance_id, panes = panes}
 // rexReplaceScript replaces one pane whose program exited with a new pane
 // that runs the seat's command, on one connection, so every check holds at
 // the change: the server generation, a tab that holds exactly the bound panes,
-// and an exited program in the old pane. A view member the tab check reads
-// that is missing or not a table refuses. The new pane splits off the old one;
-// only a split that names exactly one new pane closes the old pane, which
-// gives the new one its place. A refusal comes before the first change.
+// and an exited program in the old pane, which reports last_exit and no child
+// or foreground. A view member the tab check reads that is missing or not a
+// table refuses. Between that check and the close nothing can start a program
+// in the old pane: Rex has no call that starts a program in an existing pane,
+// and a server restart changes the generation this connection checked. The new
+// pane splits off the old one; only a split that names exactly one pane whose
+// id has the shape parseRexID accepts and is not a bound pane closes the old
+// pane, which gives the new one its place. A refusal comes before the first
+// change.
 const rexReplaceScript = `local a = rex.args
 local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
@@ -57,9 +64,10 @@ local attached, err = rex.call("session.attach", {session_id = a.session})
 if not attached then return {instance_id = st.instance_id, error = "session.attach: " .. tostring(err)} end
 local view = attached.view
 if type(view) ~= "table" or type(view.windows) ~= "table" then return refuse("inventory") end
-local want, left, found = {}, 0, false
+local want, bound, left, found = {}, {}, 0, false
 for _, id in ipairs(a.blocks) do
   want[id] = true
+  bound[string.lower(id)] = true
   left = left + 1
 end
 for _, w in ipairs(view.windows) do
@@ -82,11 +90,20 @@ local p, err = rex.call("com.superlogical.terminal.process", {session_id = a.ses
 if not p then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: " .. tostring(err)} end
 if type(p) ~= "table" then return refuse("process") end
 if p.last_exit == nil then return refuse("running") end
-if type(p.last_exit) ~= "table" then return refuse("process") end
+if type(p.last_exit) ~= "table" or p.child ~= nil or p.foreground ~= nil then return refuse("process") end
 local split, err = rex.call("session.new_split", a.split)
 if not split then return {instance_id = st.instance_id, error = "session.new_split: " .. tostring(err)} end
 if type(split) ~= "table" or type(split.block_ids) ~= "table" or #split.block_ids ~= 1 then
   return {instance_id = st.instance_id, split = split, error = "session.new_split: the answer does not name exactly one pane"}
+end
+-- The shape parseRexID accepts: "block:" and a UUID in either case.
+local h4 = "%x%x%x%x"
+local made = split.block_ids[1]
+if type(made) ~= "string" or not made:match("^block:" .. h4 .. h4 .. "%-" .. h4 .. "%-" .. h4 .. "%-" .. h4 .. "%-" .. h4 .. h4 .. h4 .. "$") then
+  return {instance_id = st.instance_id, split = split, error = "session.new_split: the answer does not name a pane id"}
+end
+if bound[string.lower(made)] then
+  return {instance_id = st.instance_id, split = split, error = "session.new_split: the answer names bound pane " .. made}
 end
 local closed, err = rex.call("block.close", {session_id = a.session, block_id = a.old})
 if not closed then return {instance_id = st.instance_id, split = split, error = "block.close: " .. tostring(err)} end
@@ -175,11 +192,22 @@ func rexSeatIndex(b BindingRecord, handle string) (int, string, error) {
 }
 
 // rexRecoveryRemedy names the seat, the replaced pane, the replacement when
-// one was recorded, and the panes the binding still names.
-func (j LaunchJournal) rexRecoveryRemedy() string {
+// one was recorded, and the panes the binding in root names: the baseline's,
+// or the candidate's once it is published and only the intent is left.
+func (j LaunchJournal) rexRecoveryRemedy(root *fsq.DeliveryRoot) string {
 	intent := j.RexSeat
 	window, _, _ := parseRexWindowResource(intent.Baseline)
 	bound, _ := rexBoundBlocks(intent.Baseline)
+	if j.CandidateBinding != nil && root != nil {
+		if current, err := LoadBinding(root); err == nil && reflect.DeepEqual(current, *j.CandidateBinding) {
+			_, id, _ := rexSeatIndex(current, intent.Handle)
+			named, _ := rexBoundBlocks(current)
+			return fmt.Sprintf("pane %s took the place of pane %s in Rex tab %s for seat %s, and the binding already names panes %s; "+
+				"only the saved intent is left. Run amq launch --session %s from %s again to clear it, or inspect it with "+
+				"amq cleanup --launch-journal --root %s --dry-run",
+				id, intent.Block, window, intent.Handle, strings.Join(named, ", "), shellQuote(j.Session), shellQuote(j.ProjectIdentity), shellQuote(j.RootIdentity))
+		}
+	}
 	target := fmt.Sprintf("Rex tab %s for seat %s: a new pane may have been split off pane %s, and pane %s may have been closed",
 		window, intent.Handle, intent.Block, intent.Block)
 	if j.CandidateBinding != nil {
@@ -200,7 +228,7 @@ func (j LaunchJournal) rexRecoveryRemedy() string {
 // intent whose candidate is already the published binding is complete; it is
 // cleared and the seat reads as recovered.
 func settleRexIntent(r ReconcileRequest, j LaunchJournal, result ReconcileResult) ReconcileResult {
-	result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, "rex_seat_recovery_unfinished", j.rexRecoveryRemedy()
+	result.AggregateCode, result.Outcome, result.Reason, result.Remedy = 6, OutcomeActionRequired, "rex_seat_recovery_unfinished", j.rexRecoveryRemedy(r.Root)
 	if err := j.ValidateRequest(r); err != nil {
 		result.Evidence = err.Error()
 		return result
@@ -407,9 +435,11 @@ func parseRexSplit(raw json.RawMessage) (string, error) {
 }
 
 // presentSeatCandidates names the bound seats whose pane reports that its
-// program exited. When a seat's ticket records its Rex exec, a layout that is
-// not exactly its binding or a read that fails is a refusal, never "nothing to
-// recover". Without that evidence the launch goes on as before.
+// program exited. A ticket that exists but does not read is a refusal. When a
+// seat's ticket records its Rex exec, a layout that is not exactly its binding
+// or a pane read that fails is a refusal, never "nothing to recover". Without
+// that evidence (no ticket, or a ticket without a Rex seat) the launch goes on
+// as before.
 func (b *RexBackend) presentSeatCandidates(r ReconcileRequest, binding BindingRecord) ([]string, error) {
 	if !r.Config.RecoverExitedSeats || binding.Backend != LauncherRex {
 		return nil, nil
@@ -419,9 +449,15 @@ func (b *RexBackend) presentSeatCandidates(r ReconcileRequest, binding BindingRe
 		if resource.Agent == "" {
 			continue
 		}
-		if t, err := LoadExecutionTicket(r.Root, resource.Agent); err == nil && t.RexSeat != nil && t.RexSeat.Block != "" {
+		t, err := LoadExecutionTicket(r.Root, resource.Agent)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, seatRefusal(resource.Agent, "cannot read the execution ticket", err)
+		}
+		if evidence == "" && t.RexSeat != nil && t.RexSeat.Block != "" {
 			evidence = resource.Agent
-			break
 		}
 	}
 	unknown := func(reason string, err error) ([]string, error) {
@@ -576,7 +612,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			result.Remedy = fmt.Sprintf("inspect the %s launch journal for generation %s with amq cleanup --launch-journal --root %s --dry-run",
 				current.Backend, current.LaunchNonce, shellQuote(r.Root.Base()))
 			if current.RexSeat != nil {
-				result.Remedy = current.rexRecoveryRemedy()
+				result.Remedy = current.rexRecoveryRemedy(r.Root)
 			}
 		}
 		return refuse("another launch intent requires inspection", err)
@@ -679,7 +715,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	pending := j
 	defer func() {
 		if returned != nil && pending.RexSeat != nil {
-			result.Remedy = pending.rexRecoveryRemedy()
+			result.Remedy = pending.rexRecoveryRemedy(r.Root)
 		}
 	}()
 	newID, replaceErr := b.replacePane(ctx, inv.Instance, session, window, bound, old, block)

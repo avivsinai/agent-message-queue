@@ -82,6 +82,9 @@ type fakeRex struct {
 	closeRefused bool
 	// processErr fails the process method of the process script.
 	processErr string
+	// splitIDs, when set, is the block_ids the server answers for the new
+	// pane instead of its real id.
+	splitIDs []string
 }
 
 type fakeRexLayoutNode struct {
@@ -317,6 +320,10 @@ func (f *fakeRex) processes(stdin string) (string, error) {
 		if p == nil {
 			return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: block not found (status=404 code=not_found)"})
 		}
+		// The script refuses last_exit beside a running process.
+		if p.Exit != nil && p.PID > 0 {
+			return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: " + id + " reports last_exit and a running process"})
+		}
 		row := map[string]any{"block_id": id, "exited": p.Exit != nil}
 		if p.Exit == nil {
 			row["child_pid"] = p.PID
@@ -395,6 +402,9 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 	if tab.Panes[old].Exit == nil {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "running"})
 	}
+	if tab.Panes[old].PID > 0 {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "process"})
+	}
 	staged := &fakeRexWindow{}
 	f.addLayout(staged, args.Split.Layout)
 	if len(staged.Panes) != 1 {
@@ -403,7 +413,21 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 	fresh := staged.Panes[0]
 	tab.Panes = slices.Insert(tab.Panes, old, fresh)
 	tab.Directions, tab.Ratios = append(tab.Directions, args.Split.Direction), append(tab.Ratios, args.Split.Ratio)
-	split := map[string]any{"anchor_id": args.Old, "block_ids": []string{fresh.ID}, "split_ids": []string{f.nextID("split")}, "revision": 3}
+	named := []string{fresh.ID}
+	if f.splitIDs != nil {
+		named = f.splitIDs
+	}
+	split := map[string]any{"anchor_id": args.Old, "block_ids": named, "split_ids": []string{f.nextID("split")}, "revision": 3}
+	// The script closes the old pane only for one well-formed, unbound new id.
+	if len(named) != 1 {
+		return f.emit(map[string]any{"instance_id": f.instance, "split": split, "error": "session.new_split: the answer does not name exactly one pane"})
+	}
+	if _, err := parseRexID(named[0], "block"); err != nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "split": split, "error": "session.new_split: the answer does not name a pane id"})
+	}
+	if slices.ContainsFunc(args.Blocks, func(id string) bool { return strings.EqualFold(id, named[0]) }) {
+		return f.emit(map[string]any{"instance_id": f.instance, "split": split, "error": "session.new_split: the answer names bound pane " + named[0]})
+	}
 	if f.closeRefused {
 		return f.emit(map[string]any{"instance_id": f.instance, "split": split,
 			"error": `block.close: stream response "control-7" failed: block is busy (status=409 code=conflict)`})

@@ -167,6 +167,14 @@ func TestRexLiveLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	rexLiveWaitExited(t, backend, session, blocks[0])
+	// The process script reads that pane as exited, which it does only when
+	// Rex reports last_exit and neither a child nor a foreground process.
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	exitedRead, err := backend.paneProcesses(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, []string{blocks[0]})
+	cancel()
+	if err != nil || !exitedRead[blocks[0]].exited || exitedRead[blocks[0]].child != 0 {
+		t.Fatalf("process read of exited pane %s = %#v, %v", blocks[0], exitedRead, err)
+	}
 	inspected, err = backend.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || inspected.Status != InspectPresent {
 		t.Fatalf("Inspect after an agent exited = %#v, %v", inspected, err)

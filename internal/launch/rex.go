@@ -925,6 +925,8 @@ func (b *RexBackend) script(ctx context.Context, script string, args any) (json.
 	return json.RawMessage(raw), nil
 }
 
+// parseRexID accepts "<kind>:" and a UUID in either case. rexReplaceScript
+// checks the id of a new pane against the same shape; the two must agree.
 func parseRexID(raw, kind string) (string, error) {
 	id, ok := strings.CutPrefix(raw, kind+":")
 	if !ok || !validUUID(id) {

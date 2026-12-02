@@ -405,12 +405,14 @@ runs only while its pane is the recorded candidate, and only with that pane's
 to have left the wrapper, and to have a live wake and a provider that reports
 the saved conversation. When the script refuses, or fails before it asks Rex
 for the split, the tab is as it was and AMQ removes the intent. When the split
-fails or its answer is lost, AMQ keeps the intent. When the answer names the
-new pane, AMQ records it as the candidate before anything else, also when Rex
-did not confirm closing the old pane; then no agent starts in the new pane,
-because no ticket carries its launch nonce.
-If the panes of a layout created with the setting cannot be read, the launch
-returns exit 6 with the read error instead of focusing the layout.
+fails, its answer is lost, or its answer does not name exactly one new pane,
+AMQ keeps the intent; in the last case the old pane stays open. When the answer
+names the new pane, AMQ records it as the candidate before anything else, also
+when Rex did not confirm closing the old pane; then no agent starts in the new
+pane, because no ticket carries its launch nonce.
+If a seat's execution ticket exists but does not read, or the panes of a
+layout created with the setting cannot be read, the launch returns exit 6 with
+the error instead of focusing the layout.
 
 | Last durable action | What the next launch does |
 | --- | --- |
