@@ -359,6 +359,15 @@ func TestWakeHumanNoticeFollowsTheScannedMail(t *testing.T) {
 			send:     func(h *wakeHoldHarness) { h.send("hello", format.PriorityUrgent) },
 			terminal: "\x1b]0;AMQ attention: codex@demo:s\a\a\x1b]9;AMQ: codex@demo:s - Urgent mail from peer: hello\a",
 		},
+		{
+			name:  "urgent mail with normal mail",
+			setup: func(h *wakeHoldHarness) { h.cfg.settings.attended = true },
+			send: func(h *wakeHoldHarness) {
+				h.send("normal", format.PriorityNormal)
+				h.send("urgent", format.PriorityUrgent)
+			},
+			terminal: "\x1b]0;AMQ attention: codex@demo:s\a\a\x1b]9;AMQ: codex@demo:s - 2 messages, 1 urgent: 2 from peer\a",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWakeHoldHarness(t, wakeHoldPolicy{})

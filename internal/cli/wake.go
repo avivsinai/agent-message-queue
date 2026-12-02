@@ -988,17 +988,11 @@ func wakeMessageIDs(messages []wakeMsgInfo) []string {
 
 // bindWakeHumanNotice adds the person's notice for the scanned cohort. The
 // harness text and its provenance stay as they are, so operator-configured
-// input never replaces what the person reads. Urgency follows message
-// priority, independent of the interrupt path.
+// input never replaces what the person reads.
 func bindWakeHumanNotice(cfg *wakeConfig, output wakePayload, messages []wakeMsgInfo) wakePayload {
-	if len(messages) == 0 {
-		return output
+	if len(messages) > 0 {
+		output.humanTitle, output.humanBody = wakeHumanNotice(cfg.humanAddress, messages, cfg.settings.previewLen)
 	}
-	urgent := true
-	for _, message := range messages {
-		urgent = urgent && message.priority == format.PriorityUrgent
-	}
-	output.humanTitle, output.humanBody = wakeHumanNotice(cfg.humanAddress, messages, urgent, cfg.settings.previewLen, "")
 	return output
 }
 

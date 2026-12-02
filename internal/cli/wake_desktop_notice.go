@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 const (
@@ -18,15 +20,16 @@ func wakeSeatAddress(handle, project, session string) string {
 	return address
 }
 
-// wakeHumanNotice builds human-facing text separately from the harness input.
-func wakeHumanNotice(address string, messages []wakeMsgInfo, urgent bool, previewLen int, held string) (title, body string) {
+// wakeHumanNotice is the notice a person reads for new mail. It is built from
+// the messages alone, so the harness input never changes it, and message
+// priority alone decides the word urgent.
+func wakeHumanNotice(address string, messages []wakeMsgInfo, previewLen int) (title, body string) {
 	title = "AMQ: " + address
-	if held != "" {
-		noun := "messages wait."
-		if len(messages) == 1 {
-			noun = "message waits."
+	urgent := 0
+	for _, message := range messages {
+		if message.priority == format.PriorityUrgent {
+			urgent++
 		}
-		return title, fmt.Sprintf("%d %s %s", len(messages), noun, held)
 	}
 	if len(messages) == 1 {
 		subject := messages[0].subject
@@ -34,7 +37,7 @@ func wakeHumanNotice(address string, messages []wakeMsgInfo, urgent bool, previe
 			subject = "(no subject)"
 		}
 		label := "Mail"
-		if urgent {
+		if urgent == 1 {
 			label = "Urgent mail"
 		}
 		return title, fmt.Sprintf("%s from %s: %s", label, messages[0].from, truncateSubject(subject, previewLen))
@@ -48,10 +51,22 @@ func wakeHumanNotice(address string, messages []wakeMsgInfo, urgent bool, previe
 		senders = append(senders, sender)
 	}
 	sort.Strings(senders)
-	urgency := ""
-	if urgent {
-		urgency = "urgent "
+	count := fmt.Sprintf("%d messages", len(messages))
+	switch {
+	case urgent == len(messages):
+		count = fmt.Sprintf("%d urgent messages", len(messages))
+	case urgent > 0:
+		count = fmt.Sprintf("%d messages, %d urgent", len(messages), urgent)
 	}
-	return title, fmt.Sprintf("%d %smessages: %s", len(messages), urgency,
-		strings.Join(buildWakeSenderClauses(senders, senderCounts), ", "))
+	return title, count + ": " + strings.Join(buildWakeSenderClauses(senders, senderCounts), ", ")
+}
+
+// wakeHumanHeldNotice is the notice a person reads while mail waits behind a
+// hold: the number of pending messages and the reason.
+func wakeHumanHeldNotice(address string, pending int, reason string) (title, body string) {
+	noun := "messages wait."
+	if pending == 1 {
+		noun = "message waits."
+	}
+	return "AMQ: " + address, fmt.Sprintf("%d %s %s", pending, noun, reason)
 }

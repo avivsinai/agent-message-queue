@@ -268,8 +268,8 @@ A notice for a person is addressed as `AMQ: <handle>@<project>[:<session>]`.
 The project comes from the project file at wake start; without that setting,
 it names the base root's parent. The notice contains the sender and subject,
 not the agent's drain instruction. Message priority alone marks it urgent
-(`Urgent mail from`, `N urgent messages`), whether or not the harness is
-interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
+(`Urgent mail from`, `N urgent messages`, or `N messages, K urgent` when only
+some are urgent), whether or not the harness is interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
 only the harness input, not the person's notice; harness input and
 non-terminal log text stay unchanged.
 

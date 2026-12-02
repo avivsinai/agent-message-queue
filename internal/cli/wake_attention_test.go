@@ -7,7 +7,7 @@ import (
 )
 
 func TestWakeHumanNoticeAndTerminalSurfaces(t *testing.T) {
-	title, body := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b", subject: "hello"}}, false, 60, "")
+	title, body := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b", subject: "hello"}}, 60)
 	if title != "AMQ: a@demo:s1" || body != "Mail from b: hello" {
 		t.Fatalf("human new-mail notice = %q, %q", title, body)
 	}
@@ -49,7 +49,7 @@ func TestWakeHumanHeldNoticeUsesHeldReasonEverywhere(t *testing.T) {
 	// Owner request: held banners named neither project nor reason.
 	// This assert owns that shared human-output contract without a child.
 	reason := "Mail waits behind a Bash permission dialog (open 12 min)."
-	title, body := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b", subject: "agent text"}}, true, 60, reason)
+	title, body := wakeHumanHeldNotice("a@demo:s1", 1, reason)
 	if title != "AMQ: a@demo:s1" || body != "1 message waits. "+reason {
 		t.Fatalf("held notice = %q, %q", title, body)
 	}
