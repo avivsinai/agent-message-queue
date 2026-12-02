@@ -70,6 +70,7 @@ type LaunchJournal struct {
 	// discovered before reconciliation can publish the created phase.
 	CandidateBinding *BindingRecord     `json:"candidate_binding,omitempty"`
 	GhosttySeat      *ghosttySeatIntent `json:"ghostty_seat,omitempty"`
+	RexSeat          *rexSeatIntent     `json:"rex_seat,omitempty"`
 }
 
 // JoinDelta is the durable proof for one window added to an existing managed
@@ -228,8 +229,14 @@ func (record LaunchJournal) Validate() error {
 			}
 		}
 	}
+	if record.GhosttySeat != nil && record.RexSeat != nil {
+		return fmt.Errorf("launch journal holds two seat recoveries")
+	}
 	if record.GhosttySeat != nil {
 		return record.GhosttySeat.validate(record)
+	}
+	if record.RexSeat != nil {
+		return record.RexSeat.validate(record)
 	}
 	if record.Phase == JournalIntent {
 		if record.Binding != nil {
