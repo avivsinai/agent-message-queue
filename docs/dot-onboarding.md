@@ -27,8 +27,10 @@ If you cannot keep the binaries, you are not a peer.
 
 Give the operator your public pairing line. The operator verifies each peer's
 26-character fingerprint independently, then runs
-`amq-bridge peer add --from-line "$peer_line" --confirm-fingerprint "$fingerprint" --allow-in "$handle"`
-on the intended local root. Pin writes belong to the operator.
+`amq peer pair --from-line "$peer_line" --confirm-fingerprint "$fingerprint" --allow-in "$handle"`
+with `AM_ROOT` set to the intended local queue. The command writes the pin only
+after a match and prints the local pairing line; pin writes belong to the
+operator.
 
 ## Rules
 
