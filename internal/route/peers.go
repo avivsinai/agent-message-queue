@@ -130,9 +130,6 @@ func (w Walker) Peers(sourceRoot string, depth int) (PeerGraph, error) {
 				visited[key] = true
 			}
 			edge, peerConfig := w.inspectPeer(node, name, peerRoot)
-			if edge.Status == PeerOK {
-				_, edge.ReplyBack, edge.Detail = w.ReturnRoute(node.baseRoot, peerRoot)
-			}
 			graph.Peers = append(graph.Peers, edge)
 			if !seen && edge.Status == PeerOK && edge.Depth < depth {
 				queue = append(queue, peerNode{project: edge.Project, baseRoot: peerRoot, config: peerConfig, depth: edge.Depth})
@@ -186,30 +183,30 @@ func (w Walker) inspectPeer(node peerNode, name, peerRoot string) (PeerEdge, Amq
 // ReturnRoute classifies whether targetRoot's project can answer the source
 // project's project-to-peer name with its actual base root. The route question
 // is advisory: an unreadable target returns ReplyBackUnknown and its diagnostic,
-// rather than turning a delivery into an error. Peers and send share this method.
-func (w Walker) ReturnRoute(sourceRoot, targetRoot string) (project string, replyBack ReplyBack, detail string) {
+// rather than turning a delivery into an error. Peers shares the same return-route rule.
+func (w Walker) ReturnRoute(sourceRoot, targetRoot string) (project, configPath string, replyBack ReplyBack, detail string, sourceBaseRoot string) {
 	source, err := w.FindAmqrcForRoot(sourceRoot)
 	if err != nil {
-		return "", ReplyBackUnknown, err.Error()
+		return "", "", ReplyBackUnknown, err.Error(), ""
 	}
 	sourceProject, err := w.requireFederationSourceProject(source, sourceRoot)
 	if err != nil {
-		return "", ReplyBackUnknown, err.Error()
+		return "", "", ReplyBackUnknown, err.Error(), ""
 	}
-	sourceBaseRoot, err := source.PeerPath(strings.TrimSpace(source.Config.Root))
+	sourceBaseRoot, err = source.PeerPath(strings.TrimSpace(source.Config.Root))
 	if err != nil {
-		return "", ReplyBackUnknown, err.Error()
+		return "", "", ReplyBackUnknown, err.Error(), ""
 	}
 	target, err := w.FindAmqrcForRoot(targetRoot)
 	if err != nil {
-		return "", ReplyBackUnknown, fmt.Sprintf("cannot inspect return route for %s: %v", targetRoot, err)
+		return "", "", ReplyBackUnknown, fmt.Sprintf("cannot inspect return route for %s: %v", targetRoot, err), sourceBaseRoot
 	}
 	targetProject, err := w.requireFederationSourceProject(target, targetRoot)
 	if err != nil {
-		return "", ReplyBackUnknown, err.Error()
+		return "", "", ReplyBackUnknown, err.Error(), sourceBaseRoot
 	}
 	replyBack, detail = w.returnRoute(target, sourceProject, sourceBaseRoot)
-	return targetProject, replyBack, detail
+	return targetProject, target.Path, replyBack, detail, sourceBaseRoot
 }
 
 // returnRoute applies the reply planner's lookup to a peer config already

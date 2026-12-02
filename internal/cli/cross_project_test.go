@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +82,7 @@ func TestCrossProjectRequestWarnsWhenRecipientCannotReply(t *testing.T) {
 				for _, want := range []string{
 					"reply to target not confirmed",
 					`has no peer named "source"; replies to source will fail`,
-					`add "source" to the peers map in target's .amqrc`,
+					fmt.Sprintf(`add "source": %q to peers in %s`, sourceRoot, filepath.Join(targetDir, ".amqrc")),
 				} {
 					if !strings.Contains(stderr, want) {
 						t.Errorf("warning %q missing %q", stderr, want)

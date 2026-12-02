@@ -591,14 +591,15 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot, sourceProject string) {
-	project, replyBack, detail := routeWalker().ReturnRoute(sourceRoot, peerBaseRoot)
+	project, configPath, replyBack, detail, sourceBaseRoot := routeWalker().ReturnRoute(sourceRoot, peerBaseRoot)
 	if replyBack == route.ReplyBackYes {
 		return
 	}
-	if project == "" {
-		project = peerBaseRoot
+	if replyBack == route.ReplyBackUnknown {
+		_ = writeStderr("warning: return route not checked: %s\n", detail)
+		return
 	}
-	_ = writeStderr("warning: reply to %s not confirmed: %s; add %q to the peers map in %s's .amqrc with the source root.\n", project, detail, sourceProject, project)
+	_ = writeStderr("warning: reply to %s not confirmed: %s; add %q: %q to peers in %s.\n", project, detail, sourceProject, sourceBaseRoot, configPath)
 }
 
 func loadPeerAgentsForSend(root *fsq.DeliveryRoot, strict bool) ([]string, bool, error) {
