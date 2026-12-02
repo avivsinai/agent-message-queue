@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.207.0](https://github.com/avivsinai/agent-message-queue/compare/v0.206.0...v0.207.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **board:** read ready_grace, dialog_wait and decided_window from board.json ([6ea3da5](https://github.com/avivsinai/agent-message-queue/commit/6ea3da59180754dbacb1ba989bfc05cf444db0a5))
+* **wake:** name the seat, project and session in notices for a person ([0eae4db](https://github.com/avivsinai/agent-message-queue/commit/0eae4dbad2454f66301f851a1f0fe0b4d4b9fb39))
+
 ## [0.206.0](https://github.com/avivsinai/agent-message-queue/compare/v0.205.0...v0.206.0) (2026-12-02)
 
 
