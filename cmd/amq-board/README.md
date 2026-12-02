@@ -583,7 +583,8 @@ Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
 
 After upgrading the binary, rerun the install command with the desired notice
-flags to restart the service on the new version.
+flags to restart the service on the new version. The first text look names an
+older publisher and tells you to restart the watch or reinstall the service.
 
 ## Publication and recovery
 
