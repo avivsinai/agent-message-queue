@@ -104,11 +104,11 @@ For one related batch, send one completion handoff with artifact paths, the
 relevant source or digest, checks, failed or pending parts, approaches that
 failed and why, and the next action or actor. Send independent blockers promptly; send a partial result when the
 receiver can act on it before the rest finishes.
-When the requested work, required approvals and checks are complete, perform
-the named hand-back before ending the turn. If you cannot complete the work or
-do the next step, send the blocker (what failed, at which boundary, what you
-kept) before the turn ends. If a service returns no records, report what you
-queried and what is still unknown.
+When the requested work, its required approvals and its checks are complete,
+do the named hand-back before you end the turn. If you cannot do the next
+step, send the blocker (what failed, at which boundary, what you kept) before
+the turn ends. If a service returns no records, report what you queried and
+what is still unknown.
 
 Send work the recipient must act on with `--notify wake`. Use
 `--notify passive` for routine status and FYIs that are worth sending.
@@ -131,9 +131,10 @@ completion uses `--kind status --labels done`; cancellation uses
 honestly: withdrawing a request does not mean its feature shipped.
 The drain prints the closing command for each request as `Close with:`.
 Replace `<file>` with the path to the result body. A hand-back closes its
-request: reply to the request id with the closing label for a todo
-(`--labels done`), or with the expected kind for a question or review request.
-A status reply without the closing label leaves a todo open.
+request when the requested outcome is complete: reply to the request id with
+the closing label for a todo (`--labels done`), or with the expected kind for
+a question or review request. An intermediate review hand-off leaves the
+request open, and so does a status reply without the closing label.
 The last `--refs` entry is the direct reply target; a list of refs is lineage,
 not a batch-close operation. Close independent requests separately.
 The requester can use a `decision` reply labelled `settled-through` to close its

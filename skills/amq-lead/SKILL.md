@@ -43,7 +43,9 @@ schedule; AMQ starts no turn.
 
 1. **Owner first.** Read new owner messages. Record each instruction where it
    stays: a task for work, a ruling for a decision. Act on it before agent
-   mail.
+   mail. When an authorized ruling changes standing guidance, replace the
+   superseded instruction where seats read it. Turn a remark into standing
+   guidance only when its author makes that intent clear.
 2. **See the floor.** `amq-board sync`, then `amq-board check`. A scheduled
    `check --notify lead,alt --as floor` tells both handles about each new
    incident. The `floor` sender is a dedicated observer mailbox, never your
@@ -55,7 +57,10 @@ schedule; AMQ starts no turn.
    `amq thread open` lists what is still owed and to whom.
 3. **Free seat, ready work: dispatch.** Give the seat the highest-priority
    ready task with a brief (below). Do not start a new task to keep a seat
-   busy when a started one waits for review: review first.
+   busy when a started one waits for review: review first. When a seat has
+   ready work but cannot name a permitted next step, read the rules it is
+   following. If an obsolete or conflicting rule blocks the work, correct it
+   at its source or ask the owner who set it.
 4. **Late or silent seat: ask one time, then replace.** A follow-up notice
    says a request is still open at its time; a `check` line says a seat or a
    card does not move. Neither proves that a process stopped. Look at the
@@ -71,7 +76,9 @@ schedule; AMQ starts no turn.
    something outside the queue (a review by a person, a deploy, another
    team), read that thing one time. Never report "it waits" from memory.
 6. **Report what changed, to the owner, in two lines.** Nothing changed:
-   say nothing.
+   say nothing. Group ready changes into releases at a pace the owner and
+   users can absorb. Present related decisions together for review, with a
+   separate answer for each approval and prompt notice when one blocks work.
 
 ## A brief
 

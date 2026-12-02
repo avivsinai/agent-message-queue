@@ -110,9 +110,9 @@ The injection, dialog, baseline, wake-log, and known harness-limit contract is i
 
 Run `amq thread open --owed-by <me>`. The open requests are requests still
 owed an answer. Read the thread of each before you act. Close the original
-request when the thread shows its requested outcome is complete. An
-intermediate review handoff leaves it open. Ask the requester for state only
-when the thread cannot tell you.
+request when the thread shows that its requested outcome is complete; an
+intermediate review hand-off leaves it open. Do not start finished work again.
+Ask the requester for state only when the thread cannot tell you.
 
 ## Spec Workflow
 
