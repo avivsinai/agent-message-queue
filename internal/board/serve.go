@@ -344,18 +344,22 @@ func (l *Live) Handler(token, host string) http.Handler {
 			_, _ = w.Write(data)
 		case "model.json":
 			l.mu.Lock()
-			var err error
-			if l.modelJSON == nil {
-				data, err := json.MarshalIndent(l.model, "", "  ")
-				if err == nil {
-					l.modelJSON = append(data, '\n')
-				}
-			}
-			data := l.modelJSON
+			data, model, key := l.modelJSON, l.model, l.key
 			l.mu.Unlock()
-			if err != nil {
-				http.Error(w, "model not encoded", http.StatusInternalServerError)
-				return
+			if data == nil {
+				encoded, err := json.MarshalIndent(model, "", "  ")
+				if err != nil {
+					http.Error(w, "model not encoded", http.StatusInternalServerError)
+					return
+				}
+				data = append(encoded, '\n')
+				// Encoding does not block pages or panes. Retain only bytes of
+				// the current generation; concurrent encodes are harmless.
+				l.mu.Lock()
+				if l.key == key {
+					l.modelJSON = data
+				}
+				l.mu.Unlock()
 			}
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 			h.Set("Content-Type", "application/json")
