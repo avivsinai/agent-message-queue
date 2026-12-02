@@ -148,6 +148,7 @@ func holdWakeForDialog(
 	if state == wakeDialogOpen {
 		cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 		persistWakeDoorbellStatusBestEffort(cfg)
+		output.messages = make([]wakeMsgInfo, pending)
 		return presentWakeDialogHold(cfg, output, pending, cause, quiet)
 	}
 	if err := presentWakeDialogHold(cfg, output, pending, cause, quiet); err != nil {
@@ -204,12 +205,19 @@ func presentWakeDialogHold(cfg *wakeConfig, output wakePayload, pending int, cau
 		return err
 	}
 	cfg.doorbell.recordHeldNotice(now)
+	reason := wakeDialogGenericHoldReason
+	if cause.noticeReason != nil {
+		reason = cause.noticeReason()
+	}
+	output.held = reason
+	if len(output.messages) == 0 && pending > 0 {
+		// A direct caller must still report the count. The wake supplies the
+		// scanned messages for new-mail sender and subject text.
+		output.messages = make([]wakeMsgInfo, pending)
+	}
 	if cfg.settings.heldNotice && cfg.desktopNotify != nil {
-		reason := wakeDialogGenericHoldReason
-		if cause.noticeReason != nil {
-			reason = cause.noticeReason()
-		}
-		if err := cfg.desktopNotify(wakeDesktopNoticeTitle, wakeHeldNoticeBody(cfg.me, pending, reason)); err != nil {
+		title, body := wakeHumanNoticeForDelivery(cfg, output)
+		if err := cfg.desktopNotify(title, body); err != nil {
 			_ = writeWakeDiagnostic(cfg, "amq wake: held-doorbell desktop notice failed: %v\n", err)
 		}
 	}

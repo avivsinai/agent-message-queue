@@ -264,7 +264,12 @@ its input: no doorbell text, no Enter, no interrupt key — whatever else is
 true. The one exception is the owner's own command from the chat app: it is
 the owner's input, typed on the owner's order.
 
-The person sees the mail as a notice (terminal title, bell, desktop notice),
+The person sees the mail as a notice (terminal title, bell, desktop notice)
+addressed as `AMQ: <handle>@<project>[:<session>]`. The project comes from the
+project file at wake start; without that setting, it names the base root's
+parent. Human notices contain the sender and subject, not the agent's drain
+instruction; harness input and non-terminal log text stay unchanged.
+
 once per unread cohort, and one more notice when more mail arrives —
 whatever transport the wake would otherwise use, including the external
 injector (`--inject-via`). On Claude Code or Codex with the co-op hooks
@@ -534,9 +539,9 @@ event as missing only when that release supports it.
 - **Held-doorbell notice.** A held doorbell is never silent, except during
   a busy harness turn (below). At the first
   delivery attempt a marker blocks, the wake shows a desktop notification
-  titled `AMQ` that names the agent, the number of waiting messages, and why
-  input is held, for example `codex: 1 message waiting, doorbell held. Codex
-  startup screen open; answer it in that terminal; a prompt typed there
+  titled `AMQ: <handle>@<project>[:<session>]`. Its body says how many
+  messages wait and the unchanged hold reason, for example `1 message waits.
+  Codex startup screen open; answer it in that terminal; a prompt typed there
   releases it`. It also
   writes the terminal attention floor (title, bell, and an OSC 9 or OSC 777
   notice where the terminal supports one) to the wake's attention output. The

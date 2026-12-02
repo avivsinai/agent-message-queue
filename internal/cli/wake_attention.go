@@ -124,21 +124,34 @@ func emitWakeAttention(cfg *wakeConfig, payload wakePayload) error {
 	var output strings.Builder
 
 	safeText := sanitizeForTTY(payload.text)
+	humanTitle, humanBody := wakeHumanNoticeForDelivery(cfg, payload)
 	if isTerminal {
 		effects = append(effects, wakeAttentionEffectBell, wakeAttentionEffectTitle)
 		// OSC 0 and a standalone BEL form the portable terminal-attention floor.
 		// The BEL terminating OSC 0 is not relied on to ring. Plain text goes to
 		// a terminal only under wakeMayPrintToTerminal: otherwise a harness TUI
 		// owns the screen and printed text lands in it.
-		fmt.Fprintf(&output, "\x1b]0;%s\a\a", wakeAttentionTitle)
+		terminalTitle := wakeAttentionTitle
+		if humanTitle != "" {
+			terminalTitle += ": " + cfg.humanAddress
+		}
+		fmt.Fprintf(&output, "\x1b]0;%s\a\a", sanitizeForTTY(terminalTitle))
 
-		oscText := strings.ReplaceAll(safeText, ";", ",")
 		switch supportedWakeAttentionNotification(cfg) {
 		case wakeAttentionEffectOSC9:
-			fmt.Fprintf(&output, "\x1b]9;%s\a", oscText)
+			oscBody := strings.ReplaceAll(safeText, ";", ",")
+			if humanTitle != "" {
+				oscBody = strings.ReplaceAll(sanitizeForTTY(humanTitle+" - "+humanBody), ";", ",")
+			}
+			fmt.Fprintf(&output, "\x1b]9;%s\a", oscBody)
 			effects = append(effects, wakeAttentionEffectOSC9)
 		case wakeAttentionEffectOSC777:
-			fmt.Fprintf(&output, "\x1b]777;notify;AMQ;%s\a", oscText)
+			oscTitle, oscBody := "AMQ", strings.ReplaceAll(safeText, ";", ",")
+			if humanTitle != "" {
+				oscTitle = strings.ReplaceAll(sanitizeForTTY(humanTitle), ";", ",")
+				oscBody = strings.ReplaceAll(sanitizeForTTY(humanBody), ";", ",")
+			}
+			fmt.Fprintf(&output, "\x1b]777;notify;%s;%s\a", oscTitle, oscBody)
 			effects = append(effects, wakeAttentionEffectOSC777)
 		}
 	}

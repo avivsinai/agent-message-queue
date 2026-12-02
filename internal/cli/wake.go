@@ -24,6 +24,7 @@ type wakeConfig struct {
 	me            string
 	root          string
 	session       string
+	humanAddress  string
 	injectCmd     string
 	injectVia     string // external command for injection (replaces TIOCSTI)
 	injectArgs    []string
@@ -507,6 +508,9 @@ const (
 type wakePayload struct {
 	text       string
 	provenance wakePayloadProvenance
+	messages   []wakeMsgInfo
+	urgent     bool
+	held       string
 }
 
 type wakeNotification struct {
@@ -516,7 +520,7 @@ type wakeNotification struct {
 	submitOnly          bool
 }
 
-func peerWakeNotification(output string) wakeNotification {
+func peerWakeNotification(output string, messages ...wakeMsgInfo) wakeNotification {
 	return wakeNotification{
 		input: wakePayload{
 			text:       coopWakeDoorbell,
@@ -525,6 +529,7 @@ func peerWakeNotification(output string) wakeNotification {
 		output: wakePayload{
 			text:       output,
 			provenance: wakePayloadPeerHeaders,
+			messages:   messages,
 		},
 	}
 }
@@ -847,7 +852,8 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 	if cfg.injectMode != wakeInjectModeClaudeNative && cfg.settings.interrupt && len(interruptMessages) > 0 {
 		cfg.dispatchCohort = interruptFiles
 		interruptText := buildInterruptText(cfg.session, interruptMessages, interruptCounts, cfg.settings.previewLen, cfg.settings.interruptNotice)
-		notice := peerWakeNotification(interruptText)
+		notice := peerWakeNotification(interruptText, interruptMessages...)
+		notice.output.urgent = true
 		if cfg.settings.interruptNotice != "" {
 			notice = operatorWakeNotification(interruptText)
 		}
@@ -870,7 +876,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		notice = operatorWakeNotification(text)
 	} else {
 		notice = peerWakeNotification(
-			buildNotificationText(cfg.session, messages, cfg.settings.previewLen),
+			buildNotificationText(cfg.session, messages, cfg.settings.previewLen), messages...,
 		)
 	}
 
