@@ -582,7 +582,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		propagateOutboxReportError: true,
 	}
 	if targetProject != "" && thread.OpensObligation(kind, splitList(*labelsFlag)) {
-		warnMissingReturnRoute(sourceRoot, peerBaseRoot, sourceProject)
+		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
 	if deliver != nil {
 		return deliver(m)
@@ -590,16 +590,16 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	return deliverOutgoing(m)
 }
 
-func warnMissingReturnRoute(sourceRoot, peerBaseRoot, sourceProject string) {
-	project, configPath, replyBack, detail, sourceBaseRoot := routeWalker().ReturnRoute(sourceRoot, peerBaseRoot)
-	if replyBack == route.ReplyBackYes {
+func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {
+	status := routeWalker().ReturnRoute(sourceRoot, peerBaseRoot)
+	if status.ReplyBack == route.ReplyBackYes {
 		return
 	}
-	if replyBack == route.ReplyBackUnknown {
-		_ = writeStderr("warning: return route not checked: %s\n", detail)
+	if status.ReplyBack == route.ReplyBackUnknown {
+		_ = writeStderr("warning: return route not checked: %s\n", status.Detail)
 		return
 	}
-	_ = writeStderr("warning: reply to %s not confirmed: %s; add %q: %q to peers in %s.\n", project, detail, sourceProject, sourceBaseRoot, configPath)
+	_ = writeStderr("warning: reply to %s not confirmed: %s; add %q: %q to peers in %s.\n", status.TargetProject, status.Detail, status.SourceProject, status.SourceBaseRoot, status.TargetConfigPath)
 }
 
 func loadPeerAgentsForSend(root *fsq.DeliveryRoot, strict bool) ([]string, bool, error) {
