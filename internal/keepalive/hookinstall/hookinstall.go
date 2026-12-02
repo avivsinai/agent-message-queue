@@ -177,6 +177,8 @@ args+=(--target "$TARGET")
 [[ -n "$ME" ]] && args+=(--me "$ME")
 [[ "${AMQ_KEEPALIVE_NO_START:-0}" == "1" ]] && args+=(--no-start)
 
+# A lifecycle hook never spends its startup on a stale release-check cache.
+export AMQ_NO_UPDATE_CHECK=1
 run_reattach() {
     "$BIN" "${args[@]}" >> "$LOG_PATH" 2>&1
 }
@@ -599,7 +601,9 @@ func parseHookCommand(command string) (HookCommand, bool) {
 	// The gated form follows with hookGate; the older ungated form with one
 	// space. Either way token 3, the script path, comes next.
 	gated := false
-	if after, isGated := strings.CutPrefix(rest, hookGate); isGated {
+	if after, candidate := strings.CutPrefix(rest, hookGate); candidate {
+		rest, gated = after, true
+	} else if after, legacy := strings.CutPrefix(rest, hookGateLegacy); legacy {
 		rest, gated = after, true
 	} else if rest, ok = consumeSingleSpace(rest); !ok {
 		return HookCommand{}, false
@@ -922,8 +926,11 @@ func interfaceArray(raw interface{}) []interface{} {
 // .amqrc). A session that fails it starts only the harness shell; one that
 // passes replaces the shell with the script.
 const (
-	hookGate     = `; export AMQ_KEEPALIVE_BIN AMQ_KEEPALIVE_TIMEOUT_SECONDS; [ -n "${CMUX_SURFACE_ID-}${AMQ_KEEPALIVE_TARGET-}" ] && [ -n "${AM_ME-}${AMQ_KEEPALIVE_ME-}" ] && exec `
+	hookGate     = `; export AMQ_KEEPALIVE_BIN AMQ_KEEPALIVE_TIMEOUT_SECONDS; [ "${AMQ_KEEPALIVE_DISABLED-}" != 1 ] && [ -n "${CMUX_SURFACE_ID-}${AMQ_KEEPALIVE_TARGET-}" ] && [ -n "${AM_ME-}${AMQ_KEEPALIVE_ME-}" ] && exec `
 	hookGateTail = `; echo '{}'`
+	// hookGateLegacy keeps the prior enabled-only command recognizable by
+	// uninstall and by the reinstall that adds the disable test.
+	hookGateLegacy = `; export AMQ_KEEPALIVE_BIN AMQ_KEEPALIVE_TIMEOUT_SECONDS; [ -n "${CMUX_SURFACE_ID-}${AMQ_KEEPALIVE_TARGET-}" ] && [ -n "${AM_ME-}${AMQ_KEEPALIVE_ME-}" ] && exec `
 )
 
 func buildHookCommand(binaryPath, scriptPath string, timeout time.Duration) string {

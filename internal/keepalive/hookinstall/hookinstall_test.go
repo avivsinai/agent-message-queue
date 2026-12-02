@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
 // TestMain isolates HOME (and USERPROFILE) to a fresh temp dir for the whole
@@ -487,6 +489,7 @@ func TestSessionStartScriptAutoSelectsExactCmuxSurfaceAndLogsFailure(t *testing.
 	argsPath := filepath.Join(dir, "args.log")
 	binaryPath := writeExecutableBody(t, filepath.Join(dir, "amq-keepalive"), `#!/bin/sh
 printf '%s\n' "$@" > "$AMQ_KEEPALIVE_CAPTURE"
+printf '%s\n' "${AMQ_NO_UPDATE_CHECK-}" > "$AMQ_KEEPALIVE_CAPTURE-env"
 echo 'existing wake target differs' >&2
 exit 7
 `)
@@ -519,6 +522,9 @@ exit 7
 		t.Fatalf("read args: %v", err)
 	}
 	argsText := string(argsData)
+	if env, err := os.ReadFile(argsPath + "-env"); err != nil || string(env) != "1\n" {
+		t.Fatalf("reattach update check = %q, %v; want disabled", env, err)
+	}
 	for _, want := range []string{
 		"reattach\n",
 		"--adapter\ncmux\n",
@@ -1480,6 +1486,53 @@ func TestReinstallWithNewCommandLeavesOneOwnedEntry(t *testing.T) {
 	}
 }
 
+// TestPreviousGatedCommandIsOwnedBeforeUninstall covers the old text before
+// AMQ_KEEPALIVE_DISABLED was added. An upgrade replaces it with the current
+// gate; uninstall still recognizes it by marker, without weakening unknown
+// owned-command preservation used by reinstall.
+func TestPreviousGatedCommandIsOwnedBeforeUninstall(t *testing.T) {
+	dir := t.TempDir()
+	scriptPath := writeExecutableBody(t, filepath.Join(dir, "hooks", "amq-keepalive-session-start.sh"), SessionStartScript)
+	binaryPath := writeExecutable(t, filepath.Join(dir, "amq-keepalive"))
+	claudeConfig := filepath.Join(dir, "claude", "settings.json")
+	codexConfig := filepath.Join(dir, "codex", "hooks.json")
+	previous := amqOwnedCommandPrefix + shellQuote(binaryPath) +
+		" AMQ_KEEPALIVE_TIMEOUT_SECONDS='10'" + hookGateLegacy + shellQuote(scriptPath) + hookGateTail
+	writeHook := func(path string) {
+		mustWrite(t, path, []byte(fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q,"timeout":15}]}]}}`, previous)))
+	}
+	writeHook(claudeConfig)
+	writeHook(codexConfig)
+	if !isAMQOwnedCommand(previous) {
+		t.Fatal("previous gated command lacks the install/uninstall ownership marker")
+	}
+	if parsed, ok := parseHookCommand(previous); !ok || parsed.ScriptPath != scriptPath {
+		t.Fatalf("previous gated command did not parse: %+v, %v", parsed, ok)
+	}
+	for agent, path := range map[string]string{AgentClaude: claudeConfig, AgentCodex: codexConfig} {
+		if outdated, err := OutdatedSessionStartHooks(path, agent); err != nil || len(outdated) != 1 {
+			t.Fatalf("previous gated form not identified for replacement: %+v, %v", outdated, err)
+		}
+		if err := hookfile.UninstallCommandHooksAt(path, amqOwnedCommandPrefix, []string{"SessionStart"}); err != nil {
+			t.Fatal(err)
+		}
+		if countCommand(readJSON(t, path), previous) != 0 {
+			t.Fatal("uninstall preserved the previous gated command")
+		}
+		writeHook(path)
+	}
+	result, err := Install(Options{Agent: AgentBoth, ScriptPath: scriptPath, BinaryPath: binaryPath,
+		ClaudeConfig: claudeConfig, CodexConfig: codexConfig, Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for agent, path := range map[string]string{AgentClaude: claudeConfig, AgentCodex: codexConfig} {
+		if countCommand(readJSON(t, path), previous) != 0 || countCommand(readJSON(t, path), result.Commands[agent]) != 1 {
+			t.Fatal("install did not replace the previous gated command exactly once")
+		}
+	}
+}
+
 // TestInstalledCommandStartsScriptOnlyWithTargetAndHandle runs the installed
 // command string the way the harness does (sh -c). A session with no
 // terminal target, or with no handle for reattach, starts no script.
@@ -1494,6 +1547,7 @@ func TestInstalledCommandStartsScriptOnlyWithTargetAndHandle(t *testing.T) {
 		env  []string
 		runs bool
 	}{
+		{name: "disabled", env: []string{"AMQ_KEEPALIVE_DISABLED=1", "CMUX_SURFACE_ID=s1", "AM_ME=alice"}},
 		{name: "no target", env: []string{"AM_ME=alice"}},
 		{name: "target without handle", env: []string{"CMUX_SURFACE_ID=s1"}},
 		{name: "cmux target and handle", env: []string{"CMUX_SURFACE_ID=s1", "AM_ME=alice"}, runs: true},
