@@ -133,6 +133,9 @@ func (f *fakeDirectoryWatch) Events() <-chan string { return f.changed }
 func (f *fakeDirectoryWatch) Errors() <-chan error  { return f.errors }
 func (f *fakeDirectoryWatch) Close() {
 	if f.closed.Add(1) == 1 {
+		for len(f.changed) > 0 {
+			<-f.changed
+		}
 		close(f.changed)
 		close(f.errors)
 	}
@@ -239,6 +242,69 @@ func TestWatchFilterDropsHeartbeatButKeepsNoteChange(t *testing.T) {
 	if !s.timing.pending {
 		t.Fatal("a presence note change did not request a pass")
 	}
+}
+
+// Review finding on b0eccf42: a note written during acquire was absorbed
+// into a post-acquire baseline, dropping its queued event.
+func TestWatchNoteChangeDuringAcquisitionRequestsNextPass(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	mailbox := filepath.Join(state.BaseRoot, "agents", "worker")
+	for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
+		if err := os.MkdirAll(filepath.Join(mailbox, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(mailbox, "presence.json"), []byte(`{"note":"before"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+		Roster: []board.RosterEntry{{Handle: "worker", ValidHandle: true}},
+	}}}
+	s.run.held = state
+	watch := &fakeDirectoryWatch{changed: make(chan string, 1), errors: make(chan error)}
+	s.open = func([]string) (directoryWatch, error) { return watch, nil }
+	s.root = func() (boardContext, error) { return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot}, nil }
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	s.timer = func(delay time.Duration) (<-chan time.Time, func()) {
+		tick := make(chan time.Time, 1)
+		at := now
+		go func() {
+			time.Sleep(time.Millisecond)
+			tick <- at
+			now = now.Add(delay)
+		}()
+		return tick, func() {}
+	}
+	second := make(chan struct{})
+	passes := atomic.Int32{}
+	s.acquire = func(context.Context) (board.Snapshot, error) {
+		if passes.Add(1) == 1 {
+			if err := os.WriteFile(filepath.Join(mailbox, "presence.json"), []byte(`{"note":"after"}`), 0o600); err != nil {
+				t.Error(err)
+			}
+			watch.changed <- mailbox
+		}
+		if passes.Load() == 2 {
+			if !s.timing.pending {
+				t.Error("the second pass was not requested by the in-flight note change")
+			}
+			close(second)
+		}
+		return state, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- s.await(ctx) }()
+	select {
+	case <-second:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("the in-flight note change did not request another pass")
+	}
+	cancel()
+	<-done
 }
 
 func TestMembershipChangeRequestsImmediateReopen(t *testing.T) {

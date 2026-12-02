@@ -319,7 +319,8 @@ func (s *eventScheduler) changed(path string) {
 	if s.mailboxes[path] {
 		facts, err := readMailboxFacts(path)
 		if err == nil {
-			if reflect.DeepEqual(facts, s.mailboxFacts[path]) {
+			previous, hasBaseline := s.mailboxFacts[path]
+			if hasBaseline && reflect.DeepEqual(facts, previous) {
 				return
 			}
 		}
@@ -358,13 +359,14 @@ func (s *eventScheduler) closeWatch() {
 	s.watchPaths, s.mailboxes, s.mailboxFacts = nil, nil, nil
 }
 
-func (s *eventScheduler) refreshMailboxFacts() {
-	s.mailboxFacts = make(map[string]mailboxFacts, len(s.mailboxes))
+func (s *eventScheduler) readAllMailboxFacts() map[string]mailboxFacts {
+	facts := make(map[string]mailboxFacts, len(s.mailboxes))
 	for path := range s.mailboxes {
-		if facts, err := readMailboxFacts(path); err == nil {
-			s.mailboxFacts[path] = facts
+		if mailbox, err := readMailboxFacts(path); err == nil {
+			facts[path] = mailbox
 		}
 	}
+	return facts
 }
 
 func (s *eventScheduler) rebuild(state board.Snapshot) error {
@@ -394,7 +396,6 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 	}
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
 	s.watchPaths, s.mailboxes = dirs.Paths, dirs.Mailboxes
-	s.refreshMailboxFacts()
 	s.lastCause = ""
 	return nil
 }
@@ -442,6 +443,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		if !s.nextPass.After(now) || s.timing.ready(now) {
 			s.lastPass = now
 			event := s.timing.pending
+			beforePass := s.readAllMailboxFacts()
 			state, err := s.acquire(ctx)
 			if ctx.Err() != nil {
 				return 0
@@ -466,7 +468,11 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.timing.lastEventPass = now
 			}
 			s.timing.pending = false
-			s.refreshMailboxFacts()
+			if err == nil {
+				// Capture before source reads: an event arriving during this pass
+				// compares to the old state and requests the next acquisition.
+				s.mailboxFacts = beforePass
+			}
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
