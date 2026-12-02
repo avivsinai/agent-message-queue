@@ -124,7 +124,7 @@ func emitWakeAttention(cfg *wakeConfig, payload wakePayload) error {
 	var output strings.Builder
 
 	safeText := sanitizeForTTY(payload.text)
-	humanTitle, humanBody := wakeHumanNoticeForDelivery(cfg, payload)
+	humanTitle, humanBody := payload.humanTitle, payload.humanBody
 	if isTerminal {
 		effects = append(effects, wakeAttentionEffectBell, wakeAttentionEffectTitle)
 		// OSC 0 and a standalone BEL form the portable terminal-attention floor.

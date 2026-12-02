@@ -508,9 +508,8 @@ const (
 type wakePayload struct {
 	text       string
 	provenance wakePayloadProvenance
-	messages   []wakeMsgInfo
-	urgent     bool
-	held       string
+	humanTitle string
+	humanBody  string
 }
 
 type wakeNotification struct {
@@ -520,7 +519,7 @@ type wakeNotification struct {
 	submitOnly          bool
 }
 
-func peerWakeNotification(output string, messages ...wakeMsgInfo) wakeNotification {
+func peerWakeNotification(output string) wakeNotification {
 	return wakeNotification{
 		input: wakePayload{
 			text:       coopWakeDoorbell,
@@ -529,7 +528,6 @@ func peerWakeNotification(output string, messages ...wakeMsgInfo) wakeNotificati
 		output: wakePayload{
 			text:       output,
 			provenance: wakePayloadPeerHeaders,
-			messages:   messages,
 		},
 	}
 }
@@ -852,8 +850,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 	if cfg.injectMode != wakeInjectModeClaudeNative && cfg.settings.interrupt && len(interruptMessages) > 0 {
 		cfg.dispatchCohort = interruptFiles
 		interruptText := buildInterruptText(cfg.session, interruptMessages, interruptCounts, cfg.settings.previewLen, cfg.settings.interruptNotice)
-		notice := peerWakeNotification(interruptText, interruptMessages...)
-		notice.output.urgent = true
+		notice := peerWakeNotification(interruptText)
 		if cfg.settings.interruptNotice != "" {
 			notice = operatorWakeNotification(interruptText)
 		}
@@ -876,7 +873,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		notice = operatorWakeNotification(text)
 	} else {
 		notice = peerWakeNotification(
-			buildNotificationText(cfg.session, messages, cfg.settings.previewLen), messages...,
+			buildNotificationText(cfg.session, messages, cfg.settings.previewLen),
 		)
 	}
 
@@ -989,6 +986,22 @@ func wakeMessageIDs(messages []wakeMsgInfo) []string {
 	return ids
 }
 
+// bindWakeHumanNotice adds the person's notice for the scanned cohort. The
+// harness text and its provenance stay as they are, so operator-configured
+// input never replaces what the person reads. Urgency follows message
+// priority, independent of the interrupt path.
+func bindWakeHumanNotice(cfg *wakeConfig, output wakePayload, messages []wakeMsgInfo) wakePayload {
+	if len(messages) == 0 {
+		return output
+	}
+	urgent := true
+	for _, message := range messages {
+		urgent = urgent && message.priority == format.PriorityUrgent
+	}
+	output.humanTitle, output.humanBody = wakeHumanNotice(cfg.humanAddress, messages, urgent, cfg.settings.previewLen, "")
+	return output
+}
+
 // deliverWithNotificationLedger wraps deliverNewMessageNotification with a
 // durable notification attempt record. Raw TIOCSTI and attention-only paths
 // retain the v1 byte-write record. External injectors use the v2 lifecycle so
@@ -1002,6 +1015,8 @@ func deliverWithNotificationLedger(
 	pending wakePendingMessages,
 ) error {
 	currentPending := pending.eligible
+	notice.output = bindWakeHumanNotice(cfg, notice.output, pending.messages)
+
 	if cfg.injectMode == wakeInjectModeClaudeNative {
 		// Native delivery owns its strict pre-write uncertainty record.
 		return deliverNewMessageNotification(cfg, notice, deferForInput, pending)

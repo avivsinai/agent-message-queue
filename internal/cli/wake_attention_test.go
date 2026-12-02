@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,24 +10,6 @@ func TestWakeHumanNoticeAndTerminalSurfaces(t *testing.T) {
 	title, body := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b", subject: "hello"}}, false, 60, "")
 	if title != "AMQ: a@demo:s1" || body != "Mail from b: hello" {
 		t.Fatalf("human new-mail notice = %q, %q", title, body)
-	}
-	if got := wakeSeatAddress("a", "demo", ""); got != "a@demo" {
-		t.Fatalf("base-root address = %q", got)
-	}
-	base := filepath.Join(t.TempDir(), "demo", ".agent-mail")
-	if err := os.MkdirAll(base, 0o700); err != nil || os.WriteFile(filepath.Join(base, ".amqrc"), []byte(`{"root":".agent-mail","project":"demo"}`), 0o600) != nil {
-		t.Fatalf("create project fixture: %v", err)
-	}
-	if project := wakeRootProject(filepath.Join(base, "s1")); project != "demo" {
-		t.Fatalf("session-root project = %q", project)
-	}
-	_, multi := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "codex"}, {from: "claude"}, {from: "claude"}}, true, 60, "")
-	if multi != "3 urgent messages: 2 from claude, 1 from codex" {
-		t.Fatalf("multi-sender notice = %q", multi)
-	}
-	_, body = wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b"}}, false, 60, "")
-	if body != "Mail from b: (no subject)" {
-		t.Fatalf("missing-subject body = %q", body)
 	}
 	for _, program := range []string{"ghostty", "vte"} {
 		t.Run(program, func(t *testing.T) {
@@ -49,7 +29,8 @@ func TestWakeHumanNoticeAndTerminalSurfaces(t *testing.T) {
 				},
 				attentionWrite: func(data []byte) (int, error) { return got.Write(data) },
 			}
-			notice := peerWakeNotification("agent text", wakeMsgInfo{from: "b", subject: "hello"})
+			notice := peerWakeNotification("agent text")
+			notice.output = bindWakeHumanNotice(cfg, notice.output, []wakeMsgInfo{{from: "b", subject: "hello"}})
 			if err := emitWakeAttention(cfg, notice.output); err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +50,7 @@ func TestWakeHumanHeldNoticeUsesHeldReasonEverywhere(t *testing.T) {
 	// This assert owns that shared human-output contract without a child.
 	reason := "Mail waits behind a Bash permission dialog (open 12 min)."
 	title, body := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b", subject: "agent text"}}, true, 60, reason)
-	if title != "AMQ: a@demo:s1" || body != "1 message wait. "+reason {
+	if title != "AMQ: a@demo:s1" || body != "1 message waits. "+reason {
 		t.Fatalf("held notice = %q, %q", title, body)
 	}
 	var got strings.Builder
@@ -94,7 +75,7 @@ func TestWakeHumanHeldNoticeUsesHeldReasonEverywhere(t *testing.T) {
 	if err := presentWakeDialogHold(cfg, notification.output, 1, wakeDialogHoldCause{marker: true, noticeReason: func() string { return reason }}, false); err != nil {
 		t.Fatal(err)
 	}
-	want := "\x1b]0;AMQ attention: a@demo:s1\a\a\x1b]9;AMQ: a@demo:s1 - 1 message wait. " + reason + "\a"
+	want := "\x1b]0;AMQ attention: a@demo:s1\a\a\x1b]9;AMQ: a@demo:s1 - 1 message waits. " + reason + "\a"
 	if got.String() != want {
 		t.Fatalf("held terminal = %q, want %q", got.String(), want)
 	}

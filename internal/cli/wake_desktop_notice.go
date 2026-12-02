@@ -22,11 +22,11 @@ func wakeSeatAddress(handle, project, session string) string {
 func wakeHumanNotice(address string, messages []wakeMsgInfo, urgent bool, previewLen int, held string) (title, body string) {
 	title = "AMQ: " + address
 	if held != "" {
-		noun := "messages"
+		noun := "messages wait."
 		if len(messages) == 1 {
-			noun = "message"
+			noun = "message waits."
 		}
-		return title, fmt.Sprintf("%d %s wait. %s", len(messages), noun, held)
+		return title, fmt.Sprintf("%d %s %s", len(messages), noun, held)
 	}
 	if len(messages) == 1 {
 		subject := messages[0].subject
@@ -54,11 +54,4 @@ func wakeHumanNotice(address string, messages []wakeMsgInfo, urgent bool, previe
 	}
 	return title, fmt.Sprintf("%d %smessages: %s", len(messages), urgency,
 		strings.Join(buildWakeSenderClauses(senders, senderCounts), ", "))
-}
-
-func wakeHumanNoticeForDelivery(cfg *wakeConfig, output wakePayload) (title, body string) {
-	if output.held == "" && len(output.messages) == 0 {
-		return "", ""
-	}
-	return wakeHumanNotice(cfg.humanAddress, output.messages, output.urgent, cfg.settings.previewLen, output.held)
 }
