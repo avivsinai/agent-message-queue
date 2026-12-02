@@ -2,6 +2,7 @@ package presence
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -38,28 +39,51 @@ func New(handle, status, note string, now time.Time) Presence {
 	}
 }
 
-func Write(root string, p Presence) error {
+func marshal(p Presence) ([]byte, error) {
 	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func Write(root string, p Presence) error {
+	data, err := marshal(p)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
 	_, err = fsq.WriteStateFile(root, filepath.Join("agents", p.Handle, "presence.json"), data, 0o600)
 	return err
+}
+
+// writeRefresh refreshes advisory last-seen state without an fsync. Its loss
+// is treated like an absent beat; every other presence change stays durable.
+func writeRefresh(root string, p Presence) error {
+	data, err := marshal(p)
+	if err != nil {
+		return err
+	}
+	return fsq.WriteStateFileUnsynced(root, filepath.Join("agents", p.Handle, "presence.json"), data, 0o600)
 }
 
 // WriteDeliveryRoot writes presence through an already authorized root
 // capability. Send/reply use this form so a path alias change cannot redirect a
 // best-effort presence update outside the authorized tree.
 func WriteDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
-	data, err := json.MarshalIndent(p, "", "  ")
+	data, err := marshal(p)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	dir := filepath.Join("agents", p.Handle)
-	_, err = root.WriteFileAtomic(dir, "presence.json", data, 0o600)
+	_, err = root.WriteFileAtomic(filepath.Join("agents", p.Handle), "presence.json", data, 0o600)
 	return err
+}
+
+func writeRefreshDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
+	data, err := marshal(p)
+	if err != nil {
+		return err
+	}
+	return root.WriteHeartbeatFile(filepath.Join("agents", p.Handle), "presence.json", data, 0o600)
 }
 
 // LockName is the file in an agent directory that every presence writer
@@ -81,6 +105,9 @@ func Update(root, handle string, change func(*Presence)) (Presence, error) {
 		data, err := os.ReadFile(filepath.Join(dir, "presence.json"))
 		if p, err = updated(handle, data, err, change); err != nil {
 			return err
+		}
+		if change == nil {
+			return writeRefresh(root, p)
 		}
 		return Write(root, p)
 	})
@@ -107,6 +134,9 @@ func UpdateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Pres
 	if err != nil {
 		return Presence{}, err
 	}
+	if change == nil {
+		return p, writeRefreshDeliveryRoot(root, p)
+	}
 	return p, WriteDeliveryRoot(root, p)
 }
 
@@ -116,7 +146,17 @@ func updated(handle string, data []byte, readErr error, change func(*Presence)) 
 	switch {
 	case readErr == nil:
 		if err := json.Unmarshal(data, &p); err != nil {
-			return Presence{}, err
+			var syntax *json.SyntaxError
+			if !errors.As(err, &syntax) {
+				return Presence{}, err
+			}
+			// An interrupted advisory write is indistinguishable from a lost
+			// heartbeat: the next writer resets its default presence state.
+			p = New(handle, "active", "", now)
+			if change != nil {
+				change(&p)
+			}
+			return p, nil
 		}
 		p.LastSeen = now.UTC().Format(time.RFC3339Nano)
 	case !os.IsNotExist(readErr):
@@ -175,6 +215,10 @@ func Read(root, handle string) (Presence, error) {
 	}
 	var p Presence
 	if err := json.Unmarshal(data, &p); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return Presence{}, &os.PathError{Op: "read", Path: path, Err: os.ErrNotExist}
+		}
 		return Presence{}, err
 	}
 	return p, nil
