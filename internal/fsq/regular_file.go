@@ -1,9 +1,11 @@
 package fsq
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 )
@@ -123,19 +125,26 @@ func ReadRegularNoFollowBounded(path string, max int64) ([]byte, error) {
 	if max <= 0 {
 		return nil, fmt.Errorf("%s: read bound %d is not positive", path, max)
 	}
-	file, _, err := OpenRegularNoFollowBounded(path, max)
+	file, info, err := OpenRegularNoFollowBounded(path, max)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(file, max+1))
-	if err != nil {
+	// Size is a hint: retain room for ReadFrom's final read, and avoid
+	// reserving an arbitrarily large sparse file before reading any data.
+	var buf bytes.Buffer
+	buf.Grow(int(min(info.Size(), 64<<20)) + bytes.MinRead)
+	var reader io.Reader = file
+	if max < math.MaxInt64 {
+		reader = io.LimitReader(file, max+1)
+	}
+	if _, err := buf.ReadFrom(reader); err != nil {
 		return nil, err
 	}
-	if int64(len(raw)) > max {
+	if int64(buf.Len()) > max {
 		return nil, fmt.Errorf("%s: larger than %d bytes after read; refusing", path, max)
 	}
-	return raw, nil
+	return buf.Bytes(), nil
 }
 
 // CreateNewFile publishes data at path only if nothing is there yet, with
