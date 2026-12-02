@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,6 +115,9 @@ type outgoingOutcome struct {
 func deliverOutgoing(m outgoingMessage) error {
 	o, err := sendOutgoing(m)
 	if err != nil {
+		if m.json && !m.silent {
+			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
+		}
 		return err
 	}
 	if m.silent {
@@ -276,6 +280,66 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	return o, nil
 }
 
+// printIndeterminateDelivery reports inbox state before a delivery error
+// ends the call. No outbox, wait, follow-up or news step ran in this path.
+func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error) error {
+	var partial *fsq.PartialDeliveryError
+	var committed *fsq.CommittedDurabilityError
+	isPartial := errors.As(err, &partial)
+	isCommitted := errors.As(err, &committed)
+	if !isPartial && !isCommitted {
+		return nil
+	}
+	out := outgoingJSONResult(m, o.ID)
+	out["outbox"] = map[string]any{"written": false}
+	delivery := map[string]any{
+		"delivered": []string{},
+		"pending":   []string{},
+	}
+	if isPartial {
+		delivery["delivered"] = slices.Sorted(maps.Keys(partial.Delivered))
+		delivery["pending"] = append([]string{}, partial.Pending...)
+		delivery["error"] = errString(partial.Err)
+		if partial.Failed != "" {
+			delivery["failed"] = partial.Failed
+		}
+	} else {
+		delivery["delivered"] = []string{committed.Recipient}
+		delivery["error"] = err.Error()
+	}
+	if isCommitted {
+		delivery["indeterminate"] = committed.Recipient
+	}
+	out["delivery"] = delivery
+	return writeJSON(os.Stdout, out)
+}
+
+// outgoingJSONResult holds identity shared by delivered and partial results.
+func outgoingJSONResult(m outgoingMessage, id string) map[string]any {
+	out := map[string]any{
+		"id":      id,
+		"thread":  m.thread,
+		"to":      m.recipients,
+		"subject": m.subject,
+		"session": m.displaySession,
+		"root":    m.deliveryRoot,
+	}
+	for key, value := range m.jsonExtra {
+		out[key] = value
+	}
+	if m.targetProject != "" {
+		out["cross_project"] = true
+		out["source_project"] = m.sourceProject
+		out["target_project"] = m.targetProject
+	}
+	if m.targetSession != "" {
+		out["cross_session"] = true
+		out["source_session"] = m.sourceSessionDisplay
+		out["target_session"] = m.targetSession
+	}
+	return out
+}
+
 // printOutgoing reports a message sendOutgoing delivered, as JSON or text,
 // and returns the --wait-for and clock errors of its outcome.
 func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
@@ -290,30 +354,10 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 		}
 	}
 	if m.json {
-		out := map[string]any{
-			"id":      id,
-			"thread":  m.thread,
-			"to":      m.recipients,
-			"subject": m.subject,
-			"session": m.displaySession,
-			"root":    m.deliveryRoot,
-			"outbox":  outboxResult(o.OutboxErr),
-		}
+		out := outgoingJSONResult(m, id)
+		out["outbox"] = outboxResult(o.OutboxErr)
 		if len(held) > 0 {
 			out["held"] = held
-		}
-		for key, value := range m.jsonExtra {
-			out[key] = value
-		}
-		if m.targetProject != "" {
-			out["cross_project"] = true
-			out["source_project"] = m.sourceProject
-			out["target_project"] = m.targetProject
-		}
-		if m.targetSession != "" {
-			out["cross_session"] = true
-			out["source_session"] = m.sourceSessionDisplay
-			out["target_session"] = m.targetSession
 		}
 		if o.Wait != nil {
 			out["wait"] = o.Wait
