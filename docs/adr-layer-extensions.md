@@ -41,6 +41,12 @@ AMQ provides four small, additive surfaces for layer interoperability:
 AMQ will not become team-aware. It will not read layer-specific files such as
 `team.json`, infer persona rosters, or run extension hooks.
 
+A seat in `.amq/launch.json` can name a role, a reusable file that holds the
+seat's command, initial input, and resume policy. A role is launch data only:
+it resolves to the plan before the trust check, and AMQ gives it no team
+meaning. It has no lead, no hierarchy, and no grants, and messaging, routing,
+receipts, and presence do not see it. See [Roles](launch-api.md#roles).
+
 ## `amq env --json` v1
 
 `amq env --json` is a stable machine-readable contract for scripts and layers.

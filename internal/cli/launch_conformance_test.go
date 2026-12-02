@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,10 +16,43 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	launchIsTerminal = func() bool { return true }
 	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	// The seat names a role whose file is a symbolic link; the trust question
+	// shows the role, the path it was found at and the file read (PR #1813
+	// review).
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleTarget := filepath.Join(project, "shared-roles", "claude.json")
+	roleLink := filepath.Join(cwd, ".amq", "roles", "claude.json")
+	for _, dir := range []string{filepath.Dir(roleTarget), filepath.Dir(roleLink)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(roleTarget, []byte(`{"schema":1,"command":["claude"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(roleTarget, roleLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"claude","role":"claude"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(roleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{}) })
 	if GetExitCode(err) != ExitActionRequired {
 		t.Fatalf("exit=%d err=%v output=%s", GetExitCode(err), err, stdout)
+	}
+	roleFile, _ := json.Marshal(roleLink)
+	roleFileResolved, _ := json.Marshal(resolvedTarget)
+	if !strings.Contains(stdout, `"role": "claude"`) || !strings.Contains(stdout, `"role_file": `+string(roleFile)) ||
+		!strings.Contains(stdout, `"role_file_resolved": `+string(roleFileResolved)) {
+		t.Fatalf("trust question did not name the role and its files: %s", stdout)
 	}
 	if !strings.Contains(stdout, "coop exec") {
 		t.Fatalf("plan_only launch did not emit coop exec: %s", stdout)

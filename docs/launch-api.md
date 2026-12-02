@@ -348,6 +348,51 @@ carries `--name <session>/<handle>` in the ticket and trust digest. A resume
 plan never adds or renames a session. Codex, Cursor, Grok, Google CLI (`agy`),
 and pi are unnamed under managed launch.
 
+### Roles
+
+A seat in committed `.amq/launch.json` can name a role instead of declaring
+its command: `{"handle": "reviewer", "role": "reviewer"}`. A role is the
+reusable part of a seat, kept in one JSON file:
+
+```json
+{
+  "schema": 1,
+  "command": ["codex", "--model", "gpt-5.6", "-c", "model_reasoning_effort=high"],
+  "resume_policy": "resume"
+}
+```
+
+- AMQ reads `<name>.json` from the project's `.amq/roles/`, else from
+  `~/.amq/roles/`. A project role wins over a user role of the same name. The
+  name follows the handle rule.
+- A role holds `"schema": 1` and any of `command`, `adapter`, `env`,
+  `resume_policy`, `initial_input`, and `wrapper`, spelled and defaulted as in
+  a seat entry. The decode is strict: any other field, including `handle`,
+  `cwd`, `named`, and `role`, is refused, so a role cannot name a role.
+- A seat that names a role holds only `handle`, `role`, `cwd`, and `named`.
+  A seat that also sets a role field is refused; the reason names the seat and
+  the field.
+- AMQ resolves roles when it loads the declaration, before it builds the plan.
+  The resolved seat passes the checks of a seat written in full and gives the
+  same plan, so the plan and trust digests cover the resolved fields, and an
+  edited role file changes the plan exactly as the same edit in the seat entry
+  would. An edit of only the `initial_input` text follows the rule in
+  [Initial input](#initial-input): the plan changes, and the saved trust stays.
+- A role that is not found, a name that fails the handle rule, and a file that
+  fails the decode or whose `schema` is not `1` are refused. The reason names
+  the role file, or the two paths searched. A resolved seat that fails the
+  seat checks names its role file too. A role file that is a symbolic link
+  with no target is refused, not skipped for the next scope.
+- The plan printed at the trust question gives `role` and `role_file` beside
+  each seat that names a role, and `role_file_resolved`, the file AMQ read,
+  when a symbolic link in `role_file` leads elsewhere.
+- `amq setup` lists the roles a seat can name, each with its scope (`project`
+  or `user`) and file, and writes a role seat back with its seat fields only.
+
+Roles exist only in `.amq/launch.json`; a public launch intent names no role.
+A role carries no meaning beyond its fields: messaging, routing, and receipts
+do not see it.
+
 ### Launchers
 
 The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,
