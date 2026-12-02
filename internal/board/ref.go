@@ -168,7 +168,8 @@ func distinct(in []string) []string {
 	for _, s := range in {
 		if !seen[s] {
 			seen[s] = true
-			out = append(out, s)
+			// A token can be a short slice of an entire lowercased message.
+			out = append(out, strings.Clone(s))
 		}
 	}
 	return out

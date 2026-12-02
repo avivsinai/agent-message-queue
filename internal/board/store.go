@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -594,15 +595,15 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 func (s Store) update(ctx context.Context, change func(*Snapshot) error) error {
 	// Same retry contract as CommitState: after an interleaved old-version
 	// writer publishes once, this update replays on the new state.
-	_, err := s.updateState(ctx, Snapshot{}, change)
+	_, err := s.updateState(ctx, Snapshot{}, nil, change)
 	if errors.Is(err, errPublishedConcurrently) {
-		_, err = s.updateState(ctx, Snapshot{}, change)
+		_, err = s.updateState(ctx, Snapshot{}, nil, change)
 	}
 	return err
 }
 
 // updateState returns the snapshot it published.
-func (s Store) updateState(ctx context.Context, held Snapshot, change func(*Snapshot) error) (published Snapshot, err error) {
+func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshness, change func(*Snapshot) error) (published Snapshot, err error) {
 	if ctx.Err() != nil {
 		return published, ctx.Err()
 	}
@@ -654,7 +655,7 @@ func (s Store) updateState(ctx context.Context, held Snapshot, change func(*Snap
 			}
 			return errSnapshotBound
 		}
-		if err := s.write(&state, data, doc); err != nil {
+		if err := s.writeAndStamp(&state, data, doc, fresh); err != nil {
 			return err
 		}
 		published = state
@@ -717,6 +718,10 @@ func (s Store) publish(state *Snapshot, prev document) error {
 // publish between this writer's commit-lock read and this swap. Revalidating
 // here keeps such an interleaving from reverting the other writer's change.
 func (s Store) write(state *Snapshot, data []byte, prev document) error {
+	return s.writeAndStamp(state, data, prev, nil)
+}
+
+func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh *passFreshness) error {
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}
@@ -810,6 +815,11 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 		if err := fsq.SyncDir(s.Dir); err != nil {
 			_, _ = s.writeFile("write-pending", []byte("durability uncertain\n"), 0o600)
 			return fmt.Errorf("board durability uncertain; stop writes: %w", err)
+		}
+		if fresh != nil {
+			// The publication is durable even if its stamp subsequently fails.
+			// Preserve the committed state and report the stamp error separately.
+			fresh.err = s.stampNewPublication(state.Generation, fresh.now())
 		}
 		return nil
 	})
@@ -1091,6 +1101,21 @@ func (s Store) CommitState(ctx context.Context, a Acquisition) (Snapshot, error)
 // CommitStateFrom reuses previously verified evidence from the exact held
 // publication. A different committed pair is read in full before updating.
 func (s Store) CommitStateFrom(ctx context.Context, a Acquisition, held Snapshot) (Snapshot, error) {
+	return s.commitStateFrom(ctx, a, held, nil)
+}
+
+// PublishPass stamps unchanged facts or publishes and stamps a new generation.
+// A stamp failure after commit returns the generation that was published.
+func (s Store) PublishPass(ctx context.Context, a Acquisition, held Snapshot, now func() time.Time) (Snapshot, error) {
+	fresh := passFreshness{now: now}
+	state, err := s.commitStateFrom(ctx, a, held, &fresh)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return state, fresh.err
+}
+
+func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot, fresh *passFreshness) (Snapshot, error) {
 	if a.ProjectID == "" {
 		return Snapshot{}, errors.New("acquisition requires the published project identity captured before source reads")
 	}
@@ -1098,14 +1123,22 @@ func (s Store) CommitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 		return Snapshot{}, ErrProjectChanged
 	}
 	s.ProjectID = a.ProjectID
+	digest := a.factsMarker()
+	notifierSame := a.NotifierHandle == "" || a.NotifierHandle == held.NotifierHandle
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version {
+		if err := s.WriteFreshness(held, fresh.now()); err != nil {
+			return Snapshot{}, err
+		}
+		return held, nil
+	}
 	// The observer handle rides the main update, after the project-identity
 	// check: a commit refused for another project must not store it, and the
 	// separate update it once had made every commit publish twice. Views
 	// fold it out of the seats on every projection, and the value may change
 	// across restarts of the same store.
-	state, err := s.commit(ctx, a, held)
+	state, err := s.commit(ctx, a, held, digest, fresh)
 	if errors.Is(err, errEvidenceSwept) || errors.Is(err, errPublishedConcurrently) {
-		state, err = s.commit(ctx, a, held)
+		state, err = s.commit(ctx, a, held, digest, fresh)
 	}
 	if errors.Is(err, errPublishedConcurrently) {
 		return Snapshot{}, errors.New("another writer published during this commit; run the command again")
@@ -1113,8 +1146,7 @@ func (s Store) CommitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	return state, err
 }
 
-func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot) (Snapshot, error) {
-	digest := FactsDigestVersion + ":" + DigestFacts(a)
+func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest string, fresh *passFreshness) (Snapshot, error) {
 	staged, stageErr := s.stageEvidence(ctx, a.Evidence, a.Messages, held)
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
@@ -1136,8 +1168,18 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot) (Snapsh
 	if stageErr != nil && !errors.Is(stageErr, errEvidenceBound) {
 		return Snapshot{}, stageErr
 	}
+	// Reconciliation edits source results. A retry must start with the facts
+	// that produced the marker, including the original native scope coverage.
+	a.Input.Results = slices.Clone(a.Input.Results)
+	for i := range a.Input.Results {
+		r := &a.Input.Results[i].Result
+		r.NativeScopes = maps.Clone(r.NativeScopes)
+	}
 	stopped := false
-	state, err := s.updateState(ctx, held, func(state *Snapshot) error {
+	if stageErr != nil {
+		fresh = nil
+	}
+	state, err := s.updateState(ctx, held, fresh, func(state *Snapshot) error {
 		// The observer handle rides this update; see Commit.
 		if a.NotifierHandle != "" {
 			state.NotifierHandle = a.NotifierHandle
@@ -1266,25 +1308,9 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot) (Snapsh
 				}
 			}
 			if previous, ok := state.Messages[m.Key]; ok {
-				before, after := previous, m
-				before.EvidenceHash = ""
-				after.EvidenceHash = ""
-				before.Root = ""
-				after.Root = ""
-				before.Session = ""
-				after.Session = ""
-				before.Copies = nil
-				after.Copies = nil
-				// Derivations belong to the publisher. Compare the acquired facts,
-				// including the entire body, before merging observed copies.
-				before.Derived, after.Derived = nil, nil
-				a, _ := json.Marshal(before)
-				b, _ := json.Marshal(after)
-				if string(a) != string(b) {
+				if !sameAcquiredMessage(previous, m) {
 					return fmt.Errorf("published message changed content: %s", m.Key)
 				}
-			}
-			if previous, ok := state.Messages[m.Key]; ok {
 				seen := map[string]bool{}
 				for _, copy := range m.Copies {
 					seen[copy.Root+"#"+copy.Session] = true
@@ -1406,6 +1432,27 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot) (Snapsh
 		return state, errEvidenceBound
 	}
 	return state, err
+}
+
+// sameAcquiredMessage compares immutable facts. Routing copies, publisher
+// derivations and alternate evidence encodings can differ for the same record.
+func sameAcquiredMessage(before, after Message) bool {
+	before.Root, after.Root = "", ""
+	before.Session, after.Session = "", ""
+	before.Copies, after.Copies = nil, nil
+	before.Derived, after.Derived = nil, nil
+	if before.Body == after.Body {
+		before.Body, after.Body = "", ""
+	}
+	if before.EvidenceHash == after.EvidenceHash && reflect.DeepEqual(before, after) {
+		return true
+	}
+	// Preserve wire equality for equivalent metadata (such as omitted empty
+	// labels) and for records observed with distinct evidence hashes.
+	before.EvidenceHash, after.EvidenceHash = "", ""
+	a, _ := json.Marshal(before)
+	b, _ := json.Marshal(after)
+	return bytes.Equal(a, b)
 }
 
 // storedItems is the part of a result's items that a published state keeps:
