@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.209.0](https://github.com/avivsinai/agent-message-queue/compare/v0.208.0...v0.209.0) (2026-12-02)
+
+
+### Features
+
+* **launch:** name a reusable role for a seat in launch.json ([#1813](https://github.com/avivsinai/agent-message-queue/issues/1813)) ([8e3c6d7](https://github.com/avivsinai/agent-message-queue/commit/8e3c6d7c5d8930a7e42b3748f2c2080a8396236c))
+* **launch:** recover an exited Rex seat in its place ([#1864](https://github.com/avivsinai/agent-message-queue/issues/1864)) ([8777bad](https://github.com/avivsinai/agent-message-queue/commit/8777bad8c46c83073b1c80aeb4be8d6270cbb182))
+
+
+### Bug Fixes
+
+* **launch:** do not name the binding's panes when the Rex binding does not read ([#1867](https://github.com/avivsinai/agent-message-queue/issues/1867)) ([0a2c00e](https://github.com/avivsinai/agent-message-queue/commit/0a2c00ec913b3e01ba4277f48a488a4335321bdd))
+
 ## [0.208.0](https://github.com/avivsinai/agent-message-queue/compare/v0.207.0...v0.208.0) (2026-12-02)
 
 
