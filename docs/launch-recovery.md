@@ -195,7 +195,7 @@ exclusions and runs the full startup admission on the bound daemon before
 publishing routing: provider release, sign-in, directory trust, daemon
 release, hook trust, terminal instructions, managed update requirements,
 and the seat's `--remote` matching the verified local socket. The daemon's
-reported release has its own floor `0.167.0`, read live. A recovered
+reported release has the same floor, read live. A recovered
 execution that fails admission keeps its acquired thread; it never creates
 a replacement.
 
@@ -214,7 +214,7 @@ no daemon, an option, sign-in, trust, or version that is not admitted, or a
 thread the daemon does not prove) refuses with exit 6 and names the cause and
 the fix, because another backend or rollout store may hold a different thread
 under the same ID; `--allow-fresh-fallback` starts a new conversation instead.
-Codex 0.167.0 exposes no stable persistence-store identity, so AMQ cannot
+Codex exposes no stable persistence-store identity, so AMQ cannot
 distinguish a same-socket successor that uses a different SQLite store when it
 returns the same thread ID and working directory.
 A daemon resume ticket names its thread from creation and asks the
@@ -311,9 +311,9 @@ missing terminal, AMQ uses the last surviving bound terminal as the split
 parent; the window and surviving terminals keep their identities, and the
 replacement can occupy a different position from the exited seat.
 
-Older releases refuse to execute tickets containing the Ghostty process field
-from an opted-in launch, so use the AMQ version that started the layout or a
-newer compatible version to resume its seats.
+A ticket that contains the Ghostty process field from an opted-in launch
+executes only on an AMQ version that knows the field; resume the layout's
+seats with the version that started it or a newer one.
 
 Recovery requires a recorded managed process that has exited and an absent or
 verifiably stale wake. When the window still contains all its bound terminals

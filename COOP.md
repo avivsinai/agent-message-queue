@@ -101,11 +101,12 @@ amq coop join                 # once per session, inside the session
   `amq coop leave` releases the handle.
   `join` must run through the session's own shell tool: it requires the
   session record that Claude Code keeps for the process it runs under. It
-  refuses a handle that another running Claude session holds or that has a
-  running wake, and a session that has `AM_*` variables. It takes the handle
-  of a session that does not run, such as a chat with no process, and says
-  so. That session's next `amq` command is refused with the reason, and it
-  joins with `--me`.
+  refuses a handle that another running Claude session holds, a handle bound to
+  a Codex thread (until that thread leaves), a handle with a running wake, and
+  a session that has `AM_*` variables. It takes the handle of a Claude session
+  that does not run, such as a chat with no process, and says so. That
+  session's next `amq` command is refused with the reason, and it joins with
+  `--me`.
 - **The handle has a default.** `amq coop join --me reviewer` names it.
   Without `--me`, a session that holds a handle keeps it. A session that
   holds none takes the name its user gave it in Claude Code
@@ -286,8 +287,10 @@ amq coop init
 amq_context="$(amq env --me claude)" && eval "$amq_context"
 ```
 
-`amq env` replaces the complete shell context. Route explicitly with
-`--session` or `--project` when the current pin is not the intended queue.
+`amq env` replaces the complete shell context; repin with
+`amq env --session <name>` or `amq env --root <path>`, or route messages
+explicitly with `--session` or `--project` when the current pin is not the
+intended queue.
 
 ## External orchestrators
 
@@ -453,8 +456,11 @@ amq-board sync
 amq-board check --notify lead --as floor
 ```
 
-The listed recipient sees every incident with its original observer text;
-the same handle is refused twice, and handles resolve before the first send.
+Listed recipients see each incident with its original observer text, except
+`ready_not_started`, which first notifies an eligible idle seat directly and
+escalates to the listed recipients after `ready_grace` (or immediately if seat
+delivery fails); duplicate handles are refused, and handles resolve before the
+first send.
 Stale data sends `board_stale` while retaining earlier sends. A send–record
 crash can repeat a notice on retry. An unread notice itself affects later
 seat activity observations. Plain check's text, JSON and exits are unchanged.
@@ -588,9 +594,11 @@ so it can activate an approval dialog. See
 for the opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
 prints which dialog guard a seat uses; choose `none` when no synthetic input
 is permitted. On an attended seat the person reads the notice and mentions
-the mail at the next prompt; nothing is typed into the terminal. Only the
-harness's documented, version-checked guard can reduce dialog collisions;
-attended mode needs a wake of this release or newer.
+the mail at the next prompt; nothing is typed into the terminal. Only the harness's documented, version-checked guard can reduce dialog
+collisions. A wake binary that knows the `attended` key honours it and reports
+`attended: true` in `amq wake check --json`; a wake binary that does not know
+the key refuses a settings file containing it and keeps its previous settings
+(or defaults on start).
 
 COOP does not duplicate harness-version limits or command flags. The
 [compatibility manifest](docs/remote-compat.md) states the tested seams;
