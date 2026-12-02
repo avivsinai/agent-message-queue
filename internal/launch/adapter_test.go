@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,16 +21,39 @@ const (
 )
 
 type fakeCommandProbe struct {
-	path    string
-	lookErr error
-	outputs map[string]string
-	errors  map[string]error
+	path      string
+	lookErr   error
+	outputs   map[string]string
+	errors    map[string]error
+	claudeDir string
 }
 
 func (probe fakeCommandProbe) LookPath(string) (string, error) { return probe.path, probe.lookErr }
 func (probe fakeCommandProbe) Output(_ context.Context, _ string, args ...string) ([]byte, error) {
 	key := strings.Join(args, " ")
 	return []byte(probe.outputs[key]), probe.errors[key]
+}
+func (probe fakeCommandProbe) claudeSaved(id string) bool {
+	if probe.claudeDir == "" {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(probe.claudeDir, "projects"))
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(probe.claudeDir, "projects", entry.Name(), id+".jsonl"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func testExecutable(t *testing.T, name string) (string, string) {
@@ -210,6 +234,49 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	}
 	if result := adapter.CaptureIdentity(CaptureRequest{}); result.State != CaptureUnsupported || result.Degraded || result.CanPersist() {
 		t.Fatalf("mint capture result = %#v", result)
+	}
+
+	// w7bd live check: a seat that never took a turn was resumed into
+	// Claude's "No conversation found" exit. Empty projects proves unsaved;
+	// an absent projects directory leaves the harness state unknown.
+	for _, tc := range []struct {
+		name  string
+		store bool
+		saved bool
+	}{
+		{name: "unsaved transcript retains its ID in fresh shape", store: true},
+		{name: "saved transcript resumes", store: true, saved: true},
+		{name: "absent store retains resume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := t.TempDir()
+			candidate := NewClaudeAdapter(executable)
+			candidate.probe = fakeCommandProbe{claudeDir: store}
+			if tc.store {
+				projects := filepath.Join(store, "projects", "work")
+				if err := os.MkdirAll(projects, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if tc.saved {
+					if err := os.WriteFile(filepath.Join(projects, testConversationID+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			got, err := candidate.PlanResume(ResumeRequest{
+				PlanRequest: request, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"--resume", testConversationID}
+			if tc.store && !tc.saved {
+				want = []string{"--session-id", testConversationID}
+			}
+			if !reflect.DeepEqual(got.Argv[len(got.Argv)-2:], want) {
+				t.Fatalf("resume argv = %q want tail %q", got.Argv, want)
+			}
+		})
 	}
 }
 

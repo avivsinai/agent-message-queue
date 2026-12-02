@@ -290,6 +290,14 @@ Each provider owns its conversation identity:
 
 - Claude Code and Grok Build mint a session ID per launch and handle. A retry
   uses the same ID.
+- A Claude resume finds a saved conversation by its exact ID in the harness's
+  transcript store: `<config dir>/projects/*/<id>.jsonl` must be a regular file,
+  using the same config-dir resolver as seat-runtime proof. If the readable store
+  has no saved transcript, the plan starts with fresh-command shape under the
+  recorded ID, not a new ID. If the store is absent or unreadable, it uses
+  `--resume`. If a Claude release names transcripts differently, a saved
+  conversation is started with `--session-id`, and Claude refuses it with
+  "already in use".
 - pi mints a session ID per seat, a UUID derived from the launch nonce and
   the handle, passed as `--session-id <id>`, and resumes with `--session-id <id>` in the same cwd. pi treats that flag as
   an exact session ID: it reopens the session when it exists and creates it

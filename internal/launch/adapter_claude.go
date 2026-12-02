@@ -95,6 +95,24 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	if err := validateConversation(request.Conversation, ClaudeProvider); err != nil {
 		return AgentPlan{}, err
 	}
+	if !adapter.claudeSaved(request.Conversation.ID) {
+		// Claude stores no transcript for a process that took no turn.
+		// --resume rejects that ID; the same-ID session form starts again.
+		plan, err := adapter.PlanFresh(request.PlanRequest)
+		if err != nil {
+			return AgentPlan{}, err
+		}
+		for i, arg := range plan.Argv {
+			if arg == plan.ConversationID {
+				plan.Argv[i] = request.Conversation.ID
+			}
+		}
+		plan.ConversationID = request.Conversation.ID
+		if err := ValidateAdapterPlan(adapter, plan); err != nil {
+			return AgentPlan{}, err
+		}
+		return plan, nil
+	}
 	executable, err := validatePlanRequest(request.PlanRequest, adapter.executable, ClaudeProvider, claudeEnvRules(), claudeArgRules(), claudeBypassArgs())
 	if err != nil {
 		return AgentPlan{}, err
@@ -112,6 +130,13 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		return AgentPlan{}, err
 	}
 	return plan, nil
+}
+
+// claudeSaved treats an unavailable store classification as unknown, so
+// resume remains the conservative legacy plan shape.
+func (adapter *ClaudeAdapter) claudeSaved(id string) bool {
+	probe, ok := adapter.probe.(claudeTranscriptProbe)
+	return !ok || probe.claudeSaved(id)
 }
 
 func (adapter *ClaudeAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
