@@ -265,15 +265,16 @@ func TestWatchNoteChangeDuringAcquisitionRequestsNextPass(t *testing.T) {
 	watch := &fakeDirectoryWatch{changed: make(chan string, 1), errors: make(chan error)}
 	s.open = func([]string) (directoryWatch, error) { return watch, nil }
 	s.root = func() (boardContext, error) { return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot}, nil }
-	now := time.Now()
-	s.now = func() time.Time { return now }
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	s.now = func() time.Time { return time.Unix(0, now.Load()) }
 	s.timer = func(delay time.Duration) (<-chan time.Time, func()) {
 		tick := make(chan time.Time, 1)
-		at := now
+		at := now.Load()
 		go func() {
 			time.Sleep(time.Millisecond)
-			tick <- at
-			now = now.Add(delay)
+			tick <- time.Unix(0, at)
+			now.Add(int64(delay))
 		}()
 		return tick, func() {}
 	}
