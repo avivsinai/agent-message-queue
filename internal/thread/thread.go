@@ -120,6 +120,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 	entries := []Entry{}
 	seen := make(map[string]struct{})
 	seenFiles := make(map[string]int)
+	standardCopies := make(map[string]bool)
 	for _, agent := range agents {
 		dirs := []string{
 			fsq.AgentInboxNew(root, agent),
@@ -142,7 +143,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 				if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 					continue
 				}
-				if alreadyReadFilename(name, seenFiles) {
+				if standardCopies[name] {
 					continue
 				}
 				path := filepath.Join(dir, name)
@@ -159,7 +160,6 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 				if alreadyReadFilename(header.ID+".md", seenFiles) {
 					continue
 				}
-				seenFiles[header.ID] = 0
 				if header.Thread != threadID {
 					continue
 				}
@@ -181,6 +181,10 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					}
 					entry = EntryFromHeader(msg.Header)
 					entry.Body = msg.Body
+				}
+				seenFiles[header.ID] = 0
+				if header.ID == strings.TrimSuffix(name, ".md") {
+					standardCopies[name] = true
 				}
 				seen[header.ID] = struct{}{}
 				entries = append(entries, entry)

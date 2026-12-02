@@ -440,3 +440,62 @@ func TestCollectCustomCopiesWithDistinctIDs(t *testing.T) {
 		t.Fatalf("custom IDs collided: %+v", entries)
 	}
 }
+
+func TestCollectDoesNotHideLaterRequestedCopy(t *testing.T) {
+	// Gate finding: header identity, not filename, decides a duplicate.
+	newRoot := func(t *testing.T) string {
+		t.Helper()
+		root := t.TempDir()
+		for _, agent := range []string{"alice", "bob"} {
+			if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	write := func(t *testing.T, path, id, threadID, body string) {
+		t.Helper()
+		data, err := (format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{"alice"},
+			Thread: threadID, Created: "2026-01-01T10:00:00Z",
+		}, Body: body}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("same filename different thread or ID", func(t *testing.T) {
+		root := newRoot(t)
+		const id = "thread-copy"
+		write(t, filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md"), id, "task/other", "other")
+		write(t, filepath.Join(fsq.AgentInboxCur(root, "bob"), id+".md"), id, "task/requested", "wanted")
+		entries, err := Collect(root, "task/requested", []string{"alice", "bob"}, false, nil)
+		if err != nil || len(entries) != 1 || entries[0].ID != id {
+			t.Fatalf("requested copy is hidden: %+v, %v", entries, err)
+		}
+	})
+	t.Run("body failure does not stop readable copy", func(t *testing.T) {
+		root := newRoot(t)
+		const id = "body-copy"
+		firstPath := filepath.Join(fsq.AgentInboxCur(root, "alice"), id+".md")
+		write(t, firstPath, id, "task/requested", "bad")
+		file, err := os.OpenFile(firstPath, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = file.WriteString(strings.Repeat("x", format.MaxMessageSize))
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(fsq.AgentOutboxSent(root, "bob"), id+".md"), id, "task/requested", "wanted")
+		entries, err := Collect(root, "task/requested", []string{"alice", "bob"}, true, func(string, error) error { return nil })
+		if err != nil || len(entries) != 1 || entries[0].Body != "wanted\n" {
+			t.Fatalf("later readable body is hidden: %+v, %v", entries, err)
+		}
+	})
+}
