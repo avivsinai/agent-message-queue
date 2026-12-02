@@ -104,11 +104,11 @@ For one related batch, send one completion handoff with artifact paths, the
 relevant source or digest, checks, failed or pending parts, approaches that
 failed and why, and the next action or actor. Send independent blockers promptly; send a partial result when the
 receiver can act on it before the rest finishes.
-When the work and its checks are done, do the hand-back that the request names
-before you end the turn. Do not stop to wait for an approval that the request
-does not require. If you cannot do the next step, send the blocker (what failed,
-at which boundary, what you kept) before the turn ends. An empty result from an
-outside service is not a result: say that you got none.
+When the requested work, required approvals and checks are complete, perform
+the named hand-back before ending the turn. If you cannot complete the work or
+do the next step, send the blocker (what failed, at which boundary, what you
+kept) before the turn ends. If a service returns no records, report what you
+queried and what is still unknown.
 
 Send work the recipient must act on with `--notify wake`. Use
 `--notify passive` for routine status and FYIs that are worth sending.

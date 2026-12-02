@@ -109,9 +109,10 @@ The injection, dialog, baseline, wake-log, and known harness-limit contract is i
 ## After a restart, a clear or a compaction
 
 Run `amq thread open --owed-by <me>`. The open requests are requests still
-owed an answer. Read the thread of each before you act: when its work is
-already handed back, send the closing reply and do not start it again. Ask the
-requester for state only when the thread cannot tell you.
+owed an answer. Read the thread of each before you act. Close the original
+request when the thread shows its requested outcome is complete. An
+intermediate review handoff leaves it open. Ask the requester for state only
+when the thread cannot tell you.
 
 ## Spec Workflow
 
