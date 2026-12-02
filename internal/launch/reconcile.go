@@ -244,6 +244,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	if err != nil {
 		return result, err
 	}
+	launcher := request.Launcher
+	if launcher == LauncherAuto {
+		launcher = ""
+	}
 	if len(planned) == 0 {
 		result.AggregateCode = aggregateReconcileCode(result.Agents)
 		switch result.AggregateCode {
@@ -253,8 +257,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, 6)
 			// 5485: even a single stale no-turn seat needs a next step.
-			launcher := request.Launcher
-			if launcher == "" || launcher == LauncherAuto {
+			if launcher == "" {
 				launcher = boundLauncher
 			}
 			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
@@ -689,12 +692,11 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	if result.AggregateCode != 0 && result.Reason == "" {
 		result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
 	}
-	launcher := request.Launcher
-	if launcher == "" || launcher == LauncherAuto {
+	// 5485: a newly created binding fixes an automatic launcher's concrete
+	// backend for the retry without an extra resource inspection.
+	if launcher == "" && create.Outcome == OutcomeCreated {
 		launcher = backendName
 	}
-	// 5485: plain stale refusal has the same operator correction after attach
-	// or a successful saved-neighbor recreation, without changing those rows.
 	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
 	return result, nil
 }
@@ -1589,7 +1591,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 					}
 				}
 				if len(handles) > 0 {
-					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected, true)
+					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
 				}
 				return selected, backend, detect, false, nil
 			}

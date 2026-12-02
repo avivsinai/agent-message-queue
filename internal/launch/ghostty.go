@@ -495,20 +495,21 @@ func ghosttyMissingSeatRemedy(missing []GhosttySeatEvidence, project, session st
 }
 
 func relaunchCommand(project, session, launcher string) string {
-	return "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session) + " --launcher " + shellQuote(launcher)
+	command := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session)
+	if launcher != "" {
+		command += " --launcher " + shellQuote(launcher)
+	}
+	return command
 }
 
 func ghosttyRecreateWindowRemedy(project, session string) string {
 	return "let surviving seats finish their turns, close this window, then run " + relaunchCommand(project, session, LauncherGhostty) + " from a separate terminal to recreate the fleet with saved conversations"
 }
 
-func noSavedConversationRemedy(handles []string, project, session, launcher string, present bool) string {
+func noSavedConversationRemedy(handles []string, project, session, launcher string) string {
 	joined := strings.Join(handles, ", ")
 	command := relaunchCommand(project, session, launcher) + " --allow-fresh-fallback"
-	if present {
-		return "seat(s) " + joined + " have no saved conversation to resume; let the other seats finish their turns, close this session's window, then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
-	}
-	return "seat(s) " + joined + " have no saved conversation to resume; run " + command + " to start them with a new conversation"
+	return "seat(s) " + joined + " have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
 }
 
 func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string) {
@@ -516,11 +517,10 @@ func setNoSavedConversationResultRemedy(result *ReconcileResult, project, sessio
 		return
 	}
 	handles := staleConversationHandles(result.Agents)
-	if len(handles) == 0 || launcher == "" || launcher == LauncherAuto {
+	if len(handles) == 0 {
 		return
 	}
-	present := result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered
-	result.Remedy = noSavedConversationRemedy(handles, project, session, launcher, present)
+	result.Remedy = noSavedConversationRemedy(handles, project, session, launcher)
 }
 
 func staleConversationHandles(agents []AgentReconcileResult) []string {

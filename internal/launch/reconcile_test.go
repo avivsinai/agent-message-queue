@@ -602,9 +602,27 @@ func TestReconcileStaleHandleFailsClosedWhilePeerContinues(t *testing.T) {
 	}
 	// agent-message-queue-5485: live5 exited-before-first-turn refusal omitted the next step.
 	command := "cd " + shellQuote(req.ProjectRoot) + " && amq launch --session " + shellQuote(req.Session) + " --launcher test --allow-fresh-fallback"
-	want := "seat(s) claude have no saved conversation to resume; run " + command + " to start them with a new conversation"
+	want := "seat(s) claude have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and claude start a new conversation"
 	if result.Remedy != want {
 		t.Fatalf("remedy=%q want %q", result.Remedy, want)
+	}
+	// agent-message-queue-5485 gate finding 2: an unbound default-auto all-stale
+	// session must not lose the remedy or invent a --launcher argument.
+	backend = &reconcileBackend{name: "test", inspect: InspectAbsent}
+	autoReq := reconcileFixture(t, backend)
+	autoReq.Launcher = LauncherAuto
+	autoReq.Config.Agents[0].Adapter = CodexProvider
+	autoReq.Config.Agents[0].Command = []string{CodexProvider}
+	autoReq.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+	writeReconcileConversation(t, autoReq, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: testLaunchNonce, ProviderVersion: codexCaptureMinimumVersion})
+	auto, err := Reconcile(autoReq)
+	if err != nil || auto.AggregateCode != 6 || auto.Remedy == "" || strings.Contains(auto.Remedy, "--launcher") {
+		t.Fatalf("unbound auto remedy = %q result=%+v err=%v", auto.Remedy, auto, err)
+	}
+	autoReq.AllowFreshFallback = true
+	followed, err := Reconcile(autoReq)
+	if err != nil || followed.AggregateCode != 0 || followed.Outcome != OutcomeCreated {
+		t.Fatalf("followed auto remedy = %+v err=%v", followed, err)
 	}
 }
 
@@ -635,7 +653,7 @@ func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 		t.Fatalf("stale rows changed: %+v", attached.Agents)
 	}
 	command := "cd " + shellQuote(f.request.ProjectRoot) + " && amq launch --session " + shellQuote(f.request.Session) + " --launcher ghostty --allow-fresh-fallback"
-	want := "seat(s) codex have no saved conversation to resume; let the other seats finish their turns, close this session's window, then run " + command + " from a separate terminal: saved seats resume and codex start a new conversation"
+	want := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and codex start a new conversation"
 	if attached.Remedy != want {
 		t.Fatalf("attached remedy=%q want %q", attached.Remedy, want)
 	}
@@ -678,7 +696,7 @@ func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	if !reflect.DeepEqual(inner.Agents, expectedRows) {
 		t.Fatalf("live6 rows or unchanged error changed: got %+v; want %+v", inner.Agents, expectedRows)
 	}
-	innerWant := "seat(s) codex have no saved conversation to resume; let the other seats finish their turns, close this session's window, then run cd " + shellQuote(innerFixture.request.ProjectRoot) + " && amq launch --session " + shellQuote(innerFixture.request.Session) + " --launcher ghostty --allow-fresh-fallback from a separate terminal: saved seats resume and codex start a new conversation"
+	innerWant := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run cd " + shellQuote(innerFixture.request.ProjectRoot) + " && amq launch --session " + shellQuote(innerFixture.request.Session) + " --launcher ghostty --allow-fresh-fallback from a separate terminal: saved seats resume and codex start a new conversation"
 	if inner.Remedy != innerWant {
 		t.Fatalf("inner remedy=%q want %q", inner.Remedy, innerWant)
 	}

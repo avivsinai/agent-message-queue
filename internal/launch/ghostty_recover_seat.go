@@ -549,7 +549,7 @@ func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectRe
 			if launcher == "" || launcher == LauncherAuto {
 				launcher = base.Backend
 			}
-			result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, launcher, true)
+			result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, launcher)
 		}
 		return target, LaunchJournal{}, errors.New("ghostty recovery requires the complete declared fleet")
 	}
