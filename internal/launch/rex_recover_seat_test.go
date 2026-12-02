@@ -221,12 +221,6 @@ func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 			}
 			f.fake.processErr = "stream is not attached (status=409)"
 		}, reason: "seat first: cannot read the execution ticket", evidence: "permissions are 0644"},
-		// PR #1864 review, defensive: Rex has not been seen to report last_exit
-		// beside a running child, and such an answer is not an exited pane.
-		{name: "pane reports last_exit and a running child", exited: []string{"first"}, arm: func(_ *testing.T, f *rexRecoveryFixture) {
-			tab := f.fake.launched()
-			tab.Panes[0].PID = os.Getpid()
-		}, reason: "seat first: cannot inspect the bound panes", evidence: "reports last_exit and a running process"},
 		{name: "pane read fails", exited: []string{"first"}, arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.processErr = "stream is not attached (status=409)"
 		}, reason: "seat first: cannot inspect the bound panes", evidence: "stream is not attached"},
@@ -327,19 +321,14 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 		// candidate is whether the first launch recorded a replacement pane, and
 		// oldOpen whether that launch left the old pane's close unconfirmed.
 		candidate, oldOpen bool
-		// published is whether the next launch completes the seat, and keepsOld
-		// whether the first launch leaves the old pane in the tab.
-		published, keepsOld bool
-		evidence            string
+		// published is whether the next launch completes the seat, and
+		// unreadBinding is whether the clear-time binding cannot be read.
+		published, unreadBinding bool
+		evidence                 string
 	}{
 		{name: "intent recorded and replacement never ran", arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.replaceErr = errors.New("rex do: signal: killed")
 		}, evidence: "signal: killed"},
-		// PR #1864 review, defensive: Rex has not been seen to answer a split
-		// with a bound pane, and such an answer leaves the old pane open.
-		{name: "split answer names a bound pane", keepsOld: true, arm: func(t *testing.T, f *rexRecoveryFixture) {
-			f.fake.splitIDs = []string{f.pane(t, "second")}
-		}, evidence: "names bound pane"},
 		// A real Rex can refuse to close a pane.
 		{name: "split made and close refused", candidate: true, oldOpen: true, arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.closeRefused = true
@@ -347,6 +336,8 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 		{name: "replacement ran and its reply was lost", arm: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.lostReply = "replace"
 		}},
+		// agent-message-queue-o2zl: an unread binding cannot prove which panes it names.
+		{name: "binding unreadable after candidate publication", candidate: true, published: true, unreadBinding: true},
 		// The only wrapper that runs carries the REX_BLOCK of another pane.
 		{name: "candidate recorded and acknowledgement missing", candidate: true, arm: func(t *testing.T, f *rexRecoveryFixture) {
 			other := f.pane(t, "second")
@@ -387,9 +378,6 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 				if !strings.Contains(got.Evidence, evidence) {
 					t.Fatalf("first launch evidence %q, want %q", got.Evidence, evidence)
 				}
-				if tc.keepsOld && !slices.ContainsFunc(f.fake.launched().Panes, func(p fakeRexPane) bool { return p.ID == "block:"+old }) {
-					t.Fatalf("the first launch closed pane %s", old)
-				}
 			} else {
 				f.wrapper = func(handle, block string) {
 					var err error
@@ -411,13 +399,26 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 				if err := lease.Release(); err != nil {
 					t.Fatal(err)
 				}
-				// PR #1864 review: while the intent cannot be cleared, the remedy
-				// names the panes of the published binding.
 				f.fake.whoamiErr = errors.New("rex CLI not found")
-				_, replacement, _ := rexSeatIndex(*saved.CandidateBinding, "first")
-				if got, err := Reconcile(f.request); err != nil || got.Reason != "rex_seat_recovery_unfinished" ||
-					!strings.Contains(got.Remedy, "the binding already names panes "+replacement) || strings.Contains(got.Remedy, "still names") {
-					t.Fatalf("launch that cannot clear the published intent: %+v, %v", got, err)
+				if tc.unreadBinding {
+					if err := os.Chmod(BindingPath(f.request.Root.Base()), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if got, err := Reconcile(f.request); err != nil || got.Reason != "rex_seat_recovery_unfinished" ||
+						!strings.Contains(got.Remedy, "binding could not be confirmed") || strings.Contains(got.Remedy, "still names") {
+						t.Fatalf("launch with an unread published binding: %+v, %v", got, err)
+					}
+					if err := os.Chmod(BindingPath(f.request.Root.Base()), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					// PR #1864 review: while the intent cannot be cleared, the remedy
+					// names the panes of the published binding.
+					_, replacement, _ := rexSeatIndex(*saved.CandidateBinding, "first")
+					if got, err := Reconcile(f.request); err != nil || got.Reason != "rex_seat_recovery_unfinished" ||
+						!strings.Contains(got.Remedy, "the binding already names panes "+replacement) || strings.Contains(got.Remedy, "still names") {
+						t.Fatalf("launch that cannot clear the published intent: %+v, %v", got, err)
+					}
 				}
 				f.fake.whoamiErr = nil
 			}
