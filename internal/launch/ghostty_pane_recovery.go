@@ -143,7 +143,7 @@ func ghosttyPresentSeatCandidates(r ReconcileRequest, binding BindingRecord, mis
 			continue
 		}
 		ticket, err := LoadExecutionTicket(r.Root, cfg.Handle)
-		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil || ticket.Provider != PiProvider && ticket.Provider != ClaudeProvider {
+		if err != nil || ticket.GhosttySeat == nil || ticket.GhosttySeat.Holder == nil {
 			continue
 		}
 		if state, _ := InspectHolder(*ticket.GhosttySeat.Holder); state == LeaseStale {

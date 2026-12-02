@@ -307,16 +307,6 @@ func (b *TmuxBackend) hasRecoveryTarget(r ReconcileRequest, binding BindingRecor
 	return false
 }
 
-type seatRecoveryError struct {
-	handle, reason string
-	detail         error
-}
-
-func (e *seatRecoveryError) Error() string { return fmt.Sprintf("seat %s: %s", e.handle, e.reason) }
-func seatRefusal(handle, reason string, detail error) error {
-	return &seatRecoveryError{handle, reason, detail}
-}
-
 func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, binding BindingRecord, result *ReconcileResult) (bool, error) {
 	byHandle := make(map[string]string)
 	needsRecovery := make(map[string]seatRecoveryState)
@@ -461,23 +451,8 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 
 func recordSeatRefusal(result *ReconcileResult, err error) {
 	result.Backend, result.Outcome, result.AggregateCode, result.Reason = LauncherTMux, OutcomeActionRequired, 6, err.Error()
-	var refusal *seatRecoveryError
-	errors.As(err, &refusal)
-	for i := range result.Agents {
-		row := &result.Agents[i]
-		if row.ConversationDisposition == DispositionResumed && row.RecoveredPane == "" {
-			row.ConversationDisposition = DispositionNotAttempted
-		}
-		if refusal != nil && row.Handle == refusal.handle {
-			row.Code, row.Reason = 6, refusal.reason
-			if row.RecoveredPane == "" {
-				row.ConversationDisposition = DispositionActionRequired
-			}
-			if refusal.detail != nil {
-				row.DebugDetail = refusal.detail.Error()
-			}
-		}
-	}
+	refusal, _ := errors.AsType[*seatRecoveryError](err)
+	markSeatRefusalRows(result, refusal)
 }
 
 func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, panes map[string]string, binding BindingRecord, s retainedSeat, authority string) error {
