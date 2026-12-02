@@ -47,9 +47,10 @@ AMQ will not become team-aware. It will not read layer-specific files such as
 Existing keys remain compatible. New keys are additive, and consumers must
 ignore unknown fields.
 
-All v1 fields in the table above are always present. Optional or unconfigured values render as
-empty strings (`""`) for string fields and empty objects (`{}`) for object
-fields. `in_session` is always `true` or `false`.
+A v1 field is always present unless the table below says that it is omitted.
+Optional or unconfigured values of the always-present fields render as empty
+strings (`""`) for string fields and empty objects (`{}`) for object fields.
+`in_session` is always `true` or `false`.
 
 The v1 output includes:
 

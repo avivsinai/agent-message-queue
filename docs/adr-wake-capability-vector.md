@@ -88,12 +88,13 @@ or terminal supervision. These limitations are part of the public contract.
 - The co-op wait hook (`amq coop hook wait`) is a seat of an existing Claude
   Code session: activation `none`, delivery `submitted`, session
   `existing-exact`, no human required. It runs only where Claude Code keeps
-  an `asyncRewake` hook in the background: the `claude-desktop`
-  entrypoint at a pinned minimum version, or the `cli` entrypoint at its own
-  pinned minimum version when the seat has opted in. The entrypoint and
-  version are read from the session record of the process that runs the hook. Its evidence is the hook's own exit with the ring
-  code. That proves an attempt; Claude Code gives no acceptance receipt, and
-  the Stop guard reports the same mail once more at the next turn end.
+  an `asyncRewake` hook in the background: the `claude-desktop` entrypoint at
+  a pinned minimum version, or the `cli` entrypoint at its own pinned minimum
+  version when the seat has opted in. The entrypoint and version are read
+  from the session record of the process that runs the hook. Its evidence is
+  the hook's own exit with the ring code. That proves an attempt; Claude Code
+  gives no acceptance receipt, and the Stop guard reports the same mail once
+  more at the next turn end.
 
 GUI wake does not inherit TTY repair.
 
