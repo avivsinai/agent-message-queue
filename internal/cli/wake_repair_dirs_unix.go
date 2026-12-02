@@ -928,12 +928,6 @@ func updateWakePresenceInDir(
 		return fmt.Errorf("wake agent directory capability is missing")
 	}
 	return withWakeLifecycleGuardInDir(agentDir, wakeGuardWait, func(dirfd int) error {
-		if update == nil {
-			// A last-seen-only refresh routes through presence's own nil-change
-			// heartbeat decision. SetStatus/note notifier state keeps this
-			// retained-FD durable write. Lifecycle guard still outer-locks.
-			return presence.Touch(agentDir.path, me)
-		}
 		return withPresenceLockAt(dirfd, func() error {
 			return updateWakePresenceAt(dirfd, agentDir, me, update)
 		})
@@ -961,23 +955,31 @@ func updateWakePresenceAt(
 	case !exists:
 		value = presence.New(me, "active", "", time.Now())
 	default:
-		if err := json.Unmarshal(data, &value); err != nil {
+		err := presence.Decode(data, &value)
+		switch {
+		case err == nil:
+		case os.IsNotExist(err):
+			value = presence.New(me, "active", "", time.Now())
+		default:
 			return fmt.Errorf("parse wake presence: %w", err)
 		}
 	}
-	update(&value)
+	if update != nil {
+		update(&value)
+	}
 	value.LastSeen = time.Now().UTC().Format(time.RFC3339Nano)
 	encoded, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeWakeRepairMetadataAt(
+	return writeWakeHeartbeatAt(
 		dirfd,
 		agentDir,
 		"presence.json",
 		"wake presence",
 		append(encoded, '\n'),
 		maxWakeMetadataFileBytes,
+		update == nil,
 	)
 }
 

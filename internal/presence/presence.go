@@ -140,25 +140,34 @@ func UpdateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Pres
 	return p, WriteDeliveryRoot(root, p)
 }
 
+// Decode reads presence, mapping a cut JSON write to absence. Subpackages
+// that read presence through a different capability use the same rule.
+func Decode(data []byte, p *Presence) error {
+	err := json.Unmarshal(data, p)
+	if err == nil {
+		return nil
+	}
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		return os.ErrNotExist
+	}
+	return err
+}
+
 func updated(handle string, data []byte, readErr error, change func(*Presence)) (Presence, error) {
 	now := time.Now()
 	p := New(handle, "active", "", now)
 	switch {
 	case readErr == nil:
-		if err := json.Unmarshal(data, &p); err != nil {
-			var syntax *json.SyntaxError
-			if !errors.As(err, &syntax) {
-				return Presence{}, err
-			}
-			// An interrupted advisory write is indistinguishable from a lost
-			// heartbeat: the next writer resets its default presence state.
+		if err := Decode(data, &p); err == nil {
+			p.LastSeen = now.UTC().Format(time.RFC3339Nano)
+		} else if os.IsNotExist(err) {
+			// A cut advisory write is a lost heartbeat, not partially decoded
+			// status, note or wake state. The next writer resets defaults.
 			p = New(handle, "active", "", now)
-			if change != nil {
-				change(&p)
-			}
-			return p, nil
+		} else {
+			return Presence{}, err
 		}
-		p.LastSeen = now.UTC().Format(time.RFC3339Nano)
 	case !os.IsNotExist(readErr):
 		return Presence{}, readErr
 	}
@@ -214,12 +223,8 @@ func Read(root, handle string) (Presence, error) {
 		return Presence{}, err
 	}
 	var p Presence
-	if err := json.Unmarshal(data, &p); err != nil {
-		var syntax *json.SyntaxError
-		if errors.As(err, &syntax) {
-			return Presence{}, &os.PathError{Op: "read", Path: path, Err: os.ErrNotExist}
-		}
-		return Presence{}, err
+	if err := Decode(data, &p); err != nil {
+		return Presence{}, &os.PathError{Op: "read", Path: path, Err: err}
 	}
 	return p, nil
 }
