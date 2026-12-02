@@ -179,12 +179,15 @@ synchronously, bounded by the hook timeout. Codex skips a hook whose
 definition changed until you trust it again in `/hooks`, so after an upgrade
 that rewrites the entry, Codex asks for one review.
 
-The installed wrapper is a bash script. It selects cmux when
+The installed command in `sh` first requires a handle and either
+`CMUX_SURFACE_ID` or `AMQ_KEEPALIVE_TARGET`, or prints `{}` without starting
+the wrapper. The wrapper is a bash script. It selects cmux when
 `CMUX_SURFACE_ID` is present and otherwise selects Ghostty. With neither
-`CMUX_SURFACE_ID` nor `AMQ_KEEPALIVE_TARGET`, reattach discovers the Ghostty
-target. The wrapper prints `{}` and starts nothing else only when no exact
-target resolves. Discovery and reattach are bounded; failures are logged and
-do not prevent agent startup. Read `session-start.log` in the keepalive home for
+`CMUX_SURFACE_ID` nor `AMQ_KEEPALIVE_TARGET`, the wrapper leaves the target
+empty and reattach does not run. An exact target therefore requires
+`AMQ_KEEPALIVE_TARGET` on Ghostty. Discovery and reattach are bounded;
+failures are logged and do not prevent agent startup. Read the keepalive home's
+`session-start.log` for
 hook failures; past 1 MiB it moves to `session-start.log.1`.
 `AMQ_KEEPALIVE_LOG` changes the log path.
 
