@@ -464,17 +464,17 @@ func writeWakeRepairMetadataAt(
 	data []byte,
 	maxBytes int,
 ) error {
-	return writeWakeHeartbeatAt(dirfd, agentDir, name, label, data, maxBytes, false)
+	return installWakeMetadataAt(dirfd, agentDir, name, label, data, maxBytes, true)
 }
 
-func writeWakeHeartbeatAt(
+func installWakeMetadataAt(
 	dirfd int,
 	agentDir *wakeAgentDir,
 	name string,
 	label string,
 	data []byte,
 	maxBytes int,
-	unsynced bool,
+	durable bool,
 ) error {
 	if err := validateWakeRepairMetadataDestinationAt(dirfd, agentDir, name, label); err != nil {
 		return err
@@ -511,7 +511,7 @@ func writeWakeHeartbeatAt(
 	if n != len(data) {
 		return fmt.Errorf("write %s temp: %w", label, io.ErrShortWrite)
 	}
-	if !unsynced {
+	if durable {
 		if err := file.Sync(); err != nil {
 			return fmt.Errorf("sync %s temp: %w", label, err)
 		}
@@ -519,7 +519,7 @@ func writeWakeHeartbeatAt(
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close %s temp: %w", label, err)
 	}
-	if !unsynced {
+	if durable {
 		if err := syncWakeOwnerDirFD(dirfd); err != nil {
 			return fmt.Errorf("sync %s directory before install: %w", label, err)
 		}
@@ -531,7 +531,7 @@ func writeWakeHeartbeatAt(
 		return fmt.Errorf("install %s: %w", label, err)
 	}
 	tempPresent = false
-	if !unsynced {
+	if durable {
 		if err := syncWakeOwnerDirFD(dirfd); err != nil {
 			return fmt.Errorf("sync %s directory after install: %w", label, err)
 		}

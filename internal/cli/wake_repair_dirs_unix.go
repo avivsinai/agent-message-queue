@@ -972,14 +972,14 @@ func updateWakePresenceAt(
 	if err != nil {
 		return err
 	}
-	return writeWakeHeartbeatAt(
+	return installWakeMetadataAt(
 		dirfd,
 		agentDir,
 		"presence.json",
 		"wake presence",
 		append(encoded, '\n'),
 		maxWakeMetadataFileBytes,
-		update == nil,
+		update != nil,
 	)
 }
 
