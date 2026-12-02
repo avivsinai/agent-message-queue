@@ -56,7 +56,9 @@ schedule; AMQ starts no turn.
 3. **Free seat, ready work: dispatch.** Give the seat the highest-priority
    ready task with a brief (below). Do not start a new task to keep a seat
    busy when a started one waits for review: review first.
-4. **Late or silent seat: ask one time, then replace.** A follow-up notice
+4. **Late or silent seat: ask one time, then replace. Why a seat did not react
+   to a message is a different question: run `amq trace <id>` and
+   `amq doctor --ops` before you read logs.** A follow-up notice
    says a request is still open at its time; a `check` line says a seat or a
    card does not move. Neither proves that a process stopped. Look at the
    seat's own evidence (its worktree, its branch, its last message). For a
@@ -65,7 +67,9 @@ schedule; AMQ starts no turn.
    It works: leave it. It does not answer one direct question by the time you
    name: give the task to another seat, with a scope the first seat no longer
    edits, and say so in the task record.
-5. **A wait that landed: release it.** For each task that waits for
+5. **A wait that landed: release it. Settle a request when you accept its
+   result; an open request sends a restarted seat back to finished work.**
+   For each task that waits for
    something outside the queue (a review by a person, a deploy, another
    team), read that thing one time. Never report "it waits" from memory.
 6. **Report what changed, to the owner, in two lines.** Nothing changed:
@@ -128,7 +132,9 @@ note, not a floor problem.
   the area decides. Round two reviews only the fix diff and attacks what the
   fix changed; a third round never starts, you decide between shipping with a
   named known limit, a smaller scope, or a decision record or question by the
-  door rule.
+  door rule. In a fix round, name which earlier results still hold and run
+  again the checks that the fix could change. Never weaken a requirement to
+  make a fix pass.
 - When you will act against the owner's words, write the decision record
   first, then act.
 - Merge only what you reviewed, on green checks that ran on that head. Say
@@ -150,6 +156,10 @@ its (root, session, handle) triple everywhere the change looks one up?
 Is each fact attached to the exact message it came from, never widened
 to a thread, a question or a handle? A failure of either is a defect,
 not a style note.
+
+A report or a review cites the exact path and lines that it opened, at a named
+revision. Before you use a claim from a report, have a second reader open the
+cited lines; drop a claim whose citation does not resolve.
 
 A change in a risky area also needs a gate reviewer who did not build
 it. The lead names the risky areas for its project — delivery and
