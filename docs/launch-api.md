@@ -381,7 +381,8 @@ reusable part of a seat, kept in one JSON file:
 - A role that is not found, a name that fails the handle rule, and a file that
   fails the decode or whose `schema` is not `1` are refused. The reason names
   the role file, or the two paths searched. A resolved seat that fails the
-  seat checks names its role file too.
+  seat checks names its role file too. A role file that is a symbolic link
+  with no target is refused, not skipped for the next scope.
 - The plan printed at the trust question gives `role` and `role_file` beside
   each seat that names a role, and `role_file_resolved`, the file AMQ read,
   when a symbolic link in `role_file` leads elsewhere.

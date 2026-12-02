@@ -163,6 +163,9 @@ func TestProjectConfigSeatRoleRefusals(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		role string
+		// link makes the project role a link with no target beside a valid
+		// user role of the same name.
+		link bool
 		seat string
 		want func(projectRoles, userRoles string) []string
 	}{
@@ -203,6 +206,16 @@ func TestProjectConfigSeatRoleRefusals(t *testing.T) {
 			},
 		},
 		{
+			// PR #1813 review: a project role link with no target fell through
+			// to the user role of the same name.
+			name: "role link has no target",
+			link: true,
+			seat: `{"handle":"reviewer","role":"reviewer"}`,
+			want: func(projectRoles, _ string) []string {
+				return []string{"role file " + filepath.Join(projectRoles, "reviewer.json") + ": symbolic link has no target"}
+			},
+		},
+		{
 			// PR #1813 review: a role that fails the seat validator did not
 			// name the role file.
 			name: "role fails the seat validator",
@@ -225,6 +238,15 @@ func TestProjectConfigSeatRoleRefusals(t *testing.T) {
 			declaration, projectRoles, userRoles := roleTestProject(t)
 			if test.role != "" {
 				writeRole(t, projectRoles, "reviewer", test.role)
+			}
+			if test.link {
+				writeRole(t, userRoles, "reviewer", `{"schema":1,"command":["claude"]}`)
+				if err := os.MkdirAll(projectRoles, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(projectRoles, "missing.json"), filepath.Join(projectRoles, "reviewer.json")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			_, err := ParseProjectConfig(declaration, []byte(`{"schema":1,"agents":[`+test.seat+`]}`))
 			if err == nil {

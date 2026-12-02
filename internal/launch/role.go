@@ -110,10 +110,15 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 }
 
 // readRoleFile resolves every symbolic link in path and reads the file it
-// resolves to, so the content and the resolved path name the same file.
+// resolves to, so the content and the resolved path name the same file. Only a
+// path that is absent reports os.ErrNotExist and lets the search go on; a link
+// that is present with no target is a broken role file and an error.
 func readRoleFile(path string) ([]byte, string, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if _, lstatErr := os.Lstat(path); lstatErr == nil {
+			return nil, "", fmt.Errorf("role file %s: symbolic link has no target", path)
+		}
 		return nil, "", err
 	}
 	if err == nil {
