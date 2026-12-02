@@ -687,7 +687,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 		if state, _ := InspectHolder(*t.RexSeat.Holder); state != LeaseStale {
 			return refuse("recorded exec is not proven stale", nil)
 		}
-		if t.Provider != ClaudeProvider && t.Provider != PiProvider {
+		if !ResumeProven(t.Provider) {
 			return refuse("runtime conversation evidence unavailable for "+t.Provider, nil)
 		}
 		if r.CheckSeatRuntime == nil {
@@ -1048,4 +1048,39 @@ func verifyRexDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error {
 		return errors.New("original Rex binding changed before dispatch")
 	}
 	return nil
+}
+
+func (*rexSeatIntent) unfinished(record LaunchJournal, root *fsq.DeliveryRoot) (string, string) {
+	return "rex_seat_recovery_unfinished", record.rexRecoveryRemedy(root)
+}
+
+func (*rexSeatIntent) settle(request ReconcileRequest, record LaunchJournal, result ReconcileResult) ReconcileResult {
+	return settleRexIntent(request, record, result)
+}
+
+func (r *rexExecution) validate(ticket ExecutionTicket) error {
+	named := r.Block != ""
+	if ticket.Backend != LauncherRex || ticket.GhosttySeat != nil || ticket.TmuxPane != nil || !validUUID(r.Layout) ||
+		named != (r.Window != "") || named != (r.Instance != "") ||
+		named && (!validUUID(r.Block) || !validUUID(r.Window) || !validUUID(r.Instance)) ||
+		(r.Holder != nil && (r.Holder.PID <= 0 || r.Holder.BootID == "" || r.Holder.ProcessStart == "")) {
+		return errors.New("invalid Rex seat execution identity")
+	}
+	return nil
+}
+
+func (r *rexExecution) authorize(template *ExecutionTicket, incoming ExecutionTicket) {
+	// Only a replacement ticket names the pane before its wrapper runs.
+	kept := rexExecution{Layout: r.Layout}
+	if incoming.RexSeat != nil && incoming.RexSeat.Block != "" {
+		kept.Window, kept.Block, kept.Instance = r.Window, r.Block, r.Instance
+	}
+	template.RexSeat = &kept
+}
+
+func (r *rexExecution) setHolder(holder *HolderIdentity) { r.Holder = holder }
+func (r *rexExecution) execHolder() *HolderIdentity      { return r.Holder }
+
+func (*rexExecution) prepare(root *fsq.DeliveryRoot, lease *Lease, ticket *ExecutionTicket) error {
+	return bindRexSeat(root, lease, ticket)
 }

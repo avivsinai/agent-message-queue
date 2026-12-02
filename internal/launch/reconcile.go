@@ -213,11 +213,8 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		}
 	}
 	if hasJournal {
-		if journal.GhosttySeat != nil {
-			return settleGhosttyIntent(request, journal, result), nil
-		}
-		if journal.RexSeat != nil {
-			return settleRexIntent(request, journal, result), nil
+		if intent := journal.seatIntent(); intent != nil {
+			return intent.settle(request, journal, result), nil
 		}
 		if err := journal.ValidateRequest(request); err != nil {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
@@ -997,11 +994,8 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 	if err != nil {
 		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: %w", agent.plan.Handle, err)
 	}
-	if request.Config.RecoverExitedSeats && ticket.Backend == LauncherGhostty {
-		ticket.GhosttySeat = &ghosttyExecution{Layout: ticket.LaunchNonce}
-	}
-	if request.Config.RecoverExitedSeats && ticket.Backend == LauncherRex {
-		ticket.RexSeat = &rexExecution{Layout: ticket.LaunchNonce}
+	if request.Config.RecoverExitedSeats {
+		seedSeatExecution(&ticket)
 	}
 	ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
 	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {

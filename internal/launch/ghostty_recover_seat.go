@@ -715,3 +715,34 @@ func (b *GhosttyBackend) recoverBoundSeats(in seatRecovery) bool {
 	}
 	return false
 }
+
+func (*ghosttySeatIntent) unfinished(record LaunchJournal, _ *fsq.DeliveryRoot) (string, string) {
+	return "ghostty_seat_recovery_unfinished", record.ghosttyRecoveryRemedy()
+}
+
+func (*ghosttySeatIntent) settle(request ReconcileRequest, record LaunchJournal, result ReconcileResult) ReconcileResult {
+	return settleGhosttyIntent(request, record, result)
+}
+
+func (g *ghosttyExecution) validate(ticket ExecutionTicket) error {
+	if ticket.Backend != LauncherGhostty || !validUUID(g.Layout) ||
+		(g.Terminal != "" && !validUUID(g.Terminal)) ||
+		(g.Holder != nil && (g.Holder.PID <= 0 || g.Holder.BootID == "" || g.Holder.ProcessStart == "")) {
+		return errors.New("invalid Ghostty seat execution identity")
+	}
+	return nil
+}
+
+func (g *ghosttyExecution) authorize(template *ExecutionTicket, _ ExecutionTicket) {
+	template.GhosttySeat = &ghosttyExecution{Layout: g.Layout, Terminal: g.Terminal}
+}
+
+func (g *ghosttyExecution) setHolder(holder *HolderIdentity) { g.Holder = holder }
+func (g *ghosttyExecution) execHolder() *HolderIdentity      { return g.Holder }
+
+func (g *ghosttyExecution) prepare(root *fsq.DeliveryRoot, _ *Lease, ticket *ExecutionTicket) error {
+	if g.Terminal == "" {
+		return nil
+	}
+	return verifyGhosttyDispatch(root, *ticket)
+}

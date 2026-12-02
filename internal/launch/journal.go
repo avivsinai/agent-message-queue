@@ -229,14 +229,12 @@ func (record LaunchJournal) Validate() error {
 			}
 		}
 	}
-	if record.GhosttySeat != nil && record.RexSeat != nil {
+	intents := record.seatIntents()
+	if len(intents) > 1 {
 		return fmt.Errorf("launch journal holds two seat recoveries")
 	}
-	if record.GhosttySeat != nil {
-		return record.GhosttySeat.validate(record)
-	}
-	if record.RexSeat != nil {
-		return record.RexSeat.validate(record)
+	if len(intents) == 1 {
+		return intents[0].validate(record)
 	}
 	if record.Phase == JournalIntent {
 		if record.Binding != nil {
