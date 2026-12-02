@@ -277,9 +277,11 @@ func messageTime(m Message) (time.Time, bool) {
 
 // request derives one request's observations, evidence digest and current
 // opinions.
-func (x requestIndex) request(key string, memo *RequestMemo, now time.Time) Request {
-	m := x.s.Messages[key]
-	r := Request{Message: m, Summary: Sentence(m.Body), Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
+func (x requestIndex) request(key string, now time.Time) Request {
+	m := x.s.messageEnvelope(key)
+	summary := x.s.messageSummary(key)
+	m.Derived = nil
+	r := Request{Message: m, Summary: summary, Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
 	r.ReplyBy = replyTime(m)
 	created, dated := messageTime(m)
 	if dated && !created.After(now) {
@@ -315,7 +317,6 @@ func (x requestIndex) request(key string, memo *RequestMemo, now time.Time) Requ
 		r.NoDirectReply = r.NoDirectReply || rec.unreplied()
 		r.Recipients = append(r.Recipients, rec)
 	}
-	r.EvidenceDigest = memo.digest(x.s.Generation, key, func() string { return x.digest(r) })
 	return r
 }
 
@@ -472,16 +473,19 @@ func (s Snapshot) RequestView(now time.Time) RequestView {
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
 	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
-	return s.requestViewWithMemo(now, open, memo)
+	return s.requestViewWithMemo(now, open, memo, true)
 }
 
-func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo) RequestView {
+func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool) RequestView {
 	x := s.requestIndexFor(memo)
 	x.threads = map[string]*requestThread{}
 	x.encoded = map[string][]byte{}
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
+		if digests {
+			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
+		}
 		r.Open = open[key]
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
