@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -122,6 +123,7 @@ type follower struct {
 	candidates map[string]followCandidates
 	roots      map[string]*fsq.DeliveryRoot
 	headers    map[string][]format.Header
+	targetTime *time.Time
 }
 
 type followCandidates struct {
@@ -313,6 +315,9 @@ func (f *follower) locateCopy(root, handle, id string) (followRecipient, error) 
 }
 
 func (f *follower) followReply(msg followedMessage, hit followRecipient) *followReply {
+	if stamp, ok := format.IDTime(msg.ID); ok {
+		f.targetTime = &stamp
+	}
 	out := &followReply{Status: "unknown", Replies: []followReplyMessage{}}
 	dest, code, err := f.replyDestination(msg, hit)
 	if err != nil {
@@ -408,6 +413,11 @@ func (f *follower) mailboxHeaders(root, dir string) ([]format.Header, error) {
 		name := entry.Name()
 		if entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 			continue
+		}
+		if f.targetTime != nil {
+			if stamp, ok := format.IDTime(name); ok && stamp.Before(*f.targetTime) {
+				continue
+			}
 		}
 		if h, err := format.ReadHeaderFileRoot(r, filepath.Join(dir, name)); err == nil {
 			headers = append(headers, h)

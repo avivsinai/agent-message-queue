@@ -11,6 +11,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func alreadyReadFilename(name string, byID map[string]int) bool {
+	if _, ok := byID[strings.TrimSuffix(name, ".md")]; ok {
+		return true
+	}
+	return false
+}
+
 // Entry is a thread message entry.
 type Entry struct {
 	ID           string         `json:"id"`
@@ -112,6 +119,7 @@ func (e Entry) GetRawTime() time.Time {
 func Collect(root, threadID string, agents []string, includeBody bool, onError func(path string, err error) error) ([]Entry, error) {
 	entries := []Entry{}
 	seen := make(map[string]struct{})
+	seenFiles := make(map[string]int)
 	for _, agent := range agents {
 		dirs := []string{
 			fsq.AgentInboxNew(root, agent),
@@ -134,6 +142,9 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 				if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 					continue
 				}
+				if alreadyReadFilename(name, seenFiles) {
+					continue
+				}
 				path := filepath.Join(dir, name)
 				header, err := format.ReadHeaderFile(path)
 				if err != nil {
@@ -145,6 +156,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					}
 					continue
 				}
+				seenFiles[strings.TrimSuffix(name, ".md")] = 0
 				if header.Thread != threadID {
 					continue
 				}
@@ -219,7 +231,8 @@ func CollectAll(roots []ScanRoot, cutoff time.Time, onError func(path string, er
 					occurrence := Occurrence{Session: scanRoot.Session, Agent: agent, Dir: leaf, Path: path}
 					// Every copy of a message is named <id>.md, so a copy of an
 					// id already read is recorded without opening it again.
-					if idx, ok := byID[strings.TrimSuffix(name, ".md")]; ok {
+					if alreadyReadFilename(name, byID) {
+						idx := byID[strings.TrimSuffix(name, ".md")]
 						result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
 						continue
 					}
