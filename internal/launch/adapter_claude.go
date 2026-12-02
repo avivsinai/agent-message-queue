@@ -101,17 +101,36 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
-	argv = append(argv, "--resume", request.Conversation.ID)
+	selector := "--resume"
+	if !adapter.claudeSaved(request.Conversation.ID) {
+		// --resume rejects an ID with no first-turn transcript. Start
+		// that same ID, without the generated label of a fresh launch.
+		selector = "--session-id"
+	}
+	argv = append(argv, selector, request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 	}
+	if selector == "--session-id" {
+		if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+			return AgentPlan{}, err
+		}
+	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err
 	}
 	return plan, nil
+}
+
+// Resume plans generate no names, including the --session-id recovery shape.
+// claudeSaved treats an unavailable store classification as unknown, so
+// resume remains the conservative legacy plan shape.
+func (adapter *ClaudeAdapter) claudeSaved(id string) bool {
+	probe, ok := adapter.probe.(claudeTranscriptProbe)
+	return !ok || probe.claudeSaved(id)
 }
 
 func (adapter *ClaudeAdapter) CaptureIdentity(CaptureRequest) CaptureResult {

@@ -286,7 +286,9 @@ per-seat JSON result.
 
 With `"recover_exited_seats": true`, an explicit `amq launch` can resume a
 saved Pi or Claude Code conversation in a new split of its original Ghostty
-window. AMQ uses the last surviving bound terminal as the split parent. The
+window. A Claude seat that never saved a conversation starts again under its
+recorded ID instead of asking Claude to resume that unsaved ID.
+AMQ uses the last surviving bound terminal as the split parent. The
 window and surviving terminals keep their identities. The replacement can
 occupy a different position from the exited seat.
 

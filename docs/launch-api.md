@@ -149,7 +149,9 @@ The initial-input carrier is typed. Claude, Codex, and Grok advertise
 - Invalid text returns the validation code `initial_input_control` or
   `initial_input_leading_dash` before Prepare inspects the target.
 - The content changes the plan and subject digests, not the trust digest.
-- It is a one-time bootstrap carrier: a resume plan never appends it again.
+- It is a one-time bootstrap carrier: a resume plan never appends it again,
+  except when a Claude identity was confirmed never to have received its first
+  turn and restarts by `--session-id` under the same recorded ID.
   Bootstrap text belongs here, not in a reconstructed provider command.
 - The normalized execution and wake policy enters both the plan and trust
   digests. A non-default execution, wake, or injector policy therefore needs
@@ -290,6 +292,14 @@ Each provider owns its conversation identity:
 
 - Claude Code and Grok Build mint a session ID per launch and handle. A retry
   uses the same ID.
+- A Claude resume finds a saved conversation by its exact ID in the harness's
+  transcript store: `<config dir>/projects/*/<id>.jsonl` must be a regular file,
+  using the same config-dir resolver as seat-runtime proof. If the readable store
+  has no saved transcript, the plan starts with fresh-command shape under the
+  recorded ID, not a new ID, and generates no session label. If the store is absent or unreadable, it uses
+  `--resume`. If a Claude release names transcripts differently, a saved
+  conversation is started with `--session-id`, and Claude refuses it with
+  "already in use".
 - pi mints a session ID per seat, a UUID derived from the launch nonce and
   the handle, passed as `--session-id <id>`, and resumes with `--session-id <id>` in the same cwd. pi treats that flag as
   an exact session ID: it reopens the session when it exists and creates it
