@@ -51,4 +51,14 @@ if ! grep -q "Running pre-push checks" "$HOOK"; then
   exit 1
 fi
 
-echo "install-hooks keeps a foreign pre-push hook"
+# Replace the real old generated hook, not merely a file labelled 'foreign'.
+# It ceases to match hook_body exactly once deletion support is installed.
+git -C "$ROOT" show HEAD:scripts/install-hooks.sh |
+  sed -n "/cat << 'EOF'/,/^EOF$/p" | sed '1d;$d' > "$HOOK"
+(cd "$WORK/linked" && sh "$ROOT/scripts/install-hooks.sh" >/dev/null)
+if ! grep -q 'deletion-only push: no build checks required' "$HOOK"; then
+  echo "FAIL: existing old generated hook was not upgraded"
+  exit 1
+fi
+
+echo "install-hooks keeps a foreign pre-push hook and upgrades its old hook"
