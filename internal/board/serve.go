@@ -70,6 +70,7 @@ type Live struct {
 	lastForce time.Time
 	model     Model
 	modelJSON []byte
+	modelSeq  uint64
 	paneJSON  []byte
 	page      []byte
 	key       buildKey
@@ -200,14 +201,9 @@ func (l *Live) run(ctx context.Context, force bool) {
 		// The view is ending; a model of cancelled reads is not kept.
 		return
 	}
-	// Stale reflects it on the live view's own clock.
+	// Stale reflects it on the live view's own clock. A page asks only for
+	// this bounded model and pane; the full JSON is encoded by its own route.
 	MarkStale(&m)
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		l.Logf("refresh: model not encoded: %v", err)
-		return
-	}
-	data = append(data, '\n')
 	paneData, err := PaneJSON(m)
 	if err != nil {
 		l.Logf("refresh: pane not encoded: %v", err)
@@ -219,7 +215,8 @@ func (l *Live) run(ctx context.Context, force bool) {
 		return
 	}
 	l.mu.Lock()
-	l.model, l.modelJSON, l.paneJSON, l.page = m, data, paneData, page.Bytes()
+	l.model, l.modelJSON, l.paneJSON, l.page = m, nil, paneData, page.Bytes()
+	l.modelSeq++
 	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), config: cfg.Board}
 	l.haveKey = true
 	l.mu.Unlock()
@@ -349,8 +346,23 @@ func (l *Live) Handler(token, host string) http.Handler {
 			_, _ = w.Write(data)
 		case "model.json":
 			l.mu.Lock()
-			data := l.modelJSON
+			data, model, seq := l.modelJSON, l.model, l.modelSeq
 			l.mu.Unlock()
+			if data == nil {
+				encoded, err := json.MarshalIndent(model, "", "  ")
+				if err != nil {
+					http.Error(w, "model not encoded", http.StatusInternalServerError)
+					return
+				}
+				data = append(encoded, '\n')
+				// Encoding does not block pages or panes. Retain only bytes of
+				// the current generation; concurrent encodes are harmless.
+				l.mu.Lock()
+				if l.modelSeq == seq {
+					l.modelJSON = data
+				}
+				l.mu.Unlock()
+			}
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 			h.Set("Content-Type", "application/json")
 			_, _ = w.Write(data)

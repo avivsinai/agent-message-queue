@@ -16,6 +16,8 @@ type serveSnapshot struct {
 	store *board.Store
 	now   func() time.Time
 
+	probe board.GenerationMemo
+
 	mu         sync.Mutex
 	generation uint64
 	bucket     int64
@@ -45,7 +47,7 @@ func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, 
 // ready probes the publication even when a read occurs in the cached bucket.
 // A failed probe cannot establish that retained bytes are current.
 func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation uint64, bucket int64) bool {
-	current, err := c.store.PublishedGeneration(ctx)
+	current, err := c.store.PublishedGeneration(ctx, &c.probe)
 	if err != nil {
 		return false
 	}
@@ -61,7 +63,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	bucket := at.Unix() / int64(board.ServeEvery/time.Second)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	generation, probeErr := c.store.PublishedGeneration(ctx)
+	generation, probeErr := c.store.PublishedGeneration(ctx, &c.probe)
 	fresh := c.store.Freshness()
 	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg && fresh == c.fresh {
 		return c.model

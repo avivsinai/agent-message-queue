@@ -29,7 +29,7 @@ func TestPublishedGenerationRejectsProjectReplacement(t *testing.T) {
 	if err := store.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishedGeneration(context.Background()); !errors.Is(err, ErrProjectChanged) {
+	if _, err := store.PublishedGeneration(context.Background(), nil); !errors.Is(err, ErrProjectChanged) {
 		t.Fatalf("project replacement probe = %v, want ErrProjectChanged", err)
 	}
 }
@@ -60,7 +60,32 @@ func TestPublishedGenerationRejectsChangedHost(t *testing.T) {
 	if err := os.WriteFile(path, append(replace, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishedGeneration(context.Background()); err == nil || errors.Is(err, ErrProjectChanged) {
+	if _, err := store.PublishedGeneration(context.Background(), nil); err == nil || errors.Is(err, ErrProjectChanged) {
 		t.Fatalf("host replacement probe = %v, want invalid board identity", err)
+	}
+}
+
+// The publication memo advances with the next commit; the serving hot path
+// does not retain an obsolete generation.
+func TestGenerationMemoAdvancesAfterCommit(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	ctx := context.Background()
+	memo := new(GenerationMemo)
+	first, err := store.CommitState(ctx, Acquisition{ProjectID: projectID, Input: acquisitionTestInput(t.TempDir(), time.Now())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.PublishedGeneration(ctx, memo); err != nil || got != first.Generation {
+		t.Fatalf("first probe got generation %d, %v, want %d", got, err, first.Generation)
+	}
+	second, err := store.CommitState(ctx, Acquisition{ProjectID: projectID, Input: acquisitionTestInput(t.TempDir(), time.Now().Add(5*time.Minute))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Generation <= first.Generation {
+		t.Fatalf("test commits did not advance: %d then %d", first.Generation, second.Generation)
+	}
+	if got, err := store.PublishedGeneration(ctx, memo); err != nil || got != second.Generation {
+		t.Fatalf("memo after commit got generation %d, %v, want %d", got, err, second.Generation)
 	}
 }
