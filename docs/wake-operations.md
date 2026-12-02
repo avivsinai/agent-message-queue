@@ -118,6 +118,18 @@ instead of written again; one timestamped line reports the count before the
 next different notice. The keepalive launcher's detached variant is in
 [the keepalive reference](amq-keepalive.md#detached-wake-diagnostics).
 
+A notice for a person (the terminal title, the OSC 9 or OSC 777 notice, and a
+desktop notice) is addressed as `AMQ: <handle>@<project>[:<session>]`; the
+terminal title reads `AMQ attention: <handle>@<project>[:<session>]`. The
+project is the project name that a sent message carries: the project file's
+`project`, else the name of the project file's directory, else the name of
+the directory that holds the base root. The notice says who sent the mail
+and its subject, not the agent's drain instruction. Message priority alone
+marks it urgent (`Urgent mail from`, `N urgent messages`, or `N messages, K
+urgent` when only some are urgent), whether or not the harness is
+interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
+only the harness input, not the person's notice.
+
 ## Passive mail
 
 Send or reply with `--notify passive` for mail the recipient can read on
@@ -263,15 +275,6 @@ Attended is off by default. Turn it on for one seat with
 its input: no doorbell text, no Enter, no interrupt key — whatever else is
 true. The one exception is the owner's own command from the chat app: it is
 the owner's input, typed on the owner's order.
-
-A notice for a person is addressed as `AMQ: <handle>@<project>[:<session>]`.
-The project comes from the project file at wake start; without that setting,
-it names the base root's parent. The notice contains the sender and subject,
-not the agent's drain instruction. Message priority alone marks it urgent
-(`Urgent mail from`, `N urgent messages`, or `N messages, K urgent` when only
-some are urgent), whether or not the harness is interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
-only the harness input, not the person's notice; harness input and
-non-terminal log text stay unchanged.
 
 The person sees the mail as a notice (terminal title, bell, desktop notice),
 once per unread cohort, and one more notice when more mail arrives —
