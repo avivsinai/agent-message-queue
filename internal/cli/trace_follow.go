@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -122,12 +121,7 @@ type follower struct {
 	walker     route.Walker
 	candidates map[string]followCandidates
 	roots      map[string]*fsq.DeliveryRoot
-	headers    map[string]followMailboxHeaders
-}
-
-type followMailboxHeaders struct {
-	minTime *time.Time
-	headers []format.Header
+	headers    map[string][]format.Header
 }
 
 type followCandidates struct {
@@ -141,7 +135,7 @@ func newFollower() *follower {
 		walker:     routeWalker(),
 		candidates: map[string]followCandidates{},
 		roots:      map[string]*fsq.DeliveryRoot{},
-		headers:    map[string]followMailboxHeaders{},
+		headers:    map[string][]format.Header{},
 	}
 }
 
@@ -379,12 +373,8 @@ func (f *follower) replyDestination(msg followedMessage, hit followRecipient) (*
 // answers only for its own sender.
 func (f *follower) repliesIn(id, from, root string, dirs ...string) ([]format.Header, error) {
 	var found []format.Header
-	var minTime *time.Time
-	if stamp, ok := format.IDTime(id); ok {
-		minTime = &stamp
-	}
 	for _, dir := range dirs {
-		headers, err := f.mailboxHeaders(root, dir, minTime)
+		headers, err := f.mailboxHeaders(root, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -400,10 +390,10 @@ func (f *follower) repliesIn(id, from, root string, dirs ...string) ([]format.He
 // mailboxHeaders reads the parsable headers in one root-relative mailbox
 // directory once. A missing directory holds none; a file that does not parse
 // is no reply.
-func (f *follower) mailboxHeaders(root, dir string, minTime *time.Time) ([]format.Header, error) {
+func (f *follower) mailboxHeaders(root, dir string) ([]format.Header, error) {
 	key := root + "\x00" + dir
-	if cached, ok := f.headers[key]; ok && (cached.minTime == nil || (minTime != nil && !minTime.Before(*cached.minTime))) {
-		return cached.headers, nil
+	if headers, ok := f.headers[key]; ok {
+		return headers, nil
 	}
 	r, err := f.open(root)
 	if err != nil {
@@ -419,16 +409,11 @@ func (f *follower) mailboxHeaders(root, dir string, minTime *time.Time) ([]forma
 		if entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 			continue
 		}
-		if minTime != nil {
-			if stamp, ok := format.IDTime(name); ok && stamp.Before(*minTime) {
-				continue
-			}
-		}
 		if h, err := format.ReadHeaderFileRoot(r, filepath.Join(dir, name)); err == nil {
 			headers = append(headers, h)
 		}
 	}
-	f.headers[key] = followMailboxHeaders{minTime: minTime, headers: headers}
+	f.headers[key] = headers
 	return headers, nil
 }
 

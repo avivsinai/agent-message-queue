@@ -156,6 +156,9 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					}
 					continue
 				}
+				if alreadyReadFilename(header.ID+".md", seenFiles) {
+					continue
+				}
 				seenFiles[header.ID] = 0
 				if header.Thread != threadID {
 					continue

@@ -406,3 +406,37 @@ func TestCollectNamedEntryRecordsDuplicateContextKey(t *testing.T) {
 		t.Fatalf("context_error = %q, want empty: the repeat is outside context", entries2[0].ContextError)
 	}
 }
+
+func TestCollectCustomCopiesWithDistinctIDs(t *testing.T) {
+	// Gate finding on a3616230: the colliding filename stem was not the ID.
+	root := t.TempDir()
+	for _, agent := range []string{"alice", "bob"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, agent := range []string{"alice", "bob"} {
+		id := "custom-message-one"
+		if i == 1 {
+			id = "custom-message-two"
+		}
+		data, err := (format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{agent},
+			Thread: "task/custom", Created: "2026-01-01T10:00:00Z",
+		}}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentInboxCur(root, agent), "same-name.md")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := Collect(root, "task/custom", []string{"alice", "bob"}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].ID != "custom-message-one" || entries[1].ID != "custom-message-two" {
+		t.Fatalf("custom IDs collided: %+v", entries)
+	}
+}
