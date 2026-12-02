@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.205.0](https://github.com/avivsinai/agent-message-queue/compare/v0.204.0...v0.205.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **launch:** restart an unsaved Claude conversation with its recorded ID ([06057db](https://github.com/avivsinai/agent-message-queue/commit/06057db66b44ec21f915dba29c31af98bb800660))
+
 ## [0.204.0](https://github.com/avivsinai/agent-message-queue/compare/v0.203.0...v0.204.0) (2026-12-02)
 
 
