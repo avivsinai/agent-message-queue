@@ -90,8 +90,7 @@ if ! env MAKE_ENV_REPORT="$WORK/normal-env" MAKE_CALL_REPORT="$CALL_REPORT" PATH
   exit 1
 fi
 
-# Regression from 2026-12-02: this pushed only a ref deletion but waited for
-# the full make check, prompting an ops seat to bypass the hook.
+# A push that only deletes refs runs no checks.
 rm -f "$CALL_REPORT"
 env MAKE_ENV_REPORT="$WORK/delete-env" MAKE_CALL_REPORT="$CALL_REPORT" PATH="$path" \
   git -C "$REPO" push -q origin :refs/heads/merged > "$delete_out" 2>&1 || {
