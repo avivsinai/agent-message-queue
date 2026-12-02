@@ -56,9 +56,7 @@ schedule; AMQ starts no turn.
 3. **Free seat, ready work: dispatch.** Give the seat the highest-priority
    ready task with a brief (below). Do not start a new task to keep a seat
    busy when a started one waits for review: review first.
-4. **Late or silent seat: ask one time, then replace. Why a seat did not react
-   to a message is a different question: run `amq trace <id>` and
-   `amq doctor --ops` before you read logs.** A follow-up notice
+4. **Late or silent seat: ask one time, then replace.** A follow-up notice
    says a request is still open at its time; a `check` line says a seat or a
    card does not move. Neither proves that a process stopped. Look at the
    seat's own evidence (its worktree, its branch, its last message). For a
@@ -66,10 +64,10 @@ schedule; AMQ starts no turn.
    open: that seat waits for the owner. Tell the owner; do not replace the seat.
    It works: leave it. It does not answer one direct question by the time you
    name: give the task to another seat, with a scope the first seat no longer
-   edits, and say so in the task record.
-5. **A wait that landed: release it. Settle a request when you accept its
-   result; an open request sends a restarted seat back to finished work.**
-   For each task that waits for
+   edits, and say so in the task record. To answer "why did a seat not react
+   to a message", run `amq trace <id>` and `amq doctor --ops` before you read
+   logs.
+5. **A wait that landed: release it.** For each task that waits for
    something outside the queue (a review by a person, a deploy, another
    team), read that thing one time. Never report "it waits" from memory.
 6. **Report what changed, to the owner, in two lines.** Nothing changed:
@@ -139,6 +137,8 @@ note, not a floor problem.
   first, then act.
 - Merge only what you reviewed, on green checks that ran on that head. Say
   "GO" for one named change; a general "go" from anyone is not a merge order.
+- Settle a request when you accept its result; an open request sends a
+  restarted seat back to finished work.
 - Done is the user's path working, not a passed test. Close the task record
   yourself, with what was seen: that line is the proof the owner reads.
 

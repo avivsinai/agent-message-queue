@@ -133,7 +133,7 @@ The drain prints the closing command for each request as `Close with:`.
 Replace `<file>` with the path to the result body. A hand-back closes its
 request: reply to the request id with the closing label for a todo
 (`--labels done`), or with the expected kind for a question or review request.
-A status reply leaves the request open.
+A status reply without the closing label leaves a todo open.
 The last `--refs` entry is the direct reply target; a list of refs is lineage,
 not a batch-close operation. Close independent requests separately.
 The requester can use a `decision` reply labelled `settled-through` to close its
