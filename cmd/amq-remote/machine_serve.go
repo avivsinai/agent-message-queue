@@ -151,6 +151,7 @@ type machineSet struct {
 	said      map[string]string // what each report key last said
 	written   string            // the status last written, without its time
 	writtenAt time.Time
+	creds     *machinecred.Memo // only the serialized reconcile/keep path uses this
 }
 
 func newMachineSet(ctx context.Context, stderr io.Writer) *machineSet {
@@ -159,7 +160,7 @@ func newMachineSet(ctx context.Context, stderr io.Writer) *machineSet {
 		say(stderr, "machine agent: no AMQ home: %v", err)
 		home = ""
 	}
-	return &machineSet{home: home, ctx: ctx, stderr: stderr, selfDone: make(chan selfAnswer, 1), said: map[string]string{}}
+	return &machineSet{home: home, ctx: ctx, stderr: stderr, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home, nil)}
 }
 
 // tick reconciles the machine agent with the enrolled credential and the
@@ -189,7 +190,7 @@ func (ms *machineSet) close() {
 // not be listed; everything then stays as it is.
 func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []string, ok bool) {
 	ms.takeSelf()
-	agents, err := machinecred.Agents(ms.home)
+	agents, err := ms.creds.Agents()
 	if err != nil {
 		ms.sayOnce("agents", fmt.Sprintf("machine agent: the enrolled credentials do not list, so it stays as it is: %v", err))
 		return st, nil, false
@@ -212,7 +213,7 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 			len(agents), filepath.Join(ms.home, "remote", "machine"))), agents, true
 	}
 	agent := agents[0]
-	cred, err := machinecred.Load(ms.home, agent)
+	cred, err := ms.creds.Load(agent)
 	if err != nil {
 		ms.drop()
 		return st.refused(codeNoAuthority, noAuthorityLine(agent, err)), agents, true
@@ -276,7 +277,7 @@ func (ms *machineSet) keep(agents []string, now time.Time) (st machineStatus, ok
 	if !slices.Contains(agents, agent) {
 		return st, false
 	}
-	cred, err := machinecred.Load(ms.home, agent)
+	cred, err := ms.creds.Load(agent)
 	if err != nil {
 		return st, false
 	}

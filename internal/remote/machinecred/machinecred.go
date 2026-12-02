@@ -414,6 +414,12 @@ func Enroll(home string, grant []byte) (Credential, error) {
 // Load reads the agent's key and grant and checks the grant's shape and
 // signature. It does not check the time.
 func Load(home, agent string) (Credential, error) {
+	return load(home, agent, checkTag)
+}
+
+type grantVerifier func(agent, owner, conditions, sig string) (bodykey.AuthTag, error)
+
+func load(home, agent string, verify grantVerifier) (Credential, error) {
 	k, dir, err := loadKey(home, agent)
 	if err != nil {
 		return Credential{}, err
@@ -437,7 +443,7 @@ func Load(home, agent string) (Credential, error) {
 	if err := decodeStrict(raw, &g); err != nil {
 		return Credential{}, fmt.Errorf("%s: %w", path, err)
 	}
-	tag, err := checkTag(agent, g.OwnerPubKey, g.Conditions, g.Sig)
+	tag, err := verify(agent, g.OwnerPubKey, g.Conditions, g.Sig)
 	if err != nil {
 		return Credential{}, fmt.Errorf("%s: %w", path, err)
 	}
