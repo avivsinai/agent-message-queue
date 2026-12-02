@@ -151,6 +151,7 @@ func runDoctor(args []string) error {
 
 	// Check 2: .amqrc
 	amqrcCheck, root, amqrcSource := checkAmqrc()
+	ambientRoot := root
 	if rootExplicit {
 		root = resolveRoot(*rootFlag)
 		amqrcCheck = doctorCheck{
@@ -220,7 +221,7 @@ func runDoctor(args []string) error {
 
 	// Check 7-10: Claude Code, Codex, Grok Build, and (when installed) agy skills
 	result.Checks = append(result.Checks, skillChecks()...)
-	result.Checks = append(result.Checks, doctorCoopHooksChecks(root, rootExplicit)...)
+	result.Checks = append(result.Checks, doctorCoopHooksChecks(root, ambientRoot)...)
 
 	// Hook config health: flag AMQ-owned SessionStart hooks whose script is gone.
 	result.Checks = append(result.Checks, checkHookConfigs())

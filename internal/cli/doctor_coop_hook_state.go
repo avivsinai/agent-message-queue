@@ -11,142 +11,104 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
 func coopHookVerb(command string) string {
-	const start = " --no-update-check coop hook "
-	before, after, found := strings.Cut(command, start)
-	if !found || before == "" {
+	_, after, found := strings.Cut(command, " --no-update-check coop hook ")
+	fields := strings.Fields(after)
+	if !found || len(fields) == 0 {
 		return ""
 	}
-	if len(after) == 0 {
-		return ""
-	}
-	return strings.Fields(after)[0]
+	return strings.TrimSuffix(fields[0], ";")
 }
 
-// coopHookState compares commands with the exact Spec that the installer
-// supplies to Replace. No group selection or ownership rule is copied here.
-func coopHookState(path string, want []hookfile.CommandHook) (missing, differs []string, owned int, err error) {
-	for _, expected := range want {
+// Each expected command uses the same ownership rule as the installer.
+func coopHookState(path string, want []hookfile.CommandHook) (problems []string, owned int, err error) {
+	for i, expected := range want {
+		// The command reader examines event groups. Check also rejects trailing JSON.
+		if i == 0 {
+			if err := hookfile.Check(path, expected.Event); err != nil {
+				return nil, 0, err
+			}
+		}
 		got, err := hookfile.InstalledCommands(path, hookfile.Spec{Event: expected.Event, Marker: expected.Marker, Match: expected.Owns})
 		if err != nil {
-			return nil, nil, owned, err
+			return nil, 0, err
 		}
 		owned += len(got)
-		verb := coopHookVerb(expected.Command)
-		if len(got) == 0 {
-			missing = append(missing, "missing "+expected.Event+" ("+verb+")")
-		} else if !slices.Contains(got, expected.Command) {
-			differs = append(differs, expected.Event+" ("+verb+") is not the entry this amq installs")
+		entry := expected.Event + " (" + coopHookVerb(expected.Command) + ")"
+		switch {
+		case len(got) == 0:
+			problems = append(problems, "missing "+entry)
+		case !slices.Contains(got, expected.Command):
+			problems = append(problems, entry+" is not the entry this amq installs")
 		}
 	}
-	return missing, differs, owned, nil
+	return problems, owned, nil
 }
 
-func doctorCoopHookCheck(path string, want []hookfile.CommandHook, name, handle, identity string) (doctorCheck, bool) {
-	check := doctorCheck{Name: name + " co-op hooks"}
-	missing, differs, owned, err := coopHookState(path, want)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		check.Status = "warn"
-		check.Message = "cannot read " + path + ": " + err.Error() + "; the state of the co-op hooks is unknown"
-		return check, true
+// A seat's last published identity describes only the shell's own mailbox.
+func doctorCoopSeat(root, ambientRoot string) agentidentity.Record {
+	me := strings.TrimSpace(os.Getenv(envMe))
+	if fsq.ValidateHandle(me) != nil || root == "" || ambientRoot == "" || absPath(resolveRoot(root)) != absPath(resolveRoot(ambientRoot)) {
+		return agentidentity.Record{}
 	}
-	if owned == 0 {
-		if identity == "" {
-			return doctorCheck{}, false
-		}
-		check.Status = "warn"
-		check.Message = handle + " is recorded as a " + identity + " seat; " + path + " holds no co-op hook entry; install: " + coopHookInstallRemedy(name)
-		return check, true
+	if mismatch, err := sessionPinMismatch(root); err != nil || mismatch != nil {
+		return agentidentity.Record{}
 	}
-	problems := make([]string, 0, len(missing)+len(differs))
-	for k := 0; k < len(missing) || k < len(differs); k++ {
-		if k < len(missing) {
-			problems = append(problems, missing[k])
-		}
-		if k < len(differs) {
-			problems = append(problems, differs[k])
-		}
+	record, err := agentidentity.Read(root, me)
+	if err != nil {
+		return agentidentity.Record{}
 	}
-	if len(problems) != 0 {
-		check.Status = "warn"
-		check.Message = strings.Join(problems, "; ") + "; remedy: " + coopHookInstallRemedy(name)
-		return check, true
-	}
-	check.Status = "ok"
-	check.Message = fmt.Sprintf("the co-op hook commands at %s are the ones this amq installs", path)
-	return check, true
+	return record
 }
 
-func coopHookInstallRemedy(name string) string {
-	if name == harness.Codex {
-		return "amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"
-	}
-	return "amq coop install-hooks"
-}
-
-// doctorCoopHooksChecks reads only the verified ambient participant's record.
-// It never names another mailbox or treats a handle alone as a harness.
-func doctorCoopHooksChecks(root string, rootExplicit bool) []doctorCheck {
+func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
+	seat := doctorCoopSeat(root, ambientRoot)
 	home, homeErr := os.UserHomeDir()
 	bin, binErr := os.Executable()
-	me, identity := "", ""
-	if !rootExplicit && root != "" {
-		pinned := strings.TrimSpace(os.Getenv(envRoot))
-		if pinned != "" && absPath(resolveRoot(pinned)) == absPath(resolveRoot(root)) {
-			me = strings.TrimSpace(os.Getenv(envMe))
-			if me != "" {
-				if mismatch, err := sessionPinMismatch(root); err == nil && mismatch == nil {
-					if record, err := agentidentity.Read(root, me); err == nil && (record.Harness == harness.Claude || record.Harness == harness.Codex) {
-						identity = record.Harness
-					}
-				}
-			}
-		}
-	}
-	checks := make([]doctorCheck, 0, 2)
+	var checks []doctorCheck
 	for _, name := range []string{harness.Claude, harness.Codex} {
-		label := "Claude"
-		if name == harness.Codex {
-			label = "Codex"
-		}
-		check := doctorCheck{Name: label + " co-op hooks"}
+		label, remedy := "Claude co-op hooks", "amq coop install-hooks"
 		var path string
 		var want []hookfile.CommandHook
-		if homeErr != nil || binErr != nil {
-			check.Status = "warn"
-			check.Message = "cannot build the co-op hook command: " + errors.Join(homeErr, binErr).Error() + "; the state of the co-op hooks is unknown"
-			checks = append(checks, check)
-			continue
-		}
-		if name == harness.Claude {
+		var pathErr error
+		if name == harness.Codex {
+			label = "Codex co-op hooks"
+			remedy = "amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"
+			path, pathErr = codexCoopHooksPath()
+			want = codexCoopHooks(bin, codexidentity.ThreadsDir(home))
+		} else {
 			path = claude.SettingsPath(home)
 			want = coopHooks(bin, claudeidentity.SessionsDir(home))
+		}
+		check := doctorCheck{Name: label, Status: "warn"}
+		if err := errors.Join(homeErr, binErr, pathErr); err != nil {
+			check.Message = "cannot resolve co-op hook settings or installer command: " + err.Error()
 		} else {
-			var err error
-			path, err = codexCoopHooksPath()
-			if err != nil {
-				check.Status = "warn"
-				check.Message = "cannot resolve the Codex hooks path: " + err.Error() + "; the state of the co-op hooks is unknown"
-				checks = append(checks, check)
+			if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) && seat.Harness != name {
 				continue
 			}
-			want = codexCoopHooks(bin, codexidentity.ThreadsDir(home))
+			problems, owned, err := coopHookState(path, want)
+			switch {
+			case err != nil:
+				check.Message = "cannot read " + path + ": " + err.Error() + "; the state of the co-op hooks is unknown"
+			case owned == 0 && seat.Harness != name:
+				continue
+			case owned == 0:
+				check.Message = fmt.Sprintf("%s is recorded as a %s seat; %s holds no co-op hook entry; install: %s", seat.Handle, name, path, remedy)
+			case len(problems) > 0:
+				check.Message = strings.Join(problems, "; ") + "; remedy: " + remedy
+			default:
+				check.Status = "ok"
+				check.Message = fmt.Sprintf("the co-op hook commands at %s are the ones this amq installs", path)
+			}
 		}
-		if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
-			continue
-		}
-		seatIdentity := ""
-		if identity == name {
-			seatIdentity = name
-		}
-		if check, ok := doctorCoopHookCheck(path, want, label, me, seatIdentity); ok {
-			checks = append(checks, check)
-		}
+		checks = append(checks, check)
 	}
 	return checks
 }
