@@ -190,7 +190,7 @@ func (ms *machineSet) close() {
 // not be listed; everything then stays as it is.
 func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []string, ok bool) {
 	ms.takeSelf()
-	agents, err := ms.creds.Agents()
+	agents, err := machinecred.Agents(ms.home)
 	if err != nil {
 		ms.sayOnce("agents", fmt.Sprintf("machine agent: the enrolled credentials do not list, so it stays as it is: %v", err))
 		return st, nil, false

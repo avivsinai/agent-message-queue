@@ -38,7 +38,7 @@ func TestKeepUsesReplacedCredentialAndChecksExpiry(t *testing.T) {
 	// Let the newly-written files age past the metadata-settling guard.
 	time.Sleep(time.Second + 100*time.Millisecond)
 	memo := machinecred.NewMemo(home)
-	agents, err := memo.Agents()
+	agents, err := machinecred.Agents(home)
 	if err != nil || len(agents) != 1 {
 		t.Fatalf("Agents = %v, %v", agents, err)
 	}
