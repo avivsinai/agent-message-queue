@@ -890,7 +890,7 @@ func (d *wakeInboxDir) Close() error {
 }
 
 func touchWakePresenceInDir(agentDir *wakeAgentDir, me string) error {
-	return updateWakePresenceInDir(agentDir, me, func(*presence.Presence) {})
+	return updateWakePresenceInDir(agentDir, me, nil)
 }
 
 func setWakeNotifierStatusInDir(
@@ -928,6 +928,12 @@ func updateWakePresenceInDir(
 		return fmt.Errorf("wake agent directory capability is missing")
 	}
 	return withWakeLifecycleGuardInDir(agentDir, wakeGuardWait, func(dirfd int) error {
+		if update == nil {
+			// A last-seen-only refresh routes through presence's own nil-change
+			// heartbeat decision. SetStatus/note notifier state keeps this
+			// retained-FD durable write. Lifecycle guard still outer-locks.
+			return presence.Touch(agentDir.path, me)
+		}
 		return withPresenceLockAt(dirfd, func() error {
 			return updateWakePresenceAt(dirfd, agentDir, me, update)
 		})
