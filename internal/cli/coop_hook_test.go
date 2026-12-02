@@ -53,13 +53,13 @@ func TestCoopHookSessionStartPrintsThePreamble(t *testing.T) {
 		root, base, sesh string
 		want             []string // empty: the hook prints nothing
 	}{
-		{"pinned session", root, base, "collab", []string{"me=claude session=collab peers=codex", "Inbox: 1 unread."}},
+		{"pinned session", root, base, "collab", []string{"me=claude session=collab peers=codex", "Inbox: 1 unread.", "Requests still owed an answer: amq thread open --owed-by claude."}},
 		// Regression (#1171 review): AM_ROOT names one session and the pin
 		// another; amq env refuses this, so the hook must not pick a side.
 		{"pin names another session", filepath.Join(base, "other"), base, "collab", nil},
 		// Regression (#1171 review): the session came from .amqrc discovery,
 		// so a malformed .amqrc near AM_ROOT printed a warning.
-		{"no pin, malformed .amqrc nearby", queue, "", "", []string{"me=claude peers=codex", "Inbox: 1 unread."}},
+		{"no pin, malformed .amqrc nearby", queue, "", "", []string{"me=claude peers=codex", "Inbox: 1 unread.", "Requests still owed an answer: amq thread open --owed-by claude."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(envMe, "claude")
@@ -580,7 +580,50 @@ func TestCoopHookUnreadSkipsACorruptMessage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "agents", "claude", "inbox", "new", "corrupt.md"), []byte("not a message"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := coopHookUnread(root, "claude"); got != 1 {
-		t.Fatalf("unread = %d, want 1", got)
+	if got, err := coopHookUnread(root, "claude"); got != 1 || err != nil {
+		t.Fatalf("unread = %d, %v, want 1, nil", got, err)
+	}
+}
+
+// A mailbox that cannot be listed at all is reported as unreadable in the
+// preamble, not as zero unread.
+func TestCoopSessionStartReportsAnUnreadableInbox(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "queue")
+	for _, r := range []string{root, filepath.Join(dir, "other")} {
+		if err := runInit([]string{"--root", r, "--agents", "claude,codex"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newDir := fsq.AgentInboxNew(root, "claude")
+	if err := os.RemoveAll(newDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newDir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want none", stderr)
+	}
+	var got struct {
+		HookSpecificOutput struct {
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("output %q: %v", stdout, err)
+	}
+	ctx := got.HookSpecificOutput.AdditionalContext
+	for _, want := range []string{
+		"Inbox: could not read the inbox (",
+		"Requests still owed an answer: amq thread open --owed-by claude.",
+	} {
+		if !strings.Contains(ctx, want) {
+			t.Fatalf("preamble = %q, want %q", ctx, want)
+		}
 	}
 }

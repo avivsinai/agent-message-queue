@@ -331,7 +331,9 @@ func runCoopJoin(args []string) error {
 		"--me. Joining again with the same handle changes nothing; another handle",
 		"replaces the first.",
 		"",
-		"It prints the unread count and whether a hook wakes the session for new mail",
+		"It prints the unread count, the command that lists requests still owed an",
+		"answer (amq thread open --owed-by <handle>), and whether a hook wakes",
+		"the session for new mail",
 		"(see amq coop install-hooks). A Codex thread has no wake yet.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -465,7 +467,13 @@ func runCoopJoin(args []string) error {
 	}
 	// This session's SessionStart ran before the join and printed no
 	// preamble, so the backlog is reported here.
-	if unread := coopHookUnread(root, handle); unread > 0 {
+	unread, unreadErr := coopHookUnread(root, handle)
+	switch {
+	case unreadErr != nil:
+		if err := writeStdout("Inbox: could not read the inbox (%v). Run amq drain --for-turn.\n", unreadErr); err != nil {
+			return err
+		}
+	case unread > 0:
 		if err := writeStdout("Inbox: %d unread. Run amq drain --for-turn.\n", unread); err != nil {
 			return err
 		}

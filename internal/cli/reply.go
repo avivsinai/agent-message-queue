@@ -5,12 +5,14 @@ import (
 	"flag"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func runReply(args []string) error {
@@ -414,5 +416,25 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if deliver != nil {
 		return deliver(m)
 	}
-	return deliverOutgoing(m)
+	if err := deliverOutgoing(m); err != nil {
+		return err
+	}
+	warnProgressReplyDoesNotClose(&originalMsg, me, kind, labels)
+	return nil
+}
+
+// warnProgressReplyDoesNotClose tells the sender when its progress reply
+// leaves the original todo open. It runs only after a successful delivery,
+// uses only the already-loaded original, and its stderr write failure is
+// ignored: stdout, the JSON output and the exit status never change.
+func warnProgressReplyDoesNotClose(originalMsg *format.Message, me, kind string, labels []string) {
+	if originalMsg.Header.Kind != format.KindTodo || kind != format.KindStatus {
+		return
+	}
+	if !slices.Contains(originalMsg.Header.To, me) || thread.OwnerCloses(format.KindTodo, kind, labels) {
+		return
+	}
+	closeKind, closeLabels := thread.ClosingReply(format.KindTodo)
+	_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind %s --labels %s.\n",
+		originalMsg.Header.ID, closeKind, strings.Join(closeLabels, ","))
 }

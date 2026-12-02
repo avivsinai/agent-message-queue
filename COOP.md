@@ -53,9 +53,10 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
 `~/.claude/settings.json`):
 
 - **SessionStart.** On startup, resume, `/clear`, and compaction it gives the
-  agent a short preamble: its handle, session and peers, its unread count, and
-  whether a wake rings the terminal (so it must not run `watch`, `monitor`, or
-  a polling loop).
+  agent a short preamble: its handle, session and peers, its unread count, the
+  command that lists the requests it still owes an answer
+  (`amq thread open --owed-by <handle>`), and whether a wake rings the
+  terminal (so it must not run `watch`, `monitor`, or a polling loop).
 - **Stop.** It blocks a stop once for unread mail it has not reported yet, so
   the agent drains before it ends its turn. Under a live wake it counts only
   mail that the wake will not ring for (see
