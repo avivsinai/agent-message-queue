@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.203.0](https://github.com/avivsinai/agent-message-queue/compare/v0.202.0...v0.203.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **board:** explain an old publisher after an upgrade ([3a4e7f5](https://github.com/avivsinai/agent-message-queue/commit/3a4e7f5c6e85060de6140f46fe3d0286a453216c))
+* **launch:** report exited Ghostty seats that require manual recovery ([221d8cd](https://github.com/avivsinai/agent-message-queue/commit/221d8cd4c2519b8a974f639ce54e26a47a89c3c3))
+
 ## [0.202.0](https://github.com/avivsinai/agent-message-queue/compare/v0.201.0...v0.202.0) (2026-12-02)
 
 
