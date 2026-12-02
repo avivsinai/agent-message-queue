@@ -542,6 +542,15 @@ func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectRe
 	}
 	plan := Plan{Version: PlanVersion, RecoverExitedSeats: true}
 	if len(agents) != len(r.Config.Agents) || len(agents) != len(ghosttyBoundTerminals(base)) {
+		// 5485: live6 rebuilt over a declared pending Codex conversation.
+		// The row and reason stay as before; only the remedy must be useful.
+		if handles := staleConversationHandles(staged.Agents); len(handles) > 0 {
+			launcher := r.Launcher
+			if launcher == "" || launcher == LauncherAuto {
+				launcher = base.Backend
+			}
+			result.Remedy = noSavedConversationRemedy(handles, r.ProjectRoot, r.Session, launcher)
+		}
 		return target, LaunchJournal{}, errors.New("ghostty recovery requires the complete declared fleet")
 	}
 	for i, a := range agents {

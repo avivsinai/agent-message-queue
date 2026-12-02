@@ -197,7 +197,9 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	var nonce string
 	var planned []plannedAgent
 	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
+	boundLauncher := ""
 	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
+		boundLauncher = boundary.Backend
 		candidates := ghosttyPresentSeatCandidates(request, boundary, nil)
 		if len(candidates) > 0 && request.CheckSeatRuntime != nil {
 			originalSeatRuntime = request.CheckSeatRuntime
@@ -242,6 +244,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	if err != nil {
 		return result, err
 	}
+	launcher := request.Launcher
+	if launcher == LauncherAuto {
+		launcher = ""
+	}
 	if len(planned) == 0 {
 		result.AggregateCode = aggregateReconcileCode(result.Agents)
 		switch result.AggregateCode {
@@ -250,6 +256,11 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		case 6:
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, 6)
+			// 5485: even a single stale no-turn seat needs a next step.
+			if launcher == "" {
+				launcher = boundLauncher
+			}
+			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
 		}
 		return result, nil
 	}
@@ -470,6 +481,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 				}
 				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
 					result.AggregateCode = aggregateReconcileCode(result.Agents)
+					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName)
 					return result, nil
 				}
 				markPlannedAgents(&result, planned, 6, result.Reason)
@@ -680,6 +692,12 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	if result.AggregateCode != 0 && result.Reason == "" {
 		result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
 	}
+	// 5485: a newly created binding fixes an automatic launcher's concrete
+	// backend for the retry without an extra resource inspection.
+	if launcher == "" && create.Outcome == OutcomeCreated {
+		launcher = backendName
+	}
+	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
 	return result, nil
 }
 
@@ -1566,6 +1584,15 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			}
 			if !attachSafe {
 				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
+				var handles []string
+				for _, agent := range result.Agents {
+					if agent.ConversationDisposition == DispositionFreshAfterStale {
+						handles = append(handles, agent.Handle)
+					}
+				}
+				if len(handles) > 0 {
+					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
+				}
 				return selected, backend, detect, false, nil
 			}
 			focuser, ok := backend.(BackendFocuser)

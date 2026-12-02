@@ -494,9 +494,43 @@ func ghosttyMissingSeatRemedy(missing []GhosttySeatEvidence, project, session st
 	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; " + ghosttyRecreateWindowRemedy(project, session)
 }
 
+func relaunchCommand(project, session, launcher string) string {
+	command := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session)
+	if launcher != "" {
+		command += " --launcher " + shellQuote(launcher)
+	}
+	return command
+}
+
 func ghosttyRecreateWindowRemedy(project, session string) string {
-	cmd := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session) + " --launcher ghostty"
-	return "let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
+	return "let surviving seats finish their turns, close this window, then run " + relaunchCommand(project, session, LauncherGhostty) + " from a separate terminal to recreate the fleet with saved conversations"
+}
+
+func noSavedConversationRemedy(handles []string, project, session, launcher string) string {
+	joined := strings.Join(handles, ", ")
+	command := relaunchCommand(project, session, launcher) + " --allow-fresh-fallback"
+	return "seat(s) " + joined + " have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
+}
+
+func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string) {
+	if result.AggregateCode != 6 || result.Remedy != "" {
+		return
+	}
+	handles := staleConversationHandles(result.Agents)
+	if len(handles) == 0 {
+		return
+	}
+	result.Remedy = noSavedConversationRemedy(handles, project, session, launcher)
+}
+
+func staleConversationHandles(agents []AgentReconcileResult) []string {
+	var handles []string
+	for _, agent := range agents {
+		if agent.Reason == ReasonStaleConversation {
+			handles = append(handles, agent.Handle)
+		}
+	}
+	return handles
 }
 
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {
