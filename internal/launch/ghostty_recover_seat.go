@@ -315,7 +315,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 		return errGhosttyHolderUnavailable
 	}
 	inPane := slices.Contains(live, old)
-	unsupported := t.Provider != ClaudeProvider && t.Provider != PiProvider
+	unsupported := !ResumeProven(t.Provider)
 	if !inPane && unsupported {
 		return fmt.Errorf("runtime conversation evidence unavailable for %s", t.Provider)
 	}
