@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func runSend(args []string) error {
@@ -580,10 +581,24 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		jsonExtra:                  map[string]any{"source_root": sourceRoot},
 		propagateOutboxReportError: true,
 	}
+	if targetProject != "" && thread.OpensObligation(kind, splitList(*labelsFlag)) {
+		warnMissingReturnRoute(sourceRoot, peerBaseRoot, sourceProject)
+	}
 	if deliver != nil {
 		return deliver(m)
 	}
 	return deliverOutgoing(m)
+}
+
+func warnMissingReturnRoute(sourceRoot, peerBaseRoot, sourceProject string) {
+	project, replyBack, detail := routeWalker().ReturnRoute(sourceRoot, peerBaseRoot)
+	if replyBack == route.ReplyBackYes {
+		return
+	}
+	if project == "" {
+		project = peerBaseRoot
+	}
+	_ = writeStderr("warning: reply to %s not confirmed: %s; add %q to the peers map in %s's .amqrc with the source root.\n", project, detail, sourceProject, project)
 }
 
 func loadPeerAgentsForSend(root *fsq.DeliveryRoot, strict bool) ([]string, bool, error) {
