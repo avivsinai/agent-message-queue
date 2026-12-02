@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -86,6 +87,61 @@ func TestPrepareApplyCreatesAuthorizedProfileBaseRoot(t *testing.T) {
 	}
 }
 
+// Pre-prepare structural decode failures produce typed refusals, not bare
+// EOF, truncated JSON or unknown-field errors. Both persisted launch states
+// use the same public early-result shape.
+func TestApplyUnreadableStateIsSchemaValidEarlyRefusal(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		filename string
+		input    string
+		reason   string
+	}{
+		{name: "malformed binding", filename: "binding.json", input: "{not json\n", reason: "launch_binding_unreadable"},
+		{name: "truncated binding", filename: "binding.json", input: "{\n", reason: "launch_binding_unreadable"},
+		{name: "empty binding", filename: "binding.json", input: "", reason: "launch_binding_unreadable"},
+		{name: "unknown binding field", filename: "binding.json", input: "{\"unknown\":true}", reason: "launch_binding_unreadable"},
+		{name: "malformed journal", filename: "journal.json", input: "{not json\n", reason: "launch_journal_unreadable"},
+	} {
+		t.Run(fmt.Sprintf("%s input %q", test.filename, test.input), func(t *testing.T) {
+			fixture := newPublicPrepareFixture(t, true)
+			fixture.request.Intent.Participants = []ParticipantV1{{Handle: "operator", Runnable: false}}
+			prepared, err := Prepare(context.Background(), fixture.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := ApplyRequestV1{RequestVersion: RequestVersionV1, Prepare: fixture.request, SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []DecisionV1{}}
+			first, err := Apply(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			validateApplyResultSchema(t, first)
+			path := filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch", test.filename)
+			if err := os.WriteFile(path, []byte(test.input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Apply(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.ReasonCode != test.reason || result.Disposition != MutationDispositionNotAppliedV1 || result.SubjectSchema != SubjectSchemaV2 {
+				t.Fatalf("malformed binding Apply = %#v", result)
+			}
+			for _, identity := range [...]string{result.SubjectDigest, result.PlanDigest, result.TrustDigest, result.SemanticDigest, result.Backend} {
+				if identity != "" {
+					t.Fatalf("early refusal contains never-prepared identity: %#v", result)
+				}
+			}
+			for name, values := range map[string][]string{"desired": result.Roster.Desired, "present": result.Roster.Present, "missing": result.Roster.Missing, "extra": result.Roster.Extra} {
+				if values == nil || len(values) != 0 {
+					t.Fatalf("early refusal roster %s = %#v, want []", name, values)
+				}
+			}
+			validateApplyResultSchema(t, result)
+		})
+	}
+}
+
 // #1159: an embedder of launchapi is not amq, so managed panes must run the
 // AMQ executable the request names instead of the embedding binary.
 func TestApplyRunsTheRequestedAMQExecutable(t *testing.T) {
@@ -119,6 +175,10 @@ func TestApplyRunsTheRequestedAMQExecutable(t *testing.T) {
 	if err != nil || result.ReasonCode != "commands_emitted" || len(result.Commands) != 1 {
 		t.Fatalf("Apply = %#v, %v", result, err)
 	}
+	if result.PlanDigest != prepared.PlanDigest || result.SubjectDigest != prepared.SubjectDigest || result.TrustDigest == "" || result.SemanticDigest != result.TrustDigest || result.Backend != string(fixture.request.Launcher) {
+		t.Fatalf("Apply changed the authorized identity: prepared=%#v result=%#v", prepared, result)
+	}
+	validateApplyResultSchema(t, result)
 	if argv := result.Commands[0].Argv; len(argv) < 2 || argv[0] != amq || argv[1] != "coop" {
 		t.Fatalf("pane command does not run the requested amq: %#v", result.Commands[0])
 	}

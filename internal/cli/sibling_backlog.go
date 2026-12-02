@@ -131,7 +131,7 @@ func findBaseBacklogs(root string, agents []string) []baseBacklog {
 	}
 	defer func() { _ = baseRoot.Close() }()
 
-	inventory, err := fsq.InspectMailboxLayout(baseRoot)
+	inventory, err := fsq.InspectMailboxLayoutForHandles(baseRoot, agents...)
 	if err != nil {
 		return nil
 	}

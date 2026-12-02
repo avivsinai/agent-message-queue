@@ -6,6 +6,81 @@ import (
 	"testing"
 )
 
+func TestWakeHumanNoticeAndTerminalSurfaces(t *testing.T) {
+	title, body := wakeHumanNotice("a@demo:s1", []wakeMsgInfo{{from: "b", subject: "hello"}}, 60)
+	if title != "AMQ: a@demo:s1" || body != "Mail from b: hello" {
+		t.Fatalf("human new-mail notice = %q, %q", title, body)
+	}
+	for _, program := range []string{"ghostty", "vte"} {
+		t.Run(program, func(t *testing.T) {
+			var got strings.Builder
+			cfg := &wakeConfig{
+				me: "a", humanAddress: wakeSeatAddress("a", "demo", "s1"),
+				settings:       wakeSettings{previewLen: 60},
+				attentionIsTTY: func() bool { return true },
+				attentionEnv: func(k string) string {
+					if program == "vte" && k == "VTE_VERSION" {
+						return "6000"
+					}
+					if program == "ghostty" && k == "TERM_PROGRAM" {
+						return "ghostty"
+					}
+					return ""
+				},
+				attentionWrite: func(data []byte) (int, error) { return got.Write(data) },
+			}
+			notice := peerWakeNotification("agent text")
+			notice.output = bindWakeHumanNotice(cfg, notice.output, []wakeMsgInfo{{from: "b", subject: "hello"}})
+			if err := emitWakeAttention(cfg, notice.output); err != nil {
+				t.Fatal(err)
+			}
+			want := "\x1b]0;AMQ attention: a@demo:s1\a\a\x1b]9;AMQ: a@demo:s1 - Mail from b: hello\a"
+			if program == "vte" {
+				want = "\x1b]0;AMQ attention: a@demo:s1\a\a\x1b]777;notify;AMQ: a@demo:s1;Mail from b: hello\a"
+			}
+			if got.String() != want {
+				t.Errorf("terminal human notice = %q, want %q", got.String(), want)
+			}
+		})
+	}
+}
+
+func TestWakeHumanHeldNoticeUsesHeldReasonEverywhere(t *testing.T) {
+	// Owner request: held banners named neither project nor reason.
+	// This assert owns that shared human-output contract without a child.
+	reason := "Mail waits behind a Bash permission dialog (open 12 min)."
+	title, body := wakeHumanHeldNotice("a@demo:s1", 1, reason)
+	if title != "AMQ: a@demo:s1" || body != "1 message waits. "+reason {
+		t.Fatalf("held notice = %q, %q", title, body)
+	}
+	var got strings.Builder
+	cfg := &wakeConfig{
+		me: "a", humanAddress: "a@demo:s1", settings: wakeSettings{previewLen: 60, heldNotice: true},
+		attentionIsTTY: func() bool { return true },
+		attentionEnv: func(k string) string {
+			if k == "TERM_PROGRAM" {
+				return "ghostty"
+			}
+			return ""
+		},
+		attentionWrite: func(data []byte) (int, error) { return got.Write(data) },
+	}
+	cfg.desktopNotify = func(desktopTitle, desktopBody string) error {
+		if desktopTitle != title || desktopBody != body {
+			t.Errorf("desktop = %q %q", desktopTitle, desktopBody)
+		}
+		return nil
+	}
+	notification := peerWakeNotification("agent input is unchanged")
+	if err := presentWakeDialogHold(cfg, notification.output, 1, wakeDialogHoldCause{marker: true, noticeReason: func() string { return reason }}, false); err != nil {
+		t.Fatal(err)
+	}
+	want := "\x1b]0;AMQ attention: a@demo:s1\a\a\x1b]9;AMQ: a@demo:s1 - 1 message waits. " + reason + "\a"
+	if got.String() != want {
+		t.Fatalf("held terminal = %q, want %q", got.String(), want)
+	}
+}
+
 func TestWakeAttentionAlternateScreenAgentKeepsSupportedOSCNotification(t *testing.T) {
 	var recorded wakeAttentionEmission
 	var written strings.Builder

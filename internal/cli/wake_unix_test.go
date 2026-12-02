@@ -3018,7 +3018,7 @@ func TestRunWakeWithLoopSupersedesUnverifiedGenericWakeWithoutSignal(t *testing.
 }
 
 func TestAcquireWakeLockSelfHealsPIDReusedByNonAMQ(t *testing.T) {
-	const reusedPID = 4242
+	reusedPID := os.Getpid() + 1
 	root := secureTempDirForTest(t)
 	lockPath := writeWakeLockForTest(t, root, "orchestrator", wakeLock{
 		PID:          reusedPID,

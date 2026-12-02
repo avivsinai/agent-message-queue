@@ -8,7 +8,7 @@ lives in the narrowest scope that owns it.
 | Agent | `<root>/agents/<me>/` | `.wake.settings` |
 | Root | `<root>/meta/` | `config.json` |
 | Project | the project directory | `.amqrc`, `.amq/launch.json`, `.amq/launch.local.json` (`launcher_preference`, local only) |
-| User and host | `~/.amq/` | `wake.settings`, `remote/binding.json`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `state/` |
+| User and host | `~/.amq/` | `wake.settings`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `state/` |
 
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
@@ -36,8 +36,9 @@ terminal behavior. Managed adapters, trust, attachment and native delivery
 require their own evidence. A renamed build may load hooks from a different
 home, so an alias alone never creates a Startup marker.
 
-For a managed Pi seat, use the declared basename as its command, for example
-`amq setup --agents builder=work-agent`. Launch validates the executable
+For a managed Pi seat, use the declared basename as both `adapter` and
+`command[0]`, for example `amq setup --agents builder=work-agent`. Launch
+validates the executable
 outside the project and asks for the usual project trust. The seat’s wake
 checks the Pi bridge for the requested session ID before AMQ can resume it.
 See [managed Pi session confirmation](launch-recovery.md#renamed-pi-executables).
@@ -70,10 +71,13 @@ settings files, the co-op wait hook reads the same two files each time it
 weighs unread mail (it has no log, so it reports no refused edit),
 `amq-keepalive supervise` reloads its settings file,
 `amq-remote serve` reloads its relay shares and its links when the manifest
-bytes change (a deleted manifest means no links and no shares) and follows
+bytes change (a deleted manifest means no links and no shares), follows
 the enrolled machine agent credential (see
-[Machine agent credential](#machine-agent-credential)), and `amq-acp` reads
-`~/.amq/acp.settings` at the start of each turn.
+[Machine agent credential](#machine-agent-credential)), and reads
+`~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
+`~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
+`amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
+each refresh.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.
@@ -87,10 +91,11 @@ to refresh the granted tool profiles and the default profile.
   a process started with `--no-self-upgrade`, because enabling needs the
   baseline a process captures at start; restart it.
 - Identity is the exception. A value bound into a lock, a target, or resume
-  state is fixed for the life of the process: `--me`, `--root`, `--inject-*`,
-  `--interrupt-cmd`, and `--retry-until`. Changing it live would let a running
-  process disagree with the claim that other processes verify, so it needs a
-  restart through the owning terminal or supervisor.
+  state is fixed for the life of the process: `--me`, `--root`, `--harness`,
+  `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
+  `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. Changing it live
+  would let a running process disagree with the claim that other processes
+  verify, so it needs a restart through the owning terminal or supervisor.
 
 A start has no last good value. A start or resume that finds a refused user
 file runs without that layer, so a refused file never blocks a start or a
@@ -265,8 +270,8 @@ file never changes running settings. Use [amq wake config](cli.md#amq-wake-confi
 instead of editing either file by hand. Keep mode 0600 after a hand edit.
 
 Identity and transport belong to a wake for its process lifetime: `--me`,
-`--root`, `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
-`--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. After
+`--root`, `--harness`, `--inject-mode`, `--inject-via`, `--inject-arg`,
+`--inject-cmd`, `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. After
 [inspecting the wake](wake-operations.md#inspect-before-mutation), restart it
 from its owning terminal or supervisor to change these values. The
 `hook_doorbell` key enables the [hook doorbell](wake-operations.md#hook-doorbell).
@@ -314,8 +319,9 @@ Otherwise those values resolve the agent whose wake `--wait` checks. A machine
 edit creates a missing `~/.amq` with mode 0700. Each displayed setting names its
 source as `default`, `machine`, or `file`, where `file` is the agent file.
 The `machine_file` block reports path, status, and error beside the agent
-`file` block. Refused-file rows show defaults, not the running wake's last
-applied settings. `unreported` means an older image, failed status write, or
+`file` block. A refused file is omitted from the displayed effective values
+(so the remaining valid layer and built-in defaults are shown, not the running
+wake's last applied settings). `unreported` means an older image, failed status write, or
 a resume that is still storing command-line settings. Restart the wake, or
 wait if it just resumed. Show and set never create the agent directory. A
 missing mailbox exits 3. `--wait` checks the recorded agent-file digest. It

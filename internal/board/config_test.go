@@ -26,6 +26,16 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"bad providers value", `{"liveness_window":"5m","providers":["bad"]}`, oneBadKeyChecks("providers")},
 		{"bad nested forge member", `{"liveness_window":"5m","forges":{"github":{"ttl":123}}}`, oneBadKeyChecks("forges")},
 		{"bad sources object", `{"liveness_window":"5m","sources":{"beads":"yes","github":false}}`, oneBadKeyChecks("sources")},
+		// Bead agent-message-queue-qxxr: all three timing keys were ignored
+		// by the hand-written decoder list despite having struct tags.
+		{"timing keys apply", `{"ready_grace":"30m","dialog_wait":"10m","decided_window":"48h"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.ReadyGrace != 30*time.Minute || cfg.Board.DialogWait != 10*time.Minute || cfg.Board.DecidedWindow != 48*time.Hour {
+				t.Fatalf("timing settings = (%v, %v, %v), want (30m, 10m, 48h)", cfg.Board.ReadyGrace, cfg.Board.DialogWait, cfg.Board.DecidedWindow)
+			}
+			if len(warnings) != 0 {
+				t.Fatalf("valid timing keys warned: %v", warnings)
+			}
+		}},
 		{"invalid json uses defaults", `not json`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if cfg.Board.LivenessWindow == 5*time.Minute {
 				t.Fatal("invalid JSON should keep the default LivenessWindow")

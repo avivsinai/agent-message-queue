@@ -86,7 +86,8 @@ func TestWakeDialogHoldsDoorbellUntilDialogCloses(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ amq wake: holding the doorbell while a harness dialog is open \(marker event="PreToolUse" kind="" harness="claude" tool="AskUserQuestion" age=0s transcript=unreadable, holding: "open transcript: [^"]*"\)$`).MatchString(stderr) {
 		t.Fatalf("holding diagnostic = %q, want a UTC-stamped line naming the marker event, kind, harness, tool, age and the unreadable transcript", stderr)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "AMQ: codex: 1 message waiting") ||
+	// GOLDEN-CHANGE: title is now project-qualified and the body only waits/reason.
+	if len(notices) != 1 || !strings.Contains(notices[0], "1 message waits.") ||
 		!strings.Contains(notices[0], "a Claude Code dialog (AskUserQuestion)") {
 		t.Fatalf("notices on the first held attempt = %q, want one for codex's 1 message", notices)
 	}
@@ -105,7 +106,7 @@ func TestWakeDialogHoldsDoorbellUntilDialogCloses(t *testing.T) {
 	}
 	h.advance(wakeDoorbellAttentionRetryBase)
 	h.scan(h.cfg)
-	if len(notices) != 2 || !strings.Contains(notices[1], "2 messages waiting") {
+	if len(notices) != 2 || !strings.Contains(notices[1], "2 messages wait.") {
 		t.Fatalf("notices once the attention period ends = %q, want a second for 2 messages", notices)
 	}
 	if h.cfg.doorbell.reminderAttempts != 0 || h.cfg.doorbell.presentationConfirmed {
@@ -343,10 +344,13 @@ func TestWakeDialogHoldByMarkerAge(t *testing.T) {
 				}
 			}
 			if tt.claudeHook {
-				home := t.TempDir()
+				home := filepath.Join(t.TempDir(), "home")
+				if err := os.Mkdir(home, 0o700); err != nil {
+					t.Fatal(err)
+				}
 				t.Setenv("HOME", home)
 				t.Setenv("CLAUDE_CONFIG_DIR", "")
-				bin := filepath.Join(t.TempDir(), "amq")
+				bin := filepath.Join(home, "amq")
 				if err := os.WriteFile(bin, nil, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -361,7 +365,10 @@ func TestWakeDialogHoldByMarkerAge(t *testing.T) {
 			t.Cleanup(func() { _ = agentDir.Close() })
 			h.cfg.dialogSource = wakeDialogSourceInDir(agentDir, "")
 			opened := h.now.Add(-tt.age)
-			paths := t.TempDir()
+			paths := filepath.Join(t.TempDir(), "transcripts")
+			if err := os.Mkdir(paths, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			// The session s1 and its subagent a1, as Claude Code lays them out.
 			transcript := filepath.Join(paths, "s1.jsonl")
 			agentPath := tt.agentPath
@@ -987,5 +994,134 @@ func TestWakeDialogEntryInstallRemovesStaleTempDir(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(agent, wakeDialogFileName, "entry")); err != nil {
 		t.Fatalf("entry not installed: %v", err)
+	}
+}
+
+// Regression for agent-message-queue-aq6w: a quiet "skipped" on --harness all
+// made a missing harness look as if the guard was set up everywhere. The
+// installer and the uninstaller now print one stdout line per skipped
+// harness under fixed claude/codex/cursor order, naming the harness, the
+// absent directory and the classification (absent / not a directory / stat
+// error). Named selectors keep their prior behavior and never print a skip
+// line; the underlying installer creates the named directory on absence.
+// Exit 0 unchanged.
+func TestWakeDialogHookSkippedHarnessAnnouncements(t *testing.T) {
+	cases := []struct {
+		name      string
+		verb      string // "install" or "uninstall"
+		harness   string // "all", "claude", "codex", "cursor"
+		setupHome func(t *testing.T, home string)
+		// wantSkips is requested in claude/codex/cursor order; the test
+		// asserts that order in stdout across the rows.
+		wantSkips []string
+		// wantInstall asserts an install line for the named harness.
+		wantInstall string
+		// wantClassifiers must all appear in stdout, one per line.
+		wantClassifiers []string
+	}{
+		{
+			name:    "install all, no home present",
+			verb:    "install",
+			harness: "all",
+			setupHome: func(t *testing.T, home string) {
+				t.Setenv("CODEX_HOME", filepath.Join(home, "not-a-codex-dir"))
+			},
+			wantSkips:       []string{"claude", "codex", "cursor"},
+			wantClassifiers: []string{"absent", "absent", "absent"},
+		},
+		{
+			name:    "uninstall all, no home present",
+			verb:    "uninstall",
+			harness: "all",
+			setupHome: func(t *testing.T, home string) {
+				t.Setenv("CODEX_HOME", filepath.Join(home, "no-codex"))
+			},
+			wantSkips:       []string{"claude", "codex", "cursor"},
+			wantClassifiers: []string{"absent", "absent", "absent"},
+		},
+		{
+			name:    "install all, only claude home present",
+			verb:    "install",
+			harness: "all",
+			setupHome: func(t *testing.T, home string) {
+				fakeClaudeOnPath(t, "2.1.310")
+				if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CODEX_HOME", filepath.Join(home, "no-codex"))
+			},
+			wantSkips:       []string{"codex", "cursor"},
+			wantInstall:     "claude",
+			wantClassifiers: []string{"absent", "absent"},
+		},
+		{
+			name:    "install all, claude path is a regular file",
+			verb:    "install",
+			harness: "all",
+			setupHome: func(t *testing.T, home string) {
+				if err := os.WriteFile(filepath.Join(home, ".claude"), []byte("not a dir"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CODEX_HOME", filepath.Join(home, "no-codex"))
+			},
+			wantSkips:       []string{"claude", "codex", "cursor"},
+			wantClassifiers: []string{"not a directory", "absent", "absent"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			if tc.setupHome != nil {
+				tc.setupHome(t, home)
+			}
+			run := runWakeInstallDialogHook
+			if tc.verb == "uninstall" {
+				run = runWakeUninstallDialogHook
+			}
+			out, err := captureStdout(t, func() error {
+				return run([]string{"--harness", tc.harness})
+			})
+			if err != nil {
+				t.Fatalf("%s --harness %s: %v", tc.verb, tc.harness, err)
+			}
+			// Each skip line names the harness, the absent directory, and
+			// its classifier on the SAME line. Map harness → dir classifier
+			// from the configured setup path.
+			dirOf := map[string]string{
+				"claude": filepath.Join(home, ".claude"),
+				"codex":  os.Getenv("CODEX_HOME"),
+				"cursor": filepath.Join(home, ".cursor"),
+			}
+			lastIdx := -1
+			for i, h := range tc.wantSkips {
+				dir := dirOf[h]
+				if dir == "" {
+					t.Fatalf("row %s missing CODEX_HOME for skipped harness codex", tc.name)
+				}
+				classifier := tc.wantClassifiers[i]
+				needle := fmt.Sprintf("skipped harness %s (directory %s %s)", h, dir, classifier)
+				idx := strings.Index(out, needle)
+				if idx < 0 {
+					t.Fatalf("missing skip line %q in %q", needle, out)
+				}
+				if idx <= lastIdx {
+					t.Fatalf("skip line %q out of order in %q", needle, out)
+				}
+				lastIdx = idx
+			}
+			if tc.wantInstall != "" {
+				if !strings.Contains(out, "dialog hook installed") {
+					t.Errorf("install line missing from %q", out)
+				}
+				if strings.Contains(out, "skipped harness "+tc.wantInstall) {
+					t.Errorf("harness %s was selected but printed a skip in %q", tc.wantInstall, out)
+				}
+			}
+			if len(tc.wantSkips) == 0 && strings.Contains(out, "skipped harness") {
+				t.Errorf("row wants no skip notices, got %q", out)
+			}
+		})
 	}
 }

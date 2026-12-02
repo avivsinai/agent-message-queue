@@ -1,10 +1,12 @@
 package machineagent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
@@ -158,13 +160,19 @@ func (f *standaloneFixture) posts(channel, text string) int {
 	return n
 }
 
-// waitClosed fails the test unless done closes within 5 s.
+// waitClosed fails the test unless done closes within 5 s. On timeout it
+// dumps all goroutine stacks so a missed-event or starvation failure in CI
+// names its blocking call instead of just a deadline. Bead hpkn.
 func waitClosed(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the owner message was not handled within 5 s")
+		var stack bytes.Buffer
+		if p := pprof.Lookup("goroutine"); p != nil {
+			_ = p.WriteTo(&stack, 2)
+		}
+		t.Fatalf("the owner message was not handled within 5 s\n\ngoroutine stacks at timeout:\n%s", stack.Bytes())
 	}
 }
 

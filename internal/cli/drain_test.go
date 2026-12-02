@@ -562,18 +562,11 @@ func TestRunDrainRecordsSender(t *testing.T) {
 
 func runDrainCapture(t *testing.T, args []string) string {
 	t.Helper()
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-	err := runDrain(args)
-	_ = w.Close()
-	os.Stdout = oldStdout
+	output, err := captureEnvStdout(t, func() error { return runDrain(args) })
 	if err != nil {
 		t.Fatalf("runDrain: %v", err)
 	}
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	return buf.String()
+	return output
 }
 
 func runDrainJSON(t *testing.T, root, agent string, limit int, includeBody bool) drainResult {
@@ -585,25 +578,14 @@ func runDrainJSON(t *testing.T, root, agent string, limit int, includeBody bool)
 	if includeBody {
 		args = append(args, "--include-body")
 	}
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := runDrain(args)
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
+	output, err := captureEnvStdout(t, func() error { return runDrain(args) })
 	if err != nil {
 		t.Fatalf("runDrain: %v", err)
 	}
 
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-
 	var result drainResult
-	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
-		t.Fatalf("unmarshal: %v (output: %s)", err, buf.String())
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("unmarshal: %v (output: %s)", err, output)
 	}
 	return result
 }

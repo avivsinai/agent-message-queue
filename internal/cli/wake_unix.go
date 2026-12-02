@@ -2862,6 +2862,19 @@ func (s *wakeStart) prepareNotifier() error {
 	return nil
 }
 
+// wakeRootProject binds the display project at startup. The wake does not
+// follow a project configuration change while it runs.
+func wakeRootProject(root string) string {
+	if project := resolveProject(root); project != "" {
+		return project
+	}
+	baseRoot := routeWalker().ClassifyRoot(root)
+	if baseRoot == "" {
+		baseRoot = root
+	}
+	return filepath.Base(filepath.Dir(baseRoot))
+}
+
 // bindTerminalAuthority sets terminalAuthority only on success;
 // runWakeWithLoop defers its release.
 func (s *wakeStart) bindTerminalAuthority() error {
@@ -2883,11 +2896,13 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 	activeAgentDir := s.activeAgentDir
 	currentWake := s.currentWake
 	startupSettings := s.startupSettings
+	session := resolveSessionName(root)
 	cfg := wakeConfig{
 		logNotices:          &wakeLogNoticeFold{},
 		me:                  me,
 		root:                root,
-		session:             resolveSessionName(root),
+		session:             session,
+		humanAddress:        wakeSeatAddress(me, wakeRootProject(root), session),
 		injectCmd:           *s.flags.injectCmd,
 		injectVia:           s.injectVia,
 		injectArgs:          []string(s.flags.injectArgs),

@@ -48,7 +48,14 @@ const (
 // ExecutionTicket is the durable, nonce-bound handoff between planning and
 // the process which actually starts a command. It is evidence, not execution
 // authority: writes require the live launch lease and the matching handle lock.
+type ghosttyExecution struct {
+	Layout   string          `json:"layout"`
+	Terminal string          `json:"terminal,omitempty"`
+	Holder   *HolderIdentity `json:"holder,omitempty"`
+}
+
 type ExecutionTicket struct {
+	GhosttySeat       *ghosttyExecution  `json:"ghostty_seat,omitempty"`
 	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
@@ -241,6 +248,13 @@ func (ticket ExecutionTicket) Validate() error {
 	}
 	if !validUUID(ticket.LaunchNonce) {
 		return fmt.Errorf("launch nonce must be a UUID")
+	}
+	if g := ticket.GhosttySeat; g != nil {
+		if ticket.Backend != LauncherGhostty || !validUUID(g.Layout) ||
+			(g.Terminal != "" && !validUUID(g.Terminal)) ||
+			(g.Holder != nil && (g.Holder.PID <= 0 || g.Holder.BootID == "" || g.Holder.ProcessStart == "")) {
+			return errors.New("invalid Ghostty seat execution identity")
+		}
 	}
 	if issue := ticket.RecoveryIssue; issue != nil {
 		if ticket.RecoveryAttempt != nil || ticket.TmuxPane == nil || !validUUID(issue.PreviousGeneration) ||
@@ -552,6 +566,10 @@ func writeExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 			template.State, template.Reason = ExecutionPending, ""
 			template.TargetEnv = cloneExecutionEnv(template.TargetEnv)
 			template.EvidenceRefs = nil
+			if seat := template.GhosttySeat; seat != nil {
+				// The wrapper adds the holder after dispatch. Compare only the authorized layout and terminal.
+				template.GhosttySeat = &ghosttyExecution{Layout: seat.Layout, Terminal: seat.Terminal}
+			}
 			if !CodexDaemonResume(template) {
 				template.ConversationID = ""
 			}
@@ -681,6 +699,18 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	validTransition = validTransition || expected == ExecutionAcknowledged && next == ExecutionIdentityAcquired
 	if !validTransition {
 		return ticket, fmt.Errorf("invalid execution state transition %q -> %q", expected, next)
+	}
+	if seat := ticket.GhosttySeat; seat != nil {
+		switch next {
+		case ExecutionSpawnAttempted:
+			holder, err := HolderOf(os.Getpid())
+			if err != nil {
+				return ticket, err
+			}
+			seat.Holder = &holder
+		case ExecutionPending:
+			seat.Holder = nil
+		}
 	}
 	ticket.State, ticket.Reason = next, reason
 	if update != nil {
@@ -817,6 +847,11 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, errors.Join(err, codexExecutionRecoveryRequired(ticket))
 		}
 		return ticket, err
+	}
+	if ticket.GhosttySeat != nil && ticket.GhosttySeat.Terminal != "" {
+		if err := verifyGhosttyDispatch(root, ticket); err != nil {
+			return ticket, err
+		}
 	}
 	if ticket.RecoverExitedSeat {
 		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
@@ -1592,4 +1627,15 @@ func canonicalOrRaw(path string) string {
 		value = abs
 	}
 	return filepath.Clean(value)
+}
+
+// SeatExecHolder is the process that execs the provider in this managed terminal.
+func (t ExecutionTicket) SeatExecHolder() *HolderIdentity {
+	if t.GhosttySeat != nil {
+		return t.GhosttySeat.Holder
+	}
+	if t.TmuxPane != nil {
+		return &t.TmuxPane.Exec
+	}
+	return nil
 }

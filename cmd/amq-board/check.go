@@ -52,13 +52,19 @@ func runCheckContext(ctx context.Context, args []string) int {
 	}
 	var recipients []string
 	if *notify == "" {
-		state, cfg, fresh, err := readPublishedSnapshot()
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		state, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
 			return exitGeneral
 		}
 		now := time.Now()
-		model := state.ProjectFresh(cfg.Board, now, version, fresh)
+		model := state.ProjectCheck(cfg.Board, now, fresh)
+		if err := state.EvidenceError(); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board check:", err)
+			return exitGeneral
+		}
 		problems, err := board.Check(model, cfg.Board, now)
 		return writeCheck(*asJSON, now, model, problems, err)
 	}
@@ -129,9 +135,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Projected: func(state board.Snapshot, now time.Time) board.Model {
-			return state.ProjectCheck(cfg, now, run.store.Freshness())
-		}}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published}), nil
 	}, log: log}
 }
 

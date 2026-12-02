@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -19,6 +20,9 @@ const (
 	AgentTypeCodex      = "codex"
 	AgentTypeExternal   = "external"
 )
+
+// ErrNotFound identifies a requested swarm task or member that is absent.
+var ErrNotFound = errors.New("not found")
 
 // Member represents a teammate in a Claude Code Agent Team. Claude Code
 // writes camelCase keys; configs written by older AMQ releases use snake_case,
@@ -264,7 +268,7 @@ func UnregisterMember(teamName, agentID string) error {
 			filtered = append(filtered, item)
 		}
 		if !found {
-			return fmt.Errorf("member with agent ID %q not found in team %q", agentID, teamName)
+			return fmt.Errorf("member with agent ID %q %w in team %q", agentID, ErrNotFound, teamName)
 		}
 
 		raw["members"] = filtered

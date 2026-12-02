@@ -117,12 +117,15 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 
 	nonce := ""
 	if journal, present, loadErr := loadOptionalJournal(state.sessionRoot); loadErr != nil {
-		return ApplyResult{}, loadErr
+		return applyUnreadableJournal(request, loadErr), nil
 	} else if present {
 		nonce = journal.LaunchNonce
 	} else if !applyRequestsRebind(request) {
 		binding, hasBinding, bindErr := loadOptionalBinding(state.sessionRoot)
 		if bindErr != nil {
+			if isUnreadableState(bindErr) {
+				return applyUnreadableState(request, "launch_binding_unreadable", bindErr), nil
+			}
 			return ApplyResult{}, bindErr
 		}
 		if hasBinding {
@@ -149,7 +152,19 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 		if !isPrepareAuthorityDrift(err) {
 			return ApplyResult{}, err
 		}
-		return applyActionResult(PrepareResult{}, "subject_changed"), nil
+		return applyPrePrepareResult(request, "subject_changed"), nil
+	}
+	// Inspect under the lease, before any session or roster mutation.
+	if lease != nil {
+		j, present, err := loadOptionalJournal(state.sessionRoot)
+		if err != nil {
+			return applyUnreadableJournal(request, err), nil
+		}
+		if present && j.GhosttySeat != nil {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "ghostty_seat_recovery_unfinished")
+			result.FailureDetail = j.ghosttyRecoveryRemedy()
+			return result, nil
+		}
 	}
 	if beforeApplyAuthorizeApplyForTest != nil {
 		beforeApplyAuthorizeApplyForTest()
@@ -174,8 +189,7 @@ func authorizeApply(ctx context.Context, request ApplyRequest, dependencies Appl
 	prepared, err := prepareAtTarget(ctx, request.Prepare, prepareDependencies, state, subjectSchema)
 	if err != nil {
 		if isPrepareAuthorityDrift(err) {
-			refusal := applyActionResult(PrepareResult{SubjectSchema: subjectSchema}, "subject_changed")
-			refusal.SubjectDigest = request.SubjectDigest
+			refusal := applyPrePrepareResult(request, "subject_changed")
 			return PrepareResult{}, nil, refusal, false, nil
 		}
 		return PrepareResult{}, nil, ApplyResult{}, false, err
@@ -295,14 +309,14 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		}
 	}
 	if len(runnable) == 0 {
-		prepared, err = prepareApplyStatus(ctx, request.Prepare, dependencies.PrepareDependencies, state)
+		observed, err := prepareApplyStatus(ctx, request.Prepare, dependencies.PrepareDependencies, state)
 		if err != nil {
 			if isPrepareAuthorityDrift(err) {
 				return applyActionResult(prepared, "subject_changed"), nil
 			}
 			return ApplyResult{}, err
 		}
-		result := applyResultFromPrepare(prepared)
+		result := applyResultFromPrepare(observed)
 		result.SubjectDigest = request.SubjectDigest
 		result.Outcome = ApplyOutcomeProvisionedNoRunnable
 		result.ReasonCode = ""
@@ -331,21 +345,17 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			}
 			return classifyApplyMutation(applyActionResult(prepared, "subject_changed"), root), nil
 		}
-		return applyPostCommitFailure(applyResultFromPrepare(prepared), request, root, reconciled, "post_commit_prepare_failed", err), nil
+		return applyPostCommitFailure(prepared, prepared, request, root, reconciled, "post_commit_prepare_failed", err), nil
 	}
 	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction && !authorizedIdentitiesEqual(prepared, finalPrepared) {
 		return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
 	}
-	result = applyResultFromPrepare(finalPrepared)
-	result.SubjectDigest = request.SubjectDigest
-	result.RequiredActions = nil
-	result.Commands = slices.Clone(reconciled.Commands)
-	result.Backend, result.TrustDigest = reconciled.Backend, reconciled.SemanticDigest
+	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
 	result.Disposition, result.BindingGeneration = classified.Disposition, classified.BindingGeneration
 	result.Evidence, err = collectApplyEvidenceRefs(root, handles)
 	if err != nil {
-		return applyPostCommitFailure(result, request, root, reconciled, "post_commit_evidence_failed", err), nil
+		return applyPostCommitFailure(prepared, finalPrepared, request, root, reconciled, "post_commit_evidence_failed", err), nil
 	}
 	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction {
 		result.Outcome = ApplyOutcomeApplied
@@ -830,7 +840,38 @@ func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
 	result.FailureDetail = releaseErr.Error()
 }
 
+func applyPrePrepareResult(request ApplyRequest, reason string) ApplyResult {
+	return applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, reason)
+}
+
+func applyUnreadableJournal(request ApplyRequest, err error) ApplyResult {
+	result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "launch_journal_unreadable")
+	result.FailureDetail = err.Error()
+	return result
+}
+
+func applyUnreadableState(request ApplyRequest, reason string, err error) ApplyResult {
+	result := applyPrePrepareResult(request, reason)
+	result.FailureDetail = err.Error()
+	return result
+}
+
+// Only a structural binding decode becomes a typed early refusal.
+// Permission, ownership and snapshot errors remain explicit Go errors.
+func isUnreadableState(err error) bool {
+	var decodeErr *bindingDecodeError
+	return errors.As(err, &decodeErr)
+}
+
 func applyActionResult(prepared PrepareResult, reason string) ApplyResult {
+	if prepared.SubjectDigest == "" && prepared.PlanDigest == "" {
+		prepared.Roster.Desired = append([]string{}, prepared.Roster.Desired...)
+		prepared.Roster.Present = append([]string{}, prepared.Roster.Present...)
+		prepared.Roster.Missing = append([]string{}, prepared.Roster.Missing...)
+		prepared.Roster.Extra = append([]string{}, prepared.Roster.Extra...)
+		prepared.Observations = append([]PrepareObservation{}, prepared.Observations...)
+		prepared.RequiredActions = append([]PrepareRequiredAction{}, prepared.RequiredActions...)
+	}
 	result := applyResultFromPrepare(prepared)
 	result.Outcome = ApplyOutcomeActionRequired
 	result.ReasonCode = reason
@@ -873,9 +914,28 @@ func classifyApplyMutation(result ApplyResult, root *fsq.DeliveryRoot) ApplyResu
 	return result
 }
 
-func applyPostCommitFailure(result ApplyResult, request ApplyRequest, root *fsq.DeliveryRoot, reconciled ReconcileResult, reason string, err error) ApplyResult {
+func applyReconciledResult(authorized, observed PrepareResult, request ApplyRequest, reconciled ReconcileResult) ApplyResult {
+	result := applyResultFromPrepare(authorized)
 	result.SubjectDigest = request.SubjectDigest
+	result.RequiredActions = nil
+	result.Commands = slices.Clone(reconciled.Commands)
 	result.Backend, result.TrustDigest = reconciled.Backend, reconciled.SemanticDigest
+	// Action required can stop before trust computation. Preserve the subject
+	// that authorized Apply, never the changed plan reported afterward.
+	if result.Backend == "" {
+		result.Backend = authorized.Backend
+	}
+	if result.TrustDigest == "" {
+		result.TrustDigest = authorized.TrustDigest
+	}
+	result.Roster = observed.Roster
+	result.Observations = slices.Clone(observed.Observations)
+	result.Profile = observed.Profile
+	return result
+}
+
+func applyPostCommitFailure(authorized, observed PrepareResult, request ApplyRequest, root *fsq.DeliveryRoot, reconciled ReconcileResult, reason string, err error) ApplyResult {
+	result := applyReconciledResult(authorized, observed, request, reconciled)
 	result.Outcome, result.ReasonCode, result.FailureDetail = ApplyOutcomeActionRequired, reason, err.Error()
 	return classifyApplyMutation(result, root)
 }

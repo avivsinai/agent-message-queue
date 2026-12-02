@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -138,12 +139,23 @@ func canonicalAMQClocks(r Result) Result {
 // whole Item is the comparison key, so any byte-level change in a fact
 // changes the digest.
 func canonicalItems(items []Item) []Item {
-	out := append([]Item(nil), items...)
-	sort.SliceStable(out, func(i, j int) bool {
-		bi, _ := json.Marshal(out[i])
-		bj, _ := json.Marshal(out[j])
-		return string(bi) < string(bj)
-	})
+	if len(items) < 2 {
+		return append([]Item(nil), items...)
+	}
+	type sortKey struct {
+		index   int
+		encoded []byte
+	}
+	keys := make([]sortKey, len(items))
+	for i := range items {
+		encoded, _ := json.Marshal(items[i])
+		keys[i] = sortKey{index: i, encoded: encoded}
+	}
+	slices.SortStableFunc(keys, func(a, b sortKey) int { return bytes.Compare(a.encoded, b.encoded) })
+	out := make([]Item, len(items))
+	for i, key := range keys {
+		out[i] = items[key.index]
+	}
 	return out
 }
 
@@ -214,5 +226,7 @@ func SameFacts(state Snapshot, a Acquisition) bool {
 	if state.FactsDigest == "" {
 		return false
 	}
-	return state.FactsDigest == FactsDigestVersion+":"+DigestFacts(a)
+	return state.FactsDigest == a.factsMarker()
 }
+
+func (a Acquisition) factsMarker() string { return FactsDigestVersion + ":" + DigestFacts(a) }

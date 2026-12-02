@@ -119,9 +119,9 @@ invariants.
   as invariant 5.
 - **`busy=queue` is refused in v1.** Queuing needs a per-runtime reservation
   covering dispatching, unresolved and unacknowledged work, plus a
-  `not_after` check at native admission for the queued item. Until both
-  exist, a busy target is refused with `busy` (action-required) rather than
-  admitting work whose ordering and expiry we cannot honour. An adapter
+  `not_after` check at native admission for the queued item. A busy target is
+  refused with `busy` (action-required) rather than admitting work whose
+  ordering and expiry we cannot honour. An adapter
   whose requests share no native turn (the AMQ mailbox) holds no per-target
   reservation, so a second request does not wait for the first.
 - **A decision uses the medium of its evidence.** The owner answers the
@@ -264,20 +264,10 @@ does not enforce `kind=` conditions at admission, so per-kind limits are the
 endpoint's own restraint.
 
 
-### Advanced relay
-
-`amq-bridge` gains a courier class, `buzz-relay`. The existing signed
-envelope is sealed with NIP-44 v2 to the peer host's body key, gift-wrapped,
-and published as a stored event on the Buzz relay the operator already runs.
-Both hosts dial outbound and authenticate with NIP-42. Receipt vocabulary is
-unchanged: `transport_accepted` is the relay acknowledgement,
-`destination_maildir_committed` is the receiver's apply. The bridge envelope
-and its routing authority do not change.
-
 ### Buzz surfaces
 
-On the advanced relay, the companion holds one owned body key per shared
-session or host. The human owner attests the key with a NIP-OA `auth` tag
+On the relay `share` path, the companion holds one owned body key per shared
+session. The human owner attests the key with a NIP-OA `auth` tag
 signed from their own Buzz identity. Activity is published as NIP-AO kind 24200 observer frames.
 Assistant text is an `acp_read` frame whose payload is a genuine ACP
 `session/update` line, with projection provenance in that line's extension

@@ -16,6 +16,8 @@ type serveSnapshot struct {
 	store *board.Store
 	now   func() time.Time
 
+	probe board.GenerationMemo
+
 	mu         sync.Mutex
 	generation uint64
 	bucket     int64
@@ -45,7 +47,7 @@ func serveBuilder(cache *serveSnapshot, now func() time.Time, logf func(string, 
 // ready probes the publication even when a read occurs in the cached bucket.
 // A failed probe cannot establish that retained bytes are current.
 func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation uint64, bucket int64) bool {
-	current, err := c.store.PublishedGeneration(ctx)
+	current, err := c.store.PublishedGeneration(ctx, &c.probe)
 	if err != nil {
 		return false
 	}
@@ -61,14 +63,14 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	bucket := at.Unix() / int64(board.ServeEvery/time.Second)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	generation, probeErr := c.store.PublishedGeneration(ctx)
+	generation, probeErr := c.store.PublishedGeneration(ctx, &c.probe)
 	fresh := c.store.Freshness()
 	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg && fresh == c.fresh {
 		return c.model
 	}
 	state, err := c.state, error(nil)
 	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
-		state, err = c.store.ReadContext(ctx)
+		state, err = c.store.ReadView(ctx)
 		if err == nil {
 			c.memo = board.NewRequestMemo()
 		}
@@ -88,7 +90,14 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			stop()
 		}
 	}
+	retained := state
+	state = state.ViewContext(ctx)
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
+	if evidenceErr := state.FillModel(&model, true); evidenceErr != nil {
+		model = c.model // Serve only a previously verified model after a failed refresh.
+		logf("snapshot evidence not revalidated: %v", evidenceErr)
+		err = evidenceErr
+	}
 	if err != nil {
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the
@@ -96,7 +105,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
 	} else {
-		c.state, c.cfg = state, cfg.Board
+		c.state, c.cfg = retained, cfg.Board
 		c.fresh = fresh
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model

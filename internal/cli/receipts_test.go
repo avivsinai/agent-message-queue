@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,35 +161,15 @@ func TestReceiptsListShowsOwedReceipt(t *testing.T) {
 	}
 }
 
-// captureOutput redirects stdout/stderr for a function call and returns both.
+// captureOutput has the historical logging semantics of the test helper.
 func captureOutput(t *testing.T, fn func() error) (string, string) {
 	t.Helper()
 
-	oldStdout := os.Stdout
-	oldStderr := os.Stderr
-	rOut, wOut, _ := os.Pipe()
-	rErr, wErr, _ := os.Pipe()
-	os.Stdout = wOut
-	os.Stderr = wErr
-
-	err := fn()
-
-	_ = wOut.Close()
-	_ = wErr.Close()
-	os.Stdout = oldStdout
-	os.Stderr = oldStderr
-
-	outBytes, _ := io.ReadAll(rOut)
-	_ = rOut.Close()
-
-	errBytes, _ := io.ReadAll(rErr)
-	_ = rErr.Close()
-
+	stdout, stderr, err := captureEnvOutput(t, fn)
 	if err != nil {
 		t.Logf("function returned error: %v", err)
 	}
-
-	return string(outBytes), string(errBytes)
+	return stdout, stderr
 }
 
 // emitReceiptForCLITest writes a receipt through a delivery root opened on

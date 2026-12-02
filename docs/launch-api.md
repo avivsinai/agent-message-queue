@@ -67,6 +67,8 @@ height equals the height of one split-tree branch, so a single lower row leaves
 the lead at half the window and a two-row lower grid leaves the lead at one
 third. On tmux the followers form a single flat lower row with the lead set to
 exactly half the window through `main-pane-height 50%` and `main-horizontal`.
+On Rex the lead takes the top half and the followers form a single flat lower
+row.
 cmux does not support it and uses its default columns layout with
 `layout_fallback` and one printed warning; the effective placement stays in
 the subject digest and the binding. Clients translate their own placement
@@ -147,7 +149,9 @@ The initial-input carrier is typed. Claude, Codex, and Grok advertise
 - Invalid text returns the validation code `initial_input_control` or
   `initial_input_leading_dash` before Prepare inspects the target.
 - The content changes the plan and subject digests, not the trust digest.
-- It is a one-time bootstrap carrier: a resume plan never appends it again.
+- It is a one-time bootstrap carrier: a resume plan never appends it again,
+  except when a Claude identity was confirmed never to have received its first
+  turn and restarts by `--session-id` under the same recorded ID.
   Bootstrap text belongs here, not in a reconstructed provider command.
 - The normalized execution and wake policy enters both the plan and trust
   digests. A non-default execution, wake, or injector policy therefore needs
@@ -264,6 +268,9 @@ Without the flag:
 
 The adapter set supports Claude Code, Codex CLI, Cursor CLI, Grok Build, Google
 CLI (`agy`), and pi, plus adapter `acp` for any Agent Client Protocol agent.
+The seat's `command[0]` must match `adapter`, except for Cursor's `agent` and
+`cursor-agent` names and `acp`. For a renamed harness, see
+[renamed harness executables](configuration.md#renamed-harness-executables).
 
 An `acp` seat in committed `.amq/launch.json` names the agent's ACP command,
 for example `{"handle": "grok", "adapter": "acp", "resume_policy": "fresh",
@@ -283,8 +290,16 @@ keeps one written by hand. A public intent cannot select `acp`.
 
 Each provider owns its conversation identity:
 
-- Claude Code mints a session ID per launch and handle. A retry uses the same ID.
-  Grok Build uses the launch nonce.
+- Claude Code and Grok Build mint a session ID per launch and handle. A retry
+  uses the same ID.
+- A Claude resume finds a saved conversation by its exact ID in the harness's
+  transcript store: `<config dir>/projects/*/<id>.jsonl` must be a regular file,
+  using the same config-dir resolver as seat-runtime proof. If the readable store
+  has no saved transcript, the plan starts with fresh-command shape under the
+  recorded ID, not a new ID, and generates no session label. If the store is absent or unreadable, it uses
+  `--resume`. If a Claude release names transcripts differently, a saved
+  conversation is started with `--session-id`, and Claude refuses it with
+  "already in use".
 - pi mints a session ID per seat, a UUID derived from the launch nonce and
   the handle, passed as `--session-id <id>`, and resumes with `--session-id <id>` in the same cwd. pi treats that flag as
   an exact session ID: it reopens the session when it exists and creates it
@@ -335,15 +350,25 @@ and pi are unnamed under managed launch.
 
 ### Launchers
 
-The registered launcher backends are `commands`, `tmux`, `cmux`, and
-`ghostty`.
+The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,
+and `rex`.
 
 - `--launcher <name>` wins over `--launcher auto`, which walks
   `launcher_preference` from local `.amq/launch.local.json` (gitignored local
   config, not the committed `.amq/launch.json` fleet declaration).
 - Under `auto`, `CMUX_SURFACE_ID` prepends `cmux` ahead of `ghostty`;
-  otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`.
+  otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`, and otherwise
+  `TERM_PROGRAM=rex` prepends `rex`.
 - Selection still requires Detect Available.
+- Rex is a preview backend: its only proof is the opt-in live test, which CI
+  does not run. It is available only on macOS, from inside a Rex pane, with
+  Rex API revision 24 or later. Outside a pane, `auto` falls through to the
+  next preference.
+- Rex Create opens one unfocused tab in the caller's Rex session and starts
+  each agent as the command of its own pane. One call creates every pane or
+  none. A pane stays open, with its output, after its agent exits, and the
+  launch still reads as running: close those panes before you launch the
+  agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
@@ -356,12 +381,14 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 `recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
+Rex pane stays open after its agent exits, and AMQ does not start the seat again
+in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 
-## After upgrading a Claude launch plan
+## Claude launch plan trust and preview placeholder
 
-After upgrade, each saved Claude launch plan needs confirmation once more, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until someone confirms it.
-Prepare an older plan again before applying it because the `--prepare --json` placeholder for a fresh Claude seat’s `--session-id` is now `${conversation_id}`.
+When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
 ## Prepare and Apply
 
@@ -381,6 +408,11 @@ nothing. Each provider probes with its own arguments: Codex runs `--version`,
 outside the capture range (`capture_version_unsupported`: Codex below its
 floor, Cursor other than its exact version). The other seats still plan, and a
 `stale_conversation` action for the refused seat stays.
+
+Mint-mode adapters do not have a capture probe. If planning a fresh mint-mode
+seat encounters project containment, Prepare instead returns a
+`provider_project_contained` request error (exit 1, no result JSON); it does
+not degrade the phase into a seat-local `unsupported` result.
 
 `SubjectSchemaV2` is the schema for new Prepare calls. A caller copies the
 returned schema and never omits the field to select legacy behavior. An Apply
@@ -502,6 +534,15 @@ Apply results carry a typed mutation disposition
 binding generation. These fields describe the launch backend binding only, not
 session or roster durability. A post-commit failure is an action-required
 result with exit code `6`, not a bare error.
+
+Identity is the authorized prepared subject, plan, trust digest and backend,
+even when reconciliation is uncertain and the current observations differ. A
+pre-prepare refusal such as `subject_changed`, `launch_binding_unreadable`,
+or `launch_journal_unreadable` returns `action_required` with `not_applied`, empty
+identity strings and empty roster arrays: no prepared identity exists to copy.
+The requested subject is not itself a prepared identity. Prepared refusals and
+all applied, command and uncertain results keep complete valid digests and a
+nonempty backend; partially empty identity is invalid.
 
 ## CLI
 

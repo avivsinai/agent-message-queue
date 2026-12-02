@@ -41,18 +41,44 @@ func captureEnvStdout(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	t.Cleanup(func() { os.Stdout = oldStdout })
+	out := drainPipe(r)
 
 	runErr := fn()
 
-	_ = w.Close()
 	os.Stdout = oldStdout
+	_ = w.Close()
 
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	_ = r.Close()
+	return <-out, runErr
+}
 
-	return buf.String(), runErr
+// drainPipe reads r to EOF while the captured command runs. A command that
+// writes more than the pipe holds would otherwise block with no reader.
+func drainPipe(r *os.File) <-chan string {
+	done := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r)
+		_ = r.Close()
+		done <- buf.String()
+	}()
+	return done
+}
+
+func TestCaptureEnvOutputReadsBothChannelsWhileCommandRuns(t *testing.T) {
+	want := bytes.Repeat([]byte("x"), 1<<20)
+	gotOut, gotErr, err := captureEnvOutput(t, func() error {
+		if _, err := os.Stdout.Write(want); err != nil {
+			return err
+		}
+		_, err := os.Stderr.Write(want)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if !bytes.Equal([]byte(gotOut), want) || !bytes.Equal([]byte(gotErr), want) {
+		t.Fatalf("got stdout %d and stderr %d bytes, want %d each", len(gotOut), len(gotErr), len(want))
+	}
 }
 
 func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, runErr error) {
@@ -70,27 +96,16 @@ func captureEnvOutput(t *testing.T, fn func() error) (stdout, stderr string, run
 	}
 	os.Stdout = wOut
 	os.Stderr = wErr
-	t.Cleanup(func() {
-		os.Stdout = oldStdout
-		os.Stderr = oldStderr
-	})
+	out, errOut := drainPipe(rOut), drainPipe(rErr)
 
 	runErr = fn()
 
-	_ = wOut.Close()
-	_ = wErr.Close()
 	os.Stdout = oldStdout
 	os.Stderr = oldStderr
+	_ = wOut.Close()
+	_ = wErr.Close()
 
-	var outBuf bytes.Buffer
-	_, _ = outBuf.ReadFrom(rOut)
-	_ = rOut.Close()
-
-	var errBuf bytes.Buffer
-	_, _ = errBuf.ReadFrom(rErr)
-	_ = rErr.Close()
-
-	return outBuf.String(), errBuf.String(), runErr
+	return <-out, <-errOut, runErr
 }
 
 func runEnvJSONForTest(t *testing.T, args ...string) envOutput {

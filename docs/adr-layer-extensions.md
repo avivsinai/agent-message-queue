@@ -47,24 +47,29 @@ AMQ will not become team-aware. It will not read layer-specific files such as
 Existing keys remain compatible. New keys are additive, and consumers must
 ignore unknown fields.
 
-All v1 fields are always present. Optional or unconfigured values render as
-empty strings (`""`) for string fields and empty objects (`{}`) for object
-fields. `in_session` is always `true` or `false`.
+A v1 field is always present unless the table below says that it is omitted.
+Optional or unconfigured values of the always-present fields render as empty
+strings (`""`) for string fields and empty objects (`{}`) for object fields.
+`in_session` is always `true` or `false`.
 
 The v1 output includes:
 
 | Field | Type | Meaning |
 |------|------|---------|
-| `schema_version` | integer | JSON contract version. Current value: `1`. |
+| `schema_version` | integer | JSON contract version. Value: `1`. |
 | `amq_version` | string | AMQ CLI version that produced the response. |
 | `root` | string | Resolved active queue root. In a session, this is the session root. |
-| `base_root` | string | Base queue root when known, for example `.agent-mail`. Empty when unknown. |
+| `base_root` | string | Base queue root. Equals `root` when `root` is not a session root. |
 | `session_name` | string | Current session name when `root` is a session root. Empty outside a session. |
 | `in_session` | boolean | True when `root` is classified as a session root. |
 | `me` | string | Resolved and validated sender handle. |
 | `project` | string | Project identity from `.amqrc`, or its documented fallback when available. |
 | `root_source` | string | Source used to resolve `root`, for diagnostics. |
 | `peers` | object | Peer project map from `.amqrc`, when configured. Values are resolved absolute base-root paths. |
+| `root_id` | string | Opaque identity token of `root`. Omitted when unavailable. |
+| `base_root_id` | string | Opaque identity token of `base_root`. Omitted when unavailable. |
+| `shell` | string | Shell format that was requested. Omitted when empty. |
+| `wake` | boolean | True when `--wake` was passed. Omitted when false. |
 
 Allowed `root_source` values are:
 
@@ -128,7 +133,8 @@ launcher built on AMQ, implements this extension contract.
 
 AMQ guarantees:
 
-- Core AMQ will not create layer-owned files inside these directories.
+- Core AMQ does not create files inside these directories, except under the
+  reserved `pi-bridge` layer that the `amq wake` pi bridge owns.
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
@@ -176,7 +182,7 @@ Fields:
 
 | Field | Type | Meaning |
 |------|------|---------|
-| `schema_version` | integer | Manifest version. Current value: `1`. |
+| `schema_version` | integer | Manifest version. Value: `1`. |
 | `layer` | string | Extension layer name. Must match the directory name. |
 | `version` | string | Layer version, when known. |
 | `owns` | array of strings | Informational relative path patterns owned by the layer. |
@@ -197,7 +203,7 @@ amq route explain --to <handle> [--project <project>] [--session <session>] --js
 
 Optional tooling flags may include:
 
-- `--from-root <path>` to explain from an explicit source root.
+- `--from-root <path>` (alias `--root`) to explain from an explicit source root.
 - `--from-cwd <path>` to resolve `.amqrc` and auto-detection from another
   working directory.
 - `--me <handle>` to explain the sender identity used in generated argv.
@@ -206,7 +212,7 @@ The JSON output includes:
 
 | Field | Type | Meaning |
 |------|------|---------|
-| `schema_version` | integer | Route explanation contract version. Current value: `1`. |
+| `schema_version` | integer | Route explanation contract version. Value: `1`. |
 | `routable` | boolean | True when AMQ can construct a valid route. |
 | `argv` | array of strings | Canonical command argv. This is the source of truth. |
 | `display_command` | string | Shell-quoted command for humans. Presentation only. |
@@ -216,6 +222,11 @@ The JSON output includes:
 | `target_project` | string | Target project, when known. |
 | `source_session` | string | Source session, when known. |
 | `target_session` | string | Target session, when set or inferred. |
+| `registration` | string | Recipient registration status in the delivery root. Independent of `routable`. Omitted when unknown. |
+| `registration_diagnostics` | array of strings | What kept the registration status from being complete. Omitted when empty. |
+| `root_source` | string | Where `source_root` came from, using the `amq env --json` `root_source` values. Omitted when unknown. |
+| `source_config` | string | The `.amqrc` that decided the route. Omitted when none. |
+| `peer_key` | string | The `peers` map key a cross-project route went through. Omitted when none. |
 | `error` | string | Human-readable explanation when `routable` is false. |
 
 Example:

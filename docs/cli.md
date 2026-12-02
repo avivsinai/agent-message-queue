@@ -221,7 +221,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.
+An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
 
 Options:
   -allow-fresh-fallback
@@ -1374,12 +1374,15 @@ Usage:
 
 List retained thread IDs and their message IDs.
 Read-only: scans inbox/new, inbox/cur, and outbox/sent message headers. It includes closed and withdrawn messages. Use 'amq thread --id <thread_id> --include-body --json' to read message bodies.
+With --known-entries, supply the exact id, thread and created strings from a previous read of the same mailboxes. Listing still discovers every copy and omits IDs that are no longer present.
 
 Options:
   -all-sessions
         Scan every canonical session under the base root
   -json
         Emit JSON output
+  -known-entries string
+        Read trusted immutable entries from a JSON Lines file (- for stdin), with id, thread, and original created fields
   -me string
         Agent handle (or AM_ME)
   -root string
@@ -2314,7 +2317,7 @@ Usage:
 
 Mark a task as failed in the shared task list.
 
-Only the current assignee can fail an in-progress task.
+The current assignee, or any member while the task has no assignee, can fail an in-progress task.
 
 Options:
   -agent-id string
@@ -2340,7 +2343,7 @@ Usage:
 
 Mark a task as blocked in the shared task list.
 
-Only the current assignee can block an in-progress task.
+The current assignee, or any member while the task has no assignee, can block an in-progress task.
 
 Options:
   -agent-id string
@@ -2541,7 +2544,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.
+An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
 
 Options:
   -allow-fresh-fallback

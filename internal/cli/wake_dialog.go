@@ -204,12 +204,15 @@ func presentWakeDialogHold(cfg *wakeConfig, output wakePayload, pending int, cau
 		return err
 	}
 	cfg.doorbell.recordHeldNotice(now)
+	reason := wakeDialogGenericHoldReason
+	if cause.noticeReason != nil {
+		reason = cause.noticeReason()
+	}
+	// The count is the whole pending cohort, not the subset that took the
+	// interrupt path.
+	output.humanTitle, output.humanBody = wakeHumanHeldNotice(cfg.humanAddress, pending, reason)
 	if cfg.settings.heldNotice && cfg.desktopNotify != nil {
-		reason := wakeDialogGenericHoldReason
-		if cause.noticeReason != nil {
-			reason = cause.noticeReason()
-		}
-		if err := cfg.desktopNotify(wakeDesktopNoticeTitle, wakeHeldNoticeBody(cfg.me, pending, reason)); err != nil {
+		if err := cfg.desktopNotify(output.humanTitle, output.humanBody); err != nil {
 			_ = writeWakeDiagnostic(cfg, "amq wake: held-doorbell desktop notice failed: %v\n", err)
 		}
 	}

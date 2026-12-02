@@ -1,11 +1,13 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -20,11 +23,11 @@ import (
 // A missing export is a coverage gap, including commands that warned but
 // returned success. Nothing here consumes mail or infers task identity.
 // Message ids that pruned reports are pruned history and are not exported;
-// a nil pruned exports all history. A message that held returns is already
+// a nil pruned exports all history. A message in held is already
 // published with its immutable content: it is carried with the currently
 // enumerated copies and not exported again, so each pass spends its bounds on
 // messages the snapshot lacks and every thread is reached in finite passes.
-func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id string) bool, held func(id string) (board.Message, bool)) (board.Result, []board.Message, [][]byte, map[string]board.AnswerReceipt) {
+func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id string) bool, held map[string]board.Message) (board.Result, []board.Message, [][]byte, map[string]board.AnswerReceipt) {
 	ctx, cancel := context.WithTimeout(ctx, board.SourceTimeout)
 	defer cancel()
 	result := board.Result{Status: board.StatusOK, ObservedAt: env.Now(), Feeds: []board.Column{board.ColumnRequests}}
@@ -36,7 +39,7 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 		}
 		result.Coverage.Detail += detail
 	}
-	raw, err := env.Run.RunLimited(ctx, env.Dir, []string{"amq", "thread", "list", "--all-sessions", "--json"}, 64<<20)
+	raw, err := listHistory(ctx, env, base, held)
 	if err != nil {
 		result.ReadFailed = true
 		gap("history enumeration failed: " + errLine(err))
@@ -101,13 +104,11 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 		}
 	}
 	heldIDs := map[string]bool{}
-	if held != nil {
-		for id, copies := range copyFacts {
-			if message, ok := held(id); ok {
-				message.Copies = copies
-				messagesByID[id] = message
-				heldIDs[id] = true
-			}
+	for id, copies := range copyFacts {
+		if message, ok := held[base+"#"+id]; ok {
+			message.Copies = copies
+			messagesByID[id] = message
+			heldIDs[id] = true
 		}
 	}
 	needsExport := func(record int) bool {
@@ -227,6 +228,36 @@ acquire:
 	}
 	sort.Slice(messages, func(i, j int) bool { return messages[i].Key < messages[j].Key })
 	return result, messages, blobs, readAnswerReceipts(ctx, env, messages)
+}
+
+// listHistory sends only verified listing fields for this base. The scan
+// still discovers occurrences and reads the headers of newly arrived mail.
+func listHistory(ctx context.Context, env board.Env, base string, held map[string]board.Message) ([]byte, error) {
+	args := []string{"amq", "thread", "list", "--all-sessions", "--json"}
+	runner := env.Run
+	if input, ok := runner.(board.InputRunner); ok && len(held) > 0 {
+		var data bytes.Buffer
+		enc := json.NewEncoder(&data)
+		for key, msg := range held {
+			entry := thread.KnownEntry{ID: msg.ID, Thread: msg.Thread, Created: msg.Created}
+			if key != base+"#"+msg.ID || !entry.Valid() {
+				continue
+			}
+			if err := enc.Encode(entry); err != nil {
+				return nil, err
+			}
+		}
+		if data.Len() > 0 {
+			hinted := append(args, "--known-entries", "-")
+			out, err := input.WithInput(&data).RunLimited(ctx, env.Dir, hinted, 64<<20)
+			// An older companion can still enumerate the same history.
+			if exitcode.GetExitCode(err) != exitcode.ExitUsage || !strings.HasSuffix(err.Error(), "flag provided but not defined: -known-entries") {
+				return out, err
+			}
+			fmt.Fprintln(os.Stderr, "amq-board: amq lacks --known-entries; scanning history headers")
+		}
+	}
+	return runner.RunLimited(ctx, env.Dir, args, 64<<20)
 }
 
 // readAnswerReceipts looks up only the receipts that can change a recent

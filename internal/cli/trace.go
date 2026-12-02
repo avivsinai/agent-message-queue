@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -341,17 +342,9 @@ func (c *traceCollector) listAgents() []string {
 }
 
 func (c *traceCollector) scanMessages() {
+	request := c.readKnownHeaders()
 	for _, agent := range c.agents {
-		locations := []struct {
-			area string
-			box  string
-			dir  string
-		}{
-			{area: "inbox", box: "new", dir: filepath.Join("agents", agent, "inbox", "new")},
-			{area: "inbox", box: "cur", dir: filepath.Join("agents", agent, "inbox", "cur")},
-			{area: "outbox", box: "sent", dir: filepath.Join("agents", agent, "outbox", "sent")},
-		}
-		for _, location := range locations {
+		for _, location := range traceMessageLocations(agent) {
 			entries, err := c.readDir(location.dir)
 			if err != nil {
 				c.addError("message", fmt.Sprintf("scan %s: %v", c.relative(location.dir), err))
@@ -362,8 +355,16 @@ func (c *traceCollector) scanMessages() {
 				if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".md") {
 					continue
 				}
-				path := filepath.Join(location.dir, entry.Name())
-				header, err := c.readHeader(path)
+				name := entry.Name()
+				path := filepath.Join(location.dir, name)
+				parsed, known := request.direct[path]
+				if !known && request.skip(name) {
+					continue
+				}
+				header, err := parsed.header, parsed.err
+				if !known {
+					header, err = c.readHeader(path)
+				}
 				if err != nil {
 					c.addError("thread", fmt.Sprintf("parse %s: %v", c.relative(path), err))
 					if entry.Name() == c.messageID+".md" {
@@ -384,11 +385,8 @@ func (c *traceCollector) scanMessages() {
 					continue
 				}
 				located := traceLocatedHeader{
-					header: header,
-					path:   c.relative(path),
-					agent:  agent,
-					area:   location.area,
-					box:    location.box,
+					header: header, path: c.relative(path), agent: agent,
+					area: location.area, box: location.box,
 				}
 				c.headers = append(c.headers, located)
 				if header.ID == c.messageID {
@@ -836,6 +834,90 @@ func (c *traceCollector) relative(path string) string {
 
 func (c *traceCollector) readDir(path string) ([]os.DirEntry, error) {
 	return c.deliveryRoot.ReadDir(path)
+}
+
+type traceMessageLocation struct {
+	area string
+	box  string
+	dir  string
+}
+
+func traceMessageLocations(agent string) []traceMessageLocation {
+	return []traceMessageLocation{
+		{area: "inbox", box: "new", dir: filepath.Join("agents", agent, "inbox", "new")},
+		{area: "inbox", box: "cur", dir: filepath.Join("agents", agent, "inbox", "cur")},
+		{area: "outbox", box: "sent", dir: filepath.Join("agents", agent, "outbox", "sent")},
+	}
+}
+
+type traceParsedHeader struct {
+	header format.Header
+	err    error
+}
+
+type traceScanRequest struct {
+	direct     map[string]traceParsedHeader
+	targetTime *time.Time
+	targetRefs map[string]bool
+}
+
+// readKnownHeaders fills a cache only; evidence and errors belong to the
+// ordinary mailbox scan. Only a standard-name target with a valid ID stamp
+// supplies a causal cutoff. A reference with a safe filename remains visible
+// even when it predates that target.
+func (c *traceCollector) readKnownHeaders() traceScanRequest {
+	request := traceScanRequest{
+		direct: map[string]traceParsedHeader{}, targetRefs: map[string]bool{},
+	}
+	if fsq.ValidateMessageFilename(c.messageID+".md") != nil {
+		return request
+	}
+	var targets []format.Header
+	for _, agent := range c.agents {
+		for _, location := range traceMessageLocations(agent) {
+			path := filepath.Join(location.dir, c.messageID+".md")
+			header, err := c.readHeader(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			request.direct[path] = traceParsedHeader{header: header, err: err}
+			if err == nil && header.ID == c.messageID {
+				targets = append(targets, header)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return request
+	}
+	if stamp, ok := format.IDTime(c.messageID); ok {
+		request.targetTime = &stamp
+	}
+	for _, target := range targets {
+		for _, ref := range target.Refs {
+			if fsq.ValidateMessageFilename(ref+".md") != nil {
+				continue
+			}
+			request.targetRefs[ref+".md"] = true
+			for _, agent := range c.agents {
+				for _, location := range traceMessageLocations(agent) {
+					path := filepath.Join(location.dir, ref+".md")
+					header, err := c.readHeader(path)
+					if !os.IsNotExist(err) {
+						request.direct[path] = traceParsedHeader{header: header, err: err}
+					}
+				}
+			}
+		}
+	}
+	return request
+}
+
+func (request traceScanRequest) skip(name string) bool {
+	if request.targetTime == nil || request.targetRefs[name] {
+		return false
+	}
+	stamp, ok := format.IDTime(name)
+	return ok && stamp.Before(*request.targetTime)
 }
 
 func (c *traceCollector) readHeader(path string) (format.Header, error) {
