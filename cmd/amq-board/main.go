@@ -183,6 +183,7 @@ func run(args []string) int {
 	if *asJSON && view == "" && task == "" {
 		project = state.ProjectFresh
 	}
+	publisher := state.Input.Version
 	model := project(cfg.Board, time.Now(), version, store.Freshness())
 	if err := state.EvidenceError(); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -219,7 +220,10 @@ func run(args []string) int {
 			err = writePage(model, *out)
 		}
 	default:
-		err = board.WriteText(os.Stdout, model)
+		// The snapshot writer may precede this reader's build. This is
+		// text-only, so the JSON selection and other views do not add it.
+		notice := OlderPublisherNotice(publisher, version)
+		err = board.WriteTextWithNotice(os.Stdout, model, notice)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)

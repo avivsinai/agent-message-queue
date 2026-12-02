@@ -318,7 +318,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 
 func optionLetter(i int) string { return string(rune('A' + i)) }
 
-func writeHeader(b *strings.Builder, m Model, counts []string, overview bool) {
+func writeHeader(b *strings.Builder, m Model, counts []string, overview bool, notice string) {
 	// One stale predicate: the model computes Stale and the age once, and
 	// every face prints from those two fields.
 	if m.Stale {
@@ -337,6 +337,9 @@ func writeHeader(b *strings.Builder, m Model, counts []string, overview bool) {
 		}
 	}
 	fmt.Fprintf(b, "%s · %d session%s · %s · generated %s\n", clean(project), len(m.Sessions), plural(len(m.Sessions)), strings.Join(counts, " · "), m.GeneratedAt.Format(time.RFC3339))
+	if notice != "" {
+		b.WriteString(notice + "\n")
+	}
 }
 
 func writeSourceLine(b *strings.Builder, m Model) {
@@ -404,6 +407,13 @@ func writeNext(b *strings.Builder, m Model) {
 
 // WriteText prints the owner's first look at the published board.
 func WriteText(w io.Writer, m Model) error {
+	return WriteTextWithNotice(w, m, "")
+}
+
+// WriteTextWithNotice keeps the first-look terminal policy intact while the
+// reader adds a display-only publication warning. The model and selected
+// views have no such warning.
+func WriteTextWithNotice(w io.Writer, m Model, notice string) error {
 	columns := 0
 	if file, ok := w.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
 		columns, _, _ = term.GetSize(int(file.Fd()))
@@ -411,17 +421,21 @@ func WriteText(w io.Writer, m Model) error {
 			columns = 80
 		}
 	}
-	return writeOverview(w, m, columns)
+	return writeOverviewText(w, m, columns, notice)
 }
 
 func writeOverview(w io.Writer, m Model, columns int) error {
+	return writeOverviewText(w, m, columns, "")
+}
+
+func writeOverviewText(w io.Writer, m Model, columns int, notice string) error {
 	var b strings.Builder
 	counts := []string{fmt.Sprintf("needs you %d", len(m.Inbox.Items))}
 	for _, id := range []Stage{StageInProgress, StageInReview, StageBlocked, StageReady} {
 		v := flowStageView(m.Flow, id)
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(id.Title()), len(v.CardIDs)+v.Omitted))
 	}
-	writeHeader(&b, m, counts, true)
+	writeHeader(&b, m, counts, true, notice)
 	writeInbox(&b, m.Inbox, m.GeneratedAt, false)
 	writeFloor(&b, m, m.GeneratedAt, true)
 	writeFlowOverview(&b, m)
@@ -1148,7 +1162,7 @@ func WriteViewText(w io.Writer, m Model, view string) error {
 		}
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
-	writeHeader(&b, m, counts, false)
+	writeHeader(&b, m, counts, false, "")
 	if view != "sources" && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
 		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
 		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
