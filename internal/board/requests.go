@@ -356,8 +356,8 @@ func (x requestIndex) thread(m Message) *requestThread {
 	return t
 }
 
-// laterMessageCount returns exactly the length of the former later-messages
-// slice without retaining a separate list for every recipient of a request.
+// laterMessageCount counts the participant's messages in this thread after
+// the given time. A count needs no per-recipient list of keys.
 func (t *requestThread) laterMessageCount(sender Participant, after time.Time) int {
 	rows := t.bySender[sender]
 	if t.ordered {
