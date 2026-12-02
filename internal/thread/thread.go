@@ -124,7 +124,7 @@ func (e Entry) GetRawTime() time.Time {
 // onError is called when a message cannot be parsed; returning a non-nil error aborts the scan.
 func Collect(root, threadID string, agents []string, includeBody bool, onError func(path string, err error) error) ([]Entry, error) {
 	entries := []Entry{}
-	seen := make(map[string]struct{})
+	settled := make(map[string]struct{})
 	for _, agent := range agents {
 		dirs := []string{
 			fsq.AgentInboxNew(root, agent),
@@ -147,6 +147,9 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 				if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 					continue
 				}
+				if _, ok := settled[strings.TrimSuffix(name, ".md")]; ok {
+					continue
+				}
 				path := filepath.Join(dir, name)
 				header, err := format.ReadHeaderFile(path)
 				if err != nil {
@@ -158,10 +161,11 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					}
 					continue
 				}
-				if header.Thread != threadID {
+				if _, ok := settled[header.ID]; ok {
 					continue
 				}
-				if _, ok := seen[header.ID]; ok {
+				if header.Thread != threadID {
+					settled[header.ID] = struct{}{}
 					continue
 				}
 				entry := EntryFromHeader(header)
@@ -180,7 +184,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					entry = EntryFromHeader(msg.Header)
 					entry.Body = msg.Body
 				}
-				seen[header.ID] = struct{}{}
+				settled[header.ID] = struct{}{}
 				entries = append(entries, entry)
 			}
 		}

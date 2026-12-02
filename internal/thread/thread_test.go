@@ -408,6 +408,79 @@ func TestCollectNamedEntryRecordsDuplicateContextKey(t *testing.T) {
 	}
 }
 
+func TestCollectCustomCopiesWithDistinctIDs(t *testing.T) {
+	// Gate finding on a3616230: the colliding filename stem was not the ID.
+	root := t.TempDir()
+	for _, agent := range []string{"alice", "bob"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, agent := range []string{"alice", "bob"} {
+		id := "custom-message-one"
+		if i == 1 {
+			id = "custom-message-two"
+		}
+		data, err := (format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{agent},
+			Thread: "task/custom", Created: "2026-01-01T10:00:00Z",
+		}}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentInboxCur(root, agent), "same-name.md")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := Collect(root, "task/custom", []string{"alice", "bob"}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].ID != "custom-message-one" || entries[1].ID != "custom-message-two" {
+		t.Fatalf("custom IDs collided: %+v", entries)
+	}
+}
+
+func TestCollectBodyFailureAllowsLaterReadableCopy(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) string {
+		t.Helper()
+		data, err := (format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: "one-readable-id", From: "bob", To: []string{"alice"},
+			Thread: "task/one", Created: "2026-01-01T10:00:00Z",
+		}, Body: body}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentInboxCur(root, "alice"), name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := write("one.md", "oversized")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(strings.Repeat("x", format.MaxMessageSize))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("other.md", "recovered")
+	entries, err := Collect(root, "task/one", []string{"alice"}, true, func(string, error) error { return nil })
+	if err != nil || len(entries) != 1 || entries[0].Body != "recovered\n" {
+		t.Fatalf("body recovery = %+v, %v", entries, err)
+	}
+}
+
 // Board history (l6dl) already holds immutable listing fields. Only a matching
 // mailbox filename can reuse them; the scan still discovers all occurrences.
 func TestCollectAllListsKnownCopiesWithoutOpeningThem(t *testing.T) {
