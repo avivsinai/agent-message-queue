@@ -57,6 +57,8 @@ Required repository configuration:
 
 ## Recovery dispatch
 
+If **Resolve merged release pull request** fails before tagging, re-run the failed jobs in the same **Release Tag** run after GitHub links the merged PR to the commit.
+
 For a failed publication, dispatch **Release** (`release.yml`) with the
 existing tag instead of creating or moving a tag:
 

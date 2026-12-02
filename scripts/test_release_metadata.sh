@@ -116,6 +116,15 @@ set -euo pipefail
 case "$*" in
   "api --paginate --slurp repos/example/amq/commits/${TEST_RELEASE_SHA}/pulls?per_page=100")
     test "$GH_TOKEN" = reader-token
+    lookups="$TEST_ORIGIN/lookups"
+    if [[ -f "$lookups" ]]; then
+      if [[ ! -s "$lookups" ]]; then
+        echo empty > "$lookups"
+        echo '[[]]'
+        exit 0
+      fi
+      echo linked >> "$lookups"
+    fi
     printf '[[{"number":7,"merged_at":"2026-06-22T00:00:00Z","base":{"ref":"main"},"title":"chore(release): v9.9.9","merge_commit_sha":"%s"}]]\n' "$TEST_RELEASE_SHA"
     ;;
   "api --method POST repos/example/amq/git/refs -f ref=refs/tags/v9.9.9 -f sha=${TEST_RELEASE_SHA}")
@@ -133,10 +142,21 @@ export TAG_REQUEST_LOG="$TMPDIR/tag-request"
 : > "$TMPDIR/prepared"
 (
   cd "$REPO"
-  EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$release_squash" \
-    COMMIT_MESSAGE="$(git log -1 --format=%B)" GITHUB_REPOSITORY=example/amq \
-    GITHUB_OUTPUT="$TMPDIR/prepared" GH_TOKEN=reader-token \
-    ./scripts/prepare-release-tag.sh
+  prepare_release_tag() {
+    EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$release_squash" \
+      COMMIT_MESSAGE="$(git log -1 --format=%B)" GITHUB_REPOSITORY=example/amq \
+      GITHUB_OUTPUT="$TMPDIR/prepared" GH_TOKEN=reader-token \
+      ./scripts/prepare-release-tag.sh
+  }
+  prepare_release_tag
+
+  # Run 46953134551: the merged PR appeared after the first association lookup.
+  ln -s "$(type -P true)" "$TMPDIR/bin/sleep"
+  : > "$TMPDIR/prepared"
+  : > "$TEST_ORIGIN/lookups"
+  prepare_release_tag
+  [[ "$(cat "$TEST_ORIGIN/lookups")" == $'empty\nlinked' ]]
+
   TAG=v9.9.9 RELEASE_SHA="$release_squash" GITHUB_REPOSITORY=example/amq \
     GH_TOKEN=app-token ./scripts/create-release-tag.sh
 )
