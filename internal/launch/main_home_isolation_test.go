@@ -20,6 +20,7 @@ var testRealHome string
 // USERPROFILE and the Windows drive-letter pair (HOMEDRIVE/HOMEPATH) at one
 // fresh temp dir, and temp-directory selection (TMPDIR/TMP/TEMP) at a private
 // dir inside it so t.TempDir() can never resolve outside the isolated home;
+// CLAUDE_CONFIG_DIR outranks HOME and is isolated too (w7bd peer recut).
 // it pins the Go toolchain caches to their pre-override locations
 // (commands_test builds the amq binary). It restores the process cwd and
 // removes the temp dirs after m.Run(); the env overrides themselves are not
@@ -93,6 +94,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	// Tests never read the configured user's Claude transcript store.
+	if err := os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(fakeHome, "claude")); err != nil {
+		_ = os.RemoveAll(fakeHome)
+		_, _ = fmt.Fprintf(os.Stderr, "isolate Claude transcript store: %v\n", err)
+		os.Exit(1)
+	}
+
 	exitCode := m.Run()
 	if err := os.Chdir(workingDir); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "restore test working directory: %v\n", err)
@@ -129,6 +137,10 @@ func TestTestHomeIsIsolatedFromRealHome(t *testing.T) {
 	}
 	if !homeInfo.IsDir() || homeInfo.Mode().Perm()&0o777 != 0o700 {
 		t.Fatalf("isolated test home %s is not a 0700 directory", home)
+	}
+	// w7bd peer recut: this selected directory outranks the test HOME.
+	if claudeDir := os.Getenv("CLAUDE_CONFIG_DIR"); !strings.HasPrefix(claudeDir, home+string(filepath.Separator)) {
+		t.Fatalf("Claude transcript store escapes isolated test home: %q", claudeDir)
 	}
 	homeResolved, err := filepath.EvalSymlinks(home)
 	if err != nil {

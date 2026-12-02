@@ -294,7 +294,7 @@ Each provider owns its conversation identity:
   transcript store: `<config dir>/projects/*/<id>.jsonl` must be a regular file,
   using the same config-dir resolver as seat-runtime proof. If the readable store
   has no saved transcript, the plan starts with fresh-command shape under the
-  recorded ID, not a new ID. If the store is absent or unreadable, it uses
+  recorded ID, not a new ID, and generates no session label. If the store is absent or unreadable, it uses
   `--resume`. If a Claude release names transcripts differently, a saved
   conversation is started with `--session-id`, and Claude refuses it with
   "already in use".

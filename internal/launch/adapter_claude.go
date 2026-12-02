@@ -98,7 +98,9 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	if !adapter.claudeSaved(request.Conversation.ID) {
 		// Claude stores no transcript for a process that took no turn.
 		// --resume rejects that ID; the same-ID session form starts again.
-		plan, err := adapter.PlanFresh(request.PlanRequest)
+		fresh := request.PlanRequest
+		fresh.Named = false
+		plan, err := adapter.PlanFresh(fresh)
 		if err != nil {
 			return AgentPlan{}, err
 		}
@@ -132,6 +134,7 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	return plan, nil
 }
 
+// Resume plans generate no names, including the --session-id recovery shape.
 // claudeSaved treats an unavailable store classification as unknown, so
 // resume remains the conservative legacy plan shape.
 func (adapter *ClaudeAdapter) claudeSaved(id string) bool {
