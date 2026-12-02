@@ -293,7 +293,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return board.Snapshot{}, err
 	}
 	notifierSame := r.notifier == "" || r.notifier == state.NotifierHandle
-	if board.SameFacts(state, acquisition) && notifierSame {
+	// Publisher metadata is outside the fact digest. Reconcile it once instead
+	// of leaving a restarted reader's notice permanently stale.
+	if board.SameFacts(state, acquisition) && notifierSame && state.Input.Version == acquisition.Input.Version {
 		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
 			return board.Snapshot{}, err
 		}
