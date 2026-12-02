@@ -139,7 +139,7 @@ func TestProjectConfigSeatRoleResolvesToTheSeatWrittenInFull(t *testing.T) {
 		if resolved.Agents[i].Role != resolved.Agents[i].Handle || resolved.Agents[i].RoleFile != wantFiles[i] {
 			t.Fatalf("agent %d role = %q from %q, want %q from %q", i, resolved.Agents[i].Role, resolved.Agents[i].RoleFile, resolved.Agents[i].Handle, wantFiles[i])
 		}
-		resolved.Agents[i].Role, resolved.Agents[i].RoleFile = "", ""
+		resolved.Agents[i].Role, resolved.Agents[i].RoleFile, resolved.Agents[i].RoleFileResolved = "", "", ""
 	}
 	if !reflect.DeepEqual(resolved, inFull) {
 		t.Fatalf("resolved seats = %#v\nwant %#v", resolved.Agents, inFull.Agents)
@@ -200,6 +200,16 @@ func TestProjectConfigSeatRoleRefusals(t *testing.T) {
 			seat: `{"handle":"reviewer","role":"reviewer"}`,
 			want: func(projectRoles, _ string) []string {
 				return []string{filepath.Join(projectRoles, "reviewer.json"), "unsupported role schema 2"}
+			},
+		},
+		{
+			// PR #1813 review: a role that fails the seat validator did not
+			// name the role file.
+			name: "role fails the seat validator",
+			role: `{"schema":1,"resume_policy":"fresh"}`,
+			seat: `{"handle":"reviewer","role":"reviewer"}`,
+			want: func(projectRoles, _ string) []string {
+				return []string{"role file " + filepath.Join(projectRoles, "reviewer.json") + `: agent "reviewer" has no adapter`}
 			},
 		},
 		{

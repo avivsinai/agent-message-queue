@@ -376,12 +376,15 @@ reusable part of a seat, kept in one JSON file:
   The resolved seat passes the checks of a seat written in full and gives the
   same plan, so the plan and trust digests cover the resolved fields, and an
   edited role file changes the plan exactly as the same edit in the seat entry
-  would.
+  would. An edit of only the `initial_input` text follows the rule in
+  [Initial input](#initial-input): the plan changes, and the saved trust stays.
 - A role that is not found, a name that fails the handle rule, and a file that
   fails the decode or whose `schema` is not `1` are refused. The reason names
-  the role file, or the two paths searched.
+  the role file, or the two paths searched. A resolved seat that fails the
+  seat checks names its role file too.
 - The plan printed at the trust question gives `role` and `role_file` beside
-  each seat that names a role.
+  each seat that names a role, and `role_file_resolved`, the file AMQ read,
+  when a symbolic link in `role_file` leads elsewhere.
 - `amq setup` lists the roles a seat can name, each with its scope (`project`
   or `user`) and file, and writes a role seat back with its seat fields only.
 

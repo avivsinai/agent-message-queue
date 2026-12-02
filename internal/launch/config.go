@@ -41,18 +41,20 @@ type ProjectAgentConfig struct {
 	Handle string `json:"handle"`
 	// Role names the role file this seat's command, adapter, env, resume
 	// policy, initial input and wrapper come from. Parsing fills those fields
-	// from the role and RoleFile with the file it resolved to; the seat entry
-	// itself sets none of them.
-	Role         string               `json:"role,omitempty"`
-	RoleFile     string               `json:"-"`
-	Adapter      string               `json:"adapter,omitempty"`
-	Command      []string             `json:"command,omitempty"`
-	Named        *bool                `json:"named,omitempty"`
-	Env          map[string]string    `json:"env,omitempty"`
-	Cwd          string               `json:"cwd,omitempty"`
-	ResumePolicy ResumePolicy         `json:"resume_policy,omitempty"`
-	InitialInput *InitialInputRequest `json:"initial_input,omitempty"`
-	Wrapper      *Wrapper             `json:"wrapper,omitempty"`
+	// from the role, RoleFile with the path it was found at, and
+	// RoleFileResolved with the file read through a symbolic link when that
+	// file is elsewhere. The seat entry itself sets none of them.
+	Role             string               `json:"role,omitempty"`
+	RoleFile         string               `json:"-"`
+	RoleFileResolved string               `json:"-"`
+	Adapter          string               `json:"adapter,omitempty"`
+	Command          []string             `json:"command,omitempty"`
+	Named            *bool                `json:"named,omitempty"`
+	Env              map[string]string    `json:"env,omitempty"`
+	Cwd              string               `json:"cwd,omitempty"`
+	ResumePolicy     ResumePolicy         `json:"resume_policy,omitempty"`
+	InitialInput     *InitialInputRequest `json:"initial_input,omitempty"`
+	Wrapper          *Wrapper             `json:"wrapper,omitempty"`
 }
 
 func ResolveAgentNamed(agent, project *bool) bool {
@@ -182,41 +184,54 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("duplicate agent handle %q", agent.Handle)
 		}
 		seen[agent.Handle] = struct{}{}
-		if agent.Adapter == "" {
-			return fmt.Errorf("agent %q has no adapter", agent.Handle)
-		}
-		if len(agent.Command) == 0 || (agent.Adapter != ACPProvider && !adapterExecutableMatches(agent.Adapter, agent.Command[0])) {
-			return fmt.Errorf("agent %q command must select its adapter-known executable; declare the program in the user alias file and use its name as the adapter", agent.Handle)
-		}
-		for _, arg := range agent.Command {
-			if arg == "" || strings.ContainsRune(arg, 0) {
-				return fmt.Errorf("agent %q command contains an invalid argument", agent.Handle)
+		if err := agent.validateExecution(); err != nil {
+			// The fields that failed come from the role file, so the repair
+			// belongs there.
+			if agent.RoleFile != "" {
+				return fmt.Errorf("%s: %w", agent.roleFileLabel(), err)
 			}
-		}
-		if agent.InitialInput != nil {
-			if agent.InitialInput.Kind != InitialInputArgument && agent.InitialInput.Kind != InitialInputFile {
-				return fmt.Errorf("agent %q initial input kind is unsupported", agent.Handle)
-			}
-			if !validDigest(agent.InitialInput.SHA256) || strings.ContainsRune(agent.InitialInput.Value, 0) {
-				return fmt.Errorf("agent %q initial input is invalid", agent.Handle)
-			}
-		}
-		if agent.Wrapper != nil {
-			if err := agent.Wrapper.Validate(); err != nil {
-				return fmt.Errorf("agent %q wrapper: %w", agent.Handle, err)
-			}
-		}
-		if agent.ResumePolicy != ResumeEnabled && agent.ResumePolicy != ResumeFresh && agent.ResumePolicy != ResumeDisabled {
-			return fmt.Errorf("agent %q has invalid resume policy %q", agent.Handle, agent.ResumePolicy)
-		}
-		if agent.Adapter == ACPProvider && agent.ResumePolicy == ResumeEnabled {
-			return fmt.Errorf("agent %q: the ACP host resumes its own session; use resume_policy %q", agent.Handle, ResumeFresh)
-		}
-		if agent.Adapter == ACPProvider && agent.Wrapper != nil {
-			return fmt.Errorf("agent %q: an acp seat runs amq-acp as its wrapper and takes no other", agent.Handle)
+			return err
 		}
 	}
 	return ValidateLayoutIntent(cfg.Layout.Type)
+}
+
+// validateExecution checks the fields that a seat entry or its role supplies.
+func (agent ProjectAgentConfig) validateExecution() error {
+	if agent.Adapter == "" {
+		return fmt.Errorf("agent %q has no adapter", agent.Handle)
+	}
+	if len(agent.Command) == 0 || (agent.Adapter != ACPProvider && !adapterExecutableMatches(agent.Adapter, agent.Command[0])) {
+		return fmt.Errorf("agent %q command must select its adapter-known executable; declare the program in the user alias file and use its name as the adapter", agent.Handle)
+	}
+	for _, arg := range agent.Command {
+		if arg == "" || strings.ContainsRune(arg, 0) {
+			return fmt.Errorf("agent %q command contains an invalid argument", agent.Handle)
+		}
+	}
+	if agent.InitialInput != nil {
+		if agent.InitialInput.Kind != InitialInputArgument && agent.InitialInput.Kind != InitialInputFile {
+			return fmt.Errorf("agent %q initial input kind is unsupported", agent.Handle)
+		}
+		if !validDigest(agent.InitialInput.SHA256) || strings.ContainsRune(agent.InitialInput.Value, 0) {
+			return fmt.Errorf("agent %q initial input is invalid", agent.Handle)
+		}
+	}
+	if agent.Wrapper != nil {
+		if err := agent.Wrapper.Validate(); err != nil {
+			return fmt.Errorf("agent %q wrapper: %w", agent.Handle, err)
+		}
+	}
+	if agent.ResumePolicy != ResumeEnabled && agent.ResumePolicy != ResumeFresh && agent.ResumePolicy != ResumeDisabled {
+		return fmt.Errorf("agent %q has invalid resume policy %q", agent.Handle, agent.ResumePolicy)
+	}
+	if agent.Adapter == ACPProvider && agent.ResumePolicy == ResumeEnabled {
+		return fmt.Errorf("agent %q: the ACP host resumes its own session; use resume_policy %q", agent.Handle, ResumeFresh)
+	}
+	if agent.Adapter == ACPProvider && agent.Wrapper != nil {
+		return fmt.Errorf("agent %q: an acp seat runs amq-acp as its wrapper and takes no other", agent.Handle)
+	}
+	return nil
 }
 
 // ValidateLayoutIntent rejects a layout outside the committed grammar.

@@ -964,8 +964,12 @@ func loadOptionalProjectConfig(projectRoot, path string) (launch.ProjectConfig, 
 	if err != nil || !exists {
 		return launch.ProjectConfig{}, nil, exists, err
 	}
-	cfg, err := launch.ParseProjectConfig(filepath.Join(projectRoot, path), data)
-	return cfg, data, true, err
+	declarationPath := filepath.Join(projectRoot, path)
+	cfg, err := launch.ParseProjectConfig(declarationPath, data)
+	if err != nil {
+		return launch.ProjectConfig{}, nil, false, fmt.Errorf("parse %s: %w", declarationPath, err)
+	}
+	return cfg, data, true, nil
 }
 
 func loadOptionalLocalConfig(path string) (launch.LocalConfig, []byte, bool, error) {

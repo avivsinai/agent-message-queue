@@ -249,7 +249,8 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 }
 
 // trustPlanView is the plan printed at the trust question. Each seat that
-// names a role shows the role and the file it resolved to; neither is part of
+// names a role shows the role, the path it was found at, and the file read
+// through a symbolic link when that file is elsewhere; none of them is part of
 // the plan or its digest, which cover the resolved fields.
 type trustPlanView struct {
 	launch.Plan
@@ -258,8 +259,9 @@ type trustPlanView struct {
 
 type trustAgentView struct {
 	launch.AgentPlan
-	Role     string `json:"role,omitempty"`
-	RoleFile string `json:"role_file,omitempty"`
+	Role             string `json:"role,omitempty"`
+	RoleFile         string `json:"role_file,omitempty"`
+	RoleFileResolved string `json:"role_file_resolved,omitempty"`
 }
 
 func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanView {
@@ -270,7 +272,7 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 	view := trustPlanView{Plan: plan, Agents: make([]trustAgentView, len(plan.Agents))}
 	for i, agent := range plan.Agents {
 		seat := roles[agent.Handle]
-		view.Agents[i] = trustAgentView{AgentPlan: agent, Role: seat.Role, RoleFile: seat.RoleFile}
+		view.Agents[i] = trustAgentView{AgentPlan: agent, Role: seat.Role, RoleFile: seat.RoleFile, RoleFileResolved: seat.RoleFileResolved}
 	}
 	return view
 }

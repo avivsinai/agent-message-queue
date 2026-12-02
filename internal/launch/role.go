@@ -68,7 +68,7 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	}
 	fileName := agent.Role + roleFileSuffix
 	projectPath := filepath.Join(filepath.Dir(declarationPath), rolesDirName, fileName)
-	data, err := readRoleFile(projectPath)
+	data, resolved, err := readRoleFile(projectPath)
 	path := projectPath
 	if errors.Is(err, os.ErrNotExist) {
 		userDir, dirErr := userRolesDir()
@@ -76,7 +76,7 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 			return fmt.Errorf("agent %q role %q not found in %s: %w", agent.Handle, agent.Role, projectPath, dirErr)
 		}
 		path = filepath.Join(userDir, fileName)
-		data, err = readRoleFile(path)
+		data, resolved, err = readRoleFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("agent %q role %q not found; searched %s and %s", agent.Handle, agent.Role, projectPath, path)
 		}
@@ -84,16 +84,20 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	if err != nil {
 		return err
 	}
+	agent.RoleFile, agent.RoleFileResolved = path, ""
+	if resolved != path {
+		agent.RoleFileResolved = resolved
+	}
 	var role roleFile
 	if err := decodeStrictJSON(data, &role); err != nil {
-		return fmt.Errorf("role file %s: %w", path, err)
+		return fmt.Errorf("%s: %w", agent.roleFileLabel(), err)
 	}
 	if role.Schema != RoleSchema {
-		return fmt.Errorf("role file %s: unsupported role schema %d", path, role.Schema)
+		return fmt.Errorf("%s: unsupported role schema %d", agent.roleFileLabel(), role.Schema)
 	}
 	var roleFields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &roleFields); err != nil {
-		return fmt.Errorf("role file %s: %w", path, err)
+		return fmt.Errorf("%s: %w", agent.roleFileLabel(), err)
 	}
 	agent.Command = role.Command
 	agent.Adapter = role.Adapter
@@ -101,17 +105,33 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	agent.ResumePolicy = role.ResumePolicy
 	agent.InitialInput = role.InitialInput
 	agent.Wrapper = role.Wrapper
-	agent.RoleFile = path
 	applySeatDefaults(agent, roleFields)
 	return nil
 }
 
-func readRoleFile(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read role file %s: %w", path, err)
+// readRoleFile resolves every symbolic link in path and reads the file it
+// resolves to, so the content and the resolved path name the same file.
+func readRoleFile(path string) ([]byte, string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", err
 	}
-	return data, err
+	if err == nil {
+		var data []byte
+		if data, err = os.ReadFile(resolved); err == nil {
+			return data, resolved, nil
+		}
+	}
+	return nil, "", fmt.Errorf("read role file %s: %w", path, err)
+}
+
+// roleFileLabel names the role file a seat resolved, and the file it was
+// read from when a symbolic link leads elsewhere.
+func (agent ProjectAgentConfig) roleFileLabel() string {
+	if agent.RoleFileResolved != "" {
+		return fmt.Sprintf("role file %s (read from %s)", agent.RoleFile, agent.RoleFileResolved)
+	}
+	return "role file " + agent.RoleFile
 }
 
 // ListRoles returns each role a seat of the project at projectRoot can name,
