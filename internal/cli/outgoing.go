@@ -287,6 +287,10 @@ func printIndeterminateDelivery(m outgoingMessage, o outgoingOutcome, err error)
 	var committed *fsq.CommittedDurabilityError
 	isPartial := errors.As(err, &partial)
 	isCommitted := errors.As(err, &committed)
+	if isPartial && !isCommitted && len(partial.Delivered) == 0 {
+		// A failed first publish has no committed message to report.
+		return nil
+	}
 	if !isPartial && !isCommitted {
 		return nil
 	}

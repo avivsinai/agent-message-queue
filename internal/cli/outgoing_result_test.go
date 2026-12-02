@@ -19,7 +19,18 @@ func TestPrintIndeterminateDelivery(t *testing.T) {
 		name     string
 		err      error
 		delivery map[string]any
+		noOutput bool
 	}{
+		{
+			name: "first publish fails with no committed recipient",
+			err: &fsq.PartialDeliveryError{
+				Delivered: map[string]string{},
+				Failed:    "a",
+				Pending:   []string{"b"},
+				Err:       errors.New("rename a: stopped"),
+			},
+			noOutput: true,
+		},
 		{
 			name: "partial publication",
 			err: &fsq.PartialDeliveryError{
@@ -82,6 +93,12 @@ func TestPrintIndeterminateDelivery(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if test.noOutput {
+				if stdout != "" {
+					t.Fatalf("stdout = %q, want none without a committed recipient", stdout)
+				}
+				return
 			}
 			decoder := json.NewDecoder(strings.NewReader(stdout))
 			var output map[string]any
