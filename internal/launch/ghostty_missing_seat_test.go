@@ -180,7 +180,7 @@ func writeGhosttyMissingSeatBinding(t *testing.T, request ReconcileRequest, bind
 	}
 }
 
-// o7g5: exercise the provider handoff and publication through the public reconcile path.
+// TestGhosttyReconcileResumesMissingSeat is the public split-recovery path.
 func TestGhosttyReconcileResumesMissingSeat(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
 	f.closeSeatTerminal(t, "first")
@@ -325,6 +325,156 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 		return out, err
 	}
 	return f
+}
+
+func (f *ghosttyRecoveryFixture) useIdleShell(t *testing.T, rows string) {
+	t.Helper()
+	f.fake.processes = rows
+}
+
+// o7g5: live2 on installed 0.200.0 printed resumed without starting the seat's program after it exited back to a shell (23:20Z-23:26Z).
+// Public Reconcile must recover the same terminal instead of focusing it as live.
+func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.markSeatProcessExited(t, "first")
+	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+
+	before := f.binding(t)
+	beforeOps := len(f.fake.ops())
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
+		t.Fatalf("in-pane recovery = %+v, %v", got, err)
+	}
+	if _, old, err := ghosttySeatIndex(before, "first"); err != nil || got.Agents[0].RecoveredPane != old || got.Agents[0].ResumedID == "" {
+		t.Fatalf("result lost unchanged terminal or conversation: %+v (%v)", got.Agents[0], err)
+	}
+	after := f.binding(t)
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("binding changed: before=%#v after=%#v", before, after)
+	}
+	_, terminal, err := ghosttySeatIndex(before, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys, text, enter []string
+	for _, op := range f.fake.ops()[beforeOps:] {
+		switch op[0] {
+		case "send-control-c":
+			keys = append(keys, op[1])
+		case "input-text":
+			text = append(text, op[1]+" "+op[2])
+		case "send-key-enter":
+			enter = append(enter, op[1])
+		}
+	}
+	if !slices.Equal(keys, []string{terminal}) || len(text) != 1 || !strings.HasPrefix(text[0], terminal+" ") || !strings.Contains(text[0], got.Agents[0].ResumedID) || !slices.Equal(enter, []string{terminal}) {
+		t.Fatalf("ctrl-c=%v text=%v enter=%v want unchanged terminal %s", keys, text, enter, terminal)
+	}
+	if len(f.dispatched) != 1 || f.dispatched[0] != "first" {
+		t.Fatalf("dispatched seats=%v", f.dispatched)
+	}
+
+	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+		t.Fatalf("journal persists after recovery: present=%v err=%v", present, err)
+	}
+}
+
+// The foreground process belongs to another job: do not send keys or mint a ticket.
+func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.markSeatProcessExited(t, "first")
+	f.useIdleShell(t, "500 1 500 700\n600 500 600 700\n700 600 700 700\n701 700 700 700\n")
+	before := f.binding(t)
+	beforeTicket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOps := len(f.fake.ops())
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired {
+		t.Fatalf("busy pane = %+v, %v", got, err)
+	}
+	for _, value := range []string{"first", "700", "process"} {
+		if !strings.Contains(got.Evidence, value) {
+			t.Fatalf("evidence %q does not name %q", got.Evidence, value)
+		}
+	}
+	if !strings.Contains(got.Remedy, "end the program in the pane of seat first, or close that pane, then run `amq launch` again") {
+		t.Fatalf("remedy = %q", got.Remedy)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("dispatched into busy pane: %v", f.dispatched)
+	}
+	for _, op := range f.fake.ops()[beforeOps:] {
+		switch op[0] {
+		case "input-text", "send-key-enter", "send-control-c":
+			t.Fatalf("busy pane received keys: %v", op)
+		}
+	}
+	if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+		t.Fatalf("busy pane created intent: present=%v err=%v", present, err)
+	}
+	after := f.binding(t)
+	if !reflect.DeepEqual(after, before) {
+		t.Fatal("busy pane changed binding")
+	}
+	ticket, err := LoadExecutionTicket(f.request.Root, "first")
+	if err != nil || !reflect.DeepEqual(ticket, beforeTicket) {
+		t.Fatal("busy pane changed execution ticket")
+	}
+}
+
+func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.request.OnLive = map[string]string{"first": OnLiveKeep, "neighbor": OnLiveKeep}
+	f.markSeatProcessExited(t, "first")
+	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	before := f.binding(t)
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
+		t.Fatalf("recovery/refusal unexpected: %+v %v", got, err)
+	}
+	if len(f.dispatched) != 1 || !reflect.DeepEqual(f.binding(t), before) {
+		t.Fatalf("changed dispatch or binding: %v", f.dispatched)
+	}
+	var handles []string
+	for _, row := range got.Agents {
+		handles = append(handles, row.Handle)
+	}
+	if !slices.Equal(handles, []string{"first", "neighbor"}) {
+		t.Fatalf("ordinary kept participant lost: %+v", got.Agents)
+	}
+
+	mixed := newGhosttyRecoveryFixture(t, "first", "second")
+	mixed.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	mixed.markSeatProcessExited(t, "first")
+	mixed.markSeatProcessExited(t, "second")
+	mixed.closeSeatTerminal(t, "second")
+	mixedResult, err := Reconcile(mixed.request)
+	if err != nil || mixedResult.AggregateCode != 0 || len(mixed.dispatched) != 2 {
+		t.Fatalf("mixed recovery failed: %+v %v dispatched=%v", mixedResult, err, mixed.dispatched)
+	}
+}
+
+func TestGhosttyInPaneRecoveryRequiresRuntimeEvidence(t *testing.T) {
+	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
+	f.markSeatProcessExited(t, "first")
+	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	original := f.request.CheckSeatRuntime
+	f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if ticket.Handle == "first" && state == SeatExited {
+			return "", errors.New("provider cannot prove saved conversation")
+		}
+		return original(ticket, state)
+	}
+	before := f.binding(t)
+	got, err := Reconcile(f.request)
+	if err != nil || got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired {
+		t.Fatalf("expected refusal: %+v %v", got, err)
+	}
+	if len(f.dispatched) != 0 || !reflect.DeepEqual(f.binding(t), before) {
+		t.Fatal("mutation despite provider inability")
+	}
 }
 
 func (f *ghosttyRecoveryFixture) acknowledge(t *testing.T, handle string) {
