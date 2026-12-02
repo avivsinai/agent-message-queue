@@ -464,6 +464,18 @@ func writeWakeRepairMetadataAt(
 	data []byte,
 	maxBytes int,
 ) error {
+	return installWakeMetadataAt(dirfd, agentDir, name, label, data, maxBytes, true)
+}
+
+func installWakeMetadataAt(
+	dirfd int,
+	agentDir *wakeAgentDir,
+	name string,
+	label string,
+	data []byte,
+	maxBytes int,
+	durable bool,
+) error {
 	if err := validateWakeRepairMetadataDestinationAt(dirfd, agentDir, name, label); err != nil {
 		return err
 	}
@@ -499,14 +511,18 @@ func writeWakeRepairMetadataAt(
 	if n != len(data) {
 		return fmt.Errorf("write %s temp: %w", label, io.ErrShortWrite)
 	}
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("sync %s temp: %w", label, err)
+	if durable {
+		if err := file.Sync(); err != nil {
+			return fmt.Errorf("sync %s temp: %w", label, err)
+		}
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close %s temp: %w", label, err)
 	}
-	if err := syncWakeOwnerDirFD(dirfd); err != nil {
-		return fmt.Errorf("sync %s directory before install: %w", label, err)
+	if durable {
+		if err := syncWakeOwnerDirFD(dirfd); err != nil {
+			return fmt.Errorf("sync %s directory before install: %w", label, err)
+		}
 	}
 	if err := validateWakeRepairMetadataDestinationAt(dirfd, agentDir, name, label); err != nil {
 		return err
@@ -515,8 +531,10 @@ func writeWakeRepairMetadataAt(
 		return fmt.Errorf("install %s: %w", label, err)
 	}
 	tempPresent = false
-	if err := syncWakeOwnerDirFD(dirfd); err != nil {
-		return fmt.Errorf("sync %s directory after install: %w", label, err)
+	if durable {
+		if err := syncWakeOwnerDirFD(dirfd); err != nil {
+			return fmt.Errorf("sync %s directory after install: %w", label, err)
+		}
 	}
 	installed, _, exists, err := readWakeRepairMetadataAt(dirfd, name, label, filepath.Join(agentDir.path, name), maxBytes)
 	if err != nil {
