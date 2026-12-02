@@ -363,7 +363,7 @@ func threadOpenScanRoot(root string) thread.ScanRoot {
 // reduceObligations reads the message headers under scanRoots, skipping
 // files stamped before a nonzero cutoff, and reduces them to obligations.
 func reduceObligations(scanRoots []thread.ScanRoot, cutoff time.Time, onError func(string, error) error) (thread.ScanResult, *thread.Reduction, error) {
-	scan, err := thread.CollectAll(scanRoots, cutoff, onError)
+	scan, err := thread.CollectAll(scanRoots, cutoff, nil, onError)
 	if err != nil {
 		return thread.ScanResult{}, nil, err
 	}

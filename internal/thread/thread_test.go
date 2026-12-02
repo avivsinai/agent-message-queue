@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -404,5 +405,44 @@ func TestCollectNamedEntryRecordsDuplicateContextKey(t *testing.T) {
 	}
 	if entries2[0].ContextError != "" {
 		t.Fatalf("context_error = %q, want empty: the repeat is outside context", entries2[0].ContextError)
+	}
+}
+
+// Board history (l6dl) already holds immutable listing fields. Only a matching
+// mailbox filename can reuse them; the scan still discovers all occurrences.
+func TestCollectAllListsKnownCopiesWithoutOpeningThem(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	inbox := fsq.AgentInboxNew(root, "alice")
+	id := "2026-01-02T03-04-05.000Z_pid1_abcd1234"
+	known := KnownEntry{ID: id, Thread: "work", Created: "2026-01-02T03:04:05Z"}
+	write := func(path string, msg KnownEntry) {
+		t.Helper()
+		data, err := (format.Message{Header: format.Header{ID: msg.ID, Thread: msg.Thread, Created: msg.Created}}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(inbox, id+".md")
+	write(path, known)
+	write(filepath.Join(fsq.AgentOutboxSent(root, "alice"), id+".md"), known)
+	write(filepath.Join(inbox, "old-name.md"), KnownEntry{ID: "fresh", Thread: "work", Created: "2026-01-01T00:00:00Z"})
+	roots := []ScanRoot{{Root: root}}
+	want, err := CollectAll(roots, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("unreadable header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hints := map[string]KnownEntry{id: known, "removed": {ID: "removed", Thread: "old"}}
+	got, err := CollectAll(roots, time.Time{}, hints, nil)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("scan with known copies = %+v, %v; want %+v", got, err, want)
 	}
 }

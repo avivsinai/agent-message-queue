@@ -89,9 +89,7 @@ func TestHistoryDoesNotReexportHeldMessages(t *testing.T) {
 	body := `[{"id":"fresh","thread":"b","from":"user","to":["worker"],"kind":"todo"}]`
 	runner := captureRunner{"amq thread list --all-sessions --json": []byte(metadata), "amq thread --id b --agents user --message-ids fresh --include-body --json --root /base": []byte(body)}
 	env := board.Env{Dir: "/project", Now: time.Now, Run: runner}
-	held := func(id string) (board.Message, bool) {
-		return board.Message{Key: "/base#" + id, ID: id, Root: "/base", EvidenceHash: "h"}, id == "held"
-	}
+	held := map[string]board.Message{"/base#held": {Key: "/base#held", ID: "held", Thread: "a", Root: "/base", EvidenceHash: "h"}}
 	result, messages, evidence, _ := ReadHistory(context.Background(), env, "/base", nil, held)
 	if result.Coverage.Partial() || len(messages) != 2 || len(evidence) != 1 {
 		t.Fatalf("coverage %+v, messages %d, evidence %d", result.Coverage, len(messages), len(evidence))
