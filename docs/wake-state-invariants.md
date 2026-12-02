@@ -3,7 +3,7 @@
 AMQ represents wake lifecycle state with several files and sockets under an
 agent directory. These artifacts are related by generation, target digest, and
 owner identity, but they do not have the same owner or commit point. This map
-records the current boundaries that readers, writers, cleanup, and recovery
+records the boundaries that readers, writers, cleanup, and recovery
 code rely on.
 
 ## `.wake.lock`: live wake claim
@@ -170,16 +170,16 @@ Source anchors: `wake_ready_unix.go` and `wake_prepared_unix.go`.
 
 ## `.wake.settings`: operator policy values
 
-**Owns:** the wake's policy settings (hold, debounce, preview, bell, input
-deferral, interrupt notice, inject timeout) as canonical JSON, mode 0600. It
-holds no identity, generation, or transport state.
+**Owns:** the wake's policy settings (every key that `amq wake config`
+lists) as canonical JSON, mode 0600. It holds no identity, generation, or
+transport state.
 
 **Commit domain:** the file is written atomically on the agent directory
 descriptor, by `amq wake config` (including `--reset`), by a fresh `amq wake` with
 explicit settings flags, or once by a resume that finds no file and has
 explicit settings flags, under the lifecycle guard. A running wake only reads it:
-it checks the file's version (inode, size, mtime and ctime) at each inbox scan
-and every 2 seconds, reads the file when the version changed or at least once a
+it checks the file's version (device, inode, mode, size, mtime and ctime) at
+each inbox scan and every 2 seconds, reads the file when the version changed or at least once a
 minute, and validates it before it swaps the settings. A present file always wins over argv on a resume. A refused file never changes the running settings. A wake never
 derives identity from it, and no wake cleanup (release, retire, repair,
 self-upgrade, or `doctor --fix-wake-locks`) removes it.
