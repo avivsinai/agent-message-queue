@@ -86,7 +86,8 @@ func TestWakeDialogHoldsDoorbellUntilDialogCloses(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ amq wake: holding the doorbell while a harness dialog is open \(marker event="PreToolUse" kind="" harness="claude" tool="AskUserQuestion" age=0s transcript=unreadable, holding: "open transcript: [^"]*"\)$`).MatchString(stderr) {
 		t.Fatalf("holding diagnostic = %q, want a UTC-stamped line naming the marker event, kind, harness, tool, age and the unreadable transcript", stderr)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "AMQ: codex: 1 message waiting") ||
+	// GOLDEN-CHANGE: title is now project-qualified and the body only waits/reason.
+	if len(notices) != 1 || !strings.Contains(notices[0], "1 message waits.") ||
 		!strings.Contains(notices[0], "a Claude Code dialog (AskUserQuestion)") {
 		t.Fatalf("notices on the first held attempt = %q, want one for codex's 1 message", notices)
 	}
@@ -105,7 +106,7 @@ func TestWakeDialogHoldsDoorbellUntilDialogCloses(t *testing.T) {
 	}
 	h.advance(wakeDoorbellAttentionRetryBase)
 	h.scan(h.cfg)
-	if len(notices) != 2 || !strings.Contains(notices[1], "2 messages waiting") {
+	if len(notices) != 2 || !strings.Contains(notices[1], "2 messages wait.") {
 		t.Fatalf("notices once the attention period ends = %q, want a second for 2 messages", notices)
 	}
 	if h.cfg.doorbell.reminderAttempts != 0 || h.cfg.doorbell.presentationConfirmed {

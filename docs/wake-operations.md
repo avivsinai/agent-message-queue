@@ -118,6 +118,18 @@ instead of written again; one timestamped line reports the count before the
 next different notice. The keepalive launcher's detached variant is in
 [the keepalive reference](amq-keepalive.md#detached-wake-diagnostics).
 
+A notice for a person (the terminal title, the OSC 9 or OSC 777 notice, and a
+desktop notice) is addressed as `AMQ: <handle>@<project>[:<session>]`; the
+terminal title reads `AMQ attention: <handle>@<project>[:<session>]`. The
+project is the project name that a sent message carries: the project file's
+`project`, else the name of the project file's directory, else the name of
+the directory that holds the base root. The notice says who sent the mail
+and its subject, not the agent's drain instruction. Message priority alone
+marks it urgent (`Urgent mail from`, `N urgent messages`, or `N messages, K
+urgent` when only some are urgent), whether or not the harness is
+interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
+only the harness input, not the person's notice.
+
 ## Passive mail
 
 Send or reply with `--notify passive` for mail the recipient can read on
@@ -542,8 +554,9 @@ event as missing only when that release supports it.
 - **Held-doorbell notice.** A held doorbell is never silent, except during
   a busy harness turn (below). At the first
   delivery attempt a marker blocks, the wake shows a desktop notification
-  titled `AMQ` that names the agent, the number of waiting messages, and why
-  input is held, for example `codex: 1 message waiting, doorbell held. Codex
+  titled `AMQ: <handle>@<project>[:<session>]`. Its body says how many
+  messages of the whole pending cohort wait (`1 message waits.`, `N messages
+  wait.`) and the hold reason, for example `1 message waits. Codex
   startup screen open; answer it in that terminal; a prompt typed there
   releases it`. It also
   writes the terminal attention floor (title, bell, and an OSC 9 or OSC 777

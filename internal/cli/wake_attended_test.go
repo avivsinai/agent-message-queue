@@ -320,6 +320,82 @@ func TestAttendedSeatNeverTypesTheInterruptKey(t *testing.T) {
 	}
 }
 
+// The person's notice describes the scanned mail on every delivery path.
+func TestWakeHumanNoticeFollowsTheScannedMail(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		setup    func(*wakeHoldHarness)
+		send     func(*wakeHoldHarness)
+		terminal string
+		desktop  string
+	}{
+		{
+			// agent-message-queue-mdtq review finding 2
+			name:     "operator inject command",
+			setup:    func(h *wakeHoldHarness) { h.cfg.settings.attended = true; h.cfg.injectCmd = "operator command" },
+			send:     func(h *wakeHoldHarness) { h.send("hello", format.PriorityNormal) },
+			terminal: "\x1b]0;AMQ attention: codex@demo:s\a\a\x1b]9;AMQ: codex@demo:s - Mail from peer: hello\a",
+		},
+		{
+			// agent-message-queue-mdtq review finding 3
+			name: "held interrupt with a normal message",
+			setup: func(h *wakeHoldHarness) {
+				h.cfg.settings.interrupt = true
+				h.cfg.settings.interruptPriority = format.PriorityUrgent
+				h.cfg.settings.interruptLabel = "interrupt"
+				h.cfg.settings.heldNotice = true
+				h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return wakeDialogUnknown, nil }
+			},
+			send: func(h *wakeHoldHarness) {
+				h.send("normal", format.PriorityNormal)
+				h.sendLabeled("urgent", format.PriorityUrgent, []string{"interrupt"})
+			},
+			desktop: "AMQ: codex@demo:s|2 messages wait. " + wakeDialogGenericHoldReason,
+		},
+		{
+			// agent-message-queue-mdtq review finding 4
+			name:     "urgent mail without interrupt",
+			setup:    func(h *wakeHoldHarness) { h.cfg.settings.attended = true },
+			send:     func(h *wakeHoldHarness) { h.send("hello", format.PriorityUrgent) },
+			terminal: "\x1b]0;AMQ attention: codex@demo:s\a\a\x1b]9;AMQ: codex@demo:s - Urgent mail from peer: hello\a",
+		},
+		{
+			name:  "urgent mail with normal mail",
+			setup: func(h *wakeHoldHarness) { h.cfg.settings.attended = true },
+			send: func(h *wakeHoldHarness) {
+				h.send("normal", format.PriorityNormal)
+				h.send("urgent", format.PriorityUrgent)
+			},
+			terminal: "\x1b]0;AMQ attention: codex@demo:s\a\a\x1b]9;AMQ: codex@demo:s - 2 messages, 1 urgent: 2 from peer\a",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakeHoldHarness(t, wakeHoldPolicy{})
+			h.cfg.humanAddress = "codex@demo:s"
+			h.cfg.settings.previewLen = 60
+			var terminal strings.Builder
+			var desktop []string
+			h.cfg.attentionIsTTY = func() bool { return true }
+			h.cfg.attentionIsForeground = func() bool { return false }
+			h.cfg.attentionEnv = func(k string) string { return map[string]string{"TERM_PROGRAM": "ghostty"}[k] }
+			h.cfg.attentionWrite = func(data []byte) (int, error) { return terminal.Write(data) }
+			h.cfg.desktopNotify = func(title, body string) error {
+				desktop = append(desktop, title+"|"+body)
+				return nil
+			}
+			tc.setup(h)
+			tc.send(h)
+			h.scan(h.cfg)
+			if tc.terminal != "" && terminal.String() != tc.terminal {
+				t.Errorf("terminal notice = %q, want %q", terminal.String(), tc.terminal)
+			}
+			if tc.desktop != "" && (len(desktop) != 1 || desktop[0] != tc.desktop) {
+				t.Errorf("desktop notices = %q, want %q", desktop, tc.desktop)
+			}
+		})
+	}
+}
+
 // An Enter an unattended delivery owed, then attended turned on through the
 // live reload, then the inbox drained and a scan: nothing is typed. The
 // reload-time clear and the defence at the write site both gate it.
