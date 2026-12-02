@@ -621,3 +621,31 @@ func (b *TmuxBackend) respawnRetained(ctx context.Context, v tmuxSeatView, nonce
 	}
 	return nil
 }
+
+func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
+	switch in.inspection.Status {
+	case InspectUnknown:
+		if in.request.Config.RecoverExitedSeats && in.binding.Backend == in.selected && b.hasRecoveryTarget(in.request, in.binding) {
+			recordSeatRefusal(in.result, errors.New(in.inspection.Evidence))
+			for pane, handle := range tmuxPersistedPaneHandles(in.binding) {
+				view, err := b.seatView(in.request.Context, pane)
+				if err != nil || view.handle != handle || view.layout != in.binding.LaunchNonce {
+					recordSeatRefusal(in.result, seatRefusal(handle, fmt.Sprintf("pane %s cannot be verified", pane), err))
+					break
+				}
+			}
+		}
+		return false
+	case InspectPresent:
+		if in.binding.Backend != in.selected || in.binding.Profile != in.detect.Profile.Identity() || !in.request.Config.RecoverExitedSeats {
+			return false
+		}
+		handled, err := b.recoverExitedSeat(in.request, in.lease, in.planned, in.binding, in.result)
+		if err != nil {
+			recordSeatRefusal(in.result, err)
+			return true
+		}
+		return handled
+	}
+	return false
+}
