@@ -64,6 +64,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	usage := usageWithFlags(fs, "amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]",
 		"",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
+		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"",
 		"Cross-session example:",
 		"  amq send --to codex --session auth --thread xsession/auth-review --body \"...\"",

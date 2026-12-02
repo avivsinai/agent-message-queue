@@ -47,6 +47,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	usage := usageWithFlags(fs, "amq reply --me <agent> --id <msg_id> [options]",
 		"Reply to a message with automatic thread/refs handling.",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
+		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
