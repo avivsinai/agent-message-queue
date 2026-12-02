@@ -2022,7 +2022,9 @@ says so; that session is then refused with the reason until it joins with
 --me. Joining again with the same handle changes nothing; another handle
 replaces the first.
 
-It prints the unread count and whether a hook wakes the session for new mail
+It prints the unread count, the command that lists requests still owed an
+answer (amq thread open --owed-by <handle>), and whether a hook wakes
+the session for new mail
 (see amq coop install-hooks). A Codex thread has no wake yet.
 
 Options:
@@ -2058,7 +2060,8 @@ Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 notice and prompt hooks in $CODEX_HOME/hooks.json.
 
 SessionStart (startup, resume, clear, compact) gives the agent its co-op
-preamble: handle, session, peers, unread count, and what announces new mail.
+preamble: handle, session, peers, unread count, the command that lists
+requests still owed an answer, and what announces new mail.
 Stop blocks a stop once for unread mail that no wake doorbell will announce.
 UserPromptSubmit adds context with the unread count to the person's prompt.
 A seat with an earlier hook installation adds this entry at the next install.
@@ -2125,7 +2128,9 @@ identity amq coop join bound to the session, and never read .amqrc. They exit
 used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
-the agent's handle, session and peers, its unread count, and whether a wake
+the agent's handle, session and peers, its unread count, the command that
+lists requests still owed an answer (amq thread open --owed-by <handle>),
+and whether a wake
 rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.

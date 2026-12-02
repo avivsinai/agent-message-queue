@@ -212,3 +212,53 @@ func TestReply_TodoDefaultsToStatus(t *testing.T) {
 		t.Fatalf("reply kind = %q, want %q", got.Header.Kind, format.KindStatus)
 	}
 }
+
+// A progress reply does not close a todo; the sender sees the close form on
+// stderr after delivery, and a closing reply prints nothing.
+func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantLine bool
+	}{
+		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
+		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--body", "done"}, wantLine: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, agent := range []string{"alice", "bob"} {
+				if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+					t.Fatalf("EnsureAgentDirs: %v", err)
+				}
+			}
+			now := time.Now()
+			originalID, _ := format.NewMessageID(now)
+			original := format.Message{
+				Header: format.Header{
+					Schema: format.CurrentSchema, ID: originalID, From: "bob", To: []string{"alice"},
+					Thread: "p2p/alice__bob", Subject: "Do it", Created: now.UTC().Format(time.RFC3339Nano),
+					Priority: format.PriorityNormal, Kind: format.KindTodo,
+				},
+				Body: "please",
+			}
+			data, _ := original.Marshal()
+			if _, err := deliverToInboxesForTest(t, root, []string{"alice"}, originalID+".md", data); err != nil {
+				t.Fatalf("DeliverToInboxes: %v", err)
+			}
+			_, stderr, err := captureEnvOutput(t, func() error {
+				args := append([]string{"--me", "alice", "--root", root, "--id", originalID, "--json"}, tc.args...)
+				return runReply(args)
+			})
+			if err != nil {
+				t.Fatalf("runReply: %v", err)
+			}
+			want := "Progress reply sent. When the requested work is complete, reply to " + originalID + " with --kind status --labels done."
+			if tc.wantLine && !strings.Contains(stderr, want) {
+				t.Fatalf("stderr = %q, want %q", stderr, want)
+			}
+			if !tc.wantLine && stderr != "" {
+				t.Fatalf("stderr = %q, want none", stderr)
+			}
+		})
+	}
+}
