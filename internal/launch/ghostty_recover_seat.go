@@ -665,3 +665,53 @@ func (b *GhosttyBackend) proveReplacement(ctx context.Context, r ReconcileReques
 	}
 	return wake, nil
 }
+
+func (b *GhosttyBackend) recoverBoundSeats(in seatRecovery) bool {
+	switch in.inspection.Status {
+	case InspectUnknown:
+		potential := ghosttyRecoveryCandidates(in.request.Config.Agents, in.inspection.MissingSeats, ghosttyPresentSeatCandidates(in.request, in.binding, nil))
+		if in.attachSafe && in.request.Config.RecoverExitedSeats &&
+			!in.request.Rebind && in.request.HeldLease == nil && in.selected == in.binding.Backend && in.binding.Profile == in.detect.Profile.Identity() && len(potential) > 0 &&
+			ghosttyRosterMatches(in.request.Config.Agents, in.binding, potential) {
+			err := b.recoverSeats(in.request, in.lease, in.binding.LaunchNonce, potential, in.result)
+			if err == nil {
+				in.result.Outcome, in.result.AggregateCode, in.result.Backend = OutcomeRecovered, 0, in.selected
+				in.result.Reason, in.result.Evidence, in.result.Remedy = "", "", ""
+			} else {
+				recordGhosttySeatRefusal(in.result, err)
+			}
+			return true
+		}
+	case InspectPresent:
+		if in.attachSafe && in.request.Config.RecoverExitedSeats && !in.request.Rebind && in.request.HeldLease == nil && in.binding.Backend == in.selected && in.binding.Profile == in.detect.Profile.Identity() && ghosttyRosterMatches(in.request.Config.Agents, in.binding, nil) {
+			presentable := false
+			present := ghosttyPresentSeatCandidates(in.request, in.binding, nil)
+			if len(present) > 0 {
+				in.result.Outcome, in.result.Reason = OutcomeActionRequired, "inspect_unknown"
+				err := b.recoverSeats(in.request, in.lease, in.binding.LaunchNonce, present, in.result)
+				if err == nil {
+					for _, seat := range present {
+						for _, row := range in.result.Agents {
+							if row.Handle == seat.Handle && row.RecoveredPane != "" {
+								presentable = true
+							}
+						}
+					}
+					if presentable {
+						in.result.Outcome, in.result.AggregateCode, in.result.Backend = OutcomeRecovered, 0, in.selected
+						in.result.Reason, in.result.Evidence, in.result.Remedy = "", "", ""
+					}
+				} else {
+					recordGhosttySeatRefusal(in.result, err)
+					if in.result.Remedy == "" {
+						in.result.Remedy = fmt.Sprintf("inspect the launch state in session %s and retry amq launch", in.request.Session)
+					}
+				}
+				if presentable || err != nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

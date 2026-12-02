@@ -34,6 +34,25 @@ type BackendReclaimer interface {
 	Reclaim(ReclaimRequest) (ReclaimResult, error)
 }
 
+// BackendSeatRecoverer is implemented by a backend that can bring an exited
+// seat of its own binding back. The backend owns its admission checks.
+type BackendSeatRecoverer interface {
+	// recoverBoundSeats reports whether result is final for this launch.
+	recoverBoundSeats(in seatRecovery) bool
+}
+
+type seatRecovery struct {
+	request    ReconcileRequest
+	lease      *Lease
+	planned    []plannedAgent
+	binding    BindingRecord
+	detect     DetectResult
+	selected   string
+	attachSafe bool
+	inspection InspectResult
+	result     *ReconcileResult
+}
+
 type Capability string
 
 const (

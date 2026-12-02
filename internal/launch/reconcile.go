@@ -1517,71 +1517,21 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			window, _, _ := parseGhosttyWindowResource(binding)
 			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
 		}
-		potential := ghosttyRecoveryCandidates(request.Config.Agents, inspection.MissingSeats, ghosttyPresentSeatCandidates(request, binding, nil))
-		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats &&
-			!request.Rebind && request.HeldLease == nil && selected == binding.Backend && binding.Profile == detect.Profile.Identity() && len(potential) > 0 &&
-			ghosttyRosterMatches(request.Config.Agents, binding, potential) {
-			err := ghostty.recoverSeats(request, lease, binding.LaunchNonce, potential, result)
-			if err == nil {
-				result.Outcome, result.AggregateCode, result.Backend = OutcomeRecovered, 0, selected
-				result.Reason, result.Evidence, result.Remedy = "", "", ""
-			} else {
-				recordGhosttySeatRefusal(result, err)
-			}
-			return selected, backend, detect, false, nil
-		}
-		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected && tmux.hasRecoveryTarget(request, binding) {
-			recordSeatRefusal(result, errors.New(inspection.Evidence))
-			for pane, handle := range tmuxPersistedPaneHandles(binding) {
-				view, err := tmux.seatView(request.Context, pane)
-				if err != nil || view.handle != handle || view.layout != binding.LaunchNonce {
-					recordSeatRefusal(result, seatRefusal(handle, fmt.Sprintf("pane %s cannot be verified", pane), err))
-					break
-				}
-			}
+		if r, ok := backend.(BackendSeatRecoverer); ok {
+			r.recoverBoundSeats(seatRecovery{
+				request: request, lease: lease, planned: planned, binding: binding,
+				detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
+			})
 		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
-		if ghostty, ok := backend.(*GhosttyBackend); ok && attachSafe && request.Config.RecoverExitedSeats && !request.Rebind && request.HeldLease == nil && binding.Backend == selected && binding.Profile == detect.Profile.Identity() && ghosttyRosterMatches(request.Config.Agents, binding, nil) {
-			presentable := false
-			present := ghosttyPresentSeatCandidates(request, binding, nil)
-			if len(present) > 0 {
-				result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
-				err := ghostty.recoverSeats(request, lease, binding.LaunchNonce, present, result)
-				if err == nil {
-					for _, seat := range present {
-						for _, row := range result.Agents {
-							if row.Handle == seat.Handle && row.RecoveredPane != "" {
-								presentable = true
-							}
-						}
-					}
-					if presentable {
-						result.Outcome, result.AggregateCode, result.Backend = OutcomeRecovered, 0, selected
-						result.Reason, result.Evidence, result.Remedy = "", "", ""
-					}
-				} else {
-					recordGhosttySeatRefusal(result, err)
-					if result.Remedy == "" {
-						result.Remedy = fmt.Sprintf("inspect the launch state in session %s and retry amq launch", request.Session)
-					}
-				}
-				if presentable || err != nil {
-					return selected, backend, detect, false, nil
-				}
-			}
+		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
+			request: request, lease: lease, planned: planned, binding: binding,
+			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
+		}) {
+			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
-			if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats {
-				handled, err := tmux.recoverExitedSeat(request, lease, planned, binding, result)
-				if err != nil {
-					recordSeatRefusal(result, err)
-					return selected, backend, detect, false, nil
-				}
-				if handled {
-					return selected, backend, detect, false, nil
-				}
-			}
 			if !attachSafe {
 				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
 				var handles []string
