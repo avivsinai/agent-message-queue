@@ -25,6 +25,7 @@ const (
 	rexWindowPrefix        = "rex:v1:window:"
 	rexBlockPrefix         = "rex:v1:block:"
 	rexHostPrefix          = "rex:v1:host:"
+	rexRestartedPrefix     = "rex:v1:restarted:"
 	rexTerminalCreator     = "com.superlogical.terminal"
 	rexTerminalFlavor      = "com.superlogical.terminal.shell"
 	rexResumeTokenEnv      = "OSC7577_TOKEN"
@@ -1091,4 +1092,28 @@ func (l RexLocator) Executable(path string) bool {
 	}
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+// rexBoundHost is the server host id a binding records, or "".
+func rexBoundHost(binding BindingRecord) string {
+	return rexUnownedResource(binding, rexHostPrefix)
+}
+
+// rexRestartedFrom is the server generation an adoption moved the binding
+// from, or "" for a binding no adoption wrote.
+func rexRestartedFrom(binding BindingRecord) string {
+	from := rexUnownedResource(binding, rexRestartedPrefix)
+	if !validUUID(from) {
+		return ""
+	}
+	return strings.ToLower(from)
+}
+
+func rexUnownedResource(binding BindingRecord, prefix string) string {
+	for _, resource := range binding.Resources.Resources {
+		if value, ok := strings.CutPrefix(resource.OpaqueID, prefix); ok && resource.Agent == "" {
+			return value
+		}
+	}
+	return ""
 }

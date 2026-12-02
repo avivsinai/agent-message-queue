@@ -1471,7 +1471,17 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	foreign := currentHost != "" && binding.HostIdentity != currentHost
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		foreign = true
+		if !foreign {
+			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
+			if err != nil {
+				return selected, backend, detect, false, err
+			}
+			if adopted != nil {
+				binding = *adopted
+			}
+			result.Evidence = evidence
+		}
+		foreign = binding.InstanceIdentity != boundDetect.InstanceIdentity
 	}
 	if foreign {
 		if !request.Rebind || request.ConfirmRebind == nil {
@@ -1623,6 +1633,93 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	default:
 		return selected, backend, detect, false, fmt.Errorf("backend returned invalid Inspect status %q", inspection.Status)
 	}
+}
+
+// adoptRestartedLayout moves a binding whose host is this one and whose
+// instance identity alone differs to the current generation when its backend
+// answers that it is the same layout after a restart, every seat can come back
+// by the records, and every recorded exec is proven gone. It writes the
+// binding under the lease; the launch then recovers every seat. Without the
+// write it returns why, and the binding stays foreign.
+func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend, boundDetect DetectResult, binding BindingRecord, selected string) (*BindingRecord, string, error) {
+	adopter, ok := bound.(BackendRestartAdopter)
+	if !ok || !request.Config.RecoverExitedSeats || request.Rebind || request.HeldLease != nil || lease == nil ||
+		selected != binding.Backend || !boundDetect.Available || boundDetect.Profile.Identity() != binding.Profile {
+		return nil, "", nil
+	}
+	adopted, why, same := adopter.sameLayoutAfterRestart(request, binding, boundDetect.InstanceIdentity)
+	if !same {
+		return nil, "not the same layout after a restart: " + why, nil
+	}
+	moved := adopted
+	moved.InstanceIdentity, moved.Resources = binding.InstanceIdentity, binding.Resources
+	if adopted.InstanceIdentity != boundDetect.InstanceIdentity || !reflect.DeepEqual(moved, binding) {
+		return nil, "", fmt.Errorf("%s adoption changed more than the binding's generation and resources", binding.Backend)
+	}
+	var seats, declared, problems []string
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent != "" {
+			seats = append(seats, resource.Agent)
+		}
+	}
+	for _, cfg := range request.Config.Agents {
+		declared = append(declared, cfg.Handle)
+	}
+	if !sameStringSet(seats, declared) {
+		problems = append(problems, "the bound seats differ from the declared seats")
+	}
+	for _, handle := range seats {
+		ticket, err := LoadExecutionTicket(request.Root, handle)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("seat %s: no readable execution ticket", handle))
+			continue
+		}
+		if !ResumeProven(ticket.Provider) {
+			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
+		}
+		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {
+			problems = append(problems, fmt.Sprintf("seat %s: no saved conversation", handle))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, "a seat cannot come back after the restart: " + strings.Join(problems, "; "), nil
+	}
+	for _, handle := range seats {
+		ticket, err := LoadExecutionTicket(request.Root, handle)
+		if err != nil {
+			return nil, "", err
+		}
+		holder := ticket.SeatExecHolder()
+		if holder == nil {
+			problems = append(problems, fmt.Sprintf("seat %s: no recorded exec", handle))
+		} else if state, _ := InspectHolder(*holder); state != LeaseStale {
+			problems = append(problems, fmt.Sprintf("seat %s: recorded exec %d is not proven stale", handle, holder.PID))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, "a seat's process outlived the restart: " + strings.Join(problems, "; "), nil
+	}
+	// A journal written after this launch planned is an unfinished launch or
+	// seat recovery; the binding is not written while it is present.
+	journal, present, err := loadOptionalJournal(request.Root)
+	if err != nil {
+		return nil, "the launch journal does not read (" + err.Error() + "); nothing was adopted", nil
+	}
+	if present {
+		pending := fmt.Sprintf("a %s launch journal for generation %s is present", journal.Backend, journal.LaunchNonce)
+		if journal.RexSeat != nil {
+			pending += " for the recovery of seat " + journal.RexSeat.Handle
+		}
+		return nil, pending + "; nothing was adopted. Run amq launch again to settle it, or inspect it with amq cleanup --launch-journal --root " +
+			shellQuote(request.Root.Base()) + " --dry-run", nil
+	}
+	if err := WriteBinding(request.Root, lease, adopted); err != nil {
+		return nil, "", err
+	}
+	if err := callCrashHook(request.CrashHook, "binding_adopted"); err != nil {
+		return nil, "", err
+	}
+	return &adopted, "", nil
 }
 
 func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectResult, bool, error) {

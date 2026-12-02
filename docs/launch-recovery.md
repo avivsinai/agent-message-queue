@@ -60,8 +60,11 @@ when the server reports it, the server's host id, which a restart keeps. Each
 change AMQ makes to a Rex layout checks that generation on the
 connection that makes the change. A create runs only on the generation its
 journal names. Rex restores tabs and panes after a server
-restart with new programs, so the restored tab is a different backend context
-and `amq launch` reports `foreign_binding`.
+restart with a login shell in each pane, so the restored tab is a different
+backend context. With `recover_exited_seats` on, an explicit `amq launch` can
+adopt it and bring its seats back (see
+[Recover a Rex layout after a server restart](#recover-a-rex-layout-after-a-server-restart));
+otherwise `amq launch` reports `foreign_binding`.
 `amq launch --launcher rex --rebind` starts a fresh generation; the operator
 closes the restored tab.
 
@@ -429,6 +432,53 @@ command. Let surviving turns finish and close the tab's panes before
 confirming journal cleanup; the next launch resumes the saved conversations in
 a new tab. A ticket that carries the Rex seat field executes only on an AMQ
 version that knows the field.
+
+### Recover a Rex layout after a server restart
+
+A Rex server restart keeps the tab and pane ids and the server's host id,
+ends every program, and leaves a login shell at its prompt in each pane. With
+`recover_exited_seats` on, an explicit `amq launch` (not `--rebind`, not the
+launch API) adopts such a layout when all of these hold, in this order:
+
+1. The bound tab, under its launch's name, holds exactly the bound panes on
+   the server whose host id the binding records, and each seat's ticket
+   records its exec in its pane on the generation the binding names. A layout
+   bound before AMQ recorded the host id is never adopted.
+2. Every declared seat is bound, every seat is Pi or Claude Code, and every
+   seat has a saved conversation. This reads records only, before anything is
+   written.
+3. Every recorded exec is proven gone.
+
+Any "no" keeps `foreign_binding`; its `evidence` names the reason, and for a
+seat that cannot come back, each such seat and why (for example
+`seat codex: runtime conversation evidence unavailable for codex`).
+`--rebind` works as before. Otherwise AMQ writes the new generation into the
+binding under the launch lease, with the generation it was adopted from, and
+recovers every seat as an exited seat, one at a time in declaration order.
+
+A seat whose ticket records its exec on the generation the binding was adopted
+from is a restored seat. Its pane is replaced only while it is a login shell
+at its prompt or its shell has exited (the pane reports `last_exit` and no
+process), which the replacement script checks on the connection that makes
+the change; a pane where a program runs is refused with
+`pane <id> runs a program; launch again`, nothing changes, and later seats
+wait. The check does not see a background job started from the restored
+shell, or text typed at its prompt and not entered, and a command entered in
+the restored shell between the script's check and its close ends with the
+pane. The recorded exec must be
+proven gone and none of the pane's processes may carry its pid. A seat
+recovered after the adoption has a ticket on the new generation and follows
+the exited-seat rule again.
+
+A launch journal from before the restart is refused as an unfinished launch or
+recovery, and nothing is adopted. A second restart before every seat came
+back keeps the layout `foreign_binding`: the seats that were not recovered
+recorded their execs on a generation the binding no longer names.
+
+Passing the adoption does not promise every seat comes back: a recovery can
+still stop at one seat, as above, and the next launch settles it. If the launch
+stops right after the generation write, the next launch finds a layout on the
+current generation whose seats are all restored seats, and recovers them.
 
 ## Native resume settings
 
