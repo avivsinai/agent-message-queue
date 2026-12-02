@@ -8,6 +8,28 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.208.0](https://github.com/avivsinai/agent-message-queue/compare/v0.207.0...v0.208.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **scripts:** skip build checks for deletion-only pushes ([#1861](https://github.com/avivsinai/agent-message-queue/issues/1861)) ([9fad400](https://github.com/avivsinai/agent-message-queue/commit/9fad400451992c74277ed292c192c78313e2a2af))
+* **send:** warn when the receiver cannot reply ([#1860](https://github.com/avivsinai/agent-message-queue/issues/1860)) ([bbda87e](https://github.com/avivsinai/agent-message-queue/commit/bbda87efd377400b4d2f9bdcbc659fd81ebd3c6c))
+
+
+### Performance Improvements
+
+* **board:** answer a page poll without reading the publication ([#1856](https://github.com/avivsinai/agent-message-queue/issues/1856)) ([e34f021](https://github.com/avivsinai/agent-message-queue/commit/e34f021bb5ca267c2ebe0d79a578be3f6129587f))
+* **board:** do not start a pass for a heartbeat ([#1859](https://github.com/avivsinai/agent-message-queue/issues/1859)) ([51cd533](https://github.com/avivsinai/agent-message-queue/commit/51cd533d8cbf42d87fce8b6fd9bf58ff0c114de2))
+* **board:** keep the count of later messages, not the list ([99a0db8](https://github.com/avivsinai/agent-message-queue/commit/99a0db89cd37e6fc4ed9879c75618ac310440fe9))
+* **board:** reduce allocations while publishing a sync pass ([81b1191](https://github.com/avivsinai/agent-message-queue/commit/81b119173914ec6e600a980912e107ccb664f44f))
+* **keepalive:** skip disabled session-start reattach ([3a5f92a](https://github.com/avivsinai/agent-message-queue/commit/3a5f92a9f4359cc035a3e0266915fcef339510f9))
+* **mailbox:** inspect only the mailboxes each command uses ([#1858](https://github.com/avivsinai/agent-message-queue/issues/1858)) ([80f341c](https://github.com/avivsinai/agent-message-queue/commit/80f341c0c42d69bd0ff47a89448feb465dc8d4e0))
+* **presence:** refresh last-seen without disk syncs ([#1855](https://github.com/avivsinai/agent-message-queue/issues/1855)) ([385df90](https://github.com/avivsinai/agent-message-queue/commit/385df90d35136e131e91986663f4526d7d53e76c))
+* **remote:** verify the machine grant once per change ([#1863](https://github.com/avivsinai/agent-message-queue/issues/1863)) ([91217ad](https://github.com/avivsinai/agent-message-queue/commit/91217adc0389bc8a2f109dc4bdc41d8674081bb5))
+* **thread:** reuse known headers when listing board history ([#1857](https://github.com/avivsinai/agent-message-queue/issues/1857)) ([0c5b17a](https://github.com/avivsinai/agent-message-queue/commit/0c5b17a6b3c99c965b5f0120afcebc574b2f54dc))
+* **trace:** read each message header once ([#1862](https://github.com/avivsinai/agent-message-queue/issues/1862)) ([d1346c5](https://github.com/avivsinai/agent-message-queue/commit/d1346c51f5c1dad919fdd04b9cfb2128c8b6dce7))
+
 ## [0.207.0](https://github.com/avivsinai/agent-message-queue/compare/v0.206.0...v0.207.0) (2026-12-02)
 
 
