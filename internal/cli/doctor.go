@@ -72,6 +72,7 @@ func runDoctor(args []string) error {
 		"  - Agent configuration (config.json)",
 		"  - Extension metadata manifests and diagnostics",
 		"  - Skill installation (Claude Code / Codex / Grok Build / agy)",
+		"  - Claude Code and Codex co-op hooks (missing, incomplete or old)",
 		"",
 		"With --ops, also checks runtime health:",
 		"  - Queue depth and oldest unread per agent",
@@ -219,6 +220,7 @@ func runDoctor(args []string) error {
 
 	// Check 7-10: Claude Code, Codex, Grok Build, and (when installed) agy skills
 	result.Checks = append(result.Checks, skillChecks()...)
+	result.Checks = append(result.Checks, doctorCoopHooksChecks(root, rootExplicit)...)
 
 	// Hook config health: flag AMQ-owned SessionStart hooks whose script is gone.
 	result.Checks = append(result.Checks, checkHookConfigs())
