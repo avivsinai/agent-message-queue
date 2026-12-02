@@ -200,14 +200,9 @@ func (l *Live) run(ctx context.Context, force bool) {
 		// The view is ending; a model of cancelled reads is not kept.
 		return
 	}
-	// Stale reflects it on the live view's own clock.
+	// Stale reflects it on the live view's own clock. A page asks only for
+	// this bounded model and pane; the full JSON is encoded by its own route.
 	MarkStale(&m)
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		l.Logf("refresh: model not encoded: %v", err)
-		return
-	}
-	data = append(data, '\n')
 	paneData, err := PaneJSON(m)
 	if err != nil {
 		l.Logf("refresh: pane not encoded: %v", err)
@@ -219,7 +214,7 @@ func (l *Live) run(ctx context.Context, force bool) {
 		return
 	}
 	l.mu.Lock()
-	l.model, l.modelJSON, l.paneJSON, l.page = m, data, paneData, page.Bytes()
+	l.model, l.modelJSON, l.paneJSON, l.page = m, nil, paneData, page.Bytes()
 	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), config: cfg.Board}
 	l.haveKey = true
 	l.mu.Unlock()
@@ -349,8 +344,19 @@ func (l *Live) Handler(token, host string) http.Handler {
 			_, _ = w.Write(data)
 		case "model.json":
 			l.mu.Lock()
+			var err error
+			if l.modelJSON == nil {
+				data, err := json.MarshalIndent(l.model, "", "  ")
+				if err == nil {
+					l.modelJSON = append(data, '\n')
+				}
+			}
 			data := l.modelJSON
 			l.mu.Unlock()
+			if err != nil {
+				http.Error(w, "model not encoded", http.StatusInternalServerError)
+				return
+			}
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 			h.Set("Content-Type", "application/json")
 			_, _ = w.Write(data)
