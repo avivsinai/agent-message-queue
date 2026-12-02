@@ -16,7 +16,7 @@ import (
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
 	replacement := state == launch.SeatExited || state == launch.SeatReplacement
-	if replacement && ticket.Provider != launch.PiProvider && ticket.Provider != launch.ClaudeProvider {
+	if replacement && !launch.ResumeProven(ticket.Provider) {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
