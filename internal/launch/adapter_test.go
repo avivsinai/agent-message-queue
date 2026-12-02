@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -34,26 +33,7 @@ func (probe fakeCommandProbe) Output(_ context.Context, _ string, args ...string
 	return []byte(probe.outputs[key]), probe.errors[key]
 }
 func (probe fakeCommandProbe) claudeSaved(id string) bool {
-	if probe.claudeDir == "" {
-		return true
-	}
-	entries, err := os.ReadDir(filepath.Join(probe.claudeDir, "projects"))
-	if err != nil {
-		return true
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		info, err := os.Stat(filepath.Join(probe.claudeDir, "projects", entry.Name(), id+".jsonl"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-		if err == nil && info.Mode().IsRegular() {
-			return true
-		}
-	}
-	return false
+	return probe.claudeDir == "" || claudeSaved(id, probe.claudeDir)
 }
 
 func testExecutable(t *testing.T, name string) (string, string) {
@@ -277,6 +257,32 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 				t.Fatalf("resume argv = %q want tail %q", got.Argv, want)
 			}
 		})
+	}
+
+	// w7bd class-A gate: an unrelated argument with the same UUID must not
+	// be mistaken for the owned conversation-ID slot.
+	store := t.TempDir()
+	candidate := NewClaudeAdapter(executable)
+	candidate.probe = fakeCommandProbe{claudeDir: store}
+	if err := os.MkdirAll(filepath.Join(store, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedID := mintSessionID(ClaudeProvider, testLaunchNonce, "claude")
+	if unrelatedID == testConversationID {
+		t.Fatal("collision control needs distinct minted and recorded IDs")
+	}
+	literalRequest := request
+	literalRequest.CommittedArgs = append(slices.Clone(request.CommittedArgs), "--name", unrelatedID)
+	literalRequest.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: unrelatedID, SHA256: initialInputDigest(unrelatedID)}
+	literal, err := candidate.PlanResume(ResumeRequest{
+		PlanRequest: literalRequest, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLiteral := []string{executable, "--model", "opus", "--permission-mode", "plan", "--name", unrelatedID, "--dangerously-skip-permissions", "--session-id", testConversationID, unrelatedID}
+	if !reflect.DeepEqual(literal.Argv, wantLiteral) {
+		t.Fatalf("literal resume argv = %q want %q", literal.Argv, wantLiteral)
 	}
 }
 

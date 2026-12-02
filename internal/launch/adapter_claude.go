@@ -95,38 +95,29 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 	if err := validateConversation(request.Conversation, ClaudeProvider); err != nil {
 		return AgentPlan{}, err
 	}
-	if !adapter.claudeSaved(request.Conversation.ID) {
-		// Claude stores no transcript for a process that took no turn.
-		// --resume rejects that ID; the same-ID session form starts again.
-		fresh := request.PlanRequest
-		fresh.Named = false
-		plan, err := adapter.PlanFresh(fresh)
-		if err != nil {
-			return AgentPlan{}, err
-		}
-		for i, arg := range plan.Argv {
-			if arg == plan.ConversationID {
-				plan.Argv[i] = request.Conversation.ID
-			}
-		}
-		plan.ConversationID = request.Conversation.ID
-		if err := ValidateAdapterPlan(adapter, plan); err != nil {
-			return AgentPlan{}, err
-		}
-		return plan, nil
-	}
 	executable, err := validatePlanRequest(request.PlanRequest, adapter.executable, ClaudeProvider, claudeEnvRules(), claudeArgRules(), claudeBypassArgs())
 	if err != nil {
 		return AgentPlan{}, err
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
 	argv = append(argv, request.BypassArgs...)
-	argv = append(argv, "--resume", request.Conversation.ID)
+	selector := "--resume"
+	if !adapter.claudeSaved(request.Conversation.ID) {
+		// --resume rejects an ID with no first-turn transcript. Start
+		// that same ID, without the generated label of a fresh launch.
+		selector = "--session-id"
+	}
+	argv = append(argv, selector, request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+	}
+	if selector == "--session-id" {
+		if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+			return AgentPlan{}, err
+		}
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err

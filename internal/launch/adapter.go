@@ -464,9 +464,13 @@ func (systemCommandProbe) Output(ctx context.Context, name string, args ...strin
 
 func (systemCommandProbe) claudeSaved(id string) bool {
 	dir, err := harness.UserClaudeConfigDir()
-	if err != nil {
-		return true
-	}
+	return err != nil || claudeSaved(id, dir)
+}
+
+// claudeSaved proves persistence only after reading projects. Every lookup
+// uses the ID already validated as a UUID, so the exact filename cannot grow
+// a path. Tests supply a store through this same production reader.
+func claudeSaved(id, dir string) bool {
 	entries, err := os.ReadDir(filepath.Join(dir, "projects"))
 	if err != nil {
 		return true

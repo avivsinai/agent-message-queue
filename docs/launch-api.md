@@ -149,7 +149,9 @@ The initial-input carrier is typed. Claude, Codex, and Grok advertise
 - Invalid text returns the validation code `initial_input_control` or
   `initial_input_leading_dash` before Prepare inspects the target.
 - The content changes the plan and subject digests, not the trust digest.
-- It is a one-time bootstrap carrier: a resume plan never appends it again.
+- It is a one-time bootstrap carrier: a resume plan never appends it again,
+  except when a Claude identity was confirmed never to have received its first
+  turn and restarts by `--session-id` under the same recorded ID.
   Bootstrap text belongs here, not in a reconstructed provider command.
 - The normalized execution and wake policy enters both the plan and trust
   digests. A non-default execution, wake, or injector policy therefore needs
