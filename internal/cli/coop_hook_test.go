@@ -591,10 +591,8 @@ func TestCoopSessionStartReportsAnUnreadableInbox(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	dir := t.TempDir()
 	root := filepath.Join(dir, "queue")
-	for _, r := range []string{root, filepath.Join(dir, "other")} {
-		if err := runInit([]string{"--root", r, "--agents", "claude,codex"}); err != nil {
-			t.Fatal(err)
-		}
+	if err := runInit([]string{"--root", root, "--agents", "claude,codex"}); err != nil {
+		t.Fatal(err)
 	}
 	newDir := fsq.AgentInboxNew(root, "claude")
 	if err := os.RemoveAll(newDir); err != nil {

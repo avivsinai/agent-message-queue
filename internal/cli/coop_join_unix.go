@@ -466,7 +466,8 @@ func runCoopJoin(args []string) error {
 		}
 	}
 	// This session's SessionStart ran before the join and printed no
-	// preamble, so the backlog is reported here.
+	// preamble, so the backlog and the owed-requests command are reported
+	// here.
 	unread, unreadErr := coopHookUnread(root, handle)
 	switch {
 	case unreadErr != nil:
@@ -477,6 +478,9 @@ func runCoopJoin(args []string) error {
 		if err := writeStdout("Inbox: %d unread. Run amq drain --for-turn.\n", unread); err != nil {
 			return err
 		}
+	}
+	if err := writeStdout("Requests still owed an answer: amq thread open --owed-by %s.\n", handle); err != nil {
+		return err
 	}
 	if ownWake {
 		return writeStdout("The running wake of %s announces new mail.\n", handle)
