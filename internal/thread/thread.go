@@ -156,7 +156,7 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 					}
 					continue
 				}
-				seenFiles[strings.TrimSuffix(name, ".md")] = 0
+				seenFiles[header.ID] = 0
 				if header.Thread != threadID {
 					continue
 				}

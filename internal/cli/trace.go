@@ -115,6 +115,8 @@ type traceCollector struct {
 	seenRoutes                map[string]bool
 	seenThread                map[string]bool
 	targetTime                *time.Time
+	direct                    map[string]traceParsedHeader
+	emittedPaths              map[string]bool
 	notificationLedgerPresent bool
 }
 
@@ -214,6 +216,7 @@ func collectTrace(root, messageID string) (traceResult, []traceLocatedHeader) {
 		c.agents = c.listAgents()
 		c.scanMessages()
 		c.scanDLQ()
+		c.readDiscoveredTargetRefs()
 		c.scanReceipts()
 		c.scanNotificationAttempts()
 		c.joinHeaders()
@@ -343,13 +346,13 @@ func (c *traceCollector) listAgents() []string {
 }
 
 func (c *traceCollector) scanMessages() {
-	// Read targets before resolving refs; reuse those reads below in the
-	// original order, where evidence and errors are reported.
+	// Direct reads are cached without emitting evidence at an earlier point.
 	direct := c.readKnownHeaders()
 	if stamp, ok := format.IDTime(c.messageID); ok {
 		c.targetTime = &stamp
 	}
-	seenFiles := map[string]bool{}
+	seenIDs := map[string]bool{}
+	c.emittedPaths = map[string]bool{}
 	for _, agent := range c.agents {
 		for _, location := range traceMessageLocations(agent) {
 			entries, err := c.readDir(location.dir)
@@ -363,18 +366,16 @@ func (c *traceCollector) scanMessages() {
 					continue
 				}
 				name := entry.Name()
-				if seenFiles[name] {
-					continue
-				}
 				path := filepath.Join(location.dir, name)
 				parsed, known := direct[path]
-				if !known && c.beforeTarget(name) {
+				if !known && name != c.messageID+".md" && (seenIDs[strings.TrimSuffix(name, ".md")] || c.beforeTarget(name)) {
 					continue
 				}
 				header, err := parsed.header, parsed.err
 				if !known {
 					header, err = c.readHeader(path)
 				}
+				c.emittedPaths[path] = true
 				if err != nil {
 					c.addError("thread", fmt.Sprintf("parse %s: %v", c.relative(path), err))
 					if entry.Name() == c.messageID+".md" {
@@ -394,15 +395,13 @@ func (c *traceCollector) scanMessages() {
 					}
 					continue
 				}
-				seenFiles[name] = true
+				seenIDs[header.ID] = true
 				located := traceLocatedHeader{
 					header: header, path: c.relative(path), agent: agent,
 					area: location.area, box: location.box,
 				}
 				c.headers = append(c.headers, located)
-				// Direct target evidence was already added in the same order.
-				// Unknown-name target copies still use the original path.
-				if _, knownTarget := direct[filepath.Join(location.dir, c.messageID+".md")]; !knownTarget && header.ID == c.messageID {
+				if header.ID == c.messageID {
 					c.addTarget(located, "message_file")
 				}
 			}
@@ -460,6 +459,7 @@ func (c *traceCollector) scanDLQ() {
 					continue
 				}
 				if header.ID == c.messageID {
+					c.emittedPaths[path] = true
 					located := traceLocatedHeader{
 						header: header,
 						path:   relative,
@@ -868,41 +868,92 @@ type traceParsedHeader struct {
 	err    error
 }
 
-// readKnownHeaders obtains the target and all its direct references for reuse
-// in the original ordered scan.
+// readKnownHeaders caches the target and its own direct refs without
+// emitting evidence at an earlier point than an ordinary ordered scan.
 func (c *traceCollector) readKnownHeaders() map[string]traceParsedHeader {
 	direct := map[string]traceParsedHeader{}
+	c.direct = direct
+	if fsq.ValidateMessageFilename(c.messageID+".md") != nil {
+		return direct
+	}
+	var targets []format.Header
 	for _, agent := range c.agents {
 		for _, location := range traceMessageLocations(agent) {
 			path := filepath.Join(location.dir, c.messageID+".md")
 			header, err := c.readHeader(path)
 			if !os.IsNotExist(err) {
 				direct[path] = traceParsedHeader{header: header, err: err}
-			}
-			if header.ID == c.messageID {
-				c.addTarget(traceLocatedHeader{header: header, path: c.relative(path), agent: agent, area: location.area, box: location.box}, "message_file")
-			}
-		}
-	}
-	refsRead := map[string]bool{}
-	for _, target := range c.targets {
-		for _, ref := range target.header.Refs {
-			if refsRead[ref] {
-				continue
-			}
-			refsRead[ref] = true
-			for _, agent := range c.agents {
-				for _, location := range traceMessageLocations(agent) {
-					path := filepath.Join(location.dir, ref+".md")
-					header, err := c.readHeader(path)
-					if !os.IsNotExist(err) {
-						direct[path] = traceParsedHeader{header: header, err: err}
-					}
+				if err == nil && header.ID == c.messageID {
+					targets = append(targets, header)
 				}
 			}
 		}
 	}
+	for _, header := range targets {
+		for _, ref := range header.Refs {
+			c.readDirectRef(c.direct, ref)
+		}
+	}
 	return direct
+}
+
+func (c *traceCollector) readDirectRef(direct map[string]traceParsedHeader, ref string) {
+	if fsq.ValidateMessageFilename(ref+".md") != nil {
+		return
+	}
+	for _, agent := range c.agents {
+		for _, location := range traceMessageLocations(agent) {
+			path := filepath.Join(location.dir, ref+".md")
+			if _, ok := direct[path]; ok {
+				continue
+			}
+			header, err := c.readHeader(path)
+			if !os.IsNotExist(err) {
+				direct[path] = traceParsedHeader{header: header, err: err}
+			}
+		}
+	}
+}
+
+// A custom-named or DLQ-only target is discovered after the normal ref
+// pre-read. Its unresolved direct refs are never hidden behind the causal-ID
+// filename prune or extension-built with an unsafe name.
+func (c *traceCollector) readDiscoveredTargetRefs() {
+	if len(c.targets) == 0 {
+		return
+	}
+	seenRead := map[string]bool{}
+	seenHeaders := map[string]bool{}
+	for _, header := range c.headers {
+		seenHeaders[header.header.ID] = true
+	}
+	for _, target := range c.targets {
+		for _, ref := range target.header.Refs {
+			if seenRead[ref] || seenHeaders[ref] || fsq.ValidateMessageFilename(ref+".md") != nil {
+				continue
+			}
+			seenRead[ref] = true
+			c.readDirectRef(c.direct, ref)
+			for _, agent := range c.agents {
+				for _, location := range traceMessageLocations(agent) {
+					path := filepath.Join(location.dir, ref+".md")
+					parsed, ok := c.direct[path]
+					if !ok || c.emittedPaths[path] {
+						continue
+					}
+					c.emittedPaths[path] = true
+					if parsed.err != nil {
+						c.addError("thread", fmt.Sprintf("parse %s: %v", c.relative(path), parsed.err))
+						continue
+					}
+					c.headers = append(c.headers, traceLocatedHeader{
+						header: parsed.header, path: c.relative(path), agent: agent,
+						area: location.area, box: location.box,
+					})
+				}
+			}
+		}
+	}
 }
 
 func (c *traceCollector) beforeTarget(name string) bool {
