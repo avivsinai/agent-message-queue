@@ -18,7 +18,7 @@ ACP **version 2**. `initialize` answers `protocolVersion: 2`.
 | `session/new` | Returns a `sessionId` and the durable thread. |
 | `session/set_model` | Accepts the sole advertised model: `amq:<recipient>` or `amq-remote:<target>`. |
 | `session/prompt` | Queues a prompt on the cockpit thread and holds it open for a bounded reply. |
-| `_session/steering` | Delivers steering as untrusted task guidance, urgent during a turn and normal while idle. |
+| `_session/steering` | Mailbox mode only: delivers steering as untrusted task guidance, urgent during a turn and normal while idle (returns `-32601` in remote mode). |
 | `session/cancel` | Ends the in-flight turn. The queued prompt is not retracted. |
 
 Everything else returns JSON-RPC `-32601`. There is no `session/load`,
@@ -47,8 +47,8 @@ links only; image, audio and embedded resources are refused.
 | Variable | Meaning |
 | --- | --- |
 | `AM_ROOT` | Absolute queue root. |
-| `AM_ME` | Sender handle. |
-| `AMQ_ACP_TO` | Recipient handle for every prompt. |
+| `AM_ME` | Sender handle (required unless `AMQ_ACP_REMOTE_TARGET` is set). |
+| `AMQ_ACP_TO` | Recipient handle for every prompt (required unless `AMQ_ACP_REMOTE_TARGET` is set; cannot be combined with it). |
 | `AMQ_ACP_REMOTE_TARGET` | Submit each prompt to an `amq-remote` target. |
 | `AMQ_ACP_REMOTE_NATIVE_SESSION` | Native session shared by the owner. |
 | `AM_BASE_ROOT` | Pinned base root. |
@@ -83,9 +83,9 @@ use the `amq-acp_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset; see
 
 Set `AMQ_ACP_REMOTE_TARGET` to the bare target name. The advertised
 model and the value `session/set_model` accepts are `amq-remote:<target>`;
-the bridge supplies that prefix. A remote session shares the target's
-native session; the owner confirms the share with a passkey or an
-allowlist. A `session/prompt` posts into that session. The endpoint's
+the bridge supplies that prefix. A remote session connects through the local `amq-remote` endpoint at
+`AM_ROOT/extensions/remote/endpoint.sock` to the target's pinned native
+session. A `session/prompt` posts into that session. The endpoint's
 session id must match `AMQ_ACP_REMOTE_NATIVE_SESSION`.
 
 A `session/cancel` attempts to cancel the remote prompt. A prompt records
@@ -110,6 +110,9 @@ prompt after that turn ends. Host mode inherits the queue root's access
 control: any writer on it can post to the mailbox. The agent executed by
 `--` is not an access boundary.
 
-The agent starts in the launch directory by default. `--cwd` selects its
-working directory. `--check` verifies that the process can start,
-without a turn.
+Host mode speaks ACP version 1 to the spawned agent (use `--protocol
+agy-stream` for `agy` stream-json mode) and reloads `turn_timeout`
+(default `30m`) from `<root>/agents/<me>/extensions/acp-host/settings.json`
+before each turn. The agent starts in the launch directory by default;
+`--cwd` selects its working directory, and `--check` runs the handshake
+only, prints the result as JSON, and exits 0 or 6.
