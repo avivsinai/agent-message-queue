@@ -411,9 +411,9 @@ and `rex`.
   next preference.
 - Rex Create opens one unfocused tab in the caller's Rex session and starts
   each agent as the command of its own pane. One call creates every pane or
-  none. A pane stays open, with its output, after its agent exits, and the
-  launch still reads as running: close those panes before you launch the
-  agents again. Rex does not support `stagger_ms`.
+  none. A pane stays open, with its output, after its agent exits. Without
+  `recover_exited_seats` the launch still reads as running: close those panes
+  before you launch the agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
@@ -426,10 +426,9 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 `recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
-Rex pane stays open after its agent exits, and AMQ does not start the seat again
-in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
+For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 
 ## Claude launch plan trust and preview placeholder
 

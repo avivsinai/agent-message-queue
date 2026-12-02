@@ -54,8 +54,22 @@ type ghosttyExecution struct {
 	Holder   *HolderIdentity `json:"holder,omitempty"`
 }
 
+// rexExecution anchors a Rex seat. Layout is the launch nonce of the bound
+// layout. Window, Block and Instance name the tab, the pane and the server
+// generation the exec runs in: the wrapper records them from REX_BLOCK, and a
+// replacement ticket carries them before its wrapper starts. Holder is the
+// process that execs the provider.
+type rexExecution struct {
+	Layout   string          `json:"layout"`
+	Window   string          `json:"window,omitempty"`
+	Block    string          `json:"block,omitempty"`
+	Instance string          `json:"instance,omitempty"`
+	Holder   *HolderIdentity `json:"holder,omitempty"`
+}
+
 type ExecutionTicket struct {
 	GhosttySeat       *ghosttyExecution  `json:"ghostty_seat,omitempty"`
+	RexSeat           *rexExecution      `json:"rex_seat,omitempty"`
 	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
@@ -254,6 +268,15 @@ func (ticket ExecutionTicket) Validate() error {
 			(g.Terminal != "" && !validUUID(g.Terminal)) ||
 			(g.Holder != nil && (g.Holder.PID <= 0 || g.Holder.BootID == "" || g.Holder.ProcessStart == "")) {
 			return errors.New("invalid Ghostty seat execution identity")
+		}
+	}
+	if r := ticket.RexSeat; r != nil {
+		named := r.Block != ""
+		if ticket.Backend != LauncherRex || ticket.GhosttySeat != nil || ticket.TmuxPane != nil || !validUUID(r.Layout) ||
+			named != (r.Window != "") || named != (r.Instance != "") ||
+			named && (!validUUID(r.Block) || !validUUID(r.Window) || !validUUID(r.Instance)) ||
+			(r.Holder != nil && (r.Holder.PID <= 0 || r.Holder.BootID == "" || r.Holder.ProcessStart == "")) {
+			return errors.New("invalid Rex seat execution identity")
 		}
 	}
 	if issue := ticket.RecoveryIssue; issue != nil {
@@ -570,6 +593,15 @@ func writeExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, ticket Execution
 				// The wrapper adds the holder after dispatch. Compare only the authorized layout and terminal.
 				template.GhosttySeat = &ghosttyExecution{Layout: seat.Layout, Terminal: seat.Terminal}
 			}
+			if seat := template.RexSeat; seat != nil {
+				// The wrapper adds the pane it runs in and its holder. A replacement
+				// ticket names its pane before dispatch.
+				kept := rexExecution{Layout: seat.Layout}
+				if ticket.RexSeat != nil && ticket.RexSeat.Block != "" {
+					kept.Window, kept.Block, kept.Instance = seat.Window, seat.Block, seat.Instance
+				}
+				template.RexSeat = &kept
+			}
 			if !CodexDaemonResume(template) {
 				template.ConversationID = ""
 			}
@@ -701,6 +733,18 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 		return ticket, fmt.Errorf("invalid execution state transition %q -> %q", expected, next)
 	}
 	if seat := ticket.GhosttySeat; seat != nil {
+		switch next {
+		case ExecutionSpawnAttempted:
+			holder, err := HolderOf(os.Getpid())
+			if err != nil {
+				return ticket, err
+			}
+			seat.Holder = &holder
+		case ExecutionPending:
+			seat.Holder = nil
+		}
+	}
+	if seat := ticket.RexSeat; seat != nil {
 		switch next {
 		case ExecutionSpawnAttempted:
 			holder, err := HolderOf(os.Getpid())
@@ -850,6 +894,11 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 	}
 	if ticket.GhosttySeat != nil && ticket.GhosttySeat.Terminal != "" {
 		if err := verifyGhosttyDispatch(root, ticket); err != nil {
+			return ticket, err
+		}
+	}
+	if ticket.RexSeat != nil {
+		if err := bindRexSeat(root, lease, &ticket); err != nil {
 			return ticket, err
 		}
 	}
@@ -1633,6 +1682,9 @@ func canonicalOrRaw(path string) string {
 func (t ExecutionTicket) SeatExecHolder() *HolderIdentity {
 	if t.GhosttySeat != nil {
 		return t.GhosttySeat.Holder
+	}
+	if t.RexSeat != nil {
+		return t.RexSeat.Holder
 	}
 	if t.TmuxPane != nil {
 		return &t.TmuxPane.Exec

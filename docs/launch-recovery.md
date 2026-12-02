@@ -55,8 +55,9 @@ inside tmux against a healthy bound session on a server with no attached tmux
 clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
 exact `tmux attach-session` command.
 
-Rex is a preview backend. A Rex binding records the Rex server generation,
-and each change AMQ makes to a Rex layout checks that generation on the
+Rex is a preview backend. A Rex binding records the Rex server generation and,
+when the server reports it, the server's host id, which a restart keeps. Each
+change AMQ makes to a Rex layout checks that generation on the
 connection that makes the change. A create runs only on the generation its
 journal names. Rex restores tabs and panes after a server
 restart with new programs, so the restored tab is a different backend context
@@ -234,8 +235,7 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
 new managed tmux panes after their foreground job exits. The default is false.
-Rex ignores the setting: a Rex pane stays open after its agent exits, and AMQ
-does not start the seat again in it.
+For Rex see [Recover an exited Rex seat](#recover-an-exited-rex-seat).
 Each seat’s execution ticket records its pane, launch nonce and managed process.
 Existing layouts need this evidence before they can be recovered.
 
@@ -371,6 +371,62 @@ For an unfinished attempt, inspect the window and the exact journal with the
 printed `amq cleanup --launch-journal --root <session-root> --dry-run`
 command. Let surviving turns finish and resolve any partial split before
 confirming journal cleanup and relaunching from the project directory.
+
+## Recover an exited Rex seat
+
+A Rex pane stays open after its agent exits and reports how its program
+exited. With `"recover_exited_seats": true` when the layout is created, each
+seat's wrapper records in its execution ticket the pane it runs in
+(`REX_BLOCK`), the tab and the server generation, and its own process. An
+explicit `amq launch` then replaces each exited seat's pane with a new pane in
+the same place that resumes the seat's saved conversation, one seat at a time
+in declaration order, each under its own lease. A layout created without the
+setting refuses with `managed exec evidence for this project and session is
+missing`. Without the setting, a launch focuses the layout as before.
+
+A seat qualifies when its tab holds exactly the bound panes, its pane reports
+that its program exited, its ticket names that pane, tab and generation, its
+recorded process is proven gone, its saved conversation is the authorized
+resume, and its wake is absent or provably stale. Only Pi and Claude Code
+seats recover; another adapter refuses with `runtime conversation evidence
+unavailable for <adapter>`. Recovery stops at the first refusal, keeping
+earlier completed seats as `recovered` (code `0`), marking the refused seat
+`action_required` (code `6`), and marking exited seats not yet attempted
+`not_attempted`; live seats read `unchanged`.
+
+AMQ never types into a pane. One Rex script, on one connection, checks the
+server generation, the tab, and the exited program again, splits a new pane
+off the old one with the seat's command in the plan's working directory, and
+closes the old pane; the new pane takes its place and keeps its size. The new
+pane has a new id: the result reports it as the recovered pane, and the
+binding names it once the replacement is proven. The replacement's wrapper
+runs only while its pane is the recorded candidate, and only with that pane's
+`REX_BLOCK`. Proof requires the acknowledged wrapper to run in the new pane,
+to have left the wrapper, and to have a live wake and a provider that reports
+the saved conversation. When the script refuses, or fails before it asks Rex
+for the split, the tab is as it was and AMQ removes the intent. When the split
+fails or its answer is lost, AMQ keeps the intent. When the answer names the
+new pane, AMQ records it as the candidate before anything else, also when Rex
+did not confirm closing the old pane; then no agent starts in the new pane,
+because no ticket carries its launch nonce.
+If the panes of a layout created with the setting cannot be read, the launch
+returns exit 6 with the read error instead of focusing the layout.
+
+| Last durable action | What the next launch does |
+| --- | --- |
+| Before the seat intent | Checks the binding, the panes and the processes again. |
+| Intent recorded, replacement outcome unknown | Returns exit 6 (`rex_seat_recovery_unfinished`) and names the seat, the tab, the old pane and the bound panes. It never replaces a pane again. |
+| Candidate pane recorded, old pane not confirmed closed | Returns exit 6 (`rex_seat_recovery_unfinished`) and names both panes. No agent starts in the candidate pane, and the original binding remains authoritative. |
+| Candidate pane recorded, acknowledgement missing or unproven | Returns exit 6 (`rex_seat_recovery_unfinished`) and names the candidate pane. The original binding remains authoritative. |
+| Candidate binding published, journal still present | Verifies the request and exact published binding, clears the matching intent under the lease, and returns `recovered`. |
+| Journal cleared | Uses the updated binding for subsequent seats. |
+
+For an unfinished attempt, inspect the tab and the exact journal with the
+printed `amq cleanup --launch-journal --root <session-root> --dry-run`
+command. Let surviving turns finish and close the tab's panes before
+confirming journal cleanup; the next launch resumes the saved conversations in
+a new tab. A ticket that carries the Rex seat field executes only on an AMQ
+version that knows the field.
 
 ## Native resume settings
 

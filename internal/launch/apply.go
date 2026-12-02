@@ -165,6 +165,11 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 			result.FailureDetail = j.ghosttyRecoveryRemedy()
 			return result, nil
 		}
+		if present && j.RexSeat != nil {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "rex_seat_recovery_unfinished")
+			result.FailureDetail = j.rexRecoveryRemedy()
+			return result, nil
+		}
 	}
 	if beforeApplyAuthorizeApplyForTest != nil {
 		beforeApplyAuthorizeApplyForTest()

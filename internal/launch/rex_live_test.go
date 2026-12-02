@@ -3,12 +3,15 @@ package launch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +19,8 @@ import (
 
 const rexLiveStubMarker = "AMQ_REX_LIVE_STUB"
 
-// rexLiveStub prints one marker line naming the handle after --me and the
-// Program Resume token it received, then its arguments, and stays alive so the
+// rexLiveStub prints one marker line naming the handle after --me, the
+// Program Resume token it received and its own pid, then its arguments, and stays alive so the
 // pane can be inspected. It exits once the file <stub>.stop-<handle> exists.
 const rexLiveStub = `#!/bin/sh
 me=
@@ -26,7 +29,7 @@ for arg do
   if [ "$prev" = "--me" ]; then me=$arg; fi
   prev=$arg
 done
-printf '` + rexLiveStubMarker + ` me=%s token=[%s]\n' "$me" "${OSC7577_TOKEN-unset}"
+printf '` + rexLiveStubMarker + ` me=%s token=[%s] pid=%s\n' "$me" "${OSC7577_TOKEN-unset}" "$$"
 printf 'args: %s\n' "$*"
 n=0
 while [ $n -lt 1500 ] && [ ! -e "$0.stop-$me" ]; do
@@ -63,8 +66,8 @@ end
 `
 
 // TestRexLiveLifecycle drives a real Rex server through Create, Inspect,
-// Reclaim, an incomplete session list, a renamed tab, a user's pane, a
-// detached pane, and Close. It must run inside a pane
+// Reclaim, an incomplete session list, the replacement of an exited pane, a
+// renamed tab, a user's pane, a detached pane, and Close. It must run inside a pane
 // of a scratch Rex session; it opens one tab there and closes everything it
 // opened, also on failure.
 func TestRexLiveLifecycle(t *testing.T) {
@@ -113,9 +116,11 @@ func TestRexLiveLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Outcome != OutcomeCreated || len(created.Binding.Resources.Resources) != 3 {
-		t.Fatalf("Create = %#v", created)
+	if created.Outcome != OutcomeCreated || len(created.Binding.Resources.Resources) != 4 ||
+		!strings.HasPrefix(created.Binding.Resources.Resources[3].OpaqueID, rexHostPrefix) {
+		t.Fatalf("Create = %#v; want the tab, two panes and the server host id", created)
 	}
+	t.Logf("binding records %s", created.Binding.Resources.Resources[3].OpaqueID)
 	tabID, _, err = parseRexWindowResource(created.Binding)
 	if err != nil {
 		t.Fatalf("tab resource: %v", err)
@@ -165,6 +170,76 @@ func TestRexLiveLifecycle(t *testing.T) {
 	inspected, err = backend.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || inspected.Status != InspectPresent {
 		t.Fatalf("Inspect after an agent exited = %#v, %v", inspected, err)
+	}
+
+	// The exited pane is replaced in its place by a new pane that runs the
+	// seat's command: the tab keeps its layout and only the pane id changes.
+	if err := os.Remove(req.AMQPath + ".stop-" + req.Plan.Agents[0].Handle); err != nil {
+		t.Fatal(err)
+	}
+	exited := blocks[0]
+	viewBefore := rexLiveTabView(t, backend, tabID)
+	block, err := rexAgentBlock(req, req.Plan.Agents[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	replacement, err := backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, slices.Clone(blocks), exited, block)
+	cancel()
+	if err != nil || replacement == exited {
+		t.Fatalf("replace pane %s = %q, %v", exited, replacement, err)
+	}
+	blocks[0] = replacement
+	created.Binding.Resources.Resources[1].OpaqueID = rexBlockPrefix + replacement
+	journal = rexJournal(t, req, &created.Binding, JournalIntent)
+	screen := rexLiveWaitScreen(t, rexPath, session, replacement, rexLiveStubMarker+" me="+req.Plan.Agents[0].Handle+" token=[]")
+	inspected, err = backend.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
+	if err != nil || inspected.Status != InspectPresent {
+		t.Fatalf("Inspect after the replacement = %#v, %v", inspected, err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	panes, err := backend.paneProcesses(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, []string{replacement})
+	cancel()
+	if err != nil || panes[replacement].exited || panes[replacement].child <= 0 {
+		t.Fatalf("replacement pane process = %#v, %v", panes, err)
+	}
+	// The process the pane's command became descends from the child Rex
+	// reports for the pane, as the replacement proof requires.
+	match := regexp.MustCompile(rexLiveStubMarker + ` me=\S+ token=\[\] pid=(\d+)`).FindStringSubmatch(screen)
+	if match == nil {
+		t.Fatalf("replacement pane printed no pid:\n%s", screen)
+	}
+	stubPID, _ := strconv.Atoi(match[1])
+	child, err := HolderOf(panes[replacement].child)
+	if err != nil || !ProcessRunsUnder(stubPID, child) {
+		t.Fatalf("stub pid %d does not run under pane child %d: %v", stubPID, panes[replacement].child, err)
+	}
+	if viewAfter := rexLiveTabView(t, backend, tabID); viewAfter != strings.ReplaceAll(viewBefore, exited, replacement) {
+		t.Fatalf("the tab changed beyond the pane id:\nbefore %s\nafter  %s", viewBefore, viewAfter)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	_, err = backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, slices.Clone(blocks), replacement, block)
+	cancel()
+	var unchanged *rexNoChangeError
+	if !errors.As(err, &unchanged) {
+		t.Fatalf("replacing a running pane = %v, want a refusal that changed nothing", err)
+	}
+	// Another generation, and a pane set that is not the tab's, refuse before
+	// any change.
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	_, err = backend.replacePane(ctx, "019c5a10-75d8-7eef-8db7-ffffffffffff", session, tabID, slices.Clone(blocks), replacement, block)
+	cancel()
+	if !errors.As(err, &unchanged) || !strings.Contains(err.Error(), "generation") {
+		t.Fatalf("replacement on another generation = %v, want a refusal that changed nothing", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	_, err = backend.replacePane(ctx, strings.TrimPrefix(detect.InstanceIdentity, rexInstancePrefix), session, tabID, blocks[1:], blocks[1], block)
+	cancel()
+	if !errors.As(err, &unchanged) || !strings.Contains(err.Error(), "bound tab changed") {
+		t.Fatalf("replacement with a pane set missing %s = %v, want a refusal that changed nothing", blocks[0], err)
+	}
+	if view := rexLiveTabView(t, backend, tabID); view != strings.ReplaceAll(viewBefore, exited, replacement) {
+		t.Fatalf("a refused replacement changed the tab:\n%s", view)
 	}
 
 	rexLiveRun(t, rexPath, "window", "rename", "-s", "session:"+session, "window:"+tabID, renamed)
@@ -220,6 +295,56 @@ func TestRexLiveLifecycle(t *testing.T) {
 	if err != nil || inspected.Status != InspectAbsent {
 		t.Fatalf("Inspect after close = %#v, %v", inspected, err)
 	}
+}
+
+// rexLiveTabView is the view of one tab as JSON with every revision counter
+// removed, so two reads of an unchanged tab are equal.
+func rexLiveTabView(t *testing.T, backend *RexBackend, tabID string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	raw, err := backend.script(ctx, rexInventoryScript, struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Sessions []struct {
+			View struct {
+				Windows []map[string]any `json:"windows"`
+			} `json:"view"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	var strip func(any) any
+	strip = func(value any) any {
+		switch v := value.(type) {
+		case map[string]any:
+			delete(v, "revision")
+			for key, item := range v {
+				v[key] = strip(item)
+			}
+		case []any:
+			for i, item := range v {
+				v[i] = strip(item)
+			}
+		}
+		return value
+	}
+	for _, s := range parsed.Sessions {
+		for _, window := range s.View.Windows {
+			if window["window_id"] == "window:"+tabID {
+				out, err := json.Marshal(strip(window))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(out)
+			}
+		}
+	}
+	t.Fatalf("tab %s is not in the inventory", tabID)
+	return ""
 }
 
 func rexLiveRun(t *testing.T, rexPath string, args ...string) string {
