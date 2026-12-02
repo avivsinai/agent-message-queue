@@ -608,6 +608,10 @@ func (a *MailboxConfigAuthorization) Verify() error {
 }
 
 func inspectMailboxLayout(root *DeliveryRoot, additionalHandles ...string) (mailboxLayoutPlan, error) {
+	return inspectMailboxLayoutSelected(root, nil, additionalHandles...)
+}
+
+func inspectMailboxLayoutSelected(root *DeliveryRoot, selected map[string]bool, additionalHandles ...string) (mailboxLayoutPlan, error) {
 	if err := root.VerifyBase(); err != nil {
 		return mailboxLayoutPlan{}, err
 	}
@@ -618,10 +622,14 @@ func inspectMailboxLayout(root *DeliveryRoot, additionalHandles ...string) (mail
 	defer rootCap.close()
 
 	cfg, configStatus, configIssue := readActiveMailboxConfig(rootCap)
-	return inspectMailboxLayoutCapability(rootCap, cfg, configStatus, configIssue, additionalHandles...)
+	return inspectMailboxLayoutCapability(rootCap, cfg, configStatus, configIssue, selected, additionalHandles...)
 }
 
 func inspectMailboxLayoutWithConfig(root *DeliveryRoot, cfg mailboxActiveConfig, additionalHandles ...string) (mailboxLayoutPlan, error) {
+	return inspectMailboxLayoutWithSelected(root, cfg, nil, additionalHandles...)
+}
+
+func inspectMailboxLayoutWithSelected(root *DeliveryRoot, cfg mailboxActiveConfig, selected map[string]bool, additionalHandles ...string) (mailboxLayoutPlan, error) {
 	if err := root.VerifyBase(); err != nil {
 		return mailboxLayoutPlan{}, err
 	}
@@ -630,10 +638,10 @@ func inspectMailboxLayoutWithConfig(root *DeliveryRoot, cfg mailboxActiveConfig,
 		return mailboxLayoutPlan{}, err
 	}
 	defer rootCap.close()
-	return inspectMailboxLayoutCapability(rootCap, cfg, "ok", "", additionalHandles...)
+	return inspectMailboxLayoutCapability(rootCap, cfg, "ok", "", selected, additionalHandles...)
 }
 
-func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxActiveConfig, configStatus, configIssue string, additionalHandles ...string) (mailboxLayoutPlan, error) {
+func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxActiveConfig, configStatus, configIssue string, selected map[string]bool, additionalHandles ...string) (mailboxLayoutPlan, error) {
 	inventory := MailboxInventory{
 		ActiveConfigStatus: configStatus,
 		ActiveConfigIssue:  configIssue,
@@ -680,6 +688,9 @@ func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxAct
 	}
 	handles := make([]string, 0, len(handleSet))
 	for handle := range handleSet {
+		if selected != nil && !selected[handle] {
+			continue
+		}
 		handles = append(handles, handle)
 	}
 	sort.Strings(handles)
@@ -802,6 +813,20 @@ func InspectMailboxLayout(root *DeliveryRoot) (MailboxInventory, error) {
 	return plan.inventory, err
 }
 
+// InspectMailboxLayoutForHandles inventories only selected handles while
+// preserving ordinary unconfigured and discovered mailbox semantics.
+func InspectMailboxLayoutForHandles(root *DeliveryRoot, handles ...string) (MailboxInventory, error) {
+	selected := make(map[string]bool, len(handles))
+	for _, handle := range handles {
+		selected[handle] = true
+	}
+	plan, err := inspectMailboxLayoutSelected(root, selected, handles...)
+	if err != nil {
+		return MailboxInventory{}, err
+	}
+	return plan.inventory, nil
+}
+
 // InspectMailboxLayoutWithAuthorization inventories root using the exact
 // retained config capability supplied by the caller. effectiveAgents are
 // treated as configured for callers whose roster includes implicit handles.
@@ -817,6 +842,34 @@ func InspectMailboxLayoutWithAuthorization(root *DeliveryRoot, authorization *Ma
 		return MailboxInventory{}, err
 	}
 	plan, err := inspectMailboxLayoutWithConfig(root, cfg)
+	if err != nil {
+		return plan.inventory, err
+	}
+	if err := authorization.Verify(); err != nil {
+		return plan.inventory, fmt.Errorf("mailbox config authorization changed during inspection: %w", err)
+	}
+	return plan.inventory, nil
+}
+
+// InspectMailboxLayoutForHandlesWithAuthorization inventories selected
+// handles with the same configuration, effective roster and discovery checks
+// as InspectMailboxLayoutWithAuthorization. Other rows are not consumed.
+func InspectMailboxLayoutForHandlesWithAuthorization(root *DeliveryRoot, authorization *MailboxConfigAuthorization, effectiveAgents []string, handles ...string) (MailboxInventory, error) {
+	if authorization == nil || authorization.pin == nil {
+		return MailboxInventory{}, fmt.Errorf("mailbox config authorization is missing")
+	}
+	if err := authorization.Verify(); err != nil {
+		return MailboxInventory{}, fmt.Errorf("verify mailbox config authorization: %w", err)
+	}
+	cfg, err := mailboxConfigWithEffectiveAgents(authorization.pin.cfg, effectiveAgents)
+	if err != nil {
+		return MailboxInventory{}, err
+	}
+	selected := make(map[string]bool, len(handles))
+	for _, handle := range handles {
+		selected[handle] = true
+	}
+	plan, err := inspectMailboxLayoutWithSelected(root, cfg, selected, handles...)
 	if err != nil {
 		return plan.inventory, err
 	}
@@ -928,8 +981,8 @@ func repairComponentPaths(repairHandles []string) []string {
 	return paths
 }
 
-func repairFailure(code, stage, path string, err error, created []string, root *DeliveryRoot, cfg mailboxActiveConfig) MailboxRepairResult {
-	plan, inspectErr := inspectMailboxLayoutWithConfig(root, cfg)
+func repairFailure(code, stage, path string, err error, created []string, root *DeliveryRoot, cfg mailboxActiveConfig, requestedHandles []string, scoped map[string]bool) MailboxRepairResult {
+	plan, inspectErr := inspectMailboxLayoutWithSelected(root, cfg, scoped, requestedHandles...)
 	inventory := plan.inventory
 	if inspectErr != nil {
 		err = fmt.Errorf("%w; re-inspection failed: %v", err, inspectErr)
@@ -982,11 +1035,12 @@ func repairMailboxLayoutHandlesAuthorized(root *DeliveryRoot, authorization *Mai
 		authorization,
 		requestedHandles,
 		authorization.pin.cfg,
+		nil,
 		hooks,
 	)
 }
 
-func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authorization *MailboxConfigAuthorization, requestedHandles []string, inspectionConfig mailboxActiveConfig, hooks mailboxRepairHooks) MailboxRepairResult {
+func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authorization *MailboxConfigAuthorization, requestedHandles []string, inspectionConfig mailboxActiveConfig, scoped map[string]bool, hooks mailboxRepairHooks) MailboxRepairResult {
 	if authorization == nil || authorization.pin == nil {
 		return MailboxRepairResult{
 			Status:  "failed",
@@ -1010,7 +1064,7 @@ func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authoriz
 			},
 		}
 	}
-	plan, err := inspectMailboxLayoutWithConfig(root, inspectionConfig, requestedHandles...)
+	plan, err := inspectMailboxLayoutWithSelected(root, inspectionConfig, scoped, requestedHandles...)
 	if err != nil {
 		return MailboxRepairResult{
 			Status:  "failed",
@@ -1038,7 +1092,7 @@ func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authoriz
 
 	rootCap, err := openLayoutRootCapability(root)
 	if err != nil {
-		return repairFailure("unsafe_root", "open", ".", err, nil, root, inspectionConfig)
+		return repairFailure("unsafe_root", "open", ".", err, nil, root, inspectionConfig, requestedHandles, scoped)
 	}
 	defer rootCap.close()
 	caps := map[string]*layoutDirCapability{"": rootCap}
@@ -1058,7 +1112,7 @@ func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authoriz
 		}
 		parent := caps[parentPath]
 		if parent == nil {
-			return repairFailure("concurrent_change", "open", path, errLayoutIdentityChanged, created, root, inspectionConfig)
+			return repairFailure("concurrent_change", "open", path, errLayoutIdentityChanged, created, root, inspectionConfig, requestedHandles, scoped)
 		}
 		name := filepath.Base(path)
 		before := plan.nodes[path]
@@ -1067,14 +1121,14 @@ func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authoriz
 		switch before.state {
 		case MailboxPathMissing:
 			if statErr == nil {
-				return repairFailure("concurrent_race", "create", path, fmt.Errorf("%s appeared after preflight", path), created, root, inspectionConfig)
+				return repairFailure("concurrent_race", "create", path, fmt.Errorf("%s appeared after preflight", path), created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if !errors.Is(statErr, fs.ErrNotExist) {
-				return repairFailure("create_failed", "create", path, statErr, created, root, inspectionConfig)
+				return repairFailure("create_failed", "create", path, statErr, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if hooks.fail != nil {
 				if failErr := hooks.fail("mkdir", path); failErr != nil {
-					return repairFailure("create_failed", "mkdir", path, failErr, created, root, inspectionConfig)
+					return repairFailure("create_failed", "mkdir", path, failErr, created, root, inspectionConfig, requestedHandles, scoped)
 				}
 			}
 			if err := mkdirLayoutDirectory(parent, name, 0o700); err != nil {
@@ -1082,80 +1136,84 @@ func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authoriz
 				if errors.Is(err, fs.ErrExist) {
 					code = "concurrent_race"
 				}
-				return repairFailure(code, "mkdir", path, err, created, root, inspectionConfig)
+				return repairFailure(code, "mkdir", path, err, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			created = append(created, filepath.ToSlash(path))
 			current, statErr = lstatLayoutNode(parent, name)
 			if statErr != nil {
-				return repairFailure("create_failed", "lstat", path, statErr, created, root, inspectionConfig)
+				return repairFailure("create_failed", "lstat", path, statErr, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if current.kind != layoutNodeDirectory {
-				return repairFailure("concurrent_race", "identity", path, fmt.Errorf("created path is not a directory"), created, root, inspectionConfig)
+				return repairFailure("concurrent_race", "identity", path, fmt.Errorf("created path is not a directory"), created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if hooks.fail != nil {
 				if failErr := hooks.fail("open", path); failErr != nil {
-					return repairFailure("create_failed", "open", path, failErr, created, root, inspectionConfig)
+					return repairFailure("create_failed", "open", path, failErr, created, root, inspectionConfig, requestedHandles, scoped)
 				}
 			}
 			child, openErr := openLayoutDirectory(parent, name, current)
 			if openErr != nil {
-				return repairFailure("create_failed", "open", path, openErr, created, root, inspectionConfig)
+				return repairFailure("create_failed", "open", path, openErr, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			caps[path] = child
 			if hooks.fail != nil {
 				if failErr := hooks.fail("chmod", path); failErr != nil {
-					return repairFailure("create_failed", "chmod", path, failErr, created, root, inspectionConfig)
+					return repairFailure("create_failed", "chmod", path, failErr, created, root, inspectionConfig, requestedHandles, scoped)
 				}
 			}
 			if err := child.chmod(0o700); err != nil {
-				return repairFailure("create_failed", "chmod", path, err, created, root, inspectionConfig)
+				return repairFailure("create_failed", "chmod", path, err, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			mode, err := child.mode()
 			if err != nil {
-				return repairFailure("create_failed", "fstat", path, err, created, root, inspectionConfig)
+				return repairFailure("create_failed", "fstat", path, err, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if !layoutModeSupported(mode) {
-				return repairFailure("create_failed", "mode", path, fmt.Errorf("created directory mode is %04o, want 0700", mode.Perm()), created, root, inspectionConfig)
+				return repairFailure("create_failed", "mode", path, fmt.Errorf("created directory mode is %04o, want 0700", mode.Perm()), created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if hooks.fail != nil {
 				if failErr := hooks.fail("child_sync", path); failErr != nil {
-					return repairFailure("durability_failed", "child_sync", path, failErr, created, root, inspectionConfig)
+					return repairFailure("durability_failed", "child_sync", path, failErr, created, root, inspectionConfig, requestedHandles, scoped)
 				}
 			}
 			if err := child.sync(); err != nil {
-				return repairFailure("durability_failed", "child_sync", path, err, created, root, inspectionConfig)
+				return repairFailure("durability_failed", "child_sync", path, err, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			if hooks.fail != nil {
 				if failErr := hooks.fail("parent_sync", path); failErr != nil {
-					return repairFailure("durability_failed", "parent_sync", path, failErr, created, root, inspectionConfig)
+					return repairFailure("durability_failed", "parent_sync", path, failErr, created, root, inspectionConfig, requestedHandles, scoped)
 				}
 			}
 			if err := parent.sync(); err != nil {
-				return repairFailure("durability_failed", "parent_sync", path, err, created, root, inspectionConfig)
+				return repairFailure("durability_failed", "parent_sync", path, err, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 		case MailboxPathDirectory:
 			if statErr != nil || !sameLayoutNode(before.info, current) {
 				if statErr == nil {
 					statErr = errLayoutIdentityChanged
 				}
-				return repairFailure("concurrent_change", "identity", path, statErr, created, root, inspectionConfig)
+				return repairFailure("concurrent_change", "identity", path, statErr, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			child, openErr := openLayoutDirectory(parent, name, current)
 			if openErr != nil {
-				return repairFailure("concurrent_change", "open", path, openErr, created, root, inspectionConfig)
+				return repairFailure("concurrent_change", "open", path, openErr, created, root, inspectionConfig, requestedHandles, scoped)
 			}
 			caps[path] = child
 		default:
-			return repairFailure("preflight_failed", "preflight", path, fmt.Errorf("unsafe preflight state %s", before.state), created, root, inspectionConfig)
+			return repairFailure("preflight_failed", "preflight", path, fmt.Errorf("unsafe preflight state %s", before.state), created, root, inspectionConfig, requestedHandles, scoped)
 		}
 	}
 
 	if err := configPin.verify(); err != nil {
-		return repairFailure("authorization_changed", "verify", "meta/config.json", err, created, root, inspectionConfig)
+		return repairFailure("authorization_changed", "verify", "meta/config.json", err, created, root, inspectionConfig, requestedHandles, scoped)
 	}
-	verifiedPlan, inspectErr := inspectMailboxLayoutWithConfig(root, inspectionConfig, repairHandles...)
+	verifiedPlan := plan
+	var inspectErr error
+	if len(created) != 0 || scoped == nil {
+		verifiedPlan, inspectErr = inspectMailboxLayoutWithSelected(root, inspectionConfig, scoped, repairHandles...)
+	}
 	if inspectErr != nil {
-		return repairFailure("verification_failed", "verify", ".", inspectErr, created, root, inspectionConfig)
+		return repairFailure("verification_failed", "verify", ".", inspectErr, created, root, inspectionConfig, requestedHandles, scoped)
 	}
 	if hooks.afterFinalInspection != nil {
 		hooks.afterFinalInspection()
@@ -1174,18 +1232,46 @@ func repairMailboxLayoutHandlesAuthorizedWithConfig(root *DeliveryRoot, authoriz
 			switch path.State {
 			case MailboxPathDirectory:
 			default:
-				return repairFailure("verification_failed", "verify", filepath.Join("agents", mailbox.Handle, path.Path), fmt.Errorf("post-repair state %s", path.State), created, root, inspectionConfig)
+				return repairFailure("verification_failed", "verify", filepath.Join("agents", mailbox.Handle, path.Path), fmt.Errorf("post-repair state %s", path.State), created, root, inspectionConfig, requestedHandles, scoped)
 			}
 		}
 	}
 	if err := authorization.Verify(); err != nil {
-		return repairFailure("authorization_changed", "verify", "meta/config.json", err, created, root, inspectionConfig)
+		return repairFailure("authorization_changed", "verify", "meta/config.json", err, created, root, inspectionConfig, requestedHandles, scoped)
 	}
 	return MailboxRepairResult{
 		Status:       "repaired",
 		CreatedPaths: append([]string(nil), created...),
 		Inventory:    inventory,
 	}
+}
+
+func scopedMailboxInspection(handles []string) map[string]bool {
+	selected := make(map[string]bool, len(handles))
+	for _, handle := range handles {
+		selected[handle] = true
+	}
+	return selected
+}
+
+// RepairMailboxLayoutForSendWithAuthorization limits inventory to its handles.
+// Other public repair forms keep their configured+discovered inventory.
+func RepairMailboxLayoutForSendWithAuthorization(root *DeliveryRoot, authorization *MailboxConfigAuthorization, agents []string) MailboxRepairResult {
+	if authorization == nil || authorization.pin == nil {
+		return MailboxRepairResult{Status: "failed", Failure: &MailboxRepairFailure{Code: "preflight_failed", Stage: "authorization", Message: "mailbox config authorization is missing"}}
+	}
+	handles := make([]string, 0, len(agents))
+	seen := make(map[string]bool, len(agents))
+	for _, handle := range agents {
+		if err := ValidateHandle(handle); err != nil {
+			return MailboxRepairResult{Status: "failed", Failure: &MailboxRepairFailure{Code: "preflight_failed", Stage: "preflight", Message: err.Error()}}
+		}
+		if !seen[handle] {
+			seen[handle] = true
+			handles = append(handles, handle)
+		}
+	}
+	return repairMailboxLayoutHandlesAuthorizedWithConfig(root, authorization, handles, authorization.pin.cfg, scopedMailboxInspection(handles), mailboxRepairHooks{})
 }
 
 // RepairMailboxLayoutForAgentsWithAuthorization repairs only agents using the
@@ -1230,6 +1316,7 @@ func RepairMailboxLayoutForAgentsWithAuthorizationAndWriteGuard(root *DeliveryRo
 		authorization,
 		agents,
 		authorization.pin.cfg,
+		nil,
 		mailboxRepairHooks{fail: func(stage, _ string) error {
 			switch stage {
 			case "mkdir", "chmod", "child_sync", "parent_sync":
@@ -1263,6 +1350,7 @@ func RepairMailboxLayoutForConfiguredAgentsWithAuthorization(root *DeliveryRoot,
 		authorization,
 		cfg.Agents,
 		cfg,
+		nil,
 		mailboxRepairHooks{},
 	)
 }
