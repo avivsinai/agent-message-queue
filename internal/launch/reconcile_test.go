@@ -502,7 +502,7 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, true, &result)
+				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, true, &result, new(bool))
 			}
 			if operation == "focus" && err != nil {
 				t.Fatalf("focus returned general error instead of structured action required: %v", err)
@@ -510,8 +510,25 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != failure.Error() || result.Agents[0].Reason != "backend_reconciliation_failed" || result.Agents[0].Code != 6 {
 				t.Fatalf("result=%#v err=%v", result, err)
 			}
+			if operation == "focus" {
+				// The focus was asked to change the backend. Its failure retains the
+				// planned conversation disposition, unlike a pre-mutation refusal.
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(old, testLaunchNonce),
+				})
+				result, err = Reconcile(req)
+				if err != nil || len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != DispositionResumed {
+					t.Fatalf("focused failure rows=%#v err=%v", result.Agents, err)
+				}
+			}
+			wantFocus := 1
+			if operation == "focus" {
+				wantFocus = 2
+			}
 			binding, err := LoadBinding(req.Root)
-			if err != nil || binding.Backend != "old" || binding.LaunchNonce != testLaunchNonce || backend.creates != 0 || (operation == "close" && old.closes != 1) || (operation == "focus" && old.focuses != 1) {
+			if err != nil || binding.Backend != "old" || binding.LaunchNonce != testLaunchNonce || backend.creates != 0 || (operation == "close" && old.closes != 1) || (operation == "focus" && old.focuses != wantFocus) {
 				t.Fatalf("binding=%#v creates=%d old closes=%d focuses=%d err=%v", binding, backend.creates, old.closes, old.focuses, err)
 			}
 		})
@@ -553,6 +570,60 @@ func TestReconcileForeignBindingRequiresLeaveRebind(t *testing.T) {
 	}
 	if result.AggregateCode != 0 || newBackend.creates != 1 || old.closes != 0 {
 		t.Fatalf("leave rebind result=%#v creates=%d closes=%d", result, newBackend.creates, old.closes)
+	}
+}
+
+func TestReconcileForeignBindingReportsBothResumableSeatsNotAttempted(t *testing.T) {
+	old := &reconcileBackend{name: "old", inspect: InspectPresent}
+	newBackend := &reconcileBackend{name: "new", inspect: InspectAbsent}
+	req := twoClaudeSeats(t)
+	req.Backends = map[string]Backend{old.name: old, newBackend.name: newBackend}
+	req.Launcher = newBackend.name
+	writeReconcileBinding(t, req, old, old.Detect().Profile.Identity())
+	for i, handle := range []string{"lead", "ops"} {
+		conversationID := testConversationID
+		if i == 1 {
+			conversationID = "127111e6-636d-4ed0-b2c0-ed04a024c821"
+		}
+		writeReconcileConversation(t, req, ConversationRecord{
+			Version: ConversationVersion, Handle: handle, State: CaptureReady,
+			Identity: ConversationIdentity{Provider: ClaudeProvider, ID: conversationID}, LaunchNonce: testLaunchNonce,
+			ExecutionEvidence: func() *ConversationExecutionEvidence {
+				evidence := reconcileExecutionEvidence(old, testLaunchNonce)
+				evidence.ConversationID = conversationID
+				return evidence
+			}(),
+		})
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.InstanceIdentity = "instance:foreign"
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(req.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AggregateCode != 6 || result.Reason != "foreign_binding" || len(result.Agents) != 2 {
+		t.Fatalf("foreign refusal=%#v", result)
+	}
+	for _, agent := range result.Agents {
+		if agent.Code != 6 || agent.Reason != "foreign_binding" || agent.ConversationDisposition != DispositionNotAttempted {
+			t.Errorf("unattempted foreign-binding row=%#v", agent)
+		}
+	}
+	if old.creates != 0 || newBackend.creates != 0 || old.closes != 0 {
+		t.Fatalf("foreign refusal mutated backend: old creates=%d new creates=%d closes=%d", old.creates, newBackend.creates, old.closes)
 	}
 }
 
@@ -668,7 +739,7 @@ func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 	if err != nil || refused.AggregateCode != 6 || refused.Reason != "binding_present_without_resumable_conversation" {
 		t.Fatalf("fallback refusal = %+v, %v", refused, err)
 	}
-	if len(refused.Agents) != 2 || refused.Agents[0].ConversationDisposition != DispositionResumed || refused.Agents[1].ConversationDisposition != DispositionFreshAfterStale {
+	if len(refused.Agents) != 2 || refused.Agents[0].ConversationDisposition != DispositionNotAttempted || refused.Agents[1].ConversationDisposition != DispositionNotAttempted {
 		t.Fatalf("fallback rows changed: %+v", refused.Agents)
 	}
 	if refused.Remedy != want {
@@ -1032,6 +1103,9 @@ func TestReconcileJournalRequiresClassifiedReclaimAndPreservesInventory(t *testi
 			if test.status != "" && (result.Recovery == nil || !slices.Equal(result.Recovery.Resources, backend.reclaimList)) {
 				t.Fatalf("recovery report=%#v, want exact inventory %#v", result.Recovery, backend.reclaimList)
 			}
+			if test.wrap && (len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != DispositionNotAttempted) {
+				t.Fatalf("pre-reclaim refusal rows=%#v", result.Agents)
+			}
 			if _, err := LoadJournal(req.Root); err != nil {
 				t.Fatalf("journal was not preserved: %v", err)
 			}
@@ -1145,6 +1219,13 @@ func TestReconcileCreateFailureClassificationControlsJournalClear(t *testing.T) 
 				}
 			} else if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != "create failed" || result.Agents[0].Reason != "backend_create_failed" {
 				t.Fatalf("uncertain result=%#v", result)
+			}
+			wantDisposition := DispositionFresh
+			if definite {
+				wantDisposition = DispositionNotAttempted
+			}
+			if len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != wantDisposition {
+				t.Fatalf("create failure rows=%#v, want %q", result.Agents, wantDisposition)
 			}
 			_, journalErr := LoadJournal(req.Root)
 			if definite && !errors.Is(journalErr, os.ErrNotExist) {

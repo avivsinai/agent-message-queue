@@ -38,7 +38,7 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRetainedFleet(t, tc.dead, tc.fault)
-			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &f.result)
+			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &f.result, new(bool))
 			if proceed || err != nil {
 				t.Fatalf("proceed %v, error %v", proceed, err)
 			}
@@ -82,7 +82,7 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 			run := func() ReconcileResult {
 				t.Helper()
 				result := ReconcileResult{Agents: slices.Clone(f.result.Agents), SemanticDigest: f.result.SemanticDigest}
-				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &result)
+				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &result, new(bool))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -150,7 +150,7 @@ func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		f.req.Config.RecoverExitedSeats = on
 		r := ReconcileResult{Agents: slices.Clone(f.result.Agents)}
-		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &r)
+		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &r, new(bool))
 		if err != nil {
 			t.Fatal(err)
 		}

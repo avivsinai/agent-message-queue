@@ -166,6 +166,13 @@ func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
 func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr error) {
+	var planned []plannedAgent
+	asked := false
+	defer func() {
+		if returnErr == nil && !asked && result.AggregateCode != 0 {
+			markUnattemptedPlannedAgents(&result, planned)
+		}
+	}()
 	result = ReconcileResult{Session: request.Session, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
 	if request.Context == nil {
 		request.Context = context.Background()
@@ -195,7 +202,6 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		return result, nil
 	}
 	var nonce string
-	var planned []plannedAgent
 	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
 	boundLauncher := ""
 	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
@@ -391,6 +397,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			backendName, backend, detect, create, recoveredCreate, err = recoverJournal(request, journal, binding, hasBinding, &result)
+			asked = recoveredCreate
 			if err != nil {
 				return result, err
 			}
@@ -468,7 +475,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result, &asked)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -562,6 +569,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		if !journalActive {
 			candidateHook = nil
 		}
+		asked = true
 		create, err = backend.Create(CreateRequest{
 			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
 			AMQPath: amqExecutable, Root: request.Root, Placement: request.Placement,
@@ -577,6 +585,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 			var definite *DefinitePreCreateError
 			if errors.As(err, &definite) {
+				asked = false
 				if clearErr := removeExecutionTickets(request.Root, lease, ticketAgents); clearErr != nil {
 					return result, errors.Join(err, clearErr)
 				}
@@ -1417,7 +1426,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, 
 	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: digest})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, asked *bool) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -1517,11 +1526,11 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			window, _, _ := parseGhosttyWindowResource(binding)
 			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
 		}
-		if r, ok := backend.(BackendSeatRecoverer); ok {
-			r.recoverBoundSeats(seatRecovery{
-				request: request, lease: lease, planned: planned, binding: binding,
-				detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
-			})
+		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
+			request: request, lease: lease, planned: planned, binding: binding,
+			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
+		}) {
+			*asked = true
 		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
@@ -1529,6 +1538,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			request: request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
+			*asked = true
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
@@ -1550,6 +1560,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				result.Outcome, result.Reason = OutcomeActionRequired, "bound_launcher_cannot_focus"
 				return selected, backend, detect, false, nil
 			}
+			*asked = true
 			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
@@ -1577,6 +1588,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
+			*asked = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
@@ -1658,6 +1670,15 @@ type seatRecoveryError struct {
 func (e *seatRecoveryError) Error() string { return fmt.Sprintf("seat %s: %s", e.handle, e.reason) }
 func seatRefusal(handle, reason string, detail error) error {
 	return &seatRecoveryError{handle, reason, detail}
+}
+
+func markUnattemptedPlannedAgents(result *ReconcileResult, planned []plannedAgent) {
+	for _, agent := range planned {
+		row := &result.Agents[agent.index]
+		if row.ConversationDisposition != DispositionDisabled && row.ConversationDisposition != DispositionUnsupported {
+			row.ConversationDisposition = DispositionNotAttempted
+		}
+	}
 }
 
 func markSeatRefusalRows(result *ReconcileResult, refusal *seatRecoveryError) {
