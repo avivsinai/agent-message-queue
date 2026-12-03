@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.214.0](https://github.com/avivsinai/agent-message-queue/compare/v0.213.0...v0.214.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **remote:** refresh doctor when the DM subscription changes ([#1883](https://github.com/avivsinai/agent-message-queue/issues/1883)) ([9aa74e6](https://github.com/avivsinai/agent-message-queue/commit/9aa74e63cec41589168636fa5fe53215126965de))
+
 ## [0.213.0](https://github.com/avivsinai/agent-message-queue/compare/v0.212.0...v0.213.0) (2026-12-03)
 
 
