@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.211.0](https://github.com/avivsinai/agent-message-queue/compare/v0.210.0...v0.211.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **codex:** name AMQ hooks and identify untrusted dialog events ([#1876](https://github.com/avivsinai/agent-message-queue/issues/1876)) ([ccd507e](https://github.com/avivsinai/agent-message-queue/commit/ccd507e76bd5dff79366c9c8a80541fd3d260afd))
+
 ## [0.210.0](https://github.com/avivsinai/agent-message-queue/compare/v0.209.0...v0.210.0) (2026-12-03)
 
 
