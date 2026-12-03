@@ -507,6 +507,9 @@ func (b *RexBackend) presentSeatCandidates(r ReconcileRequest, binding BindingRe
 		}
 		t, err := LoadExecutionTicket(r.Root, resource.Agent)
 		if errors.Is(err, os.ErrNotExist) {
+			if rexRestartedFrom(binding) != "" {
+				return nil, seatRefusal(resource.Agent, "no execution ticket for a seat of an adopted layout", nil)
+			}
 			continue
 		}
 		if err != nil {
@@ -963,20 +966,11 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 	if err != nil {
 		return t, seatRefusal(handle, "cannot read the execution ticket", err)
 	}
-	project, projectID, err := canonicalDirectory(r.ProjectRoot)
-	if err != nil {
-		return t, seatRefusal(handle, "cannot resolve the project", err)
-	}
-	session, sessionID, err := canonicalDirectory(r.Root.Base())
-	if err != nil {
-		return t, seatRefusal(handle, "cannot resolve the session", err)
-	}
-	if t.RexSeat == nil || t.Backend != LauncherRex || t.Profile != base.Profile || t.Handle != handle || project != t.ProjectRoot || projectID != t.ProjectIdentity || session != t.SessionRoot || sessionID != t.SessionIdentity {
-		return t, missing
+	if reason := rexStoredSeatRefusal(r, handle, base.Profile, t); reason != "" {
+		return t, seatRefusal(handle, reason, nil)
 	}
 	record, err := LoadConversation(r.Root, handle)
-	if err != nil || record.State != CaptureReady || !ticketNamesConversation(t, record) || record.Identity.Provider != t.Provider ||
-		record.Identity.ID != target.plan.ConversationID || !reflect.DeepEqual(record, target.record) {
+	if err != nil || record.State != CaptureReady || record.Identity.ID != target.plan.ConversationID || !reflect.DeepEqual(record, target.record) {
 		return t, seatRefusal(handle, "saved conversation differs from the authorized resume", nil)
 	}
 	// The exec ran on the binding's generation, or on the generation an
@@ -987,6 +981,28 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 		return t, seatRefusal(handle, "pane, generation or server differs from the recorded exec", nil)
 	}
 	return t, nil
+}
+
+// rexStoredSeatRefusal is the shared adoption and recovery boundary. A seat
+// ticket and saved conversation must prove this exact launch context before a
+// restart-adopted binding can be written or its pane can be replaced.
+func rexStoredSeatRefusal(r ReconcileRequest, handle, profile string, t ExecutionTicket) string {
+	project, projectID, err := canonicalDirectory(r.ProjectRoot)
+	if err != nil {
+		return "cannot resolve the project: " + err.Error()
+	}
+	session, sessionID, err := canonicalDirectory(r.Root.Base())
+	if err != nil {
+		return "cannot resolve the session: " + err.Error()
+	}
+	if t.RexSeat == nil || t.Backend != LauncherRex || t.Profile != profile || t.Handle != handle || project != t.ProjectRoot || projectID != t.ProjectIdentity || session != t.SessionRoot || sessionID != t.SessionIdentity {
+		return "managed exec evidence for this project and session is missing"
+	}
+	record, err := LoadConversation(r.Root, handle)
+	if err != nil || record.State != CaptureReady || !ticketNamesConversation(t, record) || record.Identity.Provider != t.Provider {
+		return "saved conversation differs from the authorized resume"
+	}
+	return ""
 }
 
 // proveReplacement returns the replacement's wake once the replacement ticket

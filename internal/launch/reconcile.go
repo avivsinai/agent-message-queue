@@ -1674,6 +1674,9 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 			problems = append(problems, fmt.Sprintf("seat %s: no readable execution ticket", handle))
 			continue
 		}
+		if reason := rexStoredSeatRefusal(request, handle, binding.Profile, ticket); reason != "" {
+			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
+		}
 		if !ResumeProven(ticket.Provider) {
 			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
 		}
