@@ -1688,7 +1688,8 @@ func markUnattemptedPlannedAgents(result *ReconcileResult, planned []plannedAgen
 func markSeatRefusalRows(result *ReconcileResult, refusal *seatRecoveryError) {
 	for i := range result.Agents {
 		row := &result.Agents[i]
-		if row.ConversationDisposition == DispositionResumed && row.RecoveredPane == "" {
+		if row.RecoveredPane == "" && (row.ConversationDisposition == DispositionResumed ||
+			row.ConversationDisposition == DispositionFresh || row.ConversationDisposition == DispositionFreshAfterStale) {
 			row.ConversationDisposition = DispositionNotAttempted
 		}
 		if refusal != nil && row.Handle == refusal.handle {

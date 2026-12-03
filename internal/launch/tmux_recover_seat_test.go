@@ -143,10 +143,12 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 	}
 }
 
-// agent-message-queue-knmm / gate review of PR 1879: a recorded tmux
-// recovery refusal is a reported seat outcome, not an unattempted plan.
+// agent-message-queue-knmm / gate review of PR 1879 / round 2 gate
+// finding: a recorded tmux recovery refusal retains its reported outcome;
+// fresh planned seats without a recovered pane were not attempted.
 func TestTmuxRecoveryRefusalRetainsActionRequired(t *testing.T) {
 	f := newRetainedFleet(t, []string{"first"}, "")
+	f.req.Config.Agents[2].ResumePolicy = ResumeFresh
 	delete(f.panes, "%1")
 	if err := f.lease.Release(); err != nil {
 		t.Fatal(err)
@@ -158,8 +160,10 @@ func TestTmuxRecoveryRefusalRetainsActionRequired(t *testing.T) {
 	if result.Reason != "seat second: pane %1 cannot be verified" || len(result.Agents) != 3 {
 		t.Fatalf("recovery result=%#v", result)
 	}
-	if result.Agents[1].ConversationDisposition != DispositionActionRequired {
-		t.Fatalf("recorded refusal row=%#v", result.Agents[1])
+	for i, want := range []ConversationDisposition{DispositionNotAttempted, DispositionActionRequired, DispositionNotAttempted} {
+		if result.Agents[i].ConversationDisposition != want {
+			t.Errorf("row %d disposition=%q want %q; full row=%#v", i, result.Agents[i].ConversationDisposition, want, result.Agents[i])
+		}
 	}
 }
 
