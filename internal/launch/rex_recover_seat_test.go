@@ -1,8 +1,11 @@
 package launch
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -474,6 +477,48 @@ func (f *rexRecoveryFixture) restart(t *testing.T, host string, holdersGone bool
 }
 
 func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "first", "second")
+	f.restart(t, "", true)
+	before := f.binding(t)
+	panes := slices.Clone(f.fake.launched().Panes)
+	got, err := Reconcile(f.request)
+	if err != nil || got.Outcome != OutcomeRecovered || got.AggregateCode != 0 || !slices.Equal(f.replaced, []string{"first", "second"}) || len(f.fake.launched().Panes) != len(panes) {
+		t.Fatalf("result %+v replacements %v error %v", got, f.replaced, err)
+	}
+	final := f.binding(t)
+	if final.InstanceIdentity != rexInstancePrefix+f.fake.instance || rexRestartedFrom(final) != strings.TrimPrefix(before.InstanceIdentity, rexInstancePrefix) || rexBoundHost(final) != rexBoundHost(before) {
+		t.Fatalf("binding after adoption = %+v", final)
+	}
+	for i, handle := range []string{"first", "second"} {
+		_, now, _ := rexSeatIndex(final, handle)
+		if f.fake.launched().Panes[i].ID != "block:"+now || f.fake.launched().Panes[i].ID == panes[i].ID || f.fake.launched().Panes[i].Label != handle || got.Agents[i].RecoveredPane != now {
+			t.Fatalf("seat %s: pane %+v, binding pane %s, row %+v", handle, f.fake.launched().Panes[i], now, got.Agents[i])
+		}
+	}
+}
+
+func TestRexSecondRestartKeepsLayoutForeign(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "first", "second")
+	f.restart(t, "", true)
+	// The first launch adopts the layout but a busy pane stops its recovery,
+	// so no seat came back before the server restarts again.
+	f.fake.busy(&f.fake.launched().Panes[0])
+	if got, err := Reconcile(f.request); err != nil || rexRestartedFrom(f.binding(t)) == "" || len(f.replaced) != 0 {
+		t.Fatalf("first launch after the restart: %+v, %v", got, err)
+	}
+	before := f.binding(t)
+	f.fake.restart("019c5a10-75d8-7eef-8db7-fffffffffff0", "")
+	got, err := Reconcile(f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Reason != "foreign_binding" || !strings.Contains(got.Evidence, "; seat second: its recorded exec is not in pane") ||
+		!reflect.DeepEqual(f.binding(t), before) || slices.Contains(f.fake.calls, "replace") {
+		t.Fatalf("result %+v, want foreign_binding with nothing written", got)
+	}
+}
+
+func TestRexRestartedLayoutOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		handles []string
@@ -487,63 +532,6 @@ func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 		adopted  bool
 		reason   string
 	}{
-		{name: "restarted layout comes back in place", adopted: true},
-		{name: "a seat without resume proof keeps the layout foreign", handles: []string{"first", "grok"},
-			evidence: "seat grok: runtime conversation evidence unavailable for grok"},
-		{name: "a recorded exec outlived the restart", alive: true, evidence: "seat first: recorded exec"},
-		{name: "another server", host: "019c5a10-75d8-7eef-8db7-4057000000b2", evidence: "host id"},
-		{name: "a binding without the host id", arm: func(t *testing.T, f *rexRecoveryFixture) {
-			binding := f.binding(t)
-			binding.Resources.Resources = slices.DeleteFunc(binding.Resources.Resources, func(r ResourceIdentity) bool {
-				return strings.HasPrefix(r.OpaqueID, rexHostPrefix)
-			})
-			lease, err := AcquireLease(f.request.Root, binding.LaunchNonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = lease.Release() }()
-			if err := WriteBinding(f.request.Root, lease, binding); err != nil {
-				t.Fatal(err)
-			}
-		}, evidence: "the binding records no Rex host id"},
-		{name: "the tab was renamed", after: func(_ *testing.T, f *rexRecoveryFixture) {
-			f.fake.launched().Label += "-renamed"
-		}, evidence: `-renamed", not`},
-		{name: "the tab gained a pane", after: func(_ *testing.T, f *rexRecoveryFixture) {
-			tab := f.fake.launched()
-			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.fake.nextID("block"), Label: "user", Creator: rexTerminalCreator,
-				PID: 70001, Foreground: "-zsh", FgPID: 70002, Ancestors: []int{70001}})
-		}, evidence: "does not hold exactly the bound panes"},
-		{name: "a seat has no saved conversation", after: func(t *testing.T, f *rexRecoveryFixture) {
-			record, err := LoadConversation(f.request.Root, "first")
-			if err != nil {
-				t.Fatal(err)
-			}
-			record.State, record.Reason = CaptureStale, "session expired"
-			lease, err := AcquireLease(f.request.Root, record.LaunchNonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = lease.Release() }()
-			if err := lease.LockHandles("first"); err != nil {
-				t.Fatal(err)
-			}
-			if err := WriteConversation(f.request.Root, lease, record); err != nil {
-				t.Fatal(err)
-			}
-		}, evidence: "seat first: no saved conversation"},
-		// The first launch adopts the layout but a busy pane stops its recovery,
-		// so no seat came back before the server restarts again.
-		{name: "a second restart before the seats came back", after: func(t *testing.T, f *rexRecoveryFixture) {
-			f.fake.busy(&f.fake.launched().Panes[0])
-			if got, err := Reconcile(f.request); err != nil || rexRestartedFrom(f.binding(t)) == "" || len(f.replaced) != 0 {
-				t.Fatalf("first launch after the restart: %+v, %v", got, err)
-			}
-			f.fake.restart("019c5a10-75d8-7eef-8db7-fffffffffff0", "")
-		}, evidence: "; seat second: its recorded exec is not in pane"},
-		{name: "recover_exited_seats off", after: func(_ *testing.T, f *rexRecoveryFixture) {
-			f.request.Config.RecoverExitedSeats = false
-		}},
 		{name: "a restored pane runs a program", adopted: true, after: func(_ *testing.T, f *rexRecoveryFixture) {
 			f.fake.busy(&f.fake.launched().Panes[0])
 		}, reason: "runs a program; launch again"},
@@ -624,5 +612,206 @@ func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A read-only adoption proof needs no full-pane execution in each rejection
+// row; replacement behavior stays in the explicit full-path tests above.
+func TestRexAdoptionChecksAreReadOnly(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "first", "second")
+	f.restart(t, "", false)
+	livePID := os.Getpid()
+	f.fake.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", "")
+	for _, cfg := range f.request.Config.Agents {
+		f.editTicket(t, cfg.Handle, func(ticket *ExecutionTicket) {
+			ticket.RexSeat.Holder.ProcessStart = "previous process start"
+		})
+	}
+	beforeBytes, err := os.ReadFile(BindingPath(f.request.Root.Base()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, evidence string
+		prepare        func(*testing.T, *rexRecoveryFixture, BindingRecord) BindingRecord
+	}{
+		{name: "a seat without resume proof keeps the layout foreign",
+			prepare: func(t *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+				f.editTicket(t, "second", func(ticket *ExecutionTicket) { ticket.Provider = "grok" })
+				t.Cleanup(func() { f.editTicket(t, "second", func(ticket *ExecutionTicket) { ticket.Provider = ClaudeProvider }) })
+				return binding
+			}, evidence: "seat second: runtime conversation evidence unavailable for grok"},
+		{name: "a recorded exec outlived the restart", prepare: func(t *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			start := inspectProcess(livePID).StartToken
+			f.editTicket(t, "first", func(ticket *ExecutionTicket) {
+				ticket.RexSeat.Holder.PID = livePID
+				ticket.RexSeat.Holder.ProcessStart = start
+			})
+			t.Cleanup(func() {
+				f.editTicket(t, "first", func(ticket *ExecutionTicket) {
+					ticket.RexSeat.Holder.PID = livePID
+					ticket.RexSeat.Holder.ProcessStart = "previous process start"
+				})
+			})
+			f.fake.launched().Panes[0].PID = livePID
+			f.fake.launched().Panes[0].FgPID = livePID
+			f.fake.launched().Panes[0].Ancestors = []int{livePID}
+			return binding
+		}, evidence: "seat first: recorded exec"},
+		{name: "another server", prepare: func(_ *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			f.fake.host = "019c5a10-75d8-7eef-8db7-4057000000b2"
+			return binding
+		}, evidence: "host id"},
+		{name: "a binding without the host id", prepare: func(_ *testing.T, _ *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			binding.Resources.Resources = slices.DeleteFunc(binding.Resources.Resources, func(r ResourceIdentity) bool {
+				return strings.HasPrefix(r.OpaqueID, rexHostPrefix)
+			})
+			return binding
+		}, evidence: "the binding records no Rex host id"},
+		{name: "the tab was renamed", prepare: func(_ *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			f.fake.launched().Label += "-renamed"
+			return binding
+		}, evidence: `-renamed", not`},
+		{name: "the tab gained a pane", prepare: func(_ *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			tab := f.fake.launched()
+			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.fake.nextID("block"), Label: "user", Creator: rexTerminalCreator,
+				PID: 70001, Foreground: "-zsh", FgPID: 70002, Ancestors: []int{70001}})
+			return binding
+		}, evidence: "does not hold exactly the bound panes"},
+		{name: "a seat has no saved conversation", prepare: func(t *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			f.setSavedConversationState(t, "first", CaptureStale)
+			t.Cleanup(func() { f.setSavedConversationState(t, "first", CaptureReady) })
+			return binding
+		}, evidence: "seat first: no saved conversation"},
+		{name: "recover_exited_seats off", prepare: func(_ *testing.T, f *rexRecoveryFixture, binding BindingRecord) BindingRecord {
+			f.request.Config.RecoverExitedSeats = false
+			return binding
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caseFixture := *f
+			caseFixture.fake = cloneFakeRex(t, f.fake)
+			caseFixture.backend = &RexBackend{}
+			*caseFixture.backend = *f.backend
+			caseFixture.backend.run = caseFixture.fake.run
+			binding := tc.prepare(t, &caseFixture, f.binding(t))
+			lease, err := AcquireLease(caseFixture.request.Root, binding.LaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lease.Release() }()
+			r := caseFixture.request
+			r.Context = context.Background()
+			adopted, evidence, err := adoptRestartedLayout(r, lease, caseFixture.backend, caseFixture.backend.Detect(), binding, LauncherRex)
+			if adopted != nil || err != nil || !strings.Contains(evidence, tc.evidence) || (tc.evidence == "") != (evidence == "") {
+				t.Fatalf("adopted=%+v evidence=%q error=%v", adopted, evidence, err)
+			}
+			afterBytes, err := os.ReadFile(BindingPath(caseFixture.request.Root.Base()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(beforeBytes, afterBytes) || slices.Contains(caseFixture.fake.calls, "replace") {
+				t.Fatalf("binding bytes changed=%v calls=%v", !bytes.Equal(beforeBytes, afterBytes), caseFixture.fake.calls)
+			}
+		})
+	}
+}
+
+func cloneFakeRex(t *testing.T, old *fakeRex) *fakeRex {
+	copy := *old
+	copy.t = t
+	copy.sessions = make([]*fakeRexSession, len(old.sessions))
+	for i, session := range old.sessions {
+		copySession := *session
+		copySession.Windows = make([]*fakeRexWindow, len(session.Windows))
+		for j, window := range session.Windows {
+			copyWindow := *window
+			copyWindow.Panes = append([]fakeRexPane(nil), window.Panes...)
+			copySession.Windows[j] = &copyWindow
+		}
+		copy.sessions[i] = &copySession
+	}
+	return &copy
+}
+
+func (f *rexRecoveryFixture) setSavedConversationState(t *testing.T, handle string, state CaptureState) {
+	t.Helper()
+	record, err := LoadConversation(f.request.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.State, record.Reason = state, "session expired"
+	lease, err := AcquireLease(f.request.Root, record.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(f.request.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// agent-message-queue-hskk: adoption persists before any seat can refuse;
+// every ticket still has to prove it came from the same project and session.
+func TestRexAdoptionRefusesTicketFromAnotherProject(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "first", "second")
+	f.restart(t, "", true)
+	f.editTicket(t, "second", func(ticket *ExecutionTicket) {
+		ticket.ProjectIdentity = "another-project"
+	})
+	path := filepath.Join(f.request.Root.Base(), bindingDirectory, bindingFilename)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Reconcile(f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome != OutcomeActionRequired || got.Reason != "foreign_binding" || got.AggregateCode != 6 ||
+		!strings.Contains(got.Evidence, "seat second: managed exec evidence for this project and session is missing") ||
+		!bytes.Equal(before, after) || len(f.replaced) != 0 {
+		t.Fatalf("adoption %+v, bytes equal %v, replacements %v; want exit 6, unchanged binding and no replacement", got, bytes.Equal(before, after), f.replaced)
+	}
+}
+
+// agent-message-queue-hskk: an adopted binding proves every exec ended, so a
+// missing ticket cannot make its seat look live and attached without recovery.
+func TestRexAdoptedLayoutRefusesMissingSeatTicket(t *testing.T) {
+	f := newRexRecoveryFixture(t, true, "first", "second")
+	f.restart(t, "", true)
+	f.request.CrashHook = func(stage string) error {
+		if stage == "binding_adopted" {
+			return errors.New("stopped before seat recovery")
+		}
+		return nil
+	}
+	if _, err := Reconcile(f.request); err != nil {
+		t.Fatal(err)
+	}
+	if rexRestartedFrom(f.binding(t)) == "" || len(f.replaced) != 0 {
+		t.Fatalf("requested crash point did not preserve the unrestored generation: %v", f.binding(t))
+	}
+	f.request.CrashHook = nil
+	if err := os.Remove(ExecutionTicketPath(f.request.Root.Base(), "second")); err != nil {
+		t.Fatal(err)
+	}
+	tab := f.fake.launched()
+	panes := slices.Clone(tab.Panes)
+	got, err := Reconcile(f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome != OutcomeActionRequired || got.AggregateCode != 6 ||
+		!strings.Contains(got.Reason, "seat second: no execution ticket for a seat of an adopted layout") ||
+		len(f.replaced) != 0 || !reflect.DeepEqual(panes, tab.Panes) {
+		t.Fatalf("second launch %+v, replacements %v; want preserved layout, no replacement and exit 6", got, f.replaced)
 	}
 }

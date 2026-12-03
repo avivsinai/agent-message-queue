@@ -1674,11 +1674,16 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 			problems = append(problems, fmt.Sprintf("seat %s: no readable execution ticket", handle))
 			continue
 		}
+		if reason, _ := rexStoredSeatRefusal(request, handle, binding.Profile, ticket); reason != "" {
+			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
+		}
 		if !ResumeProven(ticket.Provider) {
 			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
 		}
 		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {
 			problems = append(problems, fmt.Sprintf("seat %s: no saved conversation", handle))
+		} else if !ticketConversationMatches(ticket, record) {
+			problems = append(problems, fmt.Sprintf("seat %s: saved conversation differs from the authorized resume", handle))
 		}
 	}
 	if len(problems) > 0 {
