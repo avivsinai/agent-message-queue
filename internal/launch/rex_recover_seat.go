@@ -983,9 +983,9 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 	return t, nil
 }
 
-// rexStoredSeatRefusal is the shared adoption and recovery boundary. A seat
-// ticket and saved conversation must prove this exact launch context before a
-// restart-adopted binding can be written or its pane can be replaced.
+// rexStoredSeatRefusal is the shared adoption and recovery boundary: the
+// ticket must name this backend, profile, handle, project and session.
+// Adoption and recovery both refuse on the same condition.
 func rexStoredSeatRefusal(r ReconcileRequest, handle, profile string, t ExecutionTicket) (string, error) {
 	project, projectID, err := canonicalDirectory(r.ProjectRoot)
 	if err != nil {
@@ -1001,6 +1001,8 @@ func rexStoredSeatRefusal(r ReconcileRequest, handle, profile string, t Executio
 	return "", nil
 }
 
+// ticketConversationMatches requires the ticket to name this conversation
+// and its provider.
 func ticketConversationMatches(ticket ExecutionTicket, record ConversationRecord) bool {
 	return ticketNamesConversation(ticket, record) && record.Identity.Provider == ticket.Provider
 }
