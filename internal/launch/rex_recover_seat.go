@@ -970,7 +970,7 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 		return t, seatRefusal(handle, reason, detail)
 	}
 	record, err := LoadConversation(r.Root, handle)
-	if err != nil || record.State != CaptureReady || record.Identity.ID != target.plan.ConversationID || !reflect.DeepEqual(record, target.record) {
+	if err != nil || record.State != CaptureReady || !ticketConversationMatches(t, record) || record.Identity.ID != target.plan.ConversationID || !reflect.DeepEqual(record, target.record) {
 		return t, seatRefusal(handle, "saved conversation differs from the authorized resume", nil)
 	}
 	// The exec ran on the binding's generation, or on the generation an
@@ -998,11 +998,11 @@ func rexStoredSeatRefusal(r ReconcileRequest, handle, profile string, t Executio
 	if t.RexSeat == nil || t.Backend != LauncherRex || t.Profile != profile || t.Handle != handle || project != t.ProjectRoot || projectID != t.ProjectIdentity || session != t.SessionRoot || sessionID != t.SessionIdentity {
 		return "managed exec evidence for this project and session is missing", nil
 	}
-	record, err := LoadConversation(r.Root, handle)
-	if err != nil || record.State != CaptureReady || !ticketNamesConversation(t, record) || record.Identity.Provider != t.Provider {
-		return "saved conversation differs from the authorized resume", nil
-	}
 	return "", nil
+}
+
+func ticketConversationMatches(ticket ExecutionTicket, record ConversationRecord) bool {
+	return ticketNamesConversation(ticket, record) && record.Identity.Provider == ticket.Provider
 }
 
 // proveReplacement returns the replacement's wake once the replacement ticket

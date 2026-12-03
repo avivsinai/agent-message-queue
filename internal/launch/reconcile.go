@@ -1682,6 +1682,8 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 		}
 		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {
 			problems = append(problems, fmt.Sprintf("seat %s: no saved conversation", handle))
+		} else if !ticketConversationMatches(ticket, record) {
+			problems = append(problems, fmt.Sprintf("seat %s: saved conversation differs from the authorized resume", handle))
 		}
 	}
 	if len(problems) > 0 {

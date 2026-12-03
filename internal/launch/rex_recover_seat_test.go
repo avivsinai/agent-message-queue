@@ -479,18 +479,19 @@ func (f *rexRecoveryFixture) restart(t *testing.T, host string, holdersGone bool
 func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
 	f := newRexRecoveryFixture(t, true, "first", "second")
 	f.restart(t, "", true)
+	before := f.binding(t)
 	panes := slices.Clone(f.fake.launched().Panes)
 	got, err := Reconcile(f.request)
-	if err != nil || got.Outcome != OutcomeRecovered || got.AggregateCode != 0 || !slices.Equal(f.replaced, []string{"first", "second"}) {
+	if err != nil || got.Outcome != OutcomeRecovered || got.AggregateCode != 0 || !slices.Equal(f.replaced, []string{"first", "second"}) || len(f.fake.launched().Panes) != len(panes) {
 		t.Fatalf("result %+v replacements %v error %v", got, f.replaced, err)
 	}
 	final := f.binding(t)
-	if final.InstanceIdentity != rexInstancePrefix+f.fake.instance || rexRestartedFrom(final) == "" {
+	if final.InstanceIdentity != rexInstancePrefix+f.fake.instance || rexRestartedFrom(final) != strings.TrimPrefix(before.InstanceIdentity, rexInstancePrefix) || rexBoundHost(final) != rexBoundHost(before) {
 		t.Fatalf("binding after adoption = %+v", final)
 	}
 	for i, handle := range []string{"first", "second"} {
 		_, now, _ := rexSeatIndex(final, handle)
-		if f.fake.launched().Panes[i].ID != "block:"+now || f.fake.launched().Panes[i].ID == panes[i].ID || got.Agents[i].RecoveredPane != now {
+		if f.fake.launched().Panes[i].ID != "block:"+now || f.fake.launched().Panes[i].ID == panes[i].ID || f.fake.launched().Panes[i].Label != handle || got.Agents[i].RecoveredPane != now {
 			t.Fatalf("seat %s: pane %+v, binding pane %s, row %+v", handle, f.fake.launched().Panes[i], now, got.Agents[i])
 		}
 	}
