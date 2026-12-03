@@ -966,8 +966,8 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 	if err != nil {
 		return t, seatRefusal(handle, "cannot read the execution ticket", err)
 	}
-	if reason := rexStoredSeatRefusal(r, handle, base.Profile, t); reason != "" {
-		return t, seatRefusal(handle, reason, nil)
+	if reason, detail := rexStoredSeatRefusal(r, handle, base.Profile, t); reason != "" {
+		return t, seatRefusal(handle, reason, detail)
 	}
 	record, err := LoadConversation(r.Root, handle)
 	if err != nil || record.State != CaptureReady || record.Identity.ID != target.plan.ConversationID || !reflect.DeepEqual(record, target.record) {
@@ -986,23 +986,23 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 // rexStoredSeatRefusal is the shared adoption and recovery boundary. A seat
 // ticket and saved conversation must prove this exact launch context before a
 // restart-adopted binding can be written or its pane can be replaced.
-func rexStoredSeatRefusal(r ReconcileRequest, handle, profile string, t ExecutionTicket) string {
+func rexStoredSeatRefusal(r ReconcileRequest, handle, profile string, t ExecutionTicket) (string, error) {
 	project, projectID, err := canonicalDirectory(r.ProjectRoot)
 	if err != nil {
-		return "cannot resolve the project: " + err.Error()
+		return "cannot resolve the project", err
 	}
 	session, sessionID, err := canonicalDirectory(r.Root.Base())
 	if err != nil {
-		return "cannot resolve the session: " + err.Error()
+		return "cannot resolve the session", err
 	}
 	if t.RexSeat == nil || t.Backend != LauncherRex || t.Profile != profile || t.Handle != handle || project != t.ProjectRoot || projectID != t.ProjectIdentity || session != t.SessionRoot || sessionID != t.SessionIdentity {
-		return "managed exec evidence for this project and session is missing"
+		return "managed exec evidence for this project and session is missing", nil
 	}
 	record, err := LoadConversation(r.Root, handle)
 	if err != nil || record.State != CaptureReady || !ticketNamesConversation(t, record) || record.Identity.Provider != t.Provider {
-		return "saved conversation differs from the authorized resume"
+		return "saved conversation differs from the authorized resume", nil
 	}
-	return ""
+	return "", nil
 }
 
 // proveReplacement returns the replacement's wake once the replacement ticket

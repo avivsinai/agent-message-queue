@@ -422,6 +422,9 @@ func TestRexLiveRestartAdoption(t *testing.T) {
 	if !detect.Available {
 		t.Fatalf("Detect = %#v", detect)
 	}
+	if binding.InstanceIdentity == detect.InstanceIdentity {
+		t.Fatal("the server did not restart; this test proves nothing")
+	}
 	t.Logf("binding generation %s, server generation %s", binding.InstanceIdentity, detect.InstanceIdentity)
 	request := ReconcileRequest{Context: context.Background(), Root: root, ProjectRoot: project, Session: session}
 	adopted, why, same := backend.sameLayoutAfterRestart(request, binding, detect.InstanceIdentity)
