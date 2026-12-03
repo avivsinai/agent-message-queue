@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.210.0](https://github.com/avivsinai/agent-message-queue/compare/v0.209.0...v0.210.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** report recipient state for partial JSON delivery ([#1872](https://github.com/avivsinai/agent-message-queue/issues/1872)) ([8fd68a6](https://github.com/avivsinai/agent-message-queue/commit/8fd68a660ffd30234d608741ee1ad5e9b579bb90))
+* **coop:** point recovered seats to their owed requests ([#1873](https://github.com/avivsinai/agent-message-queue/issues/1873)) ([94563ef](https://github.com/avivsinai/agent-message-queue/commit/94563ef16d96e19d3f46633a2ce7bad3e91cf3a9))
+* **doctor:** report missing and outdated co-op hook commands ([#1874](https://github.com/avivsinai/agent-message-queue/issues/1874)) ([97412ae](https://github.com/avivsinai/agent-message-queue/commit/97412ae1cbd0ce783e5a46b04bcd0f16ca728dee))
+
+
+### Bug Fixes
+
+* **release:** retry the merged PR lookup when GitHub returns an empty list ([#1871](https://github.com/avivsinai/agent-message-queue/issues/1871)) ([7663fc9](https://github.com/avivsinai/agent-message-queue/commit/7663fc9b0ef5654b7b5601deb61b8596c28b1f34))
+
 ## [0.209.0](https://github.com/avivsinai/agent-message-queue/compare/v0.208.0...v0.209.0) (2026-12-02)
 
 
