@@ -38,9 +38,10 @@ type dmEdges struct {
 	presence map[string]*presenceShare
 	// activity holds each activity share by session, and attachment is the
 	// endpoint's attachment accessor it reads, bound late.
-	activity   map[string]*activityShare
-	attachment func(target string) (core.Attachment, bool)
-	state      map[string]string // session -> commands surface state, for status
+	activity      map[string]*activityShare
+	attachment    func(target string) (core.Attachment, bool)
+	state         map[string]string // session -> commands surface state, for status
+	statusChanged chan struct{}     // wakes the status writer when the commands surface changes
 	// handle is bound once the endpoint exists; carriers only call it from
 	// Ingest, which starts after startup.
 	handle buzzio.Handler
@@ -61,6 +62,7 @@ type dmEdges struct {
 // commands surface closed and is reported, never silently attached.
 func buildDMEdges(root, stateDir string, r *manifest.Relay, warn io.Writer) *dmEdges {
 	d := &dmEdges{byBody: map[string]*dmShare{}, state: map[string]string{}, presence: map[string]*presenceShare{}, activity: map[string]*activityShare{}, dupBodies: map[string]bool{}, setupRefused: map[string]bool{}}
+	d.statusChanged = make(chan struct{}, 1)
 	if r == nil {
 		return d
 	}
@@ -345,8 +347,14 @@ func (d *dmEdges) handleLate(cmd *protocol.Command, src core.Source) (any, error
 
 func (d *dmEdges) setState(session, state string) {
 	d.mu.Lock()
-	d.state[session] = state
-	d.mu.Unlock()
+	defer d.mu.Unlock()
+	if d.state[session] != state {
+		d.state[session] = state
+		select {
+		case d.statusChanged <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (d *dmEdges) stateOf(session string) string {

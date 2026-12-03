@@ -1,7 +1,6 @@
 package machineagent
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,8 +8,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/fake"
-	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
-	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
 // directNative is a binding named name of the native session "fake" behind
@@ -42,17 +39,6 @@ func directComplete(t *testing.T, rt *fake.Runtime, requestID, text string) {
 			}
 		}
 	}()
-}
-
-// directBusy reports whether the endpoint in dir holds the request ref as a
-// busy refusal that a later submit retries.
-func directBusy(dir, ref string) bool {
-	resp, err := ipc.Call(dir, ipc.Request{Command: &protocol.Command{Schema: protocol.SchemaCommand, Op: protocol.OpRequestGet, RequestRef: ref}, NativeSession: "fake"})
-	if err != nil || resp.AsError() != nil {
-		return false
-	}
-	var rep protocol.Reply
-	return json.Unmarshal(resp.Reply, &rep) == nil && rep.Snapshot.State == protocol.StateRejected && rep.Snapshot.Code == protocol.CodeBusy
 }
 
 // directContents are the contents of evts in order.
