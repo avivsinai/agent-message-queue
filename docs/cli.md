@@ -1216,6 +1216,7 @@ Checks:
   - Agent configuration (config.json)
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
+  - Claude Code and Codex co-op hooks (missing, incomplete or old)
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent

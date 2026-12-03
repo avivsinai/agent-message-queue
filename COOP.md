@@ -76,7 +76,8 @@ again replaces the entries in place; `amq coop uninstall-hooks` removes them.
 Project hook entries that run `scripts/claude-session-start.sh`,
 `scripts/amq-stop-hook.sh` or `scripts/claude-amq-user-prompt-submit.py` name
 scripts AMQ does not ship; the install command and `amq doctor` list such
-entries so you can remove them.
+entries so you can remove them. `amq doctor` reports a missing or old co-op
+hook entry; reinstall to repair it.
 
 ### Claude Code desktop app
 
