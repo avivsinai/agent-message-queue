@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.213.0](https://github.com/avivsinai/agent-message-queue/compare/v0.212.0...v0.213.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **launch:** report unattempted conversations on refusal ([#1879](https://github.com/avivsinai/agent-message-queue/issues/1879)) ([45dceb1](https://github.com/avivsinai/agent-message-queue/commit/45dceb16005f49a8cb859c7c19c7b610f0415f2f))
+
 ## [0.212.0](https://github.com/avivsinai/agent-message-queue/compare/v0.211.0...v0.212.0) (2026-12-03)
 
 
