@@ -29,6 +29,70 @@ type fakeRexPane struct {
 	// it runs. PID is the pane's child process while it runs.
 	Exit *int
 	PID  int
+	// Foreground is the argv0 of the pane's foreground process, with its pid,
+	// and Ancestors the pids between it and the child. A login shell at its
+	// prompt has an argv0 starting with "-" and the child as its one ancestor.
+	Foreground string
+	FgPID      int
+	Ancestors  []int
+}
+
+// idle is the replace and process scripts' idle_login_shell rule.
+func (p fakeRexPane) idle() bool {
+	return p.Exit == nil && p.PID > 0 && strings.HasPrefix(p.Foreground, "-") && slices.Equal(p.Ancestors, []int{p.PID})
+}
+
+// pids are the processes the pane reports: its child, foreground, ancestors.
+func (p fakeRexPane) pids() []int {
+	if p.Exit != nil {
+		return []int{}
+	}
+	pids := []int{p.PID}
+	if p.FgPID > 0 {
+		pids = append(pids, p.FgPID)
+	}
+	return append(pids, p.Ancestors...)
+}
+
+// restart stops the server: every program ends, ids, labels and layout stay,
+// and each pane comes back as a login shell at its prompt on a new generation.
+// The host id stays unless host names another server's.
+func (f *fakeRex) restart(instance, host string) {
+	f.instance = instance
+	if host != "" {
+		f.host = host
+	}
+	restore := func(p *fakeRexPane) {
+		f.seq++
+		login, shell := 80000+2*f.seq, 80001+2*f.seq
+		p.Exit, p.PID, p.Foreground, p.FgPID, p.Ancestors = nil, login, "-zsh", shell, []int{login}
+	}
+	for _, s := range f.sessions {
+		for _, w := range s.Windows {
+			for i := range w.Panes {
+				restore(&w.Panes[i])
+			}
+		}
+		for i := range s.Detached {
+			restore(&s.Detached[i])
+		}
+	}
+}
+
+// exitShell ends the login shell of a restored pane, as "exit" at its prompt
+// does: Rex keeps the pane and reports last_exit = {exit_code = 0} and no
+// child or foreground (facts file, "A restored pane after its shell exits",
+// measured after a real restart).
+func (f *fakeRex) exitShell(p *fakeRexPane) {
+	code := 0
+	p.Exit, p.PID, p.Foreground, p.FgPID, p.Ancestors = &code, 0, "", 0, nil
+}
+
+// busy starts a program at the prompt of a login-shell pane: the program
+// becomes the foreground and the shell an ancestor.
+func (f *fakeRex) busy(p *fakeRexPane) {
+	f.seq++
+	p.Foreground, p.Ancestors, p.FgPID = "sleep", []int{p.FgPID, p.PID}, 90000+f.seq
 }
 
 type fakeRexWindow struct {
@@ -317,7 +381,7 @@ func (f *fakeRex) processes(stdin string) (string, error) {
 		if p == nil {
 			return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: block not found (status=404 code=not_found)"})
 		}
-		row := map[string]any{"block_id": id, "exited": p.Exit != nil}
+		row := map[string]any{"block_id": id, "exited": p.Exit != nil, "idle": p.idle(), "pids": p.pids()}
 		if p.Exit == nil {
 			row["child_pid"] = p.PID
 		}
@@ -346,6 +410,7 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 		Blocks   []string `json:"blocks"`
 		Creator  string   `json:"creator"`
 		Old      string   `json:"old"`
+		Restored bool     `json:"restored"`
 		Split    struct {
 			SessionID string            `json:"session_id"`
 			AnchorID  string            `json:"anchor_id"`
@@ -392,11 +457,8 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 	if old < 0 {
 		return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: block not found (status=404 code=not_found)"})
 	}
-	if tab.Panes[old].Exit == nil {
+	if args.Restored && !tab.Panes[old].idle() && tab.Panes[old].Exit == nil || !args.Restored && tab.Panes[old].Exit == nil {
 		return f.emit(map[string]any{"instance_id": f.instance, "refused": "running"})
-	}
-	if tab.Panes[old].PID > 0 {
-		return f.emit(map[string]any{"instance_id": f.instance, "refused": "process"})
 	}
 	staged := &fakeRexWindow{}
 	f.addLayout(staged, args.Split.Layout)

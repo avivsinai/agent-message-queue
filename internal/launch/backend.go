@@ -41,6 +41,15 @@ type BackendSeatRecoverer interface {
 	recoverBoundSeats(in seatRecovery) bool
 }
 
+// BackendRestartAdopter is implemented by a backend whose layout keeps its
+// identities across a restart of its server. Asked only for a binding of this
+// host whose instance identity differs, it answers, changing nothing, whether
+// the binding is the same layout on generation instance, and returns the
+// binding moved to that generation or why it is not.
+type BackendRestartAdopter interface {
+	sameLayoutAfterRestart(request ReconcileRequest, binding BindingRecord, instance string) (BindingRecord, string, bool)
+}
+
 type seatRecovery struct {
 	request    ReconcileRequest
 	lease      *Lease

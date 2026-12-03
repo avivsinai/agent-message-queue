@@ -457,3 +457,172 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 		})
 	}
 }
+
+// restart restarts the fake server on a new generation. holdersGone ends every
+// recorded exec as the restart does; a host names another server.
+func (f *rexRecoveryFixture) restart(t *testing.T, host string, holdersGone bool) {
+	t.Helper()
+	f.fake.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", host)
+	if !holdersGone {
+		return
+	}
+	for _, cfg := range f.request.Config.Agents {
+		f.editTicket(t, cfg.Handle, func(ticket *ExecutionTicket) {
+			ticket.RexSeat.Holder.ProcessStart = "previous process start"
+		})
+	}
+}
+
+func TestRexLaunchAdoptsRestartedLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handles []string
+		// arm runs before the restart, after runs after it.
+		arm, after func(*testing.T, *rexRecoveryFixture)
+		host       string
+		alive      bool
+		// evidence is what a foreign_binding result observes; adopted is whether
+		// the binding moved to the new generation, and reason a seat refusal.
+		evidence string
+		adopted  bool
+		reason   string
+	}{
+		{name: "restarted layout comes back in place", adopted: true},
+		{name: "a seat without resume proof keeps the layout foreign", handles: []string{"first", "grok"},
+			evidence: "seat grok: runtime conversation evidence unavailable for grok"},
+		{name: "a recorded exec outlived the restart", alive: true, evidence: "seat first: recorded exec"},
+		{name: "another server", host: "019c5a10-75d8-7eef-8db7-4057000000b2", evidence: "host id"},
+		{name: "a binding without the host id", arm: func(t *testing.T, f *rexRecoveryFixture) {
+			binding := f.binding(t)
+			binding.Resources.Resources = slices.DeleteFunc(binding.Resources.Resources, func(r ResourceIdentity) bool {
+				return strings.HasPrefix(r.OpaqueID, rexHostPrefix)
+			})
+			lease, err := AcquireLease(f.request.Root, binding.LaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lease.Release() }()
+			if err := WriteBinding(f.request.Root, lease, binding); err != nil {
+				t.Fatal(err)
+			}
+		}, evidence: "the binding records no Rex host id"},
+		{name: "the tab was renamed", after: func(_ *testing.T, f *rexRecoveryFixture) {
+			f.fake.launched().Label += "-renamed"
+		}, evidence: `-renamed", not`},
+		{name: "the tab gained a pane", after: func(_ *testing.T, f *rexRecoveryFixture) {
+			tab := f.fake.launched()
+			tab.Panes = append(tab.Panes, fakeRexPane{ID: f.fake.nextID("block"), Label: "user", Creator: rexTerminalCreator,
+				PID: 70001, Foreground: "-zsh", FgPID: 70002, Ancestors: []int{70001}})
+		}, evidence: "does not hold exactly the bound panes"},
+		{name: "a seat has no saved conversation", after: func(t *testing.T, f *rexRecoveryFixture) {
+			record, err := LoadConversation(f.request.Root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.State, record.Reason = CaptureStale, "session expired"
+			lease, err := AcquireLease(f.request.Root, record.LaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lease.Release() }()
+			if err := lease.LockHandles("first"); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteConversation(f.request.Root, lease, record); err != nil {
+				t.Fatal(err)
+			}
+		}, evidence: "seat first: no saved conversation"},
+		// The first launch adopts the layout but a busy pane stops its recovery,
+		// so no seat came back before the server restarts again.
+		{name: "a second restart before the seats came back", after: func(t *testing.T, f *rexRecoveryFixture) {
+			f.fake.busy(&f.fake.launched().Panes[0])
+			if got, err := Reconcile(f.request); err != nil || rexRestartedFrom(f.binding(t)) == "" || len(f.replaced) != 0 {
+				t.Fatalf("first launch after the restart: %+v, %v", got, err)
+			}
+			f.fake.restart("019c5a10-75d8-7eef-8db7-fffffffffff0", "")
+		}, evidence: "; seat second: its recorded exec is not in pane"},
+		{name: "recover_exited_seats off", after: func(_ *testing.T, f *rexRecoveryFixture) {
+			f.request.Config.RecoverExitedSeats = false
+		}},
+		{name: "a restored pane runs a program", adopted: true, after: func(_ *testing.T, f *rexRecoveryFixture) {
+			f.fake.busy(&f.fake.launched().Panes[0])
+		}, reason: "runs a program; launch again"},
+		{name: "a restored shell exited", adopted: true, after: func(_ *testing.T, f *rexRecoveryFixture) {
+			f.fake.exitShell(&f.fake.launched().Panes[0])
+		}},
+		{name: "the launch dies after the generation write", adopted: true, after: func(_ *testing.T, f *rexRecoveryFixture) {
+			f.request.CrashHook = func(stage string) error {
+				if stage == "binding_adopted" {
+					return errors.New("killed")
+				}
+				return nil
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handles := tc.handles
+			if handles == nil {
+				handles = []string{"first", "second"}
+			}
+			f := newRexRecoveryFixture(t, true, handles...)
+			if tc.arm != nil {
+				tc.arm(t, f)
+			}
+			f.restart(t, tc.host, !tc.alive)
+			if tc.after != nil {
+				tc.after(t, f)
+			}
+			before := f.binding(t)
+			tab := f.fake.launched()
+			panes := slices.Clone(tab.Panes)
+			got, err := Reconcile(f.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := f.binding(t)
+			if !tc.adopted {
+				if got.Reason != "foreign_binding" || !reflect.DeepEqual(before, after) || slices.Contains(f.fake.calls, "replace") ||
+					(tc.evidence == "") != (got.Evidence == "") || !strings.Contains(got.Evidence, tc.evidence) {
+					t.Fatalf("result %+v, want foreign_binding observing %q with nothing written", got, tc.evidence)
+				}
+				return
+			}
+			if after.InstanceIdentity != rexInstancePrefix+f.fake.instance || rexRestartedFrom(after) != strings.TrimPrefix(before.InstanceIdentity, rexInstancePrefix) ||
+				rexBoundHost(after) != rexBoundHost(before) {
+				t.Fatalf("binding after the launch = %+v", after)
+			}
+			if f.request.CrashHook != nil {
+				// What the next launch finds: the layout on the current generation,
+				// every seat restored by the records.
+				if got.Outcome == OutcomeRecovered || len(f.replaced) != 0 {
+					t.Fatalf("launch past the crash point: %+v", got)
+				}
+				if _, present, err := loadOptionalJournal(f.request.Root); err != nil || present {
+					t.Fatalf("journal after the generation write: %v, %v", present, err)
+				}
+				f.request.CrashHook = nil
+				if got, err = Reconcile(f.request); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.reason != "" {
+				first, second := got.Agents[0], got.Agents[1]
+				if got.Outcome != OutcomeActionRequired || !strings.Contains(got.Reason, "seat first: pane "+strings.TrimPrefix(panes[0].ID, "block:")+" "+tc.reason) ||
+					len(f.replaced) != 0 || !reflect.DeepEqual(tab.Panes, panes) || second.Reason != "exited; waits for first to be recovered first" || first.Code != 6 {
+					t.Fatalf("result %+v, want %q with nothing replaced", got, tc.reason)
+				}
+				return
+			}
+			if got.Outcome != OutcomeRecovered || got.AggregateCode != 0 || !slices.Equal(f.replaced, handles) || len(tab.Panes) != len(panes) {
+				t.Fatalf("result %+v, replaced %v", got, f.replaced)
+			}
+			final := f.binding(t)
+			for i, h := range handles {
+				_, now, _ := rexSeatIndex(final, h)
+				if tab.Panes[i].ID != "block:"+now || tab.Panes[i].ID == panes[i].ID || tab.Panes[i].Label != h || got.Agents[i].RecoveredPane != now {
+					t.Fatalf("seat %s: pane %+v, binding pane %s, row %+v", h, tab.Panes[i], now, got.Agents[i])
+				}
+			}
+		})
+	}
+}

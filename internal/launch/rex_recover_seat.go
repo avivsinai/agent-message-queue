@@ -14,12 +14,33 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+// rexIdleShellLua defines idle_login_shell(p), the one rule for a pane that
+// runs a login shell at its prompt, which is what every pane is after a server
+// restart: no last_exit, a child, a foreground process whose argv0 starts
+// with "-", and ancestors that are exactly the child. A program started at
+// that prompt becomes the foreground and puts the shell into ancestors. A
+// background job started from the shell and text typed at its prompt but not
+// entered are not seen. restored_pane_free(p) is the rule for a restored pane:
+// idle at its prompt, or its shell exited (last_exit and no process).
+const rexIdleShellLua = `local function idle_login_shell(p)
+  if p.last_exit ~= nil or type(p.child) ~= "table" or type(p.child.pid) ~= "number" then return false end
+  local fg, anc = p.foreground, p.ancestors
+  if type(fg) ~= "table" or type(fg.argv0) ~= "string" or fg.argv0:sub(1, 1) ~= "-" then return false end
+  if type(anc) ~= "table" or #anc ~= 1 or type(anc[1]) ~= "table" or anc[1].pid ~= p.child.pid then return false end
+  return true
+end
+local function restored_pane_free(p)
+  if idle_login_shell(p) then return true end
+  return type(p.last_exit) == "table" and p.child == nil and p.foreground == nil
+end
+`
+
 // rexProcessScript reads, on one connection, the server generation and for
-// each named pane whether its program exited and which process it runs. A
-// pane whose program exited reports last_exit and no child or foreground; a
-// running one reports its child process. An answer of any other shape is an
-// error, never a reading.
-const rexProcessScript = `local a = rex.args
+// each named pane whether its program exited, whether it is a login shell at
+// its prompt, and the processes it reports. A pane whose program exited
+// reports last_exit and no child or foreground; a running one reports its
+// child process. An answer of any other shape is an error, never a reading.
+const rexProcessScript = rexIdleShellLua + `local a = rex.args
 local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
 local attached, err = rex.call("session.attach", {session_id = a.session})
@@ -29,7 +50,7 @@ for _, id in ipairs(a.blocks) do
   local p, err = rex.call("com.superlogical.terminal.process", {session_id = a.session, block_id = id})
   if not p then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: " .. tostring(err)} end
   if type(p) ~= "table" then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: the answer for " .. id .. " is not a table"} end
-  local row = {block_id = id, exited = false}
+  local row = {block_id = id, exited = false, idle = false, pids = {}}
   if p.last_exit ~= nil then
     if type(p.last_exit) ~= "table" then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: last_exit of " .. id .. " is not a table"} end
     if p.child ~= nil or p.foreground ~= nil then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: " .. id .. " reports last_exit and a running process"} end
@@ -37,25 +58,36 @@ for _, id in ipairs(a.blocks) do
   else
     if type(p.child) ~= "table" or type(p.child.pid) ~= "number" then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: running pane " .. id .. " reports no child process"} end
     row.child_pid = p.child.pid
+    row.idle = idle_login_shell(p)
+    row.pids[#row.pids + 1] = p.child.pid
+    if type(p.foreground) == "table" and type(p.foreground.pid) == "number" then row.pids[#row.pids + 1] = p.foreground.pid end
+    if type(p.ancestors) == "table" then
+      for _, anc in ipairs(p.ancestors) do
+        if type(anc) == "table" and type(anc.pid) == "number" then row.pids[#row.pids + 1] = anc.pid end
+      end
+    end
   end
   panes[#panes + 1] = row
 end
 return {instance_id = st.instance_id, panes = panes}
 `
 
-// rexReplaceScript replaces one pane whose program exited with a new pane
-// that runs the seat's command, on one connection, so every check holds at
-// the change: the server generation, a tab that holds exactly the bound panes,
-// and an exited program in the old pane, which reports last_exit and no child
-// or foreground. A view member the tab check reads that is missing or not a
-// table refuses. Between that check and the close nothing can start a program
-// in the old pane: Rex has no call that starts a program in an existing pane,
-// and a server restart changes the generation this connection checked. The new
-// pane splits off the old one; only a split that names exactly one pane whose
-// id has the shape parseRexID accepts and is not a bound pane closes the old
-// pane, which gives the new one its place. A refusal comes before the first
-// change.
-const rexReplaceScript = `local a = rex.args
+// rexReplaceScript replaces one pane with a new pane that runs the seat's
+// command, on one connection, so every check holds at the change: the server
+// generation, a tab that holds exactly the bound panes, and the old pane's
+// state. A pane of the current generation must have an exited program, which
+// reports last_exit and no child or foreground; between that check and the
+// close nothing can start a program in it, because Rex has no call that starts
+// a program in an existing pane and a server restart changes the generation
+// this connection checked. A pane restored by a server restart (a.restored)
+// must be a login shell at its prompt or have a shell that exited
+// (restored_pane_free); the owner of an idle shell can still type a command
+// between the check and the close, which then ends with the pane. A view member the tab check reads that is missing or not a table
+// refuses. The new pane splits off the old one; only a split that names
+// exactly one pane whose id has the shape parseRexID accepts and is not a
+// bound pane closes the old pane, which gives the new one its place. A
+// refusal comes before the first change.
+const rexReplaceScript = rexIdleShellLua + `local a = rex.args
 local st, err = rex.call("server.status")
 if not st then return {error = "server.status: " .. tostring(err)} end
 local function refuse(kind) return {instance_id = st.instance_id, refused = kind} end
@@ -89,8 +121,12 @@ if not found or left ~= 0 then return refuse("inventory") end
 local p, err = rex.call("com.superlogical.terminal.process", {session_id = a.session, block_id = a.old})
 if not p then return {instance_id = st.instance_id, error = "com.superlogical.terminal.process: " .. tostring(err)} end
 if type(p) ~= "table" then return refuse("process") end
-if p.last_exit == nil then return refuse("running") end
-if type(p.last_exit) ~= "table" or p.child ~= nil or p.foreground ~= nil then return refuse("process") end
+if a.restored then
+  if not restored_pane_free(p) then return refuse("running") end
+else
+  if p.last_exit == nil then return refuse("running") end
+  if type(p.last_exit) ~= "table" or p.child ~= nil or p.foreground ~= nil then return refuse("process") end
+end
 local split, err = rex.call("session.new_split", a.split)
 if not split then return {instance_id = st.instance_id, error = "session.new_split: " .. tostring(err)} end
 if type(split) ~= "table" or type(split.block_ids) ~= "table" or #split.block_ids ~= 1 then
@@ -302,9 +338,12 @@ func (b *RexBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (D
 	return d, nil
 }
 
+// rexPaneProcess is one pane's program state. A running pane is idle when it
+// is a login shell at its prompt; pids are every process it reports.
 type rexPaneProcess struct {
-	exited bool
-	child  int
+	exited, idle bool
+	child        int
+	pids         []int
 }
 
 // paneProcesses reads the program state of blocks of one session on server
@@ -322,9 +361,11 @@ func (b *RexBackend) paneProcesses(ctx context.Context, instance, session string
 		Error      *string `json:"error"`
 		InstanceID *string `json:"instance_id"`
 		Panes      rexList[struct {
-			BlockID  *string `json:"block_id"`
-			Exited   *bool   `json:"exited"`
-			ChildPID *int    `json:"child_pid"`
+			BlockID  *string      `json:"block_id"`
+			Exited   *bool        `json:"exited"`
+			Idle     *bool        `json:"idle"`
+			ChildPID *int         `json:"child_pid"`
+			PIDs     rexList[int] `json:"pids"`
 		}] `json:"panes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -338,8 +379,8 @@ func (b *RexBackend) paneProcesses(ctx context.Context, instance, session string
 	}
 	out := make(map[string]rexPaneProcess, len(blocks))
 	for _, pane := range parsed.Panes {
-		if pane.BlockID == nil || pane.Exited == nil {
-			return nil, errors.New("rex pane process read requires block_id and exited")
+		if pane.BlockID == nil || pane.Exited == nil || pane.Idle == nil || pane.PIDs == nil {
+			return nil, errors.New("rex pane process read requires block_id, exited, idle and pids")
 		}
 		id, err := parseRexID(*pane.BlockID, "block")
 		if err != nil {
@@ -348,7 +389,7 @@ func (b *RexBackend) paneProcesses(ctx context.Context, instance, session string
 		if _, dup := out[id]; dup || !slices.Contains(blocks, id) {
 			return nil, fmt.Errorf("rex pane process read names pane %s unexpectedly", id)
 		}
-		process := rexPaneProcess{exited: *pane.Exited}
+		process := rexPaneProcess{exited: *pane.Exited, idle: *pane.Idle && !*pane.Exited, pids: pane.PIDs}
 		if !process.exited {
 			if pane.ChildPID == nil || *pane.ChildPID <= 0 {
 				return nil, fmt.Errorf("running rex pane %s reports no child process", id)
@@ -373,7 +414,7 @@ func (e *rexNoChangeError) Error() string { return e.reason + "; nothing changed
 // *rexNoChangeError proves the tab unchanged. Any other error leaves the
 // outcome unknown; with it, a returned pane is one Rex made in the tab while
 // the close of the old pane is unconfirmed.
-func (b *RexBackend) replacePane(ctx context.Context, instance, session, window string, bound []string, old string, block rexLayoutBlock) (string, error) {
+func (b *RexBackend) replacePane(ctx context.Context, instance, session, window string, bound []string, old string, restored bool, block rexLayoutBlock) (string, error) {
 	blocks := make([]string, 0, len(bound))
 	for _, id := range bound {
 		blocks = append(blocks, "block:"+id)
@@ -381,7 +422,7 @@ func (b *RexBackend) replacePane(ctx context.Context, instance, session, window 
 	split := map[string]any{"session_id": "session:" + session, "anchor_id": "block:" + old, "direction": "horizontal",
 		"side": "before", "ratio": 0.5, "focus": false, "layout": rexLayoutNode{Block: &block}}
 	raw, err := b.script(ctx, rexReplaceScript, map[string]any{"instance": instance, "session": "session:" + session,
-		"window": "window:" + window, "blocks": blocks, "creator": rexTerminalCreator, "old": "block:" + old, "split": split})
+		"window": "window:" + window, "blocks": blocks, "creator": rexTerminalCreator, "old": "block:" + old, "restored": restored, "split": split})
 	if err != nil {
 		return "", fmt.Errorf("rex pane replacement: %w", err)
 	}
@@ -459,6 +500,7 @@ func (b *RexBackend) presentSeatCandidates(r ReconcileRequest, binding BindingRe
 		return nil, nil
 	}
 	evidence := ""
+	restored := map[string]bool{}
 	for _, resource := range binding.Resources.Resources {
 		if resource.Agent == "" {
 			continue
@@ -473,6 +515,7 @@ func (b *RexBackend) presentSeatCandidates(r ReconcileRequest, binding BindingRe
 		if evidence == "" && t.RexSeat != nil && t.RexSeat.Block != "" {
 			evidence = resource.Agent
 		}
+		restored[resource.Agent] = rexRestoredSeat(binding, t)
 	}
 	unknown := func(reason string, err error) ([]string, error) {
 		if evidence == "" {
@@ -501,13 +544,25 @@ func (b *RexBackend) presentSeatCandidates(r ReconcileRequest, binding BindingRe
 	if err != nil {
 		return unknown("cannot inspect the bound panes", err)
 	}
+	// A seat whose exec ran before the server restart is a candidate whatever
+	// its pane runs; its recovery refuses a pane that is not idle.
 	var exited []string
 	for _, resource := range binding.Resources.Resources {
-		if id, ok := strings.CutPrefix(resource.OpaqueID, rexBlockPrefix); ok && resource.Agent != "" && panes[strings.ToLower(id)].exited {
+		if id, ok := strings.CutPrefix(resource.OpaqueID, rexBlockPrefix); ok && resource.Agent != "" &&
+			(panes[strings.ToLower(id)].exited || restored[resource.Agent]) {
 			exited = append(exited, resource.Agent)
 		}
 	}
 	return exited, nil
+}
+
+// rexRestoredSeat reports, from records, that the seat's recorded exec ran on
+// the server generation the binding was adopted from, so its pane is the
+// login shell Rex restored for it.
+func rexRestoredSeat(binding BindingRecord, t ExecutionTicket) bool {
+	from := rexRestartedFrom(binding)
+	return from != "" && t.RexSeat != nil && t.RexSeat.Block != "" && t.RexSeat.Instance == from &&
+		rexInstancePrefix+t.RexSeat.Instance != binding.InstanceIdentity
 }
 
 // recoverBoundSeats recovers the exited seats of a present layout bound to
@@ -670,21 +725,26 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	if err != nil {
 		return err
 	}
+	restored := rexRestoredSeat(base, t)
+	var paneIDs []int
 	exitedProof := func() error {
 		panes, err := b.paneProcesses(ctx, inv.Instance, session, []string{old})
 		if err != nil {
 			return refuse("cannot inspect bound pane "+old, err)
 		}
-		if !panes[old].exited {
+		// A restored pane is free when its shell is idle at its prompt or has
+		// exited; a pane of the current generation only when its program exited.
+		if restored && !panes[old].idle && !panes[old].exited || !restored && !panes[old].exited {
 			return refuse("pane "+old+" runs a program; launch again", nil)
 		}
+		paneIDs = panes[old].pids
 		if t.State != ExecutionAcknowledged {
 			return refuse("previous exec did not acknowledge the saved session", nil)
 		}
 		if t.RexSeat.Holder == nil {
 			return refuse("recorded exec is not proven stale", nil)
 		}
-		if state, _ := InspectHolder(*t.RexSeat.Holder); state != LeaseStale {
+		if state, _ := InspectHolder(*t.RexSeat.Holder); state != LeaseStale || slices.Contains(paneIDs, t.RexSeat.Holder.PID) {
 			return refuse("recorded exec is not proven stale", nil)
 		}
 		if !ResumeProven(t.Provider) {
@@ -732,7 +792,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			result.Remedy = pending.rexRecoveryRemedy(r.Root)
 		}
 	}()
-	newID, replaceErr := b.replacePane(ctx, inv.Instance, session, window, bound, old, block)
+	newID, replaceErr := b.replacePane(ctx, inv.Instance, session, window, bound, old, restored, block)
 	if replaceErr != nil && newID == "" {
 		if unchanged, ok := errors.AsType[*rexNoChangeError](replaceErr); ok {
 			if clearErr := ClearJournal(r.Root, lease, j); clearErr != nil {
@@ -919,8 +979,11 @@ func rexSeatTicket(r ReconcileRequest, base BindingRecord, target plannedAgent, 
 		record.Identity.ID != target.plan.ConversationID || !reflect.DeepEqual(record, target.record) {
 		return t, seatRefusal(handle, "saved conversation differs from the authorized resume", nil)
 	}
+	// The exec ran on the binding's generation, or on the generation an
+	// adoption moved the binding from.
 	a := t.RexSeat
-	if a.Layout != base.LaunchNonce || a.Window != window || a.Block != old || rexInstancePrefix+a.Instance != base.InstanceIdentity {
+	if a.Layout != base.LaunchNonce || a.Window != window || a.Block != old ||
+		rexInstancePrefix+a.Instance != base.InstanceIdentity && !rexRestoredSeat(base, t) {
 		return t, seatRefusal(handle, "pane, generation or server differs from the recorded exec", nil)
 	}
 	return t, nil
