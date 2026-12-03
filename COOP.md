@@ -171,7 +171,7 @@ and release it:
 
 ```sh
 amq coop install-hooks --harness codex   # once per user and machine
-# approve the AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries in Codex
+# approve "AMQ mail notice" and "AMQ mail check at stop" in Codex
 # (Settings > Hooks, /hooks in the CLI)
 amq coop join                            # once per chat, in a new chat
 amq coop leave                           # release the handle
