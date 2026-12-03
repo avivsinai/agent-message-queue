@@ -8,6 +8,18 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.212.0](https://github.com/avivsinai/agent-message-queue/compare/v0.211.0...v0.212.0) (2026-12-03)
+
+
+### Features
+
+* **launch:** recover a Rex layout after a server restart ([#1878](https://github.com/avivsinai/agent-message-queue/issues/1878)) ([9de67dc](https://github.com/avivsinai/agent-message-queue/commit/9de67dc91949b9e811b49252c692f348992c95ee))
+
+
+### Bug Fixes
+
+* **launch:** check every Rex seat ticket before a restarted layout is adopted ([#1880](https://github.com/avivsinai/agent-message-queue/issues/1880)) ([8d8918f](https://github.com/avivsinai/agent-message-queue/commit/8d8918fc063da5a9632b92c23e5f50aea8d3b555))
+
 ## [0.211.0](https://github.com/avivsinai/agent-message-queue/compare/v0.210.0...v0.211.0) (2026-12-03)
 
 
