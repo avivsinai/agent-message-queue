@@ -280,9 +280,9 @@ func codexJoinDoorbell(root, me string) string {
 		case stopErr != nil:
 			return "No turn-end notice: the attended-stop hook cannot be read. Run amq drain --for-turn between tasks."
 		case !slices.Contains(stop, codexCoopStopCommand(bin, codexidentity.ThreadsDir(home))):
-			return "No turn-end notice: the attended-stop hook is absent or from another amq. Run amq coop install-hooks --harness codex, approve AMQ_COOP_STOP_HOOK in Codex, then start a new chat; until then run amq drain --for-turn between tasks."
+			return "No turn-end notice: the attended-stop hook is absent or from another amq. Run amq coop install-hooks --harness codex, approve \"" + codexCoopStopHookLabel + "\" in Codex, then start a new chat; until then run amq drain --for-turn between tasks."
 		default:
-			return "A synchronous Stop hook shows new unread mail as a warning at this attended seat's next turn end; approve AMQ_COOP_STOP_HOOK in Codex if it is new. The async hook types no prompt. Use amq drain --for-turn to read mail now."
+			return "A synchronous Stop hook shows new unread mail as a warning at this attended seat's next turn end; approve \"" + codexCoopStopHookLabel + "\" in Codex if it is new. The async hook types no prompt. Use amq drain --for-turn to read mail now."
 		}
 	}
 	return "A hook wakes this chat when mail arrives after a turn ends; it starts at the end of this turn, in a chat opened after the hook was approved in Codex. Do not run amq watch, amq monitor or a polling loop."

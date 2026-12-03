@@ -250,9 +250,10 @@ func TestCodexCoopStopInstallsAlongsideTheWaiter(t *testing.T) {
 	var file struct {
 		Hooks map[string][]struct {
 			Hooks []struct {
-				Command string `json:"command"`
-				Timeout int    `json:"timeout"`
-				Async   bool   `json:"async"`
+				Command       string `json:"command"`
+				StatusMessage string `json:"statusMessage"`
+				Timeout       int    `json:"timeout"`
+				Async         bool   `json:"async"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -264,15 +265,18 @@ func TestCodexCoopStopInstallsAlongsideTheWaiter(t *testing.T) {
 	}
 	for _, expected := range want {
 		command := gate + expected.command + ` || true`
-		marker := coopHookMarker
+		marker, label := coopHookMarker, "AMQ mail notice"
 		if expected.command == "codex-stop" {
-			marker = codexStopHookMarker
+			marker, label = codexStopHookMarker, "AMQ mail check at stop"
 		}
 		match := 0
 		for _, group := range file.Hooks[expected.event] {
 			for _, hook := range group.Hooks {
 				if hook.Command == marker+command {
 					match++
+					if hook.StatusMessage != label {
+						t.Errorf("%s label = %q, want %q", expected.command, hook.StatusMessage, label)
+					}
 					if hook.Async != expected.async || hook.Timeout != expected.timeout {
 						t.Errorf("%s hook has async=%v timeout=%d, want async=%v timeout=%d", expected.command, hook.Async, hook.Timeout, expected.async, expected.timeout)
 					}

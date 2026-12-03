@@ -1841,7 +1841,7 @@ Usage:
 
 Install the wake dialog guard hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 ~/.claude/settings.json), with --harness codex in $CODEX_HOME/hooks.json
-(Codex runs them once you trust them in /hooks),
+(in Codex /hooks, review and trust the entries named AMQ approval guard),
 or with --harness cursor in ~/.cursor/hooks.json (Cursor reads it when a session
 starts; it holds the doorbell from a tool call to the end of that turn).
 
