@@ -640,6 +640,7 @@ func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
 					break
 				}
 			}
+			return true
 		}
 		return false
 	case InspectPresent:

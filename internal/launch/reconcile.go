@@ -167,9 +167,11 @@ func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
 func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr error) {
 	var planned []plannedAgent
-	asked := false
+	outcomeReported := false
+	// Once a step reports what happened to the seats, retain its outcome. Until
+	// then the rows hold only a plan, so a nonzero result marks them not_attempted.
 	defer func() {
-		if returnErr == nil && !asked && result.AggregateCode != 0 {
+		if returnErr == nil && !outcomeReported && result.AggregateCode != 0 {
 			markUnattemptedPlannedAgents(&result, planned)
 		}
 	}()
@@ -368,6 +370,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
 				// The join's binding is already published; only the journal
 				// is left to retire.
+				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
 				}
@@ -397,7 +400,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			backendName, backend, detect, create, recoveredCreate, err = recoverJournal(request, journal, binding, hasBinding, &result)
-			asked = recoveredCreate
+			outcomeReported = recoveredCreate
 			if err != nil {
 				return result, err
 			}
@@ -411,6 +414,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_incomplete"
 					return result, nil
 				}
+				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
 				}
@@ -475,7 +479,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result, &asked)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result, &outcomeReported)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -569,7 +573,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		if !journalActive {
 			candidateHook = nil
 		}
-		asked = true
+		outcomeReported = true
 		create, err = backend.Create(CreateRequest{
 			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
 			AMQPath: amqExecutable, Root: request.Root, Placement: request.Placement,
@@ -585,7 +589,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 			var definite *DefinitePreCreateError
 			if errors.As(err, &definite) {
-				asked = false
+				outcomeReported = false
 				if clearErr := removeExecutionTickets(request.Root, lease, ticketAgents); clearErr != nil {
 					return result, errors.Join(err, clearErr)
 				}
@@ -1426,7 +1430,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, 
 	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: digest})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, asked *bool) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -1530,7 +1534,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			request: request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
-			*asked = true
+			*outcomeReported = true
 		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
@@ -1538,7 +1542,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			request: request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
-			*asked = true
+			*outcomeReported = true
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
@@ -1560,7 +1564,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				result.Outcome, result.Reason = OutcomeActionRequired, "bound_launcher_cannot_focus"
 				return selected, backend, detect, false, nil
 			}
-			*asked = true
+			*outcomeReported = true
 			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
@@ -1588,7 +1592,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
-			*asked = true
+			*outcomeReported = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")

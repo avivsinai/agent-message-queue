@@ -58,6 +58,7 @@ type reconcileAdapter struct {
 	freshUnsupported   bool
 	resumeUnsupported  bool
 	captureUnsupported bool
+	captureDegraded    bool
 	preSpawnAcquire    bool
 }
 
@@ -159,6 +160,9 @@ func (a reconcileAdapter) PlanResume(req ResumeRequest) (AgentPlan, error) {
 }
 func (a reconcileAdapter) CaptureIdentity(request CaptureRequest) CaptureResult {
 	if a.mode == AdapterModeCapture {
+		if a.captureDegraded {
+			return CaptureResult{State: CaptureStale, Degraded: true, Reason: CaptureReasonEvidenceMissing}
+		}
 		return captureCodexIdentity(request)
 	}
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
@@ -573,6 +577,8 @@ func TestReconcileForeignBindingRequiresLeaveRebind(t *testing.T) {
 	}
 }
 
+// agent-message-queue-knmm / gate review of PR 1879:
+// refused foreign rows must not claim a resume was attempted.
 func TestReconcileForeignBindingReportsBothResumableSeatsNotAttempted(t *testing.T) {
 	old := &reconcileBackend{name: "old", inspect: InspectPresent}
 	newBackend := &reconcileBackend{name: "new", inspect: InspectAbsent}
@@ -1310,6 +1316,38 @@ func seedJoinJournal(t *testing.T) (ReconcileRequest, *reconcileBackend, Convers
 
 // A replayed tmux join leaves the seats it kept untouched: no new execution
 // ticket and no overwritten conversation record (audit 2026-11-10).
+// agent-message-queue-knmm / gate review of PR 1879: committing a
+// journaled create retains the fresh and degraded rows already recorded.
+func TestReconcileJournalCommitRetainsRecordedDispositions(t *testing.T) {
+	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Config.Agents[0].Handle = "lead"
+	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{
+		Handle: "ops", Adapter: CodexProvider, Command: []string{CodexProvider}, ResumePolicy: ResumeEnabled,
+	})
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true, captureDegraded: true}
+	req.CrashHook = func(stage string) error {
+		if stage == "binding_written" {
+			return errors.New("injected crash after journal binding")
+		}
+		return nil
+	}
+	if _, err := Reconcile(req); err == nil {
+		t.Fatal("first launch did not crash after writing the binding")
+	}
+	req.CrashHook = nil
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeCreated || result.AggregateCode != 6 || len(result.Agents) != 2 {
+		t.Fatalf("journal commit=%#v", result)
+	}
+	if result.Agents[0].ConversationDisposition != DispositionFresh || result.Agents[1].ConversationDisposition != DispositionDegraded {
+		t.Fatalf("journal commit clobbered rows=%#v", result.Agents)
+	}
+}
+
 func TestReconcileJoinReplayLeavesKeptSeatUntouched(t *testing.T) {
 	req, backend, kept := seedJoinJournal(t)
 	result, err := Reconcile(req)

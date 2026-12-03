@@ -143,6 +143,26 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 	}
 }
 
+// agent-message-queue-knmm / gate review of PR 1879: a recorded tmux
+// recovery refusal is a reported seat outcome, not an unattempted plan.
+func TestTmuxRecoveryRefusalRetainsActionRequired(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "")
+	delete(f.panes, "%1")
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Reason != "seat second: pane %1 cannot be verified" || len(result.Agents) != 3 {
+		t.Fatalf("recovery result=%#v", result)
+	}
+	if result.Agents[1].ConversationDisposition != DispositionActionRequired {
+		t.Fatalf("recorded refusal row=%#v", result.Agents[1])
+	}
+}
+
 // The no-target review row compares the ordinary unknown-layout result.
 func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
 	f := newRetainedFleet(t, nil, "unknown layout")
@@ -191,6 +211,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 	f.req.Interactive = true
 	f.req.Config.RecoverExitedSeats = true
 	f.req.Config.Agents = nil
+	f.req.Adapters = map[string]HarnessAdapter{}
 	f.req.AMQPath, err = os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +240,8 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 		}
 		pane := fmt.Sprintf("%%%d", i)
 		f.binding.Resources.Resources = append(f.binding.Resources.Resources, ResourceIdentity{OpaqueID: tmuxPaneResource(pane), Agent: h})
-		f.req.Config.Agents = append(f.req.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, ResumePolicy: ResumeEnabled})
+		f.req.Config.Agents = append(f.req.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, Command: []string{provider}, ResumePolicy: ResumeEnabled})
+		f.req.Adapters[provider] = reconcileAdapter{name: provider, mode: mode, available: true}
 		id, err := generateNonce()
 		if err != nil {
 			t.Fatal(err)
