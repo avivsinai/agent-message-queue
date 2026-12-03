@@ -1166,7 +1166,7 @@ func TestReconcileCarriesRexFocusAndCloseRefusalDetail(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, true, &result)
+				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, true, &result, new(bool))
 			}
 			if err != nil {
 				t.Fatal(err)
