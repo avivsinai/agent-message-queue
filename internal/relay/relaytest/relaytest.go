@@ -183,10 +183,11 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				r.Accepted(e.Event)
 			}
 			ok, _ := nostr.OKEnvelope{EventID: e.Event.ID, OK: reason == "", Reason: reason}.MarshalJSON()
-			send(ok)
 			if reason == "" {
+				// An accepted event is visible in Events before its OK is sent.
 				r.store(e.Event)
 			}
+			send(ok)
 		case *nostr.CloseEnvelope:
 			// The relay AMQ Remote runs against answers CLOSE with CLOSED.
 			closed, _ := nostr.ClosedEnvelope{SubscriptionID: string(*e), Reason: "closed"}.MarshalJSON()
