@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	defaultSourceHost   = "grok"
-	defaultSourceHandle = "codex"
-	defaultDestAlias    = "mac/claude"
+	defaultSourceHost   = "source-a"
+	defaultSourceHandle = "sender"
+	defaultDestAlias    = "receiver-b/recipient"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 func runWrite(args []string) error {
 	fs := flag.NewFlagSet("amq-bot-envelope-hop-probe-tool write", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	rootFlag := fs.String("root", "", "G bridge root containing host-id and identity")
+	rootFlag := fs.String("root", "", "source bridge root containing host-id and identity")
 	outputFlag := fs.String("output", "", "exclusive envelope output path")
 	sourceHostFlag := fs.String("source-host", defaultSourceHost, "source host alias")
 	sourceHandleFlag := fs.String("source-handle", defaultSourceHandle, "source AMQ handle")
@@ -79,7 +79,7 @@ func runWrite(args []string) error {
 		return err
 	}
 	if hostID != sourceHost {
-		return fmt.Errorf("source host %q does not match G bridge host-id %q", sourceHost, hostID)
+		return fmt.Errorf("source host %q does not match source bridge host-id %q", sourceHost, hostID)
 	}
 	key, err := bridge.LoadIdentity(rootPath)
 	if err != nil {
@@ -128,7 +128,7 @@ func runWrite(args []string) error {
 	fmt.Printf("BOT_ENVELOPE_HOP_DEST_ALIAS=%s\n", destAlias)
 	fmt.Printf("BOT_ENVELOPE_HOP_KEY_GENERATION=%s\n", key.Generation)
 	fmt.Printf("BOT_ENVELOPE_HOP_PUBLIC=%s\n", hex.EncodeToString(key.Public()))
-	fmt.Println("BOT_ENVELOPE_HOP_NEXT=move this envelope file with Grok Bot; do not paste its contents")
+	fmt.Println("BOT_ENVELOPE_HOP_NEXT=move this envelope file to the receiver staging directory; do not paste its contents")
 	return nil
 }
 

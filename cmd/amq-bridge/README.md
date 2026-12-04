@@ -90,13 +90,13 @@ routing; neither is a substitute for authentication.
 
 This is a manual/recovery path, not the peer-exchange class. There is no public
 locker. Publish one complete JSON `internal/bridge.Envelope` as a
-hash-named regular file under the ignored local queue path
-`<AMQ root>/bridge/drop/new/<object_sha256>.envelope`, then run:
+regular file under the ignored local queue path
+`<AMQ root>/bridge/drop/<transfer_id>.envelope` (or under `bridge/drop/new/`), then run:
 
 ```sh
 amq-bridge apply-file \
   --root "$AM_ROOT" \
-  --file "$AM_ROOT/bridge/drop/new/<object_sha256>.envelope"
+  --file "$AM_ROOT/bridge/drop/<transfer_id>.envelope"
 ```
 
 The command reads only that regular, non-symlink file. It loads the local
@@ -112,13 +112,20 @@ replay; the same transfer key with a different payload is a conflict
 (`transfer %s refused: transfer_conflict (committed result for this key
 belongs to a different payload)`); a transfer with unknown ledger history is
 refused as `uncertain` without a receipt.
-The command consumes only files directly under `bridge/drop/new/`.
-`bridge/drop/tmp/`, `*.part` files, symlinks, unsigned or forged envelopes,
-foreign destinations, and files outside `bridge/drop/new/` are rejected. The
-same recovery command can run on either host. Run
-`scripts/amq-bot-envelope-hop-probe.sh` to sign a drop file; set
-`AMQ_BOT_ENVELOPE_HOP_THREAD` when the payload must keep an existing opaque
-thread id.
+The command reads the named regular, non-symlink file under `bridge/drop/`;
+unsigned or forged envelopes, foreign destinations, and files outside that
+directory are rejected. The same recovery command can run on either host.
+
+`scripts/amq-bot-envelope-hop-probe.sh write` signs a v2 envelope for local
+staging. Configure its source with `AMQ_BOT_ENVELOPE_HOP_G_ROOT`,
+`AMQ_BOT_ENVELOPE_HOP_SOURCE_HOST`, `AMQ_BOT_ENVELOPE_HOP_SOURCE_HANDLE`, and
+`AMQ_BOT_ENVELOPE_HOP_DEST_ALIAS`; the legacy `G_` variable names are retained
+for compatibility. Set `AMQ_BOT_ENVELOPE_HOP_THREAD` when the payload must keep
+an existing opaque thread id. Move the complete envelope file to the receiver's
+local staging directory. Set `AMQ_BOT_ENVELOPE_HOP_MAC_ROOT` to the recovery
+root and `AMQ_BOT_ENVELOPE_HOP_MAC_DIR` to that staging directory, then run
+`scripts/amq-bot-envelope-hop-probe.sh check <transfer-id>` to copy the file
+into `bridge/drop/`, run `apply-file`, and check its receipt and inbox payload.
 
 ## Peer exchange
 

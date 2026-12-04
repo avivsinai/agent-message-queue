@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Synthetic envelope hop-probe test. Does not claim a live G↔Mac Bot transfer.
+# Synthetic two-host envelope recovery test using local staging directories.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 probe="$script_dir/amq-bot-envelope-hop-probe.sh"
-work="$(mktemp -d "${TMPDIR:-/tmp}/amq-bot-envelope-hop-probe-test.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/amq-envelope-hop-probe-test.XXXXXX")"
 cleanup() { rm -rf "$work"; }
 trap cleanup EXIT INT TERM
 
@@ -22,21 +22,21 @@ bridge_bin="$work/amq-bridge"
   go build -o "$bridge_bin" ./cmd/amq-bridge
 )
 
-g_root="$work/g-root"
-g_dir="$work/g-hop"
-mac_dir="$work/mac-hop"
-grok_public=''
-grok_generation=''
+source_root="$work/source-root"
+source_dir="$work/source-hop"
+receiver_dir="$work/receiver-hop"
+source_public=''
+source_generation=''
 
-"$amq_bin" init --root "$g_root" --agents codex,claude >/dev/null
-mkdir -p "$g_root/bridge"
-printf 'grok\n' >"$g_root/bridge/host-id"
-chmod 600 "$g_root/bridge/host-id"
-"$bridge_bin" identity init --root "$g_root" --generation 1 >/dev/null
+"$amq_bin" init --root "$source_root" --agents sender,recipient >/dev/null
+mkdir -p "$source_root/bridge"
+printf 'source-a\n' >"$source_root/bridge/host-id"
+chmod 600 "$source_root/bridge/host-id"
+"$bridge_bin" identity init --root "$source_root" --generation 1 >/dev/null
 
 write_probe() {
-  AMQ_BOT_ENVELOPE_HOP_G_ROOT="$g_root" \
-  AMQ_BOT_ENVELOPE_HOP_G_DIR="$g_dir" \
+  AMQ_BOT_ENVELOPE_HOP_G_ROOT="$source_root" \
+  AMQ_BOT_ENVELOPE_HOP_G_DIR="$source_dir" \
   AMQ_BOT_ENVELOPE_HOP_BRIDGE_BIN="$bridge_bin" \
   sh "$probe" write
 }
@@ -44,47 +44,47 @@ write_probe() {
 first_write="$(write_probe)"
 first_id="$(printf '%s\n' "$first_write" | sed -n 's/^BOT_ENVELOPE_HOP_TRANSFER_ID=//p')"
 first_source="$(printf '%s\n' "$first_write" | sed -n 's/^BOT_ENVELOPE_HOP_SOURCE=//p')"
-grok_public="$(printf '%s\n' "$first_write" | sed -n 's/^BOT_ENVELOPE_HOP_PUBLIC=//p')"
-grok_generation="$(printf '%s\n' "$first_write" | sed -n 's/^BOT_ENVELOPE_HOP_KEY_GENERATION=//p')"
+source_public="$(printf '%s\n' "$first_write" | sed -n 's/^BOT_ENVELOPE_HOP_PUBLIC=//p')"
+source_generation="$(printf '%s\n' "$first_write" | sed -n 's/^BOT_ENVELOPE_HOP_KEY_GENERATION=//p')"
 [[ ${#first_id} -eq 52 ]] || fail "write did not print a 52-char transfer id"
 case "$first_id" in *[!a-z2-7]*) fail "write printed a non-base32 transfer id" ;; esac
 [[ -f "$first_source" ]] || fail "write did not create $first_source"
-[[ -n "$grok_public" && -n "$grok_generation" ]] || fail "write did not expose trusted public identity metadata"
+[[ -n "$source_public" && -n "$source_generation" ]] || fail "write did not expose trusted public identity metadata"
 
-setup_mac_root() {
+setup_receiver_root() {
   local root="$1"
-  "$amq_bin" init --root "$root" --agents claude >/dev/null
+  "$amq_bin" init --root "$root" --agents recipient >/dev/null
   mkdir -p "$root/bridge/trusted"
-  printf 'mac\n' >"$root/bridge/host-id"
+  printf 'receiver-b\n' >"$root/bridge/host-id"
   chmod 600 "$root/bridge/host-id"
-  printf 'generation %s\npublic %s\n' "$grok_generation" "$grok_public" >"$root/bridge/trusted/grok"
-  chmod 600 "$root/bridge/trusted/grok"
+  printf 'generation %s\npublic %s\n' "$source_generation" "$source_public" >"$root/bridge/trusted/source-a"
+  chmod 600 "$root/bridge/trusted/source-a"
 }
 
-mac_root="$work/mac-root"
-setup_mac_root "$mac_root"
-mkdir -p "$mac_dir"
-cp "$first_source" "$mac_dir/envelope-$first_id.json"
-chmod 644 "$mac_dir/envelope-$first_id.json"
+receiver_root="$work/receiver-root"
+setup_receiver_root "$receiver_root"
+mkdir -p "$receiver_dir"
+cp "$first_source" "$receiver_dir/envelope-$first_id.json"
+chmod 644 "$receiver_dir/envelope-$first_id.json"
 
 first_check="$(
-  AMQ_BOT_ENVELOPE_HOP_MAC_ROOT="$mac_root" \
-  AMQ_BOT_ENVELOPE_HOP_MAC_DIR="$mac_dir" \
+  AMQ_BOT_ENVELOPE_HOP_MAC_ROOT="$receiver_root" \
+  AMQ_BOT_ENVELOPE_HOP_MAC_DIR="$receiver_dir" \
   AMQ_BOT_ENVELOPE_HOP_BRIDGE_BIN="$bridge_bin" \
   sh "$probe" check "$first_id"
 )"
 printf '%s\n' "$first_check" | grep -Fq 'BOT_ENVELOPE_HOP_PROVEN transfer_id=' ||
   fail "faithful moved envelope did not prove"
-first_payload="$mac_root/agents/claude/inbox/new/xfer-grok-$first_id.md"
+first_payload="$receiver_root/agents/recipient/inbox/new/xfer-source-a-$first_id.md"
 [[ -s "$first_payload" ]] || fail "faithful envelope did not commit a payload"
 
 reply_dir="$work/reply-hop"
 reply_write="$(
-  AMQ_BOT_ENVELOPE_HOP_G_ROOT="$g_root" \
+  AMQ_BOT_ENVELOPE_HOP_G_ROOT="$source_root" \
   AMQ_BOT_ENVELOPE_HOP_G_DIR="$reply_dir" \
-  AMQ_BOT_ENVELOPE_HOP_SOURCE_HOST=grok \
-  AMQ_BOT_ENVELOPE_HOP_SOURCE_HANDLE=codex \
-  AMQ_BOT_ENVELOPE_HOP_DEST_ALIAS=mac/claude \
+  AMQ_BOT_ENVELOPE_HOP_SOURCE_HOST=source-a \
+  AMQ_BOT_ENVELOPE_HOP_SOURCE_HANDLE=sender \
+  AMQ_BOT_ENVELOPE_HOP_DEST_ALIAS=receiver-b/recipient \
   AMQ_BOT_ENVELOPE_HOP_THREAD="probe/$first_id" \
   sh "$probe" write
 )"
@@ -107,7 +107,7 @@ case "$second_id" in *[!a-z2-7]*) fail "second write printed a non-base32 transf
 [[ -f "$second_source" ]] || fail "second write did not create $second_source"
 
 unsigned_root="$work/unsigned-root"
-setup_mac_root "$unsigned_root"
+setup_receiver_root "$unsigned_root"
 unsigned_file="$unsigned_root/bridge/drop/envelope-$second_id.json"
 mkdir -p "$(dirname "$unsigned_file")"
 cp "$second_source" "$unsigned_file"
@@ -126,12 +126,12 @@ PY
 if "$bridge_bin" apply-file --root "$unsigned_root" --file "$unsigned_file" >/dev/null 2>&1; then
   fail "unsigned envelope committed"
 fi
-[[ ! -e "$unsigned_root/agents/claude/inbox/new/xfer-grok-$second_id.md" ]] ||
+[[ ! -e "$unsigned_root/agents/recipient/inbox/new/xfer-source-a-$second_id.md" ]] ||
   fail "unsigned envelope left a payload"
 
 forged_root="$work/forged-root"
-setup_mac_root "$forged_root"
-printf 'generation %s\npublic %s\n' "$grok_generation" "$grok_public" >"$forged_root/bridge/trusted/attacker"
+setup_receiver_root "$forged_root"
+printf 'generation %s\npublic %s\n' "$source_generation" "$source_public" >"$forged_root/bridge/trusted/attacker"
 chmod 600 "$forged_root/bridge/trusted/attacker"
 forged_file="$forged_root/bridge/drop/envelope-$second_id.json"
 mkdir -p "$(dirname "$forged_file")"
@@ -151,7 +151,7 @@ PY
 if "$bridge_bin" apply-file --root "$forged_root" --file "$forged_file" >/dev/null 2>&1; then
   fail "forged source_host committed"
 fi
-[[ ! -e "$forged_root/agents/claude/inbox/new/xfer-attacker-$second_id.md" ]] ||
+[[ ! -e "$forged_root/agents/recipient/inbox/new/xfer-attacker-$second_id.md" ]] ||
   fail "forged source_host left a payload"
 
-printf 'amq-bot-envelope-hop-probe synthetic tests passed\n'
+printf 'amq-envelope-hop-probe synthetic tests passed\n'

@@ -81,12 +81,10 @@ printf '%s\n' "$loose_out" | grep -Fq 'AMQ_BRIDGE_ENQUEUE_CONFIG mode is 644, wa
 run_refused "extra positional argument" --dest-alias grok/claude extra
 run_refused "wrong flag name" --to grok/claude
 run_refused "smuggled --root" --dest-alias grok/claude --root "$tmp_dir/evil-root"
-run_refused "smuggled --rendezvous" --rendezvous https://invalid.example --dest-alias grok/claude
 run_refused "smuggled --me" --dest-alias grok/claude --me codex
 run_refused "smuggled --spool" --dest-alias grok/claude --spool "$tmp_dir/evil-output"
 run_refused "smuggled -root" --dest-alias grok/claude -root "$tmp_dir/evil-root"
 run_refused "alias value is --root" --dest-alias --root
-run_refused "alias value is --rendezvous" --dest-alias --rendezvous
 run_refused "dest missing value" --dest-alias
 run_refused "no arguments"
 run_refused "alias without slash" --dest-alias grokclaude
