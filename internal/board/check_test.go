@@ -546,6 +546,23 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 		t.Fatalf("problems = %+v, %v; the unknown key must not move", again, err)
 	}
 
+	// The session always identifies the seat whose directory holds the
+	// marker, even when an unqualified card makes this handle ambiguous.
+	ambiguous := Model{PublishedAt: now, Stations: []Station{{
+		Session: "s1", Handle: "amit", HandleSessions: 2, State: StationDialogMay,
+		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour)},
+	}}}
+	withSession, err := Check(ambiguous, cfg, now)
+	if err != nil || len(withSession) != 1 {
+		t.Fatalf("ambiguous prompt = %+v, %v; want one prompt problem", withSession, err)
+	}
+	if got, want := withSession[0].Text, "s1/amit may still wait on a prompt, opened 3 h ago, not confirmed"; got != want {
+		t.Fatalf("ambiguous prompt text = %q, want %q", got, want)
+	}
+	if got, want := withSession[0].Incident(), `["seat_waits_on_dialog","s1","amit","2026-11-28T09:00:00Z"]`; got != want {
+		t.Fatalf("ambiguous prompt incident = %q, want %q", got, want)
+	}
+
 	// Under the threshold: no problem.
 	quiet, err := Check(station(&SeatDialog{State: "open", OpenedAt: now.Add(-time.Minute)}), cfg, now)
 	if err != nil || len(quiet) != 0 {

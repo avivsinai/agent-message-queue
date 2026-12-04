@@ -171,9 +171,14 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		problems = append(problems, problem)
 		return &problems[len(problems)-1]
 	}
+	addSeat := func(st Station, id, text string) *Problem {
+		problem := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, CardID: id, Text: text}
+		problems = append(problems, problem)
+		return &problems[len(problems)-1]
+	}
 	for _, st := range m.Stations {
 		seat := st.Handle
-		if st.HandleSessions == 0 && st.Session != "" {
+		if st.Session != "" {
 			seat = st.Session + "/" + seat
 		}
 		if d := st.Dialog; d != nil && (d.State == "open" || d.State == "unconfirmed") {
@@ -182,11 +187,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 				if d.State == "unconfirmed" {
 					text = fmt.Sprintf("%s may still wait on a prompt, opened %s ago, not confirmed", seat, age(wait))
 				}
-				add(st, ProblemSeatWaitsOnDialog, d.OpenedAt.UTC().Format(time.RFC3339), text)
+				addSeat(st, d.OpenedAt.UTC().Format(time.RFC3339), text)
 			} else if d.State == "unconfirmed" && d.OpenedAt.IsZero() {
 				// A marker with no opened_at (a corrupt one) shares one
 				// unknown key per seat, so it notices once, not again.
-				add(st, ProblemSeatWaitsOnDialog, "unknown",
+				addSeat(st, "unknown",
 					fmt.Sprintf("%s may still wait on a prompt, opened at an unknown time, not confirmed", seat))
 			}
 		}
