@@ -14,7 +14,7 @@
 #                              allowed_dest_aliases). See internal/bridge.
 #
 # argv is exactly `--dest-alias host/agent` and nothing else. Bot chat/prompt
-# content cannot add --root, --rendezvous, --me, --spool, or any other flag:
+# content cannot add --root, --me, --spool, or any other flag:
 # every argv and env check below runs before stdin is ever read, so a refusal
 # never reads or prints the message body. AM_ROOT and other AM_* environment
 # have no effect; the enqueue root comes only from the config file.

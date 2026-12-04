@@ -1,9 +1,7 @@
 #!/bin/sh
-# Task-0 evidence harness for the native Codex app Apple Events dictionary.
-# Run this manually on macOS with exactly one Codex app window and tab open.
-# It is not a live-delivery test and is intentionally not run by this change.
-# Current live result (Codex app 26.814.41407) is recorded at:
-# https://github.com/avivsinai/agent-message-queue/issues/640#issuecomment-5402828566
+# Manually runnable macOS Apple Events dictionary probe for the native Codex app.
+# Run with exactly one Codex app window and tab open to check that the app's
+# execute-javascript command returns the fixed script's result.
 set -eu
 
 expected='AMQ_CODEX_APP_EXECUTE_JS_TASK_0'

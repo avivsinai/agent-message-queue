@@ -1,18 +1,18 @@
 #!/bin/sh
-# Probe whether Grok Bot can move one signed bridge envelope from host G to
-# this Mac. This is evidence only. It is not an AMQ transport, mailbox, or
-# public locker.
+# Verify that a signed bridge envelope can move from a source host to a receiver
+# through an operator-managed file transfer. This is evidence only, not an AMQ
+# transport, mailbox, or public locker.
 set -eu
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
-g_root=${AMQ_BOT_ENVELOPE_HOP_G_ROOT:-$repo_root}
-g_dir=${AMQ_BOT_ENVELOPE_HOP_G_DIR:-/workspace/amq/bridge/hop-probe}
-mac_dir=${AMQ_BOT_ENVELOPE_HOP_MAC_DIR:-$repo_root/dist/amq-bot-envelope-hop-probe}
-mac_root=${AMQ_BOT_ENVELOPE_HOP_MAC_ROOT:-}
-source_host=${AMQ_BOT_ENVELOPE_HOP_SOURCE_HOST:-grok}
-source_handle=${AMQ_BOT_ENVELOPE_HOP_SOURCE_HANDLE:-codex}
-dest_alias=${AMQ_BOT_ENVELOPE_HOP_DEST_ALIAS:-mac/claude}
+source_root=${AMQ_BOT_ENVELOPE_HOP_G_ROOT:-$repo_root}
+source_dir=${AMQ_BOT_ENVELOPE_HOP_G_DIR:-$repo_root/dist/amq-envelope-hop-probe/source}
+receiver_dir=${AMQ_BOT_ENVELOPE_HOP_MAC_DIR:-$repo_root/dist/amq-envelope-hop-probe/receiver}
+receiver_root=${AMQ_BOT_ENVELOPE_HOP_MAC_ROOT:-}
+source_host=${AMQ_BOT_ENVELOPE_HOP_SOURCE_HOST:-source-a}
+source_handle=${AMQ_BOT_ENVELOPE_HOP_SOURCE_HANDLE:-sender}
+dest_alias=${AMQ_BOT_ENVELOPE_HOP_DEST_ALIAS:-receiver-b/recipient}
 thread_id=${AMQ_BOT_ENVELOPE_HOP_THREAD:-}
 
 usage() {
@@ -21,15 +21,17 @@ usage:
   amq-bot-envelope-hop-probe.sh write
   amq-bot-envelope-hop-probe.sh check <transfer-id>
 
-write runs on host G. It signs one complete internal/bridge.Envelope with
-G's bridge identity and writes it under the hop-probe drop. Bot must move the
-reported envelope file to the Mac without pasting its contents.
+write runs on the source host. It signs one complete internal/bridge.Envelope
+with the source bridge identity and writes it in local staging. Move the
+reported envelope file to the receiver without pasting its contents.
 
-check runs on the Mac. Set AMQ_BOT_ENVELOPE_HOP_MAC_ROOT to a throwaway AMQ
-root whose bridge/host-id matches the destination alias host and whose
-bridge/trusted/<source-host> contains G's public identity record. The command
-copies the moved envelope into bridge/drop, runs amq-bridge apply-file, and
-checks the destination receipt and inbox/new payload.
+check runs on the receiver. Set AMQ_BOT_ENVELOPE_HOP_MAC_ROOT to a throwaway
+AMQ root whose bridge/host-id matches the destination alias host and whose
+bridge/trusted/<source-host> contains the source's public identity record.
+The command copies the moved envelope into bridge/drop, runs amq-bridge
+apply-file, and checks the destination receipt and inbox/new payload.
+AMQ_BOT_ENVELOPE_HOP_G_* and AMQ_BOT_ENVELOPE_HOP_MAC_* are legacy variable
+names for source and receiver settings, retained for compatibility.
 EOF
 }
 
@@ -107,19 +109,19 @@ run_bridge() {
 }
 
 write_probe() {
-	[ -d "$g_root" ] || unproven "G root is missing: $g_root"
-	[ ! -L "$g_root" ] || unproven "G root must not be a symlink: $g_root"
-	if ! mkdir -p "$g_dir" 2>/dev/null; then
-		unproven "cannot create required G directory $g_dir"
+	[ -d "$source_root" ] || unproven "source root is missing: $source_root"
+	[ ! -L "$source_root" ] || unproven "source root must not be a symlink: $source_root"
+	if ! mkdir -p "$source_dir" 2>/dev/null; then
+		unproven "cannot create required source staging directory $source_dir"
 	fi
-	if ! chmod 700 "$g_dir" 2>/dev/null; then
-		unproven "cannot set G directory mode on $g_dir"
+	if ! chmod 700 "$source_dir" 2>/dev/null; then
+		unproven "cannot set source staging directory mode on $source_dir"
 	fi
 
-	target=$g_dir/envelope-pending.json
+	target=$source_dir/envelope-pending.json
 	if [ -n "$thread_id" ]; then
 		output=$(run_writer \
-			--root "$g_root" \
+			--root "$source_root" \
 			--output "$target" \
 			--source-host "$source_host" \
 			--source-handle "$source_handle" \
@@ -128,7 +130,7 @@ write_probe() {
 			unproven "cannot create signed envelope $target"
 	else
 		output=$(run_writer \
-			--root "$g_root" \
+			--root "$source_root" \
 			--output "$target" \
 			--source-host "$source_host" \
 			--source-handle "$source_handle" \
@@ -137,37 +139,37 @@ write_probe() {
 	fi
 	transfer_id=$(printf '%s\n' "$output" | sed -n 's/^BOT_ENVELOPE_HOP_TRANSFER_ID=//p')
 	valid_xfer_id "$transfer_id" || unproven 'writer printed an invalid transfer id'
-	final=$g_dir/envelope-$transfer_id.json
+	final=$source_dir/envelope-$transfer_id.json
 	mv "$target" "$final" || unproven "cannot publish $final"
 	output=$(printf '%s\n' "$output" | sed "s|^BOT_ENVELOPE_HOP_SOURCE=.*|BOT_ENVELOPE_HOP_SOURCE=$final|")
 	target=$final
 	mode=$(file_mode "$target") || unproven "cannot inspect mode on $target"
 	case "$mode" in
 		600|0600) ;;
-		*) unproven "G envelope $target has mode $mode, want 0600" ;;
+		*) unproven "source envelope $target has mode $mode, want 0600" ;;
 	esac
-	[ -s "$target" ] || unproven "G envelope $target is empty"
+	[ -s "$target" ] || unproven "source envelope $target is empty"
 	printf '%s\n' "$output"
-	printf 'BOT_ENVELOPE_HOP_G_ROOT=%s\n' "$g_root"
-	printf 'BOT_ENVELOPE_HOP_G_DIR=%s\n' "$g_dir"
+	printf 'BOT_ENVELOPE_HOP_G_ROOT=%s\n' "$source_root"
+	printf 'BOT_ENVELOPE_HOP_G_DIR=%s\n' "$source_dir"
 }
 
 check_host_files() {
 	expected_host=$1
-	[ -n "$mac_root" ] || unproven 'AMQ_BOT_ENVELOPE_HOP_MAC_ROOT must name a throwaway root'
-	[ -d "$mac_root" ] || unproven "Mac root is missing: $mac_root"
-	[ ! -L "$mac_root" ] || unproven "Mac root must not be a symlink: $mac_root"
-	mac_root=$(CDPATH='' cd -- "$mac_root" && pwd) || unproven "cannot resolve Mac root: $mac_root"
-	host_file=$mac_root/bridge/host-id
-	trusted_file=$mac_root/bridge/trusted/$source_host
-	[ -f "$host_file" ] || unproven "Mac host-id is missing: $host_file"
-	[ ! -L "$host_file" ] || unproven "Mac host-id must not be a symlink: $host_file"
+	[ -n "$receiver_root" ] || unproven 'AMQ_BOT_ENVELOPE_HOP_MAC_ROOT must name a throwaway root'
+	[ -d "$receiver_root" ] || unproven "receiver root is missing: $receiver_root"
+	[ ! -L "$receiver_root" ] || unproven "receiver root must not be a symlink: $receiver_root"
+	receiver_root=$(CDPATH='' cd -- "$receiver_root" && pwd) || unproven "cannot resolve receiver root: $receiver_root"
+	host_file=$receiver_root/bridge/host-id
+	trusted_file=$receiver_root/bridge/trusted/$source_host
+	[ -f "$host_file" ] || unproven "receiver host-id is missing: $host_file"
+	[ ! -L "$host_file" ] || unproven "receiver host-id must not be a symlink: $host_file"
 	[ -f "$trusted_file" ] || unproven "trusted source record is missing: $trusted_file"
 	[ ! -L "$trusted_file" ] || unproven "trusted source record must not be a symlink: $trusted_file"
-	actual_host=$(cat "$host_file") || unproven "cannot read Mac host-id: $host_file"
+	actual_host=$(cat "$host_file") || unproven "cannot read receiver host-id: $host_file"
 	actual_host=$(printf '%s' "$actual_host" | tr -d '\r\n')
 	[ "$actual_host" = "$expected_host" ] ||
-		unproven "Mac host-id is $actual_host, want $expected_host"
+		unproven "receiver host-id is $actual_host, want $expected_host"
 }
 
 digest_file() {
@@ -207,17 +209,17 @@ check_probe() {
 	valid_xfer_id "$transfer_id" ||
 		unproven 'transfer id must be 52 lowercase RFC 4648 base32 characters'
 	check_host_files "${dest_alias%%/*}"
-	source=$mac_dir/envelope-$transfer_id.json
+	source=$receiver_dir/envelope-$transfer_id.json
 	[ -f "$source" ] || unproven "moved envelope is missing: $source"
 	[ ! -L "$source" ] || unproven "moved envelope must not be a symlink: $source"
 	mode=$(file_mode "$source") || unproven "cannot inspect mode on $source"
 	case "$mode" in
 		600|0600|644|0644) ;;
-		*) unproven "Mac envelope $source has mode $mode, want 0600 or 0644" ;;
+		*) unproven "staged envelope $source has mode $mode, want 0600 or 0644" ;;
 	esac
-	[ -s "$source" ] || unproven "Mac envelope is empty: $source"
+	[ -s "$source" ] || unproven "staged envelope is empty: $source"
 
-	drop_dir=$mac_root/bridge/drop
+	drop_dir=$receiver_root/bridge/drop
 	apply_file=$drop_dir/envelope-$transfer_id.json
 	if [ "$source" != "$apply_file" ]; then
 		if [ -e "$apply_file" ] || [ -L "$apply_file" ]; then
@@ -236,11 +238,11 @@ check_probe() {
 
 	dest_host=${dest_alias%%/*}
 	dest_agent=${dest_alias#*/}
-	payload_path=$mac_root/agents/$dest_agent/inbox/new/xfer-$source_host-$transfer_id.md
+	payload_path=$receiver_root/agents/$dest_agent/inbox/new/xfer-$source_host-$transfer_id.md
 	err_file=$(mktemp "${TMPDIR:-/tmp}/amq-envelope-hop-error.XXXXXX") ||
 		unproven 'cannot create apply-file error capture'
 	trap 'rm -f "$err_file"' 0 HUP INT TERM
-	if ! receipt=$(run_bridge apply-file --root "$mac_root" --file "$apply_file" 2>"$err_file"); then
+	if ! receipt=$(run_bridge apply-file --root "$receiver_root" --file "$apply_file" 2>"$err_file"); then
 		cat "$err_file" >&2
 		unproven "apply-file refused envelope $transfer_id"
 	fi

@@ -5,8 +5,7 @@
 #   amq-host-bootstrap.sh --root DIR --host-id ID --agents claude,codex [--me AGENT] [--amq PATH] [--force]
 #
 # Creates the normal AMQ layout via `amq init`, writes bridge/host-id (mode 0600),
-# and prints export lines for AM_ROOT and AM_ME. Does not copy .agent-mail or
-# configure bridge rendezvous.
+# and prints export lines for AM_ROOT and AM_ME. Does not copy .agent-mail.
 
 set -euo pipefail
 
@@ -15,7 +14,7 @@ usage() {
 Usage: amq-host-bootstrap.sh --root DIR --host-id ID --agents a,b,c [--me AGENT] [--amq PATH] [--force]
 
 Initialize a standalone AMQ host root with pinned host identity.
-Does not copy .agent-mail or configure bridge rendezvous.
+Does not copy .agent-mail.
 EOF
 }
 
@@ -60,10 +59,6 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       usage
       exit 0
-      ;;
-    --rendezvous|--rendezvous-url)
-      printf 'amq-host-bootstrap: %s is not supported; configure rendezvous separately\n' "$1" >&2
-      exit 2
       ;;
     *)
       printf 'amq-host-bootstrap: unknown argument: %s\n' "$1" >&2
