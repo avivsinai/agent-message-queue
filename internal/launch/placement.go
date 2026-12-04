@@ -24,7 +24,7 @@ const (
 )
 
 // Placement is the internal complete-tuple form of public PlacementV1.
-// launchapi wiring lands with ul7; backends consume this type directly.
+// Backends consume this type directly.
 type Placement struct {
 	Target       string `json:"target"`
 	Layout       string `json:"layout"`

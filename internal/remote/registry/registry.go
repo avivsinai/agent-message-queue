@@ -62,8 +62,8 @@ type Candidate struct {
 	PID int
 }
 
-// Discoverer optionally lists attachable adapters without attaching. .11's
-// Codex socket discovery plugs in here so serve is never edited for discovery.
+// Discoverer optionally lists attachable adapters without attaching. Codex
+// socket discovery plugs in here so serve is never edited for discovery.
 type Discoverer interface {
 	Discover(ctx context.Context, req DiscoverRequest) ([]Candidate, error)
 }

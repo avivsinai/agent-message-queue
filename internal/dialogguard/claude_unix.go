@@ -131,9 +131,6 @@ func HookCommand(bin, harnessFlag, verb string) string {
 	return HookMarker + gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check wake dialog "+harnessFlag+verb) + " || true"
 }
 
-// SingleQuote always single-quotes s for a POSIX shell.
-func SingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 // claudeDialogHookHostFlag passes a Claude Code open the pid of the process
 // that ran the hook: the $PPID of its sh -c is Claude Code.
 const claudeDialogHookHostFlag = `--host-pid "$PPID" `

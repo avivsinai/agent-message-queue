@@ -315,6 +315,14 @@ func marshalConfig(value any) ([]byte, error) {
 }
 
 func decodeStrictJSON(data []byte, target any) error {
+	return decodeStrictJSONWithTrailingError(data, target, "trailing JSON value")
+}
+
+func decodeStrict(data []byte, target any) error {
+	return decodeStrictJSONWithTrailingError(data, target, "multiple JSON values")
+}
+
+func decodeStrictJSONWithTrailingError(data []byte, target any, trailingError string) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
@@ -323,7 +331,7 @@ func decodeStrictJSON(data []byte, target any) error {
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		if err == nil {
-			return fmt.Errorf("trailing JSON value")
+			return fmt.Errorf("%s", trailingError)
 		}
 		return err
 	}

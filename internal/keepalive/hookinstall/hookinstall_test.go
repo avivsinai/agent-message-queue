@@ -1496,8 +1496,8 @@ func TestPreviousGatedCommandIsOwnedBeforeUninstall(t *testing.T) {
 	binaryPath := writeExecutable(t, filepath.Join(dir, "amq-keepalive"))
 	claudeConfig := filepath.Join(dir, "claude", "settings.json")
 	codexConfig := filepath.Join(dir, "codex", "hooks.json")
-	previous := amqOwnedCommandPrefix + shellQuote(binaryPath) +
-		" AMQ_KEEPALIVE_TIMEOUT_SECONDS='10'" + hookGateLegacy + shellQuote(scriptPath) + hookGateTail
+	previous := amqOwnedCommandPrefix + hookfile.ShellQuote(binaryPath) +
+		" AMQ_KEEPALIVE_TIMEOUT_SECONDS='10'" + hookGateLegacy + hookfile.ShellQuote(scriptPath) + hookGateTail
 	writeHook := func(path string) {
 		mustWrite(t, path, []byte(fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q,"timeout":15}]}]}}`, previous)))
 	}

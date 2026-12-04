@@ -937,14 +937,7 @@ func parseRexID(raw, kind string) (string, error) {
 }
 
 func rexWindowName(projectRoot, session, nonce string) (string, error) {
-	canonical, err := canonicalIdentity(projectRoot)
-	if err != nil {
-		return "", err
-	}
-	if !validUUID(nonce) {
-		return "", fmt.Errorf("launch nonce must be a UUID")
-	}
-	return fmt.Sprintf("amq-%s-%s-%s", truncateTMuxPart(tmuxSlug(filepath.Base(canonical)), 20), truncateTMuxPart(tmuxSlug(session), 16), nonce), nil
+	return launchWindowName(projectRoot, session, nonce)
 }
 
 // rexBindingResources lists the tab, then each pane with its handle, then the
