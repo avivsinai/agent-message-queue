@@ -524,7 +524,7 @@ program that embeds `launchapi` sets it, because its own binary is not `amq`.
 
 `execution.integrations.symphony` (`events`, `workspace_key`) is accepted for
 compatibility with launch API v1 and has no effect; the orchestrator adapter
-it was wired to is gone (bead agent-message-queue-kj68).
+it was wired to is gone.
 
 ### Go example
 

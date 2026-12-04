@@ -244,8 +244,8 @@ func formatConfiguredDuration(raw string) string {
 	return strings.Join(words, " ")
 }
 
-// link is the fragment a Needs you tile links to: the item's row when the
-// Inbox view shows it, else the Inbox view.
+// link is the fragment the Flow attention line links to: the item's row when
+// the Inbox view shows it, else the Inbox view.
 func (p pageInbox) link(id string) string {
 	if anchor := inboxAnchor(id); p.shown[anchor] {
 		return anchor
