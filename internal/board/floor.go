@@ -195,10 +195,31 @@ type SeatDialog struct {
 
 // StationWake is the seat's wake as presence and doctor report it.
 type StationWake struct {
-	Live   bool   `json:"live"`
-	Mode   string `json:"mode,omitempty"`
-	Reason string `json:"reason,omitempty"`
-	Parked bool   `json:"doorbell_parked,omitempty"`
+	Live     bool   `json:"live"`
+	Mode     string `json:"mode,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Parked   bool   `json:"doorbell_parked,omitempty"`
+	PiBridge string `json:"pi_bridge,omitempty"`
+}
+
+func (w StationWake) line(reason string) string {
+	line := "no wake"
+	if w.Live {
+		line = "wake live"
+		if w.Mode != "" {
+			line += " (" + clean(w.Mode) + ")"
+		}
+	}
+	if w.Parked {
+		line += " · doorbell parked"
+	}
+	if w.PiBridge == "unloaded" {
+		line += " · bridge not loaded"
+	}
+	if reason = clean(reason); reason != "" {
+		line += ": " + reason
+	}
+	return line
 }
 
 // DormantMailboxes counts one session's mailboxes with no recent evidence.
@@ -360,7 +381,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
-		Wake: StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked},
+		Wake: StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},
 	}
 	// The published station keeps the seat's own status and note whatever
 	// their age (P1-A). What the plate hides past the freshness window,
@@ -964,16 +985,7 @@ func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Ti
 	if !st.LastActivity.IsZero() {
 		s.Activity = "active " + age(now.Sub(st.LastActivity)) + " ago (" + st.ActivitySource + ")"
 	}
-	s.Wake = "no wake"
-	if st.Wake.Live {
-		s.Wake = "wake live"
-		if st.Wake.Mode != "" {
-			s.Wake += " (" + clean(st.Wake.Mode) + ")"
-		}
-	}
-	if st.Wake.Parked {
-		s.Wake += " · doorbell parked"
-	}
+	s.Wake = st.Wake.line("")
 	if st.Spend5h != nil {
 		s.Spend = clean(spendLine([]Usage{*st.Spend5h}, now, false))
 	}

@@ -245,6 +245,7 @@ type RosterEntry struct {
 	NotifierMode                   string    `json:"notifier_mode,omitempty"`
 	NotifierReason                 string    `json:"notifier_reason,omitempty"`
 	DoorbellParked                 bool      `json:"doorbell_parked,omitempty"`
+	PiBridge                       string    `json:"pi_bridge,omitempty"`
 	OldestUnreadAt                 time.Time `json:"oldest_unread_at,omitzero"`
 	OldestEligibleUnreadAt         time.Time `json:"oldest_eligible_unread_at,omitzero"`
 	PresenceAt                     time.Time `json:"presence_at,omitzero"`

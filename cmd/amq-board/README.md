@@ -221,6 +221,8 @@ reset time shows only when it was read. The board records harness,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+The Floor wake line shows `bridge not loaded` when doctor reports an
+unloaded pi bridge for new mail.
 
 ## Cost
 

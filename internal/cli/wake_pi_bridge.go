@@ -89,6 +89,7 @@ type wakePiBridgeLiveness struct {
 	State          wakePiBridgeLivenessState
 	Age            time.Duration
 	Detail         string
+	Upgrade        string
 }
 
 // piBridgeProcessID names the process a bridge record or doorbell ask belongs to.
@@ -447,14 +448,15 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
 	}
 	var rec struct {
-		Protocol          string `json:"protocol"`
-		Live              bool   `json:"live"`
-		PID               int    `json:"pid"`
-		ProcessStart      string `json:"process_start"`
-		SessionGeneration string `json:"session_generation"`
-		Surface           string `json:"surface"`
-		Doorbell          bool   `json:"doorbell"`
-		BridgeRevision    int    `json:"bridge_revision"`
+		Protocol          string          `json:"protocol"`
+		Live              bool            `json:"live"`
+		PID               int             `json:"pid"`
+		ProcessStart      string          `json:"process_start"`
+		SessionGeneration string          `json:"session_generation"`
+		Surface           string          `json:"surface"`
+		Doorbell          bool            `json:"doorbell"`
+		BridgeRevision    int             `json:"bridge_revision"`
+		Upgrade           json.RawMessage `json:"upgrade"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
@@ -474,6 +476,8 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		return out
 	}
 	if !rec.Live {
+		// Upgrade is optional display text. Its shape cannot affect delivery.
+		_ = json.Unmarshal(rec.Upgrade, &out.Upgrade)
 		out.State = piBridgeLivenessShutdown
 		out.Detail = "bridge shut down (live=false)"
 		return out
@@ -524,6 +528,16 @@ func readPiBridgeFacts(
 	cohortAsk, anyAsk, runningTurn := scanPiBridgeDoorbellDir(doorbellDir, cohortPrefix, live, now)
 
 	proc := resolvePiBridgeProcess(live, cohortAsk, anyAsk)
+	facts := piBridgeSeatFacts(seatIsPi, live, proc, owner, ownerProof)
+	facts.CohortAsk = cohortAsk
+	facts.AnyAsk = anyAsk
+	facts.RunningTurn = runningTurn
+	return facts
+}
+
+// piBridgeSeatFacts leaves the group unset so doctor can ask how a new group
+// would be delivered. The wake supplies the matching ask after reading the seat.
+func piBridgeSeatFacts(seatIsPi bool, live wakePiBridgeLiveness, proc piBridgeProcessID, owner *wakeOwner, ownerProof func(int) error) piBridgeFacts {
 	procStatus, procDetail := inspectPiBridgeProcessAlive(proc)
 
 	var proofErr error
@@ -539,13 +553,10 @@ func readPiBridgeFacts(
 		SeatIsPi:      seatIsPi,
 		OwnerBound:    owner != nil,
 		Liveness:      live,
-		CohortAsk:     cohortAsk,
-		AnyAsk:        anyAsk,
 		Process:       proc,
 		ProcessStatus: procStatus,
 		ProcessDetail: procDetail,
 		OwnerProofErr: proofErr,
-		RunningTurn:   runningTurn,
 	}
 }
 

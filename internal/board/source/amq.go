@@ -378,6 +378,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				NotifierMode                   string    `json:"notifier_mode"`
 				NotifierReason                 string    `json:"notifier_reason"`
 				DoorbellParked                 bool      `json:"doorbell_parked"`
+				PiBridge                       string    `json:"pi_bridge"`
 				OldestUnreadAt                 time.Time `json:"oldest_unread_at"`
 				OldestEligibleUnreadAt         time.Time `json:"oldest_eligible_unread_at"`
 				PresenceAt                     time.Time `json:"presence_at"`
@@ -463,6 +464,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			NotifierMode:                   a.NotifierMode,
 			NotifierReason:                 a.NotifierReason,
 			DoorbellParked:                 a.DoorbellParked,
+			PiBridge:                       a.PiBridge,
 			OldestUnreadAt:                 a.OldestUnreadAt,
 			OldestEligibleUnreadAt:         oldestEligibleAt,
 			PresenceAt:                     a.PresenceAt,
