@@ -950,6 +950,10 @@ seat restarts`. Read mail with `amq drain --me <seat> --for-turn` in that
 seat. A busy hold shows there too. The wake retries the bridge until pi
 finishes its turn. The terminal path records `bridge_unloaded`, `no_bridge`,
 or `pi_exited` as its bypass branch.
+For a live wake whose bridge is unloaded for new mail,
+`amq doctor --ops --json` reports `pi_bridge: "unloaded"` and the
+`pi_bridge_unloaded` warning, and the Floor wake line shows
+`bridge not loaded`.
 
 ## Dialog guard (pi prompts)
 

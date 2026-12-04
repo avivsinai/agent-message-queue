@@ -213,7 +213,7 @@ type pageStation struct {
 	Handle, Session, Harness                        string
 	Now, NowStage, NowMore, Shared                  string
 	Says, Status, OlderNotes, Inbox, Activity, Wake string
-	WakeReason, Foot, ActivitySource                string
+	Foot, ActivitySource                            string
 	May                                             string
 	WakePresence                                    bool
 	Limit, LimitNote, Spend                         string
@@ -364,8 +364,8 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
-			Activity: sum.Activity, Wake: sum.Wake, May: sum.May,
-			WakeReason: clean(st.Wake.Reason), LimitNote: sum.Limit, Spend: sum.Spend,
+			Activity: sum.Activity, Wake: st.Wake.line(st.Wake.Reason), May: sum.May,
+			LimitNote: sum.Limit, Spend: sum.Spend,
 		}
 		if setupKey := notMeasuredSetupKey(st); setupKey != "" {
 			if !slices.Contains(setupKeys, setupKey) {

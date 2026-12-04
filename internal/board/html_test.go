@@ -442,6 +442,8 @@ func TestHTMLFloorPageNamesTheSilentStates(t *testing.T) {
 	}}
 	quiet := unmeasured
 	quiet.Handle = "beta"
+	quiet.PiBridge = "unloaded"
+	quiet.NotifierReason = "terminal ready"
 	quiet.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-time.Hour)}}
 	off := unmeasured
 	off.Handle = "gamma"
@@ -459,6 +461,7 @@ func TestHTMLFloorPageNamesTheSilentStates(t *testing.T) {
 		"Not measured", "Quiet", "Off",
 		"The usage read failed in this snapshot.",
 		"No mail activity seen.",
+		"wake live · bridge not loaded: terminal ready</dd>",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("floor page misses %q", want)

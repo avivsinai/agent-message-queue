@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
@@ -118,6 +119,7 @@ type opsAgent struct {
 	NotifierMode         string                   `json:"notifier_mode,omitempty"`
 	NotifierReason       string                   `json:"notifier_reason,omitempty"`
 	DoorbellParked       bool                     `json:"doorbell_parked,omitempty"`
+	PiBridge             string                   `json:"pi_bridge,omitempty"`
 	DoorbellAttempts     uint                     `json:"doorbell_attempts,omitempty"`
 	NotificationAttempts []opsNotificationAttempt `json:"notification_attempts,omitempty"`
 	// Dialog is the seat's harness dialog state, read through the wake's
@@ -336,7 +338,25 @@ func runOpsChecksWithSchema(
 		} else {
 			agent.PresenceStatus = "unknown"
 		}
-		agent.PresenceSource = resolvePresenceSource(root, handle, recentActivity)
+		inspection := inspectWakeLock(root, handle)
+		agent.PresenceSource = inspection.presenceSource(root, handle, recentActivity)
+		if agent.PresenceSource == presenceSourceNotifierLive {
+			live := inspectWakePiBridgeLiveness(root, handle, now)
+			proc := resolvePiBridgeProcess(live, nil, nil)
+			seatIsPi := agent.Identity != nil && agent.Identity.Harness == harness.Pi
+			facts := piBridgeSeatFacts(seatIsPi, live, proc, inspection.Lock.Owner, nil)
+			if decidePiBridge(facts).branch == "bridge_unloaded" {
+				agent.PiBridge = "unloaded"
+				remedy := strings.TrimSpace(sanitizeForTTY(live.Upgrade))
+				if remedy == "" {
+					remedy = "reload the pi session"
+				}
+				result.Hints = append(result.Hints, opsHint{
+					Code: "pi_bridge_unloaded", Status: "warn",
+					Message: fmt.Sprintf("Agent %s: the pi bridge is not loaded since %s; new mail is typed in the terminal once per mail group and not repeated. Remedy: %s", handle, live.Age.Round(time.Second), remedy),
+				})
+			}
+		}
 		agent.Dialog = opsAgentDialogFor(&agent, root, handle, now)
 		agent.NotificationAttempts, err = readOpsNotificationAttempts(root, handle)
 		if err != nil {
