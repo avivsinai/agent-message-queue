@@ -22,8 +22,8 @@ func TestEnsureAgentPreservesUnmodelledKeys(t *testing.T) {
 	original := `{
   "version": 1,
   "created_utc": "2026-09-19T00:00:00Z",
-  "agents": ["aviv"],
-  "default_agent": "aviv",
+  "agents": ["alice"],
+  "default_agent": "alice",
   "project": "remote-control",
   "wake": {"interval_ms": 500},
   "extensions": {"remote": {"enabled": true}},

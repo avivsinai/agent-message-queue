@@ -140,7 +140,7 @@ func TestPiBridgeHoldFollowsNewestAskAndItsUnreadMail(t *testing.T) {
 // hgwz (R1): a live pi bridge is never typed into while busy. A rev-9 bridge
 // claims and queues while busy; an older rev-7/8 bridge that refuses busy still
 // holds (never falls back to terminal typing past input_max_hold).
-func TestHgwzBusyBridgeNeverFallsBackToTerminalTyping(t *testing.T) {
+func TestBusyBridgeNeverFallsBackToTerminalTyping(t *testing.T) {
 	t.Run("rev9 busy bridge claims once and holds second cohort", func(t *testing.T) {
 		h := newWakePiBridgeHarness(t)
 		h.cfg.harness = harness.Pi
@@ -246,7 +246,7 @@ func TestHgwzBusyBridgeNeverFallsBackToTerminalTyping(t *testing.T) {
 // alive (stale heartbeat, missing owner proof, or withdrawn ask), the wake
 // holds with zero terminal writes and exposes the hold through inspectWakeHolds
 // (senders past the bound, wake check, and desktop notice).
-func TestHgwzUncertainBridgeWithLivePiHoldsAndNamesHold(t *testing.T) {
+func TestUncertainBridgeWithLivePiHoldsAndNamesHold(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.cfg.harness = harness.Pi
 	h.cfg.me = "pi"
@@ -384,7 +384,7 @@ func TestHgwzUncertainBridgeWithLivePiHoldsAndNamesHold(t *testing.T) {
 // hgwz (R3, F2): on a pi-family seat with no bridge loaded, the terminal path
 // writes text + Enter ONCE per cohort and never repeats the same unread cohort
 // while the turn that may hold it runs.
-func TestHgwzPiTerminalPathWritesOncePerCohortWithReason(t *testing.T) {
+func TestPiTerminalPathWritesOncePerCohortWithReason(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.cfg.harness = harness.Pi
 	h.cfg.retryUntil = wakeRetryUntilDrained // default drained ladder!
@@ -435,7 +435,7 @@ func TestHgwzPiTerminalPathWritesOncePerCohortWithReason(t *testing.T) {
 // missing/mismatched owner proof, a withdrawn ask, and a clean bridge shutdown
 // inside the heartbeat bound hold (never pi_exited). Clean shutdown past the
 // heartbeat bound takes the terminal path once per cohort as bridge_unloaded.
-func TestHgwzDecisionProcessAlivePredicateAndShutdownBound(t *testing.T) {
+func TestDecisionProcessAlivePredicateAndShutdownBound(t *testing.T) {
 	liveRec := wakePiBridgeLiveness{PID: 4242, Generation: "g1", Surface: "tui", Doorbell: true, BridgeRevision: 9, State: piBridgeLivenessLive}
 	cases := []struct {
 		name       string
@@ -507,7 +507,7 @@ func TestHgwzDecisionProcessAlivePredicateAndShutdownBound(t *testing.T) {
 // Bead hgwz, review round 1 Finding 2 (R7): a bridge record whose named
 // process is not running is history; non-pi harnesses return NotApplicable and
 // type normally as on main, while a pi-named seat falls back with pi_exited.
-func TestHgwzDecisionExitedBridgeIsHistoryForOtherHarnesses(t *testing.T) {
+func TestDecisionExitedBridgeIsHistoryForOtherHarnesses(t *testing.T) {
 	cases := []struct {
 		name       string
 		facts      piBridgeFacts
@@ -567,7 +567,7 @@ func TestHgwzDecisionExitedBridgeIsHistoryForOtherHarnesses(t *testing.T) {
 // while the process named in the ask file is still alive, both the wake and
 // inspectWakeHolds call decidePiBridge over the same on-disk facts and report
 // the same hold.
-func TestHgwzDecisionLostHeartbeatRemainsVisibleToInspection(t *testing.T) {
+func TestDecisionLostHeartbeatRemainsVisibleToInspection(t *testing.T) {
 	cases := []struct {
 		name       string
 		facts      piBridgeFacts
@@ -609,7 +609,7 @@ func TestHgwzDecisionLostHeartbeatRemainsVisibleToInspection(t *testing.T) {
 // identity and one generation. A verified live heartbeat with a newer
 // generation supersedes an older claim at once; same-generation claims stay
 // protected and unverified heartbeats never supersede.
-func TestHgwzDecisionNewerGenerationSupersedesClaim(t *testing.T) {
+func TestDecisionNewerGenerationSupersedesClaim(t *testing.T) {
 	claim := &piBridgeAskSnapshot{
 		AttemptID:      "doorbell-a",
 		Req:            wakePiBridgeRequest{PID: 4242, Generation: "gen-1"},
@@ -672,7 +672,7 @@ func TestHgwzDecisionNewerGenerationSupersedesClaim(t *testing.T) {
 
 // hgwz review finding: an ownerless wake held mail even though a live
 // bridge served its mailbox.
-func TestHgwzOwnerlessWakeAsksItsMailboxBridge(t *testing.T) {
+func TestOwnerlessWakeAsksItsMailboxBridge(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 9, true, h.now)
 	facts := readPiBridgeFacts(h.root, h.cfg.me, false, "", nil, nil, nil, h.now)
@@ -683,7 +683,7 @@ func TestHgwzOwnerlessWakeAsksItsMailboxBridge(t *testing.T) {
 
 // hgwz review finding: a live heartbeat could be mistaken for a dead process
 // after inheriting the start identity of an older ask at the same PID.
-func TestHgwzHeartbeatOwnsProcessIdentity(t *testing.T) {
+func TestHeartbeatOwnsProcessIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, token string
 		want        piBridgeAction
@@ -754,7 +754,7 @@ func TestPiBridgeDoesNotAcceptReusedPIDAsOwner(t *testing.T) {
 
 // hgwz review finding: a bridge can reload after a terminal bypass is
 // selected and before that attempt writes its next chunk.
-func TestHgwzReloadIsCheckedAtEachTerminalWrite(t *testing.T) {
+func TestReloadIsCheckedAtEachTerminalWrite(t *testing.T) {
 	for _, chunksBeforeReload := range []int{0, 1} {
 		h := newWakePiBridgeHarness(t)
 		h.cfg.harness = harness.Pi
@@ -788,7 +788,7 @@ func TestHgwzReloadIsCheckedAtEachTerminalWrite(t *testing.T) {
 
 // hgwz review finding: a claimed ask with an old heartbeat looked uncertain
 // to inspection before the wake reached its separate in-memory deadline.
-func TestHgwzStaleClaimHoldUsesHeartbeatAge(t *testing.T) {
+func TestStaleClaimHoldUsesHeartbeatAge(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	h.cfg.harness = harness.Pi
 	h.cfg.piBridgeLivenessRead = nil
