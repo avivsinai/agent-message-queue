@@ -697,7 +697,11 @@ event as missing only when that release supports it.
 
   **If a seat still has a Startup hold after ten minutes**, check its
   terminal and answer any prompt there. For Codex, Cursor, and native Claude Code, only
-  evidence from that launch releases its Startup hold. An enabled guard never releases a hold because of
+  evidence from that launch releases its Startup hold. A launch process that ended does not release
+  it, because a harness launcher can end while its child still shows the prompt. If the seat will not
+  start again, its marker remains and `amq doctor --ops` and the Floor say it may still wait on a
+  prompt, not confirmed. Starting the seat again in the same session with `amq coop exec` replaces or
+  removes the marker. An enabled guard never releases a hold because of
   its age, since Enter on a trust screen can accept trust for the user. After
   ten minutes the hold and warning persist only with that harness's dialog
   guard installed and enabled. Without the guard, the seat gets its doorbell.

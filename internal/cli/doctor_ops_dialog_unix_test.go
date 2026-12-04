@@ -344,11 +344,9 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		}
 	})
 
-	// The wake's inspection carries no launch-gone close: a Startup
-	// marker whose launch is proven dead still holds the wake's doorbell
-	// while it is fresh, so the board reports what the wake holds. (If
-	// the wake keeps holding past a proven-dead launch, that is a wake
-	// defect, filed there.)
+	// A proven-dead launch pid does not prove the prompt gone: the launch
+	// can be a harness launcher whose child owns the screen. The wake keeps
+	// the Startup hold, and the board reports what the wake holds.
 	t.Run("a Cursor startup marker with a dead launch still reads what the wake reads", func(t *testing.T) {
 		root := seed(t)
 		seat(t, root, "alice", harness.Cursor)
