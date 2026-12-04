@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,56 +12,13 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-func TestEnqueueCLIWritesSpoolWithoutRendezvous(t *testing.T) {
-	root := newBridgeRoot(t, "codex")
-	wrongRoot := newBridgeRoot(t, "other")
-	configPath := writeEnqueueConfigFile(t, root, EnqueueConfigFile{
-		Root:               root,
-		SourceHost:         "grok-host",
-		SourceHandle:       "codex",
-		AllowedDestAliases: []string{"mac/claude"},
-	})
-	message := testMessage(t, "cli-enqueue", "thread-cli", "codex", "from bot")
-
-	var httpHits int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httpHits++
-		http.Error(w, "must not contact rendezvous", http.StatusTeapot)
-	}))
-	t.Cleanup(server.Close)
-
-	t.Setenv("AM_ROOT", wrongRoot)
-	cmd := exec.Command("go", "run", ".", "enqueue", "--config", configPath, "--dest-alias", "mac/claude")
-	cmd.Dir = bridgeMainDir(t)
-	cmd.Stdin = bytes.NewReader(message)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("enqueue: %v stderr=%s", err, stderr.String())
-	}
-	if httpHits != 0 {
-		t.Fatalf("rendezvous contacted %d times", httpHits)
-	}
-
-	spoolPath := strings.TrimSpace(string(out))
-	want := filepath.Join(root, "bridge", "outbox", "codex", "new", "cli-enqueue.md")
-	if spoolPath != want {
-		t.Fatalf("stdout path = %q, want %q", spoolPath, want)
-	}
-	got, err := os.ReadFile(spoolPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(message) {
-		t.Fatalf("spool bytes = %q, want %q", got, message)
-	}
-	if _, err := os.Stat(filepath.Join(wrongRoot, "bridge")); !os.IsNotExist(err) {
-		t.Fatalf("AM_ROOT was used instead of config root: %v", err)
-	}
+type EnqueueConfigFile struct {
+	Root               string   `json:"root"`
+	SourceHost         string   `json:"source_host"`
+	SourceHandle       string   `json:"source_handle"`
+	AllowedDestAliases []string `json:"allowed_dest_aliases"`
 }
 
 func TestEnqueueCLIRejectsRootFlagAndUnknownConfigField(t *testing.T) {
@@ -100,7 +55,7 @@ func TestEnqueueCLIRejectsRootFlagAndUnknownConfigField(t *testing.T) {
 	runEnqueueCLI(t, []string{"enqueue", "--config", badConfig, "--dest-alias", "mac/claude"}, message, 1, "unknown")
 }
 
-func TestEnqueueCLIRejectsPermissiveConfigAndDestAllowlist(t *testing.T) {
+func TestEnqueueCLIRejectsPermissiveConfig(t *testing.T) {
 	root := newBridgeRoot(t, "codex")
 	permissive := filepath.Join(root, "permissive.json")
 	body := mustEnqueueConfigJSON(t, EnqueueConfigFile{
@@ -114,33 +69,6 @@ func TestEnqueueCLIRejectsPermissiveConfigAndDestAllowlist(t *testing.T) {
 	}
 	message := testMessage(t, "perm-check", "thread-perm", "codex", "nope")
 	runEnqueueCLI(t, []string{"enqueue", "--config", permissive, "--dest-alias", "mac/claude"}, message, 1, "0600")
-
-	configPath := writeEnqueueConfigFile(t, root, EnqueueConfigFile{
-		Root:               root,
-		SourceHost:         "grok-host",
-		SourceHandle:       "codex",
-		AllowedDestAliases: []string{"mac/claude"},
-	})
-	runEnqueueCLI(t, []string{"enqueue", "--config", configPath, "--dest-alias", "mac/cursor"}, message, 1, "allowlist")
-}
-
-func TestEnqueueCLIRejectsInvalidMessageFilename(t *testing.T) {
-	root := newBridgeRoot(t, "codex")
-	configPath := writeEnqueueConfigFile(t, root, EnqueueConfigFile{
-		Root:               root,
-		SourceHost:         "grok-host",
-		SourceHandle:       "codex",
-		AllowedDestAliases: []string{"mac/claude"},
-	})
-	message := testMessage(t, "../escape", "thread-bad", "codex", "nope")
-	runEnqueueCLI(t, []string{"enqueue", "--config", configPath, "--dest-alias", "mac/claude"}, message, 1, "filename")
-}
-
-type EnqueueConfigFile struct {
-	Root               string   `json:"root"`
-	SourceHost         string   `json:"source_host"`
-	SourceHandle       string   `json:"source_handle"`
-	AllowedDestAliases []string `json:"allowed_dest_aliases"`
 }
 
 func writeEnqueueConfigFile(t *testing.T, dir string, cfg EnqueueConfigFile) string {
@@ -206,46 +134,6 @@ func TestRunEnqueueUnitRejectsMissingFlags(t *testing.T) {
 	}
 }
 
-func TestRunEnqueueUnitReadsStdin(t *testing.T) {
-	root := t.TempDir()
-	if err := fsq.EnsureRootDirs(root); err != nil {
-		t.Fatal(err)
-	}
-	configPath := writeEnqueueConfigFile(t, root, EnqueueConfigFile{
-		Root:               root,
-		SourceHost:         "grok-host",
-		SourceHandle:       "codex",
-		AllowedDestAliases: []string{"mac/claude"},
-	})
-	message := testMessage(t, "unit-enqueue", "thread-unit", "codex", "stdin")
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldStdin := os.Stdin
-	os.Stdin = r
-	t.Cleanup(func() { os.Stdin = oldStdin })
-	go func() {
-		_, _ = w.Write(message)
-		_ = w.Close()
-	}()
-
-	out, err := captureTestStdout(t, func() error {
-		return runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
-	})
-	spoolPath := strings.TrimSpace(string(out))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(spoolPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(message) {
-		t.Fatalf("spool = %q, want %q", got, message)
-	}
-}
-
 func TestRunEnqueueUnitRejectsRootFlag(t *testing.T) {
 	if err := runEnqueue([]string{"--config", "/tmp/enqueue.json", "--dest-alias", "mac/claude", "--root", "/tmp"}); err == nil || !strings.Contains(err.Error(), "--root is not allowed") {
 		t.Fatalf("root flag error = %v", err)
@@ -284,7 +172,7 @@ func TestRunEnqueueWritesTxForPinnedPeer(t *testing.T) {
 		SourceHandle:       "codex",
 		AllowedDestAliases: []string{"mac/claude"},
 	})
-	message := testMessage(t, "pinned-enqueue", "p2p/codex__claude", "codex", "tx and spool")
+	message := testMessage(t, "pinned-enqueue", "p2p/codex__claude", "codex", "pinned transfer")
 
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -297,17 +185,16 @@ func TestRunEnqueueWritesTxForPinnedPeer(t *testing.T) {
 		_, _ = w.Write(message)
 		_ = w.Close()
 	}()
-	out, err := captureTestStdout(t, func() error {
-		return runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
+	out, _ := captureTestOutput(t, func() {
+		if err := runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"}); err != nil {
+			t.Fatalf("runEnqueue: %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("pinned enqueue wrote a v2 spool path %q", strings.TrimSpace(string(out)))
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("pinned enqueue wrote stdout %q", strings.TrimSpace(out))
 	}
 	if _, err := os.Lstat(filepath.Join(root, "bridge", "outbox", "codex", "new", "pinned-enqueue.md")); !os.IsNotExist(err) {
-		t.Fatalf("v2 spool exists: %v", err)
+		t.Fatalf("unintended legacy outbox exists: %v", err)
 	}
 	source, err := xferv3.ParseHost("grok-host")
 	if err != nil {

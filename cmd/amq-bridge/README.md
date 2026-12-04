@@ -82,9 +82,9 @@ generation per source host (a single file, not a per-generation directory
 — the reader is `bridge.TrustedPath`); envelopes naming an older
 generation are refused once the file is replaced. Never copy the private
 seed.
-`--allow-source-host` is only an exact routing allowlist and does not
-authenticate the peer. The receiver verifies the Ed25519 signature before
-applying an envelope.
+The receiver verifies the Ed25519 signature before applying an envelope.
+Pinned v3 peer aliases and the fixed enqueue allowlist independently constrain
+routing; neither is a substitute for authentication.
 
 ## Manual file apply (recovery)
 
@@ -105,7 +105,7 @@ The command reads only that regular, non-symlink file. It loads the local
 `key_generation` field and must match the trusted record), verifies the v2
 Ed25519 signature
 and payload digest, requires the `dest_alias` host to match the local host-id,
-and then routes through [the transfer ledger](../../docs/adr-bridge-protocol.md#transfer-ledger) into the same `ApplyEnvelope` Maildir path the courier uses. It
+and then routes through [the transfer ledger](../../docs/adr-bridge-protocol.md#transfer-ledger) into the common `ApplyEnvelope` Maildir path. It
 prints and durably records a `destination_maildir_committed` receipt under
 `<AMQ root>/bridge/receipts/`. Repeating the same file is an idempotent
 replay; the same transfer key with a different payload is a conflict
@@ -137,8 +137,7 @@ per peer. The initiator offers records from `bridge/tx/<peer>/`. The receiver
 stages each wanted record under
 `bridge/rx/<peer>/`, files it into its Maildir, and answers with a signed
 `STORED` receipt. The sender removes a record from `bridge/tx/<peer>/` only
-after it verifies that receipt. Peer exchange never uses `sent/`; that
-directory is HTTPS-only.
+after it verifies that receipt. Repeated exchanges are crash-idempotent; sender and receiver receipts remain distinct.
 
 For a config-only peer submit, enqueue one AMQ message on stdin:
 
@@ -147,79 +146,18 @@ amq-bridge enqueue --config FILE --dest-alias host-b/agent
 ```
 
 When the destination host is a pinned v3 peer, `enqueue` signs a v3 record
-into `bridge/tx/<peer>/`. An unpinned destination falls back to the HTTPS spool
-`bridge/outbox/<handle>/new/`, which is deprecated and will be removed; pin the peer
-with `amq-bridge peer add` to keep using v3 peer exchange. Prompt-driven callers must not pass
-`--root`, `--rendezvous`, `--me`, `--spool`, or any extra argument. Use
+into `bridge/tx/<peer>/`. The peer must be included in the config's
+`allowed_dest_aliases`. Unpinned requests are refused before writing a transfer.
+Prompt-driven callers cannot override the root, sender or destination with extra
+flags. Use
 [`scripts/amq-bridge-bot-enqueue.sh`](../../scripts/amq-bridge-bot-enqueue.sh)
 for a fixed-argv wrapper; it reads `AMQ_BRIDGE_ENQUEUE_CONFIG` and refuses a
 missing, symlinked, or non-0600 config before reading stdin.
 
-## Wake ring
+## Removed commands
 
-`amq-bridge ring` is deprecated and will be removed; there is no replacement.
-
-It is a content-free doorbell. The contract is
-`adapter <handle> <pending>`: exit 0 accepted, nonzero deferred. The
-adapters never receive message bytes.
-
-- `grokbot` POSTs `{"handle","pending"}` to the URL in a mode-0600 JSON
-  file `{"url","key"}`. The key is sent as `Authorization: Bearer <key>`
-  and as `X-AMQ-Ring-Key`.
-- `slack` POSTs `{"text":"AMQ mail waiting."}` to the URL in a mode-0600
-  JSON file `{"url"}`. The body does not name the handle or the peer.
-
-The adapters decide nothing about timing: the caller, such as `amq wake`
-through `--inject-via`, owns when a ring fires. These adapters do not
-change TTY `--baseline-existing`.
-
-## Optional HTTPS courier
-
-The top-level `amq-bridge --rendezvous` loop and the unpinned
-`amq-bridge enqueue` HTTPS-spool fallback are deprecated and will be removed. Use the v3
-peer exchange (`amq-bridge peer add`, pinned `enqueue`, `sync`, `listen`) or
-manual `amq-bridge apply-file` instead.
-
-AMQ does not ship a hosted relay. Its outbound spool is:
-
-```
-<AMQ root>/bridge/outbox/<source-handle>/new/
-```
-
-Place complete AMQ message files there. `amq-bridge enqueue --dest-alias` writes
-a sibling `.dest` sidecar next to the spool `.md`, and the courier stamps that
-`dest_alias` on the wire (not `--dest-alias` on the courier if a sidecar exists).
-After the rendezvous returns the exact `transport_accepted` receipt, this
-HTTPS-only spool may archive the file in the sibling `sent/` directory and
-write a typed receipt under `<AMQ root>/bridge/receipts/`. This legacy HTTPS
-archive rule does not apply to peer-exchange `tx` objects, which wait for a
-terminal destination outcome.
-
-One bounded bidirectional cycle on a host uses a **local** receive alias and
-a **remote** send alias. Do not poll a foreign dest alias into this root:
-
-```sh
-# `relay.example` is an operator-provided placeholder rendezvous URL.
-amq-bridge --root "$AM_ROOT" \
-  --rendezvous https://relay.example \
-  --source-host host-a \
-  --source-handle codex \
-  --dest-alias host-b/claude \
-  --receive-alias host-a/codex \
-  --allow-dest host-b/claude,host-a/codex \
-  --allow-source-host host-b \
-  --mode both --once
-```
-
-The rendezvous contract is:
-
-- `POST /v1/transfers` with one `internal/bridge.Envelope`; the response is
-  `{"receipt":{"stage":"transport_accepted",...}}`.
-- `GET /v1/transfers?dest_alias=<alias>&limit=<n>` with an `envelopes` array.
-- `POST /v1/transfers/<transfer_id>/ack` after local apply; the response must
-  carry `destination_maildir_committed`.
-
-The receiver allowlist is exact. A polled envelope for another alias, an
-unknown envelope field, a digest conflict, or an ACK before local Maildir
-commit is rejected. Use v3 peer exchange or `amq-bridge apply-file` instead of
-this HTTPS loop.
+`amq-bridge ring` is removed; there is no replacement. The HTTPS rendezvous
+loop formerly invoked with top-level `amq-bridge` flags is removed; use the v3
+peer exchange (`peer`, `sync`, pinned `enqueue`, `listen`) or `apply-file`.
+Unpinned config-only `enqueue` is removed; pin the peer and include its alias
+in `allowed_dest_aliases`.

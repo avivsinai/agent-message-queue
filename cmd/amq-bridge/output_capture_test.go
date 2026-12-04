@@ -17,36 +17,6 @@ func drainTestPipe(r *os.File) <-chan string {
 	return done
 }
 
-func captureTestStdout(t *testing.T, fn func() error) (string, error) {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	out := drainTestPipe(r)
-	runErr := fn()
-	os.Stdout = old
-	_ = w.Close()
-	return <-out, runErr
-}
-
-func captureTestStderr(t *testing.T, fn func() error) (string, error) {
-	t.Helper()
-	old := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = w
-	out := drainTestPipe(r)
-	runErr := fn()
-	os.Stderr = old
-	_ = w.Close()
-	return <-out, runErr
-}
-
 func captureTestOutput(t *testing.T, fn func()) (stdout, stderr string) {
 	t.Helper()
 	oldOut, oldErr := os.Stdout, os.Stderr

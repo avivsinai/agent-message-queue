@@ -21,10 +21,25 @@ const (
 	applyReceiptRelDir = "bridge/receipts"
 )
 
+type ReceiptStage string
+
+const ReceiptDestinationMaildirCommit ReceiptStage = "destination_maildir_committed"
+
+// Receipt records one durable local apply outcome.
+type Receipt struct {
+	Stage           ReceiptStage `json:"stage"`
+	TransferID      string       `json:"transfer_id"`
+	PayloadSHA256   string       `json:"payload_sha256"`
+	Replayed        bool         `json:"replayed,omitempty"`
+	SourceMessageID string       `json:"source_message_id,omitempty"`
+	CommittedPath   string       `json:"committed_path,omitempty"`
+	EmittedAt       string       `json:"emitted_at"`
+}
+
 // runApplyFile authenticates one complete envelope dropped under the local
 // bridge drop directory, applies it to the receiver-owned Maildir, and emits
 // a local destination_maildir_committed receipt. It never contacts a
-// rendezvous or executes anything from the envelope.
+// remote service or executes anything from the envelope.
 func runApplyFile(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge apply-file", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -90,11 +105,8 @@ func runApplyFile(args []string) error {
 	if err := bridge.VerifyEnvelope(env, public, generation); err != nil {
 		return fmt.Errorf("authenticate transfer %s: %w", env.TransferID, err)
 	}
-	// Route through the owning-layer transfer ledger — the same mechanism the
-	// courier uses — so apply-file and ledgered courier applies serialize per
-	// (source_host, transfer_id) and a drained artifact is never duplicated.
-	// The session directory is keyed by the destination alias, matching the
-	// courier's receiver session. NOTE: this covers ledgers written since the
+	// Route through the owning-layer transfer ledger. The destination alias
+	// keys legacy shares. NOTE: this covers ledgers written since the
 	// ledger existed; a pre-ledger delivery whose artifacts were cleaned up
 	// cannot be reconstructed and a redelivery of it is treated as fresh.
 	ledger, err := bridge.NewTransferLedger(root, env.DestAlias)
@@ -171,4 +183,38 @@ func readApplyFile(root *fsq.DeliveryRoot, rel string) ([]byte, error) {
 		return nil, fmt.Errorf("envelope exceeds %d bytes", maxApplyFileSize)
 	}
 	return data, nil
+}
+
+func writeBridgeReceipt(root *fsq.DeliveryRoot, receiptRelDir string, receipt Receipt) error {
+	if receipt.EmittedAt == "" {
+		receipt.EmittedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	data, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	filename := receiptFilename(receipt.TransferID, receipt.Stage)
+	path := filepath.Join(receiptRelDir, filename)
+	if _, err := root.WriteFileExclusive(receiptRelDir, filename, data, 0o600); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	existing, err := root.ReadRegularNoFollow(path)
+	if err != nil {
+		return err
+	}
+	var prior Receipt
+	if err := json.Unmarshal(existing, &prior); err != nil {
+		return fmt.Errorf("parse existing receipt %s: %w", root.DisplayPath(path), err)
+	}
+	if prior.Stage != receipt.Stage || prior.TransferID != receipt.TransferID || !strings.EqualFold(prior.PayloadSHA256, receipt.PayloadSHA256) {
+		return fmt.Errorf("receipt %s conflicts with transfer", root.DisplayPath(path))
+	}
+	return nil
+}
+
+func receiptFilename(transferID string, stage ReceiptStage) string {
+	return transferID + "__" + string(stage) + ".json"
 }

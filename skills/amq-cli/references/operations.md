@@ -435,14 +435,9 @@ lane in [registered-machine execution](registered-machine.md); it does not trans
 - The destination host applies the signed envelope into its own Maildir.
 - The proven hop is `amq-bridge apply-file` (operator-moved drop file, no
   public locker). Replies keep the inbound opaque thread id.
-- Bot chat must invoke `scripts/amq-bridge-bot-enqueue.sh` with argv exactly
-  `--dest-alias host/agent`; it reads `AMQ_BRIDGE_ENQUEUE_CONFIG`. Prompt text
-  must not pass `--root`, `--rendezvous`, `--me`, or `--spool`.
 - Use v3 peer exchange (an operator pins peers with `amq-bridge peer add`, then
   uses pinned `amq-bridge enqueue`, `sync`, and `listen`) or manual
-  `amq-bridge apply-file`. The top-level `amq-bridge --rendezvous` HTTPS loop,
-  unpinned `amq-bridge enqueue`, and `amq-bridge ring` are deprecated and will
-  be removed (`ring` has no replacement). AMQ does not ship a hosted relay; do not
+  `amq-bridge apply-file`. AMQ does not ship a hosted relay; do not
   remote-drain or copy Maildirs.
 - Agents never run `amq peer pair`, `amq-bridge peer add`, or
   `amq-bridge peer remove`. Pin writes are operator-only after a

@@ -19,7 +19,7 @@ inbound SSH, or process supervision into transport.
 ### Companion, not Core
 
 `amq-bridge` is a separate binary, like `amq-keepalive`. The `amq` binary
-does not listen, dial, or interpret rendezvous URLs. Local apply reuses
+does not listen or interpret remote transport URLs. Local apply reuses
 existing Maildir `publishTmpNoReplace` on a stable transfer filename.
 
 ### Transport
@@ -27,7 +27,7 @@ existing Maildir `publishTmpNoReplace` on a stable transfer filename.
 The wire unit is the signed envelope below. Local apply is the same
 `ApplyEnvelope` path in every hop.
 
-The peer courier exchanges records over an operator-provided duplex pipe. Both
+The peer exchange carries records over an operator-provided duplex pipe. Both
 ends use standard input and output, and each names the pinned host at the other
 end. See [peer exchange](../cmd/amq-bridge/README.md#peer-exchange) for the
 commands. The initiator opens the handshake
@@ -44,20 +44,9 @@ The manually operated **`amq-bridge apply-file`** path remains available for
 recovery and file-based exchange. It verifies one complete envelope file
 under `bridge/drop/` and uses the same local apply and receipt rules; it is not a remote drain or a Maildir synchronizer.
 
-HTTPS store-and-forward remains implemented as an optional courier class for
-an operator-provided rendezvous. It is not the peer-stdio architecture. The
-rendezvous is an opaque blob store with lease, retry,
-backoff, and bounded batches; it never reads AMQ handles or Maildir state.
-AMQ does not ship a hosted relay, and operators must not treat HTTPS
-poll/push as the active peer exchange. The top-level `amq-bridge`
-rendezvous loop, the HTTPS-spool fallback of `amq-bridge enqueue` for an
-unpinned destination (pin the peer with `amq-bridge peer add`), and
-`amq-bridge ring` are deprecated (each prints a deprecation notice); the v3 peer
-exchange (`peer`, `sync`, pinned `enqueue`) and the manual `apply-file`
-recovery path stay.
 
 Not v1: git, Maildir sync, reverse tunnels, inbound SSH to the initiator, remote drain,
-or sockets inside `amq`.
+or transport sockets inside `amq`.
 
 ### Envelope
 
@@ -78,7 +67,7 @@ The wire unit is a versioned envelope. Required fields:
 Unknown fields and the following names are rejected: paths, roots, argv, env,
 executable names, endpoints, and remote session selectors.
 
-The peer exchange emits **Envelope v2**: one compact JSON object,
+Manual `apply-file` consumes **Envelope v2**: one compact JSON object,
 fixed key order, unknown fields refused, and `payload_b64` decoded with raw
 standard base64 (no padding or whitespace). The signature preimage is the
 length-prefixed v2 field contract, not a re-serialized payload. The receiver
@@ -96,23 +85,14 @@ Keep the layers distinct:
 
 | State | Meaning |
 | --- | --- |
-| `transport_accepted` | The HTTPS rendezvous accepted a pushed envelope. `PushOnce` then moves the spool item to `sent/`. It is not delivery evidence. |
-| `destination_maildir_committed` | `ApplyEnvelope` committed `xfer-<source_host>-<transfer_id>.md` into the destination Maildir. The HTTPS poller (`PollOnce`) writes this receipt under `bridge/receipts/` and then acknowledges the rendezvous item (`ackEnvelope`); `amq-bridge apply-file` writes the same receipt. |
+| `destination_maildir_committed` | `ApplyEnvelope` committed `xfer-<source_host>-<transfer_id>.md` into the destination Maildir. `amq-bridge apply-file` writes this receipt under `bridge/receipts/`. |
 | `STORED` | A v3 receiver filed the record into its Maildir. The sender verifies the signed receipt and only then removes the record from `bridge/tx/<peer>/`. |
-| `destination_rejected` | Reserved and not emitted. A terminal destination refusal (for example `transfer_conflict`) is reported to the operator through `PollResult.Refused` on every poll; see [Transfer ledger](#transfer-ledger). |
 | consumer-local drain/start/complete | Optional; may stay on the consuming host. |
 
-No destination outcome retires an envelope v2 object on the source host:
-`sent/` holds what the rendezvous accepted, and a refused envelope stays in the
-rendezvous queue. Lost outcomes replay the same transfer and must not create a
-second message. A same-key, different-digest replay is `transfer_conflict` and
-binds the received envelope and payload digests in the rejection outcome.
 
 ### Authorization
 
-For the optional HTTPS class, the rendezvous is an untrusted blob store. It
-does not authenticate a host, and `--allow-source-host` is a routing allowlist,
-not authentication. For peer exchange, the fixed helper configuration and
+For peer exchange, the fixed helper configuration and
 the Ed25519 signature provide the host binding. The receiving host verifies
 the signature against its local trusted generation, then maps `dest_alias`
 through its allowlist. Claimed handle, labels, prompt text, and remote paths
@@ -122,8 +102,8 @@ separate verified identity boundary proves otherwise.
 Each queue root has these bridge identity files:
 
 - `<root>/bridge/host-id` (mode `0600`): the local host alias. It must match
-  `--source-host` for push and the host component of `--receive-alias` for
-  poll.
+  `source_host` in the fixed enqueue config; apply-file authenticates the
+  receiver-owned destination alias against this local name.
 - `<root>/bridge/identity` (mode `0600`): the local key generation and
   Ed25519 private seed.
 - `<root>/bridge/trusted/<source_host>` (mode `0600`): the trusted peer's
@@ -177,7 +157,7 @@ one host principal unless a separate, verified identity boundary is provided.
 
 ### Transfer ledger
 
-Destination apply (courier `PollOnce` and `amq-bridge apply-file`) runs under
+Destination apply (`amq-bridge apply-file`) runs under
 a per-transfer lock at
 `bridge/transfer-ledger/<session>/locks/<source>-<transfer>.lock`, scoped by
 the destination-alias session both callers derive identically. It is a `flock`
@@ -235,27 +215,12 @@ digest over a non-terminal prefix, is fail-closed `uncertain`. When recovery
 promotes `committed` over a torn tail, a bare newline first terminates the
 fragment and the record lands on its own line.
 
-**Courier batching.** A refused transfer (`uncertain` history, terminal
-rejection, conflict, or an envelope that fails verification, such as one
-signed by a generation a trust rotation retired) is skipped, not
-batch-fatal. Envelopes behind it still
-apply and ACK. The refusal appears in `PollResult.Refused`, which the CLI
-serializes to the operator on every run with the ledger's unresolved-transfer
-diagnostics.
 
-**Conflicted-transfer retirement.** No receiver emits `destination_rejected`
-and no source consumes it. The refused envelope stays in the receiver's
-rendezvous queue and is re-reported on every poll. Removing the source-side
-spool copy does not retire the posted remote item, because the protocol has no
-source-deletion notification. Recovery is a rendezvous-operator action:
-clear the conflicting envelope or replace it with a corrected payload. AMQ
-provides no command for it.
 
 ### Transfer record v3
 
 A v3 transfer is a sibling type in `internal/bridge/xferv3`; package `bridge`
-does not import it, and Core `amq` stays socket-free. Envelope v2,
-`apply-file`, the HTTPS spool, and the v2 transfer ledger stay.
+does not import it, and Core `amq` stays socket-free. Envelope v2 and `apply-file` use the v2 transfer ledger.
 
 The v3 record, id, signature, receipt, offer page, seed-to-X25519 derivation,
 and Noise IK handshake are the layouts in
@@ -278,7 +243,7 @@ bundle is the record, the signature, and the payload.
 
 Every bridge identifier uses one grammar: 1 to 63 bytes from `[a-z0-9._-]`,
 and the first byte is from `[a-z0-9_]`. It binds v2 envelope hosts, handles,
-aliases, and key generations, the courier and enqueue host settings, v3
+aliases, and key generations, the enqueue host settings, v3
 host, handle, and destination names, and the enqueue wrapper script. A local
 handle (the sender, and the agent part of an alias when the message is
 filed) must also be a valid AMQ handle, so an agent name with a dot is
@@ -290,9 +255,7 @@ info `amq-v3-x25519-static`. It is never stored. The Noise session is
 `github.com/flynn/noise` at the version pinned in `go.mod`.
 
 The v3 outbox is `bridge/tx/<peer>/<id>`. The sender removes a record only
-after it verifies the receiver's signed `STORED` receipt for that id. The v2
-ledger stays beside the v3 ledger. An operator drains every v2 outbox before a
-host offers v3 records; nothing enforces this.
+after it verifies the receiver's signed `STORED` receipt for that id.
 
 v3 ledger states `intent` and `published` live in
 `bridge/ledger/v3/<id[:2]>/<id>` as checksummed `O_APPEND` records. Filing
@@ -300,19 +263,16 @@ stages under `bridge/rx/<peer>/<id>`, writes `intent`, renames into
 `inbox/new/<id>.md`, then writes `published`. A pre-admission `NO <reason>`
 writes no record. A torn tail is truncated when the staged copy is still
 present; if it is gone the next fact is `published`. Directory and file
-sync use `fsync` on Linux and `F_FULLFSYNC` on Darwin and fail closed. The v2
-ledger is read-only beside this one.
+sync use `fsync` on Linux and `F_FULLFSYNC` on Darwin and fail closed.
 
 ## Consequences
 
-- Courier code implements this envelope and peer exchange over an
-  operator-provided pipe; HTTPS poll/push remains optional. It does not add
-  listeners to `amq`.
+- The companion implements `apply-file` and the signed v3 exchange over an
+  operator-provided pipe. It does not add listeners to `amq`.
 - `amq-bridge apply-file` is the manual/recovery path: it uses the same
   envelope and local apply rules without a public locker, but it is not the
   live peer-exchange class.
 - The operator owns the pipe between the two peers, and destination apply
-  remains the commit. Operators may provision a public HTTPS rendezvous, but
-  AMQ does not ship a hosted relay as Core.
+  remains the commit.
 - Each peer is a normal AMQ install. Pin `AM_ROOT` in operator config, never in
   prompt text. Durable state belongs under a path that survives client close.
