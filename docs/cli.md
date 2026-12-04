@@ -188,6 +188,8 @@ Options:
         Apply only when the recomputed preview matches this digest
   -default-session string
         Default session name
+  -fleet string
+        Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration
   -json
         Emit JSON output
   -launcher-preference string

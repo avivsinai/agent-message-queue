@@ -421,6 +421,47 @@ Roles exist only in `.amq/launch.json`; a public launch intent names no role.
 A role carries no meaning beyond its fields: messaging, routing, and receipts
 do not see it.
 
+### Saved fleets
+
+A fleet file is a declaration in the format of `.amq/launch.json`, kept
+anywhere: another project's `.amq/launch.json` or a shared file works as is.
+`amq setup --fleet <file>` writes it as the project's declaration. What the
+flag adds over copying the file is that setup checks and previews it before it
+writes anything.
+
+- Setup reads the file first, from the directory where the caller ran setup
+  and with the path as given, so the operating system resolves it as for any
+  other command: a relative path is not read from the project root, and
+  `link/..` leads to the parent of the link's target.
+- The file is the complete declaration: `agents` in the order of the file,
+  `layout`, `named`, `recover_exited_seats`, and `default_session`. Only an
+  explicit `--default-session` replaces a field. Nothing is merged with an
+  existing declaration; an existing seat with the same handle does not stay.
+  `--fleet` with `--agents` or `--layout` is a usage error, and an interactive
+  setup asks for neither the agents nor the session.
+- AMQ decodes and validates the file as the project's declaration. A seat that
+  names a role resolves in the project, from its `.amq/roles/` first, then
+  from `~/.amq/roles/`, never beside the fleet file. The resolved seats pass
+  the adapter checks of a committed declaration, and a role seat is written
+  back as a role seat. Setup copies no role file, so a seat whose role is
+  found only in `~/.amq/roles/` resolves only for a user who has that file;
+  the preview gives the scope of each role.
+- The queue root and the local launcher preference follow the usual setup
+  rules. A first non-interactive setup takes the agents and the session from
+  the file and still needs `--launcher-preference`.
+- The preview shows the proposed declaration: each seat with its command, or
+  its role and role file, and `named` and `recover_exited_seats`. The digest
+  that binds `--apply` covers the proposal, not the file's bytes: an edit of
+  the file that changes the proposed declaration makes `--apply` refuse, and
+  an edit of its formatting only does not.
+- The file is read as setup reads the project's declaration: a regular file
+  of at most 1 MiB, and a symbolic link as the last path component is
+  refused. A file that cannot be read, or that fails the decode or the checks
+  of a declaration, is refused before any write; the reason names the fleet
+  file as the path was given.
+- The fleet path gives no launch trust and is not part of the plan or the
+  trust digest.
+
 ### Launchers
 
 The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,

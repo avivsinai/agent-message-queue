@@ -153,7 +153,8 @@ amq session resume feature-x
 ```
 
 `setup --preview` performs zero writes. On a fresh non-interactive setup,
-`--agents`, `--default-session`, and `--launcher-preference` are required.
+`--launcher-preference` is required, and so are `--agents` and
+`--default-session` unless `--fleet <file>` supplies both.
 `--apply` recomputes the preview and exits `6` without writes unless the
 approved `sha256:<hex>` digest matches. It is mutually exclusive with `-y`;
 `--preview` is also mutually exclusive with `-y`.
@@ -198,7 +199,10 @@ a `"schema": 1` file in `.amq/roles/<name>.json`, else `~/.amq/roles/<name>.json
 that holds the seat's `command`, `adapter`, `env`, `resume_policy`,
 `initial_input`, and `wrapper`. A role seat holds only `handle`, `role`, `cwd`,
 and `named`; it resolves before the trust digest, so an edited role changes the
-plan like an edited seat. `amq setup` lists the roles it finds. The
+plan like an edited seat. `amq setup` lists the roles it finds.
+`amq setup --fleet <file>` checks and previews a fleet file, any
+`.amq/launch.json`-format declaration, then writes it as the project's complete
+declaration; its roles resolve in the project. The
 first semantic plan, and each plan change, needs trust confirmation stored
 outside the worktree; ordinary `amq launch` confirmation requires a terminal,
 so non-interactive or `--json` reconcile calls exit `6` until that digest is

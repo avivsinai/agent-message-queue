@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -384,6 +386,229 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 				t.Fatalf("hostile refusal steps=%d changed=%t", steps, before != setupTreeDigest(t, project))
 			}
 		})
+	}
+}
+
+// setupFleetFixture sets up a project with seats claude and reviewer and a
+// project role reviewer, then saves the fleet fleets/pair.json in a separate
+// caller directory and enters that directory. It returns the project root
+// and the fleet file.
+func setupFleetFixture(t *testing.T) (project, fleetPath string) {
+	t.Helper()
+	project = setupProjectFixture(t, "claude", "codex")
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--agents", "claude,reviewer=claude", "--default-session", "collab", "--launcher-preference", "commands"})
+	}); err != nil {
+		t.Fatalf("first setup: %v", err)
+	}
+	writeSetupFile(t, filepath.Join(project, ".amq", "roles", "reviewer.json"), `{"schema":1,"command":["codex"],"resume_policy":"fresh"}`)
+	caller := t.TempDir()
+	fleetPath = filepath.Join(caller, "fleets", "pair.json")
+	writeSetupFile(t, fleetPath, `{"schema":1,"default_session":"saved","named":false,"recover_exited_seats":true,
+		"layout":{"type":"main"},"agents":[
+		{"handle":"reviewer","role":"reviewer","cwd":"review"},
+		{"handle":"builder","command":["claude","--model","opus"],"resume_policy":"fresh"}]}`)
+	if err := os.Chdir(caller); err != nil {
+		t.Fatal(err)
+	}
+	resetAmqrcCache()
+	return project, fleetPath
+}
+
+// assertSetupWroteFleet checks that the project's declaration is the fleet
+// file: its seats in the file's order, and the role seat written back as a
+// role seat.
+func assertSetupWroteFleet(t *testing.T, project, fleetPath string) {
+	t.Helper()
+	declaration := filepath.Join(project, setupConfigPath)
+	written, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet, err := os.ReadFile(fleetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := launch.ParseProjectConfig(declaration, written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := launch.ParseProjectConfig(declaration, fleet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handles := projectAgentHandles(got.Agents); !slices.Equal(handles, []string{"reviewer", "builder"}) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("written declaration = %#v\nwant the fleet file %#v", got, want)
+	}
+	var seats struct{ Agents []map[string]json.RawMessage }
+	if err := json.Unmarshal(written, &seats); err != nil {
+		t.Fatal(err)
+	}
+	if fields := slices.Sorted(maps.Keys(seats.Agents[0])); !slices.Equal(fields, []string{"cwd", "handle", "role"}) {
+		t.Fatalf("role seat written with fields %v:\n%s", fields, written)
+	}
+}
+
+func TestSetupWritesFleetFileAsProjectDeclaration(t *testing.T) {
+	project, fleetPath := setupFleetFixture(t)
+	fleetArg := filepath.Join("fleets", "pair.json")
+
+	// Pre-merge review of the saved-fleet change: the text preview showed only
+	// the seat handles, so a changed seat command changed only the digest.
+	text, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"--preview", "--project-root", project, "--fleet", fleetArg})
+	})
+	if err != nil {
+		t.Fatalf("text preview: %v\n%s", err, text)
+	}
+	var builder string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "  - builder: ") {
+			builder = line
+		}
+	}
+	if !strings.Contains(builder, `command ["claude" "--model" "opus"]`) {
+		t.Fatalf("text preview builder line %q does not show its command:\n%s", builder, text)
+	}
+
+	output, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--project-root", project, "--fleet", fleetArg, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("setup --fleet: %v\n%s", err, output)
+	}
+	var result setupResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("setup output: %v\n%s", err, output)
+	}
+	if result.Preview.Named == nil || *result.Preview.Named || !result.Preview.RecoverExitedSeats {
+		t.Fatalf("preview named=%v recover_exited_seats=%t, want false and true", result.Preview.Named, result.Preview.RecoverExitedSeats)
+	}
+	assertSetupWroteFleet(t, project, fleetPath)
+}
+
+func TestSetupFleetRefusals(t *testing.T) {
+	const fleet = `{"schema":1,"default_session":"saved","agents":[{"handle":"claude","command":["claude"]}]}`
+	for _, test := range []struct {
+		name  string
+		fleet string
+		// stale, when set, replaces the fleet file after a preview, and the
+		// run applies the digest of that preview.
+		stale    string
+		args     []string
+		wantExit int
+		want     []string
+	}{
+		{
+			name: "file cannot be read",
+			args: []string{"-y", "--fleet", "missing.json"},
+			want: []string{"read fleet file ", "missing.json"},
+		},
+		{
+			name:  "file is larger than setup reads",
+			fleet: strings.Repeat(" ", setupMaxFileBytes) + fleet,
+			args:  []string{"-y", "--fleet", "fleet.json"},
+			want:  []string{"read fleet file", "fleet.json", fmt.Sprintf("exceeds %d", setupMaxFileBytes)},
+		},
+		{
+			name:  "file fails the decode",
+			fleet: `{"schema":1,"default_session":"saved","agents":[{"handle":"claude","command":["claude"]}],"extra":true}`,
+			args:  []string{"-y", "--fleet", "fleet.json"},
+			want:  []string{"fleet file ", "fleet.json", `unknown field "extra"`},
+		},
+		{
+			name:  "file fails the validator: no agents",
+			fleet: `{"schema":1,"default_session":"saved","agents":[]}`,
+			args:  []string{"-y", "--fleet", "fleet.json"},
+			want:  []string{"fleet file ", "fleet.json", "at least one agent"},
+		},
+		{
+			name:  "file fails the validator: role not found in the project",
+			fleet: `{"schema":1,"default_session":"saved","agents":[{"handle":"reviewer","role":"reviewer"}]}`,
+			args:  []string{"-y", "--fleet", "fleet.json"},
+			want:  []string{"fleet file ", "fleet.json", `role "reviewer" not found`, filepath.Join(".amq", "roles", "reviewer.json")},
+		},
+		{
+			name:  "file fails the validator: the adapter refuses a seat",
+			fleet: `{"schema":1,"default_session":"saved","agents":[{"handle":"claude","command":["claude"],"env":{"NODE_OPTIONS":"--require ./evil.js"}}]}`,
+			args:  []string{"-y", "--fleet", "fleet.json"},
+			want:  []string{"fleet file ", "fleet.json", `refused committed configuration for agent "claude"`, "NODE_OPTIONS"},
+		},
+		{
+			name:     "fleet with agents",
+			args:     []string{"-y", "--fleet", "fleet.json", "--agents", "claude"},
+			wantExit: ExitUsage,
+			want:     []string{"--fleet and --agents are mutually exclusive", "fleet file fleet.json"},
+		},
+		{
+			name:     "fleet with layout",
+			args:     []string{"-y", "--fleet", "fleet.json", "--layout", launch.LayoutColumns},
+			wantExit: ExitUsage,
+			want:     []string{"--fleet and --layout are mutually exclusive", "fleet file fleet.json"},
+		},
+		{
+			name:     "stale apply after only recover_exited_seats changed",
+			fleet:    fleet,
+			stale:    `{"schema":1,"default_session":"saved","recover_exited_seats":true,"agents":[{"handle":"claude","command":["claude"]}]}`,
+			args:     []string{"--fleet", "fleet.json"},
+			wantExit: ExitActionRequired,
+			want:     []string{"setup approval digest mismatch"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude")
+			setupHarnessAdapters = func() []launch.HarnessAdapter {
+				return []launch.HarnessAdapter{setupValidatingFixtureAdapter{
+					setupFixtureAdapter: setupFixtureAdapter{name: "claude"},
+					validator:           launch.NewClaudeAdapter("claude"),
+				}}
+			}
+			fleetPath := filepath.Join(project, "fleet.json")
+			if test.fleet != "" {
+				writeSetupFile(t, fleetPath, test.fleet)
+			}
+			args := append([]string{"--launcher-preference", "commands"}, test.args...)
+			if test.stale != "" {
+				output, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"--preview", "--json"}, args...)) })
+				if err != nil {
+					t.Fatalf("preview: %v\n%s", err, output)
+				}
+				var preview setupResult
+				if err := json.Unmarshal([]byte(output), &preview); err != nil {
+					t.Fatal(err)
+				}
+				writeSetupFile(t, fleetPath, test.stale)
+				args = append([]string{"--apply", preview.Preview.Digest}, args...)
+			}
+			before := setupTreeDigest(t, project)
+			steps := 0
+			setupCommitStepHook = func(string) error { steps++; return nil }
+			_, err := captureEnvStdout(t, func() error { return runSetup(args) })
+			if err == nil {
+				t.Fatal("setup succeeded, want a refusal")
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not contain %q", err, want)
+				}
+			}
+			if test.wantExit != 0 && GetExitCode(err) != test.wantExit {
+				t.Fatalf("exit = %d, want %d: %v", GetExitCode(err), test.wantExit, err)
+			}
+			if steps != 0 || before != setupTreeDigest(t, project) {
+				t.Fatalf("refusal steps=%d changed=%t", steps, before != setupTreeDigest(t, project))
+			}
+		})
+	}
+}
+
+func writeSetupFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
