@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -754,4 +755,47 @@ func validateSetupMailbox(base, agent string) error {
 	}
 	defer func() { _ = root.Close() }()
 	return fsq.ValidateExistingMailboxLayout(root, agent)
+}
+
+// Regression (agent-message-queue-25vy): a 1,048,560-byte input produced a
+// 1,048,802-byte declaration that the reader then refused.
+func TestSetupRefusesADeclarationLargerThanItReadsBeforeTheWrite(t *testing.T) {
+	project := setupProjectFixture(t, "claude")
+	// Inline .amq/launch.json below the read bound whose marshalled form
+	// (every env entry on its own indented line) exceeds it.
+	const entries = 131
+	const valueLen = 7_990
+	seatPath := filepath.Join(project, ".amq", "launch.json")
+	body := []byte(`{"schema":1,"agents":[{"handle":"claude","command":["claude"],"env":{`)
+	for i := range entries {
+		if i > 0 {
+			body = append(body, ',')
+		}
+		body = append(body, []byte(fmt.Sprintf(`"K%03d":"%s"`, i, strings.Repeat("x", valueLen)))...)
+	}
+	body = append(body, []byte(`}}],"default_session":"collab"}`)...)
+	if len(body) >= setupMaxFileBytes {
+		t.Fatalf("fixture inline launch.json exceeds the read bound: %d bytes", len(body))
+	}
+	if err := os.MkdirAll(filepath.Dir(seatPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seatPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runSetup([]string{"-y", "--default-session", "updated"})
+	if err == nil {
+		t.Fatal("setup accepted a declaration whose marshalled form exceeds the read bound")
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("over the %d bytes that setup reads", setupMaxFileBytes)) {
+		t.Fatalf("err = %v, want proposed-path message with the bound %d", err, setupMaxFileBytes)
+	}
+	raw, readErr := os.ReadFile(seatPath)
+	if readErr != nil {
+		t.Fatalf("read launch.json: %v", readErr)
+	}
+	if !bytes.Equal(raw, body) {
+		t.Fatal("launch.json changed")
+	}
 }
