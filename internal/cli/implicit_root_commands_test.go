@@ -70,53 +70,6 @@ func TestStandaloneImplicitRootCommandsRejectBrokenProjectAmqrcBeforeSideEffects
 		}
 	})
 
-	t.Run("kanban bridge before root mutation or connection", func(t *testing.T) {
-		projectDir := enterBrokenRootProject(t)
-
-		err := runKanbanBridge([]string{"--me", "codex"})
-
-		requireBrokenAmqrcError(t, err)
-		if _, statErr := os.Stat(filepath.Join(projectDir, defaultCoopRoot)); !os.IsNotExist(statErr) {
-			t.Fatalf("kanban bridge created implicit fallback root: %v", statErr)
-		}
-	})
-
-	t.Run("symphony init before workflow rewrite", func(t *testing.T) {
-		projectDir := enterBrokenRootProject(t)
-		workflowPath := filepath.Join(projectDir, "WORKFLOW.md")
-		const before = "# keep this workflow unchanged\n"
-		if err := os.WriteFile(workflowPath, []byte(before), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		err := runSymphonyInit([]string{"--workflow", workflowPath, "--me", "codex"})
-
-		requireBrokenAmqrcError(t, err)
-		after, readErr := os.ReadFile(workflowPath)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if string(after) != before {
-			t.Fatalf("workflow changed before config refusal:\n%s", after)
-		}
-	})
-
-	t.Run("symphony emit before delivery", func(t *testing.T) {
-		projectDir := enterBrokenRootProject(t)
-		fallbackRoot := filepath.Join(projectDir, defaultCoopRoot)
-		configureSendTestRoot(t, fallbackRoot, "codex")
-
-		err := runSymphonyEmit([]string{
-			"--event", "after_create",
-			"--me", "codex",
-			"--workspace", projectDir,
-		})
-
-		requireBrokenAmqrcError(t, err)
-		if got := inboxCount(t, fallbackRoot, "codex"); got != 0 {
-			t.Fatalf("implicit fallback received %d symphony messages, want 0", got)
-		}
-	})
 }
 
 // Observed in the field 2026-10-25: init --root .agent-mail in a scratch

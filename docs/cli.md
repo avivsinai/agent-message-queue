@@ -30,7 +30,6 @@ options not repeated here.
 - [amq env](#amq-env)
 - [amq coop](#amq-coop)
 - [amq swarm](#amq-swarm)
-- [amq integration](#amq-integration)
 - [amq receipts](#amq-receipts)
 - [amq session](#amq-session)
 - [amq peer](#amq-peer)
@@ -74,8 +73,6 @@ options not repeated here.
 - [amq swarm fail](#amq-swarm-fail)
 - [amq swarm block](#amq-swarm-block)
 - [amq swarm bridge](#amq-swarm-bridge)
-- [amq integration symphony](#amq-integration-symphony)
-- [amq integration kanban](#amq-integration-kanban)
 - [amq receipts list](#amq-receipts-list)
 - [amq receipts wait](#amq-receipts-wait)
 - [amq session create](#amq-session-create)
@@ -84,9 +81,6 @@ options not repeated here.
 - [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
-- [amq integration symphony init](#amq-integration-symphony-init)
-- [amq integration symphony emit](#amq-integration-symphony-emit)
-- [amq integration kanban bridge](#amq-integration-kanban-bridge)
 
 ## amq
 
@@ -119,7 +113,6 @@ Commands:
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
-  integration  Optional interoperability adapters
   receipts     Message delivery receipts
   session      Create, list, and resume named AMQ sessions
   peer         Pair a peer host through amq-bridge
@@ -1086,22 +1079,6 @@ Examples:
 Use "amq swarm <subcommand> --help" for details.
 ```
 
-## amq integration
-
-```text
-$ amq integration --help
-amq integration - Optional interoperability adapters
-
-Subcommands:
-  symphony  Lightweight Symphony hook adapter
-  kanban    Experimental Cline Kanban bridge
-
-AMQ's core transport is still the message. These adapters convert
-external lifecycle or task events into ordinary AMQ messages.
-
-Use "amq integration <subcommand> --help" for details.
-```
-
 ## amq receipts
 
 ```text
@@ -1224,7 +1201,6 @@ With --ops, also checks runtime health:
   - Presence freshness
   - Git worktree mailbox divergence
   - Wake lock health
-  - Integration hints (Kanban, Symphony)
 
 With --migrate-home, move <legacy>/launch to ~/.amq/state/launch in one
 rename, so launches keep their trust. It refuses (exit 6) and changes
@@ -2405,44 +2381,6 @@ Options:
         Team name (required)
 ```
 
-## amq integration symphony
-
-```text
-$ amq integration symphony --help
-amq integration symphony - Lightweight Symphony hook adapter
-
-Subcommands:
-  init  Patch WORKFLOW.md hooks with AMQ-managed fragment
-  emit  Emit an AMQ message for a symphony lifecycle event
-
-Examples:
-  amq integration symphony init --me codex
-  amq integration symphony init --me codex --check
-  amq integration symphony emit --event after_create --me codex
-
-Use "amq integration symphony <subcommand> --help" for details.
-```
-
-## amq integration kanban
-
-```text
-$ amq integration kanban --help
-amq integration kanban - Experimental Cline Kanban bridge
-
-Subcommands:
-  bridge  Run websocket bridge (Kanban runtime -> AMQ messages)
-
-Warning:
-  Experimental adapter. Depends on a preview WebSocket surface that may change.
-
-Examples:
-  amq integration kanban bridge --me codex
-  amq integration kanban bridge --me codex --url ws://127.0.0.1:3484/api/runtime/ws
-  amq integration kanban bridge --me codex --workspace-id my-workspace
-
-Use "amq integration kanban <subcommand> --help" for details.
-```
-
 ## amq receipts list
 
 ```text
@@ -2674,100 +2612,4 @@ Options:
         Emit JSON output
   -root string
         Source AMQ root (default: resolved like other commands)
-```
-
-## amq integration symphony init
-
-```text
-$ amq integration symphony init --help
-amq integration symphony init is deprecated and will be removed; there is no replacement
-Usage:
-  amq integration symphony init [--workflow <path>] --me <agent> [options]
-
-
-Patches WORKFLOW.md hooks section with AMQ-managed hook fragments.
-Use this as a small optional adapter, not a workflow control plane.
-
-The managed fragment is marked with comments:
-  # BEGIN AMQ MANAGED
-  amq integration symphony emit --event <event> --me <agent> || true
-  # END AMQ MANAGED
-
-Existing user hook content is preserved.
-Running init twice is idempotent (no duplication).
-
-Options:
-  -check
-        Inspect without writing
-  -force
-        Rewrite even if fragment exists
-  -json
-        Emit JSON output
-  -me string
-        Agent handle (or AM_ME)
-  -root string
-        Root directory for the queue (pinned in hooks) (default ".agent-mail")
-  -workflow string
-        Path to WORKFLOW.md (default "WORKFLOW.md")
-```
-
-## amq integration symphony emit
-
-```text
-$ amq integration symphony emit --help
-amq integration symphony emit is deprecated and will be removed; there is no replacement
-Usage:
-  amq integration symphony emit --event <event> --me <agent> [options]
-
-
-Emits an AMQ message for a symphony lifecycle event.
-Designed to be called from WORKFLOW.md hook scripts.
-
-Events: after_create, before_run, after_run, before_remove
-
-Options:
-  -event string
-        Lifecycle event: after_create, before_run, after_run, before_remove (required)
-  -identifier string
-        Workspace key (default: basename of workspace)
-  -json
-        Emit JSON output
-  -me string
-        Agent handle (or AM_ME)
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -workspace string
-        Workspace path (default: current directory)
-```
-
-## amq integration kanban bridge
-
-```text
-$ amq integration kanban bridge --help
-amq integration kanban bridge is deprecated and will be removed; there is no replacement
-Usage:
-  amq integration kanban bridge --me <agent> [options]
-
-
-Runs a long-lived websocket bridge from the Kanban runtime state stream
-to AMQ integration messages.
-
-Experimental: depends on a preview WebSocket surface and may need updates
-if the upstream runtime changes.
-
-The bridge emits lifecycle/handoff notifications for task session changes.
-
-Options:
-  -json
-        Emit JSON startup info
-  -me string
-        Agent handle (or AM_ME)
-  -reconnect duration
-        Reconnect delay after websocket disconnect (default 3s)
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -url string
-        Kanban runtime websocket URL (default "ws://127.0.0.1:3484/api/runtime/ws")
-  -workspace-id string
-        Workspace ID (appended as ?workspaceId=<id> query param)
 ```

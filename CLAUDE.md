@@ -76,7 +76,7 @@ CLI & routing           internal/{cli,route,sessionguard,agentidentity,agyidenti
 wake & terminal         internal/{harness,dialogguard,desktopnotice,notificationattempt,wakecmd,wakelock,terminalrelay,hookfile,selfupgrade,update,semver}
 launch & supervision    internal/{launch,codexlaunch,keepalive,loginservice}
 fleet board & usage     internal/{board,dirwatch,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
-companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm,integration}
+companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm}
 layering & test         internal/{archtest,testenv}
 ```
 
@@ -169,7 +169,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
-| Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages), `integration symphony\|kanban` |
+| Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages) |
 
 - Exit codes: `0` success, `1` general error, `2` usage, `3` not found, `4`
   timeout, `5` context mismatch, `6` action required (`--json` preserves exit

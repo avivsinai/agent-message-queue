@@ -142,38 +142,6 @@ func init() {
 			},
 		},
 		{
-			Name:        "integration",
-			Summary:     "Optional interoperability adapters",
-			Description: "Connect AMQ to external orchestrators through lightweight adapters",
-			LongDescription: []string{
-				"AMQ transports messages; adapters convert external lifecycle or task events into AMQ messages.",
-				"Symphony is a lightweight hook adapter. Kanban is experimental.",
-			},
-			Examples: []string{
-				"amq integration symphony init --me claude",
-				"amq integration symphony emit --event after_run --me claude",
-				"amq integration kanban bridge --me claude",
-			},
-			Handler: runIntegration,
-			Children: []CommandInfo{
-				{
-					Name:    "symphony",
-					Summary: "Lightweight Symphony hook adapter",
-					Children: []CommandInfo{
-						{Name: "init", Summary: "Install AMQ hooks into WORKFLOW.md"},
-						{Name: "emit", Summary: "Emit a lifecycle event as an AMQ message"},
-					},
-				},
-				{
-					Name:    "kanban",
-					Summary: "Experimental Cline Kanban bridge",
-					Children: []CommandInfo{
-						{Name: "bridge", Summary: "Run experimental bridge (Kanban events -> AMQ messages)"},
-					},
-				},
-			},
-		},
-		{
 			Name:        "receipts",
 			Summary:     "Message delivery receipts",
 			Description: "Query and wait for message lifecycle receipts",

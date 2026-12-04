@@ -53,6 +53,11 @@ func Run(args []string, version string) error {
 	if args[0] == "completion" {
 		return runCompletion(args[1:])
 	}
+	// Removed commands (bead agent-message-queue-32u3.3) refuse before
+	// registry dispatch: they stay out of help output entirely.
+	if args[0] == "integration" {
+		return runIntegration(args[1:])
+	}
 
 	cmd := findCommand(args[0])
 	if cmd == nil {

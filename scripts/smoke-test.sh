@@ -308,36 +308,6 @@ if [[ "$receipts_wait_rc" -ne 4 ]]; then
 fi
 echo "receipts: receipts wait on an unknown id times out with exit code 4"
 
-# --- Integration: symphony emit self-delivers a message the recipient can drain ---
-INTEGRATION_DIR="$(mktemp -d)"
-integration_cleanup() {
-  rm -rf "$INTEGRATION_DIR"
-}
-trap 'cleanup; amqrc_cleanup; exec_cleanup; iso_cleanup; dlq_cleanup; receipts_cleanup; integration_cleanup' EXIT
-
-INTEGRATION_ROOT="$INTEGRATION_DIR/agent-mail"
-"$BIN" init --root "$INTEGRATION_ROOT" --agents codex
-
-# Symphony's adapter contract (docs/adapter-contract.md) self-delivers
-# (from=to=me) on thread "task/<workspace-key>" with kind=status and labels
-# "orchestrator"/"orchestrator:<name>".
-symphony_emit_json="$("$BIN" integration symphony emit --root "$INTEGRATION_ROOT" --event after_run --me codex \
-  --workspace "$INTEGRATION_DIR/myworkspace" --identifier smoke-ws --json)"
-printf '%s' "$symphony_emit_json" | grep -q '"thread": "task/smoke-ws"'
-
-symphony_drain_json="$("$BIN" drain --root "$INTEGRATION_ROOT" --me codex --include-body --json)"
-printf '%s' "$symphony_drain_json" | grep -q '"kind": "status"'
-printf '%s' "$symphony_drain_json" | grep -q '"orchestrator:symphony"'
-printf '%s' "$symphony_drain_json" | grep -q '"name": "symphony"'
-echo "integration: symphony emit delivers a self-addressed message the recipient can drain"
-
-# kanban only exposes a long-lived websocket "bridge" subcommand (Cline
-# runtime), so it cannot run offline in a smoke test; verify its --help
-# contract instead of invoking it.
-kanban_help_out="$("$BIN" integration kanban --help 2>&1)"
-printf '%s' "$kanban_help_out" | grep -q "bridge  Run websocket bridge"
-echo "integration: kanban needs a live websocket workspace, skipping invocation (offline smoke test)"
-
 bash scripts/test_install_checksum.sh
 bash scripts/test_version_embed.sh
 bash scripts/amq-bot-envelope-hop-probe_test.sh
