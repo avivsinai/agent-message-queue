@@ -220,7 +220,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .inbox-mail > .request-note { margin: -.5rem 0 .75rem; }
 .mail-row { padding-block: 1rem; }
 .mail-row .item-meta { margin-top: .25rem; }
-/* Cost: two real tables and the limits list on the list surface. Numbers are
+/* Cost: three real tables and the limits list on the list surface. Numbers are
    right-aligned tabular figures; a share carries a thin bar in the neutral
    control tone, a measurement and never accent. */
 .cost-summary { margin-top: .5rem; }
