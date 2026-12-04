@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -30,16 +29,8 @@ func TestRemovedBridgeCommandsRefuseWithReplacement(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			oldStderr, oldStdout, oldStdin := os.Stderr, os.Stdout, os.Stdin
+			oldStdin := os.Stdin
 			rIn, wIn, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			rErr, wErr, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			rOut, wOut, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -47,27 +38,18 @@ func TestRemovedBridgeCommandsRefuseWithReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = wIn.Close()
-			os.Stdin, os.Stderr, os.Stdout = rIn, wErr, wOut
-			err = runBridge(tc.args)
-			_ = wErr.Close()
-			_ = wOut.Close()
-			os.Stdin, os.Stderr, os.Stdout = oldStdin, oldStderr, oldStdout
+			os.Stdin = rIn
+			stdout, stderr := captureTestOutput(t, func() {
+				err = runBridge(tc.args)
+			})
+			os.Stdin = oldStdin
 			_ = rIn.Close()
-			var stderr, stdout bytes.Buffer
-			if _, err := stderr.ReadFrom(rErr); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := stdout.ReadFrom(rOut); err != nil {
-				t.Fatal(err)
-			}
-			_ = rErr.Close()
-			_ = rOut.Close()
 			var exit exitError
 			if !errors.As(err, &exit) || exit.code != 2 {
 				t.Fatalf("error=%v, want exit 2", err)
 			}
-			if stderr.String() != tc.want || stdout.Len() != 0 {
-				t.Fatalf("stderr=%q want=%q stdout=%q", stderr.String(), tc.want, stdout.String())
+			if stderr != tc.want || stdout != "" {
+				t.Fatalf("stderr=%q want=%q stdout=%q", stderr, tc.want, stdout)
 			}
 			if tc.name == "unpinned_enqueue" {
 				if _, err := os.Stat(filepath.Join(root, "bridge", "outbox")); !os.IsNotExist(err) {

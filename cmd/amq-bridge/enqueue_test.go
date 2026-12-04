@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,23 +185,13 @@ func TestRunEnqueueWritesTxForPinnedPeer(t *testing.T) {
 		_, _ = w.Write(message)
 		_ = w.Close()
 	}()
-	oldStdout := os.Stdout
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = pw
-	t.Cleanup(func() { os.Stdout = oldStdout })
-	if err := runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"}); err != nil {
-		t.Fatalf("runEnqueue: %v", err)
-	}
-	_ = pw.Close()
-	out, err := io.ReadAll(pr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("pinned enqueue wrote stdout %q", strings.TrimSpace(string(out)))
+	out, _ := captureTestOutput(t, func() {
+		if err := runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"}); err != nil {
+			t.Fatalf("runEnqueue: %v", err)
+		}
+	})
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("pinned enqueue wrote stdout %q", strings.TrimSpace(out))
 	}
 	if _, err := os.Lstat(filepath.Join(root, "bridge", "outbox", "codex", "new", "pinned-enqueue.md")); !os.IsNotExist(err) {
 		t.Fatalf("unintended legacy outbox exists: %v", err)
