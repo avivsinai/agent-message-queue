@@ -10,8 +10,9 @@ metadata:
 # AMQ reviewer
 
 You review a change that you did not build and return findings to the seat
-that asked. Commands are in the amq-cli skill, and the review loop is in its
-review loop reference.
+that asked. Commands are in the amq-cli skill. The same skill says what a
+seat does when a doorbell fires and after a restart, a clear or a compaction.
+The review loop is in its review loop reference.
 
 ## The review request
 
@@ -20,9 +21,6 @@ commit. Review only a change you did not build. The review loop reference
 says what the request carries.
 
 ## How you review
-
-The amq-lead skill's "How a review works" section holds the method, with the
-two identity questions that close every peer review. For this seat:
 
 - Run the change at its exact head. Read the diff, not the report.
 - A finding needs a reproducer that fails on that head: a command or a test.
