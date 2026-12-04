@@ -285,7 +285,7 @@ type pageStrip struct {
 	Actions               []Action
 	HasDetail             bool
 	ReasonField, Priority string
-	// Flow card facts. Anchor is where a Needs you tile links in the Inbox.
+	// Flow card facts. Anchor is the Inbox row the Flow attention line links to.
 	Stage, StageID, StageAge, PR, CI, CIText, NamesBead, Anchor string
 	// Facts is the card's facts line, one entry per forge member : "PR #1664 ● CI green".
 	Facts []string

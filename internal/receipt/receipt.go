@@ -111,7 +111,7 @@ func EmitOwed(root *fsq.DeliveryRoot, r Receipt) error {
 	if err != nil {
 		return errors.Join(writeErr, fmt.Errorf("park %s receipt for %s: %w", r.Stage, r.MsgID, err))
 	}
-	return fmt.Errorf("%w (parked; the next drain or read writes it)", writeErr)
+	return fmt.Errorf("%w (parked; the next drain, read, or monitor writes it)", writeErr)
 }
 
 // RepairPending writes every receipt parked for consumer and then removes its

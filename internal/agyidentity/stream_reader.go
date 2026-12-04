@@ -81,8 +81,3 @@ func (stream Stream) Wait(ctx context.Context) (Event, error) {
 		return Event{}, ctx.Err()
 	}
 }
-
-// ReadEvents returns the single decoder's event feed for continued parsing.
-func ReadEvents(ctx context.Context, input io.Reader, observe func(Event)) <-chan struct{} {
-	return Read(ctx, input, true, observe).Done
-}

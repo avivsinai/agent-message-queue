@@ -3,14 +3,9 @@
 package agyidentity
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-
-	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 var streamArgs = []string{"--input-format", "stream-json", "--output-format", "stream-json", "-p="}
@@ -46,28 +41,4 @@ func RawInit(raw []byte) (Event, error) {
 		return Event{}, fmt.Errorf("agy init evidence must be one NDJSON init line with a conversation id")
 	}
 	return event, nil
-}
-
-// WaitInit consumes one stream until agy names its conversation. This is the
-// sole launch-side wait deadline and parser entry point; callers own stop.
-func WaitInit(ctx context.Context, input io.Reader) (Event, error) {
-	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 0, 64*1024), format.MaxMessageSize+1024)
-	for scanner.Scan() {
-		event, err := Decode(scanner.Bytes())
-		if err != nil || event.Event != "init" {
-			continue
-		}
-		if event.ConversationID == "" {
-			return Event{}, fmt.Errorf("agy init named no conversation")
-		}
-		return event, nil
-	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return Event{}, err
-	}
-	if ctx.Err() != nil {
-		return Event{}, ctx.Err()
-	}
-	return Event{}, fmt.Errorf("agy exited before its init event")
 }
