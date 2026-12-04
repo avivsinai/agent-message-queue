@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.219.0](https://github.com/avivsinai/agent-message-queue/compare/v0.218.0...v0.219.0) (2026-12-04)
+
+
+### Features
+
+* **setup:** copy a saved fleet into a project with --fleet ([#1903](https://github.com/avivsinai/agent-message-queue/issues/1903)) ([5d8885f](https://github.com/avivsinai/agent-message-queue/commit/5d8885f80cb6149a05b8cdcdc21ce543abee35c0))
+
 ## [0.218.0](https://github.com/avivsinai/agent-message-queue/compare/v0.217.0...v0.218.0) (2026-12-04)
 
 
