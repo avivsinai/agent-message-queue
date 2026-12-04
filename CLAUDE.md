@@ -60,6 +60,13 @@ scripts/worktree.sh remove <name>            # remove only when git reports no m
 make check-skills   # validate canonical and symlinked skill content
 ```
 
+The agent that added a worktree removes it with `scripts/worktree.sh remove
+<name>` after its work is merged, declined, or closed. Before the removal it
+stops the processes that it started for the task and deletes the task's scratch
+files outside the worktree. A worktree with active or held work stays. No agent
+removes a worktree because a tool reports its branch as merged; ask the agent
+that added it.
+
 Formatting and lint require the Go toolchain pinned in `go.mod` and the
 `golangci-lint` version pinned in the Makefile; other versions are refused.
 
