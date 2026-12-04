@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
@@ -63,17 +64,40 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 		return "", fs.ErrNotExist
 	}
 	t.Cleanup(func() { setupLookPath = execLookPathForSetup })
+	// A project role hides the user role of the same name in the setup role
+	// list (PR #1813 review).
+	home, err := amqhome.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(project, ".amq", "roles"), filepath.Join(home, "roles")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "reviewer.json"), []byte(`{"schema":1,"command":["claude"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	if _, err := captureEnvStdout(t, func() error {
+	firstOutput, err := captureEnvStdout(t, func() error {
 		return runSetup([]string{"-y", "--agents", "claude,codex,grok", "--default-session", "work", "--launcher-preference", "tmux", "--json"})
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("first setup: %v", err)
+	}
+	var first setupResult
+	if err := json.Unmarshal([]byte(firstOutput), &first); err != nil {
+		t.Fatalf("first setup output: %v\n%s", err, firstOutput)
+	}
+	if roles := first.Preview.Roles; len(roles) != 1 || roles[0].Name != "reviewer" || roles[0].Scope != launch.RoleScopeProject ||
+		!strings.HasSuffix(roles[0].Path, filepath.Join(".amq", "roles", "reviewer.json")) {
+		t.Fatalf("setup roles = %#v, want the project reviewer role only", roles)
 	}
 	projectRaw, err := os.ReadFile(filepath.Join(project, setupConfigPath))
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectConfig, err := launch.ParseProjectConfig(projectRaw)
+	projectConfig, err := launch.ParseProjectConfig(".amq/launch.json", projectRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +169,7 @@ func TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps(t *testing.T) {
 	if projectRaw, err = os.ReadFile(projectPath); err != nil {
 		t.Fatal(err)
 	}
-	if projectConfig, err = launch.ParseProjectConfig(projectRaw); err != nil {
+	if projectConfig, err = launch.ParseProjectConfig(".amq/launch.json", projectRaw); err != nil {
 		t.Fatal(err)
 	}
 	for i, agent := range projectConfig.Agents {
@@ -190,7 +214,7 @@ func TestSetupNamesAgentApartFromItsAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectConfig, err := launch.ParseProjectConfig(projectRaw)
+	projectConfig, err := launch.ParseProjectConfig(".amq/launch.json", projectRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +360,7 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := launch.ParseProjectConfig(raw)
+			cfg, err := launch.ParseProjectConfig(".amq/launch.json", raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -380,7 +404,7 @@ func TestSetupInteractiveRerunCanChangeRosterAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := launch.ParseProjectConfig(raw)
+	cfg, err := launch.ParseProjectConfig(".amq/launch.json", raw)
 	if err != nil {
 		t.Fatal(err)
 	}

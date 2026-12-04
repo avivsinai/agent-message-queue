@@ -8,6 +8,66 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.214.0](https://github.com/avivsinai/agent-message-queue/compare/v0.213.0...v0.214.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **remote:** refresh doctor when the DM subscription changes ([#1883](https://github.com/avivsinai/agent-message-queue/issues/1883)) ([9aa74e6](https://github.com/avivsinai/agent-message-queue/commit/9aa74e63cec41589168636fa5fe53215126965de))
+
+## [0.213.0](https://github.com/avivsinai/agent-message-queue/compare/v0.212.0...v0.213.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **launch:** report unattempted conversations on refusal ([#1879](https://github.com/avivsinai/agent-message-queue/issues/1879)) ([45dceb1](https://github.com/avivsinai/agent-message-queue/commit/45dceb16005f49a8cb859c7c19c7b610f0415f2f))
+
+## [0.212.0](https://github.com/avivsinai/agent-message-queue/compare/v0.211.0...v0.212.0) (2026-12-03)
+
+
+### Features
+
+* **launch:** recover a Rex layout after a server restart ([#1878](https://github.com/avivsinai/agent-message-queue/issues/1878)) ([9de67dc](https://github.com/avivsinai/agent-message-queue/commit/9de67dc91949b9e811b49252c692f348992c95ee))
+
+
+### Bug Fixes
+
+* **launch:** check every Rex seat ticket before a restarted layout is adopted ([#1880](https://github.com/avivsinai/agent-message-queue/issues/1880)) ([8d8918f](https://github.com/avivsinai/agent-message-queue/commit/8d8918fc063da5a9632b92c23e5f50aea8d3b555))
+
+## [0.211.0](https://github.com/avivsinai/agent-message-queue/compare/v0.210.0...v0.211.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **codex:** name AMQ hooks and identify untrusted dialog events ([#1876](https://github.com/avivsinai/agent-message-queue/issues/1876)) ([ccd507e](https://github.com/avivsinai/agent-message-queue/commit/ccd507e76bd5dff79366c9c8a80541fd3d260afd))
+
+## [0.210.0](https://github.com/avivsinai/agent-message-queue/compare/v0.209.0...v0.210.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** report recipient state for partial JSON delivery ([#1872](https://github.com/avivsinai/agent-message-queue/issues/1872)) ([8fd68a6](https://github.com/avivsinai/agent-message-queue/commit/8fd68a660ffd30234d608741ee1ad5e9b579bb90))
+* **coop:** point recovered seats to their owed requests ([#1873](https://github.com/avivsinai/agent-message-queue/issues/1873)) ([94563ef](https://github.com/avivsinai/agent-message-queue/commit/94563ef16d96e19d3f46633a2ce7bad3e91cf3a9))
+* **doctor:** report missing and outdated co-op hook commands ([#1874](https://github.com/avivsinai/agent-message-queue/issues/1874)) ([97412ae](https://github.com/avivsinai/agent-message-queue/commit/97412ae1cbd0ce783e5a46b04bcd0f16ca728dee))
+
+
+### Bug Fixes
+
+* **release:** retry the merged PR lookup when GitHub returns an empty list ([#1871](https://github.com/avivsinai/agent-message-queue/issues/1871)) ([7663fc9](https://github.com/avivsinai/agent-message-queue/commit/7663fc9b0ef5654b7b5601deb61b8596c28b1f34))
+
+## [0.209.0](https://github.com/avivsinai/agent-message-queue/compare/v0.208.0...v0.209.0) (2026-12-02)
+
+
+### Features
+
+* **launch:** name a reusable role for a seat in launch.json ([#1813](https://github.com/avivsinai/agent-message-queue/issues/1813)) ([8e3c6d7](https://github.com/avivsinai/agent-message-queue/commit/8e3c6d7c5d8930a7e42b3748f2c2080a8396236c))
+* **launch:** recover an exited Rex seat in its place ([#1864](https://github.com/avivsinai/agent-message-queue/issues/1864)) ([8777bad](https://github.com/avivsinai/agent-message-queue/commit/8777bad8c46c83073b1c80aeb4be8d6270cbb182))
+
+
+### Bug Fixes
+
+* **launch:** do not name the binding's panes when the Rex binding does not read ([#1867](https://github.com/avivsinai/agent-message-queue/issues/1867)) ([0a2c00e](https://github.com/avivsinai/agent-message-queue/commit/0a2c00ec913b3e01ba4277f48a488a4335321bdd))
+
 ## [0.208.0](https://github.com/avivsinai/agent-message-queue/compare/v0.207.0...v0.208.0) (2026-12-02)
 
 

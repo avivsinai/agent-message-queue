@@ -268,6 +268,7 @@ func InstalledCommands(path string, spec Spec) ([]string, error) {
 // matches every tool or source.
 type CommandHook struct {
 	Event, Matcher, Marker, Command string
+	StatusMessage                   string
 	Timeout                         int
 	// Async runs the hook without holding the event (Claude Code's
 	// "async"); false writes no field.
@@ -393,11 +394,12 @@ func RemoveEdit(spec Spec) func([]byte) ([]byte, error) {
 // empty matcher writes none: the group matches every tool or source.
 func CommandEntry(h CommandHook) []byte {
 	type hook struct {
-		Type    string `json:"type"`
-		Command string `json:"command"`
-		Timeout int    `json:"timeout"`
-		Async   bool   `json:"async,omitempty"`
-		Rewake  bool   `json:"asyncRewake,omitempty"`
+		Type          string `json:"type"`
+		Command       string `json:"command"`
+		Timeout       int    `json:"timeout"`
+		Async         bool   `json:"async,omitempty"`
+		Rewake        bool   `json:"asyncRewake,omitempty"`
+		StatusMessage string `json:"statusMessage,omitempty"`
 	}
 	// No HTML escaping: a gate's && stays readable in the settings file.
 	var b bytes.Buffer
@@ -406,7 +408,7 @@ func CommandEntry(h CommandHook) []byte {
 	_ = enc.Encode(struct {
 		Matcher string `json:"matcher,omitempty"`
 		Hooks   []hook `json:"hooks"`
-	}{Matcher: h.Matcher, Hooks: []hook{{Type: "command", Command: h.Command, Timeout: h.Timeout, Async: h.Async, Rewake: h.AsyncRewake}}})
+	}{Matcher: h.Matcher, Hooks: []hook{{Type: "command", Command: h.Command, Timeout: h.Timeout, Async: h.Async, Rewake: h.AsyncRewake, StatusMessage: h.StatusMessage}}})
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 

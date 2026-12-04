@@ -17,6 +17,12 @@ import (
 // and provider. A neighbor never needs to report a new conversation.
 type SeatRuntimeState int
 
+// ResumeProven reports whether a running provider confirms which saved
+// conversation it resumed. Seat recovery replaces a seat only with that proof.
+func ResumeProven(provider string) bool {
+	return provider == ClaudeProvider || provider == PiProvider
+}
+
 const (
 	SeatLiveNeighbor SeatRuntimeState = iota
 	SeatExited
@@ -634,6 +640,7 @@ func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
 					break
 				}
 			}
+			return true
 		}
 		return false
 	case InspectPresent:

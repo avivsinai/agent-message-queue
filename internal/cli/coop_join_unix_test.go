@@ -153,8 +153,8 @@ func TestCoopJoinBindsTheSessionAndCommandsAdoptIt(t *testing.T) {
 	}
 
 	out, err := join(first, "reviewer")
-	if err != nil || !strings.Contains(out, "Joined as reviewer (session "+defaultSessionName) || !strings.Contains(out, "No wake: the wait hook is not installed") {
-		t.Fatalf("join = %q, %v; want the handle, the session, and the missing wait hook", out, err)
+	if err != nil || !strings.Contains(out, "Joined as reviewer (session "+defaultSessionName) || !strings.Contains(out, "No wake: the wait hook is not installed") || !strings.Contains(out, "Requests still owed an answer: amq thread open --owed-by reviewer.") {
+		t.Fatalf("join = %q, %v; want the handle, the session, the owed-requests command, and the missing wait hook", out, err)
 	}
 	// A handle that only join created is a registered agent: a strict send
 	// to it is not refused.

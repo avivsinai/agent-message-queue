@@ -133,6 +133,11 @@ func coopWaitHook(bin, store, event, matcher string) hookfile.CommandHook {
 // marker and event chain, and the async wait hook already owns the first.
 const codexStopHookMarker = "AMQ_COOP_STOP_HOOK=1 "
 
+const (
+	codexCoopHookLabel     = "AMQ mail notice"
+	codexCoopStopHookLabel = "AMQ mail check at stop"
+)
+
 func codexCoopWaitCommand(bin, threads string) string {
 	return codexCoopCommand(bin, threads, coopHookMarker, "codex-wait")
 }
@@ -162,25 +167,28 @@ func codexCoopHooks(bin, threads string) []hookfile.CommandHook {
 	hooks := make([]hookfile.CommandHook, 0, len(codexCoopHookEvents))
 	for _, event := range codexCoopWaitEvents {
 		hooks = append(hooks, hookfile.CommandHook{
-			Event:   event,
-			Marker:  coopHookMarker,
-			Command: codexCoopWaitCommand(bin, threads),
-			Timeout: coopWaitTimeout,
-			Async:   true,
+			Event:         event,
+			Marker:        coopHookMarker,
+			StatusMessage: codexCoopHookLabel,
+			Command:       codexCoopWaitCommand(bin, threads),
+			Timeout:       coopWaitTimeout,
+			Async:         true,
 		})
 	}
 	return append(hooks,
 		hookfile.CommandHook{
-			Event:   codexCoopPromptEvent,
-			Marker:  coopHookMarker,
-			Command: codexCoopPromptCommand(bin, threads),
-			Timeout: 2,
+			Event:         codexCoopPromptEvent,
+			Marker:        coopHookMarker,
+			StatusMessage: codexCoopHookLabel,
+			Command:       codexCoopPromptCommand(bin, threads),
+			Timeout:       2,
 		},
 		hookfile.CommandHook{
-			Event:   "Stop",
-			Marker:  codexStopHookMarker,
-			Command: codexCoopStopCommand(bin, threads),
-			Timeout: 2,
+			Event:         "Stop",
+			Marker:        codexStopHookMarker,
+			StatusMessage: codexCoopStopHookLabel,
+			Command:       codexCoopStopCommand(bin, threads),
+			Timeout:       2,
 		})
 }
 
@@ -198,7 +206,7 @@ func codexCoopHooksPath() (string, error) {
 // new or changed hook until the person approves it, and a chat opened
 // before that does not run it.
 const codexCoopHookTrustNote = "Codex runs the new hooks only after you approve them: open Settings > Hooks in the\n" +
-	"Codex app (/hooks in the CLI) and approve the AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries, then start a\n" +
+	"Codex app (/hooks in the CLI) and approve \"" + codexCoopHookLabel + "\" and \"" + codexCoopStopHookLabel + "\", then start a\n" +
 	"new chat and run amq coop join in it.\n"
 
 // coopHookHarness reads --harness of install-hooks and uninstall-hooks.
@@ -222,7 +230,8 @@ func runCoopInstallHooks(args []string) error {
 		"notice and prompt hooks in $CODEX_HOME/hooks.json.",
 		"",
 		"SessionStart (startup, resume, clear, compact) gives the agent its co-op",
-		"preamble: handle, session, peers, unread count, and what announces new mail.",
+		"preamble: handle, session, peers, unread count, the command that lists",
+		"requests still owed an answer, and what announces new mail.",
 		"Stop blocks a stop once for unread mail that no wake doorbell will announce.",
 		"UserPromptSubmit adds context with the unread count to the person's prompt.",
 		"A seat with an earlier hook installation adds this entry at the next install.",

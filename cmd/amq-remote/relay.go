@@ -438,6 +438,7 @@ func (rs *relaySet) writeStatus(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-rs.edges.statusChanged:
 		}
 	}
 }

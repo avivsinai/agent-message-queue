@@ -218,7 +218,7 @@ a dialog that an opted-in writer reports in the `.wake.dialog` marker:
 | Harness | Opt-in |
 | --- | --- |
 | Claude Code | `amq wake install-dialog-hook`, every entry present and its amq binary present |
-| Codex | `amq wake install-dialog-hook --harness codex`, then trusted and enabled in Codex `/hooks` |
+| Codex | `amq wake install-dialog-hook --harness codex`, then trust and enable **AMQ approval guard** in Codex `/hooks` |
 | Cursor | `amq wake install-dialog-hook --harness cursor` |
 | agy | `AGY_CLI_OSC7501=on` in the environment of `amq coop exec agy` |
 | pi | the AMQ pi extension, installed in pi |
@@ -808,8 +808,11 @@ The installer writes `AMQ_DIALOG_HOOK=1` entries into `$CODEX_HOME/hooks.json`
 (default `~/.codex/hooks.json`), after the entries already there, so the
 trust of the person's own hooks stays where it is. Codex runs a new or
 changed hook only after the person trusts it: open `/hooks` in Codex and
-trust the AMQ entries, or choose "Trust all" when Codex asks at start. Each
-change of an entry's command costs that once. Until the entries are trusted
+review the **AMQ approval guard** entries. Older installations show **Unnamed hook**.
+Identify those entries by a command beginning with `AMQ_DIALOG_HOOK=1`.
+The Codex startup review also offers "Trust all and continue".
+Existing trusted entries keep working. The next install adds the label, which
+changes the trust hash and requires a new review. Until the entries are trusted
 and enabled, the guard is off and the seat gets the plain doorbell.
 
 - **Open and close.** `PermissionRequest`, with no matcher, opens the marker.
@@ -838,6 +841,7 @@ user hooks (`features.hooks = false` or `codex_hooks = false` in user
 or an older form (command, matcher, timeout, or an `async` entry, which would
 let a prompt show before the marker), entries disabled in `/hooks`, and entries
 whose stored `trusted_hash` does not match Codex's hash of the current entry.
+It names the event for each missing or outdated trust record.
 It reads the user `config.toml` and `/etc/codex/requirements.toml` only; a
 project or profile layer that turns hooks off is not seen.
 

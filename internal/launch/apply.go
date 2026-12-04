@@ -160,9 +160,10 @@ func applyUnderAuthority(ctx context.Context, request ApplyRequest, dependencies
 		if err != nil {
 			return applyUnreadableJournal(request, err), nil
 		}
-		if present && j.GhosttySeat != nil {
-			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "ghostty_seat_recovery_unfinished")
-			result.FailureDetail = j.ghosttyRecoveryRemedy()
+		if intent := j.seatIntent(); present && intent != nil {
+			reason, remedy := intent.unfinished(j, state.sessionRoot)
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, reason)
+			result.FailureDetail = remedy
 			return result, nil
 		}
 	}

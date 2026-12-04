@@ -24,14 +24,16 @@ const (
 	rexInstancePrefix      = "rex-server:"
 	rexWindowPrefix        = "rex:v1:window:"
 	rexBlockPrefix         = "rex:v1:block:"
+	rexHostPrefix          = "rex:v1:host:"
+	rexRestartedPrefix     = "rex:v1:restarted:"
 	rexTerminalCreator     = "com.superlogical.terminal"
 	rexTerminalFlavor      = "com.superlogical.terminal.shell"
 	rexResumeTokenEnv      = "OSC7577_TOKEN"
 	rexEnvProgram          = "/usr/bin/env"
 )
 
-// rexInventoryScript reads the server generation and, for every session, its
-// view and its blocks over one control connection. The block list also names
+// rexInventoryScript reads the server generation, the server's stable host id,
+// and, for every session, its view and its blocks over one control connection. The block list also names
 // panes detached from their tab, which keep running. An answer without its
 // sessions list is an error, never an empty server. It changes nothing:
 // session.attach only makes the connection a reader of the session.
@@ -40,7 +42,7 @@ if not st then return {error = "server.status: " .. tostring(err)} end
 local list, err = rex.call("session.list")
 if not list then return {error = "session.list: " .. tostring(err)} end
 if type(list.sessions) ~= "table" then return {error = "session.list: the answer has no sessions list"} end
-local out = {instance_id = st.instance_id, api_revision = st.api_revision, sessions = {}}
+local out = {instance_id = st.instance_id, host_id = st.host_id, api_revision = st.api_revision, sessions = {}}
 for _, s in ipairs(list.sessions) do
   local a, err = rex.call("session.attach", {session_id = s.session_id})
   if not a then return {error = "session.attach: " .. tostring(err)} end
@@ -174,25 +176,9 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err := validateCreate(req); err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: err}
 	}
-	amqPath := req.AMQPath
-	if strings.TrimSpace(amqPath) == "" {
-		amqPath = "amq"
-	}
-	resolvedAMQ, err := exec.LookPath(amqPath)
+	resolvedAMQ, err := rexAMQPath(req.AMQPath)
 	if err != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("resolve amq executable: %w", err)}
-	}
-	if resolvedAMQ, err = filepath.EvalSymlinks(resolvedAMQ); err != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("resolve amq executable identity: %w", err)}
-	}
-	// A pane starts in its seat's directory, so a relative path would name
-	// another file there.
-	if resolvedAMQ, err = filepath.Abs(resolvedAMQ); err != nil {
-		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("resolve amq executable identity: %w", err)}
-	}
-	// env(1) reads an operand containing '=' as an assignment, not as the program.
-	if strings.Contains(resolvedAMQ, "=") {
-		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("amq executable path %q contains '='", resolvedAMQ)}
+		return CreateResult{}, &DefinitePreCreateError{Err: err}
 	}
 	req.AMQPath = resolvedAMQ
 	ctx, cancel := b.commandCallContext()
@@ -263,7 +249,13 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 	if len(panes) != len(req.Plan.Agents) {
 		return CreateResult{}, fmt.Errorf("rex tab %s (%q) has panes %v for %d agents; journal recovery must classify it", windowID, name, panes, len(req.Plan.Agents))
 	}
-	resources := rexBindingResources(windowID, nonce, req.Plan, panes)
+	// The host id belongs to the server whose generation the guarded call
+	// checked only when the inventory read that same generation.
+	host := ""
+	if before.Instance == instance {
+		host = before.Host
+	}
+	resources := rexBindingResources(windowID, nonce, req.Plan, panes, host)
 	if issues := agentInventoryIssues(resources, req.Plan); len(issues) != 0 {
 		return CreateResult{}, fmt.Errorf("created rex inventory differs from plan: %s", strings.Join(issues, ","))
 	}
@@ -279,6 +271,29 @@ func (b *RexBackend) Create(req CreateRequest) (CreateResult, error) {
 		}
 	}
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
+}
+
+// rexAMQPath is the amq executable a pane runs: absolute, because a pane
+// starts in its seat's directory, and free of '=', because env(1) reads an
+// operand containing '=' as an assignment, not as the program.
+func rexAMQPath(amqPath string) (string, error) {
+	if strings.TrimSpace(amqPath) == "" {
+		amqPath = "amq"
+	}
+	resolved, err := exec.LookPath(amqPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve amq executable: %w", err)
+	}
+	if resolved, err = filepath.EvalSymlinks(resolved); err != nil {
+		return "", fmt.Errorf("resolve amq executable identity: %w", err)
+	}
+	if resolved, err = filepath.Abs(resolved); err != nil {
+		return "", fmt.Errorf("resolve amq executable identity: %w", err)
+	}
+	if strings.Contains(resolved, "=") {
+		return "", fmt.Errorf("amq executable path %q contains '='", resolved)
+	}
+	return resolved, nil
 }
 
 // rexBlockExit keeps a pane after its program exits. An exited agent then
@@ -627,7 +642,10 @@ func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 // rexInventory is one read of the server: its generation, every tab, and the
 // panes that are in no tab.
 type rexInventory struct {
-	Instance    string
+	Instance string
+	// Host is the server's stable host id, which a restart keeps. It is empty
+	// when the server does not report a usable one.
+	Host        string
 	APIRevision int
 	Windows     []rexListedWindow
 	// Detached maps a pane that is in no tab to its session. Its program still
@@ -743,6 +761,7 @@ func (b *RexBackend) inventory(ctx context.Context) (rexInventory, error) {
 	var parsed struct {
 		Error       *string                 `json:"error"`
 		InstanceID  *string                 `json:"instance_id"`
+		HostID      *string                 `json:"host_id"`
 		APIRevision *int                    `json:"api_revision"`
 		Sessions    rexList[rexSessionRead] `json:"sessions"`
 	}
@@ -756,6 +775,9 @@ func (b *RexBackend) inventory(ctx context.Context) (rexInventory, error) {
 		return rexInventory{}, fmt.Errorf("rex inventory requires instance_id, api_revision, and sessions")
 	}
 	inv := rexInventory{Instance: strings.ToLower(*parsed.InstanceID), APIRevision: *parsed.APIRevision, Detached: map[string]string{}}
+	if parsed.HostID != nil && validRexHostID(*parsed.HostID) {
+		inv.Host = *parsed.HostID
+	}
 	windows, placed := map[string]bool{}, map[string]string{}
 	for _, read := range parsed.Sessions {
 		if read.View == nil || read.View.SessionID == nil || read.View.Windows == nil || read.Blocks == nil {
@@ -904,6 +926,8 @@ func (b *RexBackend) script(ctx context.Context, script string, args any) (json.
 	return json.RawMessage(raw), nil
 }
 
+// parseRexID accepts "<kind>:" and a UUID in either case. rexReplaceScript
+// checks the id of a new pane against the same shape; the two must agree.
 func parseRexID(raw, kind string) (string, error) {
 	id, ok := strings.CutPrefix(raw, kind+":")
 	if !ok || !validUUID(id) {
@@ -923,7 +947,9 @@ func rexWindowName(projectRoot, session, nonce string) (string, error) {
 	return fmt.Sprintf("amq-%s-%s-%s", truncateTMuxPart(tmuxSlug(filepath.Base(canonical)), 20), truncateTMuxPart(tmuxSlug(session), 16), nonce), nil
 }
 
-func rexBindingResources(windowID, nonce string, plan Plan, blocks []string) []ResourceIdentity {
+// rexBindingResources lists the tab, then each pane with its handle, then the
+// server's host id when there is one.
+func rexBindingResources(windowID, nonce string, plan Plan, blocks []string, host string) []ResourceIdentity {
 	resources := []ResourceIdentity{{OpaqueID: rexWindowPrefix + windowID + ":" + nonce}}
 	for i, block := range blocks {
 		resource := ResourceIdentity{OpaqueID: rexBlockPrefix + block}
@@ -932,7 +958,24 @@ func rexBindingResources(windowID, nonce string, plan Plan, blocks []string) []R
 		}
 		resources = append(resources, resource)
 	}
+	if host != "" {
+		resources = append(resources, ResourceIdentity{OpaqueID: rexHostPrefix + host})
+	}
 	return resources
+}
+
+// validRexHostID accepts a host id that is printable ASCII without spaces and
+// short enough to stay a resource identity.
+func validRexHostID(host string) bool {
+	if host == "" || len(host) > 256 {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		if host[i] <= ' ' || host[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseRexWindowResource(binding BindingRecord) (string, string, error) {
@@ -1049,4 +1092,28 @@ func (l RexLocator) Executable(path string) bool {
 	}
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+// rexBoundHost is the server host id a binding records, or "".
+func rexBoundHost(binding BindingRecord) string {
+	return rexUnownedResource(binding, rexHostPrefix)
+}
+
+// rexRestartedFrom is the server generation an adoption moved the binding
+// from, or "" for a binding no adoption wrote.
+func rexRestartedFrom(binding BindingRecord) string {
+	from := rexUnownedResource(binding, rexRestartedPrefix)
+	if !validUUID(from) {
+		return ""
+	}
+	return strings.ToLower(from)
+}
+
+func rexUnownedResource(binding BindingRecord, prefix string) string {
+	for _, resource := range binding.Resources.Resources {
+		if value, ok := strings.CutPrefix(resource.OpaqueID, prefix); ok && resource.Agent == "" {
+			return value
+		}
+	}
+	return ""
 }

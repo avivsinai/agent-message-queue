@@ -99,26 +99,32 @@ func TestStrictShareBundleEnrollsAndDoctorIsClean(t *testing.T) {
 	wg.start(ctx, mf.Relay)
 	defer func() { cancel(); wg.wait() }()
 
+	var failing []boundaryFailure
 	deadline := time.Now().Add(4 * time.Second)
 	for {
-		doc, err := loadRelayStatus(stateDir)
-		if err == nil && len(doc.Shares) == 1 && doc.Shares[0].State == string(relay.StateAuthenticated) && doc.Shares[0].Commands == "subscription_active" {
-			break
+		report, _, err := doctor([]string{"--root", root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := report.(map[string]any)
+		doc, _ := checks["relay"].(*relayStatusDoc)
+		if doc != nil && len(doc.Shares) == 1 {
+			sh := doc.Shares[0]
+			if sh.Session == want.Session && sh.State == string(relay.StateAuthenticated) && sh.Commands == "subscription_active" {
+				failing = checks["failing"].([]boundaryFailure)
+				break
+			}
 		}
 		if time.Now().After(deadline) {
 			var stack bytes.Buffer
 			if p := pprof.Lookup("goroutine"); p != nil {
 				_ = p.WriteTo(&stack, 2)
 			}
-			t.Fatalf("relay status = %+v err=%v, want authenticated with the DM surface open\n\ngoroutine stacks at timeout:\n%s", doc, err, stack.Bytes())
+			t.Fatalf("doctor relay status = %+v, failing = %+v; want authenticated with the DM surface open\n\ngoroutine stacks at timeout:\n%s", doc, checks["failing"], stack.Bytes())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	report, _, err := doctor([]string{"--root", root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range report.(map[string]any)["failing"].([]boundaryFailure) {
+	for _, f := range failing {
 		switch f.Boundary {
 		case "relay_auth", "dm_surface", "publication", "body_key", "tag_expiry":
 			t.Fatalf("doctor fails %s: %s", f.Boundary, f.Detail)

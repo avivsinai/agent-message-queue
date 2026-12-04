@@ -3,12 +3,11 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,14 +24,20 @@ import (
 )
 
 // remoteEndpoint runs a real endpoint socket with att and returns the AMQ
-// root it serves.
-func remoteEndpoint(t *testing.T, att core.Attachment, crash core.CrashPoint) string {
+// root it serves. Seed records are present before the endpoint starts.
+func remoteEndpoint(t *testing.T, att core.Attachment, crash core.CrashPoint, records ...*requests.Record) string {
 	t.Helper()
 	root := endpointRoot(t)
 	dir := filepath.Join(root, remoteStateDir)
 	store, err := requests.Open(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, rec := range records {
+		if err := store.Create(rec); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ep := core.New(core.Config{Store: store, Crash: crash})
 	ep.Register(att)
@@ -43,7 +48,7 @@ func remoteEndpoint(t *testing.T, att core.Attachment, crash core.CrashPoint) st
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = srv.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); <-done; _ = ep.Close(); _ = store.Close() })
+	t.Cleanup(func() { cancel(); <-done; _ = ep.Close() })
 	return root
 }
 
@@ -275,65 +280,52 @@ func TestRedeliveryPostsEachKindOnce(t *testing.T) {
 // resubmit was recovered from the stored busy tombstone and posted as the
 // final answer, so the answer a later delivery brought was suppressed.
 func TestRecoveredBusyRefusalDoesNotHideTheAnswer(t *testing.T) {
-	rt := fake.New("fake", "e_1")
-	var loseReply sync.Mutex
-	lose := false
-	root := remoteEndpoint(t, rt, func(point string) error {
-		loseReply.Lock()
-		defer loseReply.Unlock()
-		if point == core.PointBeforeDispatching && lose {
-			lose = false
-			return fmt.Errorf("reply lost")
-		}
-		return nil
-	})
 	f := standalone(t)
-	b := directNative(root, "fake")
-	if err := binding.WriteNamed(b); err != nil {
+	evt := f.ownerSays(t, machineChanA, "hello").Event
+	eventID := evt.ID.Hex()
+	id, err := remoteturn.RequestID(eventID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	activeChannel(t, f.s, b, machineChanA)
-	directTiming(f, 4*time.Second)
-	f.startMachine(t)
-	dir := filepath.Join(root, remoteStateDir)
-	busyID := "d2c80e1d-feb7-4c10-959e-23456789abcf"
-	resp, err := ipc.Call(dir, ipc.Request{Command: &protocol.Command{Schema: protocol.SchemaCommand, Op: protocol.OpRequestSubmit, RequestID: busyID, TargetID: "fake", Epoch: "e_1", NotAfter: protocol.FormatTime(time.Now().Add(time.Minute)), Input: &protocol.SubmitInput{Text: "occupy", Busy: protocol.BusyReject, Deliver: protocol.DeliverTurn}}})
-	if err != nil || resp.AsError() != nil {
-		t.Fatal(err, resp.AsError())
+	input := &protocol.SubmitInput{Text: evt.Content, Busy: protocol.BusyReject, Deliver: protocol.DeliverTurn}
+	cmd := protocol.Command{Schema: protocol.SchemaCommand, Op: protocol.OpRequestSubmit, TargetID: "fake", Epoch: "e_1", RequestID: id, Input: input}
+	busy := &requests.Record{
+		Snapshot: protocol.Snapshot{
+			Schema: protocol.SchemaRequest, CreatorHost: ipc.LocalHost, TargetID: cmd.TargetID, Epoch: cmd.Epoch,
+			RequestID: id, State: protocol.StateRejected, Code: protocol.CodeBusy, Revision: 1,
+			InputDigest: protocol.CommandDigest(&cmd), NotAfter: protocol.FormatTime(time.Now().Add(time.Minute)),
+		},
+		Input: input, Tombstone: true, NativeSession: "fake",
 	}
-	in := f.ownerSays(t, machineChanA, "hello")
-	id, _ := remoteturn.RequestID(in.Event.ID.Hex())
-	ref := protocol.EncodeRef(ipc.LocalHost, "fake", id)
-	stop, done := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() { close(stop); <-done })
-	go func() {
-		defer close(done)
-		freed := false
-		for {
-			// Once the first submit is refused busy, the session frees up
-			// within the turn's busy pause, and the reply to the next submit
-			// is lost. Then the admitted run completes.
-			if !freed && directBusy(dir, ref) {
-				rt.Complete(busyID, "occupied")
-				loseReply.Lock()
-				lose = true
-				loseReply.Unlock()
-				freed = true
-			}
-			if freed && rt.Complete(id, "the answer") {
-				return
-			}
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
+	rt := fake.New("fake", "e_1")
+	var lost atomic.Bool
+	root := remoteEndpoint(t, rt, func(point string) error {
+		if point == core.PointBeforeDispatching && lost.CompareAndSwap(false, true) {
+			return core.ErrCrashed
 		}
-	}()
-	for range 3 {
-		waitClosed(t, f.s.Owner(in))
+		return nil
+	}, busy)
+	deliver := func(budget time.Duration) remoteturn.Result {
+		t.Helper()
+		turn := f.s.newBoundTurn(eventID, machineChanA, newTurn())
+		turn.Dir, turn.Target, turn.Native = filepath.Join(root, remoteStateDir), cmd.TargetID, "fake"
+		turn.Timing.Timeout = budget
+		result, err := turn.Run(evt.Content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
 	}
-	if posts := directContents(f.agentMessages(machineChanA)); strings.Count(strings.Join(posts, "|"), "the answer") != 1 {
-		t.Fatalf("posts=%q; want the answer once", posts)
+	// End the busy turn as soon as it recovers the stored refusal. The
+	// next delivery can retry with its own budget.
+	first := deliver(0)
+	if !lost.Load() || first.Meta.Remote.Code != string(protocol.CodeBusy) || first.Meta.Remote.Reason != string(remoteturn.TimedOut) {
+		t.Fatalf("lost reply=%v, recovered turn=%+v", lost.Load(), first)
+	}
+	directComplete(t, rt, id, "the answer")
+	deliver(4 * time.Second)
+	deliver(4 * time.Second)
+	if got := f.posts(machineChanA, "the answer"); got != 1 {
+		t.Fatalf("answer posted %d times, want once", got)
 	}
 }

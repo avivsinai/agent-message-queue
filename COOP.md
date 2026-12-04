@@ -53,9 +53,10 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
 `~/.claude/settings.json`):
 
 - **SessionStart.** On startup, resume, `/clear`, and compaction it gives the
-  agent a short preamble: its handle, session and peers, its unread count, and
-  whether a wake rings the terminal (so it must not run `watch`, `monitor`, or
-  a polling loop).
+  agent a short preamble: its handle, session and peers, its unread count, the
+  command that lists the requests it still owes an answer
+  (`amq thread open --owed-by <handle>`), and whether a wake rings the
+  terminal (so it must not run `watch`, `monitor`, or a polling loop).
 - **Stop.** It blocks a stop once for unread mail it has not reported yet, so
   the agent drains before it ends its turn. Under a live wake it counts only
   mail that the wake will not ring for (see
@@ -75,7 +76,8 @@ again replaces the entries in place; `amq coop uninstall-hooks` removes them.
 Project hook entries that run `scripts/claude-session-start.sh`,
 `scripts/amq-stop-hook.sh` or `scripts/claude-amq-user-prompt-submit.py` name
 scripts AMQ does not ship; the install command and `amq doctor` list such
-entries so you can remove them.
+entries so you can remove them. `amq doctor` reports a missing or old co-op
+hook entry; reinstall to repair it.
 
 ### Claude Code desktop app
 
@@ -169,7 +171,7 @@ and release it:
 
 ```sh
 amq coop install-hooks --harness codex   # once per user and machine
-# approve the AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries in Codex
+# approve "AMQ mail notice" and "AMQ mail check at stop" in Codex
 # (Settings > Hooks, /hooks in the CLI)
 amq coop join                            # once per chat, in a new chat
 amq coop leave                           # release the handle

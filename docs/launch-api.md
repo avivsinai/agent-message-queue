@@ -348,6 +348,51 @@ carries `--name <session>/<handle>` in the ticket and trust digest. A resume
 plan never adds or renames a session. Codex, Cursor, Grok, Google CLI (`agy`),
 and pi are unnamed under managed launch.
 
+### Roles
+
+A seat in committed `.amq/launch.json` can name a role instead of declaring
+its command: `{"handle": "reviewer", "role": "reviewer"}`. A role is the
+reusable part of a seat, kept in one JSON file:
+
+```json
+{
+  "schema": 1,
+  "command": ["codex", "--model", "gpt-5.6", "-c", "model_reasoning_effort=high"],
+  "resume_policy": "resume"
+}
+```
+
+- AMQ reads `<name>.json` from the project's `.amq/roles/`, else from
+  `~/.amq/roles/`. A project role wins over a user role of the same name. The
+  name follows the handle rule.
+- A role holds `"schema": 1` and any of `command`, `adapter`, `env`,
+  `resume_policy`, `initial_input`, and `wrapper`, spelled and defaulted as in
+  a seat entry. The decode is strict: any other field, including `handle`,
+  `cwd`, `named`, and `role`, is refused, so a role cannot name a role.
+- A seat that names a role holds only `handle`, `role`, `cwd`, and `named`.
+  A seat that also sets a role field is refused; the reason names the seat and
+  the field.
+- AMQ resolves roles when it loads the declaration, before it builds the plan.
+  The resolved seat passes the checks of a seat written in full and gives the
+  same plan, so the plan and trust digests cover the resolved fields, and an
+  edited role file changes the plan exactly as the same edit in the seat entry
+  would. An edit of only the `initial_input` text follows the rule in
+  [Initial input](#initial-input): the plan changes, and the saved trust stays.
+- A role that is not found, a name that fails the handle rule, and a file that
+  fails the decode or whose `schema` is not `1` are refused. The reason names
+  the role file, or the two paths searched. A resolved seat that fails the
+  seat checks names its role file too. A role file that is a symbolic link
+  with no target is refused, not skipped for the next scope.
+- The plan printed at the trust question gives `role` and `role_file` beside
+  each seat that names a role, and `role_file_resolved`, the file AMQ read,
+  when a symbolic link in `role_file` leads elsewhere.
+- `amq setup` lists the roles a seat can name, each with its scope (`project`
+  or `user`) and file, and writes a role seat back with its seat fields only.
+
+Roles exist only in `.amq/launch.json`; a public launch intent names no role.
+A role carries no meaning beyond its fields: messaging, routing, and receipts
+do not see it.
+
 ### Launchers
 
 The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,
@@ -366,9 +411,9 @@ and `rex`.
   next preference.
 - Rex Create opens one unfocused tab in the caller's Rex session and starts
   each agent as the command of its own pane. One call creates every pane or
-  none. A pane stays open, with its output, after its agent exits, and the
-  launch still reads as running: close those panes before you launch the
-  agents again. Rex does not support `stagger_ms`.
+  none. A pane stays open, with its output, after its agent exits. Without
+  `recover_exited_seats` the launch still reads as running: close those panes
+  before you launch the agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
@@ -381,10 +426,10 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 `recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
-other exited adapters refuse recovery with exit `6`. Rex ignores the setting: a
-Rex pane stays open after its agent exits, and AMQ does not start the seat again
-in it. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
 For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
+For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
+After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 
 ## Claude launch plan trust and preview placeholder
 

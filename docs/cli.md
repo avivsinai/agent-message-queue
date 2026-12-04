@@ -265,6 +265,7 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
@@ -672,6 +673,7 @@ Usage:
 
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 To follow up on a sent cross-session message, use amq send --session instead.
@@ -1214,6 +1216,7 @@ Checks:
   - Agent configuration (config.json)
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
+  - Claude Code and Codex co-op hooks (missing, incomplete or old)
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent
@@ -1838,7 +1841,7 @@ Usage:
 
 Install the wake dialog guard hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 ~/.claude/settings.json), with --harness codex in $CODEX_HOME/hooks.json
-(Codex runs them once you trust them in /hooks),
+(in Codex /hooks, review and trust the entries named AMQ approval guard),
 or with --harness cursor in ~/.cursor/hooks.json (Cursor reads it when a session
 starts; it holds the doorbell from a tool call to the end of that turn).
 
@@ -2022,7 +2025,9 @@ says so; that session is then refused with the reason until it joins with
 --me. Joining again with the same handle changes nothing; another handle
 replaces the first.
 
-It prints the unread count and whether a hook wakes the session for new mail
+It prints the unread count, the command that lists requests still owed an
+answer (amq thread open --owed-by <handle>), and whether a hook wakes
+the session for new mail
 (see amq coop install-hooks). A Codex thread has no wake yet.
 
 Options:
@@ -2058,7 +2063,8 @@ Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 notice and prompt hooks in $CODEX_HOME/hooks.json.
 
 SessionStart (startup, resume, clear, compact) gives the agent its co-op
-preamble: handle, session, peers, unread count, and what announces new mail.
+preamble: handle, session, peers, unread count, the command that lists
+requests still owed an answer, and what announces new mail.
 Stop blocks a stop once for unread mail that no wake doorbell will announce.
 UserPromptSubmit adds context with the unread count to the person's prompt.
 A seat with an earlier hook installation adds this entry at the next install.
@@ -2125,7 +2131,9 @@ identity amq coop join bound to the session, and never read .amqrc. They exit
 used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
-the agent's handle, session and peers, its unread count, and whether a wake
+the agent's handle, session and peers, its unread count, the command that
+lists requests still owed an answer (amq thread open --owed-by <handle>),
+and whether a wake
 rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.

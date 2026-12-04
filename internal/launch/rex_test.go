@@ -25,6 +25,74 @@ type fakeRexPane struct {
 	Cwd         string
 	Interactive bool
 	KeptOnExit  bool
+	// Exit is the exit code of a program that exited in a kept pane; nil while
+	// it runs. PID is the pane's child process while it runs.
+	Exit *int
+	PID  int
+	// Foreground is the argv0 of the pane's foreground process, with its pid,
+	// and Ancestors the pids between it and the child. A login shell at its
+	// prompt has an argv0 starting with "-" and the child as its one ancestor.
+	Foreground string
+	FgPID      int
+	Ancestors  []int
+}
+
+// idle is the replace and process scripts' idle_login_shell rule.
+func (p fakeRexPane) idle() bool {
+	return p.Exit == nil && p.PID > 0 && strings.HasPrefix(p.Foreground, "-") && slices.Equal(p.Ancestors, []int{p.PID})
+}
+
+// pids are the processes the pane reports: its child, foreground, ancestors.
+func (p fakeRexPane) pids() []int {
+	if p.Exit != nil {
+		return []int{}
+	}
+	pids := []int{p.PID}
+	if p.FgPID > 0 {
+		pids = append(pids, p.FgPID)
+	}
+	return append(pids, p.Ancestors...)
+}
+
+// restart stops the server: every program ends, ids, labels and layout stay,
+// and each pane comes back as a login shell at its prompt on a new generation.
+// The host id stays unless host names another server's.
+func (f *fakeRex) restart(instance, host string) {
+	f.instance = instance
+	if host != "" {
+		f.host = host
+	}
+	restore := func(p *fakeRexPane) {
+		f.seq++
+		login, shell := 80000+2*f.seq, 80001+2*f.seq
+		p.Exit, p.PID, p.Foreground, p.FgPID, p.Ancestors = nil, login, "-zsh", shell, []int{login}
+	}
+	for _, s := range f.sessions {
+		for _, w := range s.Windows {
+			for i := range w.Panes {
+				restore(&w.Panes[i])
+			}
+		}
+		for i := range s.Detached {
+			restore(&s.Detached[i])
+		}
+	}
+}
+
+// exitShell ends the login shell of a restored pane, as "exit" at its prompt
+// does: Rex keeps the pane and reports last_exit = {exit_code = 0} and no
+// child or foreground (facts file, "A restored pane after its shell exits",
+// measured after a real restart).
+func (f *fakeRex) exitShell(p *fakeRexPane) {
+	code := 0
+	p.Exit, p.PID, p.Foreground, p.FgPID, p.Ancestors = &code, 0, "", 0, nil
+}
+
+// busy starts a program at the prompt of a login-shell pane: the program
+// becomes the foreground and the shell an ancestor.
+func (f *fakeRex) busy(p *fakeRexPane) {
+	f.seq++
+	p.Foreground, p.Ancestors, p.FgPID = "sleep", []int{p.FgPID, p.PID}, 90000+f.seq
 }
 
 type fakeRexWindow struct {
@@ -63,8 +131,21 @@ type fakeRex struct {
 	// comes back without its sessions member.
 	noSessionList bool
 	// lostReply performs the named method, then fails the call as a lost reply.
+	// "replace" names the whole pane replacement script.
 	lostReply string
 	focused   string
+	// host is the server's host id, which server.status reports.
+	host string
+	// onProcess runs before the process script reads a pane.
+	onProcess func(block string)
+	// replaceErr fails the replacement script before it reaches the server.
+	replaceErr error
+	// onReplace runs when the replacement script reaches the server.
+	onReplace func()
+	// closeRefused makes the server refuse block.close in the replacement.
+	closeRefused bool
+	// processErr fails the process method of the process script.
+	processErr string
 }
 
 type fakeRexLayoutNode struct {
@@ -131,9 +212,13 @@ func (f *fakeRex) run(_ context.Context, stdin string, args ...string) (string, 
 		if f.noSessionList {
 			return f.emit(map[string]any{"error": "session.list: the answer has no sessions list"})
 		}
-		return f.emit(map[string]any{"instance_id": f.instance, "api_revision": 24, "sessions": f.reads()})
+		return f.emit(map[string]any{"instance_id": f.instance, "host_id": f.host, "api_revision": 24, "sessions": f.reads()})
 	case rexGuardedScript:
 		return f.guarded(stdin)
+	case rexProcessScript:
+		return f.processes(stdin)
+	case rexReplaceScript:
+		return f.replace(stdin)
 	}
 	f.t.Fatalf("unknown rex script: %q", args[2])
 	return "", nil
@@ -242,6 +327,168 @@ func (f *fakeRex) guarded(stdin string) (string, error) {
 	return f.emit(map[string]any{"instance_id": f.instance, "result": result})
 }
 
+// pane finds a pane of session in a tab or detached.
+func (f *fakeRex) pane(session *fakeRexSession, id string) *fakeRexPane {
+	for _, w := range session.Windows {
+		for i := range w.Panes {
+			if w.Panes[i].ID == id {
+				return &w.Panes[i]
+			}
+		}
+	}
+	for i := range session.Detached {
+		if session.Detached[i].ID == id {
+			return &session.Detached[i]
+		}
+	}
+	return nil
+}
+
+func (f *fakeRex) session(id string) *fakeRexSession {
+	for _, s := range f.sessions {
+		if s.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+// processes answers the process script: a running pane reports its child, a
+// pane whose program exited reports last_exit and no child.
+func (f *fakeRex) processes(stdin string) (string, error) {
+	f.t.Helper()
+	var args struct {
+		Session string   `json:"session"`
+		Blocks  []string `json:"blocks"`
+	}
+	if err := json.Unmarshal([]byte(stdin), &args); err != nil {
+		f.t.Fatalf("process args %q: %v", stdin, err)
+	}
+	f.calls = append(f.calls, "processes")
+	session := f.session(args.Session)
+	if session == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "session.attach: session not found (status=404 code=not_found)"})
+	}
+	panes := []any{}
+	for _, id := range args.Blocks {
+		if f.onProcess != nil {
+			f.onProcess(id)
+		}
+		if f.processErr != "" {
+			return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: " + f.processErr})
+		}
+		p := f.pane(session, id)
+		if p == nil {
+			return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: block not found (status=404 code=not_found)"})
+		}
+		row := map[string]any{"block_id": id, "exited": p.Exit != nil, "idle": p.idle(), "pids": p.pids()}
+		if p.Exit == nil {
+			row["child_pid"] = p.PID
+		}
+		panes = append(panes, row)
+	}
+	return f.emit(map[string]any{"instance_id": f.instance, "panes": panes})
+}
+
+// replace answers the replacement script. session.new_split puts the new pane
+// before its anchor under a new split, and block.close of the anchor removes
+// it and that split, so the new pane takes the old one's place and the tab
+// keeps its other splits.
+func (f *fakeRex) replace(stdin string) (string, error) {
+	f.t.Helper()
+	f.calls = append(f.calls, "replace")
+	if f.replaceErr != nil {
+		return "", f.replaceErr
+	}
+	if f.onReplace != nil {
+		f.onReplace()
+	}
+	var args struct {
+		Instance string   `json:"instance"`
+		Session  string   `json:"session"`
+		Window   string   `json:"window"`
+		Blocks   []string `json:"blocks"`
+		Creator  string   `json:"creator"`
+		Old      string   `json:"old"`
+		Restored bool     `json:"restored"`
+		Split    struct {
+			SessionID string            `json:"session_id"`
+			AnchorID  string            `json:"anchor_id"`
+			Direction string            `json:"direction"`
+			Side      string            `json:"side"`
+			Ratio     float64           `json:"ratio"`
+			Focus     *bool             `json:"focus"`
+			Layout    fakeRexLayoutNode `json:"layout"`
+		} `json:"split"`
+	}
+	if err := json.Unmarshal([]byte(stdin), &args); err != nil {
+		f.t.Fatalf("replace args %q: %v", stdin, err)
+	}
+	if args.Split.SessionID != args.Session || args.Split.AnchorID != args.Old || args.Split.Side != "before" || args.Split.Focus == nil || *args.Split.Focus || args.Creator != rexTerminalCreator {
+		f.t.Fatalf("replacement split = %s", stdin)
+	}
+	if args.Instance != f.instance {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "generation"})
+	}
+	session := f.session(args.Session)
+	if session == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "session.attach: session not found (status=404 code=not_found)"})
+	}
+	var tab *fakeRexWindow
+	for _, w := range session.Windows {
+		if w.ID == args.Window {
+			tab = w
+		}
+	}
+	if tab == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+	}
+	var ids []string
+	for _, p := range tab.Panes {
+		if p.Creator != rexTerminalCreator {
+			return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+		}
+		ids = append(ids, p.ID)
+	}
+	if !sameStringSet(ids, args.Blocks) {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+	}
+	old := slices.IndexFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == args.Old })
+	if old < 0 {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: block not found (status=404 code=not_found)"})
+	}
+	if args.Restored && !tab.Panes[old].idle() && tab.Panes[old].Exit == nil || !args.Restored && tab.Panes[old].Exit == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "running"})
+	}
+	staged := &fakeRexWindow{}
+	f.addLayout(staged, args.Split.Layout)
+	if len(staged.Panes) != 1 {
+		f.t.Fatalf("replacement layout = %#v", args.Split.Layout)
+	}
+	fresh := staged.Panes[0]
+	tab.Panes = slices.Insert(tab.Panes, old, fresh)
+	tab.Directions, tab.Ratios = append(tab.Directions, args.Split.Direction), append(tab.Ratios, args.Split.Ratio)
+	named := []string{fresh.ID}
+	split := map[string]any{"anchor_id": args.Old, "block_ids": named, "split_ids": []string{f.nextID("split")}, "revision": 3}
+	// The script closes the old pane only for one well-formed, unbound new id.
+	if len(named) != 1 {
+		return f.emit(map[string]any{"instance_id": f.instance, "split": split, "error": "session.new_split: the answer does not name exactly one pane"})
+	}
+	if _, err := parseRexID(named[0], "block"); err != nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "split": split, "error": "session.new_split: the answer does not name a pane id"})
+	}
+	if f.closeRefused {
+		return f.emit(map[string]any{"instance_id": f.instance, "split": split,
+			"error": `block.close: stream response "control-7" failed: block is busy (status=409 code=conflict)`})
+	}
+	tab.Panes = slices.Delete(tab.Panes, old+1, old+2)
+	tab.Directions, tab.Ratios = tab.Directions[:len(tab.Directions)-1], tab.Ratios[:len(tab.Ratios)-1]
+	if f.lostReply == "replace" {
+		return "", errors.New("rex do: signal: killed")
+	}
+	return f.emit(map[string]any{"instance_id": f.instance, "result": split})
+}
+
 func (f *fakeRex) addLayout(window *fakeRexWindow, node fakeRexLayoutNode) {
 	if node.Split != nil {
 		window.Directions = append(window.Directions, node.Split.Direction)
@@ -256,7 +503,7 @@ func (f *fakeRex) addLayout(window *fakeRexWindow, node fakeRexLayoutNode) {
 	exit := node.Block.Options.Exit
 	window.Panes = append(window.Panes, fakeRexPane{ID: f.nextID("block"), Label: node.Block.Label, Creator: rexTerminalCreator,
 		Command: node.Block.Options.Command, Cwd: node.Block.Options.Cwd, Interactive: node.Block.Options.Interactive,
-		KeptOnExit: exit != nil && exit.OnCompletion != nil && !*exit.OnCompletion})
+		KeptOnExit: exit != nil && exit.OnCompletion != nil && !*exit.OnCompletion, PID: os.Getpid()})
 }
 
 // detach takes every pane of the launched tab out of it, as
@@ -306,7 +553,7 @@ func (f *fakeRex) launched() *fakeRexWindow {
 
 func newFakeRexBackend(t *testing.T) (*RexBackend, *fakeRex) {
 	t.Helper()
-	f := &fakeRex{t: t, instance: "019c5a10-75d8-7eef-8db7-eeeeeeeeeeee"}
+	f := &fakeRex{t: t, instance: "019c5a10-75d8-7eef-8db7-eeeeeeeeeeee", host: "019c5a10-75d8-7eef-8db7-4057000000a1"}
 	for range 2 {
 		f.sessions = append(f.sessions, &fakeRexSession{ID: f.nextID("session"), Windows: []*fakeRexWindow{{ID: f.nextID("window"), Label: "existing",
 			Panes: []fakeRexPane{{ID: f.nextID("block"), Label: "shell", Creator: rexTerminalCreator}, {ID: f.nextID("block"), Label: "notes", Creator: "other.app"}}}}})
@@ -379,8 +626,11 @@ func TestRexBackendLifecycleAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Outcome != OutcomeCreated || len(created.Binding.Resources.Resources) != 3 || created.Binding.InstanceIdentity != detect.InstanceIdentity {
+	if created.Outcome != OutcomeCreated || len(created.Binding.Resources.Resources) != 4 || created.Binding.InstanceIdentity != detect.InstanceIdentity {
 		t.Fatalf("Create = %#v", created)
+	}
+	if host := created.Binding.Resources.Resources[3]; host != (ResourceIdentity{OpaqueID: rexHostPrefix + f.host}) {
+		t.Fatalf("host resource = %#v", host)
 	}
 	if len(persisted) != 1 || !reflect.DeepEqual(persisted[0], created.Binding) {
 		t.Fatalf("persisted candidates = %#v", persisted)
@@ -916,7 +1166,7 @@ func TestReconcileCarriesRexFocusAndCloseRefusalDetail(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, true, &result)
+				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, true, &result, new(bool))
 			}
 			if err != nil {
 				t.Fatal(err)
