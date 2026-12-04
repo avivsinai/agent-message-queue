@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.216.0](https://github.com/avivsinai/agent-message-queue/compare/v0.215.0...v0.216.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* **board:** keep the session in a prompt notice for an ambiguous handle ([#1888](https://github.com/avivsinai/agent-message-queue/issues/1888)) ([86790fa](https://github.com/avivsinai/agent-message-queue/commit/86790fa68130d5bc4a36eb37432fa44d803c150b))
+* **cli:** refuse a session name that the base root keeps for its own state ([#1890](https://github.com/avivsinai/agent-message-queue/issues/1890)) ([9bfe03e](https://github.com/avivsinai/agent-message-queue/commit/9bfe03eb88b2221eb445197722cd5807884b6fe1))
+
 ## [0.215.0](https://github.com/avivsinai/agent-message-queue/compare/v0.214.0...v0.215.0) (2026-12-04)
 
 
