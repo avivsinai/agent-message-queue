@@ -3,12 +3,10 @@
 package launch
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -343,21 +341,6 @@ func (p Plan) validateForDigest(allowEmpty bool) error {
 	}
 	if p.Version != PlanVersion {
 		return fmt.Errorf("unsupported launch plan version %d", p.Version)
-	}
-	return nil
-}
-
-func decodeStrict(data []byte, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values")
-		}
-		return err
 	}
 	return nil
 }

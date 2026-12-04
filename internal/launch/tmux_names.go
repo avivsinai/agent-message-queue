@@ -32,6 +32,19 @@ func tmuxSessionName(projectRoot, session string) (string, error) {
 		truncateTMuxPart(sessionSlug, 24), hex.EncodeToString(sessionSum[:4])), nil
 }
 
+func launchWindowName(projectRoot, session, nonce string) (string, error) {
+	canonical, err := canonicalIdentity(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	if !validUUID(nonce) {
+		return "", fmt.Errorf("launch nonce must be a UUID")
+	}
+	return fmt.Sprintf("amq-%s-%s-%s",
+		truncateTMuxPart(tmuxSlug(filepath.Base(canonical)), 20),
+		truncateTMuxPart(tmuxSlug(session), 16), nonce), nil
+}
+
 func tmuxSlug(value string) string {
 	var out strings.Builder
 	for _, r := range strings.ToLower(value) {

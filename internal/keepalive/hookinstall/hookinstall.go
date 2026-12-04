@@ -548,7 +548,7 @@ func classifyHook(hookObj map[string]interface{}) hookClass {
 // and the older ungated form AMQ_KEEPALIVE_BIN=<q> AMQ_KEEPALIVE_TIMEOUT_SECONDS=<q> <q>
 // that existing installs still carry. The third token is the script path.
 // This is a forward decoder: it consumes one single-quoted token at a time
-// (decoding the 4-byte escaped-quote sequence that shellQuote emits for an
+// (decoding the 4-byte escaped-quote sequence that hookfile.ShellQuote emits for an
 // embedded quote) and requires the exact separators between them. Any other
 // shape is not parseable. Returns the unescaped path and true on success;
 // false (without dropping anything) otherwise.
@@ -644,7 +644,7 @@ func isAllDigits(s string) bool {
 
 // shellUnquoteToken consumes one single-quoted token from the start of s and
 // returns its decoded value, the unconsumed remainder, and ok. It is the exact
-// inverse of shellQuote, which produces a token of the form '<value>' where
+// inverse of hookfile.ShellQuote, which produces a token of the form '<value>' where
 // every embedded single quote is encoded as a 4-byte close-escape-reopen
 // sequence: close the quote, a backslash-escaped quote, reopen the quote.
 // Decoding therefore strips the outer quotes and replaces each such sequence
@@ -934,13 +934,9 @@ const (
 )
 
 func buildHookCommand(binaryPath, scriptPath string, timeout time.Duration) string {
-	return amqOwnedCommandPrefix + shellQuote(binaryPath) +
-		" AMQ_KEEPALIVE_TIMEOUT_SECONDS=" + shellQuote(strconv.Itoa(int(timeout.Seconds()))) +
-		hookGate + shellQuote(scriptPath) + hookGateTail
-}
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	return amqOwnedCommandPrefix + hookfile.ShellQuote(binaryPath) +
+		" AMQ_KEEPALIVE_TIMEOUT_SECONDS=" + hookfile.ShellQuote(strconv.Itoa(int(timeout.Seconds()))) +
+		hookGate + hookfile.ShellQuote(scriptPath) + hookGateTail
 }
 
 func resolveExecutable(path string) (string, error) {

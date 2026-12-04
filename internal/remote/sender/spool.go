@@ -90,8 +90,8 @@ type Envelope struct {
 	// Command is the exact, protocol-valid submit command to dispatch.
 	Command *protocol.Command `json:"command"`
 	// Destination is the routing the caller resolved. Today it is the
-	// endpoint IPC state dir ("ipc:<stateDir>"); later waves add a courier
-	// destination. The drainer dispatches through the carrier this names.
+	// endpoint IPC state dir ("ipc:<stateDir>"). The drainer dispatches
+	// through the carrier this names.
 	Destination string `json:"destination"`
 	// State is the spool-side state: pending, dispatched, expired, failed.
 	State State `json:"state"`

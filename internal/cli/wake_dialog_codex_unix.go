@@ -58,7 +58,7 @@ func codexDialogHookCommand(bin, store, verb string) string {
 	if verb == "close" {
 		gate = `[ -n "${AM_ME-}" ] && ` + dialogguard.NoMarkerTest + ` && exit 0; `
 	}
-	gate += `[ -n "${AM_ME-}" ] || [ -d ` + dialogguard.SingleQuote(store) + ` ] || exit 0; `
+	gate += `[ -n "${AM_ME-}" ] || [ -d ` + hookfile.ShellQuote(store) + ` ] || exit 0; `
 	return wakeDialogHookMarker + gate +
 		hookfile.GuardAbsentBinary(bin, "", "--no-update-check wake dialog --harness codex "+verb) + " || true"
 }
