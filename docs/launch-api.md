@@ -139,10 +139,11 @@ schema 1 has no such binding.
 
 ### Initial input
 
-The initial-input carrier is typed. Claude, Codex, and Grok advertise
+The initial-input carrier is typed. Claude, Codex, Grok, and Pi advertise
 `argument`: AMQ appends the exact text as the final provider argv element. The
 `stdin` and `file` carriers are typed but not advertised, and return
 `initial_input_unsupported`, including when a wrapper is present.
+Cursor and agy advertise no carrier.
 
 - The content is at most `launchapi.MaxInitialInputBytes` of UTF-8, has no C0
   controls, DEL, CR, or LF, and does not begin with `-`.
