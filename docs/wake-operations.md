@@ -1078,7 +1078,8 @@ root and `--ignore-session-pin`. A guard refusal is a structured doctor error;
 doctor otherwise exits 0.
 
 `notifier_live` means the wake-lock inspector confirmed a live wake process.
-It proves prompt notification, not message consumption. `hook_live` means a
+It proves only that a live wake process owns the entry, not that a doorbell was
+delivered or read. `hook_live` means a
 co-op wait hook of the agent's Claude Code session or Codex chat holds its
 doorbell; it
 proves that a process waits to wake the session, no more. `recent_activity`
