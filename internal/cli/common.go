@@ -532,9 +532,7 @@ func validateSessionName(name string) error {
 }
 
 // baseOwnsDirName reports whether name is a directory a base root keeps for
-// its own state (see the mailbox layout in CLAUDE.md). These names are not
-// session candidates at create time; a session that already exists under such
-// a name keeps working.
+// its own state (see the mailbox layout in CLAUDE.md).
 func baseOwnsDirName(name string) bool {
 	switch name {
 	case "agents", "meta", "bridge", "extensions":
