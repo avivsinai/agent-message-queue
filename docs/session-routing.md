@@ -27,7 +27,14 @@ intentionally. Status displays (`amq who`, `amq doctor`) keep the working
 directory's configured `.amqrc` root as its own base even when a sibling
 directory beside it also contains a queue.
 
-A direct `--root` selects a queue. It is not a federation route. `send` refuses
+A direct `--root` selects a queue. It is not a federation route. A session
+directory is a session for a direct root only with session evidence: an active
+session pin, a `.agent-mail` parent, or an `.amqrc` above the root that names
+its base. Without that evidence it is a plain queue, and a session with no
+roster of its own is refused as not initialized: run the command through
+`amq coop exec --session <name>` from the project directory, or give the
+session a roster with `amq init --root <session-root> --agents <agents>`.
+`send` refuses
 an explicit root in a different base tree when the caller has an active
 session and supplies no `--project`, `--session`, or `--from-session`. Use
 `--project` or `--session` for replyable routing because these options add the
