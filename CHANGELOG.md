@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.217.0](https://github.com/avivsinai/agent-message-queue/compare/v0.216.0...v0.217.0) (2026-12-04)
+
+
+### Features
+
+* **doctor:** show a pi bridge that is not loaded on a running seat ([#1898](https://github.com/avivsinai/agent-message-queue/issues/1898)) ([aeef8dd](https://github.com/avivsinai/agent-message-queue/commit/aeef8ddc6c807eac6c2934283ac00caa294796c1))
+
 ## [0.216.0](https://github.com/avivsinai/agent-message-queue/compare/v0.215.0...v0.216.0) (2026-12-04)
 
 
