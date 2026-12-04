@@ -68,7 +68,7 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	}
 	fileName := agent.Role + roleFileSuffix
 	projectPath := filepath.Join(filepath.Dir(declarationPath), rolesDirName, fileName)
-	data, resolved, err := readResolvedFile("role file", projectPath)
+	data, resolved, err := readRoleFile(projectPath)
 	path := projectPath
 	if errors.Is(err, os.ErrNotExist) {
 		userDir, dirErr := userRolesDir()
@@ -76,7 +76,7 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 			return fmt.Errorf("agent %q role %q not found in %s: %w", agent.Handle, agent.Role, projectPath, dirErr)
 		}
 		path = filepath.Join(userDir, fileName)
-		data, resolved, err = readResolvedFile("role file", path)
+		data, resolved, err = readRoleFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("agent %q role %q not found; searched %s and %s", agent.Handle, agent.Role, projectPath, path)
 		}
@@ -109,16 +109,15 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	return nil
 }
 
-// readResolvedFile resolves every symbolic link in path and reads the file it
+// readRoleFile resolves every symbolic link in path and reads the file it
 // resolves to, so the content and the resolved path name the same file. Only a
 // path that is absent reports os.ErrNotExist and lets the search go on; a link
-// that is present with no target is a broken file and an error. kind names the
-// file in errors, such as "role file".
-func readResolvedFile(kind, path string) ([]byte, string, error) {
+// that is present with no target is a broken role file and an error.
+func readRoleFile(path string) ([]byte, string, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, lstatErr := os.Lstat(path); lstatErr == nil {
-			return nil, "", fmt.Errorf("%s %s: symbolic link has no target", kind, path)
+			return nil, "", fmt.Errorf("role file %s: symbolic link has no target", path)
 		}
 		return nil, "", err
 	}
@@ -128,7 +127,7 @@ func readResolvedFile(kind, path string) ([]byte, string, error) {
 			return data, resolved, nil
 		}
 	}
-	return nil, "", fmt.Errorf("read %s %s: %w", kind, path, err)
+	return nil, "", fmt.Errorf("read role file %s: %w", path, err)
 }
 
 // roleFileLabel names the role file a seat resolved, and the file it was

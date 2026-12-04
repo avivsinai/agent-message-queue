@@ -403,7 +403,8 @@ flag adds over copying the file is that setup checks and previews it before it
 writes anything.
 
 - A relative path is read from the directory where setup runs, not from the
-  project root.
+  project root, and resolved by the file system: `link/..` leads to the
+  parent of the link's target.
 - The file is the complete declaration: `agents` in the order of the file,
   `layout`, `named`, `recover_exited_seats`, and `default_session`. Only an
   explicit `--default-session` replaces a field. Nothing is merged with an
@@ -420,11 +421,16 @@ writes anything.
 - The queue root and the local launcher preference follow the usual setup
   rules. A first non-interactive setup takes the agents and the session from
   the file and still needs `--launcher-preference`.
-- The preview shows the proposed declaration, `named` and
-  `recover_exited_seats` included, and the digest that binds `--apply` covers
-  them, so an edit of the file after the preview makes `--apply` refuse.
-- A file that cannot be read, or that fails the decode or the checks of a
-  declaration, is refused before any write; the reason names the fleet file.
+- The preview shows the proposed declaration: each seat with its command, or
+  its role and role file, and `named` and `recover_exited_seats`. The digest
+  that binds `--apply` covers the proposal, not the file's bytes: an edit of
+  the file that changes the proposed declaration makes `--apply` refuse, and
+  an edit of its formatting only does not.
+- The file is read as setup reads the project's declaration: a regular file
+  of at most 1 MiB, and a symbolic link as the last path component is
+  refused. A file that cannot be read, or that fails the decode or the checks
+  of a declaration, is refused before any write; the reason names the fleet
+  file.
 - The fleet path gives no launch trust and is not part of the plan or the
   trust digest.
 

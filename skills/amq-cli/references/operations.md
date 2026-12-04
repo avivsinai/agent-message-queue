@@ -153,7 +153,8 @@ amq session resume feature-x
 ```
 
 `setup --preview` performs zero writes. On a fresh non-interactive setup,
-`--agents`, `--default-session`, and `--launcher-preference` are required.
+`--launcher-preference` is required, and so are `--agents` and
+`--default-session` unless `--fleet <file>` supplies both.
 `--apply` recomputes the preview and exits `6` without writes unless the
 approved `sha256:<hex>` digest matches. It is mutually exclusive with `-y`;
 `--preview` is also mutually exclusive with `-y`.

@@ -468,6 +468,12 @@ func TestSetupFleetRefusals(t *testing.T) {
 			want: []string{"read fleet file ", "missing.json"},
 		},
 		{
+			name:  "file is larger than setup reads",
+			fleet: strings.Repeat(" ", setupMaxFileBytes) + fleet,
+			args:  []string{"-y", "--fleet", "fleet.json"},
+			want:  []string{"read fleet file", "fleet.json", fmt.Sprintf("exceeds %d", setupMaxFileBytes)},
+		},
+		{
 			name:  "file fails the decode",
 			fleet: `{"schema":1,"default_session":"saved","agents":[{"handle":"claude","command":["claude"]}],"extra":true}`,
 			args:  []string{"-y", "--fleet", "fleet.json"},

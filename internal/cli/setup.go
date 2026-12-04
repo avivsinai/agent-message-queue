@@ -174,15 +174,15 @@ func runSetup(args []string) (returnErr error) {
 	if !nonInteractive && !setupIsTerminal() {
 		return UsageError("non-interactive setup requires -y")
 	}
-	if err := launch.ValidateLayoutIntent(*layoutFlag); err != nil {
-		return UsageError("%v", err)
-	}
 	fleetExplicit := flagWasVisited(fs, "fleet")
 	if fleetExplicit && flagWasVisited(fs, "agents") {
 		return UsageError("--fleet and --agents are mutually exclusive; fleet file %s supplies the agents", *fleetFlag)
 	}
 	if fleetExplicit && flagWasVisited(fs, "layout") {
 		return UsageError("--fleet and --layout are mutually exclusive; fleet file %s supplies the layout", *fleetFlag)
+	}
+	if err := launch.ValidateLayoutIntent(*layoutFlag); err != nil {
+		return UsageError("%v", err)
 	}
 	projectRootExplicit := flagWasVisited(fs, "project-root")
 	if projectRootExplicit && strings.TrimSpace(*projectRootFlag) == "" {
@@ -199,10 +199,12 @@ func runSetup(args []string) (returnErr error) {
 	// parent repo's live base root.
 	cwdOwnsProjectConfig := projectConfigExistsInDir(originalCWD)
 	// A relative fleet path names a file from where the caller ran setup,
-	// before setup enters the project root.
+	// before setup enters the project root. It is joined, not cleaned, so the
+	// file system resolves each "..", after any symbolic link before it, as
+	// it does for the caller.
 	fleetPath := *fleetFlag
 	if fleetExplicit && !filepath.IsAbs(fleetPath) {
-		fleetPath = filepath.Join(originalCWD, fleetPath)
+		fleetPath = originalCWD + string(filepath.Separator) + fleetPath
 	}
 	projectRoot := originalCWD
 	if projectRootExplicit {
@@ -329,7 +331,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if options.fleetExplicit {
 		// The fleet's seats resolve their roles as the project's declaration
 		// does.
-		if fleet, err = launch.LoadFleet(options.fleet, filepath.Join(options.projectRoot, setupConfigPath)); err != nil {
+		if fleet, err = loadSetupFleet(options.fleet, options.projectRoot); err != nil {
 			return setupState{}, err
 		}
 	}
@@ -543,8 +545,13 @@ func printSetupPreview(preview setupPreview) error {
 	if err := writeStdout("Set up AMQ in %s\n\n", preview.ProjectRoot); err != nil {
 		return err
 	}
-	if err := writeStdout("Agents: %s\n", strings.Join(projectAgentHandles(preview.Agents), ", ")); err != nil {
+	if err := writeStdout("Agents:\n"); err != nil {
 		return err
+	}
+	for _, agent := range preview.Agents {
+		if err := writeStdout("  - %s: %s\n", agent.Handle, strings.Join(setupSeatFields(agent), ", ")); err != nil {
+			return err
+		}
 	}
 	for _, role := range preview.Roles {
 		if err := writeStdout("Role %s (%s): %s\n", role.Name, role.Scope, role.Path); err != nil {
@@ -567,11 +574,11 @@ func printSetupPreview(preview setupPreview) error {
 			return err
 		}
 	}
-	named := "unset (seats are named)"
+	named := "not set (true)"
 	if preview.Named != nil {
 		named = fmt.Sprint(*preview.Named)
 	}
-	if err := writeStdout("Queue root: %s\nLayout: %s\nNamed: %s\nRecover exited seats: %t\n\nChanges:\n",
+	if err := writeStdout("Queue root: %s\nLayout: %s\nNamed (project default): %s\nRecover exited seats: %t\n\nChanges:\n",
 		preview.QueueRoot, preview.Layout.Type, named, preview.RecoverExitedSeats); err != nil {
 		return err
 	}
@@ -587,6 +594,39 @@ func printSetupPreview(preview setupPreview) error {
 		}
 	}
 	return writeStdout("\nApproval digest: %s\n", preview.Digest)
+}
+
+// setupSeatFields describes a seat with every field the JSON preview holds
+// for it, so the text preview changes whenever the proposed seat does. A
+// role seat also names the role file its fields were read from.
+func setupSeatFields(agent launch.ProjectAgentConfig) []string {
+	var fields []string
+	if agent.Role != "" {
+		fields = append(fields, fmt.Sprintf("role %s (%s)", agent.Role, agent.RoleFile))
+	}
+	fields = append(fields, "adapter "+agent.Adapter, fmt.Sprintf("command %q", agent.Command),
+		fmt.Sprintf("resume_policy %s", agent.ResumePolicy))
+	if agent.Cwd != "" {
+		fields = append(fields, fmt.Sprintf("cwd %q", agent.Cwd))
+	}
+	if agent.Named != nil {
+		fields = append(fields, fmt.Sprintf("named %t", *agent.Named))
+	}
+	if len(agent.Env) > 0 {
+		env := make([]string, 0, len(agent.Env))
+		for key, value := range agent.Env {
+			env = append(env, key+"="+value)
+		}
+		sort.Strings(env)
+		fields = append(fields, fmt.Sprintf("env %q", env))
+	}
+	if agent.InitialInput != nil {
+		fields = append(fields, fmt.Sprintf("initial_input %s %q (%s)", agent.InitialInput.Kind, agent.InitialInput.Value, agent.InitialInput.SHA256))
+	}
+	if agent.Wrapper != nil {
+		fields = append(fields, fmt.Sprintf("wrapper %q", append([]string{agent.Wrapper.Executable}, agent.Wrapper.Args...)))
+	}
+	return fields
 }
 
 func detectSetupAgents(adapters []launch.HarnessAdapter) ([]launch.AdapterCapabilities, error) {
@@ -1030,6 +1070,25 @@ func loadOptionalProjectConfig(projectRoot, path string) (launch.ProjectConfig, 
 		return launch.ProjectConfig{}, nil, false, fmt.Errorf("parse %s: %w", declarationPath, err)
 	}
 	return cfg, data, true, nil
+}
+
+// loadSetupFleet reads the fleet file at path under the rules of the
+// project's own declaration, a regular file of at most setupMaxFileBytes, and
+// parses it as the declaration of the project at projectRoot, so its seats'
+// roles resolve there. Every refusal names the fleet file.
+func loadSetupFleet(path, projectRoot string) (launch.ProjectConfig, error) {
+	data, exists, err := readOptionalRegular(path)
+	if err != nil {
+		return launch.ProjectConfig{}, fmt.Errorf("read fleet file: %w", err)
+	}
+	if !exists {
+		return launch.ProjectConfig{}, fmt.Errorf("read fleet file %s: %w", path, os.ErrNotExist)
+	}
+	cfg, err := launch.ParseProjectConfig(filepath.Join(projectRoot, setupConfigPath), data)
+	if err != nil {
+		return launch.ProjectConfig{}, fmt.Errorf("fleet file %s: %w", path, err)
+	}
+	return cfg, nil
 }
 
 func loadOptionalLocalConfig(path string) (launch.LocalConfig, []byte, bool, error) {
