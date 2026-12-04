@@ -390,6 +390,33 @@ reusable part of a seat, kept in one JSON file:
 - `amq setup` lists the roles a seat can name, each with its scope (`project`
   or `user`) and file, and writes a role seat back with its seat fields only.
 
+A role can point its seat at a skill with one fixed sentence as initial
+input. This reviewer role starts a new seat with the `amq-reviewer` skill:
+
+```json
+{
+  "schema": 1,
+  "command": ["codex"],
+  "resume_policy": "resume",
+  "initial_input": {
+    "kind": "argument",
+    "value": "Use the amq-reviewer skill for this seat.",
+    "sha256": "sha256:9713ae9b0cf7a7562546e390839a66bf84fdce0440d37be3819e0464c27b651d"
+  }
+}
+```
+
+`sha256` is `sha256:` and the lowercase hex SHA-256 of the exact `value`
+bytes; a mismatch refuses the plan. A builder role works the same way with
+`Use the amq-builder skill for this seat.`
+(`sha256:71bfef5cc906cd693fb67f62f473672146db48784c6f485105ddb573ab80ec99`),
+and a lead role with `Use the amq-lead skill for this seat.`
+(`sha256:65fce97e517b04fac1698b5a0a08852a4abf49ff35fda6b95e21b6a9c1f00342`).
+Claude, Codex, Grok, and Pi take the fixed sentence as `initial_input` on a
+new launch. Cursor and agy advertise no carrier, so a seat on either gets the
+sentence in its first AMQ message. AMQ ships no role file, because a role's
+`command` is your own harness and flags.
+
 Roles exist only in `.amq/launch.json`; a public launch intent names no role.
 A role carries no meaning beyond its fields: messaging, routing, and receipts
 do not see it.
