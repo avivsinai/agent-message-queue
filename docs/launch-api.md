@@ -394,6 +394,40 @@ Roles exist only in `.amq/launch.json`; a public launch intent names no role.
 A role carries no meaning beyond its fields: messaging, routing, and receipts
 do not see it.
 
+### Saved fleets
+
+A fleet file is a declaration in the format of `.amq/launch.json`, kept
+anywhere: another project's `.amq/launch.json` or a shared file works as is.
+`amq setup --fleet <file>` writes it as the project's declaration. What the
+flag adds over copying the file is that setup checks and previews it before it
+writes anything.
+
+- A relative path is read from the directory where setup runs, not from the
+  project root.
+- The file is the complete declaration: `agents` in the order of the file,
+  `layout`, `named`, `recover_exited_seats`, and `default_session`. Only an
+  explicit `--default-session` replaces a field. Nothing is merged with an
+  existing declaration; an existing seat with the same handle does not stay.
+  `--fleet` with `--agents` or `--layout` is a usage error, and an interactive
+  setup asks for neither the agents nor the session.
+- AMQ decodes and validates the file as the project's declaration. A seat that
+  names a role resolves in the project, from its `.amq/roles/` first, then
+  from `~/.amq/roles/`, never beside the fleet file. The resolved seats pass
+  the adapter checks of a committed declaration, and a role seat is written
+  back as a role seat. Setup copies no role file, so a seat whose role is
+  found only in `~/.amq/roles/` resolves only for a user who has that file;
+  the preview gives the scope of each role.
+- The queue root and the local launcher preference follow the usual setup
+  rules. A first non-interactive setup takes the agents and the session from
+  the file and still needs `--launcher-preference`.
+- The preview shows the proposed declaration, `named` and
+  `recover_exited_seats` included, and the digest that binds `--apply` covers
+  them, so an edit of the file after the preview makes `--apply` refuse.
+- A file that cannot be read, or that fails the decode or the checks of a
+  declaration, is refused before any write; the reason names the fleet file.
+- The fleet path gives no launch trust and is not part of the plan or the
+  trust digest.
+
 ### Launchers
 
 The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,

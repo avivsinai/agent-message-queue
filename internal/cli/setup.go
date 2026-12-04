@@ -42,6 +42,8 @@ type setupPreview struct {
 	Agents             []launch.ProjectAgentConfig `json:"agents"`
 	Roles              []launch.RoleSource         `json:"roles,omitempty"`
 	Layout             launch.LayoutIntent         `json:"layout"`
+	Named              *bool                       `json:"named"`
+	RecoverExitedSeats bool                        `json:"recover_exited_seats"`
 	LauncherPreference []string                    `json:"launcher_preference"`
 	AvailableLaunchers []string                    `json:"available_launchers"`
 	Explanations       []string                    `json:"explanations,omitempty"`
@@ -133,6 +135,7 @@ func runSetup(args []string) (returnErr error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	rootFlag := fs.String("root", defaultCoopRoot, "Queue root written to .amqrc")
 	agentsFlag := fs.String("agents", "", "Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)")
+	fleetFlag := fs.String("fleet", "", "Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration")
 	sessionFlag := fs.String("default-session", "", "Default session name")
 	launchersFlag := fs.String("launcher-preference", "", "Comma-separated launcher preference")
 	layoutFlag := fs.String("layout", launch.LayoutColumns, "Advisory layout intent (columns or main)")
@@ -174,6 +177,13 @@ func runSetup(args []string) (returnErr error) {
 	if err := launch.ValidateLayoutIntent(*layoutFlag); err != nil {
 		return UsageError("%v", err)
 	}
+	fleetExplicit := flagWasVisited(fs, "fleet")
+	if fleetExplicit && flagWasVisited(fs, "agents") {
+		return UsageError("--fleet and --agents are mutually exclusive; fleet file %s supplies the agents", *fleetFlag)
+	}
+	if fleetExplicit && flagWasVisited(fs, "layout") {
+		return UsageError("--fleet and --layout are mutually exclusive; fleet file %s supplies the layout", *fleetFlag)
+	}
 	projectRootExplicit := flagWasVisited(fs, "project-root")
 	if projectRootExplicit && strings.TrimSpace(*projectRootFlag) == "" {
 		return UsageError("--project-root must not be blank")
@@ -188,6 +198,12 @@ func runSetup(args []string) (returnErr error) {
 	// --project-root, so upward base discovery cannot redirect writes into a
 	// parent repo's live base root.
 	cwdOwnsProjectConfig := projectConfigExistsInDir(originalCWD)
+	// A relative fleet path names a file from where the caller ran setup,
+	// before setup enters the project root.
+	fleetPath := *fleetFlag
+	if fleetExplicit && !filepath.IsAbs(fleetPath) {
+		fleetPath = filepath.Join(originalCWD, fleetPath)
+	}
 	projectRoot := originalCWD
 	if projectRootExplicit {
 		resolved, resolveErr := resolveSetupProjectRoot(*projectRootFlag, originalCWD)
@@ -226,6 +242,7 @@ func runSetup(args []string) (returnErr error) {
 		projectRoot: projectRoot, projectRootExplicit: projectRootExplicit || cwdOwnsProjectConfig,
 		root: *rootFlag, rootExplicit: flagWasVisited(fs, "root"),
 		agents: *agentsFlag, agentsExplicit: flagWasVisited(fs, "agents"),
+		fleet: fleetPath, fleetExplicit: fleetExplicit,
 		defaultSession: *sessionFlag, sessionExplicit: flagWasVisited(fs, "default-session"),
 		launchers: *launchersFlag, launchersExplicit: flagWasVisited(fs, "launcher-preference"),
 		layout: *layoutFlag, noGitignore: *noGitignoreFlag, nonInteractive: nonInteractive, input: input,
@@ -281,8 +298,9 @@ func runSetup(args []string) (returnErr error) {
 type setupOptions struct {
 	projectRoot                        string
 	root, agents, defaultSession       string
-	launchers, layout                  string
+	launchers, layout, fleet           string
 	rootExplicit, agentsExplicit       bool
+	fleetExplicit                      bool
 	sessionExplicit, launchersExplicit bool
 	projectRootExplicit                bool
 	noGitignore, nonInteractive        bool
@@ -301,9 +319,19 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
-	if !projectExists && options.nonInteractive &&
-		(!options.agentsExplicit || !options.sessionExplicit || !options.launchersExplicit) {
-		return setupState{}, UsageError("first non-interactive setup requires explicit --agents, --default-session, and --launcher-preference")
+	// A fleet file is a whole declaration: it supplies the agents and the
+	// default session that a first setup otherwise needs as flags.
+	if !projectExists && options.nonInteractive && (!options.launchersExplicit ||
+		!options.fleetExplicit && (!options.agentsExplicit || !options.sessionExplicit)) {
+		return setupState{}, UsageError("first non-interactive setup requires explicit --agents, --default-session, and --launcher-preference, or --fleet and --launcher-preference")
+	}
+	var fleet launch.ProjectConfig
+	if options.fleetExplicit {
+		// The fleet's seats resolve their roles as the project's declaration
+		// does.
+		if fleet, err = launch.LoadFleet(options.fleet, filepath.Join(options.projectRoot, setupConfigPath)); err != nil {
+			return setupState{}, err
+		}
 	}
 
 	root, amqrcData, amqrcExists, err := setupRoot(options.root, options.rootExplicit, options.projectRoot, options.projectRootExplicit)
@@ -320,19 +348,38 @@ func buildSetupState(options setupOptions) (setupState, error) {
 			return setupState{}, err
 		}
 	}
+	if options.fleetExplicit {
+		if err := validateSetupCommittedConfig(fleet, options.projectRoot, adapters); err != nil {
+			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
+		}
+	}
 	capabilities, err := detectSetupAgents(adapters)
 	if err != nil {
 		return setupState{}, err
 	}
-	agents, err := chooseSetupAgents(options, capabilities, existingProject, projectExists)
+	var agents []launch.ProjectAgentConfig
+	var defaultSession string
+	if options.fleetExplicit {
+		// The fleet file is the complete declaration: its seats replace the
+		// project's in the file's order, and only --default-session replaces
+		// one of its fields.
+		agents = append(agents, fleet.Agents...)
+		options.layout = fleet.Layout.Type
+		defaultSession = fleet.DefaultSession
+		if options.sessionExplicit {
+			defaultSession = strings.TrimSpace(options.defaultSession)
+			err = validateSessionName(defaultSession)
+		}
+	} else {
+		if agents, err = chooseSetupAgents(options, capabilities, existingProject, projectExists); err != nil {
+			return setupState{}, err
+		}
+		defaultSession, err = chooseSetupSession(options, existingProject, projectExists)
+	}
 	if err != nil {
 		return setupState{}, err
 	}
 	explanations := setupAgentExplanations(agents)
-	defaultSession, err := chooseSetupSession(options, existingProject, projectExists)
-	if err != nil {
-		return setupState{}, err
-	}
 	availableLaunchers := detectSetupLaunchers()
 	launcherPreference, err := chooseSetupLaunchers(options, availableLaunchers, existingLocal, localExists)
 	if err != nil {
@@ -343,7 +390,10 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		Schema: launch.ProjectConfigSchema, DefaultSession: defaultSession, Agents: agents,
 		Layout: launch.LayoutIntent{Type: options.layout},
 	}
-	if projectExists {
+	if options.fleetExplicit {
+		projectConfig.Named = fleet.Named
+		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
+	} else if projectExists {
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
 	}
@@ -436,6 +486,8 @@ func (state setupState) preview() (setupPreview, error) {
 		Agents:             append([]launch.ProjectAgentConfig(nil), state.projectConfig.Agents...),
 		Roles:              append([]launch.RoleSource(nil), state.roles...),
 		Layout:             state.projectConfig.Layout,
+		Named:              state.projectConfig.Named,
+		RecoverExitedSeats: state.projectConfig.RecoverExitedSeats,
 		LauncherPreference: append([]string(nil), state.localConfig.LauncherPreference...),
 		AvailableLaunchers: append([]string(nil), state.available...),
 		Explanations:       append([]string(nil), state.explanations...),
@@ -457,12 +509,15 @@ func setupPreviewDigest(preview setupPreview) (string, error) {
 		DefaultSession     string                      `json:"default_session"`
 		Agents             []launch.ProjectAgentConfig `json:"agents"`
 		Layout             launch.LayoutIntent         `json:"layout"`
+		Named              *bool                       `json:"named"`
+		RecoverExitedSeats bool                        `json:"recover_exited_seats"`
 		LauncherPreference []string                    `json:"launcher_preference"`
 		Explanations       []string                    `json:"explanations"`
 		Changes            []setupChange               `json:"changes"`
 	}{
-		Version: 1, ProjectRoot: preview.ProjectRoot, QueueRoot: preview.QueueRoot,
+		Version: 2, ProjectRoot: preview.ProjectRoot, QueueRoot: preview.QueueRoot,
 		DefaultSession: preview.DefaultSession, Agents: preview.Agents, Layout: preview.Layout,
+		Named: preview.Named, RecoverExitedSeats: preview.RecoverExitedSeats,
 		LauncherPreference: preview.LauncherPreference, Explanations: preview.Explanations, Changes: preview.Changes,
 	})
 	if err != nil {
@@ -512,7 +567,12 @@ func printSetupPreview(preview setupPreview) error {
 			return err
 		}
 	}
-	if err := writeStdout("Queue root: %s\nLayout: %s\n\nChanges:\n", preview.QueueRoot, preview.Layout.Type); err != nil {
+	named := "unset (seats are named)"
+	if preview.Named != nil {
+		named = fmt.Sprint(*preview.Named)
+	}
+	if err := writeStdout("Queue root: %s\nLayout: %s\nNamed: %s\nRecover exited seats: %t\n\nChanges:\n",
+		preview.QueueRoot, preview.Layout.Type, named, preview.RecoverExitedSeats); err != nil {
 		return err
 	}
 	if len(preview.Changes) == 0 {

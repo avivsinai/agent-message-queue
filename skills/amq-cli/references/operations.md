@@ -198,7 +198,10 @@ a `"schema": 1` file in `.amq/roles/<name>.json`, else `~/.amq/roles/<name>.json
 that holds the seat's `command`, `adapter`, `env`, `resume_policy`,
 `initial_input`, and `wrapper`. A role seat holds only `handle`, `role`, `cwd`,
 and `named`; it resolves before the trust digest, so an edited role changes the
-plan like an edited seat. `amq setup` lists the roles it finds. The
+plan like an edited seat. `amq setup` lists the roles it finds.
+`amq setup --fleet <file>` checks and previews a fleet file, any
+`.amq/launch.json`-format declaration, then writes it as the project's complete
+declaration; its roles resolve in the project. The
 first semantic plan, and each plan change, needs trust confirmation stored
 outside the worktree; ordinary `amq launch` confirmation requires a terminal,
 so non-interactive or `--json` reconcile calls exit `6` until that digest is
