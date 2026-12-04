@@ -241,6 +241,7 @@ more. A session that is not connected has the board only.
 | Need | Read or run |
 |---|---|
 | Leading other agents | Use the amq-lead skill. |
+| Working as a fleet's builder or reviewer seat | Use the amq-builder or amq-reviewer skill. |
 | Send, reply, drain, inspect receipts, or diagnose | Use [the operations guide](references/operations.md). |
 | Two-agent research and design, or a received message labeled `workflow:spec` | Use the `amq-spec` skill: do your own research before you read the partner's, then follow the `spec/<topic>` thread. |
 | Co-op roles and phased collaboration | Read [co-op mode](references/coop-mode.md). |
