@@ -132,7 +132,7 @@ func TestParseContextStrictRefusesDuplicateKeys(t *testing.T) {
 // grammar, and a reader matches it by exact equality.
 func TestParseTaskRef(t *testing.T) {
 	for _, tc := range []struct{ name, ref, field string }{
-		{"task id with the project prefix", "agent-message-queue-x36b.2", ""},
+		{"task id with the project prefix", "myproj-abcd.2", ""},
 		{"issue id with a hash", "#123", ""},
 		{"uppercase tracker id", "PROJ-42", ""},
 		{"bare number", "42", ""},

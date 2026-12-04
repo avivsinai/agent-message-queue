@@ -665,7 +665,7 @@ func (d Decision) validate() error {
 // about. ok is false when the key is absent. The value is an opaque,
 // case-sensitive string of 1 to 64 Unicode code points with no white space,
 // no control characters and no bidi format characters: ids such as
-// agent-message-queue-x36b.2, PROJ-42, #123 and 42 are all legal. Shape
+// myproj-abcd.2, PROJ-42, #123 and 42 are all legal. Shape
 // never proves the task exists; a reader matches the value by exact
 // equality against the ids of the tasks it actually has.
 func ParseTaskRef(context map[string]any) (string, bool, error) {
