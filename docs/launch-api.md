@@ -402,9 +402,10 @@ anywhere: another project's `.amq/launch.json` or a shared file works as is.
 flag adds over copying the file is that setup checks and previews it before it
 writes anything.
 
-- A relative path is read from the directory where setup runs, not from the
-  project root, and resolved by the file system: `link/..` leads to the
-  parent of the link's target.
+- Setup reads the file first, from the directory where the caller ran setup
+  and with the path as given, so the operating system resolves it as for any
+  other command: a relative path is not read from the project root, and
+  `link/..` leads to the parent of the link's target.
 - The file is the complete declaration: `agents` in the order of the file,
   `layout`, `named`, `recover_exited_seats`, and `default_session`. Only an
   explicit `--default-session` replaces a field. Nothing is merged with an
@@ -430,7 +431,7 @@ writes anything.
   of at most 1 MiB, and a symbolic link as the last path component is
   refused. A file that cannot be read, or that fails the decode or the checks
   of a declaration, is refused before any write; the reason names the fleet
-  file.
+  file as the path was given.
 - The fleet path gives no launch trust and is not part of the plan or the
   trust digest.
 

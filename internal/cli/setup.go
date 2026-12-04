@@ -188,6 +188,17 @@ func runSetup(args []string) (returnErr error) {
 	if projectRootExplicit && strings.TrimSpace(*projectRootFlag) == "" {
 		return UsageError("--project-root must not be blank")
 	}
+	// The fleet file is read here, in the caller's directory and with the path
+	// as given, so the operating system resolves it as it does for the caller;
+	// setup may enter the project root below.
+	var fleetData []byte
+	if fleetExplicit {
+		data, readErr := readSetupFleet(*fleetFlag)
+		if readErr != nil {
+			return readErr
+		}
+		fleetData = data
+	}
 
 	originalCWD, err := os.Getwd()
 	if err != nil {
@@ -198,14 +209,6 @@ func runSetup(args []string) (returnErr error) {
 	// --project-root, so upward base discovery cannot redirect writes into a
 	// parent repo's live base root.
 	cwdOwnsProjectConfig := projectConfigExistsInDir(originalCWD)
-	// A relative fleet path names a file from where the caller ran setup,
-	// before setup enters the project root. It is joined, not cleaned, so the
-	// file system resolves each "..", after any symbolic link before it, as
-	// it does for the caller.
-	fleetPath := *fleetFlag
-	if fleetExplicit && !filepath.IsAbs(fleetPath) {
-		fleetPath = originalCWD + string(filepath.Separator) + fleetPath
-	}
 	projectRoot := originalCWD
 	if projectRootExplicit {
 		resolved, resolveErr := resolveSetupProjectRoot(*projectRootFlag, originalCWD)
@@ -244,7 +247,7 @@ func runSetup(args []string) (returnErr error) {
 		projectRoot: projectRoot, projectRootExplicit: projectRootExplicit || cwdOwnsProjectConfig,
 		root: *rootFlag, rootExplicit: flagWasVisited(fs, "root"),
 		agents: *agentsFlag, agentsExplicit: flagWasVisited(fs, "agents"),
-		fleet: fleetPath, fleetExplicit: fleetExplicit,
+		fleet: *fleetFlag, fleetData: fleetData, fleetExplicit: fleetExplicit,
 		defaultSession: *sessionFlag, sessionExplicit: flagWasVisited(fs, "default-session"),
 		launchers: *launchersFlag, launchersExplicit: flagWasVisited(fs, "launcher-preference"),
 		layout: *layoutFlag, noGitignore: *noGitignoreFlag, nonInteractive: nonInteractive, input: input,
@@ -303,6 +306,7 @@ type setupOptions struct {
 	launchers, layout, fleet           string
 	rootExplicit, agentsExplicit       bool
 	fleetExplicit                      bool
+	fleetData                          []byte
 	sessionExplicit, launchersExplicit bool
 	projectRootExplicit                bool
 	noGitignore, nonInteractive        bool
@@ -331,7 +335,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if options.fleetExplicit {
 		// The fleet's seats resolve their roles as the project's declaration
 		// does.
-		if fleet, err = loadSetupFleet(options.fleet, options.projectRoot); err != nil {
+		if fleet, err = parseSetupFleet(options.fleet, options.fleetData, options.projectRoot); err != nil {
 			return setupState{}, err
 		}
 	}
@@ -1072,18 +1076,23 @@ func loadOptionalProjectConfig(projectRoot, path string) (launch.ProjectConfig, 
 	return cfg, data, true, nil
 }
 
-// loadSetupFleet reads the fleet file at path under the rules of the
-// project's own declaration, a regular file of at most setupMaxFileBytes, and
-// parses it as the declaration of the project at projectRoot, so its seats'
-// roles resolve there. Every refusal names the fleet file.
-func loadSetupFleet(path, projectRoot string) (launch.ProjectConfig, error) {
+// readSetupFleet reads the fleet file at path under the rules of the
+// project's own declaration: a regular file of at most setupMaxFileBytes.
+func readSetupFleet(path string) ([]byte, error) {
 	data, exists, err := readOptionalRegular(path)
 	if err != nil {
-		return launch.ProjectConfig{}, fmt.Errorf("read fleet file: %w", err)
+		return nil, fmt.Errorf("read fleet file: %w", err)
 	}
 	if !exists {
-		return launch.ProjectConfig{}, fmt.Errorf("read fleet file %s: %w", path, os.ErrNotExist)
+		return nil, fmt.Errorf("read fleet file %s: %w", path, os.ErrNotExist)
 	}
+	return data, nil
+}
+
+// parseSetupFleet parses the fleet file read from path as the declaration of
+// the project at projectRoot, so its seats' roles resolve there. The refusal
+// names the fleet file.
+func parseSetupFleet(path string, data []byte, projectRoot string) (launch.ProjectConfig, error) {
 	cfg, err := launch.ParseProjectConfig(filepath.Join(projectRoot, setupConfigPath), data)
 	if err != nil {
 		return launch.ProjectConfig{}, fmt.Errorf("fleet file %s: %w", path, err)

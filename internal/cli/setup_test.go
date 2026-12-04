@@ -389,8 +389,13 @@ func TestSetupRefusesAdapterHostileCommittedConfigWithoutWrites(t *testing.T) {
 	}
 }
 
-func TestSetupWritesFleetFileAsProjectDeclaration(t *testing.T) {
-	project := setupProjectFixture(t, "claude", "codex")
+// setupFleetFixture sets up a project with seats claude and reviewer and a
+// project role reviewer, then saves the fleet fleets/pair.json in a separate
+// caller directory and enters that directory. It returns the project root
+// and the fleet file.
+func setupFleetFixture(t *testing.T) (project, fleetPath string) {
+	t.Helper()
+	project = setupProjectFixture(t, "claude", "codex")
 	if _, err := captureEnvStdout(t, func() error {
 		return runSetup([]string{"-y", "--agents", "claude,reviewer=claude", "--default-session", "collab", "--launcher-preference", "commands"})
 	}); err != nil {
@@ -398,7 +403,7 @@ func TestSetupWritesFleetFileAsProjectDeclaration(t *testing.T) {
 	}
 	writeSetupFile(t, filepath.Join(project, ".amq", "roles", "reviewer.json"), `{"schema":1,"command":["codex"],"resume_policy":"fresh"}`)
 	caller := t.TempDir()
-	fleetPath := filepath.Join(caller, "fleets", "pair.json")
+	fleetPath = filepath.Join(caller, "fleets", "pair.json")
 	writeSetupFile(t, fleetPath, `{"schema":1,"default_session":"saved","named":false,"recover_exited_seats":true,
 		"layout":{"type":"main"},"agents":[
 		{"handle":"reviewer","role":"reviewer","cwd":"review"},
@@ -407,20 +412,14 @@ func TestSetupWritesFleetFileAsProjectDeclaration(t *testing.T) {
 		t.Fatal(err)
 	}
 	resetAmqrcCache()
+	return project, fleetPath
+}
 
-	output, err := captureEnvStdout(t, func() error {
-		return runSetup([]string{"-y", "--project-root", project, "--fleet", filepath.Join("fleets", "pair.json"), "--json"})
-	})
-	if err != nil {
-		t.Fatalf("setup --fleet: %v\n%s", err, output)
-	}
-	var result setupResult
-	if err := json.Unmarshal([]byte(output), &result); err != nil {
-		t.Fatalf("setup output: %v\n%s", err, output)
-	}
-	if result.Preview.Named == nil || *result.Preview.Named || !result.Preview.RecoverExitedSeats {
-		t.Fatalf("preview named=%v recover_exited_seats=%t, want false and true", result.Preview.Named, result.Preview.RecoverExitedSeats)
-	}
+// assertSetupWroteFleet checks that the project's declaration is the fleet
+// file: its seats in the file's order, and the role seat written back as a
+// role seat.
+func assertSetupWroteFleet(t *testing.T, project, fleetPath string) {
+	t.Helper()
 	declaration := filepath.Join(project, setupConfigPath)
 	written, err := os.ReadFile(declaration)
 	if err != nil {
@@ -448,6 +447,44 @@ func TestSetupWritesFleetFileAsProjectDeclaration(t *testing.T) {
 	if fields := slices.Sorted(maps.Keys(seats.Agents[0])); !slices.Equal(fields, []string{"cwd", "handle", "role"}) {
 		t.Fatalf("role seat written with fields %v:\n%s", fields, written)
 	}
+}
+
+func TestSetupWritesFleetFileAsProjectDeclaration(t *testing.T) {
+	project, fleetPath := setupFleetFixture(t)
+	fleetArg := filepath.Join("fleets", "pair.json")
+
+	// Pre-merge review of the saved-fleet change: the text preview showed only
+	// the seat handles, so a changed seat command changed only the digest.
+	text, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"--preview", "--project-root", project, "--fleet", fleetArg})
+	})
+	if err != nil {
+		t.Fatalf("text preview: %v\n%s", err, text)
+	}
+	var builder string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "  - builder: ") {
+			builder = line
+		}
+	}
+	if !strings.Contains(builder, `command ["claude" "--model" "opus"]`) {
+		t.Fatalf("text preview builder line %q does not show its command:\n%s", builder, text)
+	}
+
+	output, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--project-root", project, "--fleet", fleetArg, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("setup --fleet: %v\n%s", err, output)
+	}
+	var result setupResult
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("setup output: %v\n%s", err, output)
+	}
+	if result.Preview.Named == nil || *result.Preview.Named || !result.Preview.RecoverExitedSeats {
+		t.Fatalf("preview named=%v recover_exited_seats=%t, want false and true", result.Preview.Named, result.Preview.RecoverExitedSeats)
+	}
+	assertSetupWroteFleet(t, project, fleetPath)
 }
 
 func TestSetupFleetRefusals(t *testing.T) {
