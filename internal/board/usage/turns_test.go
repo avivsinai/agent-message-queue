@@ -21,7 +21,6 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		doorbellAt = "2026-10-22T10:30:00.000Z"
 	)
 	doorbell := ": AMQ doorbell run amq drain --for-turn then act on actionable mail"
-	legacy := ": AMQ doorbell run amq drain --include-body then act on it"
 
 	claudeHome := t.TempDir()
 	// Two owner prompts, one doorbell. The second response of the owner
@@ -33,7 +32,6 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 	claudeAssistant := func(at, id, cost string) string {
 		return `{"type":"assistant","timestamp":"` + at + `","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"id":"` + id + `","model":"claude-sonnet-5-5","usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1,"costUSD":` + cost + `}}}`
 	}
-	_ = legacy
 	writeFile(t, claudeHome+"/projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl",
 		claudeUser(ownerAt, "check the floor"),
 		claudeAssistant("2026-10-22T10:01:00.000Z", "msg_a", "0.10"),

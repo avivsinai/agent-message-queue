@@ -68,7 +68,7 @@
     if (list) { list.hidden = !!query && matched === 0; }
   }
   // A fragment names a view (#view-inbox) or a record inside one, such as
-  // an Inbox item a Needs you tile links to; a record opens its view.
+  // an Inbox item the Needs-you attention line links to; a record opens its view.
   function hashTarget() {
     var id = "";
     try { id = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { return null; }

@@ -15,9 +15,9 @@ THESIS: The board reads like a well-set operations page: every record says what 
 
 OWN-WORLD: "Signal". The ratified cool neutral canvas, white or charcoal surfaces, and cobalt reserved for what needs the owner. Hierarchy and rhythm carry the beauty: a 2rem/700 view headline at -0.03em, stage heads in sentence case at 1.125rem with the count at the right, card titles at 1rem/600, a one-sentence summary in ink at .875rem, metadata muted. A conventional-commit prefix (fix(board):) becomes a quiet monospace chip, so the title starts with its noun. Flat surfaces, fine dividers, no shadows, no gradients.
 
-STORY: The owner opens Flow, reads each Needs-you tile (title, sentence, why, how long), scans the stages for what moved, and opens a card only for provenance and commands.
+STORY: The owner opens Flow, reads the Needs-you attention line and its oldest age, follows its link to the Inbox, scans the stages for what moved, and opens a card only for provenance and commands.
 
-FIRST VIEWPORT: 1440px: header with project and snapshot age; Needs-you as one tile per item with its age, gates as a separate quiet line, the requests link apart; coverage as one inline line naming the gaps; then the stage board where an empty stage is a narrow rail (word and 0, vertical) and full stages share the width. 390px: Needs-you directly under the header, before navigation detail and search.
+FIRST VIEWPORT: 1440px: header with project and snapshot age; a Needs-you attention line linking to the Inbox with the oldest age; coverage as one inline line naming the gaps; then the stage board where an empty stage is a narrow rail (word and 0, vertical) and full stages share the width. 390px: Needs-you directly under the header, before navigation detail and search.
 
 FORM: Signal, a refinement inside the ratified Work Navigator world (no concept seed: extension of an established surface, owner chose Signal over Ledger and Instrument on 2026-11-02).
 

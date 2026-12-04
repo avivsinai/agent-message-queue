@@ -9,7 +9,7 @@ import (
 
 // buildViews lists the secondary views the page keeps: History alone.
 // Next, Work and Backlog were slices of Flow and are gone; Requests has
-// its own section, and Sources and Suggestions render outside this list.
+// its own section, and Sources renders outside this list.
 func buildViews(m Model, now time.Time, live map[[2]string]string) []pageView {
 	history := pageView{ID: "history", Title: "History", Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
 	historical := newestCards(m.Historical)
