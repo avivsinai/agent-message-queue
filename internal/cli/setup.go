@@ -418,7 +418,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	if len(projectData) > setupMaxFileBytes {
 		return setupState{}, fmt.Errorf("proposed %s is %d bytes, over the %d bytes that setup reads; make the declaration smaller",
-			filepath.Join(options.projectRoot, setupConfigPath), len(projectData), setupMaxFileBytes)
+			setupConfigPath, len(projectData), setupMaxFileBytes)
 	}
 	localConfig := launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: launcherPreference}
 	localData, err := launch.MarshalLocalConfig(localConfig)

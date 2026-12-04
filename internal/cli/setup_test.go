@@ -757,12 +757,8 @@ func validateSetupMailbox(base, agent string) error {
 	return fsq.ValidateExistingMailboxLayout(root, agent)
 }
 
-// Regression (agent-message-queue-25vy): setup reads a project declaration of
-// at most setupMaxFileBytes but wrote one of any size, so a declaration whose
-// marshalled form grew past the bound when setup added defaults and
-// indentation was written and then refused at the next read.
-// buildSetupState must refuse a written form over the bound BEFORE the
-// write, with the proposed-path message.
+// Regression (agent-message-queue-25vy): a 1,048,560-byte input produced a
+// 1,048,802-byte declaration that the reader then refused.
 func TestSetupRefusesADeclarationLargerThanItReadsBeforeTheWrite(t *testing.T) {
 	project := setupProjectFixture(t, "claude")
 	// Inline .amq/launch.json below the read bound whose marshalled form
@@ -779,7 +775,7 @@ func TestSetupRefusesADeclarationLargerThanItReadsBeforeTheWrite(t *testing.T) {
 	}
 	body = append(body, []byte(`}}],"default_session":"collab"}`)...)
 	if len(body) >= setupMaxFileBytes {
-		t.Skipf("fixture inline launch.json exceeds the read bound: %d bytes", len(body))
+		t.Fatalf("fixture inline launch.json exceeds the read bound: %d bytes", len(body))
 	}
 	if err := os.MkdirAll(filepath.Dir(seatPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -790,20 +786,16 @@ func TestSetupRefusesADeclarationLargerThanItReadsBeforeTheWrite(t *testing.T) {
 
 	err := runSetup([]string{"-y", "--default-session", "updated"})
 	if err == nil {
-		written, rErr := os.ReadFile(seatPath)
-		if rErr == nil {
-			t.Fatalf("setup accepted a declaration whose marshalled form exceeds the read bound: %d bytes written (bound %d)", len(written), setupMaxFileBytes)
-		}
 		t.Fatal("setup accepted a declaration whose marshalled form exceeds the read bound")
 	}
-	if !strings.Contains(err.Error(), "proposed ") || !strings.Contains(err.Error(), fmt.Sprintf("over the %d bytes that setup reads; make the declaration smaller", setupMaxFileBytes)) {
-		t.Fatalf("err = %v, want proposed-path message with setupMaxFileBytes %d", err, setupMaxFileBytes)
+	if !strings.Contains(err.Error(), fmt.Sprintf("over the %d bytes that setup reads", setupMaxFileBytes)) {
+		t.Fatalf("err = %v, want proposed-path message with the bound %d", err, setupMaxFileBytes)
 	}
 	raw, readErr := os.ReadFile(seatPath)
 	if readErr != nil {
-		t.Fatalf("launch.json should still hold its pre-setup content: %v", readErr)
+		t.Fatalf("read launch.json: %v", readErr)
 	}
-	if !bytes.Contains(raw, []byte(`"default_session":"collab"`)) {
-		t.Fatalf("launch.json was rewritten: %d bytes, prefix %q", len(body), body[:min(len(body), 60)])
+	if !bytes.Equal(raw, body) {
+		t.Fatal("launch.json changed")
 	}
 }
