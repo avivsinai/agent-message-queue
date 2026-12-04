@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.218.0](https://github.com/avivsinai/agent-message-queue/compare/v0.217.0...v0.218.0) (2026-12-04)
+
+
+### Features
+
+* **skills:** add builder and reviewer seat skills for launch roles ([#1904](https://github.com/avivsinai/agent-message-queue/issues/1904)) ([9567ebe](https://github.com/avivsinai/agent-message-queue/commit/9567ebe336b77f6c897f95645cd9d5dc1a5edcde))
+
 ## [0.217.0](https://github.com/avivsinai/agent-message-queue/compare/v0.216.0...v0.217.0) (2026-12-04)
 
 
