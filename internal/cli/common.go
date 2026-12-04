@@ -531,6 +531,16 @@ func validateSessionName(name string) error {
 	return nil
 }
 
+// baseOwnsDirName reports whether name is a directory a base root keeps for
+// its own state (see the mailbox layout in CLAUDE.md).
+func baseOwnsDirName(name string) bool {
+	switch name {
+	case "agents", "meta", "bridge", "extensions":
+		return true
+	}
+	return false
+}
+
 func parseHandles(raw string) ([]string, error) {
 	parts := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n'

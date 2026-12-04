@@ -395,6 +395,13 @@ func provisionCoopSessionChild(base, session string, agents, roster []string, ex
 	if !dirExists(base) {
 		return "", "", NotFoundError("base root not found at %s", base)
 	}
+	if baseOwnsDirName(session) {
+		// A session that exists under a base-owned name stays usable; no new
+		// one is made.
+		if _, _, skipped := classifySessionChild(base, session); skipped {
+			return "", "", UsageError("session name %q is reserved: the base root keeps its own state in %s", session, filepath.Join(base, session))
+		}
+	}
 	identity, err := fsq.SnapshotDeliveryRoot(base)
 	if err != nil {
 		return "", "", err
