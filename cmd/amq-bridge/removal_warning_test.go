@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -74,23 +72,13 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 				}()
 
 				// Capture the spool path runEnqueue prints on stdout.
-				oldStdout := os.Stdout
-				pr, pw, err := os.Pipe()
-				if err != nil {
-					return err
-				}
-				os.Stdout = pw
-				runErr := runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
-				_ = pw.Close()
-				os.Stdout = oldStdout
-				out, readErr := io.ReadAll(pr)
-				if readErr != nil {
-					return readErr
-				}
+				spoolPath, runErr := captureTestStdout(t, func() error {
+					return runEnqueue([]string{"--config", configPath, "--dest-alias", "mac/claude"})
+				})
 				if runErr != nil {
 					return runErr
 				}
-				spoolPath := strings.TrimSpace(string(out))
+				spoolPath = strings.TrimSpace(spoolPath)
 				got, readErr := os.ReadFile(spoolPath)
 				if readErr != nil {
 					return readErr
@@ -129,20 +117,7 @@ func TestRemovalWarningsFollowTheRuling(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			oldStderr := os.Stderr
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			os.Stderr = w
-			runErr := test.run(t)
-			_ = w.Close()
-			os.Stderr = oldStderr
-			var buf bytes.Buffer
-			if _, err := buf.ReadFrom(r); err != nil {
-				t.Fatal(err)
-			}
-			stderr := buf.String()
+			stderr, runErr := captureTestStderr(t, func() error { return test.run(t) })
 			if test.wantDiagnostic != "" && !strings.Contains(stderr, test.wantDiagnostic) {
 				t.Fatalf("stderr = %q, want %q", stderr, test.wantDiagnostic)
 			}

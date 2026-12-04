@@ -85,7 +85,7 @@ func LegacyPlacement(backend string) Placement {
 		return Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
 	case LauncherCMux:
 		return Placement{Target: PlacementTargetCurrentWindow, Layout: PlacementLayoutColumns}
-	case LauncherGhostty:
+	case LauncherGhostty, LauncherRex:
 		return Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutColumns}
 	default:
 		return Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
@@ -110,6 +110,12 @@ func PlacementSupported(backend string, requested Placement) bool {
 	case LauncherGhostty:
 		return requested.Target == PlacementTargetNewWindow &&
 			requested.LauncherPane == "" &&
+			(requested.Layout == PlacementLayoutColumns || requested.Layout == PlacementLayoutRows)
+	case LauncherRex:
+		// Rex creates the whole layout in one atomic call, so a stagger
+		// between panes cannot be honored.
+		return requested.Target == PlacementTargetNewWindow &&
+			requested.LauncherPane == "" && requested.StaggerMS == 0 &&
 			(requested.Layout == PlacementLayoutColumns || requested.Layout == PlacementLayoutRows)
 	case LauncherCMux:
 		return requested.Target == PlacementTargetCurrentWindow &&
@@ -148,6 +154,8 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 				preview.ReasonCode = PlacementUnsupportedReason
 			}
 		case backend == LauncherGhostty && preview.Effective.Target == PlacementTargetNewWindow:
+			preview.Supported = true
+		case backend == LauncherRex && preview.Effective.Target == PlacementTargetNewWindow && requested.StaggerMS == 0:
 			preview.Supported = true
 		case backend == LauncherTMux && preview.Effective.Target != PlacementTargetCurrentWindow:
 			// The first declared seat can only get the top pane in a window we

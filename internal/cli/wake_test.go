@@ -2,7 +2,6 @@ package cli
 
 import (
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -322,23 +321,15 @@ func captureWakeStderr(t *testing.T, fn func()) string {
 		t.Fatalf("os.Pipe: %v", err)
 	}
 	os.Stderr = w
-	defer func() {
-		os.Stderr = oldStderr
-	}()
+	out := drainPipe(r)
 
 	fn()
 
+	os.Stderr = oldStderr
 	if err := w.Close(); err != nil {
 		t.Fatalf("close stderr writer: %v", err)
 	}
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read stderr: %v", err)
-	}
-	if err := r.Close(); err != nil {
-		t.Fatalf("close stderr reader: %v", err)
-	}
-	return string(out)
+	return <-out
 }
 
 func stubTIOCSTIInject(t *testing.T, fn func(string) error) {

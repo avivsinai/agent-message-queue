@@ -621,7 +621,7 @@ func runWakeInstallDialogHook(args []string) error {
 	usage := usageWithFlags(fs, "amq wake install-dialog-hook [--dry-run] [--harness claude|codex|cursor|all]",
 		"Install the wake dialog guard hooks in $CLAUDE_CONFIG_DIR/settings.json (default",
 		"~/.claude/settings.json), with --harness codex in $CODEX_HOME/hooks.json",
-		"(Codex runs them once you trust them in /hooks),",
+		"(in Codex /hooks, review and trust the entries named "+codexDialogHookLabel+"),",
 		"or with --harness cursor in ~/.cursor/hooks.json (Cursor reads it when a session",
 		"starts; it holds the doorbell from a tool call to the end of that turn).",
 		"",
@@ -640,8 +640,11 @@ func runWakeInstallDialogHook(args []string) error {
 	} else if handled {
 		return nil
 	}
-	claudeOn, codexOn, cursorOn, err := dialogHookHarnesses(*harness)
+	claudeOn, codexOn, cursorOn, skipped, err := dialogHookHarnesses(*harness)
 	if err != nil {
+		return err
+	}
+	if err := reportSkippedHarnesses(skipped, "install"); err != nil {
 		return err
 	}
 	bin, err := os.Executable()
@@ -695,33 +698,107 @@ func printDialogHooks(hooks []hookfile.CommandHook) error {
 	return nil
 }
 
-// dialogHookHarnesses reads --harness: claude, codex, cursor, or all,
-// which picks each harness whose home directory exists.
-func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, err error) {
+// dialogHookHarnesses reads --harness: claude, codex, cursor, or all. Named
+// selectors always select that harness with no skipped Harnesses; the
+// underlying installer creates its directory on absence (InstallCommandHooksAt).
+// With --harness all each harness under the fixed claude/codex/cursor order
+// is selected only when its directory exists; skippedHarnesses names every
+// harness under that order that was not selected, paired with the directory
+// path and a short Reason classifying why ("absent" / "not a directory" /
+// "stat: <err>"). The list is empty when every selected harness directory
+// exists.
+type skippedHarness struct {
+	Name   string
+	Dir    string
+	Reason string
+}
+
+// describeMissingDir returns Reason "" when path is an existing directory,
+// or the classification of why the path cannot act as a harness home.
+// os.Stat errors that are not IsNotExist are surfaced as the underlying
+// errno so a permission error does not read as an absent directory.
+func describeMissingDir(path string) string {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.IsDir():
+		return ""
+	case os.IsNotExist(err):
+		return "absent"
+	case err != nil:
+		return "stat: " + err.Error()
+	default:
+		return "not a directory"
+	}
+}
+
+// dialogHarnessHomeDir returns the directory the installer would write for
+// the named harness (cwd-relative path resolvers handle the expansion of
+// CLAUDE_CONFIG_DIR, CODEX_HOME, and ~/.cursor).
+func dialogHarnessHomeDir(harness string) (string, error) {
 	switch harness {
 	case "claude":
-		return true, false, false, nil
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Dir(claude.SettingsPath(home)), nil
 	case "codex":
-		return false, true, false, nil
+		path, err := codexHooksPath()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Dir(path), nil
 	case "cursor":
-		return false, false, true, nil
-	case "all":
-		isDir := func(path string) bool {
-			info, err := os.Stat(path)
-			return err == nil && info.IsDir()
+		path, err := cursorHooksPath()
+		if err != nil {
+			return "", err
 		}
-		if home, err := os.UserHomeDir(); err == nil {
-			claudeOn = isDir(filepath.Dir(claude.SettingsPath(home)))
-		}
-		if path, err := codexHooksPath(); err == nil {
-			codexOn = isDir(filepath.Dir(path))
-		}
-		if path, err := cursorHooksPath(); err == nil {
-			cursorOn = isDir(filepath.Dir(path))
-		}
-		return claudeOn, codexOn, cursorOn, nil
+		return filepath.Dir(path), nil
 	}
-	return false, false, false, UsageError("--harness must be claude, codex, cursor or all")
+	return "", fmt.Errorf("unknown harness %q", harness)
+}
+
+func dialogHookHarnesses(harness string) (claudeOn, codexOn, cursorOn bool, skipped []skippedHarness, err error) {
+	switch harness {
+	case "claude":
+		return true, false, false, nil, nil
+	case "codex":
+		return false, true, false, nil, nil
+	case "cursor":
+		return false, false, true, nil, nil
+	case "all":
+		for _, h := range []string{"claude", "codex", "cursor"} {
+			dir, e := dialogHarnessHomeDir(h)
+			if e != nil {
+				continue
+			}
+			if reason := describeMissingDir(dir); reason == "" {
+				switch h {
+				case "claude":
+					claudeOn = true
+				case "codex":
+					codexOn = true
+				case "cursor":
+					cursorOn = true
+				}
+			} else {
+				skipped = append(skipped, skippedHarness{Name: h, Dir: dir, Reason: reason})
+			}
+		}
+		return claudeOn, codexOn, cursorOn, skipped, nil
+	}
+	return false, false, false, nil, UsageError("--harness must be claude, codex, cursor or all")
+}
+
+// reportSkippedHarnesses prints one stdout line per skipped harness in the
+// fixed selector order.
+func reportSkippedHarnesses(skipped []skippedHarness, verb string) error {
+	for _, s := range skipped {
+		if err := writeStdout("%s-dialog-hook: skipped harness %s (directory %s %s)\n", verb, s.Name, s.Dir, s.Reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runWakeUninstallDialogHook(args []string) error {
@@ -738,8 +815,11 @@ func runWakeUninstallDialogHook(args []string) error {
 	} else if handled {
 		return nil
 	}
-	claudeOn, codexOn, cursorOn, err := dialogHookHarnesses(*harness)
+	claudeOn, codexOn, cursorOn, skipped, err := dialogHookHarnesses(*harness)
 	if err != nil {
+		return err
+	}
+	if err := reportSkippedHarnesses(skipped, "uninstall"); err != nil {
 		return err
 	}
 	if codexOn {

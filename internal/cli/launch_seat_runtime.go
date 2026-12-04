@@ -16,11 +16,15 @@ import (
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
 	replacement := state == launch.SeatExited || state == launch.SeatReplacement
-	if replacement && ticket.Provider != launch.PiProvider && ticket.Provider != launch.ClaudeProvider {
+	if replacement && !launch.ResumeProven(ticket.Provider) {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
-	exec := ticket.TmuxPane.Exec
+	holder := ticket.SeatExecHolder()
+	if holder == nil {
+		return "", fmt.Errorf("seat has no recorded exec holder")
+	}
+	exec := *holder
 	observation := inspectWakeLock(root, handle)
 	if exited && !observation.Exists && observation.Status == wakeLockMissing {
 		return "", nil

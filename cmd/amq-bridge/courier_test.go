@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1094,31 +1092,19 @@ func mustOpenRoot(t *testing.T, path string) *fsq.DeliveryRoot {
 // UnresolvedTransfers had no production caller, so a stuck retryable
 // transfer was invisible on the CLI.
 func TestRunOnceSurfacesDiagnosticsAndRefused(t *testing.T) {
-	// Unit-level: writeRunResult serialization.
-	var buf bytes.Buffer
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stdout
-	os.Stdout = w
-	writeErr := make(chan error, 1)
-	go func() {
-		writeErr <- writeRunResult(RunResult{
+	// Unit-level: writeRunResult serialization. The renderer is a prescribed
+	// error-free writer over generated events; the output capture drains live.
+	out, writeErr := captureTestStdout(t, func() error {
+		return writeRunResult(RunResult{
 			Poll: PollResult{Refused: []RefusedTransfer{{TransferID: "tid", Reason: "conflict", Conflict: true}}},
 			Diagnostics: []LedgerDiagnostic{
 				{TransferID: "tid2", State: string(bridge.LedgerRejected), Retryable: true, Reason: "apply failed (retryable): x"},
 			},
 		})
-		_ = w.Close()
-	}()
-	if err := <-writeErr; err != nil {
-		os.Stdout = old
-		t.Fatalf("writeRunResult: %v", err)
+	})
+	if writeErr != nil {
+		t.Fatalf("writeRunResult: %v", writeErr)
 	}
-	os.Stdout = old
-	out, _ := io.ReadAll(r)
-	_ = buf
 	if !strings.Contains(string(out), `"refused"`) || !strings.Contains(string(out), `"tid"`) {
 		t.Fatalf("writeRunResult output missing refused transfers: %s", out)
 	}

@@ -137,7 +137,7 @@ func validateAuthorizedLocalMailbox(
 	// read-only plan so route/reply validation matches the delivery path;
 	// callers still own strict roster refusal before any repair.
 	effectiveAgents = append(effectiveAgents, target)
-	inventory, err := fsq.InspectMailboxLayoutWithAuthorization(root, authorization, effectiveAgents...)
+	inventory, err := fsq.InspectMailboxLayoutForHandlesWithAuthorization(root, authorization, effectiveAgents, target)
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func validateAuthorizedLocalMailbox(
 }
 
 func prepareLocalSendMailboxes(root *fsq.DeliveryRoot, authorization *fsq.MailboxConfigAuthorization, displayRoot string, recipients []string) error {
-	result := fsq.RepairMailboxLayoutForAgentsWithAuthorization(root, authorization, recipients)
+	result := fsq.RepairMailboxLayoutForSendWithAuthorization(root, authorization, recipients)
 	if result.Status != "repaired" {
 		return sendMailboxRepairError(displayRoot, result)
 	}

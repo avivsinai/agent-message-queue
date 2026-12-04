@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -108,26 +106,14 @@ func runListJSON(t *testing.T, root, agent string, limit, offset int) []listItem
 		args = append(args, "--offset", strconv.Itoa(offset))
 	}
 
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := runList(args)
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
+	output, err := captureEnvStdout(t, func() error { return runList(args) })
 	if err != nil {
 		t.Fatalf("runList: %v", err)
 	}
 
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-
 	var items []listItem
-	if err := json.Unmarshal(buf.Bytes(), &items); err != nil {
-		t.Fatalf("unmarshal: %v (output: %s)", err, buf.String())
+	if err := json.Unmarshal([]byte(output), &items); err != nil {
+		t.Fatalf("unmarshal: %v (output: %s)", err, output)
 	}
 	return items
 }

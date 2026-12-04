@@ -214,7 +214,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.
+An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
 
 Options:
   -allow-fresh-fallback
@@ -258,6 +258,7 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
@@ -665,6 +666,7 @@ Usage:
 
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
+With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 To follow up on a sent cross-session message, use amq send --session instead.
@@ -1191,6 +1193,7 @@ Checks:
   - Agent configuration (config.json)
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
+  - Claude Code and Codex co-op hooks (missing, incomplete or old)
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent
@@ -1350,12 +1353,15 @@ Usage:
 
 List retained thread IDs and their message IDs.
 Read-only: scans inbox/new, inbox/cur, and outbox/sent message headers. It includes closed and withdrawn messages. Use 'amq thread --id <thread_id> --include-body --json' to read message bodies.
+With --known-entries, supply the exact id, thread and created strings from a previous read of the same mailboxes. Listing still discovers every copy and omits IDs that are no longer present.
 
 Options:
   -all-sessions
         Scan every canonical session under the base root
   -json
         Emit JSON output
+  -known-entries string
+        Read trusted immutable entries from a JSON Lines file (- for stdin), with id, thread, and original created fields
   -me string
         Agent handle (or AM_ME)
   -root string
@@ -1811,7 +1817,7 @@ Usage:
 
 Install the wake dialog guard hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 ~/.claude/settings.json), with --harness codex in $CODEX_HOME/hooks.json
-(Codex runs them once you trust them in /hooks),
+(in Codex /hooks, review and trust the entries named AMQ approval guard),
 or with --harness cursor in ~/.cursor/hooks.json (Cursor reads it when a session
 starts; it holds the doorbell from a tool call to the end of that turn).
 
@@ -1995,7 +2001,9 @@ says so; that session is then refused with the reason until it joins with
 --me. Joining again with the same handle changes nothing; another handle
 replaces the first.
 
-It prints the unread count and whether a hook wakes the session for new mail
+It prints the unread count, the command that lists requests still owed an
+answer (amq thread open --owed-by <handle>), and whether a hook wakes
+the session for new mail
 (see amq coop install-hooks). A Codex thread has no wake yet.
 
 Options:
@@ -2031,7 +2039,8 @@ Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 notice and prompt hooks in $CODEX_HOME/hooks.json.
 
 SessionStart (startup, resume, clear, compact) gives the agent its co-op
-preamble: handle, session, peers, unread count, and what announces new mail.
+preamble: handle, session, peers, unread count, the command that lists
+requests still owed an answer, and what announces new mail.
 Stop blocks a stop once for unread mail that no wake doorbell will announce.
 UserPromptSubmit adds context with the unread count to the person's prompt.
 A seat with an earlier hook installation adds this entry at the next install.
@@ -2098,7 +2107,9 @@ identity amq coop join bound to the session, and never read .amqrc. They exit
 used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
-the agent's handle, session and peers, its unread count, and whether a wake
+the agent's handle, session and peers, its unread count, the command that
+lists requests still owed an answer (amq thread open --owed-by <handle>),
+and whether a wake
 rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
@@ -2290,7 +2301,7 @@ Usage:
 
 Mark a task as failed in the shared task list.
 
-Only the current assignee can fail an in-progress task.
+The current assignee, or any member while the task has no assignee, can fail an in-progress task.
 
 Options:
   -agent-id string
@@ -2316,7 +2327,7 @@ Usage:
 
 Mark a task as blocked in the shared task list.
 
-Only the current assignee can block an in-progress task.
+The current assignee, or any member while the task has no assignee, can block an in-progress task.
 
 Options:
   -agent-id string
@@ -2479,7 +2490,7 @@ Usage:
 
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code; a validated inspection that identifies missing Ghostty seats adds the optional `remedy` field with the window, seat names, and recovery command.
+An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
 
 Options:
   -allow-fresh-fallback

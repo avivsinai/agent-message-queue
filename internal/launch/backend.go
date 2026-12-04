@@ -34,6 +34,34 @@ type BackendReclaimer interface {
 	Reclaim(ReclaimRequest) (ReclaimResult, error)
 }
 
+// BackendSeatRecoverer is implemented by a backend that can bring an exited
+// seat of its own binding back. The backend owns its admission checks.
+type BackendSeatRecoverer interface {
+	// recoverBoundSeats reports whether result is final for this launch.
+	recoverBoundSeats(in seatRecovery) bool
+}
+
+// BackendRestartAdopter is implemented by a backend whose layout keeps its
+// identities across a restart of its server. Asked only for a binding of this
+// host whose instance identity differs, it answers, changing nothing, whether
+// the binding is the same layout on generation instance, and returns the
+// binding moved to that generation or why it is not.
+type BackendRestartAdopter interface {
+	sameLayoutAfterRestart(request ReconcileRequest, binding BindingRecord, instance string) (BindingRecord, string, bool)
+}
+
+type seatRecovery struct {
+	request    ReconcileRequest
+	lease      *Lease
+	planned    []plannedAgent
+	binding    BindingRecord
+	detect     DetectResult
+	selected   string
+	attachSafe bool
+	inspection InspectResult
+	result     *ReconcileResult
+}
+
 type Capability string
 
 const (
@@ -149,6 +177,10 @@ type CreateRequest struct {
 	Plan        Plan
 	AMQPath     string
 	Root        *fsq.DeliveryRoot
+	// InstanceIdentity is the backend generation the caller selected and, for
+	// a journaled create, wrote into the journal. A backend that fences its
+	// changes by generation creates nothing on another one. Empty means none.
+	InstanceIdentity string
 	// Placement is the caller-requested tuple. Nil preserves v0.61 Create.
 	Placement *Placement
 	// JoinBinding, when set, adds Plan agents into this owned session instead
@@ -200,6 +232,8 @@ type InspectResult struct {
 	// subset of the bound fleet resources. Remedies derive only from that
 	// observation; other unknown states leave it empty.
 	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
+	// ghosttyUnbound names observed terminals without attributing ownership.
+	ghosttyUnbound []string
 	// nameLookupFailed retains the identity precondition bypassed when a
 	// recorded display name no longer resolves. A later Close cannot use
 	// that lookup failure as permission to enter pane cleanup.
@@ -224,8 +258,9 @@ type CloseResult struct {
 }
 
 type FocusRequest struct {
-	Binding BindingRecord
-	Root    *fsq.DeliveryRoot
+	Binding     BindingRecord
+	Root        *fsq.DeliveryRoot
+	Interactive bool
 }
 
 type FocusResult struct {
@@ -275,17 +310,21 @@ func DefaultBackends() map[string]Backend {
 		LauncherTMux:     NewTmuxBackend("tmux"),
 		LauncherCMux:     NewCmuxBackend(""),
 		LauncherGhostty:  NewGhosttyBackend(),
+		LauncherRex:      NewRexBackend(""),
 	}
 }
 
-// prependInsideSurfacePreference puts the in-surface launcher first. Inside
-// cmux beats inside Ghostty. Selection still requires Detect availability.
+// prependInsideSurfacePreference puts the in-surface launcher first: cmux,
+// then Ghostty, then Rex. Selection requires Detect availability.
 func prependInsideSurfacePreference(prefs []string) []string {
 	if strings.TrimSpace(os.Getenv("CMUX_SURFACE_ID")) != "" {
 		return prependLauncherPreference(prefs, LauncherCMux)
 	}
 	if strings.TrimSpace(os.Getenv("TERM_PROGRAM")) == "ghostty" {
 		return prependLauncherPreference(prefs, LauncherGhostty)
+	}
+	if strings.TrimSpace(os.Getenv("TERM_PROGRAM")) == "rex" {
+		return prependLauncherPreference(prefs, LauncherRex)
 	}
 	return prefs
 }

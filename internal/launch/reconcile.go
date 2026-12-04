@@ -50,10 +50,14 @@ type ConfirmTrustFunc func(Plan, string) (bool, error)
 type ConfirmRebindFunc func(BindingRecord, bool) (RebindDisposition, bool, error)
 
 type ReconcileRequest struct {
-	Context              context.Context
-	ProjectRoot          string
-	Session              string
-	AMQPath              string
+	Context     context.Context
+	ProjectRoot string
+	Session     string
+	AMQPath     string
+	// Interactive reports that this invocation owns a terminal for a person.
+	// Only the terminal CLI sets it; API and JSON callers leave it false so a
+	// backend does not inherit this process's stdio for an interactive attach.
+	Interactive          bool
 	Root                 *fsq.DeliveryRoot
 	Config               ProjectConfig
 	Launcher             string
@@ -135,7 +139,9 @@ type ReconcileResult struct {
 	Recovery       *RecoveryReport        `json:"recovery"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
-	Remedy string            `json:"remedy,omitempty"`
+	Remedy string `json:"remedy,omitempty"`
+	// Detail says, for the human error text, why Reason applies.
+	Detail string            `json:"-"`
 	Seats  []SeatDisposition `json:"-"`
 }
 
@@ -160,6 +166,15 @@ func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
 func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr error) {
+	var planned []plannedAgent
+	outcomeReported := false
+	// Once a step reports what happened to the seats, retain its outcome. Until
+	// then the rows hold only a plan, so a nonzero result marks them not_attempted.
+	defer func() {
+		if returnErr == nil && !outcomeReported && result.AggregateCode != 0 {
+			markUnattemptedPlannedAgents(&result, planned)
+		}
+	}()
 	result = ReconcileResult{Session: request.Session, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
 	if request.Context == nil {
 		request.Context = context.Background()
@@ -189,8 +204,26 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		return result, nil
 	}
 	var nonce string
-	var planned []plannedAgent
+	var originalSeatRuntime func(ExecutionTicket, SeatRuntimeState) (string, error)
+	boundLauncher := ""
+	if boundary, present, bindingErr := loadOptionalBinding(request.Root); !hasJournal && bindingErr == nil && present {
+		boundLauncher = boundary.Backend
+		candidates := ghosttyPresentSeatCandidates(request, boundary, nil)
+		if len(candidates) > 0 && request.CheckSeatRuntime != nil {
+			originalSeatRuntime = request.CheckSeatRuntime
+			request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+				if state == SeatExited && slices.ContainsFunc(candidates, func(seat GhosttySeatEvidence) bool { return seat.Handle == ticket.Handle }) {
+					return "", nil
+				}
+				return originalSeatRuntime(ticket, state)
+			}
+			defer func() { request.CheckSeatRuntime = originalSeatRuntime }()
+		}
+	}
 	if hasJournal {
+		if intent := journal.seatIntent(); intent != nil {
+			return intent.settle(request, journal, result), nil
+		}
 		if err := journal.ValidateRequest(request); err != nil {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
 			return result, nil
@@ -209,10 +242,19 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		}
 		if err == nil {
 			planned, err = buildReconcilePlan(request, nonce, &result)
+			// Per-seat planning skips only an already proven exited observation.
+			// The old recovery transaction still owns complete runtime/wake proof.
+			if originalSeatRuntime != nil {
+				request.CheckSeatRuntime = originalSeatRuntime
+			}
 		}
 	}
 	if err != nil {
 		return result, err
+	}
+	launcher := request.Launcher
+	if launcher == LauncherAuto {
+		launcher = ""
 	}
 	if len(planned) == 0 {
 		result.AggregateCode = aggregateReconcileCode(result.Agents)
@@ -222,6 +264,11 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		case 6:
 			result.Outcome = OutcomeActionRequired
 			result.Reason = firstReconcileReason(result.Agents, 6)
+			// 5485: even a single stale no-turn seat needs a next step.
+			if launcher == "" {
+				launcher = boundLauncher
+			}
+			setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
 		}
 		return result, nil
 	}
@@ -256,7 +303,8 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		markPlannedAgents(&result, planned, 6, "untrusted_config_digest")
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
-		result.Reason = "launch plan requires local trust confirmation"
+		result.Reason = "untrusted_config_digest"
+		result.Remedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
 		return result, nil
 	}
 
@@ -322,6 +370,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
 				// The join's binding is already published; only the journal
 				// is left to retire.
+				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
 				}
@@ -351,6 +400,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			backendName, backend, detect, create, recoveredCreate, err = recoverJournal(request, journal, binding, hasBinding, &result)
+			outcomeReported = recoveredCreate
 			if err != nil {
 				return result, err
 			}
@@ -364,6 +414,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_incomplete"
 					return result, nil
 				}
+				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
 				}
@@ -405,6 +456,9 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 						planned[i].write = false
 					}
 				}
+				if len(ghosttyPresentSeatCandidates(request, binding, nil)) > 0 {
+					joinBinding = nil
+				}
 			}
 		}
 		attachSafe := true
@@ -425,7 +479,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result, &outcomeReported)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -438,6 +492,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 				}
 				if result.Outcome == OutcomeAttached || result.Outcome == OutcomeRecovered {
 					result.AggregateCode = aggregateReconcileCode(result.Agents)
+					setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, backendName)
 					return result, nil
 				}
 				markPlannedAgents(&result, planned, 6, result.Reason)
@@ -518,11 +573,13 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		if !journalActive {
 			candidateHook = nil
 		}
+		outcomeReported = true
 		create, err = backend.Create(CreateRequest{
 			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
 			AMQPath: amqExecutable, Root: request.Root, Placement: request.Placement,
-			JoinBinding: joinBinding,
-			JoinDeltas:  slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
+			InstanceIdentity: detect.InstanceIdentity,
+			JoinBinding:      joinBinding,
+			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
 			PersistCandidate: candidateHook,
 		})
 		if err != nil {
@@ -532,6 +589,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			}
 			var definite *DefinitePreCreateError
 			if errors.As(err, &definite) {
+				outcomeReported = false
 				if clearErr := removeExecutionTickets(request.Root, lease, ticketAgents); clearErr != nil {
 					return result, errors.Join(err, clearErr)
 				}
@@ -542,6 +600,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 				}
 			}
 			code := reconcileErrorCode(err)
+			if journalActive && definite == nil {
+				code = 6
+				result.Outcome = OutcomeActionRequired
+			}
 			markPlannedAgents(&result, planned, code, "backend_create_failed")
 			result.AggregateCode, result.Reason = code, err.Error()
 			return result, nil
@@ -643,6 +705,12 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	if result.AggregateCode != 0 && result.Reason == "" {
 		result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
 	}
+	// 5485: a newly created binding fixes an automatic launcher's concrete
+	// backend for the retry without an extra resource inspection.
+	if launcher == "" && create.Outcome == OutcomeCreated {
+		launcher = backendName
+	}
+	setNoSavedConversationResultRemedy(&result, request.ProjectRoot, request.Session, launcher)
 	return result, nil
 }
 
@@ -898,33 +966,11 @@ func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []pl
 			return errors.Join(priorErr, removeExecutionTickets(request.Root, lease, written))
 		}
 		created := errors.Is(priorErr, os.ErrNotExist)
-		provider, err := providerExecutable(agent.plan)
+		ticket, err := plannedExecutionTicket(request, agent, amqPath, backend, profile)
 		if err != nil {
-			return errors.Join(fmt.Errorf("resolve provider executable for %s: %w", agent.plan.Handle, err), removeExecutionTickets(request.Root, lease, written))
-		}
-		ticketRequest := ExecutionTicketRequest{
-			Handle: agent.plan.Handle, LaunchNonce: agent.plan.LaunchNonce,
-			Mode: agent.plan.AdapterMode, Provider: agent.adapter.Name(), ProviderVersion: agent.providerVersion,
-			ConversationID: agent.plan.ConversationID, PreSpawnAcquire: agent.plan.PreSpawnAcquire, TerminalOnlyReason: agent.plan.TerminalOnlyReason,
-			ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(), Cwd: agent.plan.Cwd,
-			ProviderExecutable: provider, AMQExecutable: amqPath,
-			TargetArgv: agent.plan.Argv, DynamicArgv: agent.plan.DynamicArgv, TargetEnv: agent.plan.EnvOverlay,
-			InitialInput: agent.plan.InitialInput, Execution: agent.plan.Execution,
-			CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper),
-		}
-		if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
-			(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
-			ticketRequest.Backend, ticketRequest.Profile = backend, profile
-		}
-		ticket, err := NewExecutionTicket(ticketRequest)
-		if err != nil {
-			return errors.Join(fmt.Errorf("build execution ticket for %s: %w", agent.plan.Handle, err), removeExecutionTickets(request.Root, lease, written))
+			return errors.Join(err, removeExecutionTickets(request.Root, lease, written))
 		}
 		ticket.RecoveryAttempt = attempt
-		ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
-		if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
-			return errors.Join(fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle), removeExecutionTickets(request.Root, lease, written))
-		}
 		if err := WriteExecutionTicket(request.Root, lease, ticket); err != nil {
 			if created {
 				written = append(written, agent)
@@ -936,6 +982,39 @@ func writeTicketsForAttempt(request ReconcileRequest, lease *Lease, planned []pl
 		}
 	}
 	return nil
+}
+
+func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPath, backend, profile string) (ExecutionTicket, error) {
+	provider, err := providerExecutable(agent.plan)
+	if err != nil {
+		return ExecutionTicket{}, fmt.Errorf("resolve provider executable for %s: %w", agent.plan.Handle, err)
+	}
+	ticketRequest := ExecutionTicketRequest{
+		Handle: agent.plan.Handle, LaunchNonce: agent.plan.LaunchNonce,
+		Mode: agent.plan.AdapterMode, Provider: agent.adapter.Name(), ProviderVersion: agent.providerVersion,
+		ConversationID: agent.plan.ConversationID, PreSpawnAcquire: agent.plan.PreSpawnAcquire, TerminalOnlyReason: agent.plan.TerminalOnlyReason,
+		ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(), Cwd: agent.plan.Cwd,
+		ProviderExecutable: provider, AMQExecutable: amqPath,
+		TargetArgv: agent.plan.Argv, DynamicArgv: agent.plan.DynamicArgv, TargetEnv: agent.plan.EnvOverlay,
+		InitialInput: agent.plan.InitialInput, Execution: agent.plan.Execution,
+		CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper),
+	}
+	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
+		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
+		ticketRequest.Backend, ticketRequest.Profile = backend, profile
+	}
+	ticket, err := NewExecutionTicket(ticketRequest)
+	if err != nil {
+		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: %w", agent.plan.Handle, err)
+	}
+	if request.Config.RecoverExitedSeats {
+		seedSeatExecution(&ticket)
+	}
+	ticket.RecoverExitedSeat = request.Config.RecoverExitedSeats && backend == LauncherTMux
+	if approved := request.AuthorizedAMQ; approved != nil && (ticket.AMQExecutable != approved.Path || ticket.AMQExecutableIdentity != approved.Identity) {
+		return ExecutionTicket{}, fmt.Errorf("build execution ticket for %s: authorized amq executable identity changed", agent.plan.Handle)
+	}
+	return ticket, nil
 }
 
 func resolveLaunchAMQExecutable(value, projectRoot string) (string, error) {
@@ -1351,7 +1430,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, 
 	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: digest})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -1382,6 +1461,9 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	if !detect.Available {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launcher_not_available"
+		if requested != LauncherAuto && len(detect.Degradations) > 0 {
+			result.Detail = detect.Degradations[0].Reason
+		}
 		return selected, backend, detect, false, nil
 	}
 	if !hasBinding {
@@ -1402,7 +1484,17 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	foreign := currentHost != "" && binding.HostIdentity != currentHost
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		foreign = true
+		if !foreign {
+			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
+			if err != nil {
+				return selected, backend, detect, false, err
+			}
+			if adopted != nil {
+				binding = *adopted
+			}
+			result.Evidence = evidence
+		}
+		foreign = binding.InstanceIdentity != boundDetect.InstanceIdentity
 	}
 	if foreign {
 		if !request.Rebind || request.ConfirmRebind == nil {
@@ -1419,6 +1511,20 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		}
 		return selected, backend, detect, true, nil
 	}
+	// A seat transaction can install its intent between planning and lease acquisition.
+	// Preserve that intent even if the window disappeared during the handoff.
+	if request.Config.RecoverExitedSeats && binding.Backend == LauncherGhostty {
+		journal, exists, err := loadOptionalJournal(request.Root)
+		if err != nil || exists && journal.GhosttySeat != nil {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_changed"
+			if err != nil {
+				result.Evidence = err.Error()
+			} else {
+				result.Remedy = journal.ghosttyRecoveryRemedy()
+			}
+			return selected, backend, detect, false, nil
+		}
+	}
 	inspection, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})
 	if err != nil {
 		return selected, backend, detect, false, err
@@ -1430,31 +1536,37 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)
 		}
-		if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats && binding.Backend == selected && tmux.hasRecoveryTarget(request, binding) {
-			recordSeatRefusal(result, errors.New(inspection.Evidence))
-			for pane, handle := range tmuxPersistedPaneHandles(binding) {
-				view, err := tmux.seatView(request.Context, pane)
-				if err != nil || view.handle != handle || view.layout != binding.LaunchNonce {
-					recordSeatRefusal(result, seatRefusal(handle, fmt.Sprintf("pane %s cannot be verified", pane), err))
-					break
-				}
-			}
+		if request.Config.RecoverExitedSeats && binding.Backend == LauncherGhostty && len(inspection.ghosttyUnbound) > 0 {
+			window, _, _ := parseGhosttyWindowResource(binding)
+			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
+		}
+		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
+			request: request, lease: lease, planned: planned, binding: binding,
+			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
+		}) {
+			*outcomeReported = true
 		}
 		return selected, backend, detect, false, nil
 	case InspectPresent:
+		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
+			request: request, lease: lease, planned: planned, binding: binding,
+			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
+		}) {
+			*outcomeReported = true
+			return selected, backend, detect, false, nil
+		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
-			if tmux, ok := backend.(*TmuxBackend); ok && request.Config.RecoverExitedSeats {
-				handled, err := tmux.recoverExitedSeat(request, lease, planned, binding, result)
-				if err != nil {
-					recordSeatRefusal(result, err)
-					return selected, backend, detect, false, nil
-				}
-				if handled {
-					return selected, backend, detect, false, nil
-				}
-			}
 			if !attachSafe {
 				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
+				var handles []string
+				for _, agent := range result.Agents {
+					if agent.ConversationDisposition == DispositionFreshAfterStale {
+						handles = append(handles, agent.Handle)
+					}
+				}
+				if len(handles) > 0 {
+					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
+				}
 				return selected, backend, detect, false, nil
 			}
 			focuser, ok := backend.(BackendFocuser)
@@ -1462,12 +1574,15 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				result.Outcome, result.Reason = OutcomeActionRequired, "bound_launcher_cannot_focus"
 				return selected, backend, detect, false, nil
 			}
-			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root})
+			*outcomeReported = true
+			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive})
 			if err != nil {
-				return selected, backend, detect, false, err
+				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
+				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()
+				return selected, backend, detect, false, nil
 			}
 			if focused.Outcome != OutcomeAttached {
-				result.Outcome, result.Reason = OutcomeActionRequired, "bound_resource_not_focused"
+				result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "bound_resource_not_focused", focused.Reason
 				return selected, backend, detect, false, nil
 			}
 			result.Backend, result.Outcome, result.AggregateCode = selected, OutcomeAttached, 0
@@ -1487,12 +1602,15 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
+			*outcomeReported = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			if err != nil {
-				return selected, backend, detect, false, err
+				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
+				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()
+				return selected, backend, detect, false, nil
 			}
 			if closed.Outcome == OutcomeUnsupported || closed.Outcome == OutcomeActionRequired {
-				result.Outcome, result.Reason = OutcomeActionRequired, "bound_resource_not_closed"
+				result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "bound_resource_not_closed", closed.Reason
 				return selected, backend, detect, false, nil
 			}
 		}
@@ -1533,6 +1651,98 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 }
 
+// adoptRestartedLayout moves a binding whose host is this one and whose
+// instance identity alone differs to the current generation when its backend
+// answers that it is the same layout after a restart, every seat can come back
+// by the records, and every recorded exec is proven gone. It writes the
+// binding under the lease; the launch then recovers every seat. Without the
+// write it returns why, and the binding stays foreign.
+func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend, boundDetect DetectResult, binding BindingRecord, selected string) (*BindingRecord, string, error) {
+	adopter, ok := bound.(BackendRestartAdopter)
+	if !ok || !request.Config.RecoverExitedSeats || request.Rebind || request.HeldLease != nil || lease == nil ||
+		selected != binding.Backend || !boundDetect.Available || boundDetect.Profile.Identity() != binding.Profile {
+		return nil, "", nil
+	}
+	adopted, why, same := adopter.sameLayoutAfterRestart(request, binding, boundDetect.InstanceIdentity)
+	if !same {
+		return nil, "not the same layout after a restart: " + why, nil
+	}
+	moved := adopted
+	moved.InstanceIdentity, moved.Resources = binding.InstanceIdentity, binding.Resources
+	if adopted.InstanceIdentity != boundDetect.InstanceIdentity || !reflect.DeepEqual(moved, binding) {
+		return nil, "", fmt.Errorf("%s adoption changed more than the binding's generation and resources", binding.Backend)
+	}
+	var seats, declared, problems []string
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent != "" {
+			seats = append(seats, resource.Agent)
+		}
+	}
+	for _, cfg := range request.Config.Agents {
+		declared = append(declared, cfg.Handle)
+	}
+	if !sameStringSet(seats, declared) {
+		problems = append(problems, "the bound seats differ from the declared seats")
+	}
+	for _, handle := range seats {
+		ticket, err := LoadExecutionTicket(request.Root, handle)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("seat %s: no readable execution ticket", handle))
+			continue
+		}
+		if reason, _ := rexStoredSeatRefusal(request, handle, binding.Profile, ticket); reason != "" {
+			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
+		}
+		if !ResumeProven(ticket.Provider) {
+			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
+		}
+		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {
+			problems = append(problems, fmt.Sprintf("seat %s: no saved conversation", handle))
+		} else if !ticketConversationMatches(ticket, record) {
+			problems = append(problems, fmt.Sprintf("seat %s: saved conversation differs from the authorized resume", handle))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, "a seat cannot come back after the restart: " + strings.Join(problems, "; "), nil
+	}
+	for _, handle := range seats {
+		ticket, err := LoadExecutionTicket(request.Root, handle)
+		if err != nil {
+			return nil, "", err
+		}
+		holder := ticket.SeatExecHolder()
+		if holder == nil {
+			problems = append(problems, fmt.Sprintf("seat %s: no recorded exec", handle))
+		} else if state, _ := InspectHolder(*holder); state != LeaseStale {
+			problems = append(problems, fmt.Sprintf("seat %s: recorded exec %d is not proven stale", handle, holder.PID))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, "a seat's process outlived the restart: " + strings.Join(problems, "; "), nil
+	}
+	// A journal written after this launch planned is an unfinished launch or
+	// seat recovery; the binding is not written while it is present.
+	journal, present, err := loadOptionalJournal(request.Root)
+	if err != nil {
+		return nil, "the launch journal does not read (" + err.Error() + "); nothing was adopted", nil
+	}
+	if present {
+		pending := fmt.Sprintf("a %s launch journal for generation %s is present", journal.Backend, journal.LaunchNonce)
+		if journal.RexSeat != nil {
+			pending += " for the recovery of seat " + journal.RexSeat.Handle
+		}
+		return nil, pending + "; nothing was adopted. Run amq launch again to settle it, or inspect it with amq cleanup --launch-journal --root " +
+			shellQuote(request.Root.Base()) + " --dry-run", nil
+	}
+	if err := WriteBinding(request.Root, lease, adopted); err != nil {
+		return nil, "", err
+	}
+	if err := callCrashHook(request.CrashHook, "binding_adopted"); err != nil {
+		return nil, "", err
+	}
+	return &adopted, "", nil
+}
+
 func selectPreferredBackend(request ReconcileRequest) (string, Backend, DetectResult, bool, error) {
 	for _, name := range prependInsideSurfacePreference(request.Preferences) {
 		backend := request.Backends[name]
@@ -1556,6 +1766,44 @@ func loadOptionalBinding(root *fsq.DeliveryRoot) (BindingRecord, bool, error) {
 		return BindingRecord{}, false, nil
 	}
 	return record, err == nil, err
+}
+
+type seatRecoveryError struct {
+	handle, reason string
+	detail         error
+}
+
+func (e *seatRecoveryError) Error() string { return fmt.Sprintf("seat %s: %s", e.handle, e.reason) }
+func seatRefusal(handle, reason string, detail error) error {
+	return &seatRecoveryError{handle, reason, detail}
+}
+
+func markUnattemptedPlannedAgents(result *ReconcileResult, planned []plannedAgent) {
+	for _, agent := range planned {
+		row := &result.Agents[agent.index]
+		if row.ConversationDisposition != DispositionDisabled && row.ConversationDisposition != DispositionUnsupported {
+			row.ConversationDisposition = DispositionNotAttempted
+		}
+	}
+}
+
+func markSeatRefusalRows(result *ReconcileResult, refusal *seatRecoveryError) {
+	for i := range result.Agents {
+		row := &result.Agents[i]
+		if row.RecoveredPane == "" && (row.ConversationDisposition == DispositionResumed ||
+			row.ConversationDisposition == DispositionFresh || row.ConversationDisposition == DispositionFreshAfterStale) {
+			row.ConversationDisposition = DispositionNotAttempted
+		}
+		if refusal != nil && row.Handle == refusal.handle {
+			row.Code, row.Reason = 6, refusal.reason
+			if row.RecoveredPane == "" {
+				row.ConversationDisposition = DispositionActionRequired
+			}
+			if refusal.detail != nil {
+				row.DebugDetail = refusal.detail.Error()
+			}
+		}
+	}
 }
 
 func markPlannedAgents(result *ReconcileResult, planned []plannedAgent, code int, reason string) {

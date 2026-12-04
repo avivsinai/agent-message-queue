@@ -20,16 +20,20 @@ const (
 )
 
 type fakeCommandProbe struct {
-	path    string
-	lookErr error
-	outputs map[string]string
-	errors  map[string]error
+	path      string
+	lookErr   error
+	outputs   map[string]string
+	errors    map[string]error
+	claudeDir string
 }
 
 func (probe fakeCommandProbe) LookPath(string) (string, error) { return probe.path, probe.lookErr }
 func (probe fakeCommandProbe) Output(_ context.Context, _ string, args ...string) ([]byte, error) {
 	key := strings.Join(args, " ")
 	return []byte(probe.outputs[key]), probe.errors[key]
+}
+func (probe fakeCommandProbe) claudeSaved(id string) bool {
+	return probe.claudeDir == "" || claudeSaved(id, probe.claudeDir)
 }
 
 func testExecutable(t *testing.T, name string) (string, string) {
@@ -211,6 +215,75 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if result := adapter.CaptureIdentity(CaptureRequest{}); result.State != CaptureUnsupported || result.Degraded || result.CanPersist() {
 		t.Fatalf("mint capture result = %#v", result)
 	}
+
+	// w7bd live check: a seat that never took a turn was resumed into
+	// Claude's "No conversation found" exit. Empty projects proves unsaved;
+	// an absent projects directory leaves the harness state unknown.
+	for _, tc := range []struct {
+		name  string
+		store bool
+		saved bool
+	}{
+		{name: "unsaved transcript retains its ID in fresh shape", store: true},
+		{name: "saved transcript resumes", store: true, saved: true},
+		{name: "absent store retains resume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := t.TempDir()
+			candidate := NewClaudeAdapter(executable)
+			candidate.probe = fakeCommandProbe{claudeDir: store}
+			if tc.store {
+				projects := filepath.Join(store, "projects", "work")
+				if err := os.MkdirAll(projects, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if tc.saved {
+					if err := os.WriteFile(filepath.Join(projects, testConversationID+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			got, err := candidate.PlanResume(ResumeRequest{
+				PlanRequest: request, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"--resume", testConversationID}
+			if tc.store && !tc.saved {
+				want = []string{"--session-id", testConversationID}
+			}
+			if !reflect.DeepEqual(got.Argv[len(got.Argv)-2:], want) {
+				t.Fatalf("resume argv = %q want tail %q", got.Argv, want)
+			}
+		})
+	}
+
+	// w7bd class-A gate: an unrelated argument with the same UUID must not
+	// be mistaken for the owned conversation-ID slot.
+	store := t.TempDir()
+	candidate := NewClaudeAdapter(executable)
+	candidate.probe = fakeCommandProbe{claudeDir: store}
+	if err := os.MkdirAll(filepath.Join(store, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedID := mintSessionID(ClaudeProvider, testLaunchNonce, "claude")
+	if unrelatedID == testConversationID {
+		t.Fatal("collision control needs distinct minted and recorded IDs")
+	}
+	literalRequest := request
+	literalRequest.CommittedArgs = append(slices.Clone(request.CommittedArgs), "--name", unrelatedID)
+	literalRequest.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: unrelatedID, SHA256: initialInputDigest(unrelatedID)}
+	literal, err := candidate.PlanResume(ResumeRequest{
+		PlanRequest: literalRequest, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLiteral := []string{executable, "--model", "opus", "--permission-mode", "plan", "--name", unrelatedID, "--dangerously-skip-permissions", "--session-id", testConversationID, unrelatedID}
+	if !reflect.DeepEqual(literal.Argv, wantLiteral) {
+		t.Fatalf("literal resume argv = %q want %q", literal.Argv, wantLiteral)
+	}
 }
 
 func TestClaudeNamedFreshPlanIsTicketBoundAndResumeStable(t *testing.T) {
@@ -328,13 +401,28 @@ func TestGrokPlansUseExactMintAndResumeShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFreshTail := []string{"--session-id", testLaunchNonce}
+	wantFreshTail := []string{"--session-id", fresh.ConversationID}
 	if !reflect.DeepEqual(fresh.Argv[len(fresh.Argv)-2:], wantFreshTail) {
 		t.Fatalf("fresh argv = %q", fresh.Argv)
 	}
-	if fresh.AdapterMode != AdapterModeMint || fresh.ConversationID != testLaunchNonce ||
-		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgLaunchNonce {
+	if fresh.AdapterMode != AdapterModeMint || fresh.ConversationID == testLaunchNonce || fresh.ConversationID == "" ||
+		len(fresh.DynamicArgv) != 1 || fresh.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("fresh plan = %#v", fresh)
+	}
+
+	other := request
+	other.Handle = "grok-two"
+	second, err := adapter.PlanFresh(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bead agent-message-queue-rfbo: every fresh Grok seat needs its own
+	// conversation; existing goldens use only one handle.
+	if second.ConversationID == fresh.ConversationID || second.ConversationID == testLaunchNonce {
+		t.Fatalf("fresh Grok seats share conversation %q", second.ConversationID)
+	}
+	if len(second.DynamicArgv) != 1 || second.DynamicArgv[0].Kind != DynamicArgConversationID || second.Argv[second.DynamicArgv[0].Index] != second.ConversationID {
+		t.Fatalf("second seat plan = %#v", second)
 	}
 
 	resume, err := adapter.PlanResume(ResumeRequest{

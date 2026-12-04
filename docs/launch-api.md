@@ -67,6 +67,8 @@ height equals the height of one split-tree branch, so a single lower row leaves
 the lead at half the window and a two-row lower grid leaves the lead at one
 third. On tmux the followers form a single flat lower row with the lead set to
 exactly half the window through `main-pane-height 50%` and `main-horizontal`.
+On Rex the lead takes the top half and the followers form a single flat lower
+row.
 cmux does not support it and uses its default columns layout with
 `layout_fallback` and one printed warning; the effective placement stays in
 the subject digest and the binding. Clients translate their own placement
@@ -147,7 +149,9 @@ The initial-input carrier is typed. Claude, Codex, and Grok advertise
 - Invalid text returns the validation code `initial_input_control` or
   `initial_input_leading_dash` before Prepare inspects the target.
 - The content changes the plan and subject digests, not the trust digest.
-- It is a one-time bootstrap carrier: a resume plan never appends it again.
+- It is a one-time bootstrap carrier: a resume plan never appends it again,
+  except when a Claude identity was confirmed never to have received its first
+  turn and restarts by `--session-id` under the same recorded ID.
   Bootstrap text belongs here, not in a reconstructed provider command.
 - The normalized execution and wake policy enters both the plan and trust
   digests. A non-default execution, wake, or injector policy therefore needs
@@ -264,6 +268,9 @@ Without the flag:
 
 The adapter set supports Claude Code, Codex CLI, Cursor CLI, Grok Build, Google
 CLI (`agy`), and pi, plus adapter `acp` for any Agent Client Protocol agent.
+The seat's `command[0]` must match `adapter`, except for Cursor's `agent` and
+`cursor-agent` names and `acp`. For a renamed harness, see
+[renamed harness executables](configuration.md#renamed-harness-executables).
 
 An `acp` seat in committed `.amq/launch.json` names the agent's ACP command,
 for example `{"handle": "grok", "adapter": "acp", "resume_policy": "fresh",
@@ -283,8 +290,16 @@ keeps one written by hand. A public intent cannot select `acp`.
 
 Each provider owns its conversation identity:
 
-- Claude Code mints a session ID per launch and handle. A retry uses the same ID.
-  Grok Build uses the launch nonce.
+- Claude Code and Grok Build mint a session ID per launch and handle. A retry
+  uses the same ID.
+- A Claude resume finds a saved conversation by its exact ID in the harness's
+  transcript store: `<config dir>/projects/*/<id>.jsonl` must be a regular file,
+  using the same config-dir resolver as seat-runtime proof. If the readable store
+  has no saved transcript, the plan starts with fresh-command shape under the
+  recorded ID, not a new ID, and generates no session label. If the store is absent or unreadable, it uses
+  `--resume`. If a Claude release names transcripts differently, a saved
+  conversation is started with `--session-id`, and Claude refuses it with
+  "already in use".
 - pi mints a session ID per seat, a UUID derived from the launch nonce and
   the handle, passed as `--session-id <id>`, and resumes with `--session-id <id>` in the same cwd. pi treats that flag as
   an exact session ID: it reopens the session when it exists and creates it
@@ -333,17 +348,72 @@ carries `--name <session>/<handle>` in the ticket and trust digest. A resume
 plan never adds or renames a session. Codex, Cursor, Grok, Google CLI (`agy`),
 and pi are unnamed under managed launch.
 
+### Roles
+
+A seat in committed `.amq/launch.json` can name a role instead of declaring
+its command: `{"handle": "reviewer", "role": "reviewer"}`. A role is the
+reusable part of a seat, kept in one JSON file:
+
+```json
+{
+  "schema": 1,
+  "command": ["codex", "--model", "gpt-5.6", "-c", "model_reasoning_effort=high"],
+  "resume_policy": "resume"
+}
+```
+
+- AMQ reads `<name>.json` from the project's `.amq/roles/`, else from
+  `~/.amq/roles/`. A project role wins over a user role of the same name. The
+  name follows the handle rule.
+- A role holds `"schema": 1` and any of `command`, `adapter`, `env`,
+  `resume_policy`, `initial_input`, and `wrapper`, spelled and defaulted as in
+  a seat entry. The decode is strict: any other field, including `handle`,
+  `cwd`, `named`, and `role`, is refused, so a role cannot name a role.
+- A seat that names a role holds only `handle`, `role`, `cwd`, and `named`.
+  A seat that also sets a role field is refused; the reason names the seat and
+  the field.
+- AMQ resolves roles when it loads the declaration, before it builds the plan.
+  The resolved seat passes the checks of a seat written in full and gives the
+  same plan, so the plan and trust digests cover the resolved fields, and an
+  edited role file changes the plan exactly as the same edit in the seat entry
+  would. An edit of only the `initial_input` text follows the rule in
+  [Initial input](#initial-input): the plan changes, and the saved trust stays.
+- A role that is not found, a name that fails the handle rule, and a file that
+  fails the decode or whose `schema` is not `1` are refused. The reason names
+  the role file, or the two paths searched. A resolved seat that fails the
+  seat checks names its role file too. A role file that is a symbolic link
+  with no target is refused, not skipped for the next scope.
+- The plan printed at the trust question gives `role` and `role_file` beside
+  each seat that names a role, and `role_file_resolved`, the file AMQ read,
+  when a symbolic link in `role_file` leads elsewhere.
+- `amq setup` lists the roles a seat can name, each with its scope (`project`
+  or `user`) and file, and writes a role seat back with its seat fields only.
+
+Roles exist only in `.amq/launch.json`; a public launch intent names no role.
+A role carries no meaning beyond its fields: messaging, routing, and receipts
+do not see it.
+
 ### Launchers
 
-The registered launcher backends are `commands`, `tmux`, `cmux`, and
-`ghostty`.
+The registered launcher backends are `commands`, `tmux`, `cmux`, `ghostty`,
+and `rex`.
 
 - `--launcher <name>` wins over `--launcher auto`, which walks
   `launcher_preference` from local `.amq/launch.local.json` (gitignored local
   config, not the committed `.amq/launch.json` fleet declaration).
 - Under `auto`, `CMUX_SURFACE_ID` prepends `cmux` ahead of `ghostty`;
-  otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`.
+  otherwise `TERM_PROGRAM=ghostty` prepends `ghostty`, and otherwise
+  `TERM_PROGRAM=rex` prepends `rex`.
 - Selection still requires Detect Available.
+- Rex is a preview backend: its only proof is the opt-in live test, which CI
+  does not run. It is available only on macOS, from inside a Rex pane, with
+  Rex API revision 24 or later. Outside a pane, `auto` falls through to the
+  next preference.
+- Rex Create opens one unfocused tab in the caller's Rex session and starts
+  each agent as the command of its own pane. One call creates every pane or
+  none. A pane stays open, with its output, after its agent exits. Without
+  `recover_exited_seats` the launch still reads as running: close those panes
+  before you launch the agents again. Rex does not support `stagger_ms`.
 - Cmux Create uses `--focus false` and restores the prior selection. See
   [Managed launch recovery](launch-recovery.md).
 - On ordinary `amq launch` reconcile runs, interactive trust confirmation
@@ -357,11 +427,13 @@ In the project declaration (`.amq/launch.json`), the optional top-level boolean
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Only Pi and Claude Code seats recover in place;
 other exited adapters refuse recovery with exit `6`. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with the window-recreate command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
+For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
+After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 
-## After upgrading a Claude launch plan
+## Claude launch plan trust and preview placeholder
 
-After upgrade, each saved Claude launch plan needs confirmation once more, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until someone confirms it.
-Prepare an older plan again before applying it because the `--prepare --json` placeholder for a fresh Claude seat’s `--session-id` is now `${conversation_id}`.
+When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
 ## Prepare and Apply
 
@@ -381,6 +453,11 @@ nothing. Each provider probes with its own arguments: Codex runs `--version`,
 outside the capture range (`capture_version_unsupported`: Codex below its
 floor, Cursor other than its exact version). The other seats still plan, and a
 `stale_conversation` action for the refused seat stays.
+
+Mint-mode adapters do not have a capture probe. If planning a fresh mint-mode
+seat encounters project containment, Prepare instead returns a
+`provider_project_contained` request error (exit 1, no result JSON); it does
+not degrade the phase into a seat-local `unsupported` result.
 
 `SubjectSchemaV2` is the schema for new Prepare calls. A caller copies the
 returned schema and never omits the field to select legacy behavior. An Apply
@@ -506,6 +583,15 @@ Apply results carry a typed mutation disposition
 binding generation. These fields describe the launch backend binding only, not
 session or roster durability. A post-commit failure is an action-required
 result with exit code `6`, not a bare error.
+
+Identity is the authorized prepared subject, plan, trust digest and backend,
+even when reconciliation is uncertain and the current observations differ. A
+pre-prepare refusal such as `subject_changed`, `launch_binding_unreadable`,
+or `launch_journal_unreadable` returns `action_required` with `not_applied`, empty
+identity strings and empty roster arrays: no prepared identity exists to copy.
+The requested subject is not itself a prepared identity. Prepared refusals and
+all applied, command and uncertain results keep complete valid digests and a
+nonempty backend; partially empty identity is invalid.
 
 ## CLI
 

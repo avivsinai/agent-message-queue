@@ -226,7 +226,7 @@
       "properties": {
         "request_version": {"const": 1},
         "target": {"$ref": "#/$defs/TargetV1"},
-        "launcher": {"enum": ["auto", "cmux", "ghostty", "tmux", "commands"]},
+        "launcher": {"enum": ["auto", "cmux", "ghostty", "rex", "tmux", "commands"]},
         "placement": {"$ref": "#/$defs/PlacementV1"},
         "caller_context": {"$ref": "#/$defs/CallerContextV1"},
         "intent": {"$ref": "#/$defs/LaunchIntentV1"},
@@ -412,10 +412,10 @@
         "outcome": {"type": "string", "minLength": 1},
         "reason_code": {"type": "string"},
         "hints": {"type": "array", "uniqueItems": true, "items": {"enum": ["reprepare_recommended"]}},
-        "subject_digest": {"$ref": "#/$defs/Digest"},
-        "plan_digest": {"$ref": "#/$defs/Digest"},
-        "trust_digest": {"$ref": "#/$defs/Digest"},
-        "semantic_digest": {"$ref": "#/$defs/Digest"},
+        "subject_digest": {"type": "string"},
+        "plan_digest": {"type": "string"},
+        "trust_digest": {"type": "string"},
+        "semantic_digest": {"type": "string"},
         "backend": {"type": "string"},
         "profile": {"type": "string"},
         "disposition": {"enum": ["not_applied", "committed", "uncertain"]},
@@ -426,7 +426,29 @@
         "follow_ups": {"type": "array", "items": {"$ref": "#/$defs/RequiredActionV1"}},
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/EvidenceRefV1"}},
         "caller_context": {"$ref": "#/$defs/CallerContextV1"}
-      }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "subject_digest": {"$ref": "#/$defs/Digest"},
+            "plan_digest": {"$ref": "#/$defs/Digest"},
+            "trust_digest": {"$ref": "#/$defs/Digest"},
+            "semantic_digest": {"$ref": "#/$defs/Digest"},
+            "backend": {"minLength": 1}
+          }
+        },
+        {
+          "properties": {
+            "outcome": {"const": "action_required"},
+            "disposition": {"const": "not_applied"},
+            "subject_digest": {"const": ""},
+            "plan_digest": {"const": ""},
+            "trust_digest": {"const": ""},
+            "semantic_digest": {"const": ""},
+            "backend": {"const": ""}
+          }
+        }
+      ]
     },
     "CompatibilityV1": {
       "type": "object",

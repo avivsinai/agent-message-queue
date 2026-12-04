@@ -110,7 +110,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		if plan.Published != nil {
 			held = *plan.Published
 		}
-		state, readErr := plan.Store.ReadPublication(ctx, held)
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		state, readErr := plan.Store.readPublication(readCtx, held, false)
 		report.State = state
 		if readErr == nil {
 			now := time.Now()
@@ -120,10 +122,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if plan.Projected != nil {
 				report.Model = plan.Projected(state, now)
 			} else {
-				report.Model = state.ProjectFresh(plan.Config, now, "notice", plan.Store.Freshness())
+				report.Model = state.ProjectCheck(plan.Config, now, plan.Store.Freshness())
 			}
-			report.Problems, report.Err = Check(report.Model, plan.Config, report.Model.GeneratedAt)
-			report.Evaluated = true
+			if err := state.EvidenceError(); err != nil {
+				readErr = err
+			} else {
+				report.Problems, report.Err = Check(report.Model, plan.Config, report.Model.GeneratedAt)
+			}
+			report.Evaluated = readErr == nil
 		}
 		delivered, err := plan.Store.readDelivered()
 		if err != nil {

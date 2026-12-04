@@ -55,7 +55,7 @@ func loadProjectLaunchConfig() (launch.ProjectConfig, bool, error) {
 	if err != nil {
 		return launch.ProjectConfig{}, false, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	cfg, err := launch.ParseProjectConfig(data)
+	cfg, err := launch.ParseProjectConfig(path, data)
 	if err != nil {
 		return launch.ProjectConfig{}, false, fmt.Errorf("parse %s: %w", path, err)
 	}

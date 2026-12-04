@@ -57,7 +57,7 @@ lint:
 		echo "golangci-lint $(GOLANGCI_LINT_VERSION) required (found $${actual:-unknown}); install that version from https://golangci-lint.run/usage/install/"; \
 		exit 1; \
 	fi
-	GOTOOLCHAIN=$(GO_TOOLCHAIN) GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)" golangci-lint run
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)" golangci-lint run --allow-serial-runners
 
 # Keep this hostile AMQ context tuple aligned with smoke-test.sh's startup scrub.
 smoke:

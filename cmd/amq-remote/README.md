@@ -329,7 +329,8 @@ addressed by the body key, so publishing it again replaces it.
 
 To share an AMQ handle instead of a harness session, add a `mailbox`
 target for it to the manifest and bind the share with `--target <target>
---native-session <handle> --min-evidence submitted`. The owner's DM then
+--relay <url> --dm-channel <channel> --native-session <handle> --min-evidence
+submitted`. The owner's DM then
 reaches the handle as one AMQ message, and the handle's `amq reply` is the
 result row. Buzz Desktop does not need to run.
 
@@ -695,16 +696,18 @@ Flags may appear before or after the positional argument.
 `amq-remote COMMAND --help` prints the flags and exits 0 for the client
 commands, `serve`, `up`, `share`, `requests`, `attach`, `detach`,
 `bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands,
-`mcp`, `service`, and `doctor`. `claude install-approval-hook --help`
-prints the flags and exits 2; `version --help` and the other `claude`
-commands print no flag list; `share --help` prints its flags as the other
-listed commands do.
+`mcp`, `service install|uninstall|status`, and `doctor`. `machine request
+--help` and `machine enroll --help` print their usage summary and exit 0
+(`machine --help` and `service --help` exit 2). `statusline --help` prints
+nothing and exits 0; `version --help` prints the version and exits 0; the
+`claude` install/uninstall commands and `pi bridge-path` print no flag list
+and exit 2.
 
 ### Common
 
 | Flag | Default | Commands |
 | --- | --- | --- |
-| `--root DIR` | `AM_ROOT`; link commands and `mcp`: the link's root; `service`: the machine root | every command except `dialogs`, `version`, `pi bridge-path`, `claude install-stop-hook`, `claude uninstall-stop-hook`, `claude uninstall-approval-hook`, `claude install-prompt-hook`, and `claude uninstall-prompt-hook` |
+| `--root DIR` | `AM_ROOT`; link commands and `mcp`: the link's root; `service`: the machine root | every command except `machine request`, `machine enroll`, `dialogs`, `statusline`, `version`, `pi bridge-path`, and the `claude` subcommands |
 | `--json` | false | `sessions`, `inspect`, `submit`, `status`, `wait`, `cancel`, `requests`, `requests release`, `attach`, `detach`, `bindings`, `dialogs`, `channel reset`, `mirror`, the `link` commands, `service`, `doctor`, and `mcp` (errors only; `mcp` always speaks JSON-RPC on stdout) |
 
 ### `serve` and `up`
@@ -820,6 +823,7 @@ successful release exits 0.
 | `--link NAME` | `attach` | empty | Share this session with linked server `NAME`. Implies `--native`. |
 | `--consent passkey\|local` | `attach` | `passkey` | With `--link`: `local` also holds each signed task for a confirmation on this machine. |
 | `--tools PROFILE` | `attach` | server default, else `read` | With `--link`: the server tool profile agents in this session may call. Defaults to the server's `default_tool_profile`, else `read`. Empty for none. |
+| `--approvals terminal\|link` | `attach` | `terminal` | With `--link`: `terminal` keeps tool dialogs on the machine; `link` shows eligible dialogs on the task's card (requires `--consent passkey`). |
 | `--me HANDLE` | `attach` | `AM_ME` | AMQ handle of this session. |
 | `--name NAME` | `attach`, `detach` | see below | `attach`: the binding name. `detach`: remove only the binding with this name. |
 | `--all` | `detach` | false | Remove every binding. |
@@ -1064,10 +1068,10 @@ in `internal/remote/protocol` returns those codes. It does not return 5.
 | --- | --- |
 | 0 | Success. A `submit` or `status` snapshot that is still running is also 0. An unreachable endpoint is 0 only after `submit` has spooled an envelope. |
 | 1 | The snapshot is `failed` or `cancelled`, or the spool envelope is `failed` or `expired`. An error that is not a typed refusal is 1 when the command did not choose an exit code. |
-| 2 | Usage. Includes a bad flag, a relative or missing root, manifest validation, and a duplicate target. |
+| 2 | Usage. Includes a bad flag, a relative or missing root, or invalid command arguments. |
 | 3 | `not_found`. |
 | 4 | `wait` reached `--timeout`, or `wait` is looking at a snapshot that is not `completed`, `failed`, `cancelled`, `rejected`, or `uncertain`. |
-| 6 | Action required. Refusal codes: `busy`, `unsupported`, `unshared`, `expired`, `stale_epoch`, `request_conflict`, `storage_full`, `attachment_lost`, `result_expired`, `already_resolved`, `endpoint_already_running`, `endpoint_unreachable`, `store_closed`, `draining`. A snapshot in `rejected` or `uncertain` is also 6. `doctor` uses 6 when any link fails (see Doctor). `share` returns 6 for symlink, key-loading, and mint failures, and that explicit code is kept. |
+| 6 | Action required. Refusal codes: `busy`, `unsupported`, `unshared`, `expired`, `stale_epoch`, `request_conflict`, `storage_full`, `attachment_lost`, `result_expired`, `already_resolved`, `endpoint_already_running`, `endpoint_unreachable`, `store_closed`, `draining`, `session_changed`, `consent_invalid`. `serve` also exits 6 on manifest validation errors and duplicate targets. A snapshot in `rejected` or `uncertain` is also 6. `doctor` uses 6 when any link fails (see Doctor). `share` returns 6 for symlink, key-loading, and mint failures, and that explicit code is kept. |
 | 130 | `wait` was interrupted. The request keeps running. |
 
 ## Doctor

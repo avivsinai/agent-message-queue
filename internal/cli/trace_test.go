@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 )
@@ -307,4 +308,65 @@ func TestTraceAcceptsMessageIDAfterFlags(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Status != "not_found" {
 		t.Fatalf("trace JSON = %s (%v), want status not_found", stdout, err)
 	}
+}
+
+func TestTraceGateFindingsPreserveCopyAndReference(t *testing.T) {
+	const target = "2026-01-02T10-00-00.000Z_pid100_11111111"
+	const older = "2026-01-01T09-00-00.000Z_pid100_22222222"
+	writeHeader := func(t *testing.T, root, agent, filename, id string) {
+		t.Helper()
+		data, err := (format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{"alice"},
+			Thread: "task/gate", Created: "2026-01-01T10:00:00Z", Refs: []string{older},
+		}}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(fsq.AgentOutboxSent(root, agent), filename)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := func(t *testing.T) string {
+		t.Helper()
+		root := t.TempDir()
+		for _, agent := range []string{"alice", "bob"} {
+			if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	t.Run("corrupt target copy remains evidence", func(t *testing.T) {
+		// Gate finding on a3616230: an early target cache suppressed late errors.
+		root := base(t)
+		writeHeader(t, root, "alice", target+".md", target)
+		path := filepath.Join(fsq.AgentInboxCur(root, "bob"), target+".md")
+		if err := os.WriteFile(path, []byte("not a message"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, _ := collectTrace(root, target)
+		if result.Status != "partial" {
+			t.Fatalf("status = %s, want partial", result.Status)
+		}
+		if result.Legs["message"].Status != "error" || result.Legs["delivery"].Status != "evidence" {
+			t.Fatalf("malformed target evidence is missing: %+v", result.Legs)
+		}
+	})
+	t.Run("custom target preserves its older reference", func(t *testing.T) {
+		// Gate finding on a3616230: direct refs were absent behind a custom name.
+		root := base(t)
+		writeHeader(t, root, "alice", "custom.md", target)
+		writeHeader(t, root, "bob", older+".md", older)
+		result, _ := collectTrace(root, target)
+		var found bool
+		for _, ev := range result.Legs["thread"].Evidence {
+			if ev.Relation != nil && ev.Relation.MessageID == older && ev.Relation.Relation == "referenced_by_target" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("reference disappeared: %+v", result.Legs["thread"])
+		}
+	})
 }

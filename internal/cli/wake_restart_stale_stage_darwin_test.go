@@ -16,7 +16,7 @@ func TestStaleWakeReleasePreservesChangedDarwinStage(t *testing.T) {
 		for _, mismatch := range []string{"device after reboot", "content identity"} {
 			for _, route := range []string{"coop", "doctor"} {
 				t.Run(source+"/"+mismatch+"/"+route, func(t *testing.T) {
-					fixture := newConsecutiveDarwinWakeRestartFixture(t)
+					fixture := newDarwinWakeRestartFixtureWithHistory(t, false)
 					evidence := fixture.currentEvidence
 					if mismatch == "device after reboot" {
 						evidence.Device++

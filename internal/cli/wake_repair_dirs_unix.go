@@ -890,7 +890,7 @@ func (d *wakeInboxDir) Close() error {
 }
 
 func touchWakePresenceInDir(agentDir *wakeAgentDir, me string) error {
-	return updateWakePresenceInDir(agentDir, me, func(*presence.Presence) {})
+	return updateWakePresenceInDir(agentDir, me, nil)
 }
 
 func setWakeNotifierStatusInDir(
@@ -955,23 +955,31 @@ func updateWakePresenceAt(
 	case !exists:
 		value = presence.New(me, "active", "", time.Now())
 	default:
-		if err := json.Unmarshal(data, &value); err != nil {
+		err := presence.Decode(data, &value)
+		switch {
+		case err == nil:
+		case os.IsNotExist(err):
+			value = presence.New(me, "active", "", time.Now())
+		default:
 			return fmt.Errorf("parse wake presence: %w", err)
 		}
 	}
-	update(&value)
+	if update != nil {
+		update(&value)
+	}
 	value.LastSeen = time.Now().UTC().Format(time.RFC3339Nano)
 	encoded, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeWakeRepairMetadataAt(
+	return installWakeMetadataAt(
 		dirfd,
 		agentDir,
 		"presence.json",
 		"wake presence",
 		append(encoded, '\n'),
 		maxWakeMetadataFileBytes,
+		update != nil,
 	)
 }
 

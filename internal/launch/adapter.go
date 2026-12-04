@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -447,6 +448,10 @@ type commandProbe interface {
 	Output(context.Context, string, ...string) ([]byte, error)
 }
 
+type claudeTranscriptProbe interface {
+	claudeSaved(string) bool
+}
+
 type systemCommandProbe struct{}
 
 func (systemCommandProbe) LookPath(name string) (string, error) {
@@ -455,6 +460,34 @@ func (systemCommandProbe) LookPath(name string) (string, error) {
 
 func (systemCommandProbe) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+func (systemCommandProbe) claudeSaved(id string) bool {
+	dir, err := harness.UserClaudeConfigDir()
+	return err != nil || claudeSaved(id, dir)
+}
+
+// claudeSaved proves persistence only after reading projects. Every lookup
+// uses the ID already validated as a UUID, so the exact filename cannot grow
+// a path. Tests supply a store through this same production reader.
+func claudeSaved(id, dir string) bool {
+	entries, err := os.ReadDir(filepath.Join(dir, "projects"))
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, "projects", entry.Name(), id+".jsonl"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func ValidateAdapterPlan(adapter HarnessAdapter, plan AgentPlan) error {

@@ -75,8 +75,10 @@ of its `.amqrc` and their sessions (`reply_project`). `follow.searched` lists
 each root and whether it could be read. `follow.recipients` gives, for each
 recipient, the root and session that hold its copy, the delivery (`new`, `cur`,
 `dlq`, `not_found`, or `unknown`), and the receipt (`drained`, `dlq`, `owed`, `none`, or `unknown`).
-For a request (`review_request`, `question`, `todo`), each recipient also has a
-`reply` that says whether a reply came back to the requester and was drained.
+For a request (`review_request`, `question`, `todo`), each recipient also has
+a `reply` that reports whether any reply whose `refs` names the request is in
+the recipient's outbox or requester's inbox, and gives each reply its own
+delivery and receipt state at the requester.
 When the root has no sender outbox copy, `follow.status` is `unknown`.
 
 `--from <sender>` requires `--follow`. It reads
@@ -110,7 +112,8 @@ lifecycle state: `accepted` (the external injector declared provider
 dispatch), `deferred` or `retried` (the provider was busy before dispatch and
 the cohort stays pending), `failed` (terminal), `written` (raw TIOCSTI or a
 legacy injector wrote bytes), `indeterminate` (a prepared record with no
-result), `write_failed` (the record itself could not be persisted), or
+result), `write_failed` (the record itself could not be persisted), `cancelled`
+(the qualifying mail was gone before this attempt submitted the prompt), or
 `invalid` (an out-of-order sequence). The ledger contract is in
 [wake state invariants](wake-state-invariants.md#notification-attemptsjsonl-durable-notifier-lifecycle-audit).
 None of these states proves owner or seat consumption.

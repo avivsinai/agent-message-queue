@@ -36,13 +36,53 @@ On the next launch, AMQ holds the session lease and follows these rules:
 `Create` failures preserve the journal unless the backend returns the typed
 definite-pre-create error that proves no resource was made. That definite
 pre-create path also removes the pending execution tickets. Partial creation is
-never adoptable. A Ghostty crash between window creation and binding persistence
-leaves that window for manual close; AMQ never treats the gap as proven absence
-and never creates a duplicate.
+never adoptable. An indeterminate `Create` error preserves the journal and returns
+`action_required` (exit 6); the definite pre-create path retains its general-error
+code. A `Focus` error on an existing binding or a `Close` error during rebind
+likewise returns `action_required` and preserves the binding. A Ghostty crash
+between window creation and binding persistence leaves that window for manual close; AMQ never treats the gap as
+proven absence and never creates a duplicate.
 
 Cmux Create uses `--focus false` and restores the previously selected workspace
 after Create, including on failure cleanup. Focus then Close can leave a
 neighbor workspace selected.
+
+A renamed bound tmux session is fenced by its immutable session ID, launch
+nonce, and server epoch: inspection returns `inspect_unknown` (exit 6) naming
+the session ID and recorded name to rename back or close, `Focus` and `Close`
+refuse, and AMQ does not create a duplicate session. When `amq launch` runs
+inside tmux against a healthy bound session on a server with no attached tmux
+clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
+exact `tmux attach-session` command.
+
+Rex is a preview backend. A Rex binding records the Rex server generation and,
+when the server reports it, the server's host id, which a restart keeps. Each
+change AMQ makes to a Rex layout checks that generation on the
+connection that makes the change. A create runs only on the generation its
+journal names. Rex restores tabs and panes after a server
+restart with a login shell in each pane, so the restored tab is a different
+backend context. With `recover_exited_seats` on, an explicit `amq launch` can
+adopt it and bring its seats back (see
+[Recover a Rex layout after a server restart](#recover-a-rex-layout-after-a-server-restart));
+otherwise `amq launch` reports `foreign_binding`.
+`amq launch --launcher rex --rebind` starts a fresh generation; the operator
+closes the restored tab.
+
+Rex recovery finds a journaled layout by its recorded tab and pane identities.
+A renamed tab, a pane of any kind that is added, moved, detached or missing, or
+a changed generation returns `action_required` and preserves the journal. A
+journal with no recorded identities is never absent. A tab that carries the
+launch's name is foreign. With no such tab the launch is unknown: a Rex create
+whose result was lost may have made a tab, a user can rename that tab, and no
+Rex inventory field carries the launch nonce. Rex Create has no partial result to
+roll back, and Rex Close closes only the panes the binding owns, never the
+tab. A close or focus that meets a changed generation returns
+`action_required`, and an interrupted close names the panes it closed.
+
+A managed Rex agent starts with an empty `OSC7577_TOKEN`, so programs in that
+environment send no authenticated program resume report. Rex session restore
+needs both a valid report and a matching rule, so it does not resume such a
+seat. AMQ leaves the server's own session-restore policy alone.
 
 If an operator chooses to abandon recovery evidence, first inspect the exact
 target without mutation:
@@ -150,15 +190,16 @@ recovery report includes evidence, human output prints it after the seat lines
 as `Recovery: STATUS: EVIDENCE`. Each seat prints its reason only when it
 differs from the aggregate reason. JSON includes the unchanged structured
 recovery, aggregate, and per-seat reasons. Action-required inspection of a
-bound layout adds its observation as `Observed: EVIDENCE` on human output and
-as the optional `evidence` field in JSON.
+bound layout, and an attached tmux launch on a server with no attached clients,
+print their observation as `Observed: EVIDENCE` on human output (sanitized to
+one line) and carry it in the optional `evidence` field in JSON.
 
 Every execution attempt, including recovery, checks inherited native-backend
 exclusions and runs the full startup admission on the bound daemon before
 publishing routing: provider release, sign-in, directory trust, daemon
 release, hook trust, terminal instructions, managed update requirements,
 and the seat's `--remote` matching the verified local socket. The daemon's
-reported release has its own floor `0.167.0`, read live. A recovered
+reported release has the same floor, read live. A recovered
 execution that fails admission keeps its acquired thread; it never creates
 a replacement.
 
@@ -177,7 +218,7 @@ no daemon, an option, sign-in, trust, or version that is not admitted, or a
 thread the daemon does not prove) refuses with exit 6 and names the cause and
 the fix, because another backend or rollout store may hold a different thread
 under the same ID; `--allow-fresh-fallback` starts a new conversation instead.
-Codex 0.167.0 exposes no stable persistence-store identity, so AMQ cannot
+Codex exposes no stable persistence-store identity, so AMQ cannot
 distinguish a same-socket successor that uses a different SQLite store when it
 returns the same thread ID and working directory.
 A daemon resume ticket names its thread from creation and asks the
@@ -197,6 +238,7 @@ Prepare; Apply does not execute a different plan under the earlier authorization
 
 Set `"recover_exited_seats": true` in the project’s `.amq/launch.json` to retain
 new managed tmux panes after their foreground job exits. The default is false.
+For Rex see [Recover an exited Rex seat](#recover-an-exited-rex-seat).
 Each seat’s execution ticket records its pane, launch nonce and managed process.
 Existing layouts need this evidence before they can be recovered.
 
@@ -243,6 +285,201 @@ For a shared tmux session the refusal names only the owned window
 pane and resumed ID after the replacement is live, and exposes them in the
 per-seat JSON result.
 
+## Stale conversations
+
+A stale conversation is one that AMQ cannot resume safely (for example, an
+uncaptured Codex launch). When `amq launch` refuses a stale seat (exit `6`), it
+prints one operator remedy sentence (and records it in JSON `remedy`) naming
+the stale handle(s), instructing the operator to let the other seats finish
+their turns and close the session window if open, and giving the exact
+`cd <project> && amq launch --session <session> [--launcher <launcher>] --allow-fresh-fallback`
+command to run from a separate terminal (omitting `--launcher` when
+`--launcher auto` has no bound or newly created backend). AMQ does not close
+windows or run the command itself.
+
+`--allow-fresh-fallback` (the public API's `fresh_once` decision) starts a fresh
+conversation only for stale seats while resuming seats that have saved
+conversations. `--fresh` starts fresh conversations for every seat in the
+launch and is mutually exclusive with `--allow-fresh-fallback`.
+
+## Recover an exited Ghostty seat
+
+With `"recover_exited_seats": true`, an explicit `amq launch` can resume a
+saved Pi or Claude Code conversation whose recorded managed process has exited,
+either in a new split of its original Ghostty window (when its bound terminal
+disappeared) or in its existing pane (when its bound terminal is still present).
+A Claude seat that never saved a conversation starts again with `--session-id`
+under its recorded ID instead of asking Claude to resume that unsaved ID. For a
+missing terminal, AMQ uses the last surviving bound terminal as the split
+parent; the window and surviving terminals keep their identities, and the
+replacement can occupy a different position from the exited seat.
+
+A ticket that contains the Ghostty process field from an opted-in launch
+executes only on an AMQ version that knows the field; resume the layout's
+seats with the version that started it or a newer one.
+
+Recovery requires a recorded managed process that has exited and an absent or
+verifiably stale wake. When the window still contains all its bound terminals
+and no seat has a proven-exited holder (or `"recover_exited_seats"` is false),
+launch focuses the window as usual. If a bound terminal has disappeared and its
+managed process is still running, launch names the seat and PID and asks you to
+retry after the process exits. If a bound terminal is still present and its
+recorded holder has exited:
+
+- For a Claude Code or Pi seat whose foreground job and other tty processes
+  form one idle shell ancestry, AMQ sends Ctrl-C and resumes that seat in its
+  existing pane without changing its terminal UUID or binding. A busy or
+  unprovable tty returns `action_required` (exit `6`) naming the seat,
+  terminal, and foreground process and receives no key input.
+- For any other provider (such as Codex), AMQ returns `action_required` (exit
+  `6`, `ghostty_seat_recovery_unsupported`) naming the handle, window,
+  terminal, exited PID, and provider, sends no key input, and prints the
+  whole-window recreate command.
+- A present seat whose ticket has no recorded process holder is skipped and
+  focused as usual.
+
+For a disappeared terminal, a ticket for an unsupported provider refuses with
+`runtime conversation evidence unavailable for <provider>` before checking the
+holder or splitting, and a ticket without a recorded process holder triggers
+the whole-window remedy. Ordinary layout recovery handles an absent window.
+
+Each seat has its own lease and journaled attempt. AMQ checks the bound
+window, process identity and saved conversation again for each seat. After
+sending the resume command, AMQ checks that the recorded provider process uses
+the target terminal's controlling tty (the new split or the existing pane) and
+that its start identity still matches. It confirms the replacement wake and the
+provider's report of the same conversation ID. Under the publication lease it
+verifies those facts and the window's terminal inventory again; split recovery
+updates the one terminal in the binding, while in-pane recovery leaves the
+unchanged binding as is. Recovery stops at the first refusal, keeping earlier
+completed seats as `recovered` (code `0`), marking the refused seat
+`action_required` (code `6`), and marking unattempted seats `not_attempted`.
+Provider confirmation waits up to 15 seconds within the seat's 30-second
+backend operation budget. A timeout leaves the original binding authoritative
+and the intent and candidate terminal available for inspection. After explicit
+journal cleanup, launch lists any unbound terminals still present in the
+window. If the replacement ticket was written before the intent was abandoned
+and the candidate terminal has since closed, use the whole-window recovery
+procedure.
+
+| Last durable action | What the next launch does |
+| --- | --- |
+| Before the seat intent | Checks the current binding and processes again. |
+| Intent recorded, split outcome unknown | Returns exit 6 (`ghostty_seat_recovery_unfinished`) and identifies the seat and window for inspection. A split may already exist. |
+| Candidate recorded, command sent, or wrapper acknowledged (or any unfinished in-pane intent before journal clear) | Returns exit 6 (`ghostty_seat_recovery_unfinished`) and identifies the candidate terminal. The original binding remains authoritative; in-pane recovery keeps the baseline binding unchanged, so it never auto-clears on retry. |
+| Split candidate binding published, journal still present | Verifies the request and exact published binding, clears the matching intent under the lease, and returns `recovered`. |
+| Journal cleared | Uses the updated binding for subsequent seats. |
+
+For an unfinished attempt, inspect the window and the exact journal with the
+printed `amq cleanup --launch-journal --root <session-root> --dry-run`
+command. Let surviving turns finish and resolve any partial split before
+confirming journal cleanup and relaunching from the project directory.
+
+## Recover an exited Rex seat
+
+A Rex pane stays open after its agent exits and reports how its program
+exited. With `"recover_exited_seats": true` when the layout is created, each
+seat's wrapper records in its execution ticket the pane it runs in
+(`REX_BLOCK`), the tab and the server generation, and its own process. An
+explicit `amq launch` then replaces each exited seat's pane with a new pane in
+the same place that resumes the seat's saved conversation, one seat at a time
+in declaration order, each under its own lease. A layout created without the
+setting refuses with `managed exec evidence for this project and session is
+missing`. Without the setting, a launch focuses the layout as before.
+
+A seat qualifies when its tab holds exactly the bound panes, its pane reports
+that its program exited, its ticket names that pane, tab and generation, its
+recorded process is proven gone, its saved conversation is the authorized
+resume, and its wake is absent or provably stale. Only Pi and Claude Code
+seats recover; another adapter refuses with `runtime conversation evidence
+unavailable for <adapter>`. Recovery stops at the first refusal, keeping
+earlier completed seats as `recovered` (code `0`), marking the refused seat
+`action_required` (code `6`), and marking exited seats not yet attempted
+`not_attempted`; live seats read `unchanged`.
+
+AMQ never types into a pane. One Rex script, on one connection, checks the
+server generation, the tab, and the exited program again, splits a new pane
+off the old one with the seat's command in the plan's working directory, and
+closes the old pane; the new pane takes its place and keeps its size. The new
+pane has a new id: the result reports it as the recovered pane, and the
+binding names it once the replacement is proven. The replacement's wrapper
+runs only while its pane is the recorded candidate, and only with that pane's
+`REX_BLOCK`. Proof requires the acknowledged wrapper to run in the new pane,
+to have left the wrapper, and to have a live wake and a provider that reports
+the saved conversation. When the script refuses, or fails before it asks Rex
+for the split, the tab is as it was and AMQ removes the intent. When the split
+fails, its answer is lost, or its answer does not name exactly one new pane,
+AMQ keeps the intent; in the last case the old pane stays open. When the answer
+names the new pane, AMQ records it as the candidate before anything else, also
+when Rex did not confirm closing the old pane; then no agent starts in the new
+pane, because no ticket carries its launch nonce.
+If a seat's execution ticket exists but does not read, or the panes of a
+layout created with the setting cannot be read, the launch returns exit 6 with
+the error instead of focusing the layout.
+
+| Last durable action | What the next launch does |
+| --- | --- |
+| Before the seat intent | Checks the binding, the panes and the processes again. |
+| Intent recorded, replacement outcome unknown | Returns exit 6 (`rex_seat_recovery_unfinished`) and names the seat, the tab, the old pane and the bound panes. It never replaces a pane again. |
+| Candidate pane recorded, old pane not confirmed closed | Returns exit 6 (`rex_seat_recovery_unfinished`) and names both panes. No agent starts in the candidate pane, and the original binding remains authoritative. |
+| Candidate pane recorded, acknowledgement missing or unproven | Returns exit 6 (`rex_seat_recovery_unfinished`) and names the candidate pane. The original binding remains authoritative. |
+| Candidate binding published, journal still present | Verifies the request and exact published binding, clears the matching intent under the lease, and returns `recovered`. |
+| Journal cleared | Uses the updated binding for subsequent seats. |
+
+For an unfinished attempt, inspect the tab and the exact journal with the
+printed `amq cleanup --launch-journal --root <session-root> --dry-run`
+command. Let surviving turns finish and close the tab's panes before
+confirming journal cleanup; the next launch resumes the saved conversations in
+a new tab. A ticket that carries the Rex seat field executes only on an AMQ
+version that knows the field.
+
+### Recover a Rex layout after a server restart
+
+A Rex server restart keeps the tab and pane ids and the server's host id,
+ends every program, and leaves a login shell at its prompt in each pane. With
+`recover_exited_seats` on, an explicit `amq launch` (not `--rebind`, not the
+launch API) adopts such a layout when all of these hold, in this order:
+
+1. The bound tab, under its launch's name, holds exactly the bound panes on
+   the server whose host id the binding records, and each seat's ticket
+   records its exec in its pane on the generation the binding names. A layout
+   bound before AMQ recorded the host id is never adopted.
+2. Every declared seat is bound, every seat is Pi or Claude Code, and every
+   seat has a saved conversation. This reads records only, before anything is
+   written.
+3. Every recorded exec is proven gone.
+
+Any "no" keeps `foreign_binding`; its `evidence` names the reason, and for a
+seat that cannot come back, each such seat and why (for example
+`seat codex: runtime conversation evidence unavailable for codex`).
+`--rebind` works as before. Otherwise AMQ writes the new generation into the
+binding under the launch lease, with the generation it was adopted from, and
+recovers every seat as an exited seat, one at a time in declaration order.
+
+A seat whose ticket records its exec on the generation the binding was adopted
+from is a restored seat. Its pane is replaced only while it is a login shell
+at its prompt or its shell has exited (the pane reports `last_exit` and no
+process), which the replacement script checks on the connection that makes
+the change; a pane where a program runs is refused with
+`pane <id> runs a program; launch again`, nothing changes, and later seats
+wait. The check does not see a background job started from the restored
+shell, or text typed at its prompt and not entered, and a command entered in
+the restored shell between the script's check and its close ends with the
+pane. The recorded exec must be
+proven gone and none of the pane's processes may carry its pid. A seat
+recovered after the adoption has a ticket on the new generation and follows
+the exited-seat rule again.
+
+A launch journal from before the restart is refused as an unfinished launch or
+recovery, and nothing is adopted. A second restart before every seat came
+back keeps the layout `foreign_binding`: the seats that were not recovered
+recorded their execs on a generation the binding no longer names.
+
+Passing the adoption does not promise every seat comes back: a recovery can
+still stop at one seat, as above, and the next launch settles it. If the launch
+stops right after the generation write, the next launch finds a layout on the
+current generation whose seats are all restored seats, and recovers them.
+
 ## Native resume settings
 
 A daemon seat's settings have two carriers. The Codex terminal takes `--model <value>` and `--no-alt-screen` in its arguments. It refuses permission settings on a daemon resume, so AMQ sets `--sandbox`, `--ask-for-approval`, `-c approvals_reviewer=...` and `-c model_reasoning_effort=...` on the thread, in the request that starts or resumes it, and refuses the seat when the daemon's answer does not hold them: `codex daemon thread <id> does not hold the seat's pins (<setting>: want <value>, daemon has <value>)`. The execution ticket keeps the settings in their order, followed by the thread ID and any initial prompt; the terminal is started without the ones the thread carries.
@@ -266,7 +503,9 @@ Once confirmed, the ID stays ready across resumes. AMQ trusts the program
 to continue honoring it, as it trusts stock Pi. A missing report on resume
 leaves that evidence intact. A contradictory report in the observation window
 makes the conversation stale and the next resume identifies both IDs. Use
-`--fresh` or the public API’s `fresh_once` decision to start a new conversation.
+`--allow-fresh-fallback` (the public API’s `fresh_once` decision) to start a
+new conversation only for the stale seat while saved peers resume, or `--fresh`
+to start fresh conversations for every seat in the launch.
 
 The heartbeat has no authenticated launch nonce, so a process running as the
 same user can report a descendant PID and the requested ID visible in argv,

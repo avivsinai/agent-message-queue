@@ -38,7 +38,7 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRetainedFleet(t, tc.dead, tc.fault)
-			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &f.result)
+			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &f.result, new(bool))
 			if proceed || err != nil {
 				t.Fatalf("proceed %v, error %v", proceed, err)
 			}
@@ -82,7 +82,7 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 			run := func() ReconcileResult {
 				t.Helper()
 				result := ReconcileResult{Agents: slices.Clone(f.result.Agents), SemanticDigest: f.result.SemanticDigest}
-				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &result)
+				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &result, new(bool))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -143,6 +143,30 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 	}
 }
 
+// agent-message-queue-knmm / gate review of PR 1879 / round 2 gate
+// finding: a recorded tmux recovery refusal retains its reported outcome;
+// fresh planned seats without a recovered pane were not attempted.
+func TestTmuxRecoveryRefusalRetainsActionRequired(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "")
+	f.req.Config.Agents[2].ResumePolicy = ResumeFresh
+	delete(f.panes, "%1")
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Reason != "seat second: pane %1 cannot be verified" || len(result.Agents) != 3 {
+		t.Fatalf("recovery result=%#v", result)
+	}
+	for i, want := range []ConversationDisposition{DispositionNotAttempted, DispositionActionRequired, DispositionNotAttempted} {
+		if result.Agents[i].ConversationDisposition != want {
+			t.Errorf("row %d disposition=%q want %q; full row=%#v", i, result.Agents[i].ConversationDisposition, want, result.Agents[i])
+		}
+	}
+}
+
 // The no-target review row compares the ordinary unknown-layout result.
 func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
 	f := newRetainedFleet(t, nil, "unknown layout")
@@ -150,7 +174,7 @@ func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		f.req.Config.RecoverExitedSeats = on
 		r := ReconcileResult{Agents: slices.Clone(f.result.Agents)}
-		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &r)
+		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &r, new(bool))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -187,8 +211,11 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 	f.backend.run = f.run
 	f.backend.socketName = "test"
 	f.req.Context = context.Background()
+	// This fixture drives the terminal focus seam; the CLI must declare that fact.
+	f.req.Interactive = true
 	f.req.Config.RecoverExitedSeats = true
 	f.req.Config.Agents = nil
+	f.req.Adapters = map[string]HarnessAdapter{}
 	f.req.AMQPath, err = os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +244,8 @@ func newRetainedFleet(t *testing.T, dead []string, fault string) *retainedFleet 
 		}
 		pane := fmt.Sprintf("%%%d", i)
 		f.binding.Resources.Resources = append(f.binding.Resources.Resources, ResourceIdentity{OpaqueID: tmuxPaneResource(pane), Agent: h})
-		f.req.Config.Agents = append(f.req.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, ResumePolicy: ResumeEnabled})
+		f.req.Config.Agents = append(f.req.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, Command: []string{provider}, ResumePolicy: ResumeEnabled})
+		f.req.Adapters[provider] = reconcileAdapter{name: provider, mode: mode, available: true}
 		id, err := generateNonce()
 		if err != nil {
 			t.Fatal(err)

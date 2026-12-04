@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -31,7 +32,9 @@ func runRetro(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-board retro: --since needs a positive duration, got %q\n", *since)
 		return exitUsage
 	}
-	state, cfg, fresh, err := readPublishedSnapshot()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	state, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
@@ -52,6 +55,10 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 		return exitGeneral
 	}
 	view := state.Retro(now.Add(-period), now, cfg.Board)
+	if err := state.EvidenceError(); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
+		return exitGeneral
+	}
 	var err error
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)

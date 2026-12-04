@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func runSend(args []string) error {
@@ -63,6 +64,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	usage := usageWithFlags(fs, "amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]",
 		"",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
+		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"",
 		"Cross-session example:",
 		"  amq send --to codex --session auth --thread xsession/auth-review --body \"...\"",
@@ -237,6 +239,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		}
 	}
 	sourceProject := ""
+	fromSessionBase := ""
 	if fromSession != "" {
 		if targetProject != "" {
 			return UsageError("--from-session is not supported with --project")
@@ -255,11 +258,13 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 			return WithExitCode(GetExitCode(err), fmt.Errorf("source session %q: %w", fromSession, err))
 		}
 		sourceSession = fromSession
+		fromSessionBase = root
 	}
 	noteActingHandle(sourceRoot, me)
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
 			MirrorPeerSession: true,
+			SourceBaseRoot:    fromSessionBase,
 		})
 		if err != nil {
 			return routeRefusal(err)
@@ -577,10 +582,25 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		jsonExtra:                  map[string]any{"source_root": sourceRoot},
 		propagateOutboxReportError: true,
 	}
+	if targetProject != "" && thread.OpensObligation(kind, splitList(*labelsFlag)) {
+		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
+	}
 	if deliver != nil {
 		return deliver(m)
 	}
 	return deliverOutgoing(m)
+}
+
+func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {
+	status := routeWalker().ReturnRoute(sourceRoot, peerBaseRoot)
+	if status.ReplyBack == route.ReplyBackYes {
+		return
+	}
+	if status.ReplyBack == route.ReplyBackUnknown {
+		_ = writeStderr("warning: return route not checked: %s\n", status.Detail)
+		return
+	}
+	_ = writeStderr("warning: reply to %s not confirmed: %s; add %q: %q to peers in %s.\n", status.TargetProject, status.Detail, status.SourceProject, status.SourceBaseRoot, status.TargetConfigPath)
 }
 
 func loadPeerAgentsForSend(root *fsq.DeliveryRoot, strict bool) ([]string, bool, error) {

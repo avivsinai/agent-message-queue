@@ -54,7 +54,7 @@ func (s Snapshot) answeredDoorQuestions() map[string]bool {
 			if ob.ClosedBy.From != reservedHuman {
 				continue
 			}
-			d, ok, _ := readDecision(s.Messages[ns.keys[ob.Opener.ID]])
+			d, ok, _ := s.messageDecision(ns.keys[ob.Opener.ID])
 			if !ok || !d.IsOneWayDoor() {
 				continue
 			}

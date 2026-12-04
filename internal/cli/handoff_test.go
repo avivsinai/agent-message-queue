@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -21,10 +22,28 @@ func handoffFixture(t *testing.T) (root, request string) {
 	t.Helper()
 	clearSendMailboxTestEnv(t)
 	root = filepath.Join(t.TempDir(), "queue")
-	if err := runInit([]string{"--root", root, "--agents", "alice,bob,carol,dave"}); err != nil {
+	// These are queue fixtures, not init tests. Build the same roster the
+	// command would, once per independent refusal state, and keep the
+	// handoff/send operations themselves unchanged.
+	if err := writeHandoffFixtureQueue(t, root, []string{"alice", "bob", "carol", "dave"}); err != nil {
 		t.Fatal(err)
 	}
 	return root, handoffSend(t, root, "alice", "bob", "todo", "build the parser")
+}
+
+func writeHandoffFixtureQueue(t *testing.T, root string, agents []string) error {
+	t.Helper()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		return err
+	}
+	for _, agent := range withReservedHumanHandle(agents) {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			return err
+		}
+	}
+	return config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{
+		Version: format.CurrentVersion, Agents: agents,
+	}, true)
 }
 
 func handoffSend(t *testing.T, root, from, to, kind, subject string) string {

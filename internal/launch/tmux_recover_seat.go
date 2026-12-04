@@ -17,6 +17,12 @@ import (
 // and provider. A neighbor never needs to report a new conversation.
 type SeatRuntimeState int
 
+// ResumeProven reports whether a running provider confirms which saved
+// conversation it resumed. Seat recovery replaces a seat only with that proof.
+func ResumeProven(provider string) bool {
+	return provider == ClaudeProvider || provider == PiProvider
+}
+
 const (
 	SeatLiveNeighbor SeatRuntimeState = iota
 	SeatExited
@@ -307,16 +313,6 @@ func (b *TmuxBackend) hasRecoveryTarget(r ReconcileRequest, binding BindingRecor
 	return false
 }
 
-type seatRecoveryError struct {
-	handle, reason string
-	detail         error
-}
-
-func (e *seatRecoveryError) Error() string { return fmt.Sprintf("seat %s: %s", e.handle, e.reason) }
-func seatRefusal(handle, reason string, detail error) error {
-	return &seatRecoveryError{handle, reason, detail}
-}
-
 func (b *TmuxBackend) recoverExitedSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, binding BindingRecord, result *ReconcileResult) (bool, error) {
 	byHandle := make(map[string]string)
 	needsRecovery := make(map[string]seatRecoveryState)
@@ -461,23 +457,8 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 
 func recordSeatRefusal(result *ReconcileResult, err error) {
 	result.Backend, result.Outcome, result.AggregateCode, result.Reason = LauncherTMux, OutcomeActionRequired, 6, err.Error()
-	var refusal *seatRecoveryError
-	errors.As(err, &refusal)
-	for i := range result.Agents {
-		row := &result.Agents[i]
-		if row.ConversationDisposition == DispositionResumed && row.RecoveredPane == "" {
-			row.ConversationDisposition = DispositionNotAttempted
-		}
-		if refusal != nil && row.Handle == refusal.handle {
-			row.Code, row.Reason = 6, refusal.reason
-			if row.RecoveredPane == "" {
-				row.ConversationDisposition = DispositionActionRequired
-			}
-			if refusal.detail != nil {
-				row.DebugDetail = refusal.detail.Error()
-			}
-		}
-	}
+	refusal, _ := errors.AsType[*seatRecoveryError](err)
+	markSeatRefusalRows(result, refusal)
 }
 
 func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, panes map[string]string, binding BindingRecord, s retainedSeat, authority string) error {
@@ -645,4 +626,33 @@ func (b *TmuxBackend) respawnRetained(ctx context.Context, v tmuxSeatView, nonce
 		return fmt.Errorf("pane identity changed before respawn")
 	}
 	return nil
+}
+
+func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
+	switch in.inspection.Status {
+	case InspectUnknown:
+		if in.request.Config.RecoverExitedSeats && in.binding.Backend == in.selected && b.hasRecoveryTarget(in.request, in.binding) {
+			recordSeatRefusal(in.result, errors.New(in.inspection.Evidence))
+			for pane, handle := range tmuxPersistedPaneHandles(in.binding) {
+				view, err := b.seatView(in.request.Context, pane)
+				if err != nil || view.handle != handle || view.layout != in.binding.LaunchNonce {
+					recordSeatRefusal(in.result, seatRefusal(handle, fmt.Sprintf("pane %s cannot be verified", pane), err))
+					break
+				}
+			}
+			return true
+		}
+		return false
+	case InspectPresent:
+		if in.binding.Backend != in.selected || in.binding.Profile != in.detect.Profile.Identity() || !in.request.Config.RecoverExitedSeats {
+			return false
+		}
+		handled, err := b.recoverExitedSeat(in.request, in.lease, in.planned, in.binding, in.result)
+		if err != nil {
+			recordSeatRefusal(in.result, err)
+			return true
+		}
+		return handled
+	}
+	return false
 }

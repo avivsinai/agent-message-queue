@@ -36,7 +36,9 @@ func runCoopHook(args []string) error {
 		"used is a context mismatch (exit 5), as for every command.",
 		"",
 		"session-start prints the co-op preamble as SessionStart additionalContext:",
-		"the agent's handle, session and peers, its unread count, and whether a wake",
+		"the agent's handle, session and peers, its unread count, the command that",
+		"lists requests still owed an answer (amq thread open --owed-by <handle>),",
+		"and whether a wake",
 		"rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin",
 		"that does not match AM_ROOT, or when the mailbox does not exist, it prints",
 		"nothing.",
@@ -141,7 +143,7 @@ func writeCoopSessionStart(w io.Writer, now time.Time) error {
 		return nil
 	}
 	peers := coopHookPeers(root, me, now)
-	unread := coopHookUnread(root, me)
+	unread, unreadErr := coopHookUnread(root, me)
 
 	var b strings.Builder
 	b.WriteString("AMQ coop: me=" + me)
@@ -152,9 +154,13 @@ func writeCoopSessionStart(w io.Writer, now time.Time) error {
 		b.WriteString(" peers=" + strings.Join(peers, ","))
 	}
 	b.WriteString(".")
-	if unread > 0 {
+	switch {
+	case unreadErr != nil:
+		fmt.Fprintf(&b, "\nInbox: could not read the inbox (%v). Run amq drain --for-turn.", unreadErr)
+	case unread > 0:
 		fmt.Fprintf(&b, "\nInbox: %d unread. Run amq drain --for-turn.", unread)
 	}
+	b.WriteString("\nRequests still owed an answer: amq thread open --owed-by " + me + ".")
 	seat := readSeatDoorbell(root, me)
 	switch {
 	case seat.ringer == doorbellNone:
@@ -230,7 +236,7 @@ func coopWaitRings(optIn bool) bool {
 }
 
 // coopHookUnread counts messages in inbox/new the way amq list --new does.
-func coopHookUnread(root, me string) int {
-	pending, _ := coopStopPending(root, me)
-	return len(pending)
+func coopHookUnread(root, me string) (int, error) {
+	pending, err := coopStopPending(root, me)
+	return len(pending), err
 }

@@ -58,6 +58,7 @@ type reconcileAdapter struct {
 	freshUnsupported   bool
 	resumeUnsupported  bool
 	captureUnsupported bool
+	captureDegraded    bool
 	preSpawnAcquire    bool
 }
 
@@ -159,6 +160,9 @@ func (a reconcileAdapter) PlanResume(req ResumeRequest) (AgentPlan, error) {
 }
 func (a reconcileAdapter) CaptureIdentity(request CaptureRequest) CaptureResult {
 	if a.mode == AdapterModeCapture {
+		if a.captureDegraded {
+			return CaptureResult{State: CaptureStale, Degraded: true, Reason: CaptureReasonEvidenceMissing}
+		}
 		return captureCodexIdentity(request)
 	}
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
@@ -172,6 +176,7 @@ type reconcileBackend struct {
 	closes                    int
 	focuses                   int
 	focusEvidence             string
+	focusInteractive          bool
 	createGate                chan struct{}
 	createStart               chan struct{}
 	invalidBind               bool
@@ -183,6 +188,8 @@ type reconcileBackend struct {
 	createErr                 error
 	definiteErr               bool
 	leaveJournalOnCreateError bool
+	closeErr                  error
+	focusErr                  error
 	joined                    bool
 	joinBindingSeen           bool
 	planNonce                 string
@@ -258,13 +265,22 @@ func (b *reconcileBackend) Inspect(InspectRequest) (InspectResult, error) {
 func (b *reconcileBackend) Close(CloseRequest) (CloseResult, error) {
 	b.mu.Lock()
 	b.closes++
+	err := b.closeErr
 	b.mu.Unlock()
+	if err != nil {
+		return CloseResult{}, err
+	}
 	return CloseResult{Outcome: Outcome("closed")}, nil
 }
-func (b *reconcileBackend) Focus(FocusRequest) (FocusResult, error) {
+func (b *reconcileBackend) Focus(req FocusRequest) (FocusResult, error) {
 	b.mu.Lock()
 	b.focuses++
+	b.focusInteractive = req.Interactive
+	err := b.focusErr
 	b.mu.Unlock()
+	if err != nil {
+		return FocusResult{}, err
+	}
 	return FocusResult{Outcome: OutcomeAttached, Evidence: b.focusEvidence}, nil
 }
 func (b *reconcileBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
@@ -381,11 +397,13 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 		ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
 	})
 	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
+	// A run shares one terminal fact; the CLI owns it and every backend Focus receives it.
+	req.Interactive = true
 	result, err := Reconcile(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || result.Evidence != "focus guidance" {
+	if result.AggregateCode != 0 || result.Outcome != OutcomeAttached || backend.creates != 0 || backend.closes != 0 || backend.focuses != 1 || !backend.focusInteractive || result.Evidence != "focus guidance" {
 		t.Fatalf("result=%#v creates=%d closes=%d focuses=%d", result, backend.creates, backend.closes, backend.focuses)
 	}
 }
@@ -454,6 +472,73 @@ func TestReconcileOnLiveKeepJoinWritesTicketsUnderLeaseNonce(t *testing.T) {
 	}
 }
 
+func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
+	for _, operation := range []string{"close", "focus"} {
+		t.Run(operation, func(t *testing.T) {
+			old := &reconcileBackend{name: "old", inspect: InspectPresent}
+			backend := &reconcileBackend{name: "new", inspect: InspectPresent}
+			req := reconcileFixture(t, backend)
+			req.Backends["old"] = old
+			req.Launcher = backend.name
+			writeReconcileBinding(t, req, old, old.Detect().Profile.Identity())
+			failure := errors.New(operation + " reply lost")
+			result := ReconcileResult{Session: req.Session, Agents: []AgentReconcileResult{{Handle: "claude", ConversationDisposition: DispositionFresh}}}
+			var err error
+			if operation == "close" {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(old, testLaunchNonce),
+				})
+				result, err = Reconcile(func() ReconcileRequest {
+					req.Rebind = true
+					req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+					old.closeErr = failure
+					return req
+				}())
+			} else {
+				// The direct focus result used to come back as a general Go error,
+				// leaving the CLI to disclose an exit 1 on an uncertain reply.
+				old.focusErr = failure
+				req.Launcher = "old"
+				plan := AgentPlan{Handle: "claude", LaunchNonce: testLaunchNonce, Argv: []string{"provider"}}
+				binding, loadErr := LoadBinding(req.Root)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, true, &result, new(bool))
+			}
+			if operation == "focus" && err != nil {
+				t.Fatalf("focus returned general error instead of structured action required: %v", err)
+			}
+			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != failure.Error() || result.Agents[0].Reason != "backend_reconciliation_failed" || result.Agents[0].Code != 6 {
+				t.Fatalf("result=%#v err=%v", result, err)
+			}
+			if operation == "focus" {
+				// The focus was asked to change the backend. Its failure retains the
+				// planned conversation disposition, unlike a pre-mutation refusal.
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(old, testLaunchNonce),
+				})
+				result, err = Reconcile(req)
+				if err != nil || len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != DispositionResumed {
+					t.Fatalf("focused failure rows=%#v err=%v", result.Agents, err)
+				}
+			}
+			wantFocus := 1
+			if operation == "focus" {
+				wantFocus = 2
+			}
+			binding, err := LoadBinding(req.Root)
+			if err != nil || binding.Backend != "old" || binding.LaunchNonce != testLaunchNonce || backend.creates != 0 || (operation == "close" && old.closes != 1) || (operation == "focus" && old.focuses != wantFocus) {
+				t.Fatalf("binding=%#v creates=%d old closes=%d focuses=%d err=%v", binding, backend.creates, old.closes, old.focuses, err)
+			}
+		})
+	}
+}
+
 func TestReconcileForeignBindingRequiresLeaveRebind(t *testing.T) {
 	old := &reconcileBackend{name: "old", inspect: InspectPresent}
 	newBackend := &reconcileBackend{name: "new", inspect: InspectAbsent}
@@ -489,6 +574,62 @@ func TestReconcileForeignBindingRequiresLeaveRebind(t *testing.T) {
 	}
 	if result.AggregateCode != 0 || newBackend.creates != 1 || old.closes != 0 {
 		t.Fatalf("leave rebind result=%#v creates=%d closes=%d", result, newBackend.creates, old.closes)
+	}
+}
+
+// agent-message-queue-knmm / gate review of PR 1879:
+// refused foreign rows must not claim a resume was attempted.
+func TestReconcileForeignBindingReportsBothResumableSeatsNotAttempted(t *testing.T) {
+	old := &reconcileBackend{name: "old", inspect: InspectPresent}
+	newBackend := &reconcileBackend{name: "new", inspect: InspectAbsent}
+	req := twoClaudeSeats(t)
+	req.Backends = map[string]Backend{old.name: old, newBackend.name: newBackend}
+	req.Launcher = newBackend.name
+	writeReconcileBinding(t, req, old, old.Detect().Profile.Identity())
+	for i, handle := range []string{"lead", "ops"} {
+		conversationID := testConversationID
+		if i == 1 {
+			conversationID = "127111e6-636d-4ed0-b2c0-ed04a024c821"
+		}
+		writeReconcileConversation(t, req, ConversationRecord{
+			Version: ConversationVersion, Handle: handle, State: CaptureReady,
+			Identity: ConversationIdentity{Provider: ClaudeProvider, ID: conversationID}, LaunchNonce: testLaunchNonce,
+			ExecutionEvidence: func() *ConversationExecutionEvidence {
+				evidence := reconcileExecutionEvidence(old, testLaunchNonce)
+				evidence.ConversationID = conversationID
+				return evidence
+			}(),
+		})
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.InstanceIdentity = "instance:foreign"
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(req.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AggregateCode != 6 || result.Reason != "foreign_binding" || len(result.Agents) != 2 {
+		t.Fatalf("foreign refusal=%#v", result)
+	}
+	for _, agent := range result.Agents {
+		if agent.Code != 6 || agent.Reason != "foreign_binding" || agent.ConversationDisposition != DispositionNotAttempted {
+			t.Errorf("unattempted foreign-binding row=%#v", agent)
+		}
+	}
+	if old.creates != 0 || newBackend.creates != 0 || old.closes != 0 {
+		t.Fatalf("foreign refusal mutated backend: old creates=%d new creates=%d closes=%d", old.creates, newBackend.creates, old.closes)
 	}
 }
 
@@ -535,6 +676,109 @@ func TestReconcileStaleHandleFailsClosedWhilePeerContinues(t *testing.T) {
 	}
 	if result.Agents[0].Reason != "stale_conversation" || result.Agents[1].ConversationDisposition != DispositionResumed {
 		t.Fatalf("agent results=%#v", result.Agents)
+	}
+	// agent-message-queue-5485: live5 exited-before-first-turn refusal omitted the next step.
+	command := "cd " + shellQuote(req.ProjectRoot) + " && amq launch --session " + shellQuote(req.Session) + " --launcher test --allow-fresh-fallback"
+	want := "seat(s) claude have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and claude start a new conversation"
+	if result.Remedy != want {
+		t.Fatalf("remedy=%q want %q", result.Remedy, want)
+	}
+	// agent-message-queue-5485 gate finding 2: an unbound default-auto all-stale
+	// session must not lose the remedy or invent a --launcher argument.
+	backend = &reconcileBackend{name: "test", inspect: InspectAbsent}
+	autoReq := reconcileFixture(t, backend)
+	autoReq.Launcher = LauncherAuto
+	autoReq.Config.Agents[0].Adapter = CodexProvider
+	autoReq.Config.Agents[0].Command = []string{CodexProvider}
+	autoReq.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+	writeReconcileConversation(t, autoReq, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: testLaunchNonce, ProviderVersion: codexCaptureMinimumVersion})
+	auto, err := Reconcile(autoReq)
+	if err != nil || auto.AggregateCode != 6 || auto.Remedy == "" || strings.Contains(auto.Remedy, "--launcher") {
+		t.Fatalf("unbound auto remedy = %q result=%+v err=%v", auto.Remedy, auto, err)
+	}
+	autoReq.AllowFreshFallback = true
+	followed, err := Reconcile(autoReq)
+	if err != nil || followed.AggregateCode != 0 || followed.Outcome != OutcomeCreated {
+		t.Fatalf("followed auto remedy = %+v err=%v", followed, err)
+	}
+}
+
+// agent-message-queue-5485: live5/6 fallback with the old window still present had no next step.
+func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
+	pendingFixture := func(t *testing.T) *ghosttyRecoveryFixture {
+		f := newGhosttyRecoveryFixture(t, "first", "codex")
+		f.request.Config.Agents[1].Adapter = CodexProvider
+		f.request.Config.Agents[1].Command = []string{CodexProvider}
+		f.request.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+		before, err := LoadConversation(f.request.Root, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeReconcileConversation(t, f.request, ConversationRecord{Version: ConversationVersion, Handle: "codex", State: CapturePending, LaunchNonce: before.LaunchNonce, ProviderVersion: before.ProviderVersion})
+		return f
+	}
+	f := pendingFixture(t)
+	// Preserve the live5 route: the departed provider's terminal is still
+	// present even though its saved identity never became resumable. Disabling
+	// recovery avoids changing that scenario into the separate live6 candidate.
+	f.request.Config.RecoverExitedSeats = false
+	attached, err := Reconcile(f.request)
+	if err != nil || attached.Outcome != OutcomeAttached || attached.AggregateCode != 6 {
+		t.Fatalf("attached stale result = %+v, %v", attached, err)
+	}
+	if attached.Agents[0].ConversationDisposition != DispositionResumed || attached.Agents[1].Reason != ReasonStaleConversation {
+		t.Fatalf("stale rows changed: %+v", attached.Agents)
+	}
+	command := "cd " + shellQuote(f.request.ProjectRoot) + " && amq launch --session " + shellQuote(f.request.Session) + " --launcher ghostty --allow-fresh-fallback"
+	want := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and codex start a new conversation"
+	if attached.Remedy != want {
+		t.Fatalf("attached remedy=%q want %q", attached.Remedy, want)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("dispatched before site 3: %v", f.dispatched)
+	}
+
+	// The sibling tmux case proved absent after its pane died. Fresh fallback
+	// must use the present form, and must not turn this refusal into global fresh.
+	f.request.AllowFreshFallback = true
+	refused, err := Reconcile(f.request)
+	if err != nil || refused.AggregateCode != 6 || refused.Reason != "binding_present_without_resumable_conversation" {
+		t.Fatalf("fallback refusal = %+v, %v", refused, err)
+	}
+	if len(refused.Agents) != 2 || refused.Agents[0].ConversationDisposition != DispositionNotAttempted || refused.Agents[1].ConversationDisposition != DispositionNotAttempted {
+		t.Fatalf("fallback rows changed: %+v", refused.Agents)
+	}
+	if refused.Remedy != want {
+		t.Fatalf("present fallback remedy=%q want %q", refused.Remedy, want)
+	}
+	if len(f.dispatched) != 0 {
+		t.Fatalf("fallback sent provider input: %v", f.dispatched)
+	}
+
+	// A valid saved neighbor admits the recovery path, then the inner
+	// complete-fleet rebuild hits the same pre-turn record. Row/reason remain
+	// exactly as live6; only the retry remedy must change.
+	innerFixture := pendingFixture(t)
+	innerFixture.closeSeatTerminal(t, "codex")
+	inner, err := Reconcile(innerFixture.request)
+	if err != nil || inner.AggregateCode != 6 || inner.Reason != "inspect_unknown" || inner.Evidence != "ghostty recovery requires the complete declared fleet" {
+		t.Fatalf("inner refusal = %+v, %v", inner, err)
+	}
+	expectedRows := []AgentReconcileResult{{
+		Handle: "first", Code: 0, ConversationDisposition: DispositionNotAttempted,
+	}, {
+		Handle: "codex", Code: 6, ConversationDisposition: DispositionActionRequired,
+		Reason: "inspect_unknown", DebugDetail: "ghostty recovery requires the complete declared fleet",
+	}}
+	if !reflect.DeepEqual(inner.Agents, expectedRows) {
+		t.Fatalf("live6 rows or unchanged error changed: got %+v; want %+v", inner.Agents, expectedRows)
+	}
+	innerWant := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run cd " + shellQuote(innerFixture.request.ProjectRoot) + " && amq launch --session " + shellQuote(innerFixture.request.Session) + " --launcher ghostty --allow-fresh-fallback from a separate terminal: saved seats resume and codex start a new conversation"
+	if inner.Remedy != innerWant {
+		t.Fatalf("inner remedy=%q want %q", inner.Remedy, innerWant)
+	}
+	if len(innerFixture.dispatched) != 0 {
+		t.Fatalf("inner refusal dispatched to Ghostty: %v", innerFixture.dispatched)
 	}
 }
 
@@ -742,6 +986,10 @@ func TestReconcileUntrustedAndRosterDriftAreStructured(t *testing.T) {
 	if result.AggregateCode != 6 || backend.creates != 0 {
 		t.Fatalf("untrusted result=%#v", result)
 	}
+	// Keep the documented machine cause in reason; tell a person how to decide in remedy.
+	if result.Reason != "untrusted_config_digest" || result.Remedy != "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply" {
+		t.Fatalf("untrusted result=%#v", result)
+	}
 	req.Adapters["claude"] = reconcileAdapter{name: "claude", mode: AdapterModeMint, reason: "executable_not_found"}
 	result, err = Reconcile(req)
 	if err != nil {
@@ -861,6 +1109,9 @@ func TestReconcileJournalRequiresClassifiedReclaimAndPreservesInventory(t *testi
 			if test.status != "" && (result.Recovery == nil || !slices.Equal(result.Recovery.Resources, backend.reclaimList)) {
 				t.Fatalf("recovery report=%#v, want exact inventory %#v", result.Recovery, backend.reclaimList)
 			}
+			if test.wrap && (len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != DispositionNotAttempted) {
+				t.Fatalf("pre-reclaim refusal rows=%#v", result.Agents)
+			}
 			if _, err := LoadJournal(req.Root); err != nil {
 				t.Fatalf("journal was not preserved: %v", err)
 			}
@@ -964,8 +1215,23 @@ func TestReconcileCreateFailureClassificationControlsJournalClear(t *testing.T) 
 			backend := &reconcileBackend{name: "test", inspect: InspectAbsent, createErr: errors.New("create failed"), definiteErr: definite}
 			req := reconcileFixture(t, backend)
 			result, err := Reconcile(req)
-			if err != nil || result.AggregateCode != 1 {
+			if err != nil {
 				t.Fatalf("result=%#v err=%v", result, err)
+			}
+			if definite {
+				// The proven no-resource path remains exactly the general error it was.
+				if result.AggregateCode != 1 || result.Outcome != "" || result.Reason != (&DefinitePreCreateError{Err: backend.createErr}).Error() {
+					t.Fatalf("definite result=%#v", result)
+				}
+			} else if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != "create failed" || result.Agents[0].Reason != "backend_create_failed" {
+				t.Fatalf("uncertain result=%#v", result)
+			}
+			wantDisposition := DispositionFresh
+			if definite {
+				wantDisposition = DispositionNotAttempted
+			}
+			if len(result.Agents) != 1 || result.Agents[0].ConversationDisposition != wantDisposition {
+				t.Fatalf("create failure rows=%#v, want %q", result.Agents, wantDisposition)
 			}
 			_, journalErr := LoadJournal(req.Root)
 			if definite && !errors.Is(journalErr, os.ErrNotExist) {
@@ -1050,6 +1316,38 @@ func seedJoinJournal(t *testing.T) (ReconcileRequest, *reconcileBackend, Convers
 
 // A replayed tmux join leaves the seats it kept untouched: no new execution
 // ticket and no overwritten conversation record (audit 2026-11-10).
+// agent-message-queue-knmm / gate review of PR 1879: committing a
+// journaled create retains the fresh and degraded rows already recorded.
+func TestReconcileJournalCommitRetainsRecordedDispositions(t *testing.T) {
+	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Config.Agents[0].Handle = "lead"
+	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{
+		Handle: "ops", Adapter: CodexProvider, Command: []string{CodexProvider}, ResumePolicy: ResumeEnabled,
+	})
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true, captureDegraded: true}
+	req.CrashHook = func(stage string) error {
+		if stage == "binding_written" {
+			return errors.New("injected crash after journal binding")
+		}
+		return nil
+	}
+	if _, err := Reconcile(req); err == nil {
+		t.Fatal("first launch did not crash after writing the binding")
+	}
+	req.CrashHook = nil
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != OutcomeCreated || result.AggregateCode != 6 || len(result.Agents) != 2 {
+		t.Fatalf("journal commit=%#v", result)
+	}
+	if result.Agents[0].ConversationDisposition != DispositionFresh || result.Agents[1].ConversationDisposition != DispositionDegraded {
+		t.Fatalf("journal commit clobbered rows=%#v", result.Agents)
+	}
+}
+
 func TestReconcileJoinReplayLeavesKeptSeatUntouched(t *testing.T) {
 	req, backend, kept := seedJoinJournal(t)
 	result, err := Reconcile(req)

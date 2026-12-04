@@ -22,7 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
-func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness, error) {
+func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.FileConfig, board.Freshness, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return board.Snapshot{}, board.FileConfig{}, board.Freshness{}, err
@@ -32,11 +32,11 @@ func readPublishedSnapshot() (board.Snapshot, board.FileConfig, board.Freshness,
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}
 	printDeprecations(cfg)
-	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
+	store, err := resolveStore(runCtx, newEnv(dir, execRunner{}))
 	if err != nil {
 		return board.Snapshot{}, cfg, board.Freshness{}, err
 	}
-	state, err := store.Read()
+	state, err := store.ReadView(runCtx)
 	return state, cfg, store.Freshness(), err
 }
 
@@ -279,10 +279,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
-	history, messages, evidence, answerReceipts := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, func(id string) (board.Message, bool) {
-		m, ok := state.Messages[store.BaseRoot+"#"+id]
-		return m, ok
-	})
+	history, messages, evidence, answerReceipts := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, state.Messages)
 	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
 	acquisition.Messages, acquisition.Evidence = messages, evidence
 	acquisition.AnswerReceipts = answerReceipts
@@ -292,17 +289,10 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err = runner.amqValidate(ctx); err != nil {
 		return board.Snapshot{}, err
 	}
-	notifierSame := r.notifier == "" || r.notifier == state.NotifierHandle
-	if board.SameFacts(state, acquisition) && notifierSame {
-		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
-			return board.Snapshot{}, err
-		}
-		return state, nil
-	}
-	state, err = store.CommitStateFrom(ctx, acquisition, state)
-	if err == nil {
+	state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
+	if state.Generation != 0 {
 		r.held = state
-		if err = store.WriteFreshness(state, r.loader.Now()); err != nil {
+		if err != nil {
 			return state, err
 		}
 	}
@@ -392,7 +382,9 @@ func runOwner(kind string, args []string) int {
 	}
 	switch kind {
 	case "catalogue":
-		state, readErr := store.ReadContext(ctx)
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		state, readErr := store.ReadView(readCtx)
 		if readErr != nil {
 			err = readErr
 			break
@@ -411,6 +403,14 @@ func runOwner(kind string, args []string) int {
 				}
 			}
 			catalogue = selected
+		}
+		for _, entry := range catalogue {
+			if err = state.CheckQuotes(entry.ModelAttachments); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
 		}
 		err = json.NewEncoder(os.Stdout).Encode(struct {
 			Generation  uint64                     `json:"generation"`

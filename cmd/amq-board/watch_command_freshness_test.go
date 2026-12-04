@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"os"
 	"testing"
 	"time"
 
@@ -43,22 +41,15 @@ func TestWatchCommandReadsACompletedQuietPass(t *testing.T) {
 			t.Fatalf("confirmation rewrote the source measurement: %+v", result)
 		}
 	}
-	oldOut := os.Stdout
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = write
-	code := retroPublishedAt(state, board.DefaultFileConfig(), "14d", true, run.store.Freshness(), later)
-	_ = write.Close()
-	os.Stdout = oldOut
-	out, _ := io.ReadAll(read)
-	_ = read.Close()
+	code := 0
+	out := captureTestStdout(t, func() {
+		code = retroPublishedAt(state, board.DefaultFileConfig(), "14d", true, run.store.Freshness(), later)
+	})
 	var report struct {
 		PublishedAt time.Time `json:"published_at"`
 		Requests    int       `json:"requests"`
 	}
-	if err := json.Unmarshal(out, &report); err != nil || code != 0 || report.Requests != 0 || !report.PublishedAt.Equal(later) {
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 || report.Requests != 0 || !report.PublishedAt.Equal(later) {
 		t.Fatalf("retro rejected the completed quiet pass: exit %d, report %+v, error %v, output %q", code, report, err, out)
 	}
 }

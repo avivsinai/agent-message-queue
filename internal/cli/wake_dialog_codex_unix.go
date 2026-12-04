@@ -66,6 +66,8 @@ func codexDialogHookCommand(bin, store, verb string) string {
 // codexDialogHookBinRe reads the binary back from codexDialogHookCommand.
 var codexDialogHookBinRe = regexp.MustCompile(`(?:; |\|\| )'((?:[^']|'\\'')*)' --no-update-check wake dialog --harness codex (?:open|close) \|\| true$`)
 
+const codexDialogHookLabel = "AMQ approval guard"
+
 func codexDialogHooks(bin, store string) []hookfile.CommandHook {
 	hooks := make([]hookfile.CommandHook, 0, len(codexDialogHookEvents))
 	for _, event := range codexDialogHookEvents {
@@ -73,7 +75,7 @@ func codexDialogHooks(bin, store string) []hookfile.CommandHook {
 		if event == "PermissionRequest" {
 			verb = "open"
 		}
-		hook := hookfile.CommandHook{Event: event, Marker: wakeDialogHookMarker, Command: codexDialogHookCommand(bin, store, verb), Timeout: 5}
+		hook := hookfile.CommandHook{Event: event, Marker: wakeDialogHookMarker, StatusMessage: codexDialogHookLabel, Command: codexDialogHookCommand(bin, store, verb), Timeout: 5}
 		switch event {
 		case "SessionStart":
 			hook.Matcher = "startup|resume|clear"
@@ -274,7 +276,7 @@ func codexHooksPath() (string, error) {
 // codexHookTrustNote is printed after every Codex install: Codex skips a new
 // or changed hook until the person trusts it.
 const codexHookTrustNote = "Codex runs the new hooks only after you trust them: open /hooks in Codex and trust\n" +
-	"the AMQ_DIALOG_HOOK entries (or choose \"Trust all\" at the next start).\n"
+	"the entries named \"" + codexDialogHookLabel + "\" (or choose \"Trust all and continue\" at the next start).\n"
 
 // installCodexDialogHook writes the Codex entries after the person's own,
 // so the trust keys of their hooks do not move.
@@ -307,10 +309,6 @@ func uninstallCodexDialogHook() error {
 	}
 	return writeStdout("dialog hook removed from %s\n", path)
 }
-
-// codexDialogHookUntrusted is the check message for installed AMQ entries
-// that Codex skips until the person trusts them in /hooks.
-const codexDialogHookUntrusted = "installed, not trusted as it is now, so Codex skips it; open /hooks in Codex and trust the AMQ_DIALOG_HOOK entries"
 
 // codexRequirementsPath is the system requirements file of Codex on Unix.
 var codexRequirementsPath = "/etc/codex/requirements.toml"
@@ -377,7 +375,9 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 		check.Message = fmt.Sprintf("partly installed, missing %s; %s", strings.Join(missing, ", "), remedy)
 		return check, true
 	}
+	var untrusted []string
 	for _, event := range codexDialogHookEvents {
+		eventTrusted := true
 		for _, entry := range entries[event] {
 			match := codexDialogHookBinRe.FindStringSubmatch(entry.Command)
 			if match == nil {
@@ -397,15 +397,21 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 				return check, true
 			}
 			state := config.Hooks.State[entry.key(path, event)]
-			switch {
-			case state.Enabled != nil && !*state.Enabled:
+			if state.Enabled != nil && !*state.Enabled {
 				check.Message = fmt.Sprintf("the %s entry is disabled in Codex /hooks, so Codex skips it; enable it in /hooks", event)
 				return check, true
-			case state.TrustedHash != entry.hash(event):
-				check.Message = codexDialogHookUntrusted
-				return check, true
+			}
+			if state.TrustedHash != entry.hash(event) {
+				eventTrusted = false
 			}
 		}
+		if !eventTrusted {
+			untrusted = append(untrusted, event)
+		}
+	}
+	if len(untrusted) != 0 {
+		check.Message = fmt.Sprintf("Codex skips untrusted hooks for %s; in /hooks, review and trust %q or %q whose command starts with %s", strings.Join(untrusted, ", "), codexDialogHookLabel, "Unnamed hook", strings.TrimSpace(wakeDialogHookMarker))
+		return check, true
 	}
 	check.Status = "ok"
 	check.Message = "installed"

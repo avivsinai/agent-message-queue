@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,94 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+// Regression: requests to a project that could not answer used to deliver silently.
+func TestCrossProjectRequestWarnsWhenRecipientCannotReply(t *testing.T) {
+	t.Setenv("AM_ROOT", "")
+	t.Setenv("AM_BASE_ROOT", "")
+	workspace := t.TempDir()
+	sourceDir := filepath.Join(workspace, "source")
+	sourceRoot := filepath.Join(sourceDir, ".agent-mail")
+	targetDir := filepath.Join(workspace, "target")
+	targetRoot := filepath.Join(targetDir, ".agent-mail")
+	if err := fsq.EnsureAgentDirs(sourceRoot, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(targetRoot, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig := func(dir string, config map[string]any) {
+		t.Helper()
+		data, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(sourceDir, map[string]any{
+		"root": ".agent-mail", "project": "source",
+		"peers": map[string]string{"target": targetRoot},
+	})
+	writeConfig(targetDir, map[string]any{
+		"root": ".agent-mail", "project": "target", "peers": map[string]string{},
+	})
+	for _, tc := range []struct {
+		name        string
+		reciprocate bool
+	}{
+		{name: "no return route"},
+		{name: "reciprocal peer", reciprocate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.reciprocate {
+				writeConfig(targetDir, map[string]any{
+					"root": ".agent-mail", "project": "target",
+					"peers": map[string]string{"source": sourceRoot},
+				})
+			}
+			stdout, stderr, err := captureEnvOutput(t, func() error {
+				return runSend([]string{
+					"--root", sourceRoot, "--me", "alice", "--to", "bob",
+					"--project", "target", "--kind", "question", "--body", "please answer", "--json",
+				})
+			})
+			if err != nil {
+				t.Fatalf("runSend: %v", err)
+			}
+			var result map[string]any
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatalf("decode delivered result: %v: %s", err, stdout)
+			}
+			entries, err := os.ReadDir(filepath.Join(targetRoot, "agents", "bob", "inbox", "new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reciprocate {
+				if stderr != "" {
+					t.Fatalf("reciprocal peer warned: %s", stderr)
+				}
+			} else {
+				for _, want := range []string{
+					"reply to target not confirmed",
+					`has no peer named "source"; replies to source will fail`,
+					fmt.Sprintf(`add "source": %q to peers in %s`, sourceRoot, filepath.Join(targetDir, ".amqrc")),
+				} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("warning %q missing %q", stderr, want)
+					}
+				}
+				if strings.Count(stderr, "\n") != 1 {
+					t.Errorf("warning is not one line: %q", stderr)
+				}
+			}
+			if len(entries) == 0 {
+				t.Fatal("request was not delivered")
+			}
+		})
+	}
+}
 
 func TestCrossProjectSendFromOutsideTree(t *testing.T) {
 	// End-to-end: runSend --project from outside the project tree,

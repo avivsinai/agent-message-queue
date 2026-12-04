@@ -45,31 +45,19 @@ func TestMonitor_ExistingMessages(t *testing.T) {
 		t.Fatalf("DeliverToInboxes: %v", err)
 	}
 
-	// Capture output
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
 	// Run monitor (should drain existing and exit)
-	err := runMonitor([]string{
-		"--me", agent,
-		"--root", root,
-		"--json",
-		"--timeout", "1s",
-		"--include-body",
+	output, err := captureEnvStdout(t, func() error {
+		return runMonitor([]string{
+			"--me", agent,
+			"--root", root,
+			"--json",
+			"--timeout", "1s",
+			"--include-body",
+		})
 	})
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
 	if err != nil {
 		t.Fatalf("runMonitor: %v", err)
 	}
-
-	// Read output
-	var buf [4096]byte
-	n, _ := r.Read(buf[:])
-	output := string(buf[:n])
 
 	// Parse JSON
 	var result monitorResult
@@ -153,31 +141,19 @@ func TestMonitor_PeekDoesNotDrain(t *testing.T) {
 		t.Fatalf("DeliverToInboxes: %v", err)
 	}
 
-	// Capture output
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
 	// Run monitor in peek mode (should NOT drain)
-	err := runMonitor([]string{
-		"--me", agent,
-		"--root", root,
-		"--json",
-		"--include-body",
-		"--peek",
+	output, err := captureEnvStdout(t, func() error {
+		return runMonitor([]string{
+			"--me", agent,
+			"--root", root,
+			"--json",
+			"--include-body",
+			"--peek",
+		})
 	})
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
 	if err != nil {
 		t.Fatalf("runMonitor: %v", err)
 	}
-
-	// Read output
-	var buf [4096]byte
-	n, _ := r.Read(buf[:])
-	output := string(buf[:n])
 
 	// Parse JSON
 	var result monitorResult
@@ -227,22 +203,16 @@ func TestMonitor_Timeout(t *testing.T) {
 		t.Fatalf("EnsureAgentDirs: %v", err)
 	}
 
-	// Capture output
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
 	// Run monitor with short timeout (no messages)
-	err := runMonitor([]string{
-		"--me", agent,
-		"--root", root,
-		"--json",
-		"--timeout", "100ms",
-		"--poll",
+	output, err := captureEnvStdout(t, func() error {
+		return runMonitor([]string{
+			"--me", agent,
+			"--root", root,
+			"--json",
+			"--timeout", "100ms",
+			"--poll",
+		})
 	})
-
-	_ = w.Close()
-	os.Stdout = oldStdout
 
 	// Timeout now returns an error with ExitTimeout code
 	if err == nil {
@@ -251,11 +221,6 @@ func TestMonitor_Timeout(t *testing.T) {
 	if GetExitCode(err) != ExitTimeout {
 		t.Errorf("expected ExitTimeout (%d), got %d", ExitTimeout, GetExitCode(err))
 	}
-
-	// Read output
-	var buf [4096]byte
-	n, _ := r.Read(buf[:])
-	output := string(buf[:n])
 
 	// Parse JSON
 	var result monitorResult

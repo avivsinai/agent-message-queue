@@ -71,7 +71,7 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
-	initial, err := store.ReadContext(ctx)
+	initial, err := store.ReadView(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral

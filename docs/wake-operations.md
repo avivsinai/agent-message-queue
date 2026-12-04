@@ -100,9 +100,9 @@ The wake child appends full runtime diagnostics to the private
 `agents/<agent>/.wake.log`; the controlling terminal receives only
 terminal-safe attention output, so fatal-error text stays out of full-screen
 agent composers. A wake that ends writes a last line
-`amq wake: ended: <reason>` (a signal name, `stop requested`, `harness
-exited`, or `error: <text>`); a log with no such line means the wake was
-killed or the machine stopped. It prints notice text and runtime diagnostics to a
+`amq wake: ended: <reason>` (`signal <NAME>`, `stop requested`, `harness
+exited`, `owner observation failed: <text>`, or `error: <text>`); a log with no
+such line means the wake was killed or the machine stopped. It prints notice text and runtime diagnostics to a
 terminal only when it is that terminal's foreground process group, for
 example a wake that runs in the foreground of its own pane; each notice line
 then ends with CR LF. A wake that runs behind a harness, such as a background
@@ -117,6 +117,18 @@ own log. In a log, a notice that repeats the previous notice is counted
 instead of written again; one timestamped line reports the count before the
 next different notice. The keepalive launcher's detached variant is in
 [the keepalive reference](amq-keepalive.md#detached-wake-diagnostics).
+
+A notice for a person (the terminal title, the OSC 9 or OSC 777 notice, and a
+desktop notice) is addressed as `AMQ: <handle>@<project>[:<session>]`; the
+terminal title reads `AMQ attention: <handle>@<project>[:<session>]`. The
+project is the project name that a sent message carries: the project file's
+`project`, else the name of the project file's directory, else the name of
+the directory that holds the base root. The notice says who sent the mail
+and its subject, not the agent's drain instruction. Message priority alone
+marks it urgent (`Urgent mail from`, `N urgent messages`, or `N messages, K
+urgent` when only some are urgent), whether or not the harness is
+interrupted. Operator input (`--inject-cmd`, `--interrupt-notice`) changes
+only the harness input, not the person's notice.
 
 ## Passive mail
 
@@ -206,7 +218,7 @@ a dialog that an opted-in writer reports in the `.wake.dialog` marker:
 | Harness | Opt-in |
 | --- | --- |
 | Claude Code | `amq wake install-dialog-hook`, every entry present and its amq binary present |
-| Codex | `amq wake install-dialog-hook --harness codex`, then trusted and enabled in Codex `/hooks` |
+| Codex | `amq wake install-dialog-hook --harness codex`, then trust and enable **AMQ approval guard** in Codex `/hooks` |
 | Cursor | `amq wake install-dialog-hook --harness cursor` |
 | agy | `AGY_CLI_OSC7501=on` in the environment of `amq coop exec agy` |
 | pi | the AMQ pi extension, installed in pi |
@@ -282,13 +294,15 @@ stays), and attended off announces the pending cohort fresh at the next
 scan. A wake of an older
 release refuses a settings file that carries the key, so before you rely
 on it: upgrade and restart every wake, then confirm the live wake took the
-setting with `amq wake check --json` (look for `"attended": true`). When
+setting with `amq wake check --json` (look for `"attended": true`;
+`wake.attended` in schema 2). When
 `amq wake config --attended=true` accepts the value it prints one reminder:
 attended applies to a wake of this release or newer; check with
 `amq wake check`.
 
-In `amq wake check --json`, `attended` is the live wake's applied value: a
-seat with no wake reads `false` even when the settings file says otherwise.
+In `amq wake check --json`, `attended` (`wake.attended` in schema 2) is the live
+wake's applied value: a seat with no wake reads `false` even when the settings
+file says otherwise.
 A seat with no wake reads the setting with `amq wake config`.
 
 ## Hook doorbell
@@ -341,10 +355,10 @@ wake can type during that turn. A wake from an older release
 refuses a settings file that holds `hook_doorbell` and keeps its last
 settings until it upgrades; it keeps typing.
 
-In `amq wake check --json`, `doorbell` shows the channel the live wake
-published (`typed`, `hook` or `none`) and `waiter_live` reports the lock.
-With no live wake, `doorbell` is absent (schema 1) or null (schema 2). A
-drain receipt records consumption.
+In `amq wake check --json`, `doorbell` (`wake.doorbell` in schema 2) shows the
+channel the live wake published (`typed`, `hook` or `none`) and `waiter_live`
+(`wake.waiter_live` in schema 2) reports the lock. With no live wake, `doorbell`
+is absent (schema 1) or null (schema 2). A drain receipt records consumption.
 
 Supported releases and verification live in
 [Claude wake seams](remote-compat.md#claude-code-wake-seams). `claude -p` never
@@ -360,8 +374,10 @@ change without a restart. Turning it on applies from the next delivery: a
 doorbell already being typed finishes without the guard. Turning it off
 applies at once, also to a doorbell that waits for its Enter. With the guard off, an
 installed Claude or Cursor submit hook still records the submit time in
-`agents/<me>/.wake.submit`; no wake reads it. `coop exec` prints `input guard: off`, `plain` or
-`proper (claude)` / `proper (cursor)`.
+`agents/<me>/.wake.submit`; no wake reads it. `coop exec` prints `input guard: off`
+(or `off (Linux)` on Linux), `plain` (with the `install-dialog-hook` hint when
+Claude Code or Cursor lacks its submit hook), or `proper (claude)` /
+`proper (cursor)`, and appends `, attended: on` when `attended` is enabled.
 
 With the guard on, for every managed owner-bound seat on macOS using built-in
 raw or paste typing, the rule is: type when the editor is known empty, or when no input
@@ -461,7 +477,8 @@ content as it is. The dialog guard reads the same file.
 Running it again keeps current entries and replaces older forms;
 `amq wake uninstall-dialog-hook` removes the entries. Running sessions pick up
 the change through the settings watcher; if `/hooks` does not list the
-entries, restart the session. `amq doctor` warns when `~/.claude` exists and
+entries, restart the session. `amq doctor` warns when `$CLAUDE_CONFIG_DIR`, or
+`~/.claude` when it is not set, exists and
 the hook is missing, runs an amq binary that is gone, or has an older form.
 The installer reads the harness version with bounded output and a time limit,
 and installs only the events that release supports. The version gates and
@@ -469,7 +486,8 @@ compatibility evidence are in [Claude wake seams](remote-compat.md#claude-code-w
 With no readable version it leaves the optional events out. Doctor counts an
 event as missing only when that release supports it.
 
-- **Marker.** The hooks run `amq wake dialog open|close`. Claude Code can
+- **Marker.** The hooks run `amq wake dialog open|close` (and `submit` on macOS
+  for `UserPromptSubmit`). Claude Code can
   show several dialogs at once, the main thread's and each subagent's, so
   each open dialog is one entry: `<root>/agents/<me>/.wake.dialog/` is a
   directory of `<key>.json` files, where `<key>` is the first 32 hex digits
@@ -478,8 +496,10 @@ event as missing only when that release supports it.
   entry holds. `open` runs on `PreToolUse` for AskUserQuestion and
   ExitPlanMode, and on every `PermissionRequest`, and writes that dialog's
   entry. `close` runs on `PostToolUse` and `PostToolUseFailure` for the same
-  two tools, and on `UserPromptSubmit`, `Stop`, `SubagentStop`,
-  `SessionStart`, and `SessionEnd`. A `close` with empty input closes every
+  two tools, and on `Stop`, `SubagentStop`, `SessionStart`, and `SessionEnd`
+  (plus `UserPromptSubmit` on Linux; on macOS `UserPromptSubmit` runs `submit`,
+  which closes main-thread entries and records `.wake.submit`). A `close` with
+  empty input closes every
   entry. `SubagentStop` closes every entry of its `agent_id`. The other
   events close only entries of their own session: a tool call's close only
   the entry of that tool call, `Stop` and `UserPromptSubmit` its main-thread
@@ -499,7 +519,7 @@ event as missing only when that release supports it.
   `amq wake install-dialog-hook` or `amq-remote doctor --fix` once. A
   dialog cannot outlive its
   process, so while the doorbell is held an entry
-  whose host is proven gone (not running, or its pid now runs another process)
+  whose host is proven gone (not running, or its pid belongs to another process)
   closes, and `.wake.log` says `dialog host <pid> exited; entry closed`. An
   entry with no host, or a host the wake cannot prove gone, holds. Other writers (Codex, Cursor, agy,
   pi, `amq coop exec`) keep the single file `.wake.dialog`. When a Claude
@@ -534,8 +554,9 @@ event as missing only when that release supports it.
 - **Held-doorbell notice.** A held doorbell is never silent, except during
   a busy harness turn (below). At the first
   delivery attempt a marker blocks, the wake shows a desktop notification
-  titled `AMQ` that names the agent, the number of waiting messages, and why
-  input is held, for example `codex: 1 message waiting, doorbell held. Codex
+  titled `AMQ: <handle>@<project>[:<session>]`. Its body says how many
+  messages of the whole pending cohort wait (`1 message waits.`, `N messages
+  wait.`) and the hold reason, for example `1 message waits. Codex
   startup screen open; answer it in that terminal; a prompt typed there
   releases it`. It also
   writes the terminal attention floor (title, bell, and an OSC 9 or OSC 777
@@ -787,8 +808,11 @@ The installer writes `AMQ_DIALOG_HOOK=1` entries into `$CODEX_HOME/hooks.json`
 (default `~/.codex/hooks.json`), after the entries already there, so the
 trust of the person's own hooks stays where it is. Codex runs a new or
 changed hook only after the person trusts it: open `/hooks` in Codex and
-trust the AMQ entries, or choose "Trust all" when Codex asks at start. Each
-change of an entry's command costs that once. Until the entries are trusted
+review the **AMQ approval guard** entries. Older installations show **Unnamed hook**.
+Identify those entries by a command beginning with `AMQ_DIALOG_HOOK=1`.
+The Codex startup review also offers "Trust all and continue".
+Existing trusted entries keep working. The next install adds the label, which
+changes the trust hash and requires a new review. Until the entries are trusted
 and enabled, the guard is off and the seat gets the plain doorbell.
 
 - **Open and close.** `PermissionRequest`, with no matcher, opens the marker.
@@ -811,14 +835,15 @@ and enabled, the guard is off and the seat gets the plain doorbell.
   continues a turn.
 
 `amq doctor` reports, when the Codex home exists, Codex settings that run no
-user hooks (`features.hooks = false`, `codex_hooks = false`, or
-`allow_managed_hooks_only` in `/etc/codex/requirements.toml`), missing or
-partial entries, a missing binary or an older form (command, matcher,
-timeout, or an `async` entry, which would let a prompt show before the
-marker), entries disabled in `/hooks`, and entries whose stored
-`trusted_hash` is not Codex's hash of the entry as it is now. It reads the
-user `config.toml` only; a project or profile layer that turns hooks off is
-not seen.
+user hooks (`features.hooks = false` or `codex_hooks = false` in user
+`config.toml`, or `features.hooks = false` or `allow_managed_hooks_only` in
+`/etc/codex/requirements.toml`), missing or partial entries, a missing binary
+or an older form (command, matcher, timeout, or an `async` entry, which would
+let a prompt show before the marker), entries disabled in `/hooks`, and entries
+whose stored `trusted_hash` does not match Codex's hash of the current entry.
+It names the event for each missing or outdated trust record.
+It reads the user `config.toml` and `/etc/codex/requirements.toml` only; a
+project or profile layer that turns hooks off is not seen.
 
 ## Dialog guard (Cursor approvals)
 
@@ -948,7 +973,8 @@ A running wake reads its policy values each time it uses them: `debounce`,
 `input_quiet_for`, `input_guard`, `input_stale_for`, `input_poll_interval`,
 `input_max_hold`, `interrupt`, `interrupt_label`, `interrupt_priority`,
 `interrupt_notice`, `interrupt_cooldown`, `inject_timeout`, `self_upgrade`,
-`held_notice`, and `hook_doorbell`. Each policy key has a flag with `-` in
+`held_notice`, `hook_doorbell`, and `attended`. Each policy key has a flag
+with `-` in
 place of `_`.
 
 [Wake settings files](configuration.md#wake-settings-files) owns file format,

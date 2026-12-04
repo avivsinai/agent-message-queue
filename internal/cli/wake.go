@@ -24,6 +24,7 @@ type wakeConfig struct {
 	me            string
 	root          string
 	session       string
+	humanAddress  string
 	injectCmd     string
 	injectVia     string // external command for injection (replaces TIOCSTI)
 	injectArgs    []string
@@ -507,6 +508,8 @@ const (
 type wakePayload struct {
 	text       string
 	provenance wakePayloadProvenance
+	humanTitle string
+	humanBody  string
 }
 
 type wakeNotification struct {
@@ -983,6 +986,16 @@ func wakeMessageIDs(messages []wakeMsgInfo) []string {
 	return ids
 }
 
+// bindWakeHumanNotice adds the person's notice for the scanned cohort. The
+// harness text and its provenance stay as they are, so operator-configured
+// input never replaces what the person reads.
+func bindWakeHumanNotice(cfg *wakeConfig, output wakePayload, messages []wakeMsgInfo) wakePayload {
+	if len(messages) > 0 {
+		output.humanTitle, output.humanBody = wakeHumanNotice(cfg.humanAddress, messages, cfg.settings.previewLen)
+	}
+	return output
+}
+
 // deliverWithNotificationLedger wraps deliverNewMessageNotification with a
 // durable notification attempt record. Raw TIOCSTI and attention-only paths
 // retain the v1 byte-write record. External injectors use the v2 lifecycle so
@@ -996,6 +1009,8 @@ func deliverWithNotificationLedger(
 	pending wakePendingMessages,
 ) error {
 	currentPending := pending.eligible
+	notice.output = bindWakeHumanNotice(cfg, notice.output, pending.messages)
+
 	if cfg.injectMode == wakeInjectModeClaudeNative {
 		// Native delivery owns its strict pre-write uncertainty record.
 		return deliverNewMessageNotification(cfg, notice, deferForInput, pending)

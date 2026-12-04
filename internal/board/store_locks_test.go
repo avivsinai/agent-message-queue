@@ -196,7 +196,7 @@ func TestPublishedGenerationWaitsForThePublishLock(t *testing.T) {
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	if generation, err := store.PublishedGeneration(ctx); err == nil {
+	if generation, err := store.PublishedGeneration(ctx, nil); err == nil {
 		t.Fatalf("generation %d returned while publication held the lock", generation)
 	}
 }

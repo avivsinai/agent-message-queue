@@ -176,15 +176,17 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 	if _, present := fields["suggestions"]; present {
 		raw.HasSuggestions = true
 	}
-	decode("humans", &raw.Humans)
-	decode("identities", &raw.Identities)
-	decode("liveness_window", &raw.LivenessWindow)
-	decode("stale_after", &raw.StaleAfter)
-	decode("shipped_window", &raw.ShippedWindow)
-	decode("obligation_max_age", &raw.ObligationMaxAge)
-	decode("sources", &raw.Sources)
-	decode("forges", &raw.Forges)
-	decode("providers", &raw.Providers)
+	// The struct tags are the only list of file keys. A newly tagged field
+	// cannot silently fall out of this decoder list.
+	reflectType := reflect.TypeOf(raw)
+	reflectValue := reflect.ValueOf(&raw).Elem()
+	for i := range reflectType.NumField() {
+		key := strings.Split(reflectType.Field(i).Tag.Get("json"), ",")[0]
+		if key == "" || key == "-" {
+			continue
+		}
+		decode(key, reflectValue.Field(i).Addr().Interface())
+	}
 	return raw, true
 }
 

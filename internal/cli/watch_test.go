@@ -46,26 +46,16 @@ func TestRunWatchExistingMessages(t *testing.T) {
 		t.Fatalf("deliver: %v", err)
 	}
 
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err = runWatch([]string{"--root", root, "--me", "alice", "--json", "--timeout", "1s"})
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
+	output, err := captureEnvStdout(t, func() error {
+		return runWatch([]string{"--root", root, "--me", "alice", "--json", "--timeout", "1s"})
+	})
 	if err != nil {
 		t.Fatalf("runWatch: %v", err)
 	}
 
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-
 	var result watchResult
-	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
-		t.Fatalf("unmarshal: %v (output: %s)", err, buf.String())
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("unmarshal: %v (output: %s)", err, output)
 	}
 
 	if result.Event != "existing" {
@@ -88,17 +78,11 @@ func TestRunWatchTimeout(t *testing.T) {
 		t.Fatalf("EnsureAgentDirs: %v", err)
 	}
 
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
 	start := time.Now()
-	err := runWatch([]string{"--root", root, "--me", "alice", "--json", "--timeout", "100ms"})
+	output, err := captureEnvStdout(t, func() error {
+		return runWatch([]string{"--root", root, "--me", "alice", "--json", "--timeout", "100ms"})
+	})
 	elapsed := time.Since(start)
-
-	_ = w.Close()
-	os.Stdout = oldStdout
 
 	// Timeout now returns an error with ExitTimeout code
 	if err == nil {
@@ -113,12 +97,9 @@ func TestRunWatchTimeout(t *testing.T) {
 		t.Errorf("expected timeout around 100ms, got %v", elapsed)
 	}
 
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-
 	var result watchResult
-	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
-		t.Fatalf("unmarshal: %v (output: %s)", err, buf.String())
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("unmarshal: %v (output: %s)", err, output)
 	}
 
 	if result.Event != "timeout" {

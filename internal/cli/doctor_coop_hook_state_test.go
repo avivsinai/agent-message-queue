@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
+	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+)
+
+func TestDoctorCoopHookChecks(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", home)
+	root := filepath.Join(home, "queue")
+	if err := runInit([]string{"--root", root, "--agents", "seat"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	seat := agentidentity.New("seat", "claude", "", time.Now())
+	if err := agentidentity.Publish(openDeliveryRootForCLITest(t, root), seat); err != nil {
+		t.Fatal(err)
+	}
+	bin := mustExecutable(t)
+	claudeHooks := coopHooks(bin, claudeidentity.SessionsDir(home))
+	oldCodex := codexCoopHooks("/previous/amq", codexidentity.ThreadsDir(home))
+	foreign := []hookfile.CommandHook{{Event: "SessionStart", Marker: "OTHER ", Command: "OTHER run"}}
+	for _, tt := range []struct {
+		name, label, handle string
+		hooks               []hookfile.CommandHook
+		invalid             bool
+		status, message     string
+	}{
+		{name: "current installation", label: "Claude", hooks: claudeHooks, status: "ok", message: "the co-op hook commands at %PATH% are the ones this amq installs"},
+		// An older Claude installation lacks prompt and wait commands (piqj.3).
+		{name: "Claude reports missing prompt and wait hooks", label: "Claude", hooks: claudeHooks[:2], status: "warn",
+			message: "missing UserPromptSubmit (prompt); missing SessionStart (wait); missing Stop (wait); remedy: amq coop install-hooks"},
+		// The piqj.3 review found that a Codex repair pointed to the Claude installer.
+		{name: "older Codex commands and missing entries", label: "Codex", hooks: oldCodex[:2], status: "warn",
+			message: "SessionStart (codex-wait) is not the entry this amq installs; Stop (codex-wait) is not the entry this amq installs; missing UserPromptSubmit (codex-prompt); missing Stop (codex-stop); remedy: amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"},
+		{name: "foreign hook with a recorded seat", label: "Claude", hooks: foreign, handle: "seat", status: "warn",
+			message: "seat is recorded as a claude seat; %PATH% holds no co-op hook entry; install: amq coop install-hooks"},
+		{name: "foreign hook without a seat", label: "Claude", hooks: foreign},
+		{name: "invalid settings", label: "Claude", invalid: true, status: "warn", message: "the state of the co-op hooks is unknown"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+			t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+			t.Setenv(envMe, tt.handle)
+			path := filepath.Join(dir, "claude", "settings.json")
+			if tt.label == "Codex" {
+				path = filepath.Join(dir, "codex", "hooks.json")
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tt.invalid {
+				if err := os.WriteFile(path, []byte("{}{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := hookfile.InstallCommandHooksAt(path, tt.hooks); err != nil {
+				t.Fatal(err)
+			}
+			checks := runDoctorMailboxJSON(t, root).Checks
+			if tt.status == "" {
+				if doctorCheckStatus(checks, tt.label+" co-op hooks") != "" {
+					t.Fatalf("unexpected checks: %+v", checks)
+				}
+				return
+			}
+			check := findDoctorCheck(t, checks, tt.label+" co-op hooks")
+			want := strings.ReplaceAll(tt.message, "%PATH%", path)
+			if check.Status != tt.status || !strings.Contains(check.Message, want) {
+				t.Fatalf("got %+v, want %s containing %q", check, tt.status, want)
+			}
+		})
+	}
+}

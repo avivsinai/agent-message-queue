@@ -17,8 +17,13 @@ const viewList = "inbox, flow, floor, cost, requests, sources, next"
 var viewNames = strings.Split(viewList, ", ")
 
 // writeSelection renders a question against the same projected publication as the full board.
-func writeSelection(w io.Writer, m board.Model, view, task string, asJSON bool) error {
+func writeSelection(w io.Writer, state board.Snapshot, m board.Model, view, task string, asJSON bool) error {
 	if task == "" {
+		if view == "inbox" {
+			if err := state.FillInbox(&m.Inbox, !asJSON); err != nil {
+				return err
+			}
+		}
 		if !asJSON {
 			return board.WriteViewText(w, m, view)
 		}
@@ -35,6 +40,9 @@ func writeSelection(w io.Writer, m board.Model, view, task string, asJSON bool) 
 	}
 	card, err := taskCard(m, id)
 	if err != nil {
+		return err
+	}
+	if err := state.FillCard(&card, asJSON); err != nil {
 		return err
 	}
 	redirected := ""

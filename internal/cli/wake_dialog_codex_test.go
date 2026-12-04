@@ -177,7 +177,11 @@ func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 		"Interrupt":         "sha256:c6eba46087ac266c2635e898a09fae01113beeadc6eb5c258873acfa2e1c604c",
 	}
 	vecPath := filepath.Join(t.TempDir(), "hooks.json")
-	if _, err := hookfile.InstallCommandHooksAt(vecPath, codexDialogHooks("/opt/amq/bin/amq", "/home/user/.amq/codex-threads/current")); err != nil {
+	legacyHooks := codexDialogHooks("/opt/amq/bin/amq", "/home/user/.amq/codex-threads/current")
+	for i := range legacyHooks {
+		legacyHooks[i].StatusMessage = ""
+	}
+	if _, err := hookfile.InstallCommandHooksAt(vecPath, legacyHooks); err != nil {
 		t.Fatal(err)
 	}
 	vecEntries, err := readCodexHookEntries(vecPath)
@@ -210,12 +214,31 @@ func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(codexHome, "hooks.json")
-	if _, err := hookfile.InstallCommandHooksAt(path, codexDialogHooks(bin, store)); err != nil {
+	hooks := codexDialogHooks(bin, store)
+	for i := range hooks {
+		if hooks[i].Event == "Interrupt" {
+			// Existing installations can still have an unnamed handler.
+			hooks[i].StatusMessage = ""
+		}
+	}
+	if _, err := hookfile.InstallCommandHooksAt(path, hooks); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := readCodexHookEntries(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The install fixture mixes current entries with an older, unnamed Interrupt.
+	for event, handlers := range entries {
+		for _, handler := range handlers {
+			if event == "Interrupt" {
+				if handler.StatusMessage != nil {
+					t.Fatalf("legacy Interrupt has a statusMessage: %q", *handler.StatusMessage)
+				}
+			} else if handler.StatusMessage == nil || *handler.StatusMessage != "AMQ approval guard" {
+				t.Fatalf("%s missing the installed label %q", event, "AMQ approval guard")
+			}
+		}
 	}
 	writeState := func(hash func(event string) string, disabled string) {
 		t.Helper()
@@ -237,7 +260,14 @@ func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 		disabled string
 		want     string
 	}{
-		{"stale hash", func(string) string { return "sha256:00" }, "", "not trusted"},
+		{"stale hashes", func(string) string { return "sha256:00" }, "", "Stop, UserPromptSubmit, Interrupt, SessionStart, SessionEnd, PermissionRequest"},
+		// fqmy: after review only Interrupt retained its previous command hash.
+		{"only Interrupt changed", func(event string) string {
+			if event == "Interrupt" {
+				return "sha256:00"
+			}
+			return current(event)
+		}, "", "Codex skips untrusted hooks for Interrupt;"},
 		{"disabled", current, "Stop", "disabled"},
 		{"trusted and enabled", current, "", "installed"},
 	} {
@@ -251,7 +281,7 @@ func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	async := strings.Replace(string(raw), `codex open || true","timeout":5}`, `codex open || true","timeout":5,"async":true}`, 1)
+	async := strings.Replace(string(raw), `codex open || true","timeout":5`, `codex open || true","timeout":5,"async":true`, 1)
 	if async == string(raw) {
 		t.Fatal("setup: no PermissionRequest entry to make async")
 	}

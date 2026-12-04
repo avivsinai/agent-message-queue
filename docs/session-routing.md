@@ -23,7 +23,9 @@ only repo-local implicit state is eligible. A nested or linked Git worktree
 is its own discovery ceiling: a parent checkout's `.amqrc` or `.agent-mail`
 is not adopted. An unreadable or invalid project `.amqrc` blocks
 lower-precedence fallback; an explicit `--root` or `AM_ROOT` can override it
-intentionally.
+intentionally. Status displays (`amq who`, `amq doctor`) keep the working
+directory's configured `.amqrc` root as its own base even when a sibling
+directory beside it also contains a queue.
 
 A direct `--root` selects a queue. It is not a federation route. `send` refuses
 an explicit root in a different base tree when the caller has an active
@@ -143,8 +145,8 @@ mismatch into an allow.
 | `internal/cli/launch_public_api.go` (`resolvePublicLaunchTarget`) | Mailbox entry | R01, R02, R03, R08, R09 |
 | `internal/cli/cleanup_launch_execution.go` (`cleanupLaunchExecution`) | Mailbox entry and recheck before removal | R01, R02, R04, R08, R09 |
 | `internal/cli/wake_dialog_unix.go` (`runWakeDialog`) | Mailbox entry; a refusal makes the hook do nothing | R01, R02, R08, R09 |
-| `internal/cli/send.go` (`runSendWithAfterBodyRead`) | Source branches | R01, R02, R04, R05, R08, R09 |
-| `internal/cli/reply.go` (`runReply`) | Source entry | R01, R02, R04, R08, R09 |
+| `internal/cli/send.go` (`runSendStep`, also called by `handoff`) | Source branches | R01, R02, R04, R05, R08, R09 |
+| `internal/cli/reply.go` (`runReplyStep`, also called by `handoff`) | Source entry | R01, R02, R04, R08, R09 |
 | `internal/cli/route.go` (`explainRoute`) | Source JSON probe | R01, R02, R14, R15 |
 | `internal/cli/env.go` (`runEnv`) | Ambient env resolution | R01, R02, R08, R09 |
 | `internal/cli/doctor.go` (repair gates) | Wake-lock and mailbox repair | R01, R02, R04, R07, R12, R13 |

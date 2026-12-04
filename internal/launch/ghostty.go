@@ -43,7 +43,7 @@ func NewGhosttyBackend() *GhosttyBackend {
 		hostname: os.Hostname, getenv: os.Getenv,
 		generations: make(map[string]string),
 	}
-	b.run = b.runAppleScript
+	b.run = b.runCommand
 	return b
 }
 
@@ -418,7 +418,7 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 		return InspectResult{}, err
 	}
 	if !sameStringSet(live, want) {
-		return InspectResult{Status: InspectUnknown, Evidence: "ghostty window exists but terminal inventory differs from binding", ActionRequired: true, MissingSeats: ghosttyMissingSeats(binding, live)}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: "ghostty window exists but terminal inventory differs from binding", ActionRequired: true, MissingSeats: ghosttyMissingSeats(binding, live), ghosttyUnbound: ghosttyIDsNotIn(live, want)}, nil
 	}
 	return InspectResult{Status: InspectPresent, Evidence: "ghostty window and terminal inventory match"}, nil
 }
@@ -491,8 +491,46 @@ func ghosttyMissingSeatRemedy(missing []GhosttySeatEvidence, project, session st
 	for i, seat := range missing {
 		handles[i] = seat.Handle
 	}
-	cmd := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session) + " --launcher ghostty"
-	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; let surviving seats finish their turns, close this window, then run " + cmd + " from a separate terminal to recreate the fleet with saved conversations"
+	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; " + ghosttyRecreateWindowRemedy(project, session)
+}
+
+func relaunchCommand(project, session, launcher string) string {
+	command := "cd " + shellQuote(project) + " && amq launch --session " + shellQuote(session)
+	if launcher != "" {
+		command += " --launcher " + shellQuote(launcher)
+	}
+	return command
+}
+
+func ghosttyRecreateWindowRemedy(project, session string) string {
+	return "let surviving seats finish their turns, close this window, then run " + relaunchCommand(project, session, LauncherGhostty) + " from a separate terminal to recreate the fleet with saved conversations"
+}
+
+func noSavedConversationRemedy(handles []string, project, session, launcher string) string {
+	joined := strings.Join(handles, ", ")
+	command := relaunchCommand(project, session, launcher) + " --allow-fresh-fallback"
+	return "seat(s) " + joined + " have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
+}
+
+func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string) {
+	if result.AggregateCode != 6 || result.Remedy != "" {
+		return
+	}
+	handles := staleConversationHandles(result.Agents)
+	if len(handles) == 0 {
+		return
+	}
+	result.Remedy = noSavedConversationRemedy(handles, project, session, launcher)
+}
+
+func staleConversationHandles(agents []AgentReconcileResult) []string {
+	var handles []string
+	for _, agent := range agents {
+		if agent.Reason == ReasonStaleConversation {
+			handles = append(handles, agent.Handle)
+		}
+	}
+	return handles
 }
 
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {
@@ -581,12 +619,32 @@ func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (
 	return live, nil
 }
 
-func (b *GhosttyBackend) runAppleScript(ctx context.Context, args ...string) (string, error) {
+func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("ghostty op is required")
+	}
+	if args[0] == "terminal-processes" {
+		if len(args) != 2 || args[1] == "" {
+			return "", fmt.Errorf("terminal-processes requires a tty")
+		}
+		output, err := exec.CommandContext(ctx, "/bin/ps", "-t", args[1], "-o", "pid=,ppid=,pgid=,tpgid=").Output()
+		if err != nil {
+			return string(output), fmt.Errorf("read terminal process table: %w", err)
+		}
+		return string(output), nil
+	}
 	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("ghostty backend requires macOS")
 	}
-	if len(args) == 0 {
-		return "", fmt.Errorf("ghostty op is required")
+	if args[0] == "process-tty" {
+		if len(args) != 2 {
+			return "", fmt.Errorf("process-tty requires a holder PID")
+		}
+		output, err := exec.CommandContext(ctx, "/bin/ps", "-p", args[1], "-o", "tty=").Output()
+		if err != nil {
+			return "", fmt.Errorf("read holder controlling terminal: %w", err)
+		}
+		return strings.TrimSpace(string(output)), nil
 	}
 	script, err := ghosttyScript(args[0])
 	if err != nil {
@@ -712,6 +770,16 @@ on run argv
 		set matches to terminals whose id is targetID
 		if (count of matches) is not 1 then error "ghostty terminal not unique"
 		input text payload to (item 1 of matches)
+	end tell
+end run
+`, nil
+	case "send-control-c":
+		return `
+on run argv
+	tell application "Ghostty"
+		set matches to terminals whose id is (item 1 of argv)
+		if (count of matches) is not 1 then error "ghostty terminal not unique"
+		send key "c" modifiers "control" to (item 1 of matches)
 	end tell
 end run
 `, nil

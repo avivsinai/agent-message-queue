@@ -96,6 +96,47 @@ func TestUnchangedWatchPassPublishesNothingButFreshness(t *testing.T) {
 	if stamp.Generation != second.Generation || stamp.At.IsZero() {
 		t.Fatalf("quiet pass did not write its freshness stamp: %+v", stamp)
 	}
+
+	// agent-message-queue-vupf installed acceptance: a restarted writer's
+	// metadata must publish once even when no source fact changed. Use the
+	// entire exact state above; only the prior publisher version is rewound.
+	old := second
+	old.Input.Version = "0.200.0"
+	old, err = run.store.CommitState(ctx, board.Acquisition{ProjectID: old.ProjectID, Input: old.Input, Usage: old.Usage, UsageState: old.UsageState})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.held = old
+	republished, err := run.pass(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if republished.Input.Version != version {
+		t.Fatalf("publisher = %q, want upgraded %q", republished.Input.Version, version)
+	}
+	if got := OlderPublisherNotice(republished.Input.Version, version); got != "" {
+		t.Fatalf("upgraded publisher kept notice: %q", got)
+	}
+	if republished.Generation != old.Generation+1 {
+		t.Fatalf("metadata publication generation = %d, want %d", republished.Generation, old.Generation+1)
+	}
+	before = publicationFiles(t, run.store)
+	quiet, err := run.pass(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quiet.Generation != republished.Generation || quiet.Input.Version != version {
+		t.Fatalf("same-version pass generation=%d publisher=%q, want unchanged %d %q", quiet.Generation, quiet.Input.Version, republished.Generation, version)
+	}
+	after = publicationFiles(t, run.store)
+	if len(after) != len(before) {
+		t.Fatalf("same-version pass added files: %v -> %v", before, after)
+	}
+	for name, modified := range before {
+		if !after[name].Equal(modified) {
+			t.Errorf("second upgraded pass rewrote %s", name)
+		}
+	}
 }
 
 func TestWatchPassPublishesConfigurationChange(t *testing.T) {
