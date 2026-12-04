@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.215.0](https://github.com/avivsinai/agent-message-queue/compare/v0.214.0...v0.215.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **bridge:** `amq-bridge ring`, the top-level HTTPS rendezvous loop and `amq-bridge enqueue` for a destination with no pinned v3 peer are removed. Each one prints one line on stderr and exits 2.
+* **cli:** `amq integration symphony` (init, emit) and `amq integration kanban bridge` are removed. Every invocation of `amq integration` (bare, any subcommand, `--help`) prints one line on stderr naming the command as removed, names the replacement (emit ordinary AMQ messages directly with `amq send`; for symphony: remove the "AMQ MANAGED" block from WORKFLOW.md) and exits 2. The `--help` row on the same line refuses the same way: the command does not exist, there is nothing to document. `amq --help` no longer lists `integration`.
+
+### Features
+
+* **bridge:** remove HTTPS courier commands ([#1800](https://github.com/avivsinai/agent-message-queue/issues/1800)) ([c1db399](https://github.com/avivsinai/agent-message-queue/commit/c1db3998bc30b83c77a89376edc138b110707486))
+* **cli:** remove the integration adapters ([#1801](https://github.com/avivsinai/agent-message-queue/issues/1801)) ([3c5407e](https://github.com/avivsinai/agent-message-queue/commit/3c5407ecb60b6005b3b81ca8e1aa4b7e885b0624))
+
 ## [0.214.0](https://github.com/avivsinai/agent-message-queue/compare/v0.213.0...v0.214.0) (2026-12-03)
 
 
