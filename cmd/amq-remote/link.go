@@ -43,6 +43,7 @@ type linkSet struct {
 	manifestFile            string
 	stderr                  io.Writer
 	wg                      sync.WaitGroup
+	stopped                 bool
 
 	mu       sync.Mutex
 	ep       *core.Endpoint
@@ -153,8 +154,13 @@ func (ls *linkSet) tick() {
 // wait on; only the map swap holds it.
 func (ls *linkSet) sync(mf manifest.File) {
 	ls.mu.Lock()
-	parent := ls.ctx
+	parent, stopped := ls.ctx, ls.stopped
 	ls.mu.Unlock()
+	if stopped {
+		// wait joins carriers against the contexts canceled by serve.stop;
+		// a late poll cannot cancel them again before the join observes them.
+		return
+	}
 	if parent == nil {
 		return
 	}
@@ -198,7 +204,7 @@ func (ls *linkSet) sync(mf manifest.File) {
 			continue
 		}
 		ls.mu.Lock()
-		if ls.running[l.Name] != nil || ls.retired[run.carrier.Host()] {
+		if ls.stopped || ls.running[l.Name] != nil || ls.retired[run.carrier.Host()] {
 			ls.mu.Unlock()
 			cancel()
 			continue
@@ -206,9 +212,11 @@ func (ls *linkSet) sync(mf manifest.File) {
 		run.cancel = cancel
 		ls.running[l.Name] = run
 		ls.byHost[run.carrier.Host()] = run.carrier
+		// Admitting a run to the join set and publishing it are one stop
+		// decision: no carrier can begin once wait has closed the set.
+		ls.wg.Add(1)
 		ls.mu.Unlock()
 		name := l.Name
-		ls.wg.Add(1)
 		go func() {
 			defer ls.wg.Done()
 			if err := run.carrier.Run(ctx); errors.Is(err, linkio.ErrRevoked) {
@@ -218,8 +226,14 @@ func (ls *linkSet) sync(mf manifest.File) {
 	}
 }
 
-// wait returns only after each carrier has finished its stop-time obligations.
-func (ls *linkSet) wait() { ls.wg.Wait() }
+// wait closes the set to new carriers, then returns after every existing
+// carrier has finished its stop-time obligations. No sync can Add beside Wait.
+func (ls *linkSet) wait() {
+	ls.mu.Lock()
+	ls.stopped = true
+	ls.mu.Unlock()
+	ls.wg.Wait()
+}
 
 func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error) {
 	key, err := linkio.LoadDeviceKey(ls.stateDir, l.Name)
