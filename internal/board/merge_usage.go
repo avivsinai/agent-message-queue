@@ -123,6 +123,14 @@ func fleetFromSelected(accounts []AccountUsage, nextFleet []Usage) []Usage {
 			out[i].Unknown = orUnknown(out[i].Unknown, a.Unknown)
 		}
 	}
+	// A fleet total is no single seat's pace, so it carries no Last seat
+	// stamp. Construction's fleet Window bucket uses usage.UsageByWindow
+	// without a session's last row, so LastAt and LastContextTokens are
+	// zero there; sumUsage would otherwise copy one account's last-stamp
+	// up to the fleet. Zero it back.
+	for i := range out {
+		out[i].LastContextTokens, out[i].LastAt = 0, time.Time{}
+	}
 	return out
 }
 
@@ -152,29 +160,23 @@ func fleetModelsFromSelected(accounts []AccountUsage) []ModelUsage {
 	type key struct{ model, harness string }
 	var order []key
 	byKey := map[key][]Usage{}
-	partialBy := map[key]bool{}
-	unknownBy := map[key]string{}
 	for _, a := range accounts {
 		for _, mu := range a.Models {
 			k := key{model: mu.Model, harness: mu.Harness}
 			if _, seen := byKey[k]; !seen {
 				order = append(order, k)
 			}
+			// sumUsage carries per-bucket Partial and Unknown from the
+			// account model rows, which construction already stamped
+			// from the sessions that named that model. Account-level
+			// Unknown/Partial would pollute a known model with a
+			// different uncounted session's state.
 			byKey[k] = sumUsage(byKey[k], mu.Usage)
-			if a.Partial {
-				partialBy[k] = true
-			}
-			unknownBy[k] = orUnknown(unknownBy[k], a.Unknown)
 		}
 	}
 	out := make([]ModelUsage, 0, len(byKey))
 	for _, k := range order {
-		r := byKey[k]
-		for i := range r {
-			r[i].Partial = partialBy[k]
-			r[i].Unknown = unknownBy[k]
-		}
-		out = append(out, ModelUsage{Model: k.model, Harness: k.harness, Usage: r})
+		out = append(out, ModelUsage{Model: k.model, Harness: k.harness, Usage: byKey[k]})
 	}
 	return out
 }
