@@ -15,6 +15,10 @@ import (
 type Usage struct {
 	Window     string    `json:"window"`
 	WindowFrom time.Time `json:"window_from"`
+	// WindowTo is the projection clock at construction. A sum is immutable
+	// over [WindowFrom, WindowTo]; window openings never advance against
+	// frozen totals.
+	WindowTo   time.Time `json:"window_to,omitzero"`
 	Label      string    `json:"label"`
 	In         int64     `json:"input"`
 	CacheRead  int64     `json:"cache_read"`
@@ -94,6 +98,10 @@ type SeatTurns struct {
 	// UnmeasuredHarness names the harness of an unmeasured session, for
 	// the coverage note when no seat can carry it.
 	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
+	// DoorbellUnpriced, OwnerUnpriced carry unpriced-token totals per class;
+	// a mixed turn has both dollars and unpriced and is not an "all" share.
+	DoorbellUnpriced int64 `json:"doorbell_unpriced_tokens,omitzero"`
+	OwnerUnpriced    int64 `json:"owner_unpriced_tokens,omitzero"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -222,7 +230,21 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		for _, s := range a.Sessions {
 			// A session the read kept for its prompts but that counted no
 			// usage is not a session of the usage view: every count it
-			// joins is zero everywhere.
+			// joins is zero everywhere. Its Unknown reason still
+			// propagates: an unsupported harness version on a
+			// no-spend session marks the account like it would on a
+			// spending session, so the state is honest.
+			if s.Unknown != "" {
+				fleetSpend.note(s)
+				otherSpend.note(s)
+				key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
+				if mapped {
+					if workerSpend[key] == nil {
+						workerSpend[key] = &spendState{}
+					}
+					workerSpend[key].note(s)
+				}
+			}
 			if !s.Counted() {
 				continue
 			}
@@ -633,6 +655,8 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
 			st.DoorbellMedian = &m
 		}
+		st.DoorbellUnpriced = t.Doorbell.Unpriced
+		st.OwnerUnpriced = t.Owner.Unpriced
 		out = append(out, st)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

@@ -1888,8 +1888,10 @@ type Attachment struct {
 	Cancelled bool    `json:"owner_cancelled"`
 }
 
-// projectUsage carries last measured tokens forward and puts their windows
-// at the current projection clock. An unchanged watch has no new spend.
+// projectUsage carries last measured tokens forward without recomputing
+// window boundaries: an unchanged watch has no new spend, and the opening
+// edge of each sum is the edge at construction, kept immutable.
+// WindowTo equals now on this projection.
 func projectUsage(view *UsageView, now time.Time) *UsageView {
 	if view == nil {
 		return nil
@@ -1924,11 +1926,16 @@ func projectUsageRows(rows []Usage, now time.Time) []Usage {
 		if out[j].Label != "last 5 h" && out[j].Label != "last 7 d" {
 			continue
 		}
-		span := 7 * 24 * time.Hour
-		if out[j].Label == "last 5 h" {
-			span = 5 * time.Hour
+		if out[j].WindowFrom.IsZero() {
+			// First construction: open the window from the projection clock
+			// and never move it again.
+			span := 7 * 24 * time.Hour
+			if out[j].Label == "last 5 h" {
+				span = 5 * time.Hour
+			}
+			out[j].WindowFrom = now.Add(-span)
 		}
-		out[j].WindowFrom = now.Add(-span)
+		out[j].WindowTo = now
 	}
 	return out
 }

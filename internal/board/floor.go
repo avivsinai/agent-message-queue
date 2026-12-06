@@ -701,6 +701,9 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 	if !readersCover(provider) {
 		// Reason (c) needs a name to fail on; a seat with neither a ready
 		// record nor a roster name falls to (b) with no folder to name.
+		if provider == "other" {
+			return "Unrecognized executable ('other') with no ready session record; load a harness bridge or launch through a known adapter to measure usage."
+		}
 		if provider != "" {
 			return "The board has no usage reader for this harness."
 		}
