@@ -458,12 +458,9 @@ func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.reason != "" {
-		// No state ever written proves there is no handoff, even when the
-		// incumbent is unreadable. An unreadable record remains a refusal.
-		if _, err := os.Lstat(c.statePath); errors.Is(err, os.ErrNotExist) {
-			return ErrNoArmedAttempt
-		}
+	// A classified absent handoff must not turn an ordinary child exit into a
+	// refresh failure; an unreadable or invalid record still fails closed.
+	if c.statePath == "" || c.lockPath == "" {
 		return errors.New(c.reason)
 	}
 	release, err := lockControllerState(c.lockPath)
@@ -487,6 +484,9 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	}
 	if state.Armed == nil {
 		return ErrNoArmedAttempt
+	}
+	if c.reason != "" {
+		return errors.New(c.reason)
 	}
 	if len(argv) == 0 || argv[0] == "" {
 		return errors.New("self-upgrade argv is empty")
