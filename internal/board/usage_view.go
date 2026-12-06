@@ -273,10 +273,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			if !s.Counted() {
 				if s.Unknown != "" {
 					total.note(s)
-					sum := byKind[accountKind(a)]
-					if sum != nil {
-						sum.note(s)
-					}
+					byKind[accountKind(a)].note(s)
 				}
 				continue
 			}
@@ -315,21 +312,8 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 				au.OtherSessions++
 				otherSpend.note(s)
 			}
-			total.note(s)
-			{
-				sum := byKind[accountKind(a)]
-				sum.note(s)
-				for i, win := range trailing {
-					c, asOf := s.Totals(win.from)
-					sum.counts[i] = usage.Add(sum.counts[i], c)
-					sum.asOf[i] = later(sum.asOf[i], asOf)
-				}
-			}
-			for i, win := range trailing {
-				c, asOf := s.Totals(win.from)
-				total.counts[i] = usage.Add(total.counts[i], c)
-				total.asOf[i] = later(total.asOf[i], asOf)
-			}
+			total.add(s, trailing)
+			byKind[accountKind(a)].add(s, trailing)
 			for i, win := range windows {
 				c, asOf := s.Totals(win.from)
 				if mapped {
@@ -518,6 +502,17 @@ func newFleetSum(windows []window) *fleetSum {
 }
 
 func (fs *fleetSum) note(s usage.Session) { fs.spend.note(s) }
+
+// add notes the session and adds its per-window counted rows. Called for
+// the fleet total and for the session's account-kind sum.
+func (fs *fleetSum) add(s usage.Session, windows []window) {
+	fs.spend.note(s)
+	for i, win := range windows {
+		c, asOf := s.Totals(win.from)
+		fs.counts[i] = usage.Add(fs.counts[i], c)
+		fs.asOf[i] = later(fs.asOf[i], asOf)
+	}
+}
 
 func (fs *fleetSum) usage(windows []window) []Usage {
 	out := make([]Usage, len(windows))
