@@ -264,6 +264,19 @@ func TestControllerReplaceUnarmedClassifiesUnavailableEvidence(t *testing.T) {
 	}
 }
 
+func TestControllerConsumedHandoffClassifiesUnavailableEvidence(t *testing.T) {
+	f := newControllerFixture(t, "1.0.0", "1.1.0")
+	candidate := f.candidate("1.1.0")
+	state := controllerState{Attempts: []Attempt{{Status: AttemptStatusAttempt, Candidate: RefusedCandidateFromEvidence(candidate), UnixTime: 1_700_000_000}}}
+	if err := writeControllerState(f.controller.statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	f.controller.reason = "running image unavailable"
+	if err := f.controller.Replace(time.Unix(1_700_000_001, 0), []string{"amq-remote"}, nil); !errors.Is(err, ErrNoArmedAttempt) {
+		t.Fatalf("consumed handoff ordinary exit = %v", err)
+	}
+}
+
 func TestControllerArmRejectsSupersededDecision(t *testing.T) {
 	f := newControllerFixture(t, "1.0.0", "1.1.0")
 	before := f.controller.Check(time.Unix(1_700_000_000, 0))
