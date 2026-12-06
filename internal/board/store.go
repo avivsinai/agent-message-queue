@@ -1888,9 +1888,8 @@ type Attachment struct {
 	Cancelled bool    `json:"owner_cancelled"`
 }
 
-// projectUsage used to rewrite trailing window boundaries on every read;
-// a stored view is immutable and attachUsage deep-copies the structs it
-// mutates, so reads share the stored view directly now.
+// A stored usage view is immutable; a read shares it and attachUsage
+// marks a copy.
 
 // messageActions preserves exact routing while refusing unsafe terminal text.
 func messageActions(message Message) []Action {

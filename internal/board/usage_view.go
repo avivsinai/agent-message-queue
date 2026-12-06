@@ -229,14 +229,9 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
 		for _, s := range a.Sessions {
-			// A session the read kept for its prompts but that counted no
-			// usage is not a session of the usage view: every count it
-			// joins is zero everywhere. Its Unknown reason still
-			// propagates, to the fleet line only: a worker row is built
-			// per counted session, so an unmapped session's Other row
-			// here would print "other sessions in this project (0)" for
-			// an account that has none. account-level state stays its
-			// original shape.
+			// A session with a reason and no counts marks the fleet state
+			// only: it has no worker row and is not one of the account's
+			// other sessions.
 			if !s.Counted() {
 				if s.Unknown != "" {
 					fleetSpend.note(s)
