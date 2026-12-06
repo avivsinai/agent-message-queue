@@ -568,6 +568,44 @@ func TestSenderBusyRefusalIsFinal(t *testing.T) {
 	}
 }
 
+// Outside review 2026-12-06 finding 2: a failed sender settlement left a
+// pending envelope. Recovery re-admitted the endpoint's busy tombstone.
+func TestSenderRefusedBusyTombstoneIsNeverAutomaticallyReadmitted(t *testing.T) {
+	now := time.Now()
+	r := newDrainRig(t, now)
+	env := &Envelope{
+		RequestID: validUUID(0), CreatorHost: "local", TargetID: "fake", Epoch: "e_1",
+		NotAfter: protocol.FormatTime(now.Add(2 * time.Minute)), Destination: "ipc:state",
+	}
+	env.Command = testCommand(env.RequestID, env.TargetID, env.Epoch, env.NotAfter)
+	if _, err := r.ep.Handle(testCommand(validUUID(2), "fake", "e_1", env.NotAfter), core.Source{Host: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ep.Handle(env.Command, core.Source{Host: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := r.store.Get(requests.Key{CreatorHost: "local", TargetID: "fake", RequestID: env.RequestID})
+	if err != nil || !ok || rec.State != protocol.StateRejected || rec.Code != protocol.CodeBusy {
+		t.Fatalf("busy record: state=%s code=%s exists=%v err=%v", rec.State, rec.Code, ok, err)
+	}
+	r.rt.Complete(validUUID(2), "done")
+	if err := r.ep.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.spool.Create(env); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.drain(); got != 1 {
+		t.Fatalf("replayed %d envelopes, want 1", got)
+	}
+	if got := r.envelope(env.RequestID); got.State != StateFailed || got.LastError != string(protocol.CodeBusy) {
+		t.Fatalf("envelope after failed settlement=%s/%s", got.State, got.LastError)
+	}
+	if r.rt.HasRun(env.RequestID) {
+		t.Fatal("automatic replay ran a submit the endpoint refused")
+	}
+}
+
 // The drainer never sends an envelope whose own submit is still sending
 // it: a refusal that submit then reports must stay final (review of the
 // busy-final fix, 2026-11-12).

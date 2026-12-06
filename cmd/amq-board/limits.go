@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
@@ -13,10 +14,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// Plan limit pacing. A Codex home is read at most once per interval across
-// every board run and panel. Each deadline bounds the whole pass:
+// Plan fact pacing. One provider home is queried per bounded pass, and
+// successful queries on any home are spaced by Interval across board runs
+// and panels. Each deadline bounds the whole pass:
 // `codex --version`, the app-server run, and the app-server's exit after
-// its reply; reaping a child killed at the deadline adds at most 0.2 s.
+// its reply, or Claude's one-shot auth status command. Reaping a child
+// killed at the deadline adds at most 0.2 s.
 // A one-shot sync uses the short deadline, sync --watch the longer one.
 const (
 	limitsInterval        = 5 * time.Minute
@@ -24,8 +27,8 @@ const (
 	serveLimitsDeadline   = 15 * time.Second
 )
 
-// limitsFunc returns the plan limit facts of the given Codex homes.
-type limitsFunc func(ctx context.Context, homes []string) usagefacts.Result
+// limitsFunc returns the plan facts of the given harness homes.
+type limitsFunc func(ctx context.Context, cfg boardusage.Config) usagefacts.Result
 
 // limitsEffects binds the real clock, command runner and ~/.amq/usage.
 func limitsEffects() (edge.Effects, error) {
@@ -36,19 +39,23 @@ func limitsEffects() (edge.Effects, error) {
 	return edge.Effects{Clock: time.Now, Command: command.Run, Store: store}, nil
 }
 
-// limitsRequest reads the given Codex homes through the codex on PATH; with
-// none on PATH it collects nothing.
-func limitsRequest(homes []string, deadline time.Duration) collect.Request {
+// limitsRequest reads the given harness homes through their installed CLIs;
+// with none on PATH it collects nothing.
+func limitsRequest(homes map[string][]string, deadline time.Duration) collect.Request {
 	req := collect.Request{Interval: limitsInterval, Deadline: deadline, ClientName: "amq-board", ClientVersion: version}
 	if bin, err := exec.LookPath("codex"); err == nil {
-		req.Codex = collect.Codex{Bin: bin, Homes: homes}
+		req.Codex = collect.Codex{Bin: bin, Homes: homes["codex"]}
+	}
+	if bin, err := exec.LookPath("claude"); err == nil {
+		req.Claude = collect.Claude{Bin: bin, Homes: homes["claude"]}
 	}
 	return req
 }
 
-// oneShotLimits reads the fact snapshot, and starts the Codex app-server
-// only when a home's reading is due.
-func oneShotLimits(ctx context.Context, homes []string) usagefacts.Result {
+// oneShotLimits reads the fact snapshot, and starts a harness command only
+// when a home's reading or identity is due.
+func oneShotLimits(ctx context.Context, cfg boardusage.Config) usagefacts.Result {
+	homes := cfg.Homes
 	fx, err := limitsEffects()
 	if err != nil {
 		return storeFailure(err)
@@ -58,8 +65,7 @@ func oneShotLimits(ctx context.Context, homes []string) usagefacts.Result {
 	if !collect.Due(r, req, fx.Clock()) {
 		return r
 	}
-	r = collect.Run(ctx, req, fx)
-	return r
+	return collect.Run(ctx, req, fx)
 }
 
 // serveLimits runs one collection pass per sync --watch acquisition; the
@@ -68,7 +74,8 @@ type serveLimits struct {
 	mu sync.Mutex
 }
 
-func (s *serveLimits) run(ctx context.Context, homes []string) usagefacts.Result {
+func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts.Result {
+	homes := cfg.Homes
 	fx, err := limitsEffects()
 	if err != nil {
 		return storeFailure(err)

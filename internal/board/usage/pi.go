@@ -7,8 +7,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
+
+func piProvider(provider string) string {
+	if provider == "" {
+		return "pi"
+	}
+	return strings.ToLower(provider)
+}
 
 // piHeader is a pi session file's first line. A fork records the path of
 // the file it was copied from as parentSession.
@@ -32,10 +40,11 @@ type piLine struct {
 	ID        string    `json:"id"`
 	Timestamp time.Time `json:"timestamp"`
 	Message   struct {
-		Role    string          `json:"role"`
-		Model   string          `json:"model"`
-		Content json.RawMessage `json:"content"`
-		Usage   *struct {
+		Role     string          `json:"role"`
+		Model    string          `json:"model"`
+		Provider string          `json:"provider"`
+		Content  json.RawMessage `json:"content"`
+		Usage    *struct {
 			In         int64 `json:"input"`
 			Out        int64 `json:"output"`
 			CacheRead  int64 `json:"cacheRead"`
@@ -53,7 +62,7 @@ type piLine struct {
 // spend pass reads.
 var (
 	piUserKey  = []byte(`"role":"user"`)
-	piScanKeys = [][]byte{[]byte(`"assistant"`), piUserKey}
+	piScanKeys = [][]byte{[]byte(`"assistant"`), piUserKey, []byte(`"model_change"`)}
 )
 
 // parsePiPrompt retains the class and time of a typed row.
@@ -113,7 +122,7 @@ const piNoLimits = "limit unknown (pi records no plan limits)"
 func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[piFileRead]) {
 	since := now.Add(-span)
 	sessions := map[string]*Session{}
-	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}}
+	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}, attrs: sessionAttributions{}}
 	var unknown string
 	for i := range files {
 		if b.spent() {
@@ -145,8 +154,12 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		}
 		path := filepath.Clean(fl.path)
 		entries.files[path] = read.file
+		a := entries.attrs.session(read.id)
+		if a.filePath == "" {
+			a.filePath = path
+		}
 		for _, c := range read.counts {
-			entries.add(path, c.id, c.ev)
+			entries.add(path, c.id, c.ev, c.identity)
 		}
 		if len(read.prompts) > 0 {
 			s := sessions[read.id]
@@ -165,8 +178,10 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			sessions[id] = s
 		}
 		s.events = append(s.events, c.ev)
+		a := entries.attrs.session(id)
+		a.events = append(a.events, c.identity)
 	}
-	acct.Sessions = sortedSessions(sessions)
+	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), entries.attrs)
 	reason := piNoLimits
 	if unknown != "" {
 		reason = "limit unknown (" + unknown + ")"
@@ -190,6 +205,7 @@ type piEntries struct {
 	files map[string]*piFile
 	index map[piEntry]int
 	list  []*piCount
+	attrs sessionAttributions
 }
 
 // piFile is one verified session file: its session, the path of the file
@@ -202,13 +218,14 @@ type piFile struct {
 type piCount struct {
 	ev event
 	// first is the first file read that holds the entry; in holds them all.
-	first string
-	in    map[string]bool
+	first    string
+	in       map[string]bool
+	identity sessionIdentity
 }
 
-func (e *piEntries) add(path, id string, ev event) {
+func (e *piEntries) add(path, id string, ev event, identity sessionIdentity) {
 	if id == "" {
-		e.list = append(e.list, &piCount{ev: ev, first: path})
+		e.list = append(e.list, &piCount{ev: ev, first: path, identity: identity})
 		return
 	}
 	k := piEntry{id, ev.at.UnixNano()}
@@ -217,7 +234,7 @@ func (e *piEntries) add(path, id string, ev event) {
 		return
 	}
 	e.index[k] = len(e.list)
-	e.list = append(e.list, &piCount{ev: ev, first: path, in: map[string]bool{path: true}})
+	e.list = append(e.list, &piCount{ev: ev, first: path, in: map[string]bool{path: true}, identity: identity})
 }
 
 // owner is the session that wrote the entry, or "" while that is unknown.
@@ -248,11 +265,13 @@ type piFileRead struct {
 	skipped     int
 	prompts     []prompt
 	counts      []piFileCount
+	provider    string
 }
 
 type piFileCount struct {
-	id string
-	ev event
+	id       string
+	ev       event
+	identity sessionIdentity
 }
 
 func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[piFileRead], caching bool) transcript[piFileRead] {
@@ -296,6 +315,16 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 	read.file = file
 	before := b.bytes
 	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
+		if bytes.Contains(raw, []byte(`"model_change"`)) {
+			var change struct {
+				Type     string
+				Provider string
+			}
+			if json.Unmarshal(raw, &change) == nil && change.Type == "model_change" {
+				read.provider = change.Provider
+				return true
+			}
+		}
 		if bytes.Contains(raw, piUserKey) {
 			if p, ok := parsePiPrompt(raw, since); ok {
 				read.prompts = append(read.prompts, p)
@@ -307,6 +336,10 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
 			return true
 		}
+		provider := l.Message.Provider
+		if provider == "" {
+			provider = read.provider
+		}
 		u := l.Message.Usage
 		c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Out: u.Out}
 		if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
@@ -316,7 +349,8 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 				c.CostKind = "provider-billed"
 			}
 		}
-		read.counts = append(read.counts, piFileCount{l.ID, event{at: l.Timestamp, model: l.Message.Model, Counts: c}})
+		identity := sessionIdentity{provider: piProvider(provider)}
+		read.counts = append(read.counts, piFileCount{id: l.ID, identity: identity, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}})
 		data.window.include(l.Timestamp)
 		return true
 	})

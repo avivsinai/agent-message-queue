@@ -1,6 +1,8 @@
 package board
 
 import (
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +105,132 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Regression: per-home Claude status-line quota was ignored because the
+// projection selected only Codex. Harness identities stay per home.
+func TestWithPlanLimitsKeepsHarnessFactsPerHome(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	codexHome := "/codex-home"
+	claudeHome := "/claude-home"
+	ev := facts.Evidence{Source: "harness", ObservedAt: now.Add(-time.Minute)}
+	window := func(provider, home string) facts.Fact[facts.Window] {
+		return facts.Fact[facts.Window]{Account: facts.Account{Provider: provider, Home: home}, Evidence: ev, Value: facts.Window{
+			Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300),
+			UsedPercent: facts.Some(20.0), ResetsAt: facts.Some(now.Add(time.Hour)),
+		}}
+	}
+	identity := func(provider, home, typ, kind string) facts.Fact[facts.Identity] {
+		a := facts.Account{Provider: provider, Home: home, Remote: "hash"}
+		if provider == facts.ProviderClaude {
+			a.Remote, a.Org = "", "hash"
+		}
+		return facts.Fact[facts.Identity]{Account: a, Evidence: ev,
+			Value: facts.Identity{Type: facts.Some(typ), Plan: facts.Some("plan"), Kind: kind}}
+	}
+	rep := usage.Report{Now: now, Accounts: []usage.Account{
+		{Key: "codex:home", Harness: usage.Codex, Provider: usage.Codex, Home: codexHome, RemoteKey: "hash"},
+		{Key: "claude:home", Harness: usage.Claude, Provider: usage.Claude, Home: claudeHome},
+	}}
+	codexWindow := window(facts.ProviderCodex, codexHome)
+	codexWindow.Account.Remote = "hash"
+	factsIn := facts.Result{
+		Windows:    []facts.Fact[facts.Window]{codexWindow, window(facts.ProviderClaude, claudeHome)},
+		Identities: []facts.Fact[facts.Identity]{identity(facts.ProviderCodex, codexHome, "chatgpt", ""), identity(facts.ProviderClaude, claudeHome, "unused", facts.KindSubscription)},
+	}
+	got := WithPlanLimits(rep, factsIn, now)
+	for _, account := range got.Accounts {
+		if len(account.Limits) != 1 || account.Limits[0].Kind != "window" || account.Limits[0].UsedPercent == nil || *account.Limits[0].UsedPercent != 20 {
+			t.Errorf("%s plan facts = %+v", account.Harness, account.Limits)
+		}
+	}
+	if got := got.Accounts[0]; got.Kind != usage.KindSubscription || got.KindSource != usage.KindSourceHarness {
+		t.Errorf("codex identity dropped = %+v", got)
+	}
+	if got.Accounts[0].RemoteKey != "hash" || got.Accounts[0].Plan != "plan" {
+		t.Errorf("codex identity = %+v", got.Accounts[0])
+	}
+	if got.Accounts[1].RemoteKey != "" || got.Accounts[1].Kind != usage.KindSubscription || got.Accounts[1].KindSource != usage.KindSourceHarness {
+		t.Errorf("claude identity = %+v", got.Accounts[1])
+	}
+	if len(got.Accounts) != 2 {
+		t.Fatal("homes were removed")
+	}
+}
+
+// A matched historical account carries quota only through its session mark
+// at the start of the observed status-line window. The same opaque account
+// across homes coalesces without adding another provider fake identity.
+func TestWithPlanLimitsJoinsClaudeHistoryAndMergesHomes(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.ToSlash(filepath.Join("/claude", "projects", "work", "one.jsonl"))
+	rep := usage.Report{Accounts: []usage.Account{
+		{Key: "anthropic:12345678", Harness: usage.Claude, Provider: "anthropic", Home: "/claude", RemoteKey: "account-hash", OrgKey: "org-hash", Sessions: []usage.Session{{
+			FilePath: path, Provider: "anthropic", AccountKey: "anthropic:12345678", RemoteKey: "account-hash", OrgKey: "org-hash",
+			IdentityMarks: []usage.IdentityMark{{At: now.Add(-6 * time.Hour), RemoteKey: "account-hash", OrgKey: "org-hash"}},
+		}}},
+		{Key: "claude:other", Harness: usage.Claude, Provider: "anthropic", Home: "/other-claude", RemoteKey: "account-hash", OrgKey: "org-hash", Sessions: []usage.Session{{
+			FilePath: "/other-claude/projects/work/two.jsonl", Provider: "anthropic", AccountKey: "anthropic:12345678", RemoteKey: "account-hash", OrgKey: "org-hash",
+			IdentityMarks: []usage.IdentityMark{{At: now.Add(-90 * time.Minute), RemoteKey: "account-hash", OrgKey: "org-hash"}},
+		}}},
+	}}
+	olderPath := filepath.ToSlash(filepath.Join("/other-claude", "projects", "work", "two.jsonl"))
+	window := facts.Fact[facts.Window]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", TranscriptPath: path},
+		Evidence: facts.Evidence{Source: "claude-statusline", ObservedAt: now},
+		Value:    facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300), UsedPercent: facts.Some(30.0)}}
+	olderWindow := facts.Fact[facts.Window]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/other-claude", TranscriptPath: olderPath},
+		Evidence: facts.Evidence{Source: "claude-statusline", ObservedAt: now.Add(-time.Minute)},
+		Value:    facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300), UsedPercent: facts.Some(25.0)}}
+	identity := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org-hash"},
+		Evidence: facts.Evidence{Source: "claude-auth-status", ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription, Plan: facts.Some("plan")}}
+	declared := "anthropic:" + "account-hash"[:8]
+	rep.Declared = map[string]usage.AccountConfig{declared: {Kind: usage.KindMetered, Label: "configured"}}
+	r := facts.Result{Windows: []facts.Fact[facts.Window]{window, olderWindow}, Identities: []facts.Fact[facts.Identity]{identity}}
+	got := WithPlanLimits(rep, r, now)
+	if len(got.Accounts) != 1 || len(got.Accounts[0].Sessions) != 2 || got.Accounts[0].Files != 0 {
+		t.Fatalf("account homes/sessions did not coalesce: %+v", got.Accounts)
+	}
+	a := got.Accounts[0]
+	if a.Key != "anthropic:12345678" || !slices.Equal(a.Homes, []string{"/other-claude"}) {
+		t.Fatalf("merged key/homes = %+v", a)
+	}
+	if len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 30 {
+		t.Fatalf("window-to-identity join = %+v", a.Limits)
+	}
+	if a.Kind != usage.KindMetered || a.KindSource != usage.KindSourceDeclared || a.Label != "configured" || a.Plan != "plan" || !a.Active {
+		t.Fatalf("identity/provenance/active = %+v", a)
+	}
+}
+
+func TestWithPlanLimitsPreservesInactiveLoginAfterIdentityChange(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	rep := usage.Report{Now: now, Accounts: []usage.Account{{
+		Key: "claude:home", Harness: usage.Claude, Home: "/claude",
+		Sessions: []usage.Session{
+			{Provider: "anthropic", AccountKey: "early", RemoteKey: "early", OrgKey: "org-one", FilePath: "/claude/session.jsonl", IdentityMarks: []usage.IdentityMark{{At: now.Add(-time.Hour), RemoteKey: "early", OrgKey: "org-one"}}},
+			{Provider: "anthropic", AccountKey: "later", RemoteKey: "later", OrgKey: "org-two", FilePath: "/claude/session.jsonl", IdentityMarks: []usage.IdentityMark{{At: now.Add(-2 * time.Hour), RemoteKey: "later", OrgKey: "org-two"}}},
+		},
+	}}}
+	identities := []facts.Fact[facts.Identity]{
+		{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org-one"}, Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription}},
+		{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org-two"}, Evidence: facts.Evidence{ObservedAt: now.Add(-90 * time.Minute)}, Value: facts.Identity{Kind: facts.KindMetered}},
+	}
+	got := WithPlanLimits(rep, facts.Result{Identities: identities}, now)
+	for _, a := range got.Accounts {
+		switch a.RemoteKey {
+		case "early":
+			if !a.Active || !slices.Equal(a.ActiveHomes, []string{"/claude"}) {
+				t.Errorf("historically newer account not active: %+v", a)
+			}
+			if !a.LastIdentityAt.Equal(now) {
+				t.Errorf("active identity timestamp = %v", a.LastIdentityAt)
+			}
+		case "later":
+			if a.Active || len(a.ActiveHomes) != 0 || !a.LastIdentityAt.Equal(now.Add(-90*time.Minute)) {
+				t.Errorf("older login should be retained inactive: %+v", a)
+			}
+		}
 	}
 }
 

@@ -157,7 +157,9 @@ func submit(args []string, stdin io.Reader, probe ...*jsonProbe) (any, int, erro
 		// the envelope stays pending and the drainer's replay reconciles it.
 		var r *protocol.Refusal
 		if errors.As(derr, &r) {
-			_ = spool.MarkFailed(sender.Key{CreatorHost: ipc.LocalHost, RequestID: id}, string(r.Code))
+			if err := spool.MarkFailed(sender.Key{CreatorHost: ipc.LocalHost, RequestID: id}, string(r.Code)); err != nil {
+				return nil, 0, fmt.Errorf("refusal %s received but sender settlement failed; delivery unresolved: %w", r.Code, err)
+			}
 		}
 		return nil, 0, derr
 	}
@@ -169,10 +171,14 @@ func submit(args []string, stdin io.Reader, probe ...*jsonProbe) (any, int, erro
 	// refused. Only an unreachable endpoint queues the submit.
 	if rep.Outcome.Code != "" {
 		code := rep.Outcome.Code
+		var err error
 		if code == protocol.CodeExpired {
-			_ = spool.MarkExpired(sender.Key{CreatorHost: ipc.LocalHost, RequestID: id})
+			err = spool.MarkExpired(sender.Key{CreatorHost: ipc.LocalHost, RequestID: id})
 		} else {
-			_ = spool.MarkFailed(sender.Key{CreatorHost: ipc.LocalHost, RequestID: id}, string(code))
+			err = spool.MarkFailed(sender.Key{CreatorHost: ipc.LocalHost, RequestID: id}, string(code))
+		}
+		if err != nil {
+			return nil, 0, fmt.Errorf("refusal %s received but sender settlement failed; delivery unresolved: %w", code, err)
 		}
 		return rep, exitForOutcome(rep), nil
 	}
