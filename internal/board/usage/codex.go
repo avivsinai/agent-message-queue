@@ -225,9 +225,8 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	threadAttrs := map[string]*sessionAttribution{}
 	for _, read := range rollouts {
 		a := ownerAttr(threadAttrs, read.id)
-		for _, prompt := range threads[read.id].prompts {
-			id := sessionIdentity{at: prompt.at, provider: read.provider, remoteKey: read.remote}
-			a.prompts = append(a.prompts, id)
+		for _, prompt := range read.prompts {
+			a.prompts = append(a.prompts, sessionIdentity{at: prompt.at, provider: read.provider, remoteKey: read.remote})
 		}
 		a.filePath = threads[read.id].FilePath
 	}
@@ -240,6 +239,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 		id := sessionIdentity{provider: f.provider, remoteKey: f.remote}
 		sessionOwner[f.id] = id
 	}
+	rootAttrs := map[string]*sessionAttribution{}
 	for _, id := range slices.Sorted(maps.Keys(threads)) {
 		s := threads[id]
 		if !s.Counted() && !s.HasPrompts() && s.Unknown == "" {
@@ -265,21 +265,25 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			roots[root] = r
 		}
 		r.events = append(r.events, s.events...)
-		a := ownerAttr(threadAttrs, root)
-		sid := ownerAttr(threadAttrs, id)
-		a.events = append(a.events, sid.events...)
 		if !child[id] {
-			// A child's prompts are its tasking, not the seat's; its
-			// spend rolled up above into the turn that was open.
 			r.prompts = append(r.prompts, s.prompts...)
-			a.prompts = append(a.prompts, sid.prompts...)
 		}
 		if r.Unknown == "" {
 			r.Unknown = s.Unknown
 		}
+		from := threadAttrs[Codex+"\x00"+id]
+		if from != nil {
+			to := ownerAttr(rootAttrs, root)
+			to.events = append(to.events, from.events...)
+			if !child[id] {
+				to.prompts = append(to.prompts, from.prompts...)
+			}
+			if id == root {
+				to.filePath = from.filePath
+			}
+		}
 	}
-	attrs := threadAttrs
-	acct.Sessions = identifySessions(acct.Home, sortedSessions(roots), attrs)
+	acct.Sessions = identifySessions(acct.Home, sortedSessions(roots), rootAttrs)
 	if facts.reached != "" {
 		acct.Limits = append(acct.Limits, Limit{Kind: "reached", Name: facts.reached, AsOf: facts.newestAt, Source: "rollout"})
 	}

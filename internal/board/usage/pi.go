@@ -154,16 +154,37 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		}
 		path := filepath.Clean(fl.path)
 		entries.files[path] = read.file
+		a := entries.attrs[Pi+"\x00"+read.id]
+		if a == nil {
+			a = &sessionAttribution{filePath: filepath.Clean(path)}
+			entries.attrs[Pi+"\x00"+read.id] = a
+		}
+
 		for _, c := range read.counts {
 			entries.add(path, c.id, c.ev, c.identity)
 		}
-		if len(read.prompts) > 0 {
-			s := sessions[read.id]
-			if s == nil {
-				s = &Session{Harness: Pi, ID: read.id}
-				sessions[read.id] = s
+		for _, pending := range read.pending {
+			provider := read.provider
+			if provider == "" {
+				provider = "pi"
 			}
-			s.prompts = append(s.prompts, read.prompts...)
+			pending.identity.provider = piProvider(provider)
+			read.promptIDs = append(read.promptIDs, pending)
+		}
+		for _, p := range read.promptIDs {
+			owner := entries.owner(&piCount{first: path, in: map[string]bool{path: true}})
+			s := sessions[owner]
+			if s == nil {
+				s = &Session{Harness: Pi, ID: owner}
+				sessions[owner] = s
+			}
+			s.prompts = append(s.prompts, p.prompt)
+			ownerAttr := entries.attrs[Pi+"\x00"+owner]
+			if ownerAttr == nil {
+				ownerAttr = &sessionAttribution{}
+				entries.attrs[Pi+"\x00"+owner] = ownerAttr
+			}
+			ownerAttr.prompts = append(ownerAttr.prompts, p.identity)
 		}
 	}
 	for _, c := range entries.list {
@@ -182,16 +203,6 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		a.events = append(a.events, c.identity)
 		if c.ev.at.After(a.latestAt) {
 			a.filePath, a.latestAt = c.filepath, c.ev.at
-		}
-	}
-	for _, s := range sessions {
-		for _, prompt := range s.prompts {
-			a := entries.attrs[Pi+"\x00"+s.ID]
-			if a == nil {
-				a = &sessionAttribution{}
-				entries.attrs[Pi+"\x00"+s.ID] = a
-			}
-			a.prompts = append(a.prompts, sessionIdentity{at: prompt.at, provider: "pi"})
 		}
 	}
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), entries.attrs)
@@ -278,8 +289,15 @@ type piFileRead struct {
 	outcome     readOutcome
 	skipped     int
 	prompts     []prompt
+	promptIDs   []piPromptID
+	pending     []piPromptID
 	counts      []piFileCount
 	provider    string
+}
+
+type piPromptID struct {
+	prompt
+	identity sessionIdentity
 }
 
 type piFileCount struct {
@@ -336,18 +354,31 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			}
 			if json.Unmarshal(raw, &change) == nil && change.Type == "model_change" {
 				read.provider = change.Provider
+				return true
 			}
-			return true
 		}
 		if bytes.Contains(raw, piUserKey) {
 			if p, ok := parsePiPrompt(raw, since); ok {
 				read.prompts = append(read.prompts, p)
+				read.pending = append(read.pending, piPromptID{prompt: p, identity: sessionIdentity{at: p.at}})
 				data.window.include(p.at)
 			}
 			return true
 		}
 		var l piLine
-		if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
+		if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Timestamp.Before(since) {
+			return true
+		}
+		provider := l.Message.Provider
+		if provider == "" {
+			provider = read.provider
+		}
+		for _, p := range read.pending {
+			p.identity.provider = piProvider(provider)
+			read.promptIDs = append(read.promptIDs, p)
+		}
+		read.pending = nil
+		if l.Message.Usage == nil {
 			return true
 		}
 		u := l.Message.Usage
@@ -358,10 +389,6 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			if u.Cost.TotalFromProvider {
 				c.CostKind = "provider-billed"
 			}
-		}
-		provider := l.Message.Provider
-		if provider == "" {
-			provider = read.provider
 		}
 		identity := sessionIdentity{at: l.Timestamp, provider: piProvider(provider)}
 		read.counts = append(read.counts, piFileCount{id: l.ID, identity: identity, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}})

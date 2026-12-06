@@ -53,7 +53,7 @@ func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 	for _, s := range rep.Accounts[0].Sessions {
 		switch s.AccountKey {
 		case "anthropic:" + a:
-			if len(s.IdentityMarks) != 1 || s.IdentityMarks[0].RemoteKey != RemoteKey("claude", "one\x00org") {
+			if len(s.IdentityMarks) != 2 || s.IdentityMarks[0].At.Format(time.RFC3339) != at(1) || s.IdentityMarks[1].At.Format(time.RFC3339) != at(3) || s.IdentityMarks[0].RemoteKey != RemoteKey("claude", "one\x00org") {
 				t.Errorf("first identity marks = %+v", s.IdentityMarks)
 			}
 		case "anthropic:" + b:
@@ -128,6 +128,182 @@ func TestReadPiSplitsByProviderWithModelChangeFallback(t *testing.T) {
 	for key, fresh := range want {
 		if got[key] != fresh {
 			t.Errorf("%s=%d want %d; sessions=%+v", key, got[key], fresh, rep.Accounts[0].Sessions)
+		}
+	}
+}
+
+func TestIdentityReviewRegressions(t *testing.T) {
+	t.Run("ClaudeOwner", func(t *testing.T) {
+		home := t.TempDir()
+		{
+			path := filepath.Join(home, "projects/-work-demo/c.jsonl")
+			writeFile(t, path, `{"type":"user","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:01:00Z","accountUuid":"A","organizationUuid":"org","message":{"content":"prompt"}}`, `{"type":"assistant","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:02:00Z","message":{"model":"m","id":"m2","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`)
+			mtime := testNow.Add(-1 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		var count int
+		var fresh int64
+		for _, v := range s {
+			if turns := v.Turns(testNow.Add(-span)); turns != nil {
+				count += turns.Owner.Turns
+				fresh += turns.Owner.Fresh()
+			}
+		}
+		if count != 1 || fresh != 100 {
+			t.Fatalf("owner turns=%d fresh=%d, want 1 and 100", count, fresh)
+		}
+	})
+	t.Run("PiOwner", func(t *testing.T) {
+		home := t.TempDir()
+		{
+			path := filepath.Join(home, "agent/sessions/--work-demo--/p.jsonl")
+			writeFile(t, path, `{"type":"session","id":"p","version":3,"cwd":"/work/demo"}`, `{"type":"message","id":"prompt","timestamp":"2026-10-22T11:01:00Z","message":{"role":"user","content":"please check"}}`, `{"type":"message","id":"a","timestamp":"2026-10-22T11:02:00Z","message":{"role":"assistant","provider":"Gateway","model":"m","usage":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0},"content":"answer"}}`)
+			mtime := testNow.Add(-1 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := Read(Config{Homes: map[string][]string{Pi: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		var count int
+		var fresh int64
+		for _, v := range s {
+			if turns := v.Turns(testNow.Add(-span)); turns != nil {
+				count += turns.Owner.Turns
+				fresh += turns.Owner.Fresh()
+			}
+		}
+		if count != 1 || fresh != 100 {
+			t.Fatalf("owner turns=%d fresh=%d, want 1 and 100", count, fresh)
+		}
+	})
+	t.Run("PiContent", func(t *testing.T) {
+		home := t.TempDir()
+		{
+			path := filepath.Join(home, "agent/sessions/--work-demo--/p.jsonl")
+			writeFile(t, path, `{"type":"session","id":"p","version":3,"cwd":"/work/demo"}`, `{"type":"message","id":"a","timestamp":"2026-10-22T11:02:00Z","message":{"role":"assistant","provider":"Gateway","model":"m","usage":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0},"content":[{"type":"text","text":"model_change"}]}}`)
+			mtime := testNow.Add(-1 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := Read(Config{Homes: map[string][]string{Pi: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		var n int64
+		for _, v := range s {
+			c, _ := v.Totals(testNow.Add(-span))
+			n += c.Fresh()
+		}
+		if n != 100 {
+			t.Fatalf("fresh=%d want 100", n)
+		}
+	})
+	t.Run("CodexChild", func(t *testing.T) {
+		home := t.TempDir()
+		{
+			path := filepath.Join(home, "sessions/2026/10/22/rollout-2026-10-22T11-00-00-aaa.jsonl")
+			writeFile(t, path, `{"type":"session_meta","payload":{"id":"aaa","cwd":"/work/demo","cli_version":"0.163.0","creator_account_id":"A","source":"cli"}}`, `{"timestamp":"2026-10-22T11:01:00Z","type":"token_usage_record","payload":{"thread_id":"aaa","session_id":"aaa","turn_id":"turn-aaa","response_id":"response-aaa","model":"gpt-6.2-sol","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":0,"total_tokens":100}}}`)
+			mtime := testNow.Add(-1 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		{
+			path := filepath.Join(home, "sessions/2026/10/22/rollout-2026-10-22T11-00-00-zzz.jsonl")
+			writeFile(t, path, `{"type":"session_meta","payload":{"id":"zzz","cwd":"/work/demo","cli_version":"0.163.0","creator_account_id":"B","source":{"subagent":{"thread_spawn":{"parent_thread_id":"aaa"}}}}}`, `{"timestamp":"2026-10-22T11:02:00Z","type":"token_usage_record","payload":{"thread_id":"zzz","session_id":"zzz","turn_id":"turn-zzz","response_id":"response-zzz","model":"gpt-6.2-sol","usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":0,"total_tokens":200}}}`)
+			mtime := testNow.Add(-2 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := Read(Config{Homes: map[string][]string{Codex: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		key := func(k string) string { return RemoteKey("codex", k) }
+		by := map[string]int64{}
+		for _, v := range s {
+			c, _ := v.Totals(testNow.Add(-span))
+			by[v.RemoteKey] += c.Fresh()
+		}
+		if by[key("A")] != 100 || by[key("B")] != 200 {
+			t.Fatalf("parent A=%d child B=%d, want 100/200", by[key("A")], by[key("B")])
+		}
+	})
+	t.Run("ClaudeSwitchBack", func(t *testing.T) {
+		home := t.TempDir()
+		{
+			path := filepath.Join(home, "projects/-work-demo/c.jsonl")
+			writeFile(t, path, `{"type":"user","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:01:00Z","accountUuid":"A","organizationUuid":"org","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`, `{"type":"assistant","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:02:00Z","message":{"model":"m","id":"m2","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`, `{"type":"user","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:03:00Z","accountUuid":"B","organizationUuid":"org","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`, `{"type":"assistant","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:04:00Z","message":{"model":"m","id":"m4","usage":{"input_tokens":200,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`, `{"type":"user","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:05:00Z","accountUuid":"A","organizationUuid":"org","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`, `{"type":"assistant","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:06:00Z","message":{"model":"m","id":"m6","usage":{"input_tokens":300,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`)
+			mtime := testNow.Add(-1 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		key := RemoteKey("claude", "A\x00org")
+		var latest IdentityMark
+		for _, v := range s {
+			for _, m := range v.IdentityMarks {
+				if m.At.After(latest.At) {
+					latest = m
+				}
+			}
+		}
+		if latest.RemoteKey != key || latest.At.Minute() != 5 {
+			t.Fatalf("last mark at minute %d is A=%t, want minute 5 A=true", latest.At.Minute(), latest.RemoteKey == key)
+		}
+	})
+	t.Run("ClaudeCopy", func(t *testing.T) {
+		home := t.TempDir()
+		{
+			path := filepath.Join(home, "projects/-work-demo/c.jsonl")
+			writeFile(t, path, `{"type":"user","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:01:00Z","accountUuid":"A","organizationUuid":"org","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`, `{"type":"assistant","sessionId":"c","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:02:00Z","requestId":"req","message":{"model":"m","id":"req","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`)
+			mtime := testNow.Add(-1 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		{
+			path := filepath.Join(home, "projects/-work-demo/copy.jsonl")
+			writeFile(t, path, `{"type":"assistant","sessionId":"copy","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:03:00Z","requestId":"req","message":{"model":"m","id":"req","usage":{"input_tokens":105,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`)
+			mtime := testNow.Add(-2 * time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		key := RemoteKey("claude", "A\x00org")
+		var own, un int64
+		for _, v := range s {
+			c, _ := v.Totals(testNow.Add(-span))
+			if v.RemoteKey == key {
+				own += c.Fresh()
+			} else {
+				un += c.Fresh()
+			}
+		}
+		if own != 105 || un != 0 {
+			t.Fatalf("original login=%d unattributed=%d want 105/0", own, un)
+		}
+	})
+}
+
+func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	parent := filepath.Join(home, "projects/-work/session.jsonl")
+	child := filepath.Join(home, "projects/-work/session/subagents/agent-one.jsonl")
+	writeFile(t, parent, claudeUserRow("login", "org", "2026-12-06T11:50:00Z")+"\n"+claudeUsageRow("parent", "2026-12-06T11:51:00Z", 100))
+	tool := `{"type":"user","sessionId":"session","cwd":"/work","accountUuid":"login","organizationUuid":"org","version":"2.1.267","timestamp":"2026-12-06T11:53:00Z","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`
+	writeFile(t, child, tool)
+	for _, p := range []string{parent, child} {
+		if err := os.Chtimes(p, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessions := Read(Config{Homes: map[string][]string{Claude: {home}}}, now, []string{"/work"}, nil).Accounts[0].Sessions
+	for _, s := range sessions {
+		if s.FilePath != filepath.Clean(parent) {
+			t.Fatalf("FilePath=%q want parent %q", s.FilePath, parent)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -57,11 +58,13 @@ var claudeUsageKeys = [][]byte{[]byte(`"usage"`), []byte(`"quotaLimits"`)}
 // content or a text block; tool results, hook attachments, sidechain rows
 // and system notes are not prompts, and their fields mark them.
 type claudePromptLine struct {
-	Type      string    `json:"type"`
-	Timestamp time.Time `json:"timestamp"`
-	SessionID string    `json:"sessionId"`
-	Version   string    `json:"version"`
-	IsMeta    bool      `json:"isMeta"`
+	Type             string    `json:"type"`
+	Timestamp        time.Time `json:"timestamp"`
+	SessionID        string    `json:"sessionId"`
+	Version          string    `json:"version"`
+	AccountUUID      string    `json:"accountUuid"`
+	OrganizationUUID string    `json:"organizationUuid"`
+	IsMeta           bool      `json:"isMeta"`
 	// IsSidechain marks subagent transcripts, whose prompts are the
 	// subagent's tasking, not the seat's.
 	IsSidechain bool `json:"isSidechain"`
@@ -118,12 +121,22 @@ var claudeAssistantKey = []byte(`"type":"assistant"`)
 // row's text is inspected here and never kept: only the class and the time
 // are recorded. An unverified version reads no prompts, as it counts no
 // tokens.
-func parseClaudePrompt(raw []byte, since time.Time) (claudeFact, bool) {
+func parseClaudePrompt(raw []byte, since time.Time, identity *claudeFact) (claudeFact, bool) {
 	var l claudePromptLine
 	if json.Unmarshal(raw, &l) != nil || l.Type != "user" || l.SessionID == "" || l.IsMeta || l.IsSidechain || l.Timestamp.Before(since) {
+		if identity != nil {
+			return claudeFact{id: l.SessionID, at: l.Timestamp, remote: identity.remote, org: identity.org, identityOnly: true}, true
+		}
 		return claudeFact{}, false
 	}
 	fact := claudeFact{id: l.SessionID, at: l.Timestamp}
+	if identity != nil {
+		fact.remote, fact.org = identity.remote, identity.org
+	}
+	if l.AccountUUID != "" && l.OrganizationUUID != "" {
+		fact.remote = RemoteKey("claude", l.AccountUUID+"\x00"+l.OrganizationUUID)
+		fact.org = RemoteKey("claude", l.OrganizationUUID)
+	}
 	if !claudeVersions.has(l.Version) {
 		fact.unknown = unsupported("Claude Code", l.Version)
 		return fact, true
@@ -184,6 +197,7 @@ func harnessClass(text string) (promptClass, bool) {
 type sessionAttribution struct {
 	events   []sessionIdentity
 	prompts  []sessionIdentity
+	marks    []IdentityMark
 	filePath string
 	latestAt time.Time
 }
@@ -222,9 +236,6 @@ func identifySessions(home string, originals []Session, identities map[string]*s
 				p = &part{Session: &Session{Harness: orig.Harness, ID: orig.ID, Provider: id.provider, RemoteKey: id.remoteKey, OrgKey: id.orgKey, FilePath: a.filePath, Unknown: orig.Unknown, AccountKey: rowAccountKey(orig.Harness, id.provider, home, id.remoteKey)}}
 				parts[key] = p
 			}
-			if id.remoteKey != "" && (len(p.IdentityMarks) == 0 || p.IdentityMarks[len(p.IdentityMarks)-1].RemoteKey != id.remoteKey || p.IdentityMarks[len(p.IdentityMarks)-1].OrgKey != id.orgKey) {
-				p.IdentityMarks = append(p.IdentityMarks, IdentityMark{At: id.at, RemoteKey: id.remoteKey, OrgKey: id.orgKey})
-			}
 			return p
 		}
 		// A request without an identity either uses the preceding observed row's
@@ -238,6 +249,7 @@ func identifySessions(home string, originals []Session, identities map[string]*s
 			p.prompts = append(p.prompts, prompt)
 		}
 		for _, p := range parts {
+			p.IdentityMarks = append(p.IdentityMarks, a.marks...)
 			result = append(result, *p.Session)
 		}
 		if len(parts) == 0 && orig.Unknown != "" {
@@ -338,6 +350,16 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			acct.Unverified++
 		}
 		for _, row := range file.rows {
+			if row.identityOnly && row.remote != "" {
+				a := sessionAttr(session(row.id))
+				mark := IdentityMark{At: row.at, RemoteKey: row.remote, OrgKey: row.org}
+				if len(a.marks) == 0 || a.marks[len(a.marks)-1].RemoteKey != mark.RemoteKey || a.marks[len(a.marks)-1].OrgKey != mark.OrgKey || !a.marks[len(a.marks)-1].At.Equal(mark.At) {
+					a.marks = append(a.marks, mark)
+				}
+				if filepath.Base(filepath.Dir(fl.path)) != "subagents" {
+					a.filePath = filepath.Clean(fl.path)
+				}
+			}
 			if row.unknown != "" {
 				s := session(row.id)
 				if s.Unknown == "" {
@@ -352,13 +374,16 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				s := session(row.id)
 				s.prompts = append(s.prompts, prompt{at: row.at, class: row.class})
 				a := sessionAttr(s)
+				if row.remote != "" {
+					mark := IdentityMark{At: row.at, RemoteKey: row.remote, OrgKey: row.org}
+					if len(a.marks) == 0 || a.marks[len(a.marks)-1].RemoteKey != mark.RemoteKey || a.marks[len(a.marks)-1].OrgKey != mark.OrgKey || !a.marks[len(a.marks)-1].At.Equal(mark.At) {
+						a.marks = append(a.marks, mark)
+					}
+				}
 				a.prompts = append(a.prompts, row.identity)
-				a.filePath = fl.path
-				continue
-			}
-			if row.identityOnly {
-				a := sessionAttr(session(row.id))
-				a.filePath = fl.path
+				if filepath.Base(filepath.Dir(fl.path)) != "subagents" {
+					a.filePath = filepath.Clean(fl.path)
+				}
 				continue
 			}
 			if row.reached != nil && (reached == nil || row.at.After(reached.AsOf)) {
@@ -373,7 +398,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 					s := sessions[existing.session]
 					if !row.spend.at.Before(s.events[existing.index].at) {
 						s.events[existing.index] = row.spend
-						sessionAttr(s).events[existing.index] = row.identity
+						if row.identity.remoteKey != "" {
+							sessionAttr(s).events[existing.index] = row.identity
+						}
 					}
 					continue
 				}
@@ -385,7 +412,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				s.events = append(s.events, row.spend)
 				a := sessionAttr(s)
 				a.events = append(a.events, row.identity)
-				a.filePath = fl.path
+				if filepath.Base(filepath.Dir(fl.path)) != "subagents" {
+					a.filePath = filepath.Clean(fl.path)
+				}
 				continue
 			}
 			ids := seen[row.id]
@@ -405,7 +434,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			s.events = append(s.events, row.spend)
 			a := sessionAttr(s)
 			a.events = append(a.events, row.identity)
-			a.filePath = fl.path
+			if filepath.Base(filepath.Dir(fl.path)) != "subagents" {
+				a.filePath = filepath.Clean(fl.path)
+			}
 		}
 	}
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), attrs)
@@ -481,7 +512,20 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 }
 
 func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
-	if bytes.Contains(raw, claudeUserKey) {
+	if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
+		var identity *claudeFact
+		if bytes.Contains(raw, []byte(`"accountUuid"`)) && bytes.Contains(raw, []byte(`"organizationUuid"`)) {
+			var id struct {
+				Account string `json:"accountUuid"`
+				Org     string `json:"organizationUuid"`
+			}
+			if json.Unmarshal(raw, &id) == nil && id.Account != "" && id.Org != "" {
+				identity = &claudeFact{remote: RemoteKey("claude", id.Account+"\x00"+id.Org), org: RemoteKey("claude", id.Org)}
+			}
+		}
+		return parseClaudePrompt(raw, since, identity)
+	}
+	if bytes.Contains(raw, claudeUserKey) && bytes.Contains(raw, []byte(`"accountUuid"`)) && bytes.Contains(raw, []byte(`"organizationUuid"`)) {
 		var id struct {
 			Type      string    `json:"type"`
 			Timestamp time.Time `json:"timestamp"`
@@ -489,13 +533,11 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 			Account   string    `json:"accountUuid"`
 			Org       string    `json:"organizationUuid"`
 		}
-		if json.Unmarshal(raw, &id) == nil && id.Type == "user" && !id.Timestamp.IsZero() && id.SessionID != "" && id.Account != "" && id.Org != "" {
+		if json.Unmarshal(raw, &id) == nil && id.Type == "user" && id.Account != "" && id.Org != "" && id.SessionID != "" {
 			return claudeFact{id: id.SessionID, at: id.Timestamp, remote: RemoteKey("claude", id.Account+"\x00"+id.Org), org: RemoteKey("claude", id.Org), identityOnly: true}, true
 		}
 	}
-	if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
-		return parseClaudePrompt(raw, since)
-	}
+
 	if !bytes.Contains(raw, claudeAssistantKey) {
 		return claudeFact{}, false
 	}
