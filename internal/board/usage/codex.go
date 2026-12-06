@@ -14,6 +14,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage"
 )
 
+// CodexNoRateLimitReport is the diagnostic for a rollout with no rate limit report.
+const CodexNoRateLimitReport = "limit unknown (no rate limit report read)"
+
 // codexMeta is the rollout's session_meta: the thread id, its working
 // directory, and the parent thread of a spawned subagent.
 type codexMeta struct {
@@ -276,7 +279,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	case facts.reportSeen:
 		reason = "windows not reported by this plan"
 	default:
-		reason = "limit unknown (no rate limit report read)"
+		reason = CodexNoRateLimitReport
 	}
 	acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Name: "windows", Source: "rollout", Reason: reason})
 }

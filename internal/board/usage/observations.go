@@ -28,5 +28,5 @@ func newestLimitObservations(history []LimitObservation) []LimitObservation {
 
 func claudeLimitDiagnostic(remote string) LimitObservation {
 	return LimitObservation{Provider: "anthropic", RemoteKey: remote,
-		Limit: Limit{Kind: "unknown", Source: "none", Reason: claudeRelayOff}}
+		Limit: Limit{Kind: "unknown", Source: "none", Reason: ClaudeRelayOff}}
 }

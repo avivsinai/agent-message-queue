@@ -102,7 +102,8 @@ func TestPlanLimitsRetainsInactiveAccountUntilReset(t *testing.T) {
 	}
 }
 
-func TestPlanLimitsAmbiguousOrganizationDoesNotActivateBothLogins(t *testing.T) {
+// ksb5: organization-only auth classified both logins.
+func TestSharedOrganizationDoesNotIdentifyEitherLogin(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	home := "/claude"
 	mark := func(remote string, at time.Time) []usage.IdentityMark {
@@ -113,9 +114,12 @@ func TestPlanLimitsAmbiguousOrganizationDoesNotActivateBothLogins(t *testing.T) 
 		{Provider: "anthropic", AccountKey: "anthropic:current", RemoteKey: "current", OrgKey: "shared-org", FilePath: "/claude/current.jsonl", IdentityMarks: mark("current", now.Add(-time.Minute))},
 	}}}}
 	auth := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: home, Org: "shared-org"},
-		Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription}}
+		Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription, Plan: facts.Some("team")}}
 	got := WithPlanLimits(rep, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
 	for _, a := range got.Accounts {
+		if a.Kind != usage.KindUnknown || a.Plan != "" {
+			t.Errorf("shared organization assigned %s/%s to %s", a.Kind, a.Plan, a.Key)
+		}
 		if a.RemoteKey == "old" && a.Active || a.RemoteKey == "current" && !a.Active {
 			t.Fatalf("organization-only auth activated multiple logins: %+v", a)
 		}
