@@ -144,15 +144,20 @@ func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func
 	}
 	r := b.scanner(f)
 	start := b.bytes
-	var lastLine int64
+	lastLine, completeOffset := int64(0), off
 	for {
 		if b.spent() {
-			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline)}
+			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline), offset: completeOffset, lastLine: lastLine}
 		}
 		before := b.bytes
 		line, err := readLine(r, b)
 		if errors.Is(err, errLineTooLong) {
 			*skipped++
+		}
+		// Only a newline-terminated line can anchor the next pass.
+		if line != nil && err == nil {
+			lastLine = before - b.bytes
+			completeOffset = off + start - b.bytes
 		}
 		if line != nil && hasAny(line, keys) && !fn(line) {
 			return scanEnd{done: true}
@@ -161,11 +166,10 @@ func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func
 		case errors.Is(err, io.EOF):
 			return scanEnd{done: true, offset: off + start - before, lastLine: lastLine, unterminated: before != b.bytes}
 		case errors.Is(err, errBudget):
-			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline)}
+			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline), offset: completeOffset, lastLine: lastLine}
 		case err != nil && !errors.Is(err, errLineTooLong):
 			return scanEnd{}
 		}
-		lastLine = before - b.bytes
 	}
 }
 

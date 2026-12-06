@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.221.0](https://github.com/avivsinai/agent-message-queue/compare/v0.220.0...v0.221.0) (2026-12-06)
+
+
+### Features
+
+* **board:** redesign the board page and add a favicon ([#1913](https://github.com/avivsinai/agent-message-queue/issues/1913)) ([bcf4ab1](https://github.com/avivsinai/agent-message-queue/commit/bcf4ab1a575ce10988c5e5d02842710ff881ac44))
+* **board:** relay live status-line facts ([#1912](https://github.com/avivsinai/agent-message-queue/issues/1912)) ([9c58c19](https://github.com/avivsinai/agent-message-queue/commit/9c58c1914991d4e9be91e523fb2d8ada94eecd5e))
+
+
+### Bug Fixes
+
+* **board:** count a copied Claude session once ([#1910](https://github.com/avivsinai/agent-message-queue/issues/1910)) ([d0f821e](https://github.com/avivsinai/agent-message-queue/commit/d0f821e7f2215ef7e23e3187c4ad44d9a87562b7))
+* **board:** count each Codex request once ([#1911](https://github.com/avivsinai/agent-message-queue/issues/1911)) ([3b73c80](https://github.com/avivsinai/agent-message-queue/commit/3b73c8059b67fc34c497429f359885f18e36e22a))
+* **board:** keep usage sums exact in the model ([#1914](https://github.com/avivsinai/agent-message-queue/issues/1914)) ([a3495be](https://github.com/avivsinai/agent-message-queue/commit/a3495beaf881e4272569219fe7bde3cde781ff2f))
+
 ## [0.220.0](https://github.com/avivsinai/agent-message-queue/compare/v0.219.0...v0.220.0) (2026-12-06)
 
 
