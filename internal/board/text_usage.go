@@ -229,18 +229,10 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 	if len(u.SeatTurns) == 0 {
 		return
 	}
-	turns, cost, priced := 0, 0.0, false
-	open, mixed := false, false
-	byKind := map[usage.AccountKind]float64{}
+	turns := 0
+	open := false
 	for _, st := range u.SeatTurns {
 		turns += st.DoorbellTurns
-		if kind, ok := turnMoney(u, st); ok && st.DoorbellCost != nil {
-			cost += *st.DoorbellCost
-			byKind[kind] += *st.DoorbellCost
-			priced = true
-		} else if st.DoorbellCost != nil {
-			mixed = true
-		}
 		open = open || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.Unmeasured > 0
 	}
 	if turns == 0 {
@@ -252,22 +244,19 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 			fleet = *w.CostUSD
 		}
 	}
-	line := fmt.Sprintf("alert turns, %s: %d turns %s", window, turns, dollars(cost))
+	line := fmt.Sprintf("alert turns, %s: %d turns", window, turns)
 	if splitsUsageKinds(u) {
-		var figures []string
-		for _, kind := range []usage.AccountKind{usage.KindSubscription, usage.KindMetered, usage.KindUnknown} {
-			if v, ok := byKind[kind]; ok {
-				figures = append(figures, kindPhrase(kind)+" "+dollars(v))
-			}
+		figures, partial, withheld := turnFigures(u, false, "")
+		if text := turnFiguresText(figures, partial, withheld); text != "" {
+			line += "; " + text
 		}
-		if mixed {
-			figures = append(figures, "mixed-kind cost withheld")
-		}
-		line = fmt.Sprintf("alert turns, %s: %d turns", window, turns)
-		if len(figures) != 0 {
-			line += "; " + strings.Join(figures, "; ")
-		}
-	} else if open && priced {
+		b.WriteString("  " + clean(line) + "\n")
+		return
+	}
+	figures, _, _ := turnFigures(u, false, usage.KindUnknown)
+	cost, priced := figures[usage.KindUnknown], len(figures) > 0
+	line += " " + dollars(cost)
+	if open && priced {
 		line = strings.Replace(line, dollars(cost), "at least "+dollars(cost), 1)
 	} else if !priced {
 		line += " or more"

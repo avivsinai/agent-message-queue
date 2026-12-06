@@ -20,45 +20,39 @@ func kindPhrase(kind usage.AccountKind) string {
 		return "unknown kind"
 	}
 }
-func trailingModels(u *UsageView) []ModelUsage {
-	if splitsUsageKinds(u) {
-		// These retain trailing 7d windows, unlike AccountUsage.Models,
-		// whose reset alignment makes them unsuitable for this table.
-		if len(u.FleetModelsByKind) > 0 {
-			return u.FleetModelsByKind
+func modelKind(mu ModelUsage, accounts []AccountUsage) usage.AccountKind {
+	kind := usage.KindUnknown
+	for _, a := range accounts {
+		for _, m := range a.Models {
+			if m.Harness == mu.Harness && m.Model == mu.Model && kind != usage.KindUnknown && kind != a.Kind {
+				return usage.KindUnknown
+			}
+			kind = a.Kind
 		}
 	}
-	return u.FleetModels
+	return kind
 }
 
-func setKindShares(rows []pageCostRow, windows []ModelUsage, kinds []usage.AccountKind, w int) {
+func modelIsInternal(mu ModelUsage, accounts []AccountUsage) bool {
+	return modelKind(mu, accounts) == usage.KindInternal
+}
+
+func trailingModels(u *UsageView) []ModelUsage { return u.FleetModels }
+
+func setKindShares(rows []pageCostRow, usageRows []Usage, kinds []usage.AccountKind) {
 	totals := map[usage.AccountKind]float64{}
 	for i := range rows {
-		if i >= len(windows) || w >= len(windows[i].Usage) {
+		if i >= len(usageRows) || kinds[i] == usage.KindInternal || usageRows[i].CostUSD == nil {
 			continue
 		}
-		cost := windows[i].Usage[w].CostUSD
-		if kinds[i] != usage.KindInternal && cost != nil {
-			totals[kinds[i]] += *cost
-		}
+		totals[kinds[i]] += *usageRows[i].CostUSD
 	}
 	for i := range rows {
-		if i >= len(windows) || w >= len(windows[i].Usage) {
+		if i >= len(usageRows) || kinds[i] == usage.KindInternal || usageRows[i].CostUSD == nil || totals[kinds[i]] == 0 {
 			continue
 		}
-		cost := windows[i].Usage[w].CostUSD
-		if totals[kinds[i]] > 0 && cost != nil && kinds[i] != usage.KindInternal {
-			rows[i].Share = shareWords(*cost / totals[kinds[i]] * 100)
-		}
+		rows[i].Share = shareWords(*usageRows[i].CostUSD / totals[kinds[i]] * 100)
 	}
-}
-
-func setKindModelShares(rows []pageCostRow, models []ModelUsage, w int) {
-	kinds := make([]usage.AccountKind, len(models))
-	for i, m := range models {
-		kinds[i] = m.Kind
-	}
-	setKindShares(rows, models, kinds, w)
 }
 
 func seatKinds(u *UsageView, st SeatTurns) []usage.AccountKind {
@@ -85,7 +79,16 @@ func turnMoney(u *UsageView, st SeatTurns) (usage.AccountKind, bool) {
 	if len(kinds) != 1 || kinds[0] == usage.KindInternal {
 		return "", false
 	}
-	return kinds[0], true
+	accountKinds := 0
+	for _, a := range u.Accounts {
+		for _, wk := range a.Workers {
+			if wk.Session == st.Session && wk.Handle == st.Handle {
+				accountKinds++
+				break
+			}
+		}
+	}
+	return kinds[0], accountKinds == 1
 }
 
 func workerTokens(st SeatTurns, accounts []AccountUsage) string {
@@ -173,16 +176,16 @@ func writeTypedBreakdown(b *strings.Builder, u *UsageView) {
 	}
 	models := trailingModels(u)
 	if len(models) > 0 {
-		fmt.Fprintf(b, "  by trailing model (%s):\n", windowName(models[0].Usage[0].Window))
+		fmt.Fprintf(b, "  by trailing model (%s):\n", windowName(window))
 		for _, m := range models {
 			w, ok := windowOf(m.Usage, window)
 			if !ok {
 				continue
 			}
-			if m.Kind == usage.KindInternal {
-				fmt.Fprintf(b, "    %s (%s, %s): %s\n", modelName(m.Model), harnessLabel(m.Harness), kindPhrase(m.Kind), tokenFigure([]Usage{w}))
+			if modelIsInternal(m, u.Accounts) {
+				fmt.Fprintf(b, "    %s (%s, %s): %s\n", modelName(m.Model), harnessLabel(m.Harness), kindPhrase(modelKind(m, u.Accounts)), tokenFigure([]Usage{w}))
 			} else {
-				fmt.Fprintf(b, "    %s (%s, %s): %s%s\n", modelName(m.Model), harnessLabel(m.Harness), kindPhrase(m.Kind), costFigure(w), costOrMore(w))
+				fmt.Fprintf(b, "    %s (%s, %s): %s%s\n", modelName(m.Model), harnessLabel(m.Harness), kindPhrase(modelKind(m, u.Accounts)), costFigure(w), costOrMore(w))
 			}
 		}
 		if splitsUsageKinds(u) {

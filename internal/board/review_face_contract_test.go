@@ -17,7 +17,7 @@ func TestTypedKindFaceKeepsIdentityTurnsAndTokenRows(t *testing.T) {
 	view := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: us}, {Kind: usage.KindInternal, Usage: us}}, Accounts: []AccountUsage{
 		{Key: "internal@/demo/pi", Provider: "internal", Harness: usage.Pi, Kind: usage.KindInternal, Workers: []WorkerUsage{{Handle: "worker", Session: "demo", Usage: us}}, Other: us, OtherSessions: 1, Models: []ModelUsage{{Model: "shared-model", Harness: usage.Pi, Usage: us}}},
 		{Key: "openai@/demo/home", Provider: "openai", Harness: usage.Codex, Kind: usage.KindSubscription, Label: "Current Team", Active: true, ActiveHomes: []string{"/demo/home"}},
-	}, FleetModelsByKind: []ModelUsage{{Model: "shared-model", Harness: usage.Pi, Kind: usage.KindInternal, Usage: us}}, SeatTurns: []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 2, DoorbellCost: &price, OwnerUnpriced: 9}}}
+	}, FleetModels: []ModelUsage{{Model: "shared-model", Harness: usage.Pi, Usage: us}}, SeatTurns: []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 2, DoorbellCost: &price, OwnerUnpriced: 9}}}
 	var b strings.Builder
 	writeUsage(&b, Model{Usage: view, GeneratedAt: now})
 	text := b.String()

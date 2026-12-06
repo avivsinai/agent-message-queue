@@ -138,9 +138,11 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		}
 		row := pageCostRow{Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out)}
 		if splitsUsageKinds(u) {
-			row.Harness += " · " + kindPhrase(mu.Kind)
+			row.Harness += " · " + kindPhrase(modelKind(mu, accounts))
 		}
-		if mu.Kind == usage.KindInternal && splitsUsageKinds(u) {
+		if splitsUsageKinds(u) && len(u.FleetByKind) > 1 {
+			row.Cost = "no kind-safe total"
+		} else if modelIsInternal(mu, accounts) && splitsUsageKinds(u) {
 			row.Cost = tokenFigure(mu.Usage)
 		} else {
 			row.Cost = clean(costFigure(w))
@@ -149,8 +151,12 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		models = append(models, w)
 		p.Models = append(p.Models, row)
 	}
-	if splitsUsageKinds(u) && len(u.FleetModelsByKind) > 0 {
-		setKindModelShares(p.Models, modelUsage, len(u.Fleet)-1)
+	if splitsUsageKinds(u) && len(u.FleetByKind) > 1 {
+		// With a mixed-kind publication no per-kind trailing total exists;
+		// withhold all model money rather than a made-up global share.
+		for i := range p.Models {
+			p.Models[i].Cost = "no kind-safe total"
+		}
 	} else {
 		setShares(p.Models, models)
 	}
@@ -239,6 +245,9 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			row.OrMore = false
 			row.OrMore5h = false
 		}
+		if splitsUsageKinds(u) {
+			row.Meta += " · " + kindPhrase(a.Kind) + " · " + a.Key
+		}
 		if a.Unattributed {
 			row.Name = a.Provider + " unattributed sessions"
 		}
@@ -264,7 +273,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		seatModels[i].Usage = []Usage{seatUsage[i]}
 	}
 	if splitsUsageKinds(u) {
-		setKindShares(p.Seats, seatModels, rowKinds, 0)
+		setKindShares(p.Seats, seatUsage, rowKinds)
 	} else {
 		setShares(p.Seats, seatUsage)
 	}
@@ -525,52 +534,40 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			if kinds := seatKinds(u, st); len(kinds) == 1 && kinds[0] == usage.KindInternal {
 				row.Cost = workerTokens(st, u.Accounts)
 			}
-			if st.OwnerCost != nil || st.OwnerUnpriced > 0 {
-				row.Owner += " · no kind-safe cost"
+		} else {
+			if kind == usage.KindSubscription && row.Cost != "none" {
+				row.Cost = "estimate · " + row.Cost
 			}
-		} else if kind == usage.KindSubscription && row.Cost != "none" {
-			row.Cost = "estimate · " + row.Cost
+			if st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.Unmeasured > 0 {
+				if row.Cost != "none" {
+					row.Cost += " (lower bound)"
+				}
+			}
+			if st.OwnerCost != nil {
+				row.Owner += " · " + dollars(*st.OwnerCost)
+				if kind == usage.KindSubscription {
+					row.Owner += " (estimate)"
+				}
+				if st.OwnerUnpriced > 0 || st.Unmeasured > 0 {
+					row.Owner += " (lower bound)"
+				}
+			}
 		}
 		p.Turns = append(p.Turns, row)
 	}
 	// The totals row: the sum over the seat rows, marked "or more" when
 	// any seat's figure is a lower bound.
 	if len(p.Turns) > 0 {
-		turns, cost, owner := 0, 0.0, 0
-		priced, anyOpen, unpricedKinds := false, false, false
+		turns, owner := 0, 0
 		for _, st := range u.SeatTurns {
 			turns += st.DoorbellTurns
 			owner += st.OwnerTurns
-			if _, money := turnMoney(u, st); !money {
-				if st.DoorbellCost != nil {
-					unpricedKinds = true
-				}
-				continue
-			}
-			if st.DoorbellCost != nil {
-				cost += *st.DoorbellCost
-				priced = true
-			} else if st.DoorbellTurns > 0 {
-				anyOpen = true
-			}
-			if st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || unpricedKinds {
-				anyOpen = true
-			}
 		}
+		figures, partial, withheld := turnFigures(u, false, "")
 		if turns > 0 {
-			tot := &pageTurnTotal{
-				Turns:  strconv.Itoa(turns),
-				Owner:  strconv.Itoa(owner),
-				OrMore: anyOpen,
-			}
-			if priced {
-				tot.Cost = dollars(cost)
-				if unpricedKinds {
-					tot.Cost += " (+ mixed-kind cost withheld)"
-				}
-			} else if unpricedKinds {
-				tot.Cost = "— (mixed-kind cost withheld)"
-			} else {
+			tot := &pageTurnTotal{Turns: strconv.Itoa(turns), Owner: strconv.Itoa(owner), OrMore: partial || withheld,
+				Cost: turnFiguresText(figures, partial, withheld)}
+			if tot.Cost == "" {
 				tot.Cost = "none"
 			}
 			p.TurnsTotal = tot

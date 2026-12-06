@@ -26,12 +26,12 @@ func accountNearCap(m Model, now time.Time) []Problem {
 	}
 	var out []Problem
 	for _, a := range m.Usage.Accounts {
-		if !activeAccount(a) && (a.Unattributed || a.Unlisted || a.Kind == usage.KindUnknown && a.RemoteKey != "") {
+		if !activeAccount(a) && (a.Kind != "" && a.Kind != usage.KindUnknown || a.Unattributed || a.Unlisted || a.Kind == "" && a.RemoteKey != "") {
 			continue
 		}
 		limits := a.Limits
 		if !activeAccount(a) {
-			// Retained identities never promote an old rolling plan window
+			// Legacy cap facts are independent.
 			limits = make([]usage.Limit, 0, len(a.Limits))
 			for _, l := range a.Limits {
 				if l.Kind != "window" {

@@ -21,10 +21,9 @@ func TestKindSeatsNeverShareMixedMoney(t *testing.T) {
 		money float64
 	}{{usage.KindSubscription, "openai:sub", 80}, {usage.KindMetered, "openai:meter", 20}} {
 		us := []Usage{{Window: usage.Window7d, Label: "last 7 d", Fresh: 30, CostUSD: &f.money}}
-		model := ModelUsage{Model: "m", Harness: usage.Codex, Kind: f.kind, Usage: us}
 		v.FleetByKind = append(v.FleetByKind, FleetKind{Kind: f.kind, Usage: us})
 		v.Accounts = append(v.Accounts, AccountUsage{Key: f.key, Provider: "openai", Harness: usage.Codex, Kind: f.kind, Active: true, Workers: []WorkerUsage{{Session: "demo", Handle: "worker", Usage: us}}})
-		v.FleetModelsByKind = append(v.FleetModelsByKind, model)
+		v.FleetModels = append(v.FleetModels, ModelUsage{Model: "m", Harness: usage.Codex, Usage: us})
 		v.Fleet = sumUsage(v.Fleet, us)
 		v.SeatTurns = []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 1, DoorbellCost: &f.money, DoorbellMedian: &f.money, OwnerCost: &f.money}}
 	}
@@ -53,7 +52,7 @@ func TestKindSeatsNeverShareMixedMoney(t *testing.T) {
 			t.Errorf("text lacks %q:\n%s", want, text.String())
 		}
 	}
-	if len(p.Models) != 2 || p.Models[0].Share != "all" || p.Models[1].Share != "all" || p.Models[0].Harness == p.Models[1].Harness {
+	if len(p.Models) != 2 || p.Models[0].Share != "" || p.Models[1].Share != "" || p.Models[0].Cost != "no kind-safe total" || p.Models[0].Fresh != "30" {
 		t.Errorf("model facts crossed kinds: %+v", p.Models)
 	}
 	if !strings.Contains(text.String(), "by trailing model") || !strings.Contains(text.String(), "subscription estimate") {
@@ -106,8 +105,8 @@ func TestQuotaHeadlineAndInactiveAllowance(t *testing.T) {
 	}
 	capAccount.Active = false
 	problems := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now)
-	if len(problems) != 1 || !strings.Contains(problems[0].Text, "95 of 100") {
-		t.Errorf("inactive declared cap report = %+v", problems)
+	if len(problems) != 0 {
+		t.Errorf("inactive cap must not alert = %+v", problems)
 	}
 	capAccount.Limits[0].Used = "50"
 	if got := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now); len(got) != 0 {
@@ -120,7 +119,7 @@ func TestInternalTurnsRemainTokensAndRelayFallbackIsOnce(t *testing.T) {
 	five, seven := 101., 202.
 	us := []Usage{{Window: usage.Window5h, Label: "last 5 h", Fresh: 11, CacheRead: 5, Out: 9, Unpriced: 25, CostUSD: &five}, {Window: usage.Window7d, Label: "last 7 d", Fresh: 20, CacheRead: 10, Out: 8, Unpriced: 38, CostUSD: &seven}}
 	a := AccountUsage{Key: "private@/demo", Kind: usage.KindInternal, Provider: "private", Harness: usage.Pi, Active: true, Workers: []WorkerUsage{{Session: "demo", Handle: "worker", Usage: us}}, Other: us, OtherSessions: 1, Models: []ModelUsage{{Model: "private", Harness: usage.Pi, Usage: us}}}
-	v := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindInternal, Usage: us}}, FleetModelsByKind: []ModelUsage{{Model: "private", Harness: usage.Pi, Kind: usage.KindInternal, Usage: us}}, Accounts: []AccountUsage{a}, SeatTurns: []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 1, DoorbellCost: &five, OwnerCost: &seven}}}
+	v := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindInternal, Usage: us}}, FleetModels: []ModelUsage{{Model: "private", Harness: usage.Pi, Usage: us}}, Accounts: []AccountUsage{a}, SeatTurns: []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 1, DoorbellCost: &five, OwnerCost: &seven}}}
 	p := buildCostPage(v, now)
 	contents := []string{p.Headline, fmt.Sprint(p.Notes), fmt.Sprint(p.Seats), fmt.Sprint(p.Models), fmt.Sprint(p.Turns), fmt.Sprint(p.Limits)}
 	for _, content := range contents {
@@ -154,50 +153,15 @@ func TestInternalTurnsRemainTokensAndRelayFallbackIsOnce(t *testing.T) {
 	}
 }
 
-func TestTypedProjectionRetainsTrailingKindModels(t *testing.T) {
+func TestTypedPublicationRetainsTrailingModels(t *testing.T) {
 	m, now := liveBoardUsage(t)
 	m.Usage.Accounts[0].Kind = usage.KindSubscription
 	m.Usage.FleetByKind = []FleetKind{{Kind: usage.KindSubscription, Usage: m.Usage.Fleet}}
-	// The production projection is rebuilt by a second typed case below;
-	// the stored typed view must render FleetModels, never aligned 7d=10.
 	if got, _ := windowOf(m.Usage.FleetModels[0].Usage, usage.Window7d); got.Out != 1010 {
 		t.Fatalf("published trailing model = %d output", got.Out)
 	}
 	page := buildCostPage(m.Usage, now)
 	if len(page.Models) != 1 || page.Models[0].Output != "1.0K" {
 		t.Fatalf("rendered trailing model = %+v", page.Models)
-	}
-	_, report := twoModelUsageReport(t)
-	for i := range report.Accounts {
-		report.Accounts[i].Kind = usage.KindSubscription
-		if i%2 == 1 {
-			report.Accounts[i].Kind = usage.KindMetered
-		}
-	}
-	projection := WithUsage(Model{GeneratedAt: now}, report, nil).Usage
-	byKind := map[usage.AccountKind]map[string]ModelUsage{}
-	for _, model := range projection.FleetModelsByKind {
-		if byKind[model.Kind] == nil {
-			byKind[model.Kind] = map[string]ModelUsage{}
-		}
-		byKind[model.Kind][model.Model] = model
-	}
-	for _, model := range projection.FleetModels {
-		for kind, models := range byKind {
-			got, ok := models[model.Model]
-			if !ok {
-				t.Errorf("kind %q lacks trailing model %q", kind, model.Model)
-				continue
-			}
-			w, ww := got.Usage[1], model.Usage[1]
-			if w.CostUSD != nil && ww.CostUSD != nil && *w.CostUSD == *ww.CostUSD {
-				v := *w.CostUSD
-				w.CostUSD = &v
-				ww.CostUSD = &v
-			}
-			if w != ww {
-				t.Errorf("kind %q trailing model %q differs from published window: %+v != %+v", kind, model.Model, w, ww)
-			}
-		}
 	}
 }
