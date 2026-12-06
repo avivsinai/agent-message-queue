@@ -18,12 +18,13 @@ import (
 const (
 	// The cross-slice provider value remains a literal here until the shared
 	// constant lands; this slice does not own that declaration.
-	claudeProvider        = "claude"
-	statuslineSource      = "claude-statusline"
-	statuslineContract    = "claude-code/statusline/v1"
-	statuslineFactFile    = "claude-statusline-v1.json"
-	maxClaudeStatuslineIn = 1 << 20
-	statuslineStaleAfter  = 15 * time.Minute
+	claudeProvider         = "claude"
+	statuslineSource       = "claude-statusline"
+	statuslineContract     = "claude-code/statusline/v1"
+	statuslineFactFile     = "claude-statusline-v1.json"
+	maxClaudeStatuslineIn  = 1 << 20
+	statuslineStaleAfter   = 15 * time.Minute
+	statuslineRefreshAfter = 5 * time.Minute
 )
 
 type statuslineFileV1 struct {
@@ -95,7 +96,7 @@ func recordClaudeStatuslineAt(data []byte, now time.Time, root string) error {
 }
 
 func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Time, root string) error {
-	e, ok := statuslineReading(in, now)
+	e, ok := statuslineReading(in, home, now)
 	if !ok {
 		return nil
 	}
@@ -104,9 +105,9 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	if readErr != nil {
 		return readErr
 	}
-	if old, exists := previous.Homes[home]; exists && entriesEqualValues(old, e) {
-		// The timestamp records when this value arrived, not the last time
-		// an identical status-line refresh happened.
+	if old, exists := previous.Homes[home]; exists && entriesEqualValues(old, e) && now.Sub(old.ObservedAt) < statuslineRefreshAfter {
+		// Equal values need no write inside the refresh interval. A later
+		// equal reading confirms liveness and receives a fresh timestamp.
 		e.ObservedAt = old.ObservedAt
 	}
 	if found && previous.Equal(home, e) {
@@ -116,7 +117,6 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	if old.Homes == nil {
 		old.Homes = make(map[string]statuslineEntry)
 	}
-	delete(old.Homes, home)
 	if !statuslineEntryEmpty(e) {
 		old.Homes[home] = e
 	}
@@ -129,17 +129,17 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	return err
 }
 
-func statuslineReading(in statuslineInput, now time.Time) (statuslineEntry, bool) {
+func statuslineReading(in statuslineInput, home string, now time.Time) (statuslineEntry, bool) {
 	observed := now.UTC().Truncate(time.Second)
 	// Fractional-second input epochs are before this instant, while
 	// truncated integer reset times still survive until that second passes.
 	reference := observed.Add(-time.Nanosecond)
 	var reading statuslineEntry
-	reading.TranscriptPath = in.TranscriptPath
+	reading.TranscriptPath = canonicalTranscriptPath(in.TranscriptPath, home)
 	reading.FiveHour = currentStatuslineWindow(in.RateLimits.FiveHour, reference)
 	reading.SevenDay = currentStatuslineWindow(in.RateLimits.SevenDay, reference)
 	if reading.FiveHour == nil && reading.SevenDay == nil {
-		return statuslineEntry{}, true
+		return statuslineEntry{}, false
 	}
 	reading.ObservedAt = observed
 	return reading, true
@@ -202,6 +202,12 @@ func claudeHomeFromTranscript(path string) (string, bool) {
 	return canonical, err == nil
 }
 
+func canonicalTranscriptPath(path, home string) string {
+	dir, file := filepath.Split(filepath.Clean(path))
+	_, slug := filepath.Split(filepath.Clean(dir))
+	return filepath.Join(home, "projects", slug, file)
+}
+
 func (f statuslineFileV1) Equal(home string, wanted statuslineEntry) bool {
 	got, ok := f.Homes[home]
 	return ok && entriesEqual(got, wanted)
@@ -239,7 +245,9 @@ func readStatuslineFile(path string) (statuslineFileV1, bool, error) {
 	}
 	var f statuslineFileV1
 	if json.Unmarshal(data, &f) != nil || f.Schema != 1 {
-		return statuslineFileV1{}, false, errors.New("invalid Claude status-line cache")
+		// Recovery through the next valid atomic write is safe only for
+		// untrusted contents, not an unsafe file type or unreadable file.
+		return statuslineFileV1{}, true, nil
 	}
 	return f, true, nil
 }

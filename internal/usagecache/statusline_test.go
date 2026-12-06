@@ -29,9 +29,10 @@ func TestClaudeStatuslineFactsHotReloadAndExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed := time.Now().UTC().Truncate(time.Second)
+	transcriptPath := filepath.Join(claudeHome, "projects", "work", "one.jsonl")
 	reset5h := observed.Add(time.Hour).Unix()
 	resetWeekly := observed.Add(24 * time.Hour).Unix()
-	input := []byte(fmt.Sprintf(`{"transcript_path":%q,"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":%d},"seven_day":{"used_percentage":50,"resets_at":%d},"spend_limit":{"used_percentage":25,"used_usd":"125.00","limit_usd":"500.00","period":"monthly","resets_at":%d}}}`, filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")), reset5h, resetWeekly, resetWeekly))
+	input := []byte(fmt.Sprintf(`{"transcript_path":%q,"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":%d},"seven_day":{"used_percentage":50,"resets_at":%d},"spend_limit":{"used_percentage":25,"used_usd":"125.00","limit_usd":"500.00","period":"monthly","resets_at":%d}}}`, transcriptPath, reset5h, resetWeekly, resetWeekly))
 	if err := recordClaudeStatuslineAt(input, observed, filepath.Dir(dir)); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestClaudeStatuslineFactsHotReloadAndExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !before.ModTime().Equal(after.ModTime()) {
-		t.Fatal("same value rewrote the cache")
+		t.Fatal("same value rewrote the cache during the refresh interval")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -86,7 +87,7 @@ func TestClaudeStatuslineFactsHotReloadAndExpire(t *testing.T) {
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if entry := stored.Homes[claudeHome]; entry.TranscriptPath != filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")) {
+	if entry := stored.Homes[claudeHome]; entry.TranscriptPath != transcriptPath {
 		t.Fatalf("stored transcript_path = %q", entry.TranscriptPath)
 	}
 	got2, err := store.LoadFacts()
@@ -122,23 +123,111 @@ func TestClaudeStatuslineWithoutResetAgesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed := time.Unix(2000000000, 0).UTC()
-	input := []byte(`{"transcript_path":"` + filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")) + `","rate_limits":{"five_hour":{"used_percentage":12.5},"spend_limit":{"used_percentage":25,"used_usd":"125.00"}}}`)
+	input := []byte(`{"transcript_path":"` + filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")) + `","rate_limits":{"five_hour":{"used_percentage":12.5},"seven_day":{"used_percentage":50,"resets_at":4000000000},"spend_limit":{"used_percentage":25,"used_usd":"125.00"}}}`)
 	if err := recordClaudeStatuslineAt(input, observed, root); err != nil {
 		t.Fatal(err)
 	}
 	atBound := statuslineFactsAt(store, observed.Add(15*time.Minute))
-	if len(atBound.Windows) != 1 || len(atBound.Money) != 0 {
-		t.Fatalf("at freshness bound = %+v; want window only", atBound)
+	if len(atBound.Windows) != 2 || len(atBound.Money) != 0 {
+		t.Fatalf("at freshness bound = %+v; want window and reset-bearing window", atBound)
 	}
 	pastBound := statuslineFactsAt(store, observed.Add(15*time.Minute+time.Nanosecond))
-	if len(pastBound.Windows) != 0 || len(pastBound.Money) != 0 {
+	if len(pastBound.Windows) != 1 || len(pastBound.Money) != 0 {
 		t.Fatalf("past freshness bound = %+v; want no window", pastBound)
+	}
+	path := filepath.Join(root, "usage", statuslineFactFile)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshAt := observed.Add(5 * time.Minute)
+	if err := recordClaudeStatuslineAt(input, refreshAt, root); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("refresh-bound confirmation did not rewrite the cache")
+	}
+	confirmed := statuslineFactsAt(store, observed.Add(statuslineStaleAfter+time.Minute))
+	if len(confirmed.Windows) != 2 {
+		t.Fatalf("confirmed no-reset reading expired: %+v", confirmed.Windows)
+	}
+	if got := confirmed.Windows[0].Evidence.ObservedAt; !got.Equal(refreshAt) {
+		t.Fatalf("confirmed observation = %v; want %v", got, refreshAt)
 	}
 }
 
 // An absent or out-of-range percentage cannot become a persisted reading.
+func TestClaudeStatuslineCanonicalizesPathAndHealsCorruptCache(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".amq")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "usage")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realHome := filepath.Join(t.TempDir(), "claude")
+	if err := os.Mkdir(realHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realHome, err := filepath.EvalSymlinks(realHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkHome := filepath.Join(t.TempDir(), "claude-link")
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	inPath := func(home string) []byte {
+		return []byte(`{"transcript_path":"` + filepath.ToSlash(filepath.Join(home, "projects", "work", "one.jsonl")) + `","rate_limits":{"five_hour":{"used_percentage":12.5}}}`)
+	}
+	observed := time.Now().UTC().Truncate(time.Second)
+	path := filepath.Join(dir, statuslineFactFile)
+	for _, raw := range []string{"{", `{"schema":2,"homes":{}}`} {
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := recordClaudeStatuslineAt(inPath(linkHome), observed, root); err != nil {
+			t.Fatalf("heal corrupt cache: %v", err)
+		}
+		stored, found, err := readStatuslineFile(path)
+		if err != nil || !found {
+			t.Fatalf("healed cache: found=%v err=%v", found, err)
+		}
+		entry := stored.Homes[realHome]
+		want := filepath.Join(realHome, "projects", "work", "one.jsonl")
+		if entry.TranscriptPath != want {
+			t.Fatalf("stored transcript = %q; want %q", entry.TranscriptPath, want)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("healed cache mode: %v %v", info, err)
+		}
+	}
+	unsafeTarget := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(unsafeTarget, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(unsafeTarget, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordClaudeStatuslineAt(inPath(linkHome), observed, root); err == nil {
+		t.Fatal("symlink cache was rewritten; want refusal")
+	}
+}
+
 func TestClaudeStatuslineRejectsInvalidPercentages(t *testing.T) {
 	root := filepath.Join(t.TempDir(), ".amq")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	claudeHome := filepath.Join(t.TempDir(), "claude")
 	if err := os.Mkdir(claudeHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -147,6 +236,7 @@ func TestClaudeStatuslineRejectsInvalidPercentages(t *testing.T) {
 		`"five_hour":{"used_percentage":150}`,
 		`"five_hour":{"resets_at":2000000000}`,
 		`"seven_day":{"used_percentage":-1}`,
+		`{}`,
 	}
 	for _, limits := range tests {
 		input := []byte(`{"transcript_path":"` + filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")) + `","rate_limits":{` + limits + `}}`)
@@ -163,6 +253,45 @@ func TestClaudeStatuslineRejectsInvalidPercentages(t *testing.T) {
 		}
 		if strings.Contains(limits, "seven_day") && len(got.Windows) != 0 {
 			t.Fatalf("invalid weekly window propagated: %s -> %+v", limits, got.Windows)
+		}
+		if _, err := os.Stat(filepath.Join(root, "usage", statuslineFactFile)); !os.IsNotExist(err) {
+			t.Fatalf("invalid/no reading created cache: %s: %v", limits, err)
+		}
+	}
+	for _, limits := range []string{`"five_hour":{"used_percentage":-1}`, `{}`} {
+		root := filepath.Join(t.TempDir(), ".amq")
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(root, "usage")
+		store, err := New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid := []byte(`{"transcript_path":"` + filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")) + `","rate_limits":{"five_hour":{"used_percentage":10},"seven_day":{"used_percentage":20}}}`)
+		observed := time.Unix(1999990000, 0).UTC()
+		if err := recordClaudeStatuslineAt(valid, observed, root); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, statuslineFactFile)
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invalid := []byte(`{"transcript_path":"` + filepath.ToSlash(filepath.Join(claudeHome, "projects", "work", "one.jsonl")) + `","rate_limits":{` + limits + `}}`)
+		if err := recordClaudeStatuslineAt(invalid, observed, root); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !before.ModTime().Equal(after.ModTime()) {
+			t.Fatalf("invalid/no reading rewrote the cache: %s", limits)
+		}
+		got := statuslineFactsAt(store, observed)
+		if len(got.Windows) != 2 {
+			t.Fatalf("invalid/no reading erased current windows: %s -> %+v", limits, got.Windows)
 		}
 	}
 }
