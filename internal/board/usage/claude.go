@@ -326,6 +326,14 @@ func (a *sessionAttribution) observeClaudeRow(path string, row claudeFact) {
 }
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
+	acct.LimitObservations = []LimitObservation{}
+	type claudeRejectionObservation struct {
+		provider, remote string
+		native           bool
+		session          string
+		limit            Limit
+	}
+	var rejections []claudeRejectionObservation
 	sessions := map[string]*Session{}
 	attrs := sessionAttributions{}
 	// seen holds each counted message's index in its session's events. It keys
@@ -396,8 +404,14 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				s.prompts = append(s.prompts, prompt{at: row.at, class: row.class})
 				continue
 			}
-			if row.reached != nil && (reached == nil || row.at.After(reached.AsOf)) {
-				reached = row.reached
+			if row.reached != nil {
+				rejections = append(rejections, claudeRejectionObservation{
+					provider: row.identity.provider, remote: row.identity.remoteKey,
+					native: nativeFile, session: row.id, limit: *row.reached,
+				})
+				if reached == nil || row.at.After(reached.AsOf) {
+					reached = row.reached
+				}
 			}
 			if row.message == "" {
 				continue
@@ -446,6 +460,43 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		acct.SoleClaudeOwner = soleOwner
 	}
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), attrs)
+	ownedRejections := map[string]bool{}
+	for _, observation := range rejections {
+		identity := sessionIdentity{provider: observation.provider, remoteKey: observation.remote}
+		if !observation.native {
+			identity = sessionIdentity{}
+			marks := attrs.session(observation.session).marks
+			for i := len(marks) - 1; i >= 0; i-- {
+				mark := marks[i]
+				if !mark.At.After(observation.limit.AsOf) {
+					identity = sessionIdentity{provider: "anthropic", remoteKey: mark.RemoteKey, orgKey: mark.OrgKey}
+					break
+				}
+			}
+		}
+		if identity.provider == "" {
+			identity.provider = "anthropic"
+		}
+		acct.LimitObservations = append(acct.LimitObservations, LimitObservation{
+			Provider: identity.provider, RemoteKey: identity.remoteKey, Limit: observation.limit,
+		})
+		if identity.remoteKey != "" {
+			ownedRejections[identity.provider+"\x00"+identity.remoteKey] = true
+		}
+	}
+	diagnostics := map[string]bool{}
+	for _, session := range acct.Sessions {
+		provider := session.Provider
+		if provider == "" {
+			provider = "anthropic"
+		}
+		key := provider + "\x00" + session.RemoteKey
+		if !ownedRejections[key] && !diagnostics[key] {
+			acct.LimitObservations = append(acct.LimitObservations, claudeLimitDiagnostic(session.RemoteKey))
+			diagnostics[key] = true
+		}
+	}
+	acct.LimitObservations = newestLimitObservations(acct.LimitObservations)
 	// A rejection names a limit only while its reset is ahead.
 	switch {
 	case reached != nil && reached.ResetsAt.After(now):
