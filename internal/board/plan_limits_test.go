@@ -106,6 +106,49 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 	}
 }
 
+// Regression: per-home Claude status-line quota was ignored because the
+// projection selected only Codex. Harness identities stay per home.
+func TestWithPlanLimitsKeepsHarnessFactsPerHome(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	codexHome := "/codex-home"
+	claudeHome := "/claude-home"
+	ev := facts.Evidence{Source: "harness", ObservedAt: now.Add(-time.Minute)}
+	window := func(provider, home string) facts.Fact[facts.Window] {
+		return facts.Fact[facts.Window]{Account: facts.Account{Provider: provider, Home: home}, Evidence: ev, Value: facts.Window{
+			Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300),
+			UsedPercent: facts.Some(20.0), ResetsAt: facts.Some(now.Add(time.Hour)),
+		}}
+	}
+	identity := func(provider, home, typ, kind string) facts.Fact[facts.Identity] {
+		return facts.Fact[facts.Identity]{Account: facts.Account{Provider: provider, Home: home, Remote: "hash"}, Evidence: ev,
+			Value: facts.Identity{Type: facts.Some(typ), Plan: facts.Some("plan"), Kind: kind}}
+	}
+	rep := usage.Report{Now: now, Accounts: []usage.Account{
+		{Key: "codex:home", Harness: usage.Codex, Home: codexHome},
+		{Key: "claude:home", Harness: usage.Claude, Home: claudeHome},
+	}}
+	factsIn := facts.Result{
+		Windows:    []facts.Fact[facts.Window]{window(facts.ProviderCodex, codexHome), window(facts.ProviderClaude, claudeHome)},
+		Identities: []facts.Fact[facts.Identity]{identity(facts.ProviderCodex, codexHome, "chatgpt", ""), identity(facts.ProviderClaude, claudeHome, "unused", facts.KindSubscription)},
+	}
+	got := WithPlanLimits(rep, factsIn, now)
+	for _, account := range got.Accounts {
+		if len(account.Limits) != 1 || account.Limits[0].Kind != "window" || account.Limits[0].UsedPercent == nil || *account.Limits[0].UsedPercent != 20 {
+			t.Errorf("%s plan facts = %+v", account.Harness, account.Limits)
+		}
+	}
+	identityMap := WithPlanIdentity(rep, factsIn)
+	if got := identityMap["codex:home"]; got.Kind != facts.KindSubscription || got.RemoteKey != "hash" || got.Plan != "plan" {
+		t.Errorf("codex identity dropped = %+v", got)
+	}
+	if got := identityMap["claude:home"]; got.Kind != facts.KindSubscription || got.Plan != "plan" || got.RemoteKey != "hash" {
+		t.Errorf("claude identity = %+v", got)
+	}
+	if len(got.Accounts) != 2 {
+		t.Fatal("homes were merged")
+	}
+}
+
 // post-release review v0.113.2 finding U2: a week-old app-server snapshot
 // replaced one-minute-old rollout limits and flagged the account with an
 // undated "reached". Review finding: a recent snapshot also replaced a

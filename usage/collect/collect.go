@@ -9,29 +9,30 @@ package collect
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/usageformat/codexrpc"
 	"github.com/avivsinai/agent-message-queue/internal/usagehold"
+	claudenorm "github.com/avivsinai/agent-message-queue/internal/usagenormalize/claude"
 	codexnorm "github.com/avivsinai/agent-message-queue/internal/usagenormalize/codex"
 	"github.com/avivsinai/agent-message-queue/usage"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// Request says what one pass may collect.
+// Request describes which installed harnesses one bounded pass may query.
+// All reads use an explicit harness home, never a credential file.
 type Request struct {
-	Codex Codex
-	// Interval is the minimum time between two dispatches of the same
-	// home.
+	Claude Claude
+	// Interval and Deadline bound one whole pass.
 	Interval time.Duration
-	// Deadline bounds one whole pass: the version check, the app-server
-	// run and the child's exit. The command runner may take a further
-	// moment to reap a killed child.
 	Deadline time.Duration
 	// ClientName and ClientVersion identify the caller to the app-server.
 	ClientName, ClientVersion string
+	// Codex optionally adds account identity and plan collection to the pass.
+	Codex Codex
 }
 
 // Codex names the Codex CLI and the Codex homes to read limits for. An
@@ -41,8 +42,17 @@ type Codex struct {
 	Homes []string
 }
 
+// Claude names the Claude Code CLI and its homes for auth classification.
+type Claude struct {
+	Bin   string
+	Homes []string
+}
+
 // operation names the Codex dispatch in the journal.
-const operation = "codex.app-server.rate-limits"
+const (
+	operation = "codex.app-server.rate-limits"
+	claudeOp  = "claude.auth-status"
+)
 
 // versionDeadline bounds `codex --version`, which makes no network call,
 // inside the pass deadline.
@@ -64,16 +74,38 @@ func Read(_ context.Context, read edge.SnapshotReader) usage.Result {
 	return r
 }
 
-// Due reports whether facts leave any home of req without a reading inside
-// the interval at now. It reads facts only; Run still applies the journal's
-// holds.
+// Due reports whether any configured home has neither a fresh reading nor a
+// fresh identity. It reads facts only; Run still applies the journal's holds.
 func Due(facts usage.Result, req Request, now time.Time) bool {
-	if req.Codex.Bin == "" {
+	for _, provider := range []struct {
+		bin, name string
+		homes     []string
+	}{
+		{req.Claude.Bin, usage.ProviderClaude, req.Claude.Homes},
+		{req.Codex.Bin, usage.ProviderCodex, req.Codex.Homes},
+	} {
+		if dueProvider(facts, provider.name, provider.bin, provider.homes, now, req.Interval) {
+			return true
+		}
+	}
+	return false
+}
+
+func dueProvider(facts usage.Result, provider, bin string, homes []string, now time.Time, interval time.Duration) bool {
+	if bin == "" {
 		return false
 	}
-	for _, h := range req.Codex.Homes {
-		a := usage.Assess(facts, usage.ProviderCodex, h, now, req.Interval)
-		if a.Status == usage.StatusUnknown || a.Status == usage.StatusStale {
+	for _, h := range homes {
+		f := facts.ForHome(provider, h)
+		a := usage.Assess(facts, provider, h, now, interval)
+		freshIdentity := false
+		for _, id := range f.Identities {
+			t := id.Evidence.ObservedAt
+			if !t.After(now) && now.Sub(t) <= interval {
+				freshIdentity = true
+			}
+		}
+		if a.Status != usage.StatusFresh && !freshIdentity {
 			return true
 		}
 	}
@@ -91,15 +123,15 @@ func Run(ctx context.Context, req Request, fx edge.Effects) usage.Result {
 		// An unreadable snapshot is replaced by the next publication.
 		facts = infraFailure(usage.FailCacheRead, err)
 	}
-	if req.Codex.Bin == "" || len(req.Codex.Homes) == 0 {
+	if (req.Codex.Bin == "" || len(req.Codex.Homes) == 0) && (req.Claude.Bin == "" || len(req.Claude.Homes) == 0) {
 		return facts
 	}
 	if req.Interval <= 0 || req.Deadline <= 0 {
 		return usage.Merge(facts, infraFailure(usage.FailReservation, errors.New("interval and deadline must be positive")))
 	}
-	// One deadline bounds the whole pass: the version check, the
-	// reservation and the app-server run with its exit. The reservation
-	// records what is left of it, counted from its own clock reading.
+	// One deadline bounds the whole pass: any version check, reservation
+	// and provider query with its exit. The reservation records what is
+	// left of it, counted from its own clock reading.
 	ctx, cancel := context.WithTimeout(ctx, req.Deadline)
 	defer cancel()
 	journal, err := fx.Store.LoadJournal()
@@ -111,7 +143,7 @@ func Run(ctx context.Context, req Request, fx edge.Effects) usage.Result {
 	if err != nil {
 		journal = edge.Journal{}
 	}
-	if _, ok := usagehold.Next(usage.ProviderCodex, req.Codex.Homes, journal.Attempts, fx.Clock(), usagehold.DefaultRules); !ok {
+	if noDue(req, journal.Attempts, fx.Clock()) {
 		return facts
 	}
 	release, ok, err := fx.Store.TryLock()
@@ -142,9 +174,12 @@ func Run(ctx context.Context, req Request, fx edge.Effects) usage.Result {
 	}
 	problems = usage.Merge(problems, droppedAttempts(journal))
 	now := fx.Clock()
-	home, ok := usagehold.Next(usage.ProviderCodex, req.Codex.Homes, journal.Attempts, now, usagehold.DefaultRules)
+	provider, home, ok := nextHome(req, journal.Attempts, now)
 	if !ok {
 		return usage.Merge(facts, problems)
+	}
+	if provider == usage.ProviderClaude {
+		return usage.Merge(collectClaude(ctx, req, home, facts, journal, now, deadline(now, ctx), fx), problems)
 	}
 	// The deadline is measured on the monotonic clock and added to the one
 	// reading that is also the reservation time, so a wall clock step cannot
@@ -154,6 +189,44 @@ func Run(ctx context.Context, req Request, fx edge.Effects) usage.Result {
 		notAfter = now.Add(max(time.Until(d), 0))
 	}
 	return usage.Merge(collectCodex(ctx, req, home, facts, journal, now, notAfter, fx), problems)
+}
+
+func deadline(now time.Time, ctx context.Context) time.Time {
+	if d, ok := ctx.Deadline(); ok {
+		return now.Add(max(time.Until(d), 0))
+	}
+	return now
+}
+
+func noDue(req Request, attempts []usage.Attempt, now time.Time) bool {
+	_, _, ok := nextHome(req, attempts, now)
+	return !ok
+}
+
+func nextHome(req Request, attempts []usage.Attempt, now time.Time) (provider, home string, ok bool) {
+	codexHome, codexOK := usagehold.Next(usage.ProviderCodex, req.Codex.Homes, attempts, now, usagehold.DefaultRules)
+	claudeHome, claudeOK := usagehold.Next(usage.ProviderClaude, req.Claude.Homes, attempts, now, usagehold.DefaultRules)
+	switch {
+	case !codexOK && !claudeOK:
+		return "", "", false
+	case !codexOK:
+		return usage.ProviderClaude, claudeHome, true
+	case !claudeOK:
+		return usage.ProviderCodex, codexHome, true
+	case latestAttempt(usage.ProviderClaude, claudeHome, attempts).Before(latestAttempt(usage.ProviderCodex, codexHome, attempts)):
+		return usage.ProviderClaude, claudeHome, true
+	default:
+		return usage.ProviderCodex, codexHome, true
+	}
+}
+
+func latestAttempt(provider, home string, attempts []usage.Attempt) (latest time.Time) {
+	for _, a := range attempts {
+		if a.Key.Provider == provider && a.Key.Home == home && a.ReservedAt.After(latest) {
+			latest = a.ReservedAt
+		}
+	}
+	return latest
 }
 
 // collectCodex reads one home's limits under the collector lock. ctx and
@@ -231,23 +304,68 @@ func collectCodex(ctx context.Context, req Request, home string, facts usage.Res
 	return finish(facts, got, attempt, done, journal, fx)
 }
 
+// collectClaude authenticates one home under the collector lock. Never run
+// it for a home without Claude's projects directory: auth status may
+// initialize an otherwise empty home. A skipped home remains unknown.
+func collectClaude(ctx context.Context, req Request, home string, facts usage.Result, journal edge.Journal, now, notAfter time.Time, fx edge.Effects) usage.Result {
+	projects, err := os.Stat(filepath.Join(home, "projects"))
+	if err != nil || !projects.IsDir() {
+		return facts
+	}
+	attempt := usage.Attempt{
+		ID:        usage.ProviderClaude + ":" + home + ":" + strconv.FormatInt(now.UnixNano(), 10),
+		Operation: claudeOp, Key: usage.Account{Provider: usage.ProviderClaude, Home: home},
+		ReservedAt: now, DeadlineAt: notAfter, Interval: req.Interval,
+	}
+	ev := usage.Evidence{Source: claudenorm.Source, Contract: claudenorm.Contract, ObservedAt: now}
+	journal.Attempts = usagehold.Prune(append(journal.Attempts, attempt), now)
+	if err := fx.Store.SaveJournal(journal); err != nil {
+		return usage.Merge(facts, homeFailure(attempt.Key, ev, usage.FailReservation, errText(err)))
+	}
+	start := fx.Clock()
+	if !start.Before(notAfter) {
+		ev.ObservedAt = start
+		return finish(facts, homeFailure(attempt.Key, ev, usage.FailTimeout, "pass deadline passed before auth status started"), attempt, start, journal, fx)
+	}
+	attempt.StartedAt = usage.Some(start)
+	cctx, cancel := context.WithTimeout(ctx, notAfter.Sub(start))
+	reply := fx.Command(cctx, edge.Command{Path: req.Claude.Bin, Args: claudenorm.Args,
+		Env: []string{"CLAUDE_CONFIG_DIR=" + home}, MaxOut: claudenorm.MaxOutput})
+	cancel()
+	done := fx.Clock()
+	attempt.ExitCode, ev.ObservedAt = reply.ExitCode, done
+	var got usage.Result
+	switch {
+	case reply.Failure != "":
+		got = homeFailure(attempt.Key, ev, reply.Failure, "claude auth status: "+errText(reply.Err))
+	case reply.ExitCode.Presence != usage.Present:
+		got = homeFailure(attempt.Key, ev, usage.FailMalformed, "auth status exit unavailable")
+	case reply.ExitCode.Value != 0:
+		got = homeFailure(attempt.Key, ev, usage.FailNotLoggedIn, "claude auth status exited nonzero")
+	default:
+		got = claudenorm.Normalize(reply.Stdout, home, ev)
+	}
+	return finish(facts, got, attempt, done, journal, fx)
+}
+
 // finish publishes one home's new facts and records the attempt complete.
-// New windows or money replace the home's previous facts; a pass that read
-// none keeps the previous readings, which then age, beside its failure, and
-// a new identity replaces the previous one. A snapshot that was not written
-// records the attempt as failed.
+// New windows or money replace Codex's previous readings; a pass that
+// read none keeps them, which then age, beside its failure. Claude auth
+// replaces identities but never erases status-line quota windows. A snapshot
+// that was not written records the attempt as failed.
 func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, journal edge.Journal, fx edge.Effects) usage.Result {
 	home := attempt.Key.Home
+	provider := attempt.Key.Provider
 	next := got
-	if len(got.Windows) == 0 && len(got.Money) == 0 {
-		prev := facts.ForHome(usage.ProviderCodex, home)
+	prev := facts.ForHome(provider, home)
+	if (provider == usage.ProviderCodex && len(got.Windows) == 0 && len(got.Money) == 0) || provider == usage.ProviderClaude {
 		prev.Failures = nil
 		if len(got.Identities) > 0 {
 			prev.Identities = nil
 		}
 		next = usage.Merge(prev, got)
 	}
-	facts = usage.Merge(facts.WithoutHome(usage.ProviderCodex, home), next)
+	facts = usage.Merge(facts.WithoutHome(provider, home), next)
 
 	var problems usage.Result
 	if err := fx.Store.SaveFacts(facts); err != nil {
@@ -255,7 +373,10 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 	}
 	attempt.FinishedAt = usage.Some(done)
 	switch {
-	case len(got.Failures) > 0 && len(got.Windows) == 0 && len(got.Money) == 0:
+	case len(got.Failures) > 0 && len(got.Windows) == 0 && len(got.Money) == 0 && len(got.Identities) == 0:
+		// A pass that produced identity only is also a successful read: its
+		// failure stays a fact beside any retained window and money readings.
+
 		// A pass that read limits backs off nothing: its failure stays a
 		// fact, and the readings keep their interval.
 		attempt.FailureCode = got.Failures[0].Value.Code

@@ -495,6 +495,170 @@ func TestRunKeepsTheJournalReadableAcrossAClockStep(t *testing.T) {
 	}
 }
 
+// Both harness homes share pacing and publication, but identity-only reads
+// do not invent Codex quota or retain raw auth output.
+func TestRunClaudeAuthStoresOnlyNormalizedIdentity(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	store, err := usagecache.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "claude-home")
+	if err := os.MkdirAll(filepath.Join(home, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clock := now
+	var command edge.Command
+	fx := edge.Effects{
+		Clock: func() time.Time { return clock },
+		Command: func(_ context.Context, c edge.Command) edge.CommandReply {
+			command = c
+			return edge.CommandReply{Stdout: []byte(`{"email":"private@example.invalid","orgName":"private","orgId":"private-id","authMethod":"claude.ai"}`), ExitCode: usage.Some(0)}
+		},
+		Store: store,
+	}
+	got := collect.Run(context.Background(), collect.Request{
+		Claude: collect.Claude{Bin: "claude", Homes: []string{home}}, Interval: 5 * time.Minute, Deadline: 3 * time.Second,
+	}, fx)
+	if len(got.Identities) != 1 || got.Identities[0].Value.Kind != usage.KindSubscription {
+		t.Fatalf("identity = %+v, failures = %+v", got.Identities, got.Failures)
+	}
+	encoded, _ := json.Marshal(got)
+	for _, secret := range []string{"private@", "orgName", "private-id"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("stored identity contains %q: %s", secret, encoded)
+		}
+	}
+	if strings.Join(command.Args, " ") != "auth status --json" || command.MaxOut != 64<<10 || !slices.Contains(command.Env, "CLAUDE_CONFIG_DIR="+home) {
+		t.Errorf("command envelope = %+v", command)
+	}
+	journal, err := store.LoadJournal()
+	if err != nil || len(journal.Attempts) != 1 || journal.Attempts[0].Operation != "claude.auth-status" || journal.Attempts[0].FailureCode != "" {
+		t.Errorf("journal = %+v, err = %v", journal.Attempts, err)
+	}
+}
+
+// Auth status may initialize an empty home. No reservation or command reaches
+// such a home, and no harness kind is manufactured.
+func TestRunSkipsClaudeHomeWithoutProjects(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	store, err := usagecache.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "claude-home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fx := edge.Effects{Clock: func() time.Time { return now }, Store: store,
+		Command: func(_ context.Context, c edge.Command) edge.CommandReply {
+			t.Fatalf("auth command ran for empty home: %+v", c)
+			return edge.CommandReply{}
+		}}
+	got := collect.Run(context.Background(), collect.Request{Interval: 5 * time.Minute, Deadline: 3 * time.Second,
+		Claude: collect.Claude{Bin: "claude", Homes: []string{home}}}, fx)
+	if len(got.Identities) != 0 || len(got.Failures) != 0 {
+		t.Fatalf("empty home facts = %+v", got)
+	}
+	journal, err := store.LoadJournal()
+	if err != nil || len(journal.Attempts) != 0 {
+		t.Fatalf("empty home attempts = %+v, error = %v", journal.Attempts, err)
+	}
+}
+
+func TestCollectClaudeReplacesIdentityAndAdvancesProviders(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	store, err := usagecache.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeHome := filepath.Join(t.TempDir(), "claude-home")
+	if err := os.MkdirAll(filepath.Join(claudeHome, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := filepath.Join(t.TempDir(), "codex-home")
+	if err := os.Mkdir(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clock := now
+	fx := edge.Effects{Clock: func() time.Time { return clock }, Store: store,
+		Command: func(_ context.Context, c edge.Command) edge.CommandReply {
+			if slices.Contains(c.Args, "status") {
+				return edge.CommandReply{Stdout: []byte(`{"authMethod":"api_key"}`), ExitCode: usage.Some(0)}
+			}
+			if slices.Contains(c.Args, "--version") {
+				return edge.CommandReply{Stdout: []byte("codex 0.163.0\n"), ExitCode: usage.Some(0)}
+			}
+			return edge.CommandReply{Stdout: []byte(`{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":3,"result":{}}
+`), ExitCode: usage.Some(0), Failure: usage.FailRPC, Err: errors.New("no replies")}
+		}}
+	req := collect.Request{Interval: 5 * time.Minute, Deadline: 3 * time.Second,
+		Claude: collect.Claude{Bin: "claude", Homes: []string{claudeHome}},
+		Codex:  collect.Codex{Bin: "codex", Homes: []string{codexHome}}}
+	got := collect.Run(context.Background(), req, fx)
+	if len(got.ForHome(usage.ProviderCodex, codexHome).Failures) != 1 {
+		t.Fatalf("oldest home not attempted first: %+v", got.Failures)
+	}
+	clock = clock.Add(time.Second)
+	quota := usage.Window{Reported: usage.Present, Kind: usage.Window5h, UsedPercent: usage.Some(25.0)}
+	if err := store.SaveFacts(usage.Result{Windows: []usage.Fact[usage.Window]{{Account: usage.Account{Provider: usage.ProviderClaude, Home: claudeHome}, Evidence: usage.Evidence{Source: "claude-statusline", ObservedAt: clock}, Value: quota}}}); err != nil {
+		t.Fatal(err)
+	}
+	got = collect.Run(context.Background(), req, fx)
+	if identities := got.ForHome(usage.ProviderClaude, claudeHome).Identities; len(identities) != 1 || identities[0].Value.Kind != usage.KindMetered {
+		t.Fatalf("identity = %+v", got.Identities)
+	}
+	fx.Command = func(_ context.Context, c edge.Command) edge.CommandReply {
+		if slices.Contains(c.Args, "status") {
+			return edge.CommandReply{Stdout: []byte(`{"authMethod":"third_party","email":"do-not-store@example.invalid"}`), ExitCode: usage.Some(0)}
+		}
+		return edge.CommandReply{Failure: usage.FailTimeout, Err: errors.New("unused")}
+	}
+	clock = clock.Add(6 * time.Minute)
+	got = collect.Run(context.Background(), req, fx)
+	if claude := got.ForHome(usage.ProviderClaude, claudeHome); len(claude.Identities) != 1 || claude.Identities[0].Value.Kind != usage.KindUnknown || len(claude.Windows) != 1 {
+		t.Fatalf("identity or retained quota lost: %+v", claude)
+	}
+}
+
+func TestRunKeepsClaudeIdentityDueAfterFailedAttempt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	store, err := usagecache.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "claude-home")
+	if err := os.MkdirAll(filepath.Join(home, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	fx := edge.Effects{Clock: func() time.Time { return now }, Store: store,
+		Command: func(_ context.Context, _ edge.Command) edge.CommandReply {
+			calls++
+			return edge.CommandReply{Stdout: []byte(`{"authMethod":"api_key"}`), ExitCode: usage.Some(1)}
+		}}
+	req := collect.Request{Interval: 5 * time.Minute, Deadline: 3 * time.Second,
+		Claude: collect.Claude{Bin: "claude", Homes: []string{home}}}
+	first := collect.Run(context.Background(), req, fx)
+	if len(first.Failures) != 1 {
+		t.Fatalf("initial failure = %+v", first)
+	}
+	quota := usage.Window{Reported: usage.Present, Kind: usage.Window5h, UsedPercent: usage.Some(25.0)}
+	first.Windows = append(first.Windows, usage.Fact[usage.Window]{Account: usage.Account{Provider: usage.ProviderClaude, Home: home}, Evidence: usage.Evidence{Source: "claude-statusline", ObservedAt: now}, Value: quota})
+	if err := store.SaveFacts(first); err != nil {
+		t.Fatal(err)
+	}
+	if !collect.Due(first, req, now) {
+		t.Fatal("failure suppressed an identity that is still unknown")
+	}
+	fx.Clock = func() time.Time { return now.Add(6 * time.Minute) }
+	collect.Run(context.Background(), req, fx)
+	if calls != 2 {
+		t.Fatalf("retry calls = %d, want 2", calls)
+	}
+}
+
 // Each home is paced alone: inside one interval every home is read once,
 // and a further pass finds each held by its own read.
 func TestRunPacesPerHome(t *testing.T) {
