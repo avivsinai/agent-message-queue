@@ -17,8 +17,9 @@ const (
 var Args = []string{"auth", "status", "--json"}
 
 // Normalize retains only authMethod's normalized kind, a non-personal plan
-// label and the hashed organization id. All other status fields, including
-// the raw id, are discarded before the result leaves this function.
+// label and the hashed organization join key. The transcript reader supplies
+// accountUuid and joins both IDs into the final account remote key; no raw
+// account or organization identifier is persisted.
 func Normalize(data []byte, home string, ev usage.Evidence) usage.Result {
 	acct := usage.Account{Provider: usage.ProviderClaude, Home: home}
 	var raw struct {
@@ -50,7 +51,7 @@ func Normalize(data []byte, home string, ev usage.Evidence) usage.Result {
 		id.Plan = usage.Some(plan)
 	}
 	if raw.OrgID != "" {
-		acct.Remote = usage.RemoteKey(usage.ProviderClaude, raw.OrgID)
+		acct.Org = usage.RemoteKey(usage.ProviderClaude, raw.OrgID)
 	}
 	return usage.Result{Identities: []usage.Fact[usage.Identity]{{
 		Account: acct, Value: id, Evidence: ev,

@@ -64,6 +64,9 @@ func TestStatuslineBadInputIsSilent(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("bad input created cache: %v", err)
 	}
+	if code := run([]string{"statusline"}); code != 0 {
+		t.Fatalf("nil stdin: exit %d", code)
+	}
 }
 
 func quoted(s string) string {

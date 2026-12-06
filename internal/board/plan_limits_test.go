@@ -1,6 +1,7 @@
 package board
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -120,15 +121,21 @@ func TestWithPlanLimitsKeepsHarnessFactsPerHome(t *testing.T) {
 		}}
 	}
 	identity := func(provider, home, typ, kind string) facts.Fact[facts.Identity] {
-		return facts.Fact[facts.Identity]{Account: facts.Account{Provider: provider, Home: home, Remote: "hash"}, Evidence: ev,
+		a := facts.Account{Provider: provider, Home: home, Remote: "hash"}
+		if provider == facts.ProviderClaude {
+			a.Remote, a.Org = "", "hash"
+		}
+		return facts.Fact[facts.Identity]{Account: a, Evidence: ev,
 			Value: facts.Identity{Type: facts.Some(typ), Plan: facts.Some("plan"), Kind: kind}}
 	}
 	rep := usage.Report{Now: now, Accounts: []usage.Account{
-		{Key: "codex:home", Harness: usage.Codex, Home: codexHome},
-		{Key: "claude:home", Harness: usage.Claude, Home: claudeHome},
+		{Key: "codex:home", Harness: usage.Codex, Provider: usage.Codex, Home: codexHome, RemoteKey: "hash"},
+		{Key: "claude:home", Harness: usage.Claude, Provider: usage.Claude, Home: claudeHome},
 	}}
+	codexWindow := window(facts.ProviderCodex, codexHome)
+	codexWindow.Account.Remote = "hash"
 	factsIn := facts.Result{
-		Windows:    []facts.Fact[facts.Window]{window(facts.ProviderCodex, codexHome), window(facts.ProviderClaude, claudeHome)},
+		Windows:    []facts.Fact[facts.Window]{codexWindow, window(facts.ProviderClaude, claudeHome)},
 		Identities: []facts.Fact[facts.Identity]{identity(facts.ProviderCodex, codexHome, "chatgpt", ""), identity(facts.ProviderClaude, claudeHome, "unused", facts.KindSubscription)},
 	}
 	got := WithPlanLimits(rep, factsIn, now)
@@ -137,15 +144,50 @@ func TestWithPlanLimitsKeepsHarnessFactsPerHome(t *testing.T) {
 			t.Errorf("%s plan facts = %+v", account.Harness, account.Limits)
 		}
 	}
-	identityMap := WithPlanIdentity(rep, factsIn)
-	if got := identityMap["codex:home"]; got.Kind != facts.KindSubscription || got.RemoteKey != "hash" || got.Plan != "plan" {
+	if got := got.Accounts[0]; got.Kind != usage.KindSubscription || got.KindSource != usage.KindSourceHarness {
 		t.Errorf("codex identity dropped = %+v", got)
 	}
-	if got := identityMap["claude:home"]; got.Kind != facts.KindSubscription || got.Plan != "plan" || got.RemoteKey != "hash" {
-		t.Errorf("claude identity = %+v", got)
+	if got.Accounts[0].RemoteKey != "hash" || got.Accounts[0].Plan != "plan" {
+		t.Errorf("codex identity = %+v", got.Accounts[0])
+	}
+	if got.Accounts[1].RemoteKey != "" || got.Accounts[1].Kind != usage.KindSubscription || got.Accounts[1].KindSource != usage.KindSourceHarness {
+		t.Errorf("claude identity = %+v", got.Accounts[1])
 	}
 	if len(got.Accounts) != 2 {
-		t.Fatal("homes were merged")
+		t.Fatal("homes were removed")
+	}
+}
+
+// A matched historical account carries quota only through its session mark
+// at the start of the observed status-line window. The same opaque account
+// across homes coalesces without adding another provider fake identity.
+func TestWithPlanLimitsJoinsClaudeHistoryAndMergesHomes(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.ToSlash(filepath.Join("/claude", "projects", "work", "one.jsonl"))
+	rep := usage.Report{Accounts: []usage.Account{
+		{Key: "anthropic:12345678", Harness: usage.Claude, Provider: "anthropic", Home: "/claude", RemoteKey: "account-hash", OrgKey: "org-hash", Sessions: []usage.Session{{
+			FilePath: path, RemoteKey: "account-hash", OrgKey: "org-hash",
+			IdentityMarks: []usage.IdentityMark{{At: now.Add(-6 * time.Hour), RemoteKey: "account-hash", OrgKey: "org-hash"}},
+		}}},
+		{Key: "anthropic:12345678", Harness: usage.Claude, Provider: "anthropic", Home: "/other-claude", RemoteKey: "account-hash", OrgKey: "org-hash", Files: 1},
+	}}
+	window := facts.Fact[facts.Window]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", TranscriptPath: path},
+		Evidence: facts.Evidence{Source: "claude-statusline", ObservedAt: now},
+		Value:    facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300), UsedPercent: facts.Some(30.0)}}
+	identity := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org-hash"},
+		Evidence: facts.Evidence{Source: "claude-auth-status", ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription, Plan: facts.Some("plan")}}
+	declared := "anthropic:" + "account-hash"[:8]
+	rep.Declared = map[string]usage.AccountConfig{declared: {Kind: usage.KindMetered, Label: "configured"}}
+	got := WithPlanLimits(rep, facts.Result{Windows: []facts.Fact[facts.Window]{window}, Identities: []facts.Fact[facts.Identity]{identity}}, now)
+	if len(got.Accounts) != 1 || len(got.Accounts[0].Sessions) != 1 || got.Accounts[0].Files != 1 {
+		t.Fatalf("account homes/sessions did not coalesce: %+v", got.Accounts)
+	}
+	a := got.Accounts[0]
+	if len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 30 {
+		t.Fatalf("window-to-identity join = %+v", a.Limits)
+	}
+	if a.Kind != usage.KindMetered || a.KindSource != usage.KindSourceDeclared || a.Label != "configured" || a.Plan != "plan" || !a.Active {
+		t.Fatalf("identity/provenance/active = %+v", a)
 	}
 }
 

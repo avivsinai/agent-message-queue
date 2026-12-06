@@ -602,22 +602,28 @@ func TestCollectClaudeReplacesIdentityAndAdvancesProviders(t *testing.T) {
 	}
 	clock = clock.Add(time.Second)
 	quota := usage.Window{Reported: usage.Present, Kind: usage.Window5h, UsedPercent: usage.Some(25.0)}
-	if err := store.SaveFacts(usage.Result{Windows: []usage.Fact[usage.Window]{{Account: usage.Account{Provider: usage.ProviderClaude, Home: claudeHome}, Evidence: usage.Evidence{Source: "claude-statusline", ObservedAt: clock}, Value: quota}}}); err != nil {
+	if err := store.SaveFacts(usage.Result{
+		Windows:    []usage.Fact[usage.Window]{{Account: usage.Account{Provider: usage.ProviderClaude, Home: claudeHome}, Evidence: usage.Evidence{Source: "status", ObservedAt: clock}, Value: quota}},
+		Identities: []usage.Fact[usage.Identity]{{Account: usage.Account{Provider: usage.ProviderClaude, Home: claudeHome, Org: "old-account"}, Evidence: usage.Evidence{Source: "claude-auth-status", ObservedAt: clock}, Value: usage.Identity{Kind: usage.KindSubscription}}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	got = collect.Run(context.Background(), req, fx)
-	if identities := got.ForHome(usage.ProviderClaude, claudeHome).Identities; len(identities) != 1 || identities[0].Value.Kind != usage.KindMetered {
-		t.Fatalf("identity = %+v", got.Identities)
+	if identities := got.ForHome(usage.ProviderClaude, claudeHome).Identities; len(identities) != 2 || identities[1].Value.Kind != usage.KindMetered || identities[0].Value.Kind != usage.KindSubscription {
+		t.Fatalf("distinct account identity erased: %+v", got.Identities)
+	}
+	if identities := got.ForHome(usage.ProviderClaude, claudeHome).Identities; len(identities) != 2 || identities[0].Account.Org == identities[1].Account.Org {
+		t.Fatalf("opaque organization join identity lost: %+v", identities)
 	}
 	fx.Command = func(_ context.Context, c edge.Command) edge.CommandReply {
 		if slices.Contains(c.Args, "status") {
-			return edge.CommandReply{Stdout: []byte(`{"authMethod":"third_party","email":"do-not-store@example.invalid"}`), ExitCode: usage.Some(0)}
+			return edge.CommandReply{Stdout: []byte(`{"authMethod":"third_party","orgId":"new-account","email":"do-not-store@example.invalid"}`), ExitCode: usage.Some(0)}
 		}
 		return edge.CommandReply{Failure: usage.FailTimeout, Err: errors.New("unused")}
 	}
 	clock = clock.Add(6 * time.Minute)
 	got = collect.Run(context.Background(), req, fx)
-	if claude := got.ForHome(usage.ProviderClaude, claudeHome); len(claude.Identities) != 1 || claude.Identities[0].Value.Kind != usage.KindUnknown || len(claude.Windows) != 1 {
+	if claude := got.ForHome(usage.ProviderClaude, claudeHome); len(claude.Identities) != 3 || claude.Identities[2].Value.Kind != usage.KindUnknown || len(claude.Windows) != 1 {
 		t.Fatalf("identity or retained quota lost: %+v", claude)
 	}
 }

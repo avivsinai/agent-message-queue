@@ -15,28 +15,66 @@ const appServer = "app-server"
 // LimitsStaleAfter is the age past which a plan limit reading is stale.
 const LimitsStaleAfter = 15 * time.Minute
 
-// WithPlanLimits gives each harness account the plan facts reported for the
-// same home. A non-stale snapshot replaces rollout limits; newer rollout
-// balance or reached state may remain beside it. The identity collected with
-// the reading is kept per home; no home is merged with another. It is pure;
+// WithPlanLimits joins home plan readings to the matching account. A fresh
+// reading replaces old rollout facts without re-counting login or session
+// totals itself; same-account homes coalesce after R has established them.
 // now dates each reading's status.
 func WithPlanLimits(rep usage.Report, r facts.Result, now time.Time) usage.Report {
 	out := rep
 	out.Accounts = append([]usage.Account{}, rep.Accounts...)
+	r = joinStatuslineQuotas(out.Accounts, r)
+	out.Accounts = mergeAccountHomes(out.Accounts)
 	for i := range out.Accounts {
 		a := &out.Accounts[i]
-		provider := a.Harness
+		quotaRemote, quotaOrg := a.RemoteKey, a.OrgKey
+		if a.Provider == "" {
+			a.Provider = a.Harness
+		}
+		provider, home := a.Harness, a.Home
 		if provider != usage.Codex && provider != usage.Claude {
 			continue
 		}
-		a.Limits = planLimits(a.Limits, r, provider, a.Home, now)
+		applyIdentity(a, r, now)
+		a.Limits = planLimitsForAccount(a.Limits, r, provider, quotaRemote, quotaOrg, home, now)
 	}
+	out.Accounts = addUnmatchedLoginHomes(out.Accounts, r, now)
+	applyDeclarations(&out)
 	return out
 }
 
 func planLimits(rollout []usage.Limit, r facts.Result, provider, home string, now time.Time) []usage.Limit {
-	f := r.ForHome(provider, home)
-	as := facts.Assess(r, provider, home, now, LimitsStaleAfter)
+	return planLimitsForAccount(rollout, r, provider, "", "", home, now)
+}
+
+func planLimitsForAccount(rollout []usage.Limit, r facts.Result, provider, remote, org, home string, now time.Time) []usage.Limit {
+	all := r.ForHome(provider, home)
+	globalFailures := r.ForHome("", "").Failures
+	selected := facts.Result{Failures: all.Failures}
+	matches := func(a facts.Account) bool { return true }
+	if remote != "" || org != "" {
+		matches = func(a facts.Account) bool { return a.Remote == remote && a.Org == org }
+	}
+	for _, f := range all.Windows {
+		if matches(f.Account) {
+			selected.Windows = append(selected.Windows, f)
+		}
+	}
+	for _, f := range all.Money {
+		if matches(f.Account) {
+			selected.Money = append(selected.Money, f)
+		}
+	}
+	for _, f := range all.Buckets {
+		if matches(f.Account) {
+			selected.Buckets = append(selected.Buckets, f)
+		}
+	}
+	if len(selected.Windows) == 0 && len(selected.Money) == 0 && len(selected.Buckets) == 0 && (remote != "" || org != "") {
+		return rollout
+	}
+	r = facts.Result{Failures: globalFailures}
+	f := selected
+	as := facts.Assess(selected, provider, home, now, LimitsStaleAfter)
 	failure := as.Failure
 	if failure == nil {
 		// A failure of the collection itself names no provider and
@@ -166,55 +204,210 @@ func planLimits(rollout []usage.Limit, r facts.Result, provider, home string, no
 	return out
 }
 
-// PlanIdentity is the non-identifying fact already collected for a home.
-// It is separate from the view model until that model takes its identity
-// fields in its own implementation slice.
-type PlanIdentity struct {
-	Kind      string
-	Type      string
-	Plan      string
-	RemoteKey string
-	Source    string
-	AsOf      time.Time
-}
-
-// WithPlanIdentity returns collected identity for each configured home.
-// Codex retains its source classification; Claude carries only the
-// normalized kind, plan label and organization hash. Homes are never merged.
-func WithPlanIdentity(rep usage.Report, r facts.Result) map[string]PlanIdentity {
-	out := map[string]PlanIdentity{}
-	for _, a := range rep.Accounts {
-		if a.Harness != usage.Codex && a.Harness != usage.Claude {
+func joinStatuslineQuotas(accounts []usage.Account, r facts.Result) facts.Result {
+	r.Windows = append([]facts.Fact[facts.Window](nil), r.Windows...)
+	for i := range r.Windows {
+		w := &r.Windows[i]
+		if w.Account.Provider != facts.ProviderClaude || w.Account.TranscriptPath == "" {
 			continue
 		}
-		found := false
-		for _, fact := range r.ForHome(a.Harness, a.Home).Identities {
-			p := PlanIdentity{RemoteKey: fact.Account.Remote, Source: fact.Evidence.Source, AsOf: fact.Evidence.ObservedAt}
-			p.Plan, _ = fact.Value.Plan.Get()
-			switch a.Harness {
-			case usage.Codex:
-				p.Type, _ = fact.Value.Type.Get()
-				switch p.Type {
-				case "chatgpt":
-					p.Kind = facts.KindSubscription
-				case "apiKey", "api_key":
-					p.Kind = facts.KindMetered
-				default:
-					p.Kind = facts.KindUnknown
-				}
-			case usage.Claude:
-				p.Kind = fact.Value.Kind
-				if p.Kind != facts.KindSubscription && p.Kind != facts.KindMetered && p.Kind != facts.KindInternal {
-					p.Kind = facts.KindUnknown
-				}
-			}
-			out[a.Key], found = p, true
+		duration, ok := w.Value.DurationMinutes.Get()
+		if !ok {
+			continue
 		}
-		if !found {
-			out[a.Key] = PlanIdentity{Kind: facts.KindUnknown}
+		start := w.Evidence.ObservedAt.Add(-time.Duration(duration) * time.Minute)
+		for _, a := range accounts {
+			if a.Harness != usage.Claude || a.RemoteKey == "" || a.Home != w.Account.Home {
+				continue
+			}
+			for _, s := range a.Sessions {
+				if s.FilePath != w.Account.TranscriptPath {
+					continue
+				}
+				var found *usage.IdentityMark
+				for j := range s.IdentityMarks {
+					m := s.IdentityMarks[j]
+					if !m.At.After(start) {
+						found = &m
+					}
+				}
+				if found == nil {
+					continue
+				}
+				w.Account.Remote = s.RemoteKey
+				w.Account.Org = found.OrgKey
+				if w.Account.Org == "" {
+					w.Account.Org = s.OrgKey
+				}
+				break
+			}
 		}
 	}
+	return r
+}
+
+func mergeAccountHomes(in []usage.Account) []usage.Account {
+	var out []usage.Account
+	index := map[string]int{}
+	for _, a := range in {
+		a.Homes = append([]string(nil), a.Homes...)
+		a.Sessions = append([]usage.Session(nil), a.Sessions...)
+		k := ""
+		if a.RemoteKey != "" {
+			k = a.Provider + "\x00" + a.RemoteKey
+		}
+		i, exists := index[k]
+		if k == "" || !exists {
+			out = append(out, a)
+			if k != "" {
+				index[k] = len(out) - 1
+			}
+			continue
+		}
+		b := &out[i]
+		b.Homes = appendHome(b.Homes, a.Home)
+		b.Sessions = append(b.Sessions, a.Sessions...)
+		b.Files += a.Files
+		b.Read += a.Read
+		b.Unverified += a.Unverified
+		b.Unresolved += a.Unresolved
+		b.Skipped += a.Skipped
+		b.Active = b.Active || a.Active
+		b.Unlisted = b.Unlisted || a.Unlisted
+	}
 	return out
+}
+
+func appendHome(homes []string, home string) []string {
+	if home != "" && !slices.Contains(homes, home) {
+		return append(homes, home)
+	}
+	return homes
+}
+
+func addUnmatchedLoginHomes(accounts []usage.Account, r facts.Result, now time.Time) []usage.Account {
+	for _, f := range r.Windows {
+		if f.Account.Remote == "" || now.Sub(f.Evidence.ObservedAt) > LimitsStaleAfter {
+			continue
+		}
+		harness := f.Account.Provider
+		if !slices.ContainsFunc(accounts, func(a usage.Account) bool {
+			return a.Harness == harness && a.RemoteKey == f.Account.Remote
+		}) {
+			a := usage.Account{Key: harness + ":" + f.Account.Remote, Harness: harness, Provider: harness,
+				Home: f.Account.Home, Homes: []string{f.Account.Home}, RemoteKey: f.Account.Remote,
+				Unattributed: true, Kind: usage.KindUnknown, KindSource: usage.KindSourceUnknown}
+			a.Limits = planLimitsForAccount(nil, r, f.Account.Provider, f.Account.Remote, f.Account.Org, f.Account.Home, now)
+			accounts = append(accounts, a)
+		}
+	}
+	return accounts
+}
+
+func applyIdentity(a *usage.Account, r facts.Result, now time.Time) {
+	a.Active = a.RemoteKey != ""
+	a.ActiveHomes = nil
+	if a.KindSource == "" {
+		a.KindSource = usage.KindSourceUnknown
+	}
+	if a.Kind == "" {
+		a.Kind = usage.KindUnknown
+	}
+	found := false
+	for _, home := range accountHomes(*a) {
+		for _, f := range r.ForHome(a.Harness, home).Identities {
+			if a.Harness == usage.Claude {
+				if a.RemoteKey != "" {
+					if a.OrgKey == "" || f.Account.Org != a.OrgKey || f.Account.Remote != "" {
+						continue
+					}
+				}
+			} else if a.RemoteKey != "" {
+				if f.Account.Remote != a.RemoteKey {
+					continue
+				}
+			} else if a.OrgKey != "" {
+				if f.Account.Org != a.OrgKey || f.Account.Remote != "" {
+					continue
+				}
+			} else {
+				if f.Account.Remote != "" || f.Account.Org != "" {
+					continue
+				}
+			}
+			value := f.Value
+			switch a.Harness {
+			case usage.Codex:
+				typ, _ := value.Type.Get()
+				switch typ {
+				case "chatgpt":
+					a.Kind = usage.KindSubscription
+				case "apiKey", "api_key":
+					a.Kind = usage.KindMetered
+				default:
+					a.Kind = usage.KindUnknown
+				}
+			case usage.Claude:
+				a.Kind = usage.AccountKind(value.Kind)
+			default:
+				continue
+			}
+			if a.KindSource != usage.KindSourceDeclared || a.KindSource == "" {
+				a.KindSource = usage.KindSourceHarness
+			}
+			if a.Kind != usage.KindSubscription && a.Kind != usage.KindMetered {
+				a.Kind = usage.KindUnknown
+			}
+			if a.RemoteKey == "" && a.Harness == usage.Codex {
+				a.RemoteKey = f.Account.Remote
+			}
+			if a.OrgKey == "" {
+				a.OrgKey = f.Account.Org
+			}
+			if plan, present := value.Plan.Get(); present {
+				a.Plan = plan
+			}
+			if f.Evidence.ObservedAt.After(a.LastIdentityAt) {
+				a.LastIdentityAt = f.Evidence.ObservedAt
+			}
+			if now.Sub(f.Evidence.ObservedAt) <= LimitsStaleAfter {
+				a.Active = true
+				a.ActiveHomes = append(a.ActiveHomes, home)
+			}
+			found = true
+		}
+	}
+	if !found && a.KindSource != usage.KindSourceDeclared {
+		a.KindSource = usage.KindSourceUnknown
+		a.Kind = usage.KindUnknown
+	}
+}
+
+func accountHomes(a usage.Account) []string {
+	homes := []string{a.Home}
+	for _, home := range a.Homes {
+		homes = appendHome(homes, home)
+	}
+	return homes
+}
+
+func applyDeclarations(rep *usage.Report) {
+	for i := range rep.Accounts {
+		a := &rep.Accounts[i]
+		for _, key := range []string{a.Provider + ":" + a.RemoteKey[:min(8, len(a.RemoteKey))], a.Provider + ":" + a.RemoteKey, a.Provider + "@" + a.Home} {
+			cfg, ok := rep.Declared[key]
+			if !ok {
+				continue
+			}
+			if cfg.Kind != "" {
+				a.Kind = cfg.Kind
+				a.KindSource = usage.KindSourceDeclared
+			}
+			if cfg.Label != "" {
+				a.Label = cfg.Label
+			}
+		}
+	}
 }
 
 // mergeRolloutLimits keeps observations of the same capability and bucket

@@ -29,8 +29,11 @@ func TestNormalizeAuthMethodStoresOnlyAccountKind(t *testing.T) {
 			t.Errorf("%s normalized to %+v, want %s", tc.method, got.Identities, tc.kind)
 		} else {
 			plan, _ := got.Identities[0].Value.Plan.Get()
-			if plan != "pro" || got.Identities[0].Account.Remote != usage.RemoteKey(usage.ProviderClaude, "private-id") {
+			if plan != "pro" || got.Identities[0].Account.Org != usage.RemoteKey(usage.ProviderClaude, "private-id") {
 				t.Errorf("%s permitted identity = %+v", tc.method, got.Identities[0])
+			}
+			if got.Identities[0].Account.Remote != "" {
+				t.Errorf("auth source fabricated a final account key: %+v", got.Identities[0])
 			}
 		}
 		if got.Identities[0].Value.Type.Presence != usage.Absent {

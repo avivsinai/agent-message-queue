@@ -358,12 +358,33 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 	provider := attempt.Key.Provider
 	next := got
 	prev := facts.ForHome(provider, home)
-	if (provider == usage.ProviderCodex && len(got.Windows) == 0 && len(got.Money) == 0) || provider == usage.ProviderClaude {
+	identityOnly := provider == usage.ProviderCodex && len(got.Windows) == 0 && len(got.Money) == 0
+	if len(got.Identities) > 0 {
+		prior := prev.Identities
+		prev.Identities = nil
+		for _, old := range prior {
+			replaced := false
+			for _, fresh := range got.Identities {
+				if old.Account.Remote == fresh.Account.Remote && old.Account.Org == fresh.Account.Org {
+					replaced = true
+				}
+			}
+			if !replaced {
+				prev.Identities = append(prev.Identities, old)
+			}
+		}
+	}
+	if identityOnly || provider == usage.ProviderClaude {
 		prev.Failures = nil
-		if len(got.Identities) > 0 {
-			prev.Identities = nil
+		if provider == usage.ProviderClaude {
+			// Status-line quota belongs to its own reader and ages through
+			// Assess/reset semantics. Auth never erases it or another login.
+			prev.Money = retainRecent(prev.Money, done)
+			prev.Buckets = retainRecent(prev.Buckets, done)
 		}
 		next = usage.Merge(prev, got)
+	} else {
+		next.Identities = append(next.Identities, prev.Identities...)
 	}
 	facts = usage.Merge(facts.WithoutHome(provider, home), next)
 
@@ -397,6 +418,16 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 		problems = usage.Merge(problems, homeFailure(attempt.Key, usage.Evidence{ObservedAt: done}, usage.FailCacheWrite, "journal: "+errText(err)))
 	}
 	return usage.Merge(facts, problems)
+}
+
+func retainRecent[T any](in []usage.Fact[T], now time.Time) []usage.Fact[T] {
+	var out []usage.Fact[T]
+	for _, f := range in {
+		if now.Sub(f.Evidence.ObservedAt) <= 15*time.Minute {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // droppedAttempts is the diagnostic for journal attempts the reader rejected;
