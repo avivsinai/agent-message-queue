@@ -428,13 +428,8 @@ func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 		return err
 	}
 	if RefusedCandidateFromEvidence(current) != RefusedCandidateFromEvidence(candidate) {
-		// A ready Decision is only a hint: Arm proves candidate identity in
-		// full before writing. A fresh candidate may replace an outdated hint.
-		currentDigest := RefusedCandidateFromEvidence(current)
-		if c.decision.State != StateReady || RefusedCandidateFromEvidence(c.decision.Candidate) != currentDigest {
-			c.last = nil
-			return errors.New("installed candidate differs from the decision and armed candidate")
-		}
+		c.last = nil
+		return errors.New("installed candidate differs from the decision and armed candidate")
 	}
 	if reason, held, err := controllerHeld(state, candidate, now); err != nil || held {
 		if err != nil {
