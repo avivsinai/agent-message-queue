@@ -30,16 +30,42 @@ func WithPlanLimits(rep usage.Report, r facts.Result, now time.Time) usage.Repor
 		if a.Provider == "" {
 			a.Provider = a.Harness
 		}
-		provider, home := a.Harness, a.Home
+		provider := a.Harness
 		if provider != usage.Codex && provider != usage.Claude {
 			continue
 		}
 		applyIdentity(a, r, now)
-		a.Limits = planLimitsForAccount(a.Limits, r, provider, quotaRemote, quotaOrg, home, now)
+		a.Limits = planLimitsForAccount(a.Limits, r, provider, quotaRemote, quotaOrg, selectedPlanHome(*a, r), now)
 	}
 	out.Accounts = addUnmatchedLoginHomes(out.Accounts, r, now)
 	applyDeclarations(&out)
 	return out
+}
+
+func selectedPlanHome(a usage.Account, r facts.Result) string {
+	if a.RemoteKey == "" {
+		return a.Home
+	}
+	chosen := a.Home
+	var latest time.Time
+	for _, home := range accountHomes(a) {
+		var observed time.Time
+		found := false
+		for _, f := range r.ForHome(a.Harness, home).Windows {
+			if f.Account.Remote == a.RemoteKey && f.Evidence.ObservedAt.After(observed) {
+				observed, found = f.Evidence.ObservedAt, true
+			}
+		}
+		for _, f := range r.ForHome(a.Harness, home).Money {
+			if f.Account.Remote == a.RemoteKey && f.Evidence.ObservedAt.After(observed) {
+				observed, found = f.Evidence.ObservedAt, true
+			}
+		}
+		if found && (chosen == "" || observed.After(latest)) {
+			chosen, latest = home, observed
+		}
+	}
+	return chosen
 }
 
 func planLimits(rollout []usage.Limit, r facts.Result, provider, home string, now time.Time) []usage.Limit {
@@ -51,8 +77,10 @@ func planLimitsForAccount(rollout []usage.Limit, r facts.Result, provider, remot
 	globalFailures := r.ForHome("", "").Failures
 	selected := facts.Result{Failures: all.Failures}
 	matches := func(a facts.Account) bool { return true }
-	if remote != "" || org != "" {
-		matches = func(a facts.Account) bool { return a.Remote == remote && a.Org == org }
+	if remote != "" {
+		matches = func(a facts.Account) bool { return a.Remote == remote }
+	} else if org != "" {
+		matches = func(a facts.Account) bool { return a.Remote == "" && a.Org == org }
 	}
 	for _, f := range all.Windows {
 		if matches(f.Account) {
