@@ -235,15 +235,19 @@ each entry is a model id or prefix, longest match wins. Override or
 extend it under `{"usage":{"prices":{"models":[...]}}}` in
 `~/.amq/board.json`.
 
-Each counted response keeps its model: Claude `message.model`, the
-Codex `turn_context` model before the token count, and pi
-`message.model`. A Codex count read before the first `turn_context`
-of its rollout carries no model and counts as `unknown model` with
-no price.
+Claude and pi record each response's model in `message.model`. Codex reads
+active rollouts under `sessions/` and flat `archived_sessions/rollout-*.jsonl`
+files. It counts each native `(thread_id, response_id)` once in its owning
+rollout, using the request model or the preceding `turn_context` model.
+Legacy turns without request records contribute increases in the thread's
+cumulative counters. A count without a model appears under `unknown model`.
 
 A request whose prompt is over an entry's `over_prompt_tokens` is
-priced whole at the entry's `over` rates (a Codex request's prompt
-is its `last_token_usage` input). Cache writes Claude Code records
+priced whole at the entry's `over` rates. If a Codex legacy increase exceeds
+the threshold and its individual prompt sizes are unknown, or if a fork's
+legacy overlap cannot be established, the model retains the unpriced tokens.
+The account detail reports `N usage events with unresolved request cost`.
+Cache writes Claude Code records
 as 1-hour writes are priced at `cache_write_1h`; the rest at
 `cache_write`. A cost pi recorded keeps its own kind. The override
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,

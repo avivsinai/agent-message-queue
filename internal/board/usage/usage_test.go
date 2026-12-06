@@ -3,6 +3,7 @@ package usage
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -242,6 +243,17 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 	codexTotal := func(at string, total int) string {
 		return `{"timestamp":"2026-10-22T` + at + `.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":` + fmt.Sprint(total) + `,"cached_input_tokens":0,"output_tokens":0,"total_tokens":` + fmt.Sprint(total) + `}}}}`
 	}
+	// xs67: request records survive a legacy mirror, a long cumulative increment,
+	// a fork that rewrites timestamps, and archiving the original file.
+	const rollout = "sessions/2026/10/22/rollout-"
+	header := func(id, parent string) string {
+		return fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/work/demo","cli_version":"0.174.0","forked_from_id":%q}}`, id, parent)
+	}
+	const legacyTurn = `{"type":"turn_context","payload":{"turn_id":"legacy","model":"gpt-6.2-sol"}}`
+	const turn = `{"type":"turn_context","payload":{"turn_id":"turn","model":"gpt-6.2-sol"}}`
+	request := func(id string, input, total int) string {
+		return fmt.Sprintf(`{"timestamp":"2026-10-22T11:00:01Z","type":"token_usage_record","payload":{"thread_id":"thread","session_id":"thread","turn_id":"turn","response_id":%q,"usage":{"input_tokens":%d,"total_tokens":%d},"thread_token_usage":{"input_tokens":%d,"total_tokens":%d}}}`, id, input, input, total, total)
+	}
 	piEntry := func(id, at string, in, out int) string {
 		return `{"type":"message","id":"` + id + `","parentId":null,"timestamp":"2026-10-22T` + at + `.000Z","message":{"role":"assistant","usage":{"input":` + fmt.Sprint(in) + `,"output":` + fmt.Sprint(out) + `,"cacheRead":0,"cacheWrite":0}}}`
 	}
@@ -253,6 +265,10 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 	parentFile := piDir + "2026-10-22T10-00-00-000Z_" + piParent + ".jsonl"
 	forkFile := piDir + "2026-10-22T10-30-00-000Z_" + piFork + ".jsonl"
 	parentWorker, forkWorker := RosterKey{Session: "s", Handle: "parent"}, RosterKey{Session: "s", Handle: "fork"}
+	type priceCheck struct {
+		dollars  float64
+		unpriced int64
+	}
 	for _, tc := range []struct {
 		name    string
 		harness string
@@ -264,10 +280,11 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 		mtime   map[string]time.Time
 		mapping Mapping
 		workers map[RosterKey]int64
+		price   *priceCheck
 	}{
 		{"claude streaming rows", Claude, map[string][]string{
 			"projects/-work-demo/" + sid + ".jsonl": {claudeRow(1), claudeRow(650)},
-		}, 2 + 650, nil, nil, nil},
+		}, 2 + 650, nil, nil, nil, nil},
 		// Regression (agent-message-queue-3dbw): a Claude response forked or
 		// copied into a second session file shares (message id, request id)
 		// with the original. Count it once, at the session that holds the
@@ -288,13 +305,30 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 		}, 1000, map[string]time.Time{
 			"projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl": testNow.Add(-5 * time.Minute),
 			"projects/-work-demo/cccccccc-0000-4000-8000-000000000007.jsonl": testNow.Add(-60 * time.Minute),
-		}, nil, nil},
+		}, nil, nil, nil},
 		{"codex total goes down", Codex, map[string][]string{
 			"sessions/2026/10/22/rollout-2026-10-22T11-00-00-cccccccc-0000-4000-8000-000000000003.jsonl": {
 				`{"timestamp":"2026-10-22T11:00:00.000Z","type":"session_meta","payload":{"id":"cccccccc-0000-4000-8000-000000000003","cwd":"/work/demo","cli_version":"0.163.0","source":"cli"}}`,
 				codexTotal("11:00:01", 1000), codexTotal("11:00:02", 1500), codexTotal("11:00:03", 1200),
 			},
-		}, 1500, nil, nil, nil},
+		}, 1500, nil, nil, nil, nil},
+		{"codex request and legacy spans", Codex, map[string][]string{
+			rollout + "main.jsonl": {header("thread", ""), legacyTurn, codexTotal("11:00:00", 100), turn, request("r1", 500, 600), codexTotal("11:00:02", 600), request("r2", 300, 900)},
+			rollout + "copy.jsonl": {header("thread", ""), legacyTurn, codexTotal("11:00:00", 100), turn, codexTotal("11:00:02", 600), request("r2", 300, 900)},
+		}, 900, map[string]time.Time{rollout + "copy.jsonl": testNow, rollout + "main.jsonl": testNow.Add(-time.Minute)}, nil, nil, &priceCheck{dollars: 0.0018}},
+		{"codex request tiers", Codex, map[string][]string{
+			rollout + "main.jsonl": {header("thread", ""), turn, request("r1", 150000, 150000), request("r2", 150000, 300000), codexTotal("11:00:02", 300000)},
+		}, 300000, nil, nil, nil, &priceCheck{dollars: 0.60}},
+		{"codex inherited prefix", Codex, map[string][]string{
+			rollout + "parent.jsonl": {header("thread", ""), turn, codexTotal("11:00:01", 1000)},
+			rollout + "fork.jsonl":   {header("fork", "thread"), turn, codexTotal("11:01:01", 1000), codexTotal("11:01:03", 1300)},
+		}, 1300, nil, nil, nil, &priceCheck{dollars: 0.0026}},
+		{"codex legacy tier without request sizes", Codex, map[string][]string{
+			rollout + "main.jsonl": {header("thread", ""), turn, codexTotal("11:00:01", 300000)},
+		}, 300000, nil, nil, nil, &priceCheck{unpriced: 300000}},
+		{"codex archived rollout", Codex, map[string][]string{
+			"archived_sessions/rollout-old.jsonl": {header("thread", ""), turn, codexTotal("11:00:01", 1000)},
+		}, 1000, nil, nil, nil, &priceCheck{dollars: 0.002}},
 		{"pi fork copies parent entries", Pi, map[string][]string{
 			parentFile: {
 				`{"type":"session","version":3,"id":"` + piParent + `","timestamp":"2026-10-22T10:00:00.000Z","cwd":"/work/demo"}`,
@@ -308,7 +342,7 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 		}, 165,
 			map[string]time.Time{parentFile: testNow.Add(-90 * time.Minute), forkFile: testNow.Add(-30 * time.Minute)},
 			Mapping{{Harness: Pi, ID: piParent}: parentWorker, {Harness: Pi, ID: piFork}: forkWorker},
-			map[RosterKey]int64{parentWorker: 150, forkWorker: 15}},
+			map[RosterKey]int64{parentWorker: 150, forkWorker: 15}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -329,14 +363,28 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 					}
 				}
 			}
-			a := Read(Config{Homes: map[string][]string{tc.harness: {home}}}, testNow, demoRoots, tc.mapping).Accounts[0]
+			a := Read(Config{Prices: shipped, Homes: map[string][]string{tc.harness: {home}}}, testNow, demoRoots, tc.mapping).Accounts[0]
+			var dollars float64
+			var unpriced int64
 			var fresh int64
 			workers := map[RosterKey]int64{}
 			for _, s := range a.Sessions {
 				c, _ := s.Totals(testNow.Add(-span))
 				fresh += c.Fresh()
+				unpriced += s.ByModel(testNow.Add(-span))["gpt-6.2-sol"].Unpriced
+				if c.Cost != nil {
+					dollars += *c.Cost
+				}
 				if w, ok := tc.mapping[SessionRef{Harness: s.Harness, ID: s.ID}]; ok {
 					workers[w] += c.Fresh()
+				}
+			}
+			if pc := tc.price; pc != nil {
+				if math.Abs(dollars-pc.dollars) > 1e-10 || unpriced != pc.unpriced {
+					t.Errorf("cost $%.8f, %d unpriced model tokens; want $%.8f, %d", dollars, unpriced, pc.dollars, pc.unpriced)
+				}
+				if pc.unpriced > 0 && (!a.Partial() || !strings.Contains(a.Detail, "request")) {
+					t.Errorf("unresolved spend lacks a partial account and reason: %q", a.Detail)
 				}
 			}
 			if fresh != tc.want {
