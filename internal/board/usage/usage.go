@@ -111,6 +111,9 @@ type event struct {
 	at     time.Time
 	model  string
 	prompt int64
+	// incrementInput is the whole prompt-token increase when the legacy
+	// counter cannot establish the sizes of all contributing requests.
+	incrementInput int64
 	Counts
 }
 
@@ -198,6 +201,8 @@ type Account struct {
 	Files, Read int
 	// Unverified counts files with a record of an unverified version.
 	Unverified int
+	// Unresolved counts spend events whose request cost could not be established.
+	Unresolved int
 	// Skipped counts lines over maxLine, which were not counted.
 	Skipped int
 	// Unlisted is set when the budget or a directory error stopped the
@@ -217,7 +222,9 @@ type Account struct {
 
 // Partial reports whether the account's totals miss anything: a file, a
 // line, or part of the file list.
-func (a Account) Partial() bool { return a.Read < a.Files || a.Skipped > 0 || a.Unlisted }
+func (a Account) Partial() bool {
+	return a.Read < a.Files || a.Skipped > 0 || a.Unlisted || a.Unresolved > 0
+}
 
 // Report is one run of every reader.
 type Report struct {
@@ -471,11 +478,11 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		for i := range acct.Sessions {
 			evs := acct.Sessions[i].events
 			for j := range evs {
-				prompt := evs[j].prompt
-				if prompt == 0 {
-					prompt = evs[j].In + evs[j].CacheRead + evs[j].CacheWrite
+				counts, unresolved := cfg.Prices.price(evs[j])
+				evs[j].Counts = counts
+				if unresolved {
+					acct.Unresolved++
 				}
-				evs[j].Counts = cfg.Prices.price(evs[j].model, prompt, evs[j].Counts)
 			}
 		}
 		acct.Unlisted = h.unlisted
@@ -720,6 +727,9 @@ func withDetail(acct Account, notes []string) Account {
 	if acct.Skipped > 0 {
 		acct.Detail = joinDetail(acct.Detail, itoa(acct.Skipped)+" lines over 16 MiB not counted")
 	}
+	if acct.Unresolved > 0 {
+		acct.Detail = joinDetail(acct.Detail, itoa(acct.Unresolved)+" usage events with unresolved request cost")
+	}
 	if acct.Unlisted {
 		acct.Detail = joinDetail(acct.Detail, "session files not all listed")
 	}
@@ -741,7 +751,7 @@ func sessionFiles(harness, home string, since time.Time, first func(string) bool
 	case Claude:
 		patterns = [][]string{{"projects", "*", "*.jsonl"}, {"projects", "*", "*", "subagents", "agent-*.jsonl"}}
 	case Codex:
-		patterns = [][]string{{"sessions", "*", "*", "*", "rollout-*.jsonl"}}
+		patterns = [][]string{{"sessions", "*", "*", "*", "rollout-*.jsonl"}, {"archived_sessions", "rollout-*.jsonl"}}
 	case Pi:
 		patterns = [][]string{{"agent", "sessions", "*", "*.jsonl"}}
 	}

@@ -161,21 +161,33 @@ func (p Prices) lookup(model string) (Price, bool) {
 // priced model gets its list-price equivalent at the tier of the request's
 // prompt size, and the tokens of a model with no price are counted as
 // unpriced.
-func (p Prices) price(model string, prompt int64, c Counts) Counts {
-	if c.Cost != nil {
-		return c
+func (p Prices) price(ev event) (Counts, bool) {
+	c := ev.Counts
+	if c.Unpriced != 0 {
+		return c, true
 	}
-	e, ok := p.lookup(model)
-	if !ok || model == "" {
+	if c.Cost != nil {
+		return c, false
+	}
+	e, ok := p.lookup(ev.model)
+	if !ok || ev.model == "" {
 		c.Unpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
-		return c
+		return c, false
+	}
+	if e.Over != nil && ev.incrementInput > e.OverPromptTokens {
+		c.Unpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
+		return c, true
+	}
+	prompt := ev.prompt
+	if prompt == 0 {
+		prompt = c.In + c.CacheRead + c.CacheWrite
 	}
 	r := e.Rates
-	if e.Over != nil && prompt > e.OverPromptTokens {
+	if e.Over != nil && ev.incrementInput == 0 && prompt > e.OverPromptTokens {
 		r = *e.Over
 	}
 	cost := (float64(c.In)*r.Input + float64(c.CacheRead)*r.CacheRead + float64(c.CacheWrite-c.CacheWrite1h)*r.CacheWrite +
 		float64(c.CacheWrite1h)*r.CacheWrite1h + float64(c.Out)*r.Output) / 1e6
 	c.Cost, c.CostKind = &cost, ListPrice
-	return c
+	return c, false
 }
