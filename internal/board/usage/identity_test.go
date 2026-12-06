@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,7 @@ func claudeUsageRow(id, at string, in int64) string {
 	return `{"type":"assistant","timestamp":"` + at + `","sessionId":"session","cwd":"/work","version":"2.1.267","message":{"id":"` + id + `","model":"claude-opus-4-8","usage":{"input_tokens":` + strconv.FormatInt(in, 10) + `,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`
 }
 
+// Staff gate regression: repeated observations of one login are a single change point.
 func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	home := t.TempDir()
@@ -25,7 +27,7 @@ func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 	at := func(i int) string {
 		return now.Add(-10*time.Minute + time.Duration(i)*time.Minute).Format(time.RFC3339)
 	}
-	raw := claudeUsageRow("before", at(0), 100) + "\n" + claudeUserRow("one", "org", at(1)) + "\n" + claudeUsageRow("one", at(2), 200) + "\n" + claudeUserRow("two", "org", at(3)) + "\n" + claudeUsageRow("two", at(4), 300) + "\n"
+	raw := claudeUsageRow("before", at(0), 100) + "\n" + claudeUserRow("one", "org", at(1)) + "\n" + claudeUserRow("one", "org", at(2)) + "\n" + claudeUsageRow("one", at(2), 200) + "\n" + claudeUserRow("two", "org", at(3)) + "\n" + claudeUsageRow("two", at(4), 300) + "\n"
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,27 +158,30 @@ func TestIdentityReviewRegressions(t *testing.T) {
 			t.Fatalf("owner turns=%d fresh=%d, want 1 and 100", count, fresh)
 		}
 	})
+	// Staff gate regression: the newer fork opens a turn before its parent is indexed.
 	t.Run("PiOwner", func(t *testing.T) {
 		home := t.TempDir()
-		{
-			path := filepath.Join(home, "agent/sessions/--work-demo--/p.jsonl")
-			writeFile(t, path, `{"type":"session","id":"p","version":3,"cwd":"/work/demo"}`, `{"type":"message","id":"prompt","timestamp":"2026-10-22T11:01:00Z","message":{"role":"user","content":"please check"}}`, `{"type":"message","id":"a","timestamp":"2026-10-22T11:02:00Z","message":{"role":"assistant","provider":"Gateway","model":"m","usage":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0},"content":"answer"}}`)
-			mtime := testNow.Add(-1 * time.Minute)
-			if err := os.Chtimes(path, mtime, mtime); err != nil {
-				t.Fatal(err)
-			}
+		dir := filepath.Join(home, "agent/sessions/--work-demo--")
+		parent := filepath.Join(dir, "parent.jsonl")
+		fork := filepath.Join(dir, "fork.jsonl")
+		writeFile(t, parent, `{"type":"session","id":"parent","version":3,"cwd":"/work/demo"}`)
+		writeFile(t, fork,
+			fmt.Sprintf(`{"type":"session","id":"fork","version":3,"cwd":"/work/demo","parentSession":%q}`, parent),
+			`{"type":"message","id":"prompt","timestamp":"2026-10-22T11:01:00Z","message":{"role":"user","content":"please check"}}`,
+			`{"type":"message","id":"a","timestamp":"2026-10-22T11:02:00Z","message":{"role":"assistant","provider":"Gateway","model":"m","usage":{"input":100}}}`)
+		if err := os.Chtimes(parent, testNow.Add(-time.Minute), testNow.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
 		}
-		s := Read(Config{Homes: map[string][]string{Pi: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
-		var count int
-		var fresh int64
-		for _, v := range s {
-			if turns := v.Turns(testNow.Add(-span)); turns != nil {
-				count += turns.Owner.Turns
-				fresh += turns.Owner.Fresh()
-			}
+		if err := os.Chtimes(fork, testNow, testNow); err != nil {
+			t.Fatal(err)
 		}
-		if count != 1 || fresh != 100 {
-			t.Fatalf("owner turns=%d fresh=%d, want 1 and 100", count, fresh)
+		sessions := Read(Config{Homes: map[string][]string{Pi: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		if len(sessions) != 1 || sessions[0].ID != "fork" {
+			t.Fatalf("fork prompt and spend did not join the same session: %+v", sessions)
+		}
+		turns := sessions[0].Turns(testNow.Add(-span))
+		if turns == nil || turns.Owner.Turns != 1 || turns.Owner.Fresh() != 100 {
+			t.Fatalf("fork turns = %+v, want one 100-token owner turn", turns)
 		}
 	})
 	t.Run("PiContent", func(t *testing.T) {
@@ -264,7 +269,8 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		}
 		{
 			path := filepath.Join(home, "projects/-work-demo/copy.jsonl")
-			writeFile(t, path, `{"type":"assistant","sessionId":"copy","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:03:00Z","requestId":"req","message":{"model":"m","id":"req","usage":{"input_tokens":105,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`)
+			// Staff gate regression: a later copy under another login updates only the request value.
+			writeFile(t, path, `{"type":"user","sessionId":"copy","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:02:30Z","accountUuid":"B","organizationUuid":"org","message":{"content":"copy"}}`, `{"type":"assistant","sessionId":"copy","cwd":"/work/demo","version":"2.1.300","timestamp":"2026-10-22T11:03:00Z","requestId":"req","message":{"model":"m","id":"req","usage":{"input_tokens":105,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}`)
 			mtime := testNow.Add(-2 * time.Minute)
 			if err := os.Chtimes(path, mtime, mtime); err != nil {
 				t.Fatal(err)
@@ -282,7 +288,7 @@ func TestIdentityReviewRegressions(t *testing.T) {
 			}
 		}
 		if own != 105 || un != 0 {
-			t.Fatalf("original login=%d unattributed=%d want 105/0", own, un)
+			t.Fatalf("original login=%d other accounts=%d want 105/0", own, un)
 		}
 	})
 }
@@ -293,7 +299,7 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 	parent := filepath.Join(home, "projects/-work/session.jsonl")
 	child := filepath.Join(home, "projects/-work/session/subagents/agent-one.jsonl")
 	writeFile(t, parent, claudeUserRow("login", "org", "2026-12-06T11:50:00Z")+"\n"+claudeUsageRow("parent", "2026-12-06T11:51:00Z", 100))
-	tool := `{"type":"user","sessionId":"session","cwd":"/work","accountUuid":"login","organizationUuid":"org","version":"2.1.267","timestamp":"2026-12-06T11:53:00Z","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`
+	tool := `{"type":"user","sessionId":"session","cwd":"/work","accountUuid":"child-login","organizationUuid":"org","version":"2.1.267","timestamp":"2026-12-06T11:53:00Z","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`
 	writeFile(t, child, tool)
 	for _, p := range []string{parent, child} {
 		if err := os.Chtimes(p, now, now); err != nil {
@@ -301,9 +307,52 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 		}
 	}
 	sessions := Read(Config{Homes: map[string][]string{Claude: {home}}}, now, []string{"/work"}, nil).Accounts[0].Sessions
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %d, want one", len(sessions))
+	}
 	for _, s := range sessions {
+		// Staff gate regression: the parent path must carry only observations from its own file.
+		if len(s.IdentityMarks) != 1 || s.IdentityMarks[0].RemoteKey != RemoteKey("claude", "login\x00org") {
+			t.Fatalf("parent marks = %+v", s.IdentityMarks)
+		}
 		if s.FilePath != filepath.Clean(parent) {
 			t.Fatalf("FilePath=%q want parent %q", s.FilePath, parent)
 		}
+	}
+}
+
+// Staff gate regression: splitting one native turn by provider lost the
+// second response, then lost catalog cost when both responses were retained.
+func TestPiTurnIncludesPricedAndUnpricedProviders(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "agent/sessions/--work-demo--/p.jsonl")
+	writeFile(t, path,
+		`{"type":"session","id":"p","version":3,"cwd":"/work/demo"}`,
+		`{"type":"message","id":"prompt","timestamp":"2026-10-22T11:00:00Z","message":{"role":"user","content":"check"}}`,
+		`{"type":"message","id":"a","timestamp":"2026-10-22T11:01:00Z","message":{"role":"assistant","provider":"first","model":"known","usage":{"input":100}}}`,
+		`{"type":"message","id":"b","timestamp":"2026-10-22T11:02:00Z","message":{"role":"assistant","provider":"second","model":"unknown","usage":{"input":200}}}`)
+	if err := os.Chtimes(path, testNow, testNow); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Homes: map[string][]string{Pi: {home}}, Prices: Prices{Models: []Price{{Match: "known", Rates: Rates{Input: 2}}}}}
+	a := Read(cfg, testNow, demoRoots, nil).Accounts[0]
+	if len(a.Sessions) != 2 || a.Unresolved != 0 {
+		t.Fatalf("sessions=%d unresolved=%d", len(a.Sessions), a.Unresolved)
+	}
+	spend := map[string]int64{}
+	var owner TurnClass
+	for _, s := range a.Sessions {
+		c, _ := s.Totals(testNow.Add(-span))
+		spend[s.Provider] = c.Fresh()
+		if !s.HasPrompts() {
+			t.Fatalf("provider %s marked unmeasured", s.Provider)
+		}
+		if turns := s.Turns(testNow.Add(-span)); turns != nil {
+			owner.Turns += turns.Owner.Turns
+			owner.Counts = Add(owner.Counts, turns.Owner.Counts)
+		}
+	}
+	if spend["first"] != 100 || spend["second"] != 200 || owner.Turns != 1 || owner.Fresh() != 300 || owner.Cost == nil || *owner.Cost != 0.0002 || owner.Unpriced != 200 {
+		t.Fatalf("provider spend=%v owner=%+v", spend, owner)
 	}
 }
