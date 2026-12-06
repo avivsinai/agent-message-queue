@@ -205,9 +205,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 	// the event; a later row with the same key, from any file of the home,
 	// replaces the spend in place as for streaming rows in one file.
 	seen := map[string]map[string]int{}
-	// seenByRequest keys a spend row by (message id, request id) home-wide so a
-	// forked or copied transcript counts once, even when the second copy lands
-	// in a different session id.
+	// seenByRequest keys a spend row by (message id, request id) home-wide. A
+	// row that carries a request id is one event per home, owned by the
+	// session that visits it first; the newest row is its value.
 	seenByRequest := map[string]struct {
 		session string
 		index   int
@@ -261,14 +261,12 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			if row.message == "" {
 				continue
 			}
-			// Home-wide dedup: a row that carries a request id belongs to one API
-			// request across every Claude session file of this home. A fork or
-			// copy then decides ownership at first visit. Streaming semantics
-			// (last row wins) are preserved.
 			if row.request != "" {
 				key := row.message + "\x00" + row.request
 				if existing, ok := seenByRequest[key]; ok {
-					sessions[existing.session].events[existing.index] = row.spend
+					if !row.spend.at.Before(sessions[existing.session].events[existing.index].at) {
+						sessions[existing.session].events[existing.index] = row.spend
+					}
 					continue
 				}
 				s := session(row.id)
@@ -286,7 +284,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			}
 			s := session(row.id)
 			if i, ok := ids[row.message]; ok {
-				s.events[i] = row.spend
+				if !row.spend.at.Before(s.events[i].at) {
+					s.events[i] = row.spend
+				}
 				continue
 			}
 			ids[row.message] = len(s.events)
