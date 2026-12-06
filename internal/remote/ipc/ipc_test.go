@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +85,73 @@ func TestSubmitStatusWaitOverSocket(t *testing.T) {
 	}
 	cancel()
 	_ = ep.Close()
+}
+
+// Outside review 2026-12-06 finding 5, bead agent-message-queue-63kr: a
+// valid result's encoded snapshot may exceed the separate 1 MiB IPC read cap.
+func TestStatusAndWaitReadMaximumResultWithinRecordBound(t *testing.T) {
+	for _, verb := range []string{"request.get", "wait"} {
+		t.Run(verb, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "amqr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			store, err := requests.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ep := core.New(core.Config{Store: store})
+			rt := fake.New("fake", "e_1")
+			ep.Register(rt)
+			server, err := Listen(dir, ep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(func() { cancel(); _ = ep.Close() })
+			go func() { _ = server.Serve(ctx) }()
+
+			requestID := "11111111-1111-4111-8111-111111111202"
+			resp, err := Call(dir, Request{Command: &protocol.Command{
+				Schema: protocol.SchemaCommand, Op: protocol.OpRequestSubmit, TargetID: "fake",
+				Epoch: "e_1", RequestID: requestID, NotAfter: protocol.FormatTime(time.Now().Add(time.Minute)),
+				Input: &protocol.SubmitInput{Text: "bounded result"},
+			}})
+			if err != nil || resp.AsError() != nil {
+				t.Fatalf("submit: %v / %v", err, resp.AsError())
+			}
+			result := strings.Repeat("\x01", protocol.MaxResultBytes)
+			if !rt.Complete(requestID, result) {
+				t.Fatal("fake request was not running")
+			}
+			ref := protocol.EncodeRef(LocalHost, "fake", requestID)
+			var call Request
+			if verb == "wait" {
+				call = Request{Wait: &WaitRequest{RequestRef: ref, TimeoutMS: 2000}}
+			} else {
+				call = Request{Command: &protocol.Command{Schema: protocol.SchemaCommand, Op: protocol.OpRequestGet, RequestRef: ref}}
+			}
+			resp, err = Call(dir, call)
+			if err != nil || resp.AsError() != nil || resp.TimedOut {
+				t.Fatalf("%s: %v / %v / timed out=%v", verb, err, resp.AsError(), resp != nil && resp.TimedOut)
+			}
+			var snap protocol.Snapshot
+			if verb == "wait" {
+				err = json.Unmarshal(resp.Reply, &snap)
+			} else {
+				var reply protocol.Reply
+				err = json.Unmarshal(resp.Reply, &reply)
+				snap = reply.Snapshot
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.State != protocol.StateCompleted || snap.Result == nil || snap.Result.Text != result || snap.Result.Truncated {
+				t.Fatalf("%s returned altered result: state=%s len=%d truncated=%t", verb, snap.State, len(snap.Result.Text), snap.Result.Truncated)
+			}
+		})
+	}
 }
 
 // A wait with --timeout 0 ("no limit") must not inherit the SHORT-verb client

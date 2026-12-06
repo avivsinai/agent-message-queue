@@ -24,6 +24,10 @@ import (
 // protocol, and replies carry at most one bounded result.
 const MaxRecordBytes = 1024 * 1024
 
+// responseRecordBytes carries one complete protocol snapshot in its outer
+// Response envelope. Command admission, Activity and link keep separate caps.
+const responseRecordBytes = protocol.MaxRecordBytes + protocol.MaxRecordOverhead
+
 // callReadDeadline bounds a client's wait for the endpoint's response. It
 // protects the SHORT verbs (submit, status, cancel, sessions, doctor) from a
 // wedged endpoint. A wait request adds its own server-side timeout on top of
@@ -551,7 +555,7 @@ func Call(stateDir string, req Request) (*Response, error) {
 			readBound = time.Duration(req.Wait.TimeoutMS)*time.Millisecond + callReadDeadline
 		}
 	}
-	limit := MaxRecordBytes
+	limit := responseRecordBytes
 	if req.Link != nil {
 		readBound = time.Duration(req.Link.WaitMS)*time.Millisecond + linkSlack
 		limit = LinkRecordBytes
