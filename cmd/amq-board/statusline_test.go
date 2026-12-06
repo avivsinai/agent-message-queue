@@ -49,9 +49,15 @@ func TestStatuslineBadInputIsSilent(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	for _, input := range []string{"{", `{"rate_limits":{"five_hour":{"used_percentage":10}}}`} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
 		var out bytes.Buffer
 		if code := runWithIO([]string{"statusline"}, strings.NewReader(input), &out); code != 0 || out.Len() != 0 {
 			t.Fatalf("input %q: exit %d, output %q", input, code, out.Bytes())
+		}
+		if _, err := os.Stat(filepath.Join(home, ".amq")); !os.IsNotExist(err) {
+			t.Fatalf("bad input created AMQ home: %v", err)
 		}
 	}
 	path := filepath.Join(home, ".amq", "usage", "claude-statusline-v1.json")

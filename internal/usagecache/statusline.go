@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -21,9 +20,10 @@ const (
 	// constant lands; this slice does not own that declaration.
 	claudeProvider        = "claude"
 	statuslineSource      = "claude-statusline"
-	statuslineContract    = "claude-statusline-v1"
+	statuslineContract    = "claude-code/statusline/v1"
 	statuslineFactFile    = "claude-statusline-v1.json"
 	maxClaudeStatuslineIn = 1 << 20
+	statuslineStaleAfter  = 15 * time.Minute
 )
 
 type statuslineFileV1 struct {
@@ -32,22 +32,14 @@ type statuslineFileV1 struct {
 }
 
 type statuslineEntry struct {
-	ObservedAt time.Time         `json:"observed_at"`
-	FiveHour   *statuslineWindow `json:"five_hour,omitempty"`
-	SevenDay   *statuslineWindow `json:"seven_day,omitempty"`
-	SpendLimit *statuslineCap    `json:"spend_limit,omitempty"`
+	ObservedAt     time.Time         `json:"observed_at"`
+	TranscriptPath string            `json:"transcript_path"`
+	FiveHour       *statuslineWindow `json:"five_hour,omitempty"`
+	SevenDay       *statuslineWindow `json:"seven_day,omitempty"`
 }
 
 type statuslineWindow struct {
 	UsedPercent float64    `json:"used_percent"`
-	ResetsAt    *time.Time `json:"resets_at,omitempty"`
-}
-
-type statuslineCap struct {
-	UsedPercent *float64   `json:"used_percent,omitempty"`
-	UsedUSD     string     `json:"used_usd,omitempty"`
-	LimitUSD    string     `json:"limit_usd,omitempty"`
-	Period      string     `json:"period,omitempty"`
 	ResetsAt    *time.Time `json:"resets_at,omitempty"`
 }
 
@@ -56,9 +48,8 @@ type statuslineCap struct {
 type statuslineInput struct {
 	TranscriptPath string `json:"transcript_path"`
 	RateLimits     *struct {
-		FiveHour   *statuslineWindowInput `json:"five_hour"`
-		SevenDay   *statuslineWindowInput `json:"seven_day"`
-		SpendLimit *statuslineCapInput    `json:"spend_limit"`
+		FiveHour *statuslineWindowInput `json:"five_hour"`
+		SevenDay *statuslineWindowInput `json:"seven_day"`
 	} `json:"rate_limits"`
 }
 
@@ -67,22 +58,25 @@ type statuslineWindowInput struct {
 	ResetsAt    *int64   `json:"resets_at"`
 }
 
-type statuslineCapInput struct {
-	UsedPercent *float64 `json:"used_percentage"`
-	UsedUSD     *string  `json:"used_usd"`
-	LimitUSD    *string  `json:"limit_usd"`
-	Period      string   `json:"period"`
-	ResetsAt    *int64   `json:"resets_at"`
-}
-
 // RecordClaudeStatusline persists one Claude status-line reading through
 // the AMQ user home. Input and storage errors require no status-line UI.
 func RecordClaudeStatusline(data []byte) error {
+	if len(data) > maxClaudeStatuslineIn {
+		return nil
+	}
+	var in statuslineInput
+	if json.Unmarshal(data, &in) != nil {
+		return nil
+	}
+	home, ok := claudeHomeFromTranscript(in.TranscriptPath)
+	if !ok || in.RateLimits == nil {
+		return nil
+	}
 	root, err := amqhome.EnsureDir()
 	if err != nil {
 		return err
 	}
-	return recordClaudeStatuslineAt(data, time.Now(), root)
+	return recordClaudeStatuslineReading(in, home, time.Now(), root)
 }
 
 func recordClaudeStatuslineAt(data []byte, now time.Time, root string) error {
@@ -97,6 +91,10 @@ func recordClaudeStatuslineAt(data []byte, now time.Time, root string) error {
 	if !ok || in.RateLimits == nil {
 		return nil
 	}
+	return recordClaudeStatuslineReading(in, home, now, root)
+}
+
+func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Time, root string) error {
 	e, ok := statuslineReading(in, now)
 	if !ok {
 		return nil
@@ -137,24 +135,10 @@ func statuslineReading(in statuslineInput, now time.Time) (statuslineEntry, bool
 	// truncated integer reset times still survive until that second passes.
 	reference := observed.Add(-time.Nanosecond)
 	var reading statuslineEntry
+	reading.TranscriptPath = in.TranscriptPath
 	reading.FiveHour = currentStatuslineWindow(in.RateLimits.FiveHour, reference)
 	reading.SevenDay = currentStatuslineWindow(in.RateLimits.SevenDay, reference)
-	if s := in.RateLimits.SpendLimit; s != nil && (s.ResetsAt == nil || !statuslineTime(*s.ResetsAt).Before(reference)) {
-		cap := statuslineCap{Period: s.Period}
-		if p, ok := statuslinePercent(s.UsedPercent); ok {
-			cap.UsedPercent = &p
-		}
-		cap.UsedUSD = statuslineDecimal(s.UsedUSD)
-		cap.LimitUSD = statuslineDecimal(s.LimitUSD)
-		if s.ResetsAt != nil {
-			t := statuslineTime(*s.ResetsAt)
-			cap.ResetsAt = &t
-		}
-		if cap.UsedPercent != nil || cap.UsedUSD != "" || cap.LimitUSD != "" || cap.Period != "" || cap.ResetsAt != nil {
-			reading.SpendLimit = &cap
-		}
-	}
-	if reading.FiveHour == nil && reading.SevenDay == nil && reading.SpendLimit == nil {
+	if reading.FiveHour == nil && reading.SevenDay == nil {
 		return statuslineEntry{}, true
 	}
 	reading.ObservedAt = observed
@@ -181,16 +165,10 @@ func currentStatuslineWindow(w *statuslineWindowInput, now time.Time) *statuslin
 }
 
 func statuslinePercent(p *float64) (float64, bool) {
-	return *p, p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0)
-}
-
-func statuslineDecimal(v *string) string {
-	if v != nil && *v != "" {
-		if _, err := strconv.ParseFloat(*v, 64); err == nil {
-			return *v
-		}
+	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) || *p < 0 || *p > 100 {
+		return 0, false
 	}
-	return ""
+	return *p, true
 }
 
 func statuslineTime(seconds int64) time.Time {
@@ -230,7 +208,7 @@ func (f statuslineFileV1) Equal(home string, wanted statuslineEntry) bool {
 }
 
 func statuslineEntryEmpty(e statuslineEntry) bool {
-	return e.ObservedAt.IsZero() && e.FiveHour == nil && e.SevenDay == nil && e.SpendLimit == nil
+	return e.ObservedAt.IsZero() && e.TranscriptPath == "" && e.FiveHour == nil && e.SevenDay == nil
 }
 
 func entriesEqual(a, b statuslineEntry) bool {
@@ -238,10 +216,7 @@ func entriesEqual(a, b statuslineEntry) bool {
 }
 
 func entriesEqualValues(a, b statuslineEntry) bool {
-	if !windowsEqual(a.FiveHour, b.FiveHour) || !capsEqual(a.SpendLimit, b.SpendLimit) {
-		return false
-	}
-	return windowsEqual(a.SevenDay, b.SevenDay)
+	return a.TranscriptPath == b.TranscriptPath && windowsEqual(a.FiveHour, b.FiveHour) && windowsEqual(a.SevenDay, b.SevenDay)
 }
 
 func windowsEqual(a, b *statuslineWindow) bool {
@@ -252,22 +227,6 @@ func windowsEqual(a, b *statuslineWindow) bool {
 		return false
 	}
 	return a.ResetsAt == nil || a.ResetsAt.Equal(*b.ResetsAt)
-}
-
-func capsEqual(a, b *statuslineCap) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.UsedUSD == b.UsedUSD && a.LimitUSD == b.LimitUSD && a.Period == b.Period &&
-		percentEqual(a.UsedPercent, b.UsedPercent) && timesEqual(a.ResetsAt, b.ResetsAt)
-}
-
-func percentEqual(a, b *float64) bool {
-	return a == b || a != nil && b != nil && *a == *b
-}
-
-func timesEqual(a, b *time.Time) bool {
-	return a == b || a != nil && b != nil && a.Equal(*b)
 }
 
 func readStatuslineFile(path string) (statuslineFileV1, bool, error) {
@@ -329,22 +288,22 @@ func (s Store) loadStatuslineFacts(now time.Time) usage.Result {
 	var out usage.Result
 	for _, home := range homes {
 		entry := f.Homes[home]
+		// Each explicit reset governs its own validity. A no-reset reading
+		// expires when its observation passes the board's age bound.
+		windowCurrent := func(w *statuslineWindow) bool {
+			return w != nil && ((w.ResetsAt != nil && now.Before(*w.ResetsAt)) || (w.ResetsAt == nil && now.Sub(entry.ObservedAt) <= statuslineStaleAfter))
+		}
+		bounded := statuslineEntry{ObservedAt: entry.ObservedAt}
+		if windowCurrent(entry.FiveHour) {
+			bounded.FiveHour = entry.FiveHour
+		}
+		if windowCurrent(entry.SevenDay) {
+			bounded.SevenDay = entry.SevenDay
+		}
 		ev := usage.Evidence{Source: statuslineSource, Contract: statuslineContract, ObservedAt: entry.ObservedAt}
 		acct := usage.Account{Provider: claudeProvider, Home: home}
-		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, entry.FiveHour, "five_hour", usage.Window5h, 300, now)
-		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, entry.SevenDay, "seven_day", usage.WindowWeekly, 10080, now)
-		if cap := entry.SpendLimit; cap != nil && (cap.ResetsAt == nil || now.Before(*cap.ResetsAt)) {
-			m := usage.Money{LimitID: "spend_limit", Kind: usage.MoneyCap, Unit: "USD"}
-			m.Amount = optionalString(cap.UsedUSD)
-			m.Limit = optionalString(cap.LimitUSD)
-			if cap.UsedPercent != nil {
-				m.RemainingPercent = usage.Some(100 - *cap.UsedPercent)
-			}
-			if cap.ResetsAt != nil {
-				m.ResetsAt = usage.Some(*cap.ResetsAt)
-			}
-			out.Money = append(out.Money, usage.Fact[usage.Money]{Account: acct, Value: m, Evidence: ev})
-		}
+		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, bounded.FiveHour, "five_hour", usage.Window5h, 300, now)
+		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, bounded.SevenDay, "seven_day", usage.WindowWeekly, 10080, now)
 	}
 	return out
 }
@@ -359,11 +318,4 @@ func appendCurrentStatuslineWindow(out []usage.Fact[usage.Window], acct usage.Ac
 		v.ResetsAt = usage.Some(*w.ResetsAt)
 	}
 	return append(out, usage.Fact[usage.Window]{Account: acct, Value: v, Evidence: ev})
-}
-
-func optionalString(value string) usage.Field[string] {
-	if value == "" {
-		return usage.Field[string]{}
-	}
-	return usage.Some(value)
 }
