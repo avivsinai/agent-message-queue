@@ -463,6 +463,15 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	if c.statePath == "" || c.lockPath == "" {
 		return errors.New(c.reason)
 	}
+	// No handoff is an ordinary exit, whatever is wrong with the incumbent.
+	// Classify it read-only: an unarmed exit must not create state or a lock.
+	state, err := readControllerState(c.statePath)
+	if err != nil {
+		return err
+	}
+	if state.Armed == nil {
+		return ErrNoArmedAttempt
+	}
 	release, err := lockControllerState(c.lockPath)
 	if err != nil {
 		return err
@@ -478,7 +487,7 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 		}
 		returnErr = errors.Join(returnErr, release.Close())
 	}()
-	state, err := readControllerState(c.statePath)
+	state, err = readControllerState(c.statePath)
 	if err != nil {
 		return err
 	}
