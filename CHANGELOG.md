@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.225.0](https://github.com/avivsinai/agent-message-queue/compare/v0.224.0...v0.225.0) (2026-12-06)
+
+
+### Bug Fixes
+
+* **board:** keep each login's limit, kind and coverage apart on the Cost view ([#1937](https://github.com/avivsinai/agent-message-queue/issues/1937)) ([33e3980](https://github.com/avivsinai/agent-message-queue/commit/33e3980fa8d3e9987c8934fff42f59a025faf3ff))
+* **board:** keep each login's limits and coverage apart in the usage readers ([a3dd2a5](https://github.com/avivsinai/agent-message-queue/commit/a3dd2a5499f99ab106c243d15879668e29e0b387))
+
 ## [0.224.0](https://github.com/avivsinai/agent-message-queue/compare/v0.223.0...v0.224.0) (2026-12-06)
 
 
