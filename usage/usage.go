@@ -74,9 +74,10 @@ func (f Field[T]) Get() (T, bool) { return f.Value, f.Presence == Present }
 // never the provider's raw account id, so persisted facts carry no account
 // identifier in the clear.
 type Account struct {
-	Provider string `json:"provider"`
-	Home     string `json:"home"`
-	Remote   string `json:"remote,omitempty"`
+	Provider       string `json:"provider"`
+	Home           string `json:"home"`
+	Remote         string `json:"remote,omitempty"`
+	TranscriptPath string `json:"transcript_path,omitempty"`
 }
 
 // RemoteKey hashes a provider's remote account id with a versioned,

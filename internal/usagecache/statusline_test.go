@@ -51,6 +51,9 @@ func TestClaudeStatuslineFactsHotReloadAndExpire(t *testing.T) {
 	if len(f.Windows) != 2 {
 		t.Fatalf("windows = %d; want two", len(f.Windows))
 	}
+	if gotPath := f.Windows[0].Account.TranscriptPath; gotPath != transcriptPath {
+		t.Fatalf("account transcript_path = %q; want stored path %q", gotPath, transcriptPath)
+	}
 	if w := f.Windows[0].Value; w.Kind != usage.Window5h || w.UsedPercent.Value != 12.5 || w.Slot != "five_hour" {
 		t.Fatalf("5h window = %+v", w)
 	}

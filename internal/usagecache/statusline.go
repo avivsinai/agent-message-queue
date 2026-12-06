@@ -309,7 +309,7 @@ func (s Store) loadStatuslineFacts(now time.Time) usage.Result {
 			bounded.SevenDay = entry.SevenDay
 		}
 		ev := usage.Evidence{Source: statuslineSource, Contract: statuslineContract, ObservedAt: entry.ObservedAt}
-		acct := usage.Account{Provider: claudeProvider, Home: home}
+		acct := usage.Account{Provider: claudeProvider, Home: home, TranscriptPath: entry.TranscriptPath}
 		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, bounded.FiveHour, "five_hour", usage.Window5h, 300, now)
 		out.Windows = appendCurrentStatuslineWindow(out.Windows, acct, ev, bounded.SevenDay, "seven_day", usage.WindowWeekly, 10080, now)
 	}
