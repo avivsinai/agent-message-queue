@@ -81,10 +81,6 @@ func selectedPlanHome(a usage.Account, r facts.Result) string {
 	return chosen
 }
 
-func planLimits(rollout []usage.Limit, r facts.Result, provider, home string, now time.Time) []usage.Limit {
-	return planLimitsForAccount(rollout, r, provider, "", "", home, now)
-}
-
 func planLimitsForAccount(rollout []usage.Limit, r facts.Result, provider, remote, org, home string, now time.Time) []usage.Limit {
 	all := r.ForHome(provider, home)
 	globalFailures := r.ForHome("", "").Failures
