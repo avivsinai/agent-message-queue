@@ -703,6 +703,8 @@ func TestTotalsAndByModelExcludeRecordsAfterReadTime(t *testing.T) {
 	}
 }
 
+// Regression for the stalled over-budget watch.
+
 // Regression for symlinked settings paths naming one physical home.
 func TestAliasedHomeCountsOneDirectoryOnce(t *testing.T) {
 	home := t.TempDir()
