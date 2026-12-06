@@ -377,14 +377,36 @@ func reduceObligations(scanRoots []thread.ScanRoot, cutoff time.Time, onError fu
 // dead-letter handling. closers maps the id of each message on the path that
 // closed an obligation under root (the closing message and its direct
 // parents up to the opener) to the ids of those openers.
-func openObligationIDs(root string) (ids map[string]bool, closers map[string][]string, err error) {
+// historyIDs returns all storage names by which a message participates in
+// history retention. Bridged messages retain their header ID but use a
+// transfer-derived occurrence filename and receipt name.
+func historyIDs(scan thread.ScanResult) map[string]string {
+	ids := map[string]string{}
+	for _, entry := range scan.Entries {
+		for _, occurrence := range entry.Occurrences {
+			ids[filepath.Clean(occurrence.Path)] = entry.ID
+			ids[fsq.HistoryID(filepath.Base(occurrence.Path))] = entry.ID
+		}
+	}
+	return ids
+}
+
+func historyID(path string, ids map[string]string) string {
+	if id, ok := ids[absPath(path)]; ok {
+		return id
+	}
+	return fsq.HistoryID(filepath.Base(path))
+}
+
+// openObligationIDs protects storage occurrences as well as header IDs.
+func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool, closers map[string][]string, err error) {
 	ids, closers = map[string]bool{}, map[string][]string{}
 	scan, red, err := reduceObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, func(path string, _ error) error {
 		ids[strings.TrimSuffix(filepath.Base(path), ".md")] = true
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return thread.ScanResult{}, nil, nil, err
 	}
 	parent := map[string]string{}
 	for _, entry := range scan.Entries {
@@ -406,6 +428,7 @@ func openObligationIDs(root string) (ids map[string]bool, closers map[string][]s
 			closers[id] = append(closers[id], ob.Opener.ID)
 		}
 	}
+	aliases := historyIDs(scan)
 	var replies []string
 	for _, entry := range scan.Entries {
 		for _, ref := range entry.Refs {
@@ -418,7 +441,19 @@ func openObligationIDs(root string) (ids map[string]bool, closers map[string][]s
 	for _, id := range replies {
 		ids[id] = true
 	}
-	return ids, closers, nil
+	headerIDs := make(map[string]bool, len(ids))
+	for id := range ids {
+		headerIDs[id] = true
+	}
+	for name, id := range aliases {
+		if headerIDs[id] {
+			ids[name] = true
+		}
+		if _, ok := closers[id]; ok {
+			closers[name] = closers[id]
+		}
+	}
+	return scan, ids, closers, nil
 }
 
 // report returns the obligations filter keeps that are still open, oldest

@@ -86,11 +86,12 @@ func TestPlanLimitsKeepsIdentityEvidenceInsideItsHome(t *testing.T) {
 			t.Fatalf("unexpected account %+v", a)
 		}
 		seen[a.RemoteKey] = true
-		if a.RemoteKey == "a" {
+		switch a.RemoteKey {
+		case "a":
 			if !slices.Equal(a.ListedIDs, []string{"a-two"}) || a.Detail != "a-home" || !a.Active || !slices.Equal(a.ActiveHomes, []string{home1}) {
 				t.Fatalf("foreign login won second home: %+v", a)
 			}
-		} else if a.RemoteKey == "b" {
+		case "b":
 			if !slices.Equal(a.ListedIDs, []string{"b-two"}) || a.Detail != "b-home" || !a.Active || !slices.Equal(a.ActiveHomes, []string{home2}) {
 				t.Fatalf("local newest login not active: %+v", a)
 			}
