@@ -208,6 +208,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 	for i := range out {
 		if out[i].Label == "last 5 h" || out[i].Label == "last 7 d" {
 			out[i].WindowFrom = time.Time{}
+			out[i].WindowTo = time.Time{}
 		}
 	}
 	return out

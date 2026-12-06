@@ -56,7 +56,11 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	fleetPartial := false
 	for _, w := range u.Fleet {
 		w.Unpriced = 0
-		fleetPartial = fleetPartial || w.Partial
+		// The fleet line says "at least" only when the row really is a
+		// lower bound: partial and holding a cost. A row whose every
+		// counted record is an unverified version carries Unknown, not
+		// a cost; fleet "$0.00" there is not a lower bound on anything.
+		fleetPartial = fleetPartial || costOrMore(w) != ""
 		fleet = append(fleet, windowName(w.Window)+" "+costFigure(w))
 	}
 	if fleetPartial && len(fleet) > 0 {
