@@ -153,7 +153,7 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		var count int
 		var fresh int64
 		for _, v := range s {
-			if turns := v.Turns(testNow.Add(-span)); turns != nil {
+			if turns := v.Turns(testNow.Add(-span), testNow); turns != nil {
 				count += turns.Owner.Turns
 				fresh += turns.Owner.Fresh()
 			}
@@ -183,7 +183,7 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		if len(sessions) != 1 || sessions[0].ID != "fork" {
 			t.Fatalf("fork prompt and spend did not join the same session: %+v", sessions)
 		}
-		turns := sessions[0].Turns(testNow.Add(-span))
+		turns := sessions[0].Turns(testNow.Add(-span), testNow)
 		if turns == nil || turns.Owner.Turns != 1 || turns.Owner.Fresh() != 100 {
 			t.Fatalf("fork turns = %+v, want one 100-token owner turn", turns)
 		}
@@ -201,7 +201,7 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		s := Read(Config{Homes: map[string][]string{Pi: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
 		var n int64
 		for _, v := range s {
-			c, _ := v.Totals(testNow.Add(-span))
+			c, _ := v.Totals(testNow.Add(-span), testNow)
 			n += c.Fresh()
 		}
 		if n != 100 {
@@ -230,7 +230,7 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		key := func(k string) string { return RemoteKey("codex", k) }
 		by := map[string]int64{}
 		for _, v := range s {
-			c, _ := v.Totals(testNow.Add(-span))
+			c, _ := v.Totals(testNow.Add(-span), testNow)
 			by[v.RemoteKey] += c.Fresh()
 		}
 		if by[key("A")] != 100 || by[key("B")] != 200 {
@@ -284,7 +284,7 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		key := RemoteKey("claude", "A\x00org")
 		var own, un int64
 		for _, v := range s {
-			c, _ := v.Totals(testNow.Add(-span))
+			c, _ := v.Totals(testNow.Add(-span), testNow)
 			if v.RemoteKey == key {
 				own += c.Fresh()
 			} else {
@@ -396,12 +396,12 @@ func TestPiTurnIncludesPricedAndUnpricedProviders(t *testing.T) {
 	spend := map[string]int64{}
 	var owner TurnClass
 	for _, s := range a.Sessions {
-		c, _ := s.Totals(testNow.Add(-span))
+		c, _ := s.Totals(testNow.Add(-span), testNow)
 		spend[s.Provider] = c.Fresh()
 		if !s.HasPrompts() {
 			t.Fatalf("provider %s marked unmeasured", s.Provider)
 		}
-		if turns := s.Turns(testNow.Add(-span)); turns != nil {
+		if turns := s.Turns(testNow.Add(-span), testNow); turns != nil {
 			owner.Turns += turns.Owner.Turns
 			owner.Counts = Add(owner.Counts, turns.Owner.Counts)
 		}

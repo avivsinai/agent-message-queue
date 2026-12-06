@@ -102,7 +102,7 @@ func TestUnverifiedVersionsAreNotCounted(t *testing.T) {
 	}
 	for _, a := range rep.Accounts {
 		for _, s := range a.Sessions {
-			if c, _ := s.Totals(testNow.Add(-span)); c.Fresh() != 0 || c.CacheRead != 0 {
+			if c, _ := s.Totals(testNow.Add(-span), testNow); c.Fresh() != 0 || c.CacheRead != 0 {
 				t.Errorf("%s counted an unverified record: %+v", a.Key, c)
 			}
 		}
@@ -220,7 +220,7 @@ func TestListingCannotStarveRecentProjectSessions(t *testing.T) {
 	a := read(cfg, testNow, []string{"/work/demo"}, nil, clock).Accounts[0]
 	var fresh int64
 	for _, s := range a.Sessions {
-		c, _ := s.Totals(testNow.Add(-span))
+		c, _ := s.Totals(testNow.Add(-span), testNow)
 		fresh += c.Fresh()
 	}
 	if want := int64(3 * (2 + 275 + 650)); fresh != want || a.Read < 3 {
@@ -373,9 +373,9 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 			var fresh int64
 			workers := map[RosterKey]int64{}
 			for _, s := range a.Sessions {
-				c, _ := s.Totals(testNow.Add(-span))
+				c, _ := s.Totals(testNow.Add(-span), testNow)
 				fresh += c.Fresh()
-				unpriced += s.ByModel(testNow.Add(-span))["gpt-6.2-sol"].Unpriced
+				unpriced += s.ByModel(testNow.Add(-span), testNow)["gpt-6.2-sol"].Unpriced
 				if c.Cost != nil {
 					dollars += *c.Cost
 				}
@@ -430,7 +430,7 @@ func TestClaudeErrorTurnsAreNotSpend(t *testing.T) {
 	if len(a.Sessions) != 1 {
 		t.Fatalf("sessions = %d, want 1", len(a.Sessions))
 	}
-	if _, asOf := a.Sessions[0].Totals(testNow.Add(-span)); !asOf.Equal(time.Date(2026, 10, 22, 11, 0, 0, 0, time.UTC)) {
+	if _, asOf := a.Sessions[0].Totals(testNow.Add(-span), testNow); !asOf.Equal(time.Date(2026, 10, 22, 11, 0, 0, 0, time.UTC)) {
 		t.Errorf("newest spend at %v, want the real turn at 11:00", asOf)
 	}
 }
@@ -457,7 +457,7 @@ func TestByteBudgetReadsTheMappedSessionAndTheProjectFirst(t *testing.T) {
 	fresh := func(a Account, sid string) int64 {
 		for _, s := range a.Sessions {
 			if s.ID == sid {
-				c, _ := s.Totals(testNow.Add(-span))
+				c, _ := s.Totals(testNow.Add(-span), testNow)
 				return c.Fresh()
 			}
 		}
@@ -563,7 +563,7 @@ func TestLastResponseContextIsTheNewestCountedEvent(t *testing.T) {
 			if !at.Equal(wantAt) {
 				t.Errorf("last response at %v, want %v", at, wantAt)
 			}
-			if models := a.Sessions[0].ByModel(testNow.Add(-span)); len(models) != 1 || models[tc.wantModel].Fresh() == 0 {
+			if models := a.Sessions[0].ByModel(testNow.Add(-span), testNow); len(models) != 1 || models[tc.wantModel].Fresh() == 0 {
 				t.Errorf("spend by model = %v, want all of it on %q", models, tc.wantModel)
 			}
 		})
@@ -802,7 +802,7 @@ func TestBudgetStopBeforeNewLineKeepsByteCutCheckpoint(t *testing.T) {
 		t.Fatalf("zero-new-line pass changed checkpoint %d to %d", initial, r.claude[path].next)
 	}
 	warm := readWithCheckpoints(base, testNow, demoRoots, nil, clock, r)
-	counts, _ := warm.Accounts[0].Sessions[0].Totals(testNow.Add(-span))
+	counts, _ := warm.Accounts[0].Sessions[0].Totals(testNow.Add(-span), testNow)
 	if got := counts.Fresh(); got != 927 {
 		t.Fatalf("completion replayed or lost usage: fresh tokens %d want 927", got)
 	}
@@ -864,6 +864,7 @@ func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.
 		}
 	}
 
+	recordedTo := time.Date(2026, 11, 28, 11, 6, 0, 0, time.UTC)
 	mapping := Mapping{{Harness: Pi, ID: sid}: {Session: "s1", Handle: "worker"}}
 	rep := Read(Config{
 		Homes: map[string][]string{Pi: {defaultPiHome}},
@@ -878,7 +879,7 @@ func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.
 	if len(acct.Sessions) != 1 || acct.Sessions[0].ID != sid {
 		t.Fatalf("sessions = %+v, want [%s]", acct.Sessions, sid)
 	}
-	tot, _ := acct.Sessions[0].Totals(testNow.Add(-5 * time.Hour))
+	tot, _ := acct.Sessions[0].Totals(testNow.Add(-5*time.Hour), recordedTo)
 	if tot.Fresh() != 1500 {
 		t.Fatalf("fresh tokens = %d, want 1500", tot.Fresh())
 	}

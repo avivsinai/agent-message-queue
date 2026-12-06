@@ -110,7 +110,7 @@ func TestChangedTranscriptIsReadAgain(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatal("checkpoint disagrees with a fresh usage read")
 			}
-			counts, _ := got.Accounts[0].Sessions[0].Totals(testNow.Add(-span))
+			counts, _ := got.Accounts[0].Sessions[0].Totals(testNow.Add(-span), testNow)
 			if counts.Out != tc.want {
 				t.Fatalf("output tokens=%d, want %d", counts.Out, tc.want)
 			}

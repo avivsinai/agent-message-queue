@@ -280,7 +280,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			addModelSpend(s, windows, au.Partial, models)
 			addModelSpend(s, trailing, au.Partial, fleetModels, byKind[k].models)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
-			if t := s.Turns(trailing[len(trailing)-1].from); mapped && t != nil {
+			if t := s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to); mapped && t != nil {
 				if seatTurns[key] == nil {
 					seatTurns[key] = &usage.Turns{}
 				}
@@ -315,7 +315,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			total.add(s, trailing)
 			byKind[accountKind(a)].add(s, trailing)
 			for i, win := range windows {
-				c, asOf := s.Totals(win.from)
+				c, asOf := s.Totals(win.from, win.to)
 				if mapped {
 					workerCounts[key][i] = usage.Add(workerCounts[key][i], c)
 					workerAsOf[key][i] = later(workerAsOf[key][i], asOf)
@@ -510,7 +510,7 @@ func (fs *fleetSum) note(s usage.Session) { fs.spend.note(s) }
 func (fs *fleetSum) add(s usage.Session, windows []window) {
 	fs.spend.note(s)
 	for i, win := range windows {
-		c, asOf := s.Totals(win.from)
+		c, asOf := s.Totals(win.from, win.to)
 		fs.counts[i] = usage.Add(fs.counts[i], c)
 		fs.asOf[i] = later(fs.asOf[i], asOf)
 	}
@@ -602,7 +602,7 @@ type modelSum struct {
 
 func addModelSpend(s usage.Session, windows []window, partial bool, totals ...modelSums) {
 	for i, win := range windows {
-		for model, c := range s.ByModel(win.from) {
+		for model, c := range s.ByModel(win.from, win.to) {
 			k := modelKey{harness: s.Harness, model: model}
 			for _, ms := range totals {
 				if ms[k] == nil {

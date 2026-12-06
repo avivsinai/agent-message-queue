@@ -40,6 +40,8 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		claudeAssistant("2026-10-22T10:31:00.000Z", "msg_c", "1.00"),
 		claudeAssistant("2026-10-22T10:32:00.000Z", "msg_d", "0.20"),
 		claudeAssistant("2026-10-22T10:33:00.000Z", "msg_e", "0.30"),
+		claudeUser("2026-10-22T12:01:00.000Z", "future owner prompt"),
+		claudeAssistant("2026-10-22T12:01:00.000Z", "msg_future", "4.00"),
 		// Not prompts: a tool result row and a system note the harness
 		// wrote (the matcher classes the note other, and other rows
 		// count in no column).
@@ -66,6 +68,8 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		codexToken("2026-10-22T10:20:00.000Z", 200),
 		codexUser(doorbellAt, doorbell),
 		codexToken("2026-10-22T10:35:00.000Z", 300),
+		codexUser("2026-10-22T12:01:00.000Z", "future owner prompt"),
+		codexToken("2026-10-22T12:01:00.000Z", 400),
 		// Not a prompt: the CLI's injected AGENTS row (a "#" row that
 		// opens with its fixed text is the harness's, any other "#" row
 		// is a person's Markdown heading).
@@ -85,6 +89,8 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 		piAssistant("a1b2c3d4", "2026-10-22T10:10:00.000Z", 100, 50, "0.000024"),
 		piUser(doorbellAt, doorbell),
 		piAssistant("b5c6d7e8", "2026-10-22T10:40:00.000Z", 10, 5, "0.000036"),
+		piUser("2026-10-22T12:01:00.000Z", "future owner prompt"),
+		piAssistant("future-b5c6d7e8", "2026-10-22T12:01:00.000Z", 10, 5, "0.000036"),
 	)
 
 	wantSince, _ := time.Parse(time.RFC3339, ownerAt)
@@ -114,7 +120,7 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 				t.Fatalf("sessions = %d, want 1", len(a.Sessions))
 			}
 			s := a.Sessions[0]
-			tr := s.Turns(testNow.Add(-span))
+			tr := s.Turns(testNow.Add(-span), testNow)
 			if tr == nil {
 				t.Fatal("no turns read from a transcript with typed prompts")
 			}
@@ -189,7 +195,7 @@ func TestSessionWithoutPromptsIsNotMeasured(t *testing.T) {
 	if s.HasPrompts() {
 		t.Fatal("a session with no user rows read a prompt")
 	}
-	if tr := s.Turns(testNow.Add(-span)); tr != nil {
+	if tr := s.Turns(testNow.Add(-span), testNow); tr != nil {
 		t.Fatalf("a session without prompts read turns: %+v", tr)
 	}
 }
@@ -261,7 +267,7 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 	)
 	rep := Read(Config{Homes: map[string][]string{Claude: {home}}, Prices: shipped}, testNow, demoRoots, nil)
 	s := rep.Accounts[0].Sessions[0]
-	tr := s.Turns(testNow.Add(-span))
+	tr := s.Turns(testNow.Add(-span), testNow)
 	if tr == nil {
 		t.Fatal("no turns from a transcript with typed rows")
 	}
@@ -291,7 +297,7 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 	)
 	rep = Read(Config{Homes: map[string][]string{Codex: {codexHome}}, Prices: shipped}, testNow, demoRoots, nil)
 	s = rep.Accounts[0].Sessions[0]
-	if tr = s.Turns(testNow.Add(-span)); tr == nil {
+	if tr = s.Turns(testNow.Add(-span), testNow); tr == nil {
 		t.Fatal("no codex turns")
 	}
 	// owner: plain, queued-with-extra (the wake line opens it), the
@@ -317,7 +323,7 @@ func TestTurnStartingRowShapesClassAndCount(t *testing.T) {
 	)
 	rep = Read(Config{Homes: map[string][]string{Pi: {piHome}}, Prices: shipped}, testNow, demoRoots, nil)
 	s = rep.Accounts[0].Sessions[0]
-	if tr = s.Turns(testNow.Add(-span)); tr == nil {
+	if tr = s.Turns(testNow.Add(-span), testNow); tr == nil {
 		t.Fatal("no pi turns")
 	}
 	// owner: the plain string and the image-only row; doorbell: the
