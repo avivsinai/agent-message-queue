@@ -1125,7 +1125,13 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	s.ProjectID = a.ProjectID
 	digest := a.factsMarker()
 	notifierSame := a.NotifierHandle == "" || a.NotifierHandle == held.NotifierHandle
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version {
+	// A held view's hold must end the quiet path: a partial pass with the
+	// same facts as the pass before would otherwise never reach commit,
+	// and the held figure would survive LimitsStaleAfter. Once the hold
+	// expires, commit runs, mergePublishedUsage returns next, and the next
+	// pass is quiet again.
+	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}

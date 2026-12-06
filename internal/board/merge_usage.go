@@ -7,17 +7,9 @@ import "time"
 // recomputes Fleet from the account rows. When next reads back less
 // completely than the stored complete view (one or more shared-account
 // keys regress to partial while no shared key improves), the store keeps
-// prev's spend beside next's limits for LimitsStaleAfter from prev's
-// last confirmation. The caller supplies confirmedAt, the watch's last
-// observed stamp of prev.
-//
-// Whole-view selection is deliberate. The fleet's window is the trailing
-// window per session; account rows move a window to the reset a limit
-// names, so per-account recomputation would sum a different window than
-// the fleet shows. SeatTurns must come from the same read as the spend.
-// And a hold that re-confirmed each quiet pass would never expire:
-// HeldSince is carried through each subsequent hold so the figure ages
-// out on wall clock.
+// prev's spend beside next's limits for LimitsStaleAfter from HeldSince.
+// The hold's clock is HeldSince and it does not move across quiet passes;
+// the quiet path in commitStateFrom ends once the hold expires.
 func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *UsageView {
 	if next == nil {
 		return nil
