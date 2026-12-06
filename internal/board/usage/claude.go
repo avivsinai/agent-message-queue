@@ -195,6 +195,7 @@ func harnessClass(text string) (promptClass, bool) {
 // to filePath, the native transcript used for status-line readings.
 type sessionAttribution struct {
 	events   []sessionIdentity
+	native   []bool
 	marks    []IdentityMark
 	filePath string
 }
@@ -418,6 +419,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				s.events = append(s.events, row.spend)
 				a := attrs.session(s.ID)
 				a.events = append(a.events, row.identity)
+				a.native = append(a.native, nativeFile)
 				continue
 			}
 			ids := seen[row.id]
@@ -436,8 +438,10 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			s.events = append(s.events, row.spend)
 			a := attrs.session(s.ID)
 			a.events = append(a.events, row.identity)
+			a.native = append(a.native, nativeFile)
 		}
 	}
+	resolveSubagentIdentities(sortedSessions(sessions), attrs)
 	if ownerEvidenceComplete && acct.Read == acct.Files {
 		acct.SoleClaudeOwner = soleOwner
 	}
@@ -450,6 +454,28 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: "limit unknown (" + unknown + ")"})
 	default:
 		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: claudeRelayOff})
+	}
+}
+
+// Child events inherit the native parent's account in force at row time.
+func resolveSubagentIdentities(originals []Session, attrs sessionAttributions) {
+	for _, orig := range originals {
+		a := attrs.session(orig.ID)
+		if a.filePath == "" || len(a.marks) == 0 {
+			continue
+		}
+		for eventIndex, event := range orig.events {
+			if a.native[eventIndex] || a.events[eventIndex].remoteKey != "" {
+				continue
+			}
+			for markIndex := len(a.marks) - 1; markIndex >= 0; markIndex-- {
+				mark := a.marks[markIndex]
+				if !mark.At.After(event.at) {
+					a.events[eventIndex] = sessionIdentity{provider: "anthropic", remoteKey: mark.RemoteKey, orgKey: mark.OrgKey}
+					break
+				}
+			}
+		}
 	}
 }
 

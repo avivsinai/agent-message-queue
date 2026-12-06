@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -320,6 +321,56 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 		}
 		if s.FilePath != filepath.Clean(parent) {
 			t.Fatalf("FilePath=%q want parent %q", s.FilePath, parent)
+		}
+	}
+}
+
+// agent-message-queue-jx7u: a child names its parent session, never its own owner.
+func TestClaudeSubagentInheritsParentAccount(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	parent := filepath.Join(home, "projects/-work/session.jsonl")
+	writeFile(t, parent,
+		`{"type":"session-owner","sessionId":"session","accountUuid":"a","organizationUuid":"org"}`,
+		claudeUsageRow("parent-a", "2026-12-06T11:50:00Z", 100),
+		claudeUserRow("b", "org", "2026-12-06T11:52:00Z"),
+		claudeUsageRow("parent-b", "2026-12-06T11:54:00Z", 100))
+	child := `{"type":"assistant","sessionId":"session","cwd":"/work","agentId":"subagent","parentUuid":"parent-0","timestamp":"2026-12-06T%s:00Z","version":"2.1.267","message":{"id":"%s","model":"claude-opus-4-8","usage":{"input_tokens":%d}}}`
+	writeFile(t, filepath.Join(home, "projects/-work/session/subagents/agent-one.jsonl"),
+		fmt.Sprintf(child, "11:49", "child-pre", 20),
+		fmt.Sprintf(child, "11:51", "child-a", 40),
+		fmt.Sprintf(child, "11:53", "child-b", 80))
+	writeFile(t, filepath.Join(home, "projects/-work/elsewhere/subagents/agent-two.jsonl"),
+		fmt.Sprintf(strings.Replace(child, `"sessionId":"session"`, `"sessionId":"missing"`, 1), "11:51", "child-unattributed", 160))
+	for _, path := range []string{parent,
+		filepath.Join(home, "projects/-work/session/subagents/agent-one.jsonl"),
+		filepath.Join(home, "projects/-work/elsewhere/subagents/agent-two.jsonl"),
+	} {
+		if err := os.Chtimes(path, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := Read(Config{Homes: map[string][]string{Claude: {home}}, BudgetWall: time.Second}, now, []string{"/work"}, nil)
+	if rep.Accounts[0].Read != 3 {
+		t.Fatalf("read = %d, want all three files", rep.Accounts[0].Read)
+	}
+	got := make(map[string]int64)
+	for _, a := range rep.Accounts {
+		for _, s := range a.Sessions {
+			c, _ := s.Totals(now.Add(-span), now)
+			got[s.AccountKey] += c.Fresh()
+		}
+	}
+	one := "anthropic:" + RemoteKey("claude", "a\x00org")[:8]
+	two := "anthropic:" + RemoteKey("claude", "b\x00org")[:8]
+	residual := "anthropic@" + CanonicalHome(home) + "#unattributed"
+	want := map[string]int64{one: 140, two: 180, residual: 180}
+	if len(got) != len(want) {
+		t.Fatalf("account totals = %#v, want %#v; accounts = %+v", got, want, rep.Accounts)
+	}
+	for key, fresh := range want {
+		if got[key] != fresh {
+			t.Errorf("account %s fresh = %d, want %d", key, got[key], fresh)
 		}
 	}
 }
