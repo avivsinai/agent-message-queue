@@ -145,13 +145,7 @@ func RunFromStore(embeddedVersion string) error {
 
 // withInstalledImage is env with EnvInstalledImage set to path.
 func withInstalledImage(env []string, path string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, EnvInstalledImage+"=") {
-			out = append(out, entry)
-		}
-	}
-	return append(out, EnvInstalledImage+"="+path)
+	return WithInstalledImage(env, path)
 }
 
 // storeImage publishes candidate into the version store, or finds the entry
