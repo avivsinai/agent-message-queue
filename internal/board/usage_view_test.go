@@ -67,7 +67,7 @@ func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	const want = "A 7 d limit was reported 3 d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
-	if !strings.Contains(b.String(), accountName(m.Usage.Accounts[0].Key)+": "+want) {
+	if !strings.Contains(b.String(), want) || !strings.Contains(b.String(), m.Usage.Accounts[0].Key) {
 		t.Errorf("limits text lacks %q:\n%s", want, b.String())
 	}
 	if chip := usageLine(m.Roster[0].Agents[0], now); !strings.HasSuffix(chip, want) {

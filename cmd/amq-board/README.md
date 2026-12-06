@@ -241,6 +241,8 @@ files. It counts each native `(thread_id, response_id)` once in its owning
 rollout, using the request model or the preceding `turn_context` model.
 Legacy turns without request records contribute increases in the thread's
 cumulative counters. A count without a model appears under `unknown model`.
+A Codex thread that is resumed after a login switch stays counted to the
+account that created it.
 
 A request whose prompt is over an entry's `over_prompt_tokens` is
 priced whole at the entry's `over` rates. If a Codex legacy increase exceeds
@@ -273,6 +275,16 @@ percent left, reset time and reading age. Without one, Claude shows
 post-rejection resets still display separately. A turn mixing priced
 and unpriced responses marks its priced cost as a lower bound and does
 not claim the whole seat or fleet share.
+
+Accounts group under their provider. Current logins list first with their
+active harness home; after a login switch the retained account reads
+`inactive` with its reading age and reset detail. Each account prints its
+key for use under `usage.accounts` in `~/.amq/board.json`. A declared
+internal account reports tokens rather than a public-price total. A
+subscription's dollar estimate is explicitly not billed. A session without
+a structural login identity is labeled unattributed instead of being merged
+into the current login, and never alone raises an active-account near-cap
+alert.
 
 The usage watch keeps per-file usage checkpoints in memory (with no user
 setting) and reads only appended lines while the file identity, header and last

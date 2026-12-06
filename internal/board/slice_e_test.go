@@ -72,18 +72,78 @@ func TestNoOtherSessionOmitsTextRow(t *testing.T) {
 	}
 }
 
-// A current weekly plan window at 90 percent needs attention just like a
-// cap; the active-account-only refinement follows with the account fields.
+// // A current weekly plan window at 90 percent needs attention just like a
+// cap; retained inactive accounts do not raise an active-account alert.
 func TestNearCapIncludesWeeklyPlanWindow(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	resets := now.Add(time.Hour)
 	u := ptrFloat(90)
-	p := accountNearCap(Model{GeneratedAt: now, Usage: &UsageView{
-		Accounts: []AccountUsage{{Key: "claude:/home/.claude", Harness: usage.Claude, Limits: []usage.Limit{{
-			Kind: "window", Name: "weekly", UsedPercent: u, WindowMinutes: 10080, ResetsAt: &resets, AsOf: now,
-		}}}},
-	}}, now)
+	view := &UsageView{Accounts: []AccountUsage{{
+		Key: "claude:/home/.claude", Harness: usage.Claude, Active: true,
+		Limits: []usage.Limit{{Kind: "window", Name: "weekly", UsedPercent: u, WindowMinutes: 10080, ResetsAt: &resets, AsOf: now}},
+	}}}
+	p := accountNearCap(Model{GeneratedAt: now, Usage: view}, now)
 	if len(p) != 1 || !strings.Contains(p[0].Text, "90%") || !strings.Contains(p[0].Text, "10% left") {
 		t.Fatalf("problems = %+v; want one weekly near-cap problem", p)
+	}
+	view.Accounts[0].Active = false
+	view.Accounts[0].RemoteKey = "an-older-login"
+	if p := accountNearCap(Model{GeneratedAt: now, Usage: view}, now); len(p) != 0 {
+		t.Fatalf("inactive account near-cap problems = %+v; want none", p)
+	}
+}
+
+func TestAccountKindFacesAndRunout(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.Local)
+	local := func(hour int) *time.Time { v := time.Date(2026, 12, 6, hour, 0, 0, 0, time.Local); return &v }
+	window := func(window string, label string) Usage {
+		return Usage{Window: window, Fresh: 100, CacheRead: 200, Out: 30, Label: label}
+	}
+	five, weekly := window(usage.Window5h, "5 h window"), window(usage.Window7d, "7 d window")
+	price := 4.5
+	weekly.CostUSD = &price
+	weekly.Unpriced = 100
+	weekly.Partial = true
+	used := 50.0
+	view := &UsageView{Fleet: []Usage{five, weekly}, Accounts: []AccountUsage{
+		{Key: "anthropic:old-login", Harness: usage.Claude, Provider: "anthropic", RemoteKey: "old", OtherSessions: 1, Other: []Usage{weekly}},
+		{Key: "internal@/h/.pi", Harness: usage.Pi, Provider: "internal", Label: "Internal GPU", Active: true, Kind: usage.KindInternal, Workers: []WorkerUsage{{Usage: []Usage{five, weekly}}}},
+		{Key: "anthropic:current", Harness: usage.Claude, Provider: "anthropic", Label: "Team", Active: true, Kind: usage.KindSubscription, ActiveHomes: []string{"/h/.claude"}, OtherSessions: 1, Other: []Usage{five, weekly}, Limits: []usage.Limit{{Kind: "window", Source: "claude-statusline", Name: "weekly", UsedPercent: &used, WindowMinutes: 10080, ResetsAt: local(15), ProjectedRunout: local(12), AsOf: now}}},
+		{Key: "anthropic@/h/.claude#unattributed", Harness: usage.Claude, Provider: "anthropic", Unattributed: true, OtherSessions: 1, Other: []Usage{weekly}},
+	}}
+	var b strings.Builder
+	writeUsage(&b, Model{GeneratedAt: now, Usage: view})
+	text := b.String()
+	t.Log(text)
+	for _, want := range []string{
+		"Internal GPU", "internal@/h/.pi", "100 fresh, 200 cached, 30 output tokens",
+		"Team", "active in .claude", "Estimated list-price equivalent · not billed · 7 d window $4.50  + 100 tokens unpriced or more",
+		"unattributed", "inactive", "may run out 12:00", "resets 15:00",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+	internalStart := strings.Index(text, "  internal:\n")
+	internalEnd := strings.Index(text[internalStart:], "cost (")
+	if internalStart < 0 || internalEnd < 0 || strings.Contains(text[internalStart:internalStart+internalEnd], "unpriced") || strings.Contains(text[internalStart:internalStart+internalEnd], "$") {
+		t.Errorf("internal account shows a price or unpriced warning: %s", text)
+	}
+	if strings.Count(text, "may run out") != 1 {
+		t.Fatalf("runout lines = %d, want exactly one\n%s", strings.Count(text, "may run out"), text)
+	}
+	page := buildCostPage(view, now)
+	var html string
+	for _, l := range page.Limits {
+		html += l.Account + " " + l.Detail + " "
+		for _, line := range l.Lines {
+			html += line.Text + " "
+		}
+	}
+	for _, want := range []string{"key: anthropic:current", "active in .claude", "unattributed", "Inactive", "Estimated list-price equivalent · not billed"} {
+		want = strings.ToLower(want)
+		if !strings.Contains(strings.ToLower(html), want) {
+			t.Errorf("html lacks %q: %s", want, html)
+		}
 	}
 }

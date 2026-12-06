@@ -67,7 +67,9 @@ type pageCostRow struct {
 
 // pageCostLimit is one account and its limits, one line each. Detail is the
 // account's home path, which is not a headline; the page puts it in Details.
+// Group identifies the first row in the ordered provider grouping.
 type pageCostLimit struct {
+	Group   bool
 	Account string
 	Detail  string
 	Lines   []pageLimitLine
@@ -180,6 +182,15 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
 		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
+		if a.Kind == usage.KindInternal {
+			row.Cost = "tokens only"
+			row.Cost5h = "tokens only"
+			row.OrMore = false
+			row.OrMore5h = false
+		}
+		if a.Unattributed {
+			row.Name = a.Provider + " unattributed sessions"
+		}
 		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
 			row.Cost5h = clean(seatCostFigure(w5))
 			row.OrMore5h = w5.Partial && w5.CostUSD != nil
@@ -192,14 +203,29 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
 	buildTurnsTable(&p, u)
-	for _, a := range u.Accounts {
-		pl := pageCostLimit{Account: clean(limitAccountName(a.Key)), Detail: clean(a.Key)}
+	provider := ""
+	for _, a := range orderedAccounts(u.Accounts) {
+		name := accountProvider(a)
+		pl := pageCostLimit{Group: name != provider, Account: clean(accountProvider(a) + " " + accountLabel(a) + accountState(a, now)), Detail: clean("key: " + a.Key)}
+		provider = name
 		if len(a.Limits) == 0 {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
 		}
 		for _, l := range a.Limits {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{l}, now, a.Harness)), Reached: l.Kind == "reached" && !l.Past})
+			lf := l
+			lf.ProjectedRunout = nil
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{lf}, now, a.Harness)), Reached: l.Kind == "reached" && !l.Past})
+			if l.ProjectedRunout != nil {
+				pl.Lines = append(pl.Lines, pageLimitLine{Text: "May run out " + resetTime(*l.ProjectedRunout, now)})
+			}
 		}
+		if l := accountCostFigure(a); l != "" {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
+		}
+		if a.Kind == usage.KindUnknown {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Set usage.accounts[" + clean(a.Key) + "] to declare its billing kind."})
+		}
+
 		p.Limits = append(p.Limits, pl)
 	}
 	return p

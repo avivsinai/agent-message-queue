@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,14 +26,29 @@ func writeUsage(b *strings.Builder, m Model) {
 		return
 	}
 	b.WriteString("limits:\n")
-	for _, a := range u.Accounts {
-		fmt.Fprintf(b, "  %s: %s\n", accountName(a.Key), clean(limitsLine(a.Limits, now, a.Harness)))
+	provider := ""
+	for _, a := range orderedAccounts(u.Accounts) {
+		name := accountProvider(a)
+		if name != provider {
+			fmt.Fprintf(b, "  %s:\n", clean(name))
+			provider = name
+		}
+		fmt.Fprintf(b, "    %s%s: %s\n", accountLabel(a), accountState(a, now), clean(limitsLine(a.Limits, now, a.Harness)))
+		if figure := accountCostFigure(a); figure != "" {
+			fmt.Fprintf(b, "      %s\n", clean(figure))
+		}
+		if a.Kind == usage.KindUnknown {
+			fmt.Fprintf(b, "      Set usage.accounts[%s] to declare its billing kind.\n", clean(a.Key))
+		}
 		if a.OtherSessions > 0 {
 			other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
+			if a.Kind == usage.KindInternal {
+				other = fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), tokenFigure(a.Other))
+			}
 			if a.Detail != "" {
 				other += " · " + a.Detail
 			}
-			fmt.Fprintf(b, "    %s\n", clean(other))
+			fmt.Fprintf(b, "      %s\n", clean(other))
 		}
 	}
 	writeCost(b, u)
@@ -405,6 +421,9 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			if !l.AsOf.IsZero() {
 				p += ", read " + age(now.Sub(l.AsOf)) + " ago"
 			}
+			if l.ProjectedRunout != nil && paceAhead(l, now) <= 0 {
+				p += ", may run out " + resetTime(*l.ProjectedRunout, now)
+			}
 			parts = append(parts, p)
 		case l.Kind == "window":
 			p := bucket + windowLimitName(l) + " "
@@ -418,6 +437,9 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			}
 			if l.ResetsAt != nil {
 				p += ", resets " + resetTime(*l.ResetsAt, now)
+			}
+			if l.ProjectedRunout != nil && paceAhead(l, now) <= 0 {
+				p += ", may run out " + resetTime(*l.ProjectedRunout, now)
 			}
 			parts = append(parts, p)
 		case l.Kind == "cap":
@@ -570,6 +592,126 @@ func accountName(key string) string {
 		harness = "pi"
 	}
 	return clean(harness + " " + home)
+}
+
+// orderedAccounts puts current logins first under each provider, without
+// changing the underlying published usage order or any spend figures.
+func orderedAccounts(accounts []AccountUsage) []AccountUsage {
+	out := append([]AccountUsage(nil), accounts...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if p, q := accountProvider(a), accountProvider(b); p != q {
+			return p < q
+		}
+		if a.Active != b.Active {
+			return a.Active
+		}
+		return a.Kind != usage.KindUnknown && b.Kind == usage.KindUnknown
+	})
+	return out
+}
+
+func accountProvider(a AccountUsage) string {
+	if a.Provider != "" {
+		return a.Provider
+	}
+	switch a.Harness {
+	case usage.Claude:
+		return "anthropic"
+	case usage.Codex:
+		return "openai"
+	case usage.Pi:
+		return "pi"
+	}
+	return a.Harness
+}
+
+func accountLabel(a AccountUsage) string {
+	label := a.Label
+	if a.Unattributed || strings.HasSuffix(a.Key, "#unattributed") {
+		label = clean("unattributed " + accountName(a.Key))
+	} else if label == "" {
+		label = accountName(a.Key)
+	} else if home := accountHome(a); home != "" {
+		label += " (" + home + ")"
+	}
+	if a.Plan != "" {
+		label += " · " + a.Plan
+	}
+	if a.Key != "" {
+		label += " [" + a.Key + "]"
+	}
+	return clean(label)
+}
+
+func accountHome(a AccountUsage) string {
+	if len(a.ActiveHomes) > 0 {
+		return filepath.Base(a.ActiveHomes[0])
+	}
+	if i := strings.IndexAny(a.Key, ":@"); i >= 0 {
+		return filepath.Base(strings.TrimSuffix(a.Key[i+1:], "#unattributed"))
+	}
+	return ""
+}
+
+func accountState(a AccountUsage, now time.Time) string {
+	if strings.HasSuffix(a.Key, "#unattributed") {
+		return ""
+	}
+	state := "inactive"
+	if a.Active {
+		if len(a.ActiveHomes) > 0 {
+			return " · active in " + filepath.Base(a.ActiveHomes[0])
+		}
+		state = "active"
+	}
+	for _, l := range a.Limits {
+		if !l.AsOf.IsZero() {
+			state += " · read " + age(now.Sub(l.AsOf)) + " ago"
+			break
+		}
+	}
+	return " · " + state
+}
+
+// tokenFigure reports internal account tokens without owner prices or a
+// warning that an internal model has no public price.
+func tokenFigure(us []Usage) string {
+	parts := make([]string, 0, len(us))
+	for _, u := range us {
+		parts = append(parts, u.Label+": "+si(u.Fresh)+" fresh, "+si(u.CacheRead)+" cached, "+si(u.Out)+" output tokens")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func accountCostFigure(a AccountUsage) string {
+	switch a.Kind {
+	case usage.KindInternal:
+		return "Internal tokens · " + tokenFigure(accountUsage(a))
+	case usage.KindSubscription:
+		if figure := accountMoney(a); figure != "" {
+			return "Estimated list-price equivalent · not billed · " + figure
+		}
+	}
+	return ""
+}
+
+func accountMoney(a AccountUsage) string {
+	var parts []string
+	for _, u := range accountUsage(a) {
+		if u.CostUSD != nil {
+			parts = append(parts, u.Label+" "+costFigure(u)+costOrMore(u))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func accountUsage(a AccountUsage) []Usage {
+	var out []Usage
+	for _, w := range a.Workers {
+		out = sumUsage(out, w.Usage)
+	}
+	return sumUsage(out, a.Other)
 }
 
 func windowName(w string) string {

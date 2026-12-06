@@ -26,6 +26,11 @@ func accountNearCap(m Model, now time.Time) []Problem {
 	}
 	var out []Problem
 	for _, a := range m.Usage.Accounts {
+		if a.Unattributed || a.Unlisted || a.RemoteKey != "" || a.Active || len(a.ActiveHomes) > 0 {
+			if !a.Active && len(a.ActiveHomes) == 0 {
+				continue
+			}
+		}
 		l := nearCapLimit(a.Limits, now)
 		if l == nil {
 			continue
