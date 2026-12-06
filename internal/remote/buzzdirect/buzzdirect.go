@@ -66,6 +66,17 @@ type Port struct {
 	out         *outbox.Outbox
 	now         func() time.Time
 	readTimeout time.Duration
+	// inFlightWrites is live write work, not an outbox record waiting replay.
+	inFlightWrites atomic.Int64
+}
+
+// Busy reports only live writes. An unsettled outbox record is durable and
+// does not hold a refresh.
+func (p *Port) Busy() (busy bool, what string) {
+	if p.inFlightWrites.Load() != 0 {
+		return true, "a write in progress"
+	}
+	return false, ""
 }
 
 // New returns a port. It refuses a config without the agent's secret, an
@@ -144,6 +155,8 @@ func (p *Port) Edit(ctx context.Context, key buzzop.Key, channel, eventID, conte
 // Working publishes one typing pulse in channel. The pulse is ephemeral:
 // it has no outbox record and is never sent again.
 func (p *Port) Working(ctx context.Context, channel string) error {
+	p.inFlightWrites.Add(1)
+	defer p.inFlightWrites.Add(-1)
 	evt, err := buzzwire.Typing(channel, p.now())
 	if err != nil {
 		return err
@@ -194,6 +207,8 @@ func (p *Port) Replay(ctx context.Context, key buzzop.Key) buzzop.Result {
 //   - The port never retries; a not_sent record is due now, an unknown or
 //     rejected one after retryGap.
 func (p *Port) write(ctx context.Context, key buzzop.Key, build func(time.Time) (nostr.Event, error)) buzzop.Result {
+	p.inFlightWrites.Add(1)
+	defer p.inFlightWrites.Add(-1)
 	if key == "" {
 		return notSent("a write needs a key")
 	}

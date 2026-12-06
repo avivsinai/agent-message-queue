@@ -225,6 +225,30 @@ type Endpoint struct {
 	linkDialogs LinkDialogs
 }
 
+// Busy reports live handler and publication work, not durable sweep state.
+// In particular, an uncertain request or an unacknowledged durable result
+// is replayed after a restart and does not hold a refresh.
+func (e *Endpoint) Busy() (busy bool, what string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.inFlight != 0:
+		return true, "a turn in progress"
+	case len(e.publishing) != 0 || len(e.pubPending) != 0:
+		return true, "a publication in progress"
+	case len(e.drainObligations) != 0:
+		return true, "an outstanding publication obligation"
+	case len(e.answering) != 0:
+		return true, "an answer in progress"
+	case len(e.visible) != 0:
+		return true, "a delivered revision awaiting its completion mark"
+	case len(e.failed) != 0:
+		return true, "an unresolved storage-failure projection"
+	default:
+		return false, ""
+	}
+}
+
 // Config configures New.
 type Config struct {
 	Store   *requests.Store
