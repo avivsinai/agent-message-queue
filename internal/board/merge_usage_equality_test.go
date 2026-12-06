@@ -1,7 +1,10 @@
 package board
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,33 +16,37 @@ import (
 // at least one prev account is kept, Fleet and FleetModels must equal the
 // figures WithUsage would build from the same account set, or the merge
 // silently publishes a different fleet shape. Tests are field-by-field.
+// Includes the amit8 fix-diff finding: a known-model bucket carries its
+// own session set's Unknown/Partial, never the account's uncounted
+// unknown session's state.
 func TestFleetMatchesWithUsageConstruction(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	rep := usage.Report{
-		Now: now,
-		Accounts: []usage.Account{
-			{
-				Key: "claude:home-a", Harness: usage.Claude,
-				Sessions: []usage.Session{
-					{Harness: usage.Claude, ID: "sess-1"},
-				},
-			},
-			{
-				Key: "claude:home-b", Harness: usage.Claude,
-				Sessions: []usage.Session{
-					{Harness: usage.Claude, ID: "sess-other"},
-					{Harness: usage.Claude, ID: "sess-unknown", Unknown: "unsupported-version:999"},
-				},
-			},
-		},
-	}
+	const sid = "aaaaaaaa-0000-4000-8000-000000000001"
+	// Account home-a: mapped worker with counted model spend.
+	homeA := t.TempDir()
+	writeClaudeRow(t, homeA, sid, "msg_ok", 1000, now.Add(-time.Hour))
+	// Account home-b: one other session + a separate uncounted unknown-
+	// version session contributing a cross-session unknown reason.
+	homeB := t.TempDir()
+	// other session, empty (no counted lines)
+	otherSid := "aaaaaaaa-0000-4000-8000-000000000002"
+	writeClaudeEmptySession(t, homeB, otherSid)
+	unknownSid := "aaaaaaaa-0000-4000-8000-000000000003"
+	writeClaudeUnsupportedSession(t, homeB, unknownSid)
+	rep := usage.Read(
+		usage.Config{Homes: map[string][]string{usage.Claude: {homeA, homeB}}},
+		now, []string{"/work/demo"}, nil,
+	)
 	mapping := usage.Mapping{
-		usage.SessionRef{Harness: usage.Claude, ID: "sess-1"}: {Session: "owner-sess", Handle: "amit2"},
+		{Harness: usage.Claude, ID: sid}: {Session: "owner-sess", Handle: "amit2"},
 	}
 	view := WithUsage(Model{}, rep, mapping)
 	u := view.Usage
 	if u == nil || len(u.Accounts) != 2 {
-		t.Fatal("expected two accounts")
+		t.Fatalf("expected two accounts, got %+v", u)
+	}
+	if len(u.FleetModels) == 0 {
+		t.Fatalf("expected fleet models from counted spend, got %+v", u.FleetModels)
 	}
 	rebuilt := fleetFromSelected(u.Accounts, u.Fleet)
 	if !reflect.DeepEqual(rebuilt, u.Fleet) {
@@ -109,3 +116,37 @@ func TestProjectedRunoutDoesNotMoveTheFactsDigest(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+// writeClaudeRow drops one assistant line in a Claude Code transcript under
+// home, with model claude-opus-5-5. Verified against a pinned version so the
+// record is counted.
+func writeClaudeRow(t *testing.T, home, sid, msgID string, outputTokens int, at time.Time) {
+	t.Helper()
+	line := `{"type":"assistant","timestamp":"` + at.Format(time.RFC3339Nano) + `","sessionId":"` + sid + `","cwd":"/work/demo","version":"2.1.300","message":{"id":"` + msgID + `","model":"claude-opus-5-5","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":` + strconv.Itoa(outputTokens) + `}}}`
+	writeClaudeFile(t, home, sid, line)
+}
+
+func writeClaudeEmptySession(t *testing.T, home, sid string) {
+	t.Helper()
+	line := `{"type":"assistant","timestamp":"2026-11-01T00:00:00.000Z","sessionId":"` + sid + `","cwd":"/work/demo","version":"2.1.300","message":{"id":"msg_empty","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}`
+	writeClaudeFile(t, home, sid, line)
+}
+
+// writeClaudeUnsupportedSession writes a row carrying a version the reader
+// has not verified, so the session becomes unknown rather than counted.
+func writeClaudeUnsupportedSession(t *testing.T, home, sid string) {
+	t.Helper()
+	line := `{"type":"assistant","timestamp":"2026-11-01T00:00:00.000Z","sessionId":"` + sid + `","cwd":"/work/demo","version":"999.0.0","message":{"id":"msg_unk","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1}}}`
+	writeClaudeFile(t, home, sid, line)
+}
+
+func writeClaudeFile(t *testing.T, home, sid, body string) {
+	t.Helper()
+	path := filepath.Join(home, "projects", "-work-demo", sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
