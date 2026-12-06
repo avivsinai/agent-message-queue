@@ -15,9 +15,10 @@ import (
 type Usage struct {
 	Window     string    `json:"window"`
 	WindowFrom time.Time `json:"window_from"`
-	// WindowTo is the projection clock at construction. A sum is immutable
-	// over [WindowFrom, WindowTo]; window openings never advance against
-	// frozen totals.
+	// WindowTo is the read clock that measured the sum. Stored with it;
+	// a projection at read time changes no window field. Zeroed in the
+	// facts digest together with WindowFrom so an unchanged pass stays
+	// quiet.
 	WindowTo   time.Time `json:"window_to,omitzero"`
 	Label      string    `json:"label"`
 	In         int64     `json:"input"`
@@ -231,21 +232,17 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			// A session the read kept for its prompts but that counted no
 			// usage is not a session of the usage view: every count it
 			// joins is zero everywhere. Its Unknown reason still
-			// propagates: an unsupported harness version on a
-			// no-spend session marks the account like it would on a
-			// spending session, so the state is honest.
-			if s.Unknown != "" {
-				fleetSpend.note(s)
-				otherSpend.note(s)
-				key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
-				if mapped {
-					if workerSpend[key] == nil {
-						workerSpend[key] = &spendState{}
-					}
-					workerSpend[key].note(s)
-				}
-			}
+			// propagates, to the fleet line and to the account's Other
+			// row: a worker row is built per counted session, so a
+			// mapped-but-uncounted session has no owner row for the
+			// note. This is the only pass that records the no-counts
+			// Unknown reason; a counted session's own note below is
+			// reached on its own visit.
 			if !s.Counted() {
+				if s.Unknown != "" {
+					fleetSpend.note(s)
+					otherSpend.note(s)
+				}
 				continue
 			}
 			models.add(s, windows, au.Partial)
@@ -419,14 +416,14 @@ func reachedLimit(ls []usage.Limit) *usage.Limit {
 
 type window struct {
 	name, label string
-	from        time.Time
+	from, to    time.Time
 }
 
 // trailingWindows are the 5 h and 7 d windows that end now.
 func trailingWindows(now time.Time) []window {
 	return []window{
-		{name: usage.Window5h, label: "last 5 h", from: now.Add(-5 * time.Hour)},
-		{name: usage.Window7d, label: "last 7 d", from: now.Add(-7 * 24 * time.Hour)},
+		{name: usage.Window5h, label: "last 5 h", from: now.Add(-5 * time.Hour), to: now},
+		{name: usage.Window7d, label: "last 7 d", from: now.Add(-7 * 24 * time.Hour), to: now},
 	}
 }
 
@@ -475,7 +472,7 @@ func (st *spendState) unknown() string {
 
 func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown string) Usage {
 	return Usage{
-		Window: w.name, WindowFrom: w.from.UTC(), Label: w.label,
+		Window: w.name, WindowFrom: w.from.UTC(), WindowTo: w.to.UTC(), Label: w.label,
 		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite, Out: c.Out, Fresh: c.Fresh(),
 		CostUSD: c.Cost, CostKind: c.CostKind, Unpriced: c.Unpriced, AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
 	}
