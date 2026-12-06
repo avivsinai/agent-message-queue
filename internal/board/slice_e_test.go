@@ -18,11 +18,17 @@ func TestMixedUnpricedAlertTurnWithholdsCompleteShare(t *testing.T) {
 		Accounts: []AccountUsage{{Key: "claude:/home/.claude", Harness: usage.Claude,
 			Workers: []WorkerUsage{{Session: "session-1", Handle: "seat-1", Usage: []Usage{{Window: usage.Window7d, CostUSD: &cost}}}}}},
 		SeatTurns: []SeatTurns{{Session: "session-1", Handle: "seat-1",
-			DoorbellTurns: 2, DoorbellCost: &cost, DoorbellUnpriced: 12, DoorbellMedian: &cost}},
+			DoorbellTurns: 2, DoorbellCost: &cost, OwnerUnpriced: 12, DoorbellMedian: &cost}},
 	}
 	p := buildCostPage(view, now)
 	if len(p.Turns) != 1 || !p.Turns[0].OrMore || p.Turns[0].Share != "" || p.TurnsTotal == nil || !p.TurnsTotal.OrMore {
 		t.Fatalf("mixed turn HTML = %+v total %+v", p.Turns, p.TurnsTotal)
+	}
+	view.SeatTurns[0].OwnerUnpriced = 0
+	view.SeatTurns[0].DoorbellUnpriced = 12
+	p = buildCostPage(view, now)
+	if len(p.Turns) != 1 || !p.Turns[0].OrMore || p.Turns[0].Share != "" || p.TurnsTotal == nil || !p.TurnsTotal.OrMore {
+		t.Fatalf("doorbell-mixed turn HTML = %+v total %+v", p.Turns, p.TurnsTotal)
 	}
 	var text strings.Builder
 	writeTurnsLine(&text, view, "7 d")
@@ -55,6 +61,13 @@ func TestClaudeStatuslineFaceShowsRemaining(t *testing.T) {
 	phrase := "No pre-limit quota reading (terminal status line not wired)"
 	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || !strings.Contains(page.Limits[0].Lines[0].Text, phrase) {
 		t.Fatalf("missing no-reading phrase; text %q html %+v", text.String(), page.Limits)
+	}
+	view.Accounts[0].Limits = []usage.Limit{{Kind: "unknown", Reason: "limit unknown (status line relay off)"}}
+	text.Reset()
+	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
+	page = buildCostPage(view, now)
+	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || !strings.Contains(page.Limits[0].Lines[0].Text, phrase) {
+		t.Fatalf("unknown relay status lacks no-reading phrase; text %q html %+v", text.String(), page.Limits)
 	}
 }
 
@@ -125,8 +138,14 @@ func TestAccountKindFacesAndRunout(t *testing.T) {
 		}
 	}
 	internalStart := strings.Index(text, "  internal:\n")
+	if internalStart < 0 {
+		t.Fatalf("internal group missing: %s", text)
+	}
 	internalEnd := strings.Index(text[internalStart:], "cost (")
-	if internalStart < 0 || internalEnd < 0 || strings.Contains(text[internalStart:internalStart+internalEnd], "unpriced") || strings.Contains(text[internalStart:internalStart+internalEnd], "$") {
+	if internalEnd < 0 {
+		internalEnd = len(text) - internalStart
+	}
+	if strings.Contains(text[internalStart:internalStart+internalEnd], "unpriced") || strings.Contains(text[internalStart:internalStart+internalEnd], "$") {
 		t.Errorf("internal account shows a price or unpriced warning: %s", text)
 	}
 	if strings.Count(text, "may run out") != 1 {

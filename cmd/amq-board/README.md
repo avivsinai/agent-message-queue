@@ -276,6 +276,13 @@ post-rejection resets still display separately. A turn mixing priced
 and unpriced responses marks its priced cost as a lower bound and does
 not claim the whole seat or fleet share.
 
+reported kind: subscription limits, metered dollars, internal tokens,
+and unknown tokens with a labeled estimate. The combined fleet never shows
+one dollar total across kinds; subscription figures explicitly say
+`Estimated list-price equivalent · not billed`. When a new read is less
+complete than the last full read briefly retained for its spend, the Cost
+face names the last complete reading time instead of mixing the two reads.
+
 Accounts group under their provider. Current logins list first with their
 active harness home; after a login switch the retained account reads
 `inactive` with its reading age and reset detail. Each account prints its

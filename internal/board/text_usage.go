@@ -21,8 +21,42 @@ func writeUsage(b *strings.Builder, m Model) {
 		return
 	}
 	now := m.GeneratedAt
-	fmt.Fprintf(b, "usage: fleet %s\n", spendLine(u.Fleet, now, false))
+	fmt.Fprintf(b, "usage: fleet %s\n", tokensOnly(u.Fleet))
+	if !legacyUsageFace(u) {
+		b.WriteString("fleet by account kind:\n")
+		for _, row := range u.FleetByKind {
+			switch row.Kind {
+			case usage.KindSubscription:
+				fmt.Fprintf(b, "  subscription: %s\n", fleetWindowFigures(row.Usage))
+			case usage.KindMetered:
+				fmt.Fprintf(b, "  metered: %s\n", fleetWindowFigures(row.Usage))
+			case usage.KindInternal:
+				fmt.Fprintf(b, "  internal: %s tokens only\n", tokensOnly(row.Usage))
+			case usage.KindUnknown:
+				fmt.Fprintf(b, "  unknown: %s (%s)\n", tokensOnly(row.Usage), fleetWindowFigures(row.Usage))
+			}
+		}
+		fmt.Fprintln(b, "  No dollar total across account kinds; estimates are not billed.")
+	}
+	if !u.HeldSince.IsZero() {
+		fmt.Fprintf(b, "figures from the last complete read at %s; the newest read was partial\n", u.HeldSince.Local().Format("15:04"))
+	}
 	if len(u.Accounts) == 0 {
+		return
+	}
+	if !legacyUsageFace(u) {
+		b.WriteString("limits:\n")
+		for _, a := range u.Accounts {
+			fmt.Fprintf(b, "  %s: %s\n", accountName(a.Key), clean(limitsLine(a.Limits, now, a.Harness)))
+			if a.OtherSessions > 0 {
+				other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
+				if a.Detail != "" {
+					other += " · " + a.Detail
+				}
+				fmt.Fprintf(b, "    %s\n", clean(other))
+			}
+		}
+		writeCost(b, u)
 		return
 	}
 	b.WriteString("limits:\n")
@@ -60,6 +94,9 @@ const costTop = 5
 // writeCost prints the list-price block: the fleet per window, then the
 // largest models and seats over the last window.
 func writeCost(b *strings.Builder, u *UsageView) {
+	if !legacyUsageFace(u) && hasTypedAccount(u) {
+		return
+	}
 	if len(u.Fleet) == 0 {
 		return
 	}
@@ -178,7 +215,7 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 			cost += *st.DoorbellCost
 			priced = true
 		}
-		open = open || st.DoorbellUnpriced > 0 || st.Unmeasured > 0
+		open = open || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.Unmeasured > 0
 	}
 	if turns == 0 {
 		return
@@ -455,6 +492,8 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			parts = append(parts, pastLimit(l, now))
 		case l.Kind == "reached" && l.Source == appServer:
 			parts = append(parts, bucket+strings.ReplaceAll(l.Name, "_", " "))
+		case l.Kind == "unknown" && harness == usage.Claude && strings.Contains(l.Reason, "status line relay off"):
+			parts = append(parts, "No pre-limit quota reading (terminal status line not wired)")
 		case l.Kind == "reached":
 			parts = append(parts, limitFactSentence(l, harness, now))
 		case l.Kind == "credits" && l.Source == appServer && l.Unlimited:

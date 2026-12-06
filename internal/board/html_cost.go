@@ -85,6 +85,12 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	if u == nil || len(u.Fleet) == 0 {
 		return p
 	}
+	if !u.HeldSince.IsZero() {
+		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; the newest read was partial.")
+	}
+	if splitsUsageKinds(u) {
+		p.Notes = append(p.Notes, "No dollar total across account kinds. A subscription is not billed this way.")
+	}
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
@@ -261,19 +267,22 @@ func windowOf(us []Usage, window string) (Usage, bool) {
 	return Usage{}, false
 }
 
-// limitAccountName names a limits account by its harness, which is what
-// the user knows; the home path is a detail, not a heading.
-func limitAccountName(key string) string {
-	harness, _, _ := strings.Cut(key, ":")
-	switch harness {
-	case usage.Claude:
-		return "Claude"
-	case usage.Codex:
-		return "Codex"
-	case usage.Pi:
-		return "pi"
+// tokensOnly sums no money and lists each window's own token counts.
+func tokensOnly(us []Usage) string {
+	var parts []string
+	for _, u := range us {
+		parts = append(parts, windowName(u.Window)+" "+si(u.Fresh)+" fresh, "+si(u.CacheRead)+" cached, "+si(u.Out)+" output")
 	}
-	return clean(harness)
+	return strings.Join(parts, " · ")
+}
+
+func fleetWindowFigures(us []Usage) string {
+	var parts []string
+	for _, u := range us {
+		u.Unpriced = 0
+		parts = append(parts, windowName(u.Window)+" "+costFigure(u)+costOrMore(u))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // fleetWindowPhrase names a trailing fleet window in a sentence.
@@ -302,9 +311,49 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
+// splitsUsageKinds keeps an ordinary undeclared home on the established
+// Cost face. A declared kind separates its money/token facts instead.
+func splitsUsageKinds(u *UsageView) bool {
+	return u != nil && len(u.FleetByKind) > 0 && !legacyUsageFace(u)
+}
+
+// legacyUsageFace preserves the established one-home, undeclared account
+// projection. A typed or split-kind projection includes the account face.
+func legacyUsageFace(u *UsageView) bool {
+	return len(u.FleetByKind) == 0 || len(u.FleetByKind) == 1 && u.FleetByKind[0].Kind == usage.KindUnknown
+}
+
+func hasTypedAccount(u *UsageView) bool {
+	if u == nil {
+		return false
+	}
+	for _, a := range u.Accounts {
+		if a.Kind != usage.KindUnknown {
+			return true
+		}
+	}
+	return false
+}
+
 func fleetCostHeadline(u *UsageView) string {
 	if u == nil || len(u.Fleet) == 0 {
 		return "No token usage is recorded in this snapshot."
+	}
+	if splitsUsageKinds(u) {
+		var parts []string
+		for _, row := range u.FleetByKind {
+			switch row.Kind {
+			case usage.KindSubscription:
+				parts = append(parts, "Subscription limits below; estimated list-price equivalent · not billed: "+fleetWindowFigures(row.Usage))
+			case usage.KindMetered:
+				parts = append(parts, "Metered: "+fleetWindowFigures(row.Usage))
+			case usage.KindInternal:
+				parts = append(parts, "Internal: "+tokensOnly(row.Usage)+" tokens only")
+			case usage.KindUnknown:
+				parts = append(parts, "Unknown: "+tokensOnly(row.Usage)+" tokens; estimate "+fleetWindowFigures(row.Usage))
+			}
+		}
+		return strings.Join(parts, ". ") + "."
 	}
 	var figures []string
 	priced, partial := false, false
@@ -363,9 +412,9 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 		row.Cost = costOrNone(st.DoorbellCost)
 		// A figure is a lower bound when a turn had no priced response
 		// or a session of the seat was not measured.
-		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0 || st.DoorbellUnpriced > 0
+		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0
 		k := st.Session + "\x00" + st.Handle
-		if st.DoorbellUnpriced == 0 && st.Unmeasured == 0 && st.DoorbellCost != nil && totals[k] > 0 {
+		if st.DoorbellUnpriced == 0 && st.OwnerUnpriced == 0 && st.Unmeasured == 0 && st.DoorbellCost != nil && totals[k] > 0 {
 			row.Share = shareWords(100 * *st.DoorbellCost / totals[k])
 		}
 		if st.DoorbellMedian != nil {
@@ -391,7 +440,7 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			} else if st.DoorbellTurns > 0 {
 				anyOpen = true
 			}
-			if st.Unmeasured > 0 || st.DoorbellUnpriced > 0 {
+			if st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 {
 				anyOpen = true
 			}
 		}
