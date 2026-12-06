@@ -8,7 +8,10 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/usage"
 )
 
 // codexMeta is the rollout's session_meta: the thread id, its working
@@ -16,11 +19,13 @@ import (
 type codexMeta struct {
 	Type    string `json:"type"`
 	Payload struct {
-		ID         string          `json:"id"`
-		Cwd        string          `json:"cwd"`
-		ForkedFrom string          `json:"forked_from_id"`
-		CLIVersion string          `json:"cli_version"`
-		Source     json.RawMessage `json:"source"`
+		ID               string          `json:"id"`
+		Cwd              string          `json:"cwd"`
+		ForkedFrom       string          `json:"forked_from_id"`
+		CLIVersion       string          `json:"cli_version"`
+		Source           json.RawMessage `json:"source"`
+		CreatorAccountID string          `json:"creator_account_id"`
+		ModelProvider    string          `json:"model_provider"`
 	} `json:"payload"`
 }
 
@@ -200,11 +205,14 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 		if read.id != "" {
 			rollouts = append(rollouts, read)
 		}
-		if read.unknown != "" || len(read.samples) > 0 || len(read.prompts) > 0 {
+		if read.unknown != "" || len(read.samples) > 0 || len(read.prompts) > 0 || read.provider != "" || read.remote != "" {
 			s := threads[read.id]
 			if s == nil {
 				s = &Session{Harness: Codex, ID: read.id}
 				threads[read.id] = s
+			}
+			if read.provider != "" {
+				s.Provider, s.RemoteKey, s.FilePath = read.provider, read.remote, fl.path
 			}
 			if read.unknown != "" {
 				s.Unknown = read.unknown
@@ -214,16 +222,31 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			}
 		}
 	}
-	reconcileCodex(rollouts, threads, since)
+	threadAttrs := map[string]*sessionAttribution{}
+	for _, read := range rollouts {
+		a := ownerAttr(threadAttrs, read.id)
+		for _, prompt := range read.prompts {
+			a.prompts = append(a.prompts, sessionIdentity{at: prompt.at, provider: read.provider, remoteKey: read.remote})
+		}
+		a.filePath = threads[read.id].FilePath
+	}
+	reconcileCodex(rollouts, threads, since, threadAttrs)
 	// A child thread's spend rolls up to its root through recorded parents;
 	// a parent outside the read set still collects it under its own id.
 	roots := map[string]*Session{}
+	sessionOwner := map[string]sessionIdentity{}
+	for _, f := range rollouts {
+		id := sessionIdentity{provider: f.provider, remoteKey: f.remote}
+		sessionOwner[f.id] = id
+	}
+	rootAttrs := map[string]*sessionAttribution{}
 	for _, id := range slices.Sorted(maps.Keys(threads)) {
 		s := threads[id]
 		if !s.Counted() && !s.HasPrompts() && s.Unknown == "" {
 			continue
 		}
 		root := id
+		rootIdentity := sessionIdentity{provider: "openai"}
 		for hops := 0; hops < 64; hops++ {
 			p, ok := parents[root]
 			if !ok || p == "" {
@@ -231,22 +254,36 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			}
 			root = p
 		}
+		rootIdentity = sessionOwner[root]
+		if rootIdentity.provider == "" {
+			rootIdentity.provider = "openai"
+		}
+		s.Provider, s.RemoteKey = rootIdentity.provider, rootIdentity.remoteKey
 		r := roots[root]
 		if r == nil {
-			r = &Session{Harness: Codex, ID: root}
+			r = &Session{Harness: Codex, ID: root, Provider: rootIdentity.provider, RemoteKey: rootIdentity.remoteKey}
 			roots[root] = r
 		}
 		r.events = append(r.events, s.events...)
 		if !child[id] {
-			// A child's prompts are its tasking, not the seat's; its
-			// spend rolled up above into the turn that was open.
 			r.prompts = append(r.prompts, s.prompts...)
 		}
 		if r.Unknown == "" {
 			r.Unknown = s.Unknown
 		}
+		from := threadAttrs[Codex+"\x00"+id]
+		if from != nil {
+			to := ownerAttr(rootAttrs, root)
+			to.events = append(to.events, from.events...)
+			if !child[id] {
+				to.prompts = append(to.prompts, from.prompts...)
+			}
+			if id == root {
+				to.filePath = from.filePath
+			}
+		}
 	}
-	acct.Sessions = sortedSessions(roots)
+	acct.Sessions = identifySessions(acct.Home, sortedSessions(roots), rootAttrs)
 	if facts.reached != "" {
 		acct.Limits = append(acct.Limits, Limit{Kind: "reached", Name: facts.reached, AsOf: facts.newestAt, Source: "rollout"})
 	}
@@ -295,6 +332,7 @@ func (facts *codexAccount) merge(file codexAccount) {
 
 type codexFile struct {
 	id, parent, version, unknown string
+	provider, remote             string
 	outcome                      readOutcome
 	skipped                      int
 	samples                      []codexSample
@@ -322,6 +360,13 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 		return data
 	}
 	read.id, read.version, read.fork = meta.Payload.ID, meta.Payload.CLIVersion, meta.Payload.ForkedFrom
+	read.provider = strings.ToLower(meta.Payload.ModelProvider)
+	if read.provider == "" {
+		read.provider = "openai"
+	}
+	if meta.Payload.CreatorAccountID != "" {
+		read.remote = usage.RemoteKey(usage.ProviderCodex, meta.Payload.CreatorAccountID)
+	}
 	var spawn codexSpawn
 	if len(meta.Payload.Source) > 0 && json.Unmarshal(meta.Payload.Source, &spawn) == nil {
 		if p := spawn.Subagent.ThreadSpawn.ParentThreadID; p != "" && p != read.id {
@@ -376,7 +421,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 						}
 						read.samples = append(read.samples, codexSample{
 							event: event{at: req.Timestamp, model: model, prompt: r.Usage.In, Counts: r.Usage.counts()},
-							owner: r.Thread, response: r.Response, turn: r.Turn,
+							owner: r.Thread, response: r.Response, turn: r.Turn, provider: read.provider, remote: read.remote,
 						})
 						if !req.Timestamp.Before(since) {
 							data.window.include(req.Timestamp)
@@ -440,7 +485,7 @@ func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWi
 	if turn == "" {
 		turn = read.turn
 	}
-	read.samples = append(read.samples, codexSample{event: ev, total: cur, last: last, turn: turn})
+	read.samples = append(read.samples, codexSample{event: ev, total: cur, last: last, turn: turn, provider: read.provider, remote: read.remote})
 	if !tc.Timestamp.Before(since) {
 		window.include(tc.Timestamp)
 	}
@@ -451,6 +496,7 @@ func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWi
 type codexSample struct {
 	event
 	owner, response, turn string
+	provider, remote      string
 	total, last           codexUsage
 }
 
@@ -488,7 +534,16 @@ type codexHistory struct {
 	requests map[codexRequestID]*codexSample
 }
 
-func reconcileCodex(files []codexFile, threads map[string]*Session, since time.Time) {
+func ownerAttr(attr map[string]*sessionAttribution, id string) *sessionAttribution {
+	a := attr[Codex+"\x00"+id]
+	if a == nil {
+		a = &sessionAttribution{}
+		attr[Codex+"\x00"+id] = a
+	}
+	return a
+}
+
+func reconcileCodex(files []codexFile, threads map[string]*Session, since time.Time, attr map[string]*sessionAttribution) {
 	h := codexHistory{map[string]*codexStep{}, map[codexEdge]*codexStep{}, map[codexRequestID]*codexSample{}}
 	starts := make([]*codexStep, len(files))
 	for i, f := range files {
@@ -505,7 +560,7 @@ func reconcileCodex(files []codexFile, threads map[string]*Session, since time.T
 	}
 	for i, f := range files {
 		if len(f.samples) != 0 {
-			h.collect(f, starts[i], threads[f.id], since)
+			h.collect(f, starts[i], threads[f.id], since, ownerAttr(attr, f.id))
 		}
 	}
 }
@@ -554,7 +609,7 @@ func (h *codexHistory) index(f codexFile, step *codexStep) {
 	}
 }
 
-func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, since time.Time) {
+func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, since time.Time, attrs *sessionAttribution) {
 	parent := h.roots[f.fork]
 	if !f.fromStart {
 		parent = nil
@@ -590,6 +645,8 @@ func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, s
 		}
 		if !ev.at.Before(since) {
 			session.events = append(session.events, ev)
+			id := sessionIdentity{provider: row.provider, remoteKey: row.remote, at: row.at}
+			attrs.events = append(attrs.events, id)
 		}
 	}
 }

@@ -349,10 +349,10 @@ func collectClaude(ctx context.Context, req Request, home string, facts usage.Re
 }
 
 // finish publishes one home's new facts and records the attempt complete.
-// New windows or money replace Codex's previous readings; a pass that
-// read none keeps them, which then age, beside its failure. Claude auth
-// replaces identities but never erases status-line quota windows. A snapshot
-// that was not written records the attempt as failed.
+// New windows or money replace Codex's previous readings; an identity-only
+// pass preserves them. Claude preserves distinct identity history and never
+// erases or re-attributes independently sourced quota in an auth-only pass.
+// A snapshot that was not written records the attempt as failed.
 func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, journal edge.Journal, fx edge.Effects) usage.Result {
 	home := attempt.Key.Home
 	provider := attempt.Key.Provider
@@ -376,12 +376,8 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 	}
 	if identityOnly || provider == usage.ProviderClaude {
 		prev.Failures = nil
-		if provider == usage.ProviderClaude {
-			// Status-line quota belongs to its own reader and ages through
-			// Assess/reset semantics. Auth never erases it or another login.
-			prev.Money = retainRecent(prev.Money, done)
-			prev.Buckets = retainRecent(prev.Buckets, done)
-		}
+		// Identity-only auth neither replaces nor re-attributes quota or
+		// unrelated account observations; other sources set their own age.
 		next = usage.Merge(prev, got)
 	} else {
 		next.Identities = append(next.Identities, prev.Identities...)
@@ -418,16 +414,6 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 		problems = usage.Merge(problems, homeFailure(attempt.Key, usage.Evidence{ObservedAt: done}, usage.FailCacheWrite, "journal: "+errText(err)))
 	}
 	return usage.Merge(facts, problems)
-}
-
-func retainRecent[T any](in []usage.Fact[T], now time.Time) []usage.Fact[T] {
-	var out []usage.Fact[T]
-	for _, f := range in {
-		if now.Sub(f.Evidence.ObservedAt) <= 15*time.Minute {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 // droppedAttempts is the diagnostic for journal attempts the reader rejected;
