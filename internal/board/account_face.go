@@ -126,19 +126,105 @@ func workerTokens(st SeatTurns, accounts []AccountUsage) string {
 
 func activeAccount(a AccountUsage) bool { return a.Active || len(a.ActiveHomes) > 0 }
 
-// quotaHeadline lists current subscription windows, or the allowances
-// reported for an account without windows. A balance alone has no denominator.
-func quotaHeadline(accounts []AccountUsage, now time.Time) string {
-	type figure struct {
-		left float64
-		text string
+// quotaItem is one current window or allowance in both Cost faces.
+type quotaItem struct {
+	Account, Harness, Subject, Reset string
+	Credits                          bool
+	Remaining                        *quotaRemaining
+}
+
+type quotaRemaining float64
+
+func remainingQuota(l *usage.Limit) *quotaRemaining {
+	used, ok := nearCapUsedPercent(l)
+	if !ok {
+		return nil
 	}
-	var all []figure
+	left := quotaRemaining(nearCapLeftPercent(l, used))
+	return &left
+}
+
+func (r quotaRemaining) Label() string { return percent(float64(r)) + " left" }
+
+// Value bounds the meter to its scale while Label retains the reported figure.
+func (r quotaRemaining) Value() float64 { return min(100, max(0, float64(r))) }
+
+func (r quotaRemaining) State() string {
+	switch {
+	case r <= 10:
+		return "Critical"
+	case r <= 25:
+		return "Low"
+	default:
+		return ""
+	}
+}
+
+func (q quotaItem) Figure() string {
+	if q.Remaining != nil {
+		return q.Remaining.Label()
+	}
+	if q.Credits {
+		return q.Subject
+	}
+	return "Remaining unknown"
+}
+
+func (q quotaItem) Caption() string {
+	name := q.Harness
+	if name == "Claude Code" {
+		name = "Claude"
+	}
+	if q.Credits && q.Remaining == nil {
+		return name
+	}
+	subject := strings.TrimSuffix(q.Subject, " quota")
+	// A bucket can already start with the harness name, as in "claude weekly".
+	first := subject
+	if end := strings.IndexAny(subject, " -_/"); end >= 0 {
+		first = subject[:end]
+	}
+	if strings.EqualFold(first, name) {
+		return name + subject[len(first):]
+	}
+	return strings.TrimSpace(name + " " + subject)
+}
+
+func (q quotaItem) sentence() string {
+	text := q.Account + " · " + q.Subject
+	if q.Remaining != nil {
+		text += " · " + q.Remaining.Label()
+	}
+	if q.Reset != "" {
+		text += ", resets " + q.Reset
+	}
+	return text
+}
+
+func (q quotaItem) sortPercent() float64 {
+	if q.Remaining == nil {
+		return 101
+	}
+	return float64(*q.Remaining)
+}
+
+func quotaHeadline(accounts []AccountUsage, now time.Time) string {
+	var parts []string
+	for _, item := range quotaItems(accounts, now) {
+		parts = append(parts, item.sentence())
+	}
+	return strings.Join(parts, " · ")
+}
+
+// Quotas use the latest reading of each window. A subscription with no
+// current windows falls back to its cap and credit allowances.
+func quotaItems(accounts []AccountUsage, now time.Time) []quotaItem {
+	var all []quotaItem
 	for _, a := range orderedAccounts(accounts) {
 		if !activeAccount(a) || a.Kind != usage.KindSubscription {
 			continue
 		}
-		var windows, allowances []figure
+		var windows, allowances []quotaItem
 		type limitKey struct{ kind, bucket, name string }
 		newest := map[limitKey]usage.Limit{}
 		for _, l := range a.Limits {
@@ -150,12 +236,6 @@ func quotaHeadline(accounts []AccountUsage, now time.Time) string {
 		for _, l := range newest {
 			if !capFresh(&l, now) {
 				continue
-			}
-			f := figure{left: 101}
-			var remaining string
-			if used, ok := nearCapUsedPercent(&l); ok {
-				f.left = nearCapLeftPercent(&l, used)
-				remaining = " · " + percent(f.left) + " left"
 			}
 			var subject string
 			switch l.Kind {
@@ -171,15 +251,18 @@ func quotaHeadline(accounts []AccountUsage, now time.Time) string {
 			default:
 				continue
 			}
-			var reset string
-			if l.ResetsAt != nil {
-				reset = ", resets " + resetTime(*l.ResetsAt, now)
+			item := quotaItem{
+				Account: accountDisplayName(a), Harness: harnessLabel(a.Harness),
+				Subject: strings.TrimSpace(l.Bucket + " " + subject), Credits: l.Kind == "credits",
+				Remaining: remainingQuota(&l),
 			}
-			f.text = accountDisplayName(a) + " · " + strings.TrimSpace(l.Bucket+" "+subject) + remaining + reset
+			if l.ResetsAt != nil {
+				item.Reset = resetTime(*l.ResetsAt, now)
+			}
 			if l.Kind == "window" {
-				windows = append(windows, f)
+				windows = append(windows, item)
 			} else {
-				allowances = append(allowances, f)
+				allowances = append(allowances, item)
 			}
 		}
 		if len(windows) > 0 {
@@ -189,16 +272,13 @@ func quotaHeadline(accounts []AccountUsage, now time.Time) string {
 		}
 	}
 	sort.Slice(all, func(i, j int) bool {
-		if all[i].left == all[j].left {
-			return all[i].text < all[j].text
+		left, right := all[i].sortPercent(), all[j].sortPercent()
+		if left == right {
+			return all[i].sentence() < all[j].sentence()
 		}
-		return all[i].left < all[j].left
+		return left < right
 	})
-	var parts []string
-	for _, f := range all {
-		parts = append(parts, f.text)
-	}
-	return strings.Join(parts, " · ")
+	return all
 }
 
 func writeTypedBreakdown(b *strings.Builder, u *UsageView) {

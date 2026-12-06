@@ -89,10 +89,10 @@ structured identity controls how source records are grouped.
   older than 14 days, folds the old Older-requests view into Requests as one
   disclosure of the newest 200. Every reply-by time reads in the viewer's
   local time and turns to an overdue warning once past.
-- Cost shows the fleet's list-price equivalent for the last 5 h and 7 d, a
-  table of spend per model and one per seat, and each account's limits with
-  the pace sentence. A subscription is not billed this way; tokens of a model
-  with no price are named, never counted.
+- Cost leads with current allowances and reset times. When the snapshot
+  identifies billing kinds, the fleet figures show subscription estimates,
+  metered charges, internal tokens and unknown usage separately. Provider
+  groups show account limits, followed by the seat, model and alert-turn tables.
 - Work categories distinguish needs-you items, declared in-progress work, blocked work, and backlog. A source
   strip (ok, degraded, unavailable, disabled, plus "partial" with what was not
   assessed), a roster per session, per-session "N unread for user" lines kept

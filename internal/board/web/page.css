@@ -240,8 +240,33 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
    right-aligned tabular figures; a share carries a thin bar in the neutral
    control tone, a measurement and never accent. */
 .cost-summary { max-width: 80rem; }
-.cost-headline { max-width: 38ch; font-size: clamp(1.875rem, 3vw, 3.125rem); text-wrap: pretty; }
-.cost-summary > p + p { margin-top: .5rem; max-width: 76ch; color: var(--muted); }
+.cost-headline { max-width: 48ch; overflow-wrap: anywhere; font-size: clamp(1.625rem, 2.6vw, 2.75rem); text-wrap: pretty; }
+.fleet-tokens { margin: .875rem 0; overflow-wrap: anywhere; }
+.view-cost .view-heading > div { min-width: 0; }
+.quota-items { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(13rem, 1fr); gap: 1.5rem; margin: 1rem 0; padding: 0 0 .25rem; list-style: none; overflow-x: auto; }
+.quota-items li { display: flex; flex-direction: column; align-items: start; gap: .25rem; min-width: 0; }
+.quota-items li + li { border-inline-start: 1px solid var(--divider); padding-inline-start: 1.5rem; }
+.quota-items p, .quota-items small { overflow-wrap: anywhere; }
+.quota-items small, .limit-list header > p { color: var(--muted); }
+[data-quota-state="Low"] { --quota-ink: var(--warning); }
+[data-quota-state="Critical"] { --quota-ink: var(--error); }
+.quota-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; color: var(--quota-ink, var(--ink)); }
+.quota-value strong { font-size: clamp(1.875rem, 3vw, 3rem); line-height: 1.1; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.quota-value span, .limit-remaining span { font-size: .875rem; font-weight: 600; }
+.quota-meter { display: block; width: min(100%, 18rem); height: .375rem; background: var(--subtle); border-radius: 1rem; }
+.quota-meter rect { fill: var(--quota-ink, var(--control)); }
+.quota-items .quota-meter { margin-top: auto; transform: translateY(.25rem); }
+.limit-remaining { color: var(--quota-ink, var(--muted)); margin-block: .25rem .75rem; }
+.limit-remaining .quota-meter { margin-top: .25rem; }
+.cost-kinds { width: 100%; margin-block: 1rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.cost-kinds th, .cost-kinds td { vertical-align: top; padding: .625rem .875rem; text-align: left; }
+.cost-kinds thead { color: var(--muted); background: var(--subtle); font-size: .875rem; }
+.cost-kinds tbody { border-block-end: 1px solid var(--divider); }
+.cost-kinds th:first-child { width: 25%; }
+.cost-kinds td:not([colspan]) { width: 37.5%; }
+.cost-kinds td span { display: block; }
+.cost-kinds .kind-note { padding-block: 0 .625rem; color: var(--muted); font-size: .875rem; }
+.cost-summary .cost-note { margin-top: .5rem; max-width: 76ch; color: var(--muted); }
 .cost-summary details { margin-top: .375rem; }
 
 .cost-table { margin-top: 2rem; max-width: 100%; overflow-x: auto; }
@@ -254,7 +279,9 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .cell-meta { display: block; color: var(--muted); font-size: .875rem; font-weight: 400; line-height: 1.4286; overflow-wrap: anywhere; }
 .cell-more { display: block; color: var(--muted); font-size: .875rem; font-weight: 400; }
 .limit-detail summary { color: var(--muted); cursor: pointer; }
-.limit-detail p { margin: .375rem 0 0; }
+.account-key { grid-column: 1 / -1; max-width: 100%; overflow-x: auto; overflow-wrap: normal; color: var(--muted); user-select: all; }
+.account-key span { white-space: nowrap; }
+.limit-list .is-inactive { color: var(--muted); }
 .older-toggle { display: flex; gap: .5rem; align-items: center; margin-block: .5rem; color: var(--ink); cursor: pointer; }
 /* The label is the hit target at 390, so it carries the 44 px touch
    height; the checkbox keeps its own size. */
@@ -272,14 +299,12 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .share-bar { display: block; width: 100%; height: .25rem; background: var(--subtle); }
 .share-bar rect { fill: var(--control); }
 .cost-limits { margin-top: 2rem; }
-.limit-list { list-style: none; padding: 0; }
-.limit-list > li { display: grid; grid-template-columns: minmax(8rem, 14rem) minmax(0, 1fr); align-items: baseline; gap: .375rem 1.5rem; padding: 1rem 1.5rem; overflow-wrap: anywhere; }
-.limit-list > li + li { border-top: 1px solid var(--divider); }
-.limit-account { grid-column: 1; color: var(--ink); font-size: 1.125rem; font-weight: 650; }
-.limit-list > li > :not(.limit-account) { grid-column: 2; }
-.limit-list > li > .limit-account + * { grid-row: 1; }
-.limit-list :is(time, small), .limit-list .is-inactive { color: var(--muted); }
-.limit-list meter { width: min(100%, 22rem); height: .875rem; accent-color: var(--accent); }
+.limit-list > h3 { padding: .625rem 1.5rem; background: var(--subtle); font-size: 1rem; }
+.limit-list > :not(:first-child) { border-top: 1px solid var(--divider); }
+.limit-list > article { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr); align-items: baseline; gap: .5rem 1.5rem; padding: 1rem 1.5rem; overflow-wrap: anywhere; }
+.limit-list > p { padding: 1rem 1.5rem; }
+.limit-list article > div > p + p { margin-top: .375rem; }
+.limit-account { color: var(--ink); font-size: 1.125rem; font-weight: 650; }
 .limit-list .limit-reached { color: var(--warning); }
 .source, .crew { padding: 1.25rem 1.5rem; overflow-wrap: anywhere; }
 .source + .source, .crew + .crew { border-top: 1px solid var(--divider); }
@@ -519,7 +544,12 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
   .options { grid-template-columns: minmax(0, 1fr); }
   .options > dd { padding-top: 0; border-top: 0; }
   .owner-actions { align-items: stretch; }
-  .limit-list > li { display: flex; flex-direction: column; align-items: stretch; padding: 1rem; }
+  .quota-items { grid-auto-flow: row; grid-auto-columns: 1fr; gap: .875rem; }
+  .quota-items li + li { border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--divider); padding-top: .875rem; }
+  .quota-items .quota-meter { margin-top: .25rem; transform: none; }
+  .cost-kinds th, .cost-kinds td { padding: .5rem .375rem; }
+  .cost-kinds td span { font-size: .875rem; }
+  .limit-list > article { display: flex; flex-direction: column; align-items: stretch; padding: 1rem; }
   /* A table row becomes a definition list: each cell names its column. */
   .cost-table table, .cost-table tbody, .cost-table tr, .cost-table th, .cost-table td { display: block; }
   .cost-table caption { display: block; }
