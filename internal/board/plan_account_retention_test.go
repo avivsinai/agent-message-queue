@@ -263,20 +263,20 @@ func TestTranscriptLimitsFollowTheObservedLogin(t *testing.T) {
 	}
 }
 
-// ksb5: a home with an unverified third file published complete named accounts.
+// ksb5: an unread file marked named accounts complete, then created an empty account.
 func TestPartialHomeCoverageReachesEveryProjectedAccount(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	for _, harness := range []string{usage.Codex, usage.Pi} {
+	for _, harness := range []string{usage.Claude, usage.Codex, usage.Pi} {
 		first, second := usage.Session{ID: "a", Provider: "aa"}, usage.Session{ID: "b", Provider: "bb"}
-		if harness == usage.Codex {
-			first.Provider, second.Provider = "openai", "openai"
+		if harness != usage.Pi {
+			first.Provider, second.Provider = usage.ProviderForHarness(harness), usage.ProviderForHarness(harness)
 			first.RemoteKey, second.RemoteKey = "a", "b"
 		}
 		home := usage.Account{Harness: harness, Home: "/home", Files: 3, Read: 2, Unverified: 1, CoveragePartial: true, Sessions: []usage.Session{first, second}}
 		rep := WithPlanLimits(usage.Report{Now: now, Accounts: []usage.Account{home}}, facts.Result{}, now)
 		view := WithUsage(Model{GeneratedAt: now}, rep, nil)
-		if len(view.Usage.Accounts) < 2 {
-			t.Fatalf("%s: missing account rows", harness)
+		if got := len(view.Usage.Accounts); got != 2 {
+			t.Fatalf("%s: published %d account rows for two measured accounts", harness, got)
 		}
 		for _, a := range view.Usage.Accounts {
 			if !a.Partial {

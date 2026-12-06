@@ -482,14 +482,7 @@ func splitSessionAccounts(in []usage.Account, now time.Time) []usage.Account {
 			out = append(out, home)
 			continue
 		}
-		// When unread files have no identifiable owner, retain the physical
-		// listing on a residual row even if every measured session was named.
-		defaultProvider := usage.ProviderForHarness(home.Harness)
-		residualKey := login{provider: defaultProvider}
 		homeGap := homeCoverageGap(home)
-		if home.Harness != usage.Pi && len(named) > 0 && homeGap && groups[residualKey] == nil {
-			groups[residualKey] = nil
-		}
 		start := len(out)
 		representative := start
 		order := slices.SortedFunc(maps.Keys(groups), func(a, b login) int {
@@ -508,7 +501,7 @@ func splitSessionAccounts(in []usage.Account, now time.Time) []usage.Account {
 		for _, k := range order {
 			provider, remote := k.provider, k.remote
 			members := groups[k]
-			residual := remote == "" && (named[provider] || len(members) == 0 && len(observations[k]) == 0)
+			residual := remote == "" && named[provider]
 			key := usage.AccountKey(home.Harness, provider, home.Home, remote)
 			if residual {
 				key += "#unattributed"
