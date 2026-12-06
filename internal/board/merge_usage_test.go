@@ -1,108 +1,124 @@
 package board
 
 import (
+	"reflect"
 	"testing"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
-// Regression (agent-message-queue-hgqq): audit finding F7 (second half).
-// A manual sync beside a watch published its partial coverage over the
-// watch's complete stored figure for one account. The merge picks one side
-// per account when next.Partial && !prev.Partial && the watch confirmed
-// prev inside LimitsStaleAfter.
-func TestMergePublishedUsagePerAccountSelection(t *testing.T) {
+// Whole-view selection per lead 10:03:57: a published view's spend is
+// one value; the store never mixes rows across two reads. Less-complete
+// next keeps prev's spend beside next's limits for LimitsStaleAfter
+// from prev's last confirmation. SeatTurns stays prev's: it was measured
+// on the same read as the spend.
+func TestMergePublishedUsageWholeView(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	mkAcc := func(key string, partial bool, other, worker int64) AccountUsage {
-		detail := "complete"
-		if partial {
-			detail = "partial: reach budget"
-		}
-		return AccountUsage{
-			Key: key, Harness: usage.Claude,
-			Partial: partial, Detail: detail,
-			Other: []Usage{
-				{Window: "7d", Label: "last 7 d", Fresh: other, WindowFrom: now.Add(-7 * 24 * time.Hour), WindowTo: now},
-			},
-			Workers: []WorkerUsage{
-				{Handle: "a", Usage: []Usage{{Window: "7d", Label: "last 7 d", Fresh: worker, WindowFrom: now.Add(-7 * 24 * time.Hour), WindowTo: now}}},
-			},
-		}
+	confirmed := now.Add(-5 * time.Minute)
+	prev := &UsageView{
+		Fleet:        []Usage{{Window: "5h", Label: "last 5 h", Fresh: 100}},
+		FleetModels:  []ModelUsage{{Model: "claude-opus-5-5"}},
+		SeatTurns:    []SeatTurns{{Handle: "amit2", DoorbellUnpriced: 1}},
+		TurnCoverage: []string{"claude: 1 seat unmeasured"},
+		PricesAsOf:   "2026-12",
+		Accounts: []AccountUsage{
+			{Key: "claude:home-a", Harness: "claude", Other: []Usage{{Fresh: 50}}, Partial: false},
+			{Key: "claude:home-b", Harness: "claude", Other: []Usage{{Fresh: 50}}, Partial: false},
+		},
 	}
-	for _, tc := range []struct {
-		name              string
-		prevAge           time.Duration
-		next              bool // whether next is partial
-		prev              bool // whether prev is partial
-		wantOther, wantWr int64
-	}{
-		{
-			name: "kept complete prev within 15m over partial next",
-			prev: false, next: true, prevAge: 5 * time.Minute,
-			wantOther: 100, wantWr: 50,
+	next := &UsageView{
+		Fleet:        []Usage{{Window: "5h", Label: "last 5 h", Fresh: 1}},
+		SeatTurns:    []SeatTurns{{Handle: "amit2", OwnerUnpriced: 9}},
+		TurnCoverage: []string{"pi: 1 seat unmeasured"},
+		PricesAsOf:   "1999-01",
+		Accounts: []AccountUsage{
+			{Key: "claude:home-a", Harness: "claude", Other: []Usage{{Fresh: 1}}, Partial: true},
+			{Key: "claude:home-b", Harness: "claude", Other: []Usage{{Fresh: 1}}, Partial: false},
 		},
-		{
-			name: "expired after 15m takes the partial next",
-			prev: false, next: true, prevAge: 16 * time.Minute,
-			wantOther: 1, wantWr: 1,
-		},
-		{
-			name: "partial prev also loses coverage to partial next",
-			prev: true, next: true, prevAge: 5 * time.Minute,
-			wantOther: 1, wantWr: 1,
-		},
-		{
-			name: "complete next replaces even a fresh prev",
-			prev: false, next: false, prevAge: 5 * time.Minute,
-			wantOther: 1, wantWr: 1,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			prev := &UsageView{
-				Accounts: []AccountUsage{mkAcc("claude:home-a", tc.prev, 100, 50)},
-				Fleet: []Usage{
-					{Window: "7d", Label: "last 7 d", Fresh: 150, WindowFrom: now.Add(-7 * 24 * time.Hour), WindowTo: now.Add(-tc.prevAge)},
-				},
-			}
-			next := &UsageView{
-				Accounts: []AccountUsage{mkAcc("claude:home-a", tc.next, 1, 1)},
-				Fleet: []Usage{
-					{Window: "7d", Label: "last 7 d", Fresh: 1, WindowFrom: now.Add(-7 * 24 * time.Hour), WindowTo: now},
-				},
-			}
-			confirmedAt := now.Add(-tc.prevAge)
-			got := mergePublishedUsage(prev, next, confirmedAt, now)
-			if len(got.Accounts) != 1 {
-				t.Fatalf("accounts = %d, want 1", len(got.Accounts))
-			}
-			if g := got.Accounts[0].Other[0].Fresh; g != tc.wantOther {
-				t.Errorf("account other Fresh = %d, want %d", g, tc.wantOther)
-			}
-			if g := got.Accounts[0].Workers[0].Usage[0].Fresh; g != tc.wantWr {
-				t.Errorf("worker Fresh = %d, want %d", g, tc.wantWr)
-			}
-			// Fleet: in the kept case recompute equals the sum of the
-			// selected sides. In the other three cases the fast path
-			// returns next itself, so its fleet is next's own.
-			if tc.wantOther == 100 {
-				if g := got.Fleet[0].Fresh; g != tc.wantOther+tc.wantWr {
-					t.Errorf("fleet Fresh = %d, want %d (sum of selected sides)", g, tc.wantOther+tc.wantWr)
-				}
-			}
-			if tc.wantOther == 100 {
-				// The kept-case: prev is the complete side; its Detail is
-				// the diagnosis the chosen figure came with, never next's
-				// budget-limited narration.
-				if got := got.Accounts[0].Detail; got != "complete" {
-					t.Errorf("kept-prev case Detail = %q, want prev's %q", got, "complete")
-				}
-			} else {
-				// Any case where next wins keeps next's partial narration.
-				if tc.next && got.Accounts[0].Detail != "partial: reach budget" {
-					t.Errorf("partial-next case Detail = %q, want %q", got.Accounts[0].Detail, "partial: reach budget")
-				}
-			}
-		})
 	}
+
+	t.Run("less complete next keeps whole prev spend, takes next limits and identity fields", func(t *testing.T) {
+		got := mergePublishedUsage(prev, next, confirmed, now)
+		if got.HeldSince != confirmed {
+			t.Errorf("HeldSince = %v, want confirmedAt %v", got.HeldSince, confirmed)
+		}
+		if !reflect.DeepEqual(got.Fleet, prev.Fleet) {
+			t.Errorf("Fleet = %+v, want prev %+v", got.Fleet, prev.Fleet)
+		}
+		if !reflect.DeepEqual(got.SeatTurns, prev.SeatTurns) {
+			t.Errorf("SeatTurns = %+v, want prev %+v", got.SeatTurns, prev.SeatTurns)
+		}
+		if !reflect.DeepEqual(got.TurnCoverage, prev.TurnCoverage) {
+			t.Errorf("TurnCoverage = %+v, want prev %+v", got.TurnCoverage, prev.TurnCoverage)
+		}
+		if got.PricesAsOf != prev.PricesAsOf {
+			t.Errorf("PricesAsOf = %q, want prev %q", got.PricesAsOf, prev.PricesAsOf)
+		}
+		if !reflect.DeepEqual(got.FleetModels, prev.FleetModels) {
+			t.Errorf("FleetModels = %+v, want prev %+v", got.FleetModels, prev.FleetModels)
+		}
+		for _, a := range got.Accounts {
+			if a.Partial {
+				t.Errorf("account %s Partial = true, want false (prev complete)", a.Key)
+			}
+		}
+	})
+
+	t.Run("regression: a held figure ages out on wall clock, per lead 10:03:57 #4", func(t *testing.T) {
+		// prev has HeldSince 16 minutes before now; LimitsStaleAfter = 15m.
+		heldPrev := *prev
+		heldPrev.HeldSince = now.Add(-16 * time.Minute)
+		got := mergePublishedUsage(&heldPrev, next, now, now)
+		if got != next {
+			t.Errorf("held too long must return next, got a different view")
+		}
+	})
+
+	t.Run("next has a fresh account key → take next", func(t *testing.T) {
+		extendedNext := *next
+		extendedNext.Accounts = append(extendedNext.Accounts, AccountUsage{Key: "codex:home-c", Harness: "codex"})
+		got := mergePublishedUsage(prev, &extendedNext, confirmed, now)
+		if got != &extendedNext {
+			t.Errorf("newer account in next is better → next stands")
+		}
+	})
+
+	t.Run("next has a shared key improving (prev partial) → take next", func(t *testing.T) {
+		fix := *prev
+		fix.Accounts = append([]AccountUsage(nil), prev.Accounts...)
+		fix.Accounts[1].Partial = true
+		got := mergePublishedUsage(&fix, next, confirmed, now)
+		if got != next {
+			t.Errorf("next improved a shared key: must return next")
+		}
+	})
+
+	t.Run("fast path next unchanged", func(t *testing.T) {
+		// No regression: next equal-or-better per key. The whole view
+		// returns the same pointer.
+		matchingNext := &UsageView{
+			Fleet: prev.Fleet, FleetModels: prev.FleetModels,
+			SeatTurns: prev.SeatTurns, TurnCoverage: prev.TurnCoverage,
+			PricesAsOf: prev.PricesAsOf,
+			Accounts: []AccountUsage{
+				{Key: "claude:home-a", Harness: "claude", Other: []Usage{{Fresh: 100}}, Partial: false},
+				{Key: "claude:home-b", Harness: "claude", Other: []Usage{{Fresh: 100}}, Partial: false},
+			},
+		}
+		got := mergePublishedUsage(prev, matchingNext, confirmed, now)
+		if got != matchingNext {
+			t.Errorf("fast path must return next itself, got a copy")
+		}
+	})
+
+	t.Run("nil next clears usage", func(t *testing.T) {
+		if got := mergePublishedUsage(prev, nil, confirmed, now); got != nil {
+			t.Error("nil next must store nil (usage off)")
+		}
+	})
+
+	t.Run("nil prev takes next", func(t *testing.T) {
+		if got := mergePublishedUsage(nil, next, confirmed, now); got != next {
+			t.Error("nil prev must return next itself")
+		}
+	})
 }

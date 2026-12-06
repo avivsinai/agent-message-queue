@@ -64,6 +64,13 @@ type UsageView struct {
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// HeldSince is set while the published spend is from an earlier
+	// complete read because the newest read was less complete; it is the
+	// time that read was last confirmed, and the figure is held no longer
+	// than LimitsStaleAfter after it. Stays in the facts digest — the
+	// first hold publishes one generation, later partial passes carry
+	// the same value and stay quiet.
+	HeldSince time.Time `json:"held_since,omitzero"`
 	// ListedIDs holds, per harness, the native session ids of the session
 	// files the read listed in its homes, whether or not any rows came
 	// back from them. Reason (a) compares a seat's ready record against
@@ -153,9 +160,6 @@ type AccountUsage struct {
 	// id absent from ListedIDs may still be among the files the read
 	// missed. It is reason (a)'s hedge.
 	Unlisted bool `json:"unlisted,omitempty"`
-	// Unknown is this account's cross-session unknown version reason. The
-	// fleet figure ORs it across accounts; the merge rebuilds it.
-	Unknown string `json:"unknown,omitempty"`
 	// Listed marks that the read listed this account's homes, even when it
 	// listed no file: an empty listing is a fact, an absent field means a
 	// snapshot written before listings were carried.
@@ -235,7 +239,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey, Provider: a.Provider, Label: a.Label, Active: a.Active, ActiveHomes: a.ActiveHomes, Unattributed: a.Unattributed, Unknown: sessionsUnknown(a.Sessions)}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey, Provider: a.Provider, Label: a.Label, Active: a.Active, ActiveHomes: a.ActiveHomes, Unattributed: a.Unattributed}
 		// ProjectedRunout is the time the current pace exhausts the window
 		// when it is before the reset; nothing else is a pace claim.
 		au.Limits = append([]usage.Limit(nil), au.Limits...)

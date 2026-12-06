@@ -1292,8 +1292,8 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		a.Input.Known = known
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored
-		// one. mergePublishedUsage picks per-account whose spend rows
-		// stand, using the watch's last confirmed time for the held
+		// one. mergePublishedUsage picks the published spend side,
+		// using the watch's last confirmed time for the held
 		// generation as the freshness bound's clock.
 		confirmedAt := held.SourceObservedAt(s.Freshness())
 		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
