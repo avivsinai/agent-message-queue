@@ -184,7 +184,8 @@ func TestCostViewOrdersCurrentAllowancesAndOmitsEmptySeats(t *testing.T) {
 	expired := sample("openai:old12345", "99", &past)
 	loose := sample("openai:wide1234", "41.3333", &future)
 	tight := sample("openai:tight123", "92.3333", &future)
-	anon := AccountUsage{Key: "pi@/example/home#unattributed", Provider: "pi", Unattributed: true}
+	// zrqx: the residual row reported a disconnected status line even after a reading.
+	anon := AccountUsage{Key: "anthropic@/example/home#unattributed", Harness: usage.Claude, Provider: "anthropic", Unattributed: true, Limits: []usage.Limit{{Kind: "unknown", Source: "none"}}}
 	v := &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, FleetByKind: []FleetKind{{Kind: usage.KindSubscription}}, Accounts: []AccountUsage{expired, loose, tight, anon}}
 	var b strings.Builder
 	if err := WriteViewText(&b, Model{Usage: v, GeneratedAt: now}, "cost"); err != nil {
@@ -203,7 +204,11 @@ func TestCostViewOrdersCurrentAllowancesAndOmitsEmptySeats(t *testing.T) {
 	if !strings.HasPrefix(lead, "quota: "+wantTight+" · "+wantLoose) || strings.Contains(lead, "old12345") {
 		t.Errorf("quota = %q", lead)
 	}
-	if strings.Contains(text, "by seat (") || !strings.Contains(text, "reported reset was "+resetTime(past, now)) || !strings.Contains(text, "pi (home) · unattributed ["+anon.Key+"]") || strings.Count(text, anon.Key) != 1 {
+	if strings.Contains(text, "by seat (") || !strings.Contains(text, "reported reset was "+resetTime(past, now)) || !strings.Contains(text, "anthropic (home) · unattributed ["+anon.Key+"]: sessions with no account mark") || strings.Count(text, anon.Key) != 1 {
 		t.Errorf("cost detail = %s", text)
+	}
+	html := fmt.Sprint(buildCostPage(v, now).Limits)
+	if strings.Contains(html, "terminal status line not wired") || !strings.Contains(html, "sessions with no account mark") {
+		t.Errorf("unattributed account detail = %s", html)
 	}
 }

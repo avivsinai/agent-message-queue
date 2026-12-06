@@ -17,6 +17,8 @@ func claudeUsageRow(id, at string, in int64) string {
 }
 
 // Staff gate regression: repeated observations of one login are a single change point.
+// zrqx: a native session-owner row has no timestamp. Subsequent dated
+// spend establishes the first observed time of its login.
 func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	home := t.TempDir()
@@ -27,7 +29,7 @@ func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 	at := func(i int) string {
 		return now.Add(-10*time.Minute + time.Duration(i)*time.Minute).Format(time.RFC3339)
 	}
-	raw := claudeUsageRow("before", at(0), 100) + "\n" + claudeUserRow("one", "org", at(1)) + "\n" + claudeUserRow("one", "org", at(2)) + "\n" + claudeUsageRow("one", at(2), 200) + "\n" + claudeUserRow("two", "org", at(3)) + "\n" + claudeUsageRow("two", at(4), 300) + "\n"
+	raw := claudeUsageRow("before", at(0), 100) + "\n" + claudeUserRow("one", "org", at(1)) + "\n" + claudeUserRow("one", "org", at(2)) + "\n" + claudeUsageRow("one", at(2), 200) + "\n" + `{"type":"session-owner","sessionId":"session","accountUuid":"two","organizationUuid":"org"}` + "\n" + claudeUsageRow("two", at(4), 300) + "\n"
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +45,7 @@ func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 		}
 	}
 	a, b := RemoteKey("claude", "one\x00org")[:8], RemoteKey("claude", "two\x00org")[:8]
-	want := map[string]int64{"anthropic:" + a: 200, "anthropic:" + b: 300, "anthropic@" + home + "#unattributed": 100}
+	want := map[string]int64{"anthropic:" + a: 200, "anthropic:" + b: 300, "anthropic@" + CanonicalHome(home) + "#unattributed": 100}
 	if len(got) != len(want) {
 		t.Fatalf("got sessions %#v accounts=%+v", got, rep.Accounts)
 	}
@@ -55,7 +57,7 @@ func TestReadClaudeSplitsSpendByLogin(t *testing.T) {
 	for _, s := range rep.Accounts[0].Sessions {
 		switch s.AccountKey {
 		case "anthropic:" + a:
-			if len(s.IdentityMarks) != 2 || s.IdentityMarks[0].At.Format(time.RFC3339) != at(1) || s.IdentityMarks[1].At.Format(time.RFC3339) != at(3) || s.IdentityMarks[0].RemoteKey != RemoteKey("claude", "one\x00org") {
+			if len(s.IdentityMarks) != 2 || s.IdentityMarks[0].At.Format(time.RFC3339) != at(1) || s.IdentityMarks[1].At.Format(time.RFC3339) != at(4) || s.IdentityMarks[0].RemoteKey != RemoteKey("claude", "one\x00org") {
 				t.Errorf("first identity marks = %+v", s.IdentityMarks)
 			}
 		case "anthropic:" + b:
@@ -123,7 +125,8 @@ func TestReadPiSplitsByProviderWithModelChangeFallback(t *testing.T) {
 			got[s.AccountKey] = c.Fresh()
 		}
 	}
-	want := map[string]int64{"gateway@" + home: 100, "anthropic@" + home: 200, "internal@" + home: 300}
+	canonical := CanonicalHome(home)
+	want := map[string]int64{"gateway@" + canonical: 100, "anthropic@" + canonical: 200, "internal@" + canonical: 300}
 	if len(got) != len(want) {
 		t.Fatalf("got=%#v", got)
 	}

@@ -57,11 +57,15 @@ func writeUsage(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "  %s:\n", clean(name))
 			provider = name
 		}
-		fmt.Fprintf(b, "    %s%s: %s\n", accountLabel(a), accountState(a, now), clean(limitsLine(a.Limits, now, a.Harness)))
+		limits := unmarkedSessions
+		if !a.Unattributed {
+			limits = limitsLine(a.Limits, now, a.Harness)
+		}
+		fmt.Fprintf(b, "    %s%s: %s\n", accountLabel(a), accountState(a, now), clean(limits))
 		if figure := accountCostFigure(a); figure != "" {
 			fmt.Fprintf(b, "      %s\n", clean(figure))
 		}
-		if a.Kind == usage.KindUnknown {
+		if !a.Unattributed && a.Kind == usage.KindUnknown {
 			fmt.Fprintf(b, "      Set usage.accounts[%s] to declare its billing kind.\n", clean(a.Key))
 		}
 		if a.OtherSessions > 0 {
@@ -438,6 +442,8 @@ func spendLine(us []Usage, now time.Time, seat bool) string {
 	return strings.Join(parts, " · ")
 }
 
+const unmarkedSessions = "sessions with no account mark"
+
 // limitsLine prints an account's limits. Unknown is a word with its
 // reason, never a blank; the reason's raw words are mapped by
 // limitFactSentence. App-server readings are dated once, at the end. The
@@ -745,10 +751,14 @@ func accountState(a AccountUsage, now time.Time) string {
 	if strings.HasSuffix(a.Key, "#unattributed") {
 		return ""
 	}
+	source := ""
+	if a.KindSource == usage.KindSourceHomeLogin {
+		source = " · login of this home"
+	}
 	state := "inactive"
 	if a.Active {
 		if len(a.ActiveHomes) > 0 {
-			return " · active in " + filepath.Base(a.ActiveHomes[0])
+			return source + " · active in " + filepath.Base(a.ActiveHomes[0])
 		}
 		state = "active"
 	}
@@ -758,7 +768,7 @@ func accountState(a AccountUsage, now time.Time) string {
 			break
 		}
 	}
-	return " · " + state
+	return source + " · " + state
 }
 
 // tokenFigure reports internal account tokens without owner prices or a

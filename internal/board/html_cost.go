@@ -274,21 +274,25 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		name := accountProvider(a)
 		pl := pageCostLimit{Group: name != provider, Account: clean(accountDisplayName(a) + accountState(a, now)), Detail: clean("key: " + a.Key)}
 		provider = name
-		if len(a.Limits) == 0 {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
-		}
-		const noReading = "No pre-limit quota reading (terminal status line not wired)"
-		for _, l := range a.Limits {
-			text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past})
-		}
-		if a.Harness == usage.Claude && len(a.Limits) > 0 && !hasClaudeStatusline(a.Limits) {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: noReading})
+		if a.Unattributed {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: unmarkedSessions})
+		} else {
+			if len(a.Limits) == 0 {
+				pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
+			}
+			const noReading = "No pre-limit quota reading (terminal status line not wired)"
+			for _, l := range a.Limits {
+				text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
+				pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past})
+			}
+			if a.Harness == usage.Claude && len(a.Limits) > 0 && !hasClaudeStatusline(a.Limits) {
+				pl.Lines = append(pl.Lines, pageLimitLine{Text: noReading})
+			}
 		}
 		if l := accountCostFigure(a); l != "" {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
 		}
-		if a.Kind == usage.KindUnknown {
+		if !a.Unattributed && a.Kind == usage.KindUnknown {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Set usage.accounts[" + clean(a.Key) + "] to declare its billing kind."})
 		}
 

@@ -275,6 +275,20 @@ plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
 
+Claude Code's native `session-owner` record identifies subsequent usage in
+that session. The first dated record under an owner establishes the earliest
+observed time for joining a status-line reading. A home with no identified
+sessions has one account keyed by `provider@<canonical-home>`. When a home
+also has identified sessions, spend without an owner uses the separate
+`#unattributed` key. A declaration can spell a home under `~`.
+
+For an identified Claude account, the board uses the declared billing kind
+first, then a current five-hour or weekly status-line window from its
+transcript, then a matching organization from the login status. A complete
+native home read showing one owner can also use that home's consistent
+login kind and plan. The JSON field `kind_source` identifies these sources
+as `declared`, `statusline`, `harness`, or `home-login`.
+
 An owner can relay the documented Claude Code status-line JSON into
 `amq-board statusline` from their own status-line script. The command
 reads only the JSON's documented `transcript_path`, plan windows and

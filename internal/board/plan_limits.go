@@ -24,6 +24,12 @@ const LimitsStaleAfter = 15 * time.Minute
 // now dates each reading's status.
 func WithPlanLimits(rep usage.Report, r facts.Result, now time.Time) usage.Report {
 	out := rep
+	soleOwners := map[string]string{}
+	for _, a := range rep.Accounts {
+		if a.Harness == usage.Claude && !a.Unlisted && a.Skipped == 0 {
+			soleOwners[a.Home] = a.SoleClaudeOwner
+		}
+	}
 	out.Accounts = splitSessionAccounts(append([]usage.Account{}, rep.Accounts...))
 	r = joinStatuslineQuotas(out.Accounts, r)
 	out.Accounts = mergeAccountHomes(out.Accounts)
@@ -40,13 +46,116 @@ func WithPlanLimits(rep usage.Report, r facts.Result, now time.Time) usage.Repor
 		if provider != usage.Codex && provider != usage.Claude {
 			continue
 		}
-		applyIdentity(a, r)
-		a.Limits = planLimitsForAccount(a.Limits, r, provider, quotaRemote, quotaOrg, selectedPlanHome(*a, r), now)
+		accountFacts := r
+		if provider == usage.Claude && a.RemoteKey == "" {
+			accountFacts, a.LastIdentityAt = claudeHomeFacts(r, a.Home, now)
+			a.OrgKey, a.Plan = "", ""
+		}
+		applyIdentity(a, accountFacts)
+		planHome := selectedPlanHome(*a, r)
+		a.Limits = planLimitsForAccount(a.Limits, accountFacts, provider, quotaRemote, quotaOrg, planHome, now)
+		if provider == usage.Claude && a.RemoteKey != "" {
+			if a.Kind == usage.KindUnknown {
+				applyHomeLogin(a, r, now, soleOwners)
+			}
+			if hasCurrentClaudeWindow(accountFacts, planHome, a.RemoteKey, now) {
+				if a.Kind != usage.KindSubscription {
+					a.Plan = ""
+				}
+				a.Kind, a.KindSource = usage.KindSubscription, usage.KindSourceStatusline
+			}
+		}
 	}
 	out.Accounts = addUnmatchedLoginHomes(out.Accounts, r, now)
 	applyDeclarations(&out)
 	resolveActiveHomes(out.Accounts, r)
 	return out
+}
+
+// A rolling status-line window is subscription evidence only for the owner
+// joined to its transcript at the observation time.
+func hasCurrentClaudeWindow(r facts.Result, home, remote string, now time.Time) bool {
+	for _, f := range r.Windows {
+		if f.Account.Provider != usage.Claude || f.Account.Remote != remote || !sameHomePath(f.Account.Home, home) ||
+			f.Evidence.Source != "claude-statusline" || f.Value.Reported != facts.Present || f.Value.UsedPercent.Presence != facts.Present ||
+			(f.Value.Kind != facts.Window5h && f.Value.Kind != facts.WindowWeekly) {
+			continue
+		}
+		limit := usage.Limit{AsOf: f.Evidence.ObservedAt}
+		if reset, ok := f.Value.ResetsAt.Get(); ok {
+			limit.ResetsAt = &reset
+		}
+		if capFresh(&limit, now) {
+			return true
+		}
+	}
+	return false
+}
+
+// The home login can describe a named account only when the complete home
+// reported that sole owner. The plan remains unknown on conflicting reads.
+func applyHomeLogin(a *usage.Account, r facts.Result, now time.Time, soleOwners map[string]string) {
+	var first *facts.Identity
+	for _, home := range accountHomes(*a) {
+		if soleOwners[home] != a.RemoteKey {
+			continue
+		}
+		for _, f := range factsForHome(r, usage.Claude, home).Identities {
+			at := f.Evidence.ObservedAt
+			if f.Account.Remote != "" || at.After(now) || at.Before(now.Add(-7*24*time.Hour)) {
+				continue
+			}
+			if first != nil && (first.Kind != f.Value.Kind || first.Plan != f.Value.Plan) {
+				return
+			}
+			v := f.Value
+			first = &v
+		}
+	}
+	if first != nil && (first.Kind == facts.KindSubscription || first.Kind == facts.KindMetered) {
+		a.Kind, a.KindSource = usage.AccountKind(first.Kind), usage.KindSourceHomeLogin
+		a.Plan, _ = first.Plan.Get()
+	}
+}
+
+// A Claude home without transcript IDs can own its spend. A change of
+// organization within the spending window makes its billing kind uncertain.
+// Only quota observed since the newest auth read describes the current login.
+func claudeHomeFacts(r facts.Result, home string, now time.Time) (facts.Result, time.Time) {
+	local := factsForHome(r, usage.Claude, home)
+	var latest facts.Fact[facts.Identity]
+	var org, kind string
+	mixed := false
+	for _, f := range local.Identities {
+		at := f.Evidence.ObservedAt
+		if f.Account.Remote != "" || at.After(now) || at.Before(now.Add(-7*24*time.Hour)) {
+			continue
+		}
+		if f.Account.Org != "" {
+			mixed = mixed || org != "" && org != f.Account.Org
+			org = f.Account.Org
+		}
+		if f.Value.Kind != "" {
+			mixed = mixed || kind != "" && kind != f.Value.Kind
+			kind = f.Value.Kind
+		}
+		if at.After(latest.Evidence.ObservedAt) {
+			latest = f
+		}
+	}
+	local.Identities = nil
+	at := latest.Evidence.ObservedAt
+	if !mixed && !at.IsZero() {
+		local.Identities = []facts.Fact[facts.Identity]{latest}
+	}
+	exclude := func(account facts.Account, observed time.Time) bool {
+		return account.Remote != "" || account.Org != "" && account.Org != latest.Account.Org || mixed && observed.Before(at)
+	}
+	local.Windows = slices.DeleteFunc(local.Windows, func(f facts.Fact[facts.Window]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
+	local.Money = slices.DeleteFunc(local.Money, func(f facts.Fact[facts.Money]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
+	local.Buckets = slices.DeleteFunc(local.Buckets, func(f facts.Fact[facts.Bucket]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
+	local.Failures = append(local.Failures, r.ForHome("", "").Failures...)
+	return local, at
 }
 
 func selectedPlanHome(a usage.Account, r facts.Result) string {
@@ -252,6 +361,12 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 	var out []usage.Account
 	for _, home := range in {
 		if len(home.Sessions) == 0 {
+			if home.Provider == "" {
+				home.Provider = usage.ProviderForHarness(home.Harness)
+			}
+			if home.Home != "" {
+				home.Key = usage.AccountKey(home.Harness, home.Provider, home.Home, home.RemoteKey)
+			}
 			out = append(out, home)
 			continue
 		}
@@ -259,23 +374,27 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 		listed, listedIDs, unlisted, detail := home.Listed, home.ListedIDs, home.Unlisted, home.Detail
 		if home.Harness == usage.Pi {
 			groups := map[string][]usage.Session{}
+			identified := map[string]bool{}
 			for _, s := range home.Sessions {
-				groups[s.Provider] = append(groups[s.Provider], s)
-			}
-			for i, provider := range slices.Sorted(maps.Keys(groups)) {
-				members := groups[provider]
-				key := provider + "@" + home.Home
-				remoteKey := ""
-				for _, s := range members {
-					if s.RemoteKey != "" {
-						key, remoteKey = provider+":"+s.RemoteKey[:min(8, len(s.RemoteKey))], s.RemoteKey
-					}
+				if s.Provider == "" {
+					s.Provider = usage.Pi
 				}
-				if resolved, err := filepath.EvalSymlinks(home.Home); err == nil && remoteKey == "" {
-					key = provider + "@" + resolved
+				group := s.Provider + "\x00" + s.RemoteKey
+				groups[group] = append(groups[group], s)
+				if s.RemoteKey != "" {
+					identified[s.Provider] = true
+				}
+			}
+			for i, id := range slices.Sorted(maps.Keys(groups)) {
+				members := groups[id]
+				provider, remoteKey := members[0].Provider, members[0].RemoteKey
+				key := usage.AccountKey(home.Harness, provider, home.Home, remoteKey)
+				residual := remoteKey == "" && identified[provider]
+				if residual {
+					key += "#unattributed"
 				}
 				group := usage.Account{
-					Key: key, Harness: home.Harness, Home: home.Home, Provider: provider, RemoteKey: remoteKey,
+					Key: key, Harness: home.Harness, Home: home.Home, Provider: provider, RemoteKey: remoteKey, Unattributed: residual,
 					Sessions: members, Kind: usage.KindUnknown, KindSource: usage.KindSourceUnknown,
 					Limits: slices.Clone(home.Limits),
 				}
@@ -286,10 +405,6 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 				}
 				out = append(out, group)
 			}
-			continue
-		}
-		if len(home.Sessions) == 0 {
-			out = append(out, home)
 			continue
 		}
 		groups := map[string][]usage.Session{}
@@ -318,7 +433,7 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 			group.Sessions = members
 			group.Provider = members[0].Provider
 			if group.Provider == "" {
-				group.Provider = displayProvider(group.Harness)
+				group.Provider = usage.ProviderForHarness(group.Harness)
 			}
 			group.RemoteKey = members[0].RemoteKey
 			group.OrgKey = ""
@@ -332,7 +447,7 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 			}
 			group.Key = members[0].AccountKey
 			if group.Key == "" {
-				group.Key = group.Provider + ":" + group.RemoteKey[:min(8, len(group.RemoteKey))]
+				group.Key = usage.AccountKey(home.Harness, group.Provider, home.Home, group.RemoteKey)
 			}
 			out = append(out, group)
 			for _, s := range members {
@@ -342,9 +457,9 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 			}
 		}
 		if len(groups) == 0 {
-			home.Unattributed = true
-			home.Key = displayProvider(home.Harness) + "@" + home.Home + "#unattributed"
-			home.Provider = displayProvider(home.Harness)
+			home.Provider = usage.ProviderForHarness(home.Harness)
+			home.Key = usage.AccountKey(home.Harness, home.Provider, home.Home, "")
+			home.Unattributed = false
 			out = append(out, home)
 			continue
 		}
@@ -356,8 +471,8 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 		if residual {
 			home.Sessions = leftover
 			home.RemoteKey, home.OrgKey = "", ""
-			home.Provider = displayProvider(home.Harness)
-			home.Key = home.Provider + "@" + home.Home + "#unattributed"
+			home.Provider = usage.ProviderForHarness(home.Harness)
+			home.Key = usage.AccountKey(home.Harness, home.Provider, home.Home, "") + "#unattributed"
 			home.Unattributed = true
 			home.ListedIDs = nil
 			home.Listed = false
@@ -464,6 +579,8 @@ func mergeAccountHomes(in []usage.Account) []usage.Account {
 		k := ""
 		if a.RemoteKey != "" {
 			k = a.Provider + "\x00" + a.RemoteKey
+		} else if a.Home != "" && !a.Unattributed {
+			k = a.Harness + "\x00home\x00" + a.Key
 		}
 		i, exists := index[k]
 		if k == "" || !exists {
@@ -530,23 +647,12 @@ func addUnmatchedAccount(accounts []usage.Account, r facts.Result, acct facts.Ac
 	}) {
 		return accounts
 	}
-	a := usage.Account{Key: displayProvider(harness) + ":" + acct.Remote[:min(8, len(acct.Remote))], Harness: harness, Provider: displayProvider(harness),
+	a := usage.Account{Key: usage.AccountKey(harness, "", acct.Home, acct.Remote), Harness: harness, Provider: usage.ProviderForHarness(harness),
 		Home: acct.Home, Homes: []string{acct.Home}, RemoteKey: acct.Remote,
 		OrgKey: acct.Org, Kind: usage.KindUnknown, KindSource: usage.KindSourceUnknown}
 	applyIdentity(&a, r)
 	a.Limits = planLimitsForAccount(nil, r, acct.Provider, acct.Remote, acct.Org, acct.Home, now)
 	return append(accounts, a)
-}
-
-func displayProvider(harness string) string {
-	switch harness {
-	case usage.Claude:
-		return "anthropic"
-	case usage.Codex:
-		return "openai"
-	default:
-		return harness
-	}
 }
 
 func applyIdentity(a *usage.Account, r facts.Result) {
@@ -699,6 +805,9 @@ func resolveActiveHomes(accounts []usage.Account, r facts.Result) {
 	observations := make([]map[string]accountObservation, len(accounts))
 	for i, a := range accounts {
 		observations[i] = map[string]accountObservation{}
+		if a.Unattributed {
+			continue
+		}
 		for _, home := range accountHomes(a) {
 			latest := accountObservation{}
 			accept := func(candidate accountObservation) {
@@ -710,7 +819,14 @@ func resolveActiveHomes(accounts []usage.Account, r facts.Result) {
 					observations[i][home] = candidate
 				}
 			}
+			homeClaude := a.Harness == usage.Claude && a.RemoteKey == ""
+			if homeClaude {
+				accept(accountObservation{at: a.LastIdentityAt, atAuth: true})
+			}
 			sameIdentity := func(f facts.Account) bool {
+				if homeClaude {
+					return false
+				}
 				if a.RemoteKey == "" {
 					return a.Home == home && f.Remote == "" && f.Org == ""
 				}
@@ -779,15 +895,12 @@ func applyDeclarations(rep *usage.Report) {
 			continue
 		}
 		home := a.Home
-		if resolved, err := filepath.EvalSymlinks(home); err == nil {
-			home = resolved
-		}
 		var keys []string
 		if home != "" && !a.Unattributed {
-			keys = append(keys, a.Provider+"@"+home)
+			keys = append(keys, usage.AccountKey(a.Harness, a.Provider, home, ""))
 		}
 		if a.RemoteKey != "" {
-			keys = append(keys, a.Provider+":"+a.RemoteKey[:min(8, len(a.RemoteKey))])
+			keys = append(keys, usage.AccountKey(a.Harness, a.Provider, home, a.RemoteKey))
 			if len(a.RemoteKey) > 8 {
 				keys = append(keys, a.Provider+":"+a.RemoteKey)
 			}

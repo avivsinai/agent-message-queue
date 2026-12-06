@@ -216,21 +216,11 @@ func (byID sessionAttributions) session(id string) *sessionAttribution {
 	return a
 }
 
-func rowAccountKey(harness, provider, home, remoteKey string) string {
-	if remoteKey != "" {
-		return provider + ":" + remoteKey[:min(8, len(remoteKey))]
-	}
-	key := provider + "@" + home
-	if harness != Pi {
-		key += "#unattributed"
-	}
-	return key
-}
-
 // originals is in native session ID order. Within each session the same
 // identity order breaks ties for the earliest response and orders the report.
 func identifySessions(home string, originals []Session, identities sessionAttributions) []Session {
 	var result []Session
+	identified := map[string]bool{}
 	for _, orig := range originals {
 		a := identities.session(orig.ID)
 		parts := make(map[sessionIdentity][]event)
@@ -259,8 +249,12 @@ func identifySessions(home string, originals []Session, identities sessionAttrib
 				Harness: orig.Harness, ID: orig.ID, Unknown: orig.Unknown,
 				events:   parts[id],
 				Provider: id.provider, RemoteKey: id.remoteKey, OrgKey: id.orgKey,
-				AccountKey: rowAccountKey(orig.Harness, id.provider, home, id.remoteKey),
-				FilePath:   a.filePath, IdentityMarks: slices.Clone(a.marks),
+
+				FilePath: a.filePath, IdentityMarks: slices.Clone(a.marks),
+			}
+			if id.remoteKey != "" {
+				identified[id.provider] = true
+				s.AccountKey = AccountKey(orig.Harness, id.provider, home, id.remoteKey)
 			}
 			if id == carrier {
 				s.prompts = orig.prompts
@@ -272,6 +266,22 @@ func identifySessions(home string, originals []Session, identities sessionAttrib
 			}
 			result = append(result, s)
 		}
+	}
+	homeKeys := map[string]string{}
+	for i := range result {
+		s := &result[i]
+		if s.RemoteKey != "" {
+			continue
+		}
+		key, ok := homeKeys[s.Provider]
+		if !ok {
+			key = AccountKey(s.Harness, s.Provider, home, "")
+			if identified[s.Provider] {
+				key += "#unattributed"
+			}
+			homeKeys[s.Provider] = key
+		}
+		s.AccountKey = key
 	}
 	return result
 }
@@ -290,7 +300,7 @@ type claudeFact struct {
 type claudeFile struct {
 	header  [sha256.Size]byte
 	rows    []claudeFact
-	latest  sessionIdentity
+	owners  map[string]sessionIdentity
 	outcome readOutcome
 	skipped int
 }
@@ -301,16 +311,17 @@ func (a *sessionAttribution) observeClaudeRow(path string, row claudeFact) {
 	if a.filePath == "" {
 		a.filePath = path
 	}
-	if path != a.filePath || row.remote == "" || row.at.IsZero() {
+	id := row.identity
+	if path != a.filePath || id.remoteKey == "" || row.at.IsZero() {
 		return
 	}
 	if n := len(a.marks); n > 0 {
 		last := a.marks[n-1]
-		if last.RemoteKey == row.remote && last.OrgKey == row.org {
+		if last.RemoteKey == id.remoteKey && last.OrgKey == id.orgKey {
 			return
 		}
 	}
-	a.marks = append(a.marks, IdentityMark{At: row.at, RemoteKey: row.remote, OrgKey: row.org})
+	a.marks = append(a.marks, IdentityMark{At: row.at, RemoteKey: id.remoteKey, OrgKey: id.orgKey})
 }
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
@@ -327,6 +338,8 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		index   int
 	}{}
 	var reached *Limit
+	var soleOwner string
+	ownerEvidenceComplete := true
 	var unknown string
 	since := now.Add(-span)
 	session := func(id string) *Session {
@@ -354,8 +367,17 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			acct.Unverified++
 		}
 		nativeFile := filepath.Base(filepath.Dir(fl.path)) != "subagents"
+		if nativeFile && (!data.inProject || data.start != 0 || file.outcome != readDone || file.skipped != 0) {
+			ownerEvidenceComplete = false
+		}
 		for _, row := range file.rows {
 			if nativeFile {
+				if id := row.identity.remoteKey; id != "" && (row.at.IsZero() || !row.at.Before(since)) {
+					if soleOwner != "" && id != soleOwner {
+						ownerEvidenceComplete = false
+					}
+					soleOwner = id
+				}
 				attrs.session(row.id).observeClaudeRow(fl.path, row)
 			}
 			if row.unknown != "" {
@@ -416,6 +438,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			a.events = append(a.events, row.identity)
 		}
 	}
+	if ownerEvidenceComplete && acct.Read == acct.Files {
+		acct.SoleClaudeOwner = soleOwner
+	}
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), attrs)
 	// A rejection names a limit only while its reset is ahead.
 	switch {
@@ -457,19 +482,23 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 		off = data.resumeFrom(f, previous, b)
 		file.rows = slices.Clip(file.rows)
 	}
-	current := file.latest
-	current.provider = "anthropic"
+	file.owners = maps.Clone(file.owners)
+	if file.owners == nil {
+		file.owners = make(map[string]sessionIdentity)
+	}
 	before := b.bytes
 	end := scan(f, off, claudeScanKeys, b, &file.skipped, func(raw []byte) bool {
 		fact, ok := parseClaudeFact(raw, since)
 		if ok {
 			if fact.remote != "" && fact.org != "" {
-				current.remoteKey, current.orgKey = fact.remote, fact.org
+				file.owners[fact.id] = sessionIdentity{provider: "anthropic", remoteKey: fact.remote, orgKey: fact.org}
 			}
-			fact.identity = current
-			file.latest = current
+			fact.identity = file.owners[fact.id]
+			fact.identity.provider = "anthropic"
 			file.rows = append(file.rows, fact)
-			data.window.include(fact.at)
+			if !fact.at.IsZero() {
+				data.window.include(fact.at)
+			}
 			if fact.unknown != "" {
 				file.outcome = readUnverified
 			}
@@ -491,7 +520,7 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 	if bytes.Contains(raw, claudeUserKey) && !bytes.Contains(raw, claudeToolResultKey) {
 		return parseClaudePrompt(raw, since)
 	}
-	if bytes.Contains(raw, claudeUserKey) && bytes.Contains(raw, []byte(`"accountUuid"`)) && bytes.Contains(raw, []byte(`"organizationUuid"`)) {
+	if bytes.Contains(raw, []byte(`"accountUuid"`)) && bytes.Contains(raw, []byte(`"organizationUuid"`)) {
 		var id struct {
 			Type      string    `json:"type"`
 			Timestamp time.Time `json:"timestamp"`
@@ -499,7 +528,7 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 			Account   string    `json:"accountUuid"`
 			Org       string    `json:"organizationUuid"`
 		}
-		if json.Unmarshal(raw, &id) == nil && id.Type == "user" && id.Account != "" && id.Org != "" && id.SessionID != "" {
+		if json.Unmarshal(raw, &id) == nil && (id.Type == "user" || id.Type == "session-owner") && id.Account != "" && id.Org != "" && id.SessionID != "" {
 			return claudeFact{id: id.SessionID, at: id.Timestamp, remote: RemoteKey("claude", id.Account+"\x00"+id.Org), org: RemoteKey("claude", id.Org)}, true
 		}
 	}

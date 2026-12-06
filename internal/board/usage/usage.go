@@ -84,9 +84,11 @@ const (
 type KindSource string
 
 const (
-	KindSourceDeclared KindSource = "declared"
-	KindSourceHarness  KindSource = "harness"
-	KindSourceUnknown  KindSource = "unknown"
+	KindSourceDeclared   KindSource = "declared"
+	KindSourceHarness    KindSource = "harness"
+	KindSourceStatusline KindSource = "statusline"
+	KindSourceHomeLogin  KindSource = "home-login"
+	KindSourceUnknown    KindSource = "unknown"
 )
 
 type AccountConfig struct {
@@ -254,16 +256,18 @@ type Account struct {
 	TranscriptPath string `json:"transcript_path,omitempty"`
 	RemoteKey      string
 	OrgKey         string
-	Label          string
-	Kind           AccountKind
-	KindSource     KindSource
-	Plan           string
-	Active         bool
-	ActiveHomes    []string
-	Unattributed   bool
-	LastIdentityAt time.Time
-	Limits         []Limit
-	Sessions       []Session
+	// SoleClaudeOwner is set only when the native files of this home were fully examined and named one account.
+	SoleClaudeOwner string
+	Label           string
+	Kind            AccountKind
+	KindSource      KindSource
+	Plan            string
+	Active          bool
+	ActiveHomes     []string
+	Unattributed    bool
+	LastIdentityAt  time.Time
+	Limits          []Limit
+	Sessions        []Session
 	// Files is the number of session files in the read span; Read is how
 	// many were read to the end and counted. Fewer means the totals are "at
 	// least": a file the budget stopped, one that could not be opened or
@@ -442,10 +446,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 	}()
 	for _, harness := range []string{Claude, Codex, Pi} {
 		for _, h := range cfg.Homes[harness] {
-			path := h
-			if resolved, err := filepath.EvalSymlinks(h); err == nil {
-				path = resolved
-			}
+			path := CanonicalHome(h)
 			duplicate := false
 			for _, previous := range homes {
 				if previous.harness == harness && (previous.canonical == path || sameDirectory(previous.canonical, path)) {
@@ -579,10 +580,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 }
 
 func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, reader *Reader) Account {
-	key := harness + ":" + displayHome(home)
-	if home == "" {
-		key = harness + ":recorded"
-	}
+	key := AccountKey(harness, "", home, "")
 	acct := Account{Key: key, Harness: harness, Home: home}
 	acct.Files = len(files)
 	type keyed struct {
@@ -1027,17 +1025,39 @@ func mappedPath(harness, path string, mapping Mapping) bool {
 	return ok
 }
 
-// displayHome writes a home under the user's home as ~/...
-func displayHome(home string) string {
-	if h, err := os.UserHomeDir(); err == nil && h != "" {
-		if rel, err := filepath.Rel(h, home); err == nil && !strings.HasPrefix(rel, "..") {
-			if rel == "." {
-				return "~"
-			}
-			return "~/" + filepath.ToSlash(rel)
-		}
+// CanonicalHome resolves an existing home alias. Keep an absent configured
+// home at its cleaned path, and a recorded-file-only source at the empty path.
+func CanonicalHome(home string) string {
+	if home == "" {
+		return ""
 	}
-	return home
+	return canonical(home)
+}
+
+func ProviderForHarness(harness string) string {
+	switch harness {
+	case Claude:
+		return "anthropic"
+	case Codex:
+		return "openai"
+	default:
+		return harness
+	}
+}
+
+// AccountKey names a known login, a physical provider home, or an explicit
+// recorded-file source for which no harness home is configured.
+func AccountKey(harness, provider, home, remote string) string {
+	if provider == "" {
+		provider = ProviderForHarness(harness)
+	}
+	if remote != "" {
+		return provider + ":" + remote[:min(8, len(remote))]
+	}
+	if home == "" {
+		return harness + ":recorded"
+	}
+	return provider + "@" + CanonicalHome(home)
 }
 
 // Counted reports whether any record of the session was counted.
