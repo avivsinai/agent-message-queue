@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -15,8 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
-// State is the controller state exposed by Check and Status. Ready does not
-// authorize stopping: a successful Arm must precede a refresh's normal stop.
+// State is a controller observation, not permission to stop a process.
 type State string
 
 const (
@@ -27,12 +27,10 @@ const (
 	StateHeld        State = "held"
 )
 
-// ErrNoArmedAttempt means a refresh was requested without a fresh matching
-// arm recorded under this controller key. The caller must not stop for it.
-var ErrNoArmedAttempt = errors.New("no fresh self-upgrade attempt is armed")
+// ErrNoArmedAttempt means the single refresh hand-off is not present.
+var ErrNoArmedAttempt = errors.New("no self-upgrade hand-off is armed")
 
-// Config identifies one long-running refresh instance. NoSelfUpgrade is the
-// value of --no-self-upgrade at process start, not a hot-reload flag.
+// Config holds restart-scoped identity and logging for one refresh owner.
 type Config struct {
 	ProcessKey     string
 	BinaryName     string
@@ -40,20 +38,17 @@ type Config struct {
 	Locator        string
 	StateDir       string
 	NoSelfUpgrade  bool
-	KillSwitch     func() (disabled bool, reason string)
 	Logger         *log.Logger
 }
 
-// Decision describes one read-only check. Candidate is local execution
-// evidence, not part of distributed status.
+// Decision's candidate remains local execution evidence, never IPC status.
 type Decision struct {
 	State     State         `json:"state"`
 	Reason    string        `json:"reason,omitempty"`
 	Candidate ImageEvidence `json:"-"`
 }
 
-// Status describes candidate checking. WaitingOn is supplied by the process
-// that owns its live work; Check never claims the process is idle.
+// Status describes an endpoint's refresh observation and its live-work wait.
 type Status struct {
 	Enabled          bool   `json:"enabled"`
 	Eligible         bool   `json:"eligible,omitempty"`
@@ -65,19 +60,27 @@ type Status struct {
 	WaitingOn        string `json:"waiting_on,omitempty"`
 }
 
-// Controller serializes live candidate/status observations and uses one
-// close-on-exec lock per process key for every atomic attempt transition.
+type controllerObservation struct {
+	path      string
+	info      os.FileInfo
+	candidate ImageEvidence
+}
+
+// Controller guards its process-local observations. Only Arm, Replace and
+// Settle publish the single armed hand-off and the bounded attempt record.
 type Controller struct {
-	mu         sync.Mutex
-	locator    string
-	statePath  string
-	lockPath   string
-	incumbent  ImageEvidence
-	kill       *killSwitch
-	killSource func() (bool, string)
-	decision   Decision
-	reason     string
-	waiting    string
+	mu             sync.Mutex
+	locator        string
+	statePath      string
+	lockPath       string
+	incumbent      ImageEvidence
+	runningVersion string
+	kill           *KillSwitch
+	last           *controllerObservation
+	decision       Decision
+	reason         string
+	waiting        string
+	logger         *log.Logger
 }
 
 var (
@@ -85,41 +88,47 @@ var (
 	controllerCaptureImage     = CaptureImageEvidence
 	controllerCaptureCandidate = CaptureImageEvidenceWithEmbeddedVersion
 	controllerExecImage        = ExecImage
+	controllerInvocation       = invocationLocator(os.Args)
 )
 
-// NewController captures the running image once. It never uses the locator
-// to reconstruct the version already running.
+func invocationLocator(args []string) string {
+	if len(args) == 0 || !strings.ContainsRune(args[0], os.PathSeparator) {
+		return ""
+	}
+	path, err := filepath.Abs(args[0])
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(path)
+}
+
 func NewController(config Config) *Controller {
-	c := &Controller{kill: newKillSwitch(config.NoSelfUpgrade, config.Logger), killSource: config.KillSwitch}
+	logger := config.Logger
+	if logger == nil {
+		logger = log.New(os.Stderr, "self-upgrade: ", 0)
+	}
+	c := &Controller{kill: NewKillSwitch(config.NoSelfUpgrade, logger), runningVersion: config.RunningVersion, logger: logger}
+	c.reason = controllerConfigError(config)
+	if c.reason != "" {
+		return c
+	}
 	c.locator = config.Locator
 	if c.locator == "" {
 		c.locator = DefaultLocator()
 	}
 	var err error
-	if config.Locator != "" {
-		c.locator, err = canonicalControllerPath(c.locator)
-	}
-	stateDir, stateErr := canonicalControllerPath(config.StateDir)
-	if err == nil {
-		err = stateErr
-	}
-	if err == nil {
-		c.statePath = filepath.Join(stateDir, ".selfupgrade."+config.ProcessKey+".json")
-		c.lockPath = filepath.Join(stateDir, ".selfupgrade."+config.ProcessKey+".lock")
-	}
-	if c.reason = controllerConfigError(config); c.reason != "" {
+	if c.locator, err = canonicalControllerPath(c.locator); err != nil {
+		c.reason = "resolve installed locator: " + err.Error()
 		return c
 	}
+	stateDir, err := canonicalControllerPath(config.StateDir)
 	if err != nil {
-		c.reason = "resolve installed locator or state directory: " + err.Error()
+		c.reason = "resolve self-upgrade state directory: " + err.Error()
 		return c
 	}
+	c.statePath = filepath.Join(stateDir, ".selfupgrade."+config.ProcessKey+".json")
+	c.lockPath = filepath.Join(stateDir, ".selfupgrade."+config.ProcessKey+".lock")
 	c.incumbent, c.reason = c.captureRunning(config.BinaryName, config.RunningVersion)
-	if c.reason == "" {
-		if err := os.MkdirAll(stateDir, 0o700); err != nil {
-			c.reason = "prepare self-upgrade state directory: " + err.Error()
-		}
-	}
 	return c
 }
 
@@ -127,21 +136,37 @@ func controllerConfigError(config Config) string {
 	if !ExecSupported() {
 		return "unsupported on " + runtime.GOOS
 	}
-	key := strings.TrimSpace(config.ProcessKey)
-	if key == "" || key != config.ProcessKey || strings.ContainsAny(key, `/\\\x00`) {
+	if !validControllerKey(config.ProcessKey) {
 		return "process key is invalid"
 	}
 	if strings.TrimSpace(config.RunningVersion) == "" || strings.TrimSpace(config.RunningVersion) != config.RunningVersion {
 		return "running image version is unavailable"
 	}
-	if config.Locator == "" && DefaultLocator() == "" {
-		return "installed locator is unavailable"
-	}
 	return ""
 }
 
+func validControllerKey(key string) bool {
+	if key == "" || key[0] == '.' || key[0] == '-' || strings.Contains(key, "..") {
+		return false
+	}
+	for _, ch := range key {
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '.' && ch != '-' && ch != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Controller) captureRunning(binary, version string) (ImageEvidence, string) {
-	resolved, err := controllerExecutable()
+	path, err := controllerExecutable()
+	if err != nil {
+		return ImageEvidence{}, "resolve running image: " + err.Error()
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ImageEvidence{}, "resolve running image: " + err.Error()
+	}
+	resolved, err = canonicalControllerPath(resolved)
 	if err != nil {
 		return ImageEvidence{}, "resolve running image: " + err.Error()
 	}
@@ -154,42 +179,40 @@ func (c *Controller) captureRunning(binary, version string) (ImageEvidence, stri
 	}
 	if InStore(resolved) {
 		recorded, err := InstalledImage()
-		if err != nil {
-			return ImageEvidence{}, "installed locator does not identify the running store image"
-		}
-		resolvedLocator, _, pathErr := controllerLocatorPath(c.locator)
-		if pathErr != nil || resolvedLocator != recorded {
-			return ImageEvidence{}, "installed locator differs from the running store image origin"
+		if err != nil || filepath.Clean(recorded) != filepath.Clean(c.locator) {
+			reason := "running from the version store without its installed locator"
+			if c.logger != nil {
+				c.logger.Print(reason)
+			}
+			return ImageEvidence{}, reason
 		}
 	}
 	return evidence, ""
 }
 
-// DefaultLocator finds the installed locator; it never starts a child or
-// searches PATH. An argv0 path is made absolute once at process start.
+// DefaultLocator finds the candidate locator without PATH search or child exec.
 func DefaultLocator() string {
-	if InStore(mustControllerExecutable()) {
-		recorded, err := InstalledImage()
-		if err == nil {
-			return recorded
-		}
-		return ""
-	}
-	if len(os.Args) > 0 && strings.ContainsRune(os.Args[0], os.PathSeparator) {
-		if absolute, err := filepath.Abs(os.Args[0]); err == nil {
-			return absolute
-		}
-		return ""
-	}
 	path, err := controllerExecutable()
 	if err != nil {
 		return ""
 	}
-	return path
-}
-
-func mustControllerExecutable() string {
-	path, _ := controllerExecutable()
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if InStore(path) {
+		recorded, err := InstalledImage()
+		if err != nil {
+			return ""
+		}
+		return recorded
+	}
+	if controllerInvocation != "" {
+		return controllerInvocation
+	}
+	path, err = controllerExecutable()
+	if err != nil {
+		return ""
+	}
 	return path
 }
 
@@ -206,7 +229,7 @@ func canonicalControllerPath(path string) (string, error) {
 }
 
 func controllerLocatorPath(locator string) (string, os.FileInfo, error) {
-	before, err := os.Lstat(locator)
+	_, err := os.Lstat(locator)
 	if err != nil {
 		return "", nil, err
 	}
@@ -222,17 +245,14 @@ func controllerLocatorPath(locator string) (string, os.FileInfo, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if before.Mode()&os.ModeSymlink == 0 && !os.SameFile(before, after) {
-		return "", nil, errors.New("installed locator changed while resolving")
-	}
 	if after.Mode()&os.ModeSymlink != 0 || !after.Mode().IsRegular() {
 		return "", nil, errors.New("installed locator does not resolve to a regular image")
 	}
 	return resolved, after, nil
 }
 
-// Check reads a strictly newer candidate and the persistent refusal record.
-// It makes no writes and does not claim an idle safe point.
+// Check may memoize read-only evidence. Neither NewController nor Check
+// creates a directory, lock file or state file.
 func (c *Controller) Check(now time.Time) Decision {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -242,40 +262,42 @@ func (c *Controller) Check(now time.Time) Decision {
 }
 
 func (c *Controller) check(now time.Time) Decision {
-	if disabled, reason := c.switchState(); disabled {
+	if off, reason := c.kill.Off(); off {
 		return Decision{State: StateDisabled, Reason: reason}
 	}
 	if c.reason != "" {
 		return Decision{State: StateUnavailable, Reason: c.reason}
 	}
-	candidate, err := c.readCandidate()
+	resolved, info, err := controllerLocatorPath(c.locator)
 	if err != nil {
-		return Decision{State: StateUnavailable, Reason: "capture installed candidate: " + err.Error()}
+		return Decision{State: StateUnavailable, Reason: "resolve installed locator: " + err.Error()}
+	}
+	var candidate ImageEvidence
+	if c.last != nil && c.last.path == resolved && sameControllerObservationInfo(c.last.info, info) {
+		candidate = c.last.candidate
+	} else {
+		candidate, err = controllerCaptureCandidate(resolved)
+		if err != nil {
+			return Decision{State: StateUnavailable, Reason: "capture installed candidate: " + err.Error()}
+		}
+		c.last = &controllerObservation{path: resolved, info: info, candidate: candidate}
 	}
 	if sameControllerContent(c.incumbent, candidate) || !VersionStrictlyNewer(c.incumbent.EmbeddedVersion, candidate.EmbeddedVersion) {
-		return Decision{State: StateNone, Candidate: candidate}
+		return Decision{State: StateNone}
 	}
-	release, err := lockControllerState(c.lockPath)
+	reason, held, err := controllerHeldAt(c.statePath, candidate, now)
+	decision := Decision{State: StateReady, Reason: "strictly newer installed release is ready"}
 	if err != nil {
-		return Decision{State: StateUnavailable, Candidate: candidate, Reason: "read attempt record: " + err.Error()}
+		decision = Decision{State: StateUnavailable, Reason: err.Error()}
+	} else if held {
+		decision = Decision{State: StateHeld, Reason: reason}
 	}
-	state, readErr := readControllerState(c.statePath)
-	closeErr := release.Close()
-	if readErr == nil {
-		readErr = closeErr
-	}
-	if readErr != nil {
-		return Decision{State: StateUnavailable, Candidate: candidate, Reason: "read attempt record: " + readErr.Error()}
-	}
-	reason, held, err := controllerHeld(state, candidate, now)
-	switch {
-	case err != nil:
-		return Decision{State: StateUnavailable, Candidate: candidate, Reason: err.Error()}
-	case held:
-		return Decision{State: StateHeld, Candidate: candidate, Reason: reason}
-	default:
-		return Decision{State: StateReady, Candidate: candidate, Reason: "strictly newer installed release is ready"}
-	}
+	decision.Candidate = candidate
+	return decision
+}
+
+func sameControllerObservationInfo(first, second os.FileInfo) bool {
+	return first != nil && second != nil && os.SameFile(first, second) && first.Size() == second.Size() && first.ModTime().Equal(second.ModTime())
 }
 
 func (c *Controller) readCandidate() (ImageEvidence, error) {
@@ -287,26 +309,37 @@ func (c *Controller) readCandidate() (ImageEvidence, error) {
 }
 
 func sameControllerContent(first, second ImageEvidence) bool {
-	return first.Size == second.Size && first.SHA256 == second.SHA256
+	return first.Platform == second.Platform && first.Size == second.Size && first.SHA256 == second.SHA256
+}
+
+func controllerHeldAt(path string, candidate ImageEvidence, now time.Time) (string, bool, error) {
+	state, err := readControllerState(path)
+	if err != nil {
+		return "", false, err
+	}
+	return controllerHeld(state, candidate, now)
 }
 
 func controllerHeld(state controllerState, candidate ImageEvidence, now time.Time) (string, bool, error) {
 	if err := validateControllerState(state); err != nil {
 		return "", false, err
 	}
+	for _, attempt := range state.Attempts {
+		if attempt.Status == AttemptStatusAttempt && attempt.IsFutureUncertain(now) {
+			return "", false, errors.New("replacement attempt timestamp is uncertain")
+		}
+	}
 	if RefusedCandidatesContain(state.RefusedCandidates, candidate) {
 		return "candidate was already refused", true, nil
 	}
 	fresh := 0
 	for _, attempt := range state.Attempts {
-		if attempt.Status == AttemptStatusAttempt && attempt.IsFutureUncertain(now) {
-			return "", false, errors.New("replacement attempt timestamp is uncertain")
+		if attempt.Status != AttemptStatusAttempt || !attempt.IsFresh(now) {
+			continue
 		}
-		if attempt.Status == AttemptStatusAttempt && attempt.IsFresh(now) {
-			fresh++
-			if attempt.Matches(candidate) {
-				return attempt.RefusalReason(), true, nil
-			}
+		fresh++
+		if attempt.Matches(candidate) {
+			return attempt.RefusalReason(), true, nil
 		}
 	}
 	if len(state.Attempts) == AttemptLimit && fresh == AttemptLimit {
@@ -315,8 +348,8 @@ func controllerHeld(state controllerState, candidate ImageEvidence, now time.Tim
 	return "", false, nil
 }
 
-// Arm checks the switch and eligibility and appends the exact candidate in
-// one critical section. A fresh matching attempt is an automatic hold.
+// Arm switches eligible to armed under one state-locked eligibility/write
+// critical section. One candidate is offered to the supervisor at a time.
 func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -334,7 +367,7 @@ func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 		return err
 	}
 	defer func() { _ = release.Close() }()
-	if disabled, reason := c.switchState(); disabled {
+	if off, reason := c.kill.Off(); off {
 		return fmt.Errorf("self-upgrade is disabled: %s", reason)
 	}
 	state, err := readControllerState(c.statePath)
@@ -351,12 +384,19 @@ func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	return writeControllerState(c.statePath, state)
+	armed := RefusedCandidateFromEvidence(candidate)
+	state.Armed = &armed
+	if err := writeControllerState(c.statePath, state); err != nil {
+		return err
+	}
+	c.last = nil
+	return nil
 }
 
-// Replace acts only on a fresh matching arm. Every returned failure keeps
-// the attempt as a hold. A verification refusal also bounds it explicitly.
-func (c *Controller) Replace(now time.Time, argv, env []string) error {
+// Replace consumes only the single handoff set by Arm. Any return keeps its
+// Attempt, disarming just the hand-off; inconclusive image swaps are never
+// remembered as verification refusals.
+func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reason != "" {
@@ -369,76 +409,79 @@ func (c *Controller) Replace(now time.Time, argv, env []string) error {
 	if err != nil {
 		return err
 	}
-	locked := true
 	defer func() {
-		if locked {
-			_ = release.Close()
+		// The caller has made no successful image transition when this
+		// callback applies: stay on the current image and refuse the same
+		// hand-off next time while retaining its attempt for 24 hours.
+		if returnErr != nil {
+			state, readErr := readControllerState(c.statePath)
+			if readErr == nil && state.Armed != nil {
+				candidate := *state.Armed
+				state.Armed = nil
+				if !inconclusiveControllerError(returnErr) {
+					state.RefusedCandidates = RememberRefusal(state.RefusedCandidates, ImageEvidence{
+						Platform: candidate.Platform, Device: candidate.Device, Inode: candidate.Inode,
+						Size: candidate.Size, SHA256: candidate.SHA256, EmbeddedVersion: candidate.EmbeddedVersion,
+					})
+				}
+				returnErr = errors.Join(returnErr, writeControllerState(c.statePath, state))
+			}
+			returnErr = errors.Join(returnErr, readErr)
 		}
+		returnErr = errors.Join(returnErr, release.Close())
 	}()
-	if disabled, reason := c.switchState(); disabled {
+	state, err := readControllerState(c.statePath)
+	if err != nil {
+		return err
+	}
+	if off, reason := c.kill.Off(); off {
 		return fmt.Errorf("self-upgrade is disabled: %s", reason)
 	}
-	state, err := readControllerState(c.statePath)
-	if err != nil {
-		return err
-	}
-	if !controllerHasArmedAttempt(state, now) {
+	if state.Armed == nil {
 		return ErrNoArmedAttempt
 	}
-	candidate, captureErr := c.readCandidate()
-	if captureErr != nil || !controllerHasAttemptFor(state, candidate, now) {
-		if captureErr == nil {
-			captureErr = errors.New("installed locator holds a different image")
+	for _, attempt := range state.Attempts {
+		if attempt.Status == AttemptStatusAttempt && attempt.IsFutureUncertain(now) {
+			return errors.New("replacement attempt timestamp is uncertain")
 		}
-		return fmt.Errorf("installed locator no longer holds an armed image: %w", captureErr)
+	}
+	match := false
+	for _, attempt := range state.Attempts {
+		if attempt.Status == AttemptStatusAttempt && attempt.IsFresh(now) && attempt.Candidate == *state.Armed {
+			match = true
+		}
+	}
+	if !match {
+		return ErrNoArmedAttempt
+	}
+	candidate, err := c.readCandidate()
+	if err != nil || RefusedCandidateFromEvidence(candidate) != *state.Armed {
+		if err == nil {
+			err = errors.New("installed locator holds a different image")
+		}
+		return fmt.Errorf("installed locator no longer holds an armed image: %w", err)
 	}
 	if RefusedCandidatesContain(state.RefusedCandidates, candidate) {
-		return errors.New("self-upgrade candidate was already refused")
+		return fmt.Errorf("self-upgrade candidate was already refused")
 	}
-	locked = false
-	execErr := controllerExecImage(candidate, argv, WithInstalledImage(env, c.locator))
-	closeErr := release.Close()
-	if execErr == nil {
-		return closeErr
-	}
-	if errors.Is(execErr, ErrImageChangedWhileHashing) {
-		return errors.Join(fmt.Errorf("self-upgrade candidate verification was inconclusive: %w", execErr), closeErr)
-	}
-	persistErr := c.rememberRefusal(candidate)
-	return errors.Join(fmt.Errorf("self-upgrade candidate verification refused: %w", execErr), persistErr, closeErr)
+	return controllerExecImage(candidate, argv, WithInstalledImage(env, c.locator))
 }
 
-func controllerHasArmedAttempt(state controllerState, now time.Time) bool {
-	for _, attempt := range state.Attempts {
-		if attempt.Status == AttemptStatusAttempt && attempt.IsFresh(now) {
-			return true
-		}
-	}
-	return false
+func inconclusiveControllerError(err error) bool {
+	return errors.Is(err, ErrImageChangedWhileHashing) || strings.Contains(err.Error(), "candidate changed while binding")
 }
 
-func controllerHasAttemptFor(state controllerState, candidate ImageEvidence, now time.Time) bool {
-	for _, attempt := range state.Attempts {
-		if attempt.Status == AttemptStatusAttempt && attempt.Matches(candidate) && attempt.IsFresh(now) {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *Controller) rememberRefusal(candidate ImageEvidence) error {
-	state, err := readControllerState(c.statePath)
-	if err != nil {
-		return err
-	}
-	state.RefusedCandidates = RememberRefusal(state.RefusedCandidates, candidate)
-	return writeControllerState(c.statePath, state)
-}
-
-// Settle matches captured running content and version, never the locator.
-func (c *Controller) Settle(time.Time) error {
+// Settle marks every attempt matching the captured running image, never a
+// locator. Invalid or fresh-start configurations do not create state.
+func (c *Controller) Settle(now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.reason != "" || c.incumbent.SHA256 == "" || c.statePath == "" {
+		return nil
+	}
+	if _, err := os.Lstat(c.statePath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	release, err := lockControllerState(c.lockPath)
 	if err != nil {
 		return err
@@ -448,96 +491,95 @@ func (c *Controller) Settle(time.Time) error {
 	if err != nil {
 		return err
 	}
+	changed := false
 	for index := range state.Attempts {
 		attempt := &state.Attempts[index]
-		if attempt.Status == AttemptStatusAttempt && attempt.Candidate.SHA256 == c.incumbent.SHA256 &&
-			attempt.Candidate.EmbeddedVersion == c.incumbent.EmbeddedVersion {
-			attempt.Status = AttemptStatusSettled
-			return writeControllerState(c.statePath, state)
+		if attempt.Status != AttemptStatusAttempt || attempt.Candidate.SHA256 != c.incumbent.SHA256 || attempt.Candidate.EmbeddedVersion != c.incumbent.EmbeddedVersion {
+			continue
 		}
+		if attempt.IsFutureUncertain(now) {
+			return errors.New("replacement attempt timestamp is uncertain")
+		}
+		attempt.Status = AttemptStatusSettled
+		if state.Armed != nil && *state.Armed == attempt.Candidate {
+			state.Armed = nil
+		}
+		changed = true
 	}
+	if !changed {
+		return nil
+	}
+	if err := writeControllerState(c.statePath, state); err != nil {
+		return err
+	}
+	c.last = nil
 	return nil
 }
 
-// Status is diagnostic, not permission to stop or replace a process.
-func (c *Controller) Status() Status {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	disabled, _ := c.switchState()
-	status := Status{
-		Enabled:          !disabled,
-		Eligible:         c.reason == "" && !disabled,
-		Reason:           c.decision.Reason,
-		RunningVersion:   c.incumbent.EmbeddedVersion,
-		CandidateVersion: c.decision.Candidate.EmbeddedVersion,
-		State:            c.decision.State,
-		WaitingOn:        c.waiting,
-	}
-	if disabled {
-		status.State = StateDisabled
-		status.DisabledReason = c.switchReason()
-		status.Reason = status.DisabledReason
-	} else if c.reason != "" {
-		status.State = StateUnavailable
-		status.Reason = c.reason
-	} else if status.State == "" {
-		status.State = StateNone
-	}
-	return status
-}
-
-// switchState tests the production file through the same two-value contract
-// without changing process-wide HOME for a caller supplied live reader.
-func (c *Controller) switchState() (bool, string) {
-	if c.killSource != nil {
-		return c.killSource()
-	}
-	return c.kill.read()
-}
-
-func (c *Controller) switchReason() string {
-	if c.killSource != nil {
-		_, reason := c.killSource()
-		return reason
-	}
-	return c.kill.switchReason()
-}
-
-// SetWaitingOn records live work from the process's synchronized quiet
-// predicates, not durable records recoverable by a normal stop.
+// SetWaitingOn records live-work detail supplied by owner's quiet probe.
 func (c *Controller) SetWaitingOn(what string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.waiting = what
 }
 
+func (c *Controller) Status() Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	off, reason := c.kill.Off()
+	status := Status{Enabled: !off, State: c.decision.State, Reason: c.decision.Reason, RunningVersion: c.runningVersion, WaitingOn: c.waiting}
+	if c.decision.State != StateNone && c.decision.State != "" {
+		status.CandidateVersion = c.decision.Candidate.EmbeddedVersion
+	}
+	if off {
+		status.State, status.DisabledReason, status.Reason = StateDisabled, reason, reason
+	}
+	if c.reason != "" {
+		status.State, status.Reason = StateUnavailable, c.reason
+	} else if !off && status.State == "" {
+		status.State = StateNone
+	}
+	status.Eligible = !off && c.reason == "" && status.State != StateUnavailable
+	return status
+}
+
 type controllerState struct {
 	Schema            int                `json:"schema"`
 	RefusedCandidates []RefusedCandidate `json:"refused_candidates,omitempty"`
 	Attempts          []Attempt          `json:"attempts,omitempty"`
+	Armed             *RefusedCandidate  `json:"armed,omitempty"`
 }
 
 func readControllerState(path string) (controllerState, error) {
-	info, err := os.Lstat(path)
+	file, err := openControllerStateFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return controllerState{Schema: 1}, nil
 	}
 	if err != nil {
 		return controllerState{}, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		return controllerState{}, errors.New("self-upgrade state is not a private regular file")
+	if file == nil {
+		return controllerState{}, errors.New("self-upgrade state file unavailable")
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return controllerState{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() < 0 || info.Size() > 64*1024 {
+		return controllerState{}, errors.New("self-upgrade state is not a bounded private regular file")
 	}
 	if err := ownedfile.ValidatePathOwnership("self-upgrade state", path, info); err != nil {
 		return controllerState{}, err
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	var state controllerState
+	decoder := json.NewDecoder(io.LimitReader(file, 64*1024+1))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state); err != nil {
 		return controllerState{}, err
 	}
-	var state controllerState
-	if err := json.Unmarshal(raw, &state); err != nil {
-		return controllerState{}, err
+	if _, err := decoder.Token(); err != io.EOF {
+		return controllerState{}, errors.New("self-upgrade state has trailing data")
 	}
 	return state, validateControllerState(state)
 }
@@ -549,25 +591,43 @@ func validateControllerState(state controllerState) error {
 	if len(state.RefusedCandidates) > RefusalLimit {
 		return errors.New("self-upgrade refusal record exceeds its bound")
 	}
-	seen := make(map[RefusedCandidate]struct{}, len(state.RefusedCandidates))
-	for _, candidate := range state.RefusedCandidates {
-		if candidate.Platform != runtime.GOOS || candidate.Device == 0 || candidate.Inode == 0 || candidate.Size <= 0 ||
-			!ValidSHA256(candidate.SHA256) || strings.TrimSpace(candidate.EmbeddedVersion) == "" ||
-			strings.TrimSpace(candidate.EmbeddedVersion) != candidate.EmbeddedVersion {
-			return errors.New("self-upgrade refusal identity is invalid")
+	for index, candidate := range state.RefusedCandidates {
+		if err := validateControllerCandidate(candidate); err != nil {
+			return err
 		}
-		if _, duplicate := seen[candidate]; duplicate {
-			return errors.New("self-upgrade refusals contain a duplicate candidate")
+		for _, other := range state.RefusedCandidates[:index] {
+			if candidate == other {
+				return errors.New("self-upgrade refusals contain a duplicate candidate")
+			}
 		}
-		seen[candidate] = struct{}{}
+	}
+	if state.Armed != nil {
+		if err := validateControllerCandidate(*state.Armed); err != nil {
+			return err
+		}
+		match := false
+		for _, attempt := range state.Attempts {
+			if attempt.Status == AttemptStatusAttempt && attempt.Candidate == *state.Armed {
+				match = true
+			}
+		}
+		if !match {
+			return errors.New("self-upgrade hand-off has no unsettled matching attempt")
+		}
 	}
 	return ValidateAttempts(state.Attempts)
 }
 
-func writeControllerState(path string, state controllerState) error {
-	if state.Schema == 0 {
-		state.Schema = 1
+func validateControllerCandidate(candidate RefusedCandidate) error {
+	if candidate.Platform != runtime.GOOS || candidate.Device == 0 || candidate.Inode == 0 || candidate.Size <= 0 || !ValidSHA256(candidate.SHA256) ||
+		strings.TrimSpace(candidate.EmbeddedVersion) == "" || strings.TrimSpace(candidate.EmbeddedVersion) != candidate.EmbeddedVersion || strings.ContainsRune(candidate.EmbeddedVersion, 0) {
+		return errors.New("self-upgrade refusal identity is invalid")
 	}
+	return nil
+}
+
+func writeControllerState(path string, state controllerState) error {
+	state.Schema = 1
 	if err := validateControllerState(state); err != nil {
 		return err
 	}
@@ -576,6 +636,9 @@ func writeControllerState(path string, state controllerState) error {
 		return err
 	}
 	raw = append(raw, '\n')
+	if len(raw) > 64*1024 {
+		return errors.New("self-upgrade state exceeds its bound")
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

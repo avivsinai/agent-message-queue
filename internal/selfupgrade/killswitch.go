@@ -1,9 +1,11 @@
 package selfupgrade
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,26 +20,30 @@ const (
 	killSwitchLimit  = 64 * 1024
 )
 
-type killSwitch struct {
-	baseHome string
-	disabled bool
-	logger   *log.Logger
-	valid    bool
-	reason   string
-	refusal  string
+// KillSwitch reports whether self-refresh is turned off. Invocations from
+// one goroutine are safe; concurrent callers must serialize Off.
+type KillSwitch struct {
+	flagOff bool
+	logger  *log.Logger
+	off     bool
+	source  string
+	refusal string
 }
 
-func newKillSwitch(disabled bool, logger *log.Logger) *killSwitch {
-	return newKillSwitchAt("", disabled, logger)
-}
-
-// newKillSwitchAt returns a disabled-state reader. The configured source
-// exposes enabled-state; its adapter in NewController preserves last-good.
-func newKillSwitchAt(baseHome string, disabled bool, logger *log.Logger) *killSwitch {
+// NewKillSwitch captures only restart-scoped inputs. AMQ_NO_SELF_UPGRADE is
+// consulted once here; the live file is read again on every Off.
+func NewKillSwitch(flagOff bool, logger *log.Logger) *KillSwitch {
 	if logger == nil {
 		logger = log.New(os.Stderr, "self-upgrade: ", 0)
 	}
-	return &killSwitch{baseHome: baseHome, disabled: disabled || envDisabled(os.Getenv(EnvNoSelfUpgrade)), logger: logger}
+	off, source := flagOff, ""
+	if flagOff {
+		source = "--no-self-upgrade"
+	}
+	if envDisabled(os.Getenv(EnvNoSelfUpgrade)) {
+		off, source = true, EnvNoSelfUpgrade
+	}
+	return &KillSwitch{flagOff: off, off: off, source: source, logger: logger}
 }
 
 func envDisabled(value string) bool {
@@ -48,31 +54,16 @@ func envDisabled(value string) bool {
 	return false
 }
 
-func (k *killSwitch) switchReason() string {
-	if k.disabled {
-		if envDisabled(os.Getenv(EnvNoSelfUpgrade)) {
-			return EnvNoSelfUpgrade
-		}
-		return "--no-self-upgrade"
+// Off observes the shared private file now. A refused edit keeps the last
+// good off/source pair; startup disable flags always take precedence.
+func (k *KillSwitch) Off() (off bool, source string) {
+	if k.flagOff {
+		return true, k.source
 	}
-	if k.valid {
-		return k.reason
-	}
-	return ""
-}
-
-// read applies one live settings observation. Missing settings leave the
-// switch at its default; invalid input keeps the last valid observation.
-func (k *killSwitch) read() (bool, string) {
-	if k.disabled {
-		return true, k.switchReason()
-	}
-	path, err := amqhome.Dir()
-	if k.baseHome != "" {
-		path = amqhome.Under(k.baseHome)
-	}
+	dir, err := amqhome.Dir()
+	path := ""
 	if err == nil {
-		path = filepath.Join(path, "self-upgrade.json")
+		path = filepath.Join(dir, "self-upgrade.json")
 	}
 	var enabled bool
 	var reason string
@@ -80,16 +71,20 @@ func (k *killSwitch) read() (bool, string) {
 		enabled, reason, err = readSelfUpgradeSetting(path)
 	}
 	if err != nil {
-		k.loggerOnce("self-upgrade setting refused; retaining last good value: " + err.Error())
-		return k.valid, k.reason
+		k.logRefusal("self-upgrade setting refused; retaining last good value: " + err.Error())
+		return k.off, k.source
 	}
-	k.valid = true
-	k.reason = reason
+	k.off = !enabled
+	if k.off {
+		k.source = reason
+	} else {
+		k.source = ""
+	}
 	k.refusal = ""
-	return enabled, k.reason
+	return k.off, k.source
 }
 
-func (k *killSwitch) loggerOnce(reason string) {
+func (k *KillSwitch) logRefusal(reason string) {
 	if k.refusal == reason {
 		return
 	}
@@ -124,14 +119,19 @@ func readSelfUpgradeSetting(path string) (bool, string, error) {
 		return false, "", err
 	}
 	var settings selfUpgradeSettings
-	if err := json.Unmarshal(raw, &settings); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&settings); err != nil {
 		return false, "", fmt.Errorf("decode self-upgrade setting: %w", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return false, "", errors.New("decode self-upgrade setting: trailing data")
 	}
 	if settings.Schema != 1 || settings.Settings.SelfUpgrade == nil {
 		return false, "", errors.New("self-upgrade setting requires schema 1 and an explicit self_upgrade boolean")
 	}
 	if !*settings.Settings.SelfUpgrade {
-		return false, "disabled by ~/.amq/self-upgrade.json", nil
+		return false, "~/.amq/self-upgrade.json", nil
 	}
 	return true, "", nil
 }

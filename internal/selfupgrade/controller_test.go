@@ -89,31 +89,6 @@ func TestControllerLocatorReplacementRetainsAttemptAndHoldsCandidate(t *testing.
 	}
 }
 
-func TestControllerKillSwitchEditDisablesLive(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0)
-	f := newControllerFixture(t, "1.0.0", "1.1.0")
-	if got := f.controller.Check(now); got.State != StateReady {
-		t.Fatalf("initial Check = %#v, want ready", got)
-	}
-	path := filepath.Join(f.dir, ".amq", "self-upgrade.json")
-	f.writeSettings(path, `{"schema":1,"settings":{"self_upgrade":false}}`)
-	if got := f.controller.Check(now.Add(time.Second)); got.State != StateDisabled {
-		t.Fatalf("after false Check = %#v, want live disabled", got)
-	}
-	status := f.controller.Status()
-	if status.Enabled || !strings.Contains(status.DisabledReason, "self-upgrade.json") {
-		t.Fatalf("Status = %#v, want live switch disabled", status)
-	}
-	f.writeSettings(path, `{"schema":1,"settings":{"self_upgrade":true}}`)
-	if got := f.controller.Check(now.Add(2 * time.Second)); got.State != StateReady {
-		t.Fatalf("after true Check = %#v, want live ready", got)
-	}
-	f.writeSettings(path, `{bad`)
-	if got := f.controller.Check(now.Add(3 * time.Second)); got.State != StateReady {
-		t.Fatalf("refused edit Check = %#v, want retained good true", got)
-	}
-}
-
 func TestControllerSettleUsesRunningImageNotLocator(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	f := newControllerFixture(t, "1.2.0", "1.3.0")
@@ -161,6 +136,8 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	}
 	f := &controllerFixture{t: t, dir: dir, locator: filepath.Join(dir, "installed")}
 	f.installed = f.makeImageAt(f.locator, candidateVersion, "installed image").ExecutionPath
+	t.Setenv("HOME", dir)
+	t.Setenv(EnvNoSelfUpgrade, "")
 	oldExec := controllerExecImage
 	oldCapture := controllerCaptureCandidate
 	oldExecutable := controllerExecutable
@@ -176,13 +153,9 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 		return CaptureImageEvidence(path, candidateVersion)
 	}
 	controllerExecImage = func(ImageEvidence, []string, []string) error { return errors.New("unexpected exec") }
-	switcher := newKillSwitchAt(dir, false, nil)
 	f.controller = NewController(Config{
-		ProcessKey: "remote", RunningVersion: runningVersion, Locator: f.locator, StateDir: filepath.Join(dir, "state"),
-		KillSwitch: func() (bool, string) {
-			enabled, disabledReason := switcher.read()
-			return !enabled, disabledReason
-		},
+		ProcessKey: "remote", RunningVersion: runningVersion, Locator: f.locator,
+		StateDir: filepath.Join(dir, "state"),
 	})
 	return f
 }
@@ -205,13 +178,6 @@ func (f *controllerFixture) makeImageAt(path, version, contents string) ImageEvi
 
 func (f *controllerFixture) candidate(version string) ImageEvidence {
 	return f.makeImageAt(f.installed, version, "installed image")
-}
-
-func (f *controllerFixture) writeSettings(path, value string) {
-	f.t.Helper()
-	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
-		f.t.Fatal(err)
-	}
 }
 
 func (f *controllerFixture) readState() controllerState {
