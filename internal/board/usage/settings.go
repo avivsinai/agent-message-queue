@@ -166,10 +166,7 @@ func accountDeclarationKey(key, home string) (string, string) {
 		if err != nil || provider == "" || strings.ContainsAny(p, "@\x00") || strings.ContainsAny(provider, ":@\x00") || provider != strings.ToLower(strings.TrimSpace(provider)) {
 			return "", "invalid provider-scoped home key"
 		}
-		if resolved, err := filepath.EvalSymlinks(p); err == nil {
-			p = resolved
-		}
-		return provider + "@" + p, ""
+		return AccountKey("", provider, p, ""), ""
 	}
 	if !ok || provider == "" || provider != strings.ToLower(strings.TrimSpace(provider)) || strings.ContainsAny(provider, "@\x00") {
 		return "", "invalid provider"

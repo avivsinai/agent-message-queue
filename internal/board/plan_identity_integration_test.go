@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func TestPlanLimitsGroupsReadAccountsBeforeJoiningObservedStatusline(t *testing.
 		if a.Provider != "anthropic" || a.Key != "anthropic:"+remoteHash[:8] || a.OrgKey != orgHash {
 			t.Fatalf("account identity = %+v", a)
 		}
-		if len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 40 {
+		if a.Kind != usage.KindSubscription || a.KindSource != "statusline" || len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 40 {
 			t.Fatalf("status-line window at identity observation = %+v (newest mark at or before observed read: %+v)", a.Limits, a.Sessions[0].IdentityMarks)
 		}
 		counts, _ := a.Sessions[0].Totals(now.Add(-7*24*time.Hour), now)
@@ -140,5 +141,104 @@ func TestPlanLimitsAccountFieldsReachView(t *testing.T) {
 	a := view.Accounts[0]
 	if a.Key != "anthropic:remote" || a.Provider != "anthropic" || a.Label != "work" || !a.Active || !slices.Equal(a.ActiveHomes, []string{"/claude"}) || a.Unattributed || a.RemoteKey != "remote" || a.Kind != usage.KindSubscription || a.KindSource != usage.KindSourceHarness || a.Limits == nil || !view.HeldSince.IsZero() {
 		t.Fatalf("view account identity = %+v", a)
+	}
+}
+
+// zrqx: the subscription read succeeded, but the ID-less home lost its plan,
+// its status-line window, and its declared account label in the published view.
+func TestClaudeHomeAccountCarriesSubscriptionAndQuota(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	home := "/claude-home"
+	key := "anthropic@" + home
+	path := home + "/projects/demo/session.jsonl"
+	rep := usage.Report{Now: now, Accounts: []usage.Account{{Harness: usage.Claude, Home: home,
+		Sessions: []usage.Session{{Harness: usage.Claude, Provider: "anthropic", FilePath: path}},
+	}}, Declared: map[string]usage.AccountConfig{key: {Label: "Research"}}}
+	id := facts.Account{Provider: facts.ProviderClaude, Home: home, Org: "org-hash"}
+	window := facts.Account{Provider: facts.ProviderClaude, Home: home, TranscriptPath: path}
+	r := facts.Result{
+		Identities: []facts.Fact[facts.Identity]{{Account: id, Value: facts.Identity{Kind: facts.KindSubscription, Plan: facts.Some("team")}, Evidence: facts.Evidence{ObservedAt: now.Add(-time.Minute)}}},
+		Windows:    []facts.Fact[facts.Window]{{Account: window, Value: facts.Window{Kind: facts.WindowWeekly, Reported: facts.Present, UsedPercent: facts.Some(95.0), DurationMinutes: facts.Some[int64](10080), ResetsAt: facts.Some(now.Add(time.Hour))}, Evidence: facts.Evidence{ObservedAt: now}}},
+	}
+	t.Run("one observed organization", func(t *testing.T) {
+		got := WithPlanLimits(rep, r, now)
+		a := got.Accounts[0]
+		if len(got.Accounts) != 1 || a.Key != key || a.Unattributed || a.Kind != usage.KindSubscription || a.Plan != "team" || a.OrgKey != id.Org || a.RemoteKey != "" || !a.Active || a.Label != "Research" || len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 95 {
+			t.Fatalf("home subscription and quota: %+v", a)
+		}
+		view := WithUsage(Model{GeneratedAt: now}, got, nil)
+		if len(accountNearCap(view, now)) != 1 || !strings.Contains(quotaHeadline(view.Usage.Accounts, now), "5% left") {
+			t.Fatal("current weekly allowance missing from first look or floor")
+		}
+	})
+	t.Run("two observed organizations", func(t *testing.T) {
+		previous := r.Identities[0]
+		previous.Account.Org = "previous-org"
+		previous.Evidence.ObservedAt = now.Add(-time.Hour)
+		r.Identities = append(r.Identities, previous)
+		priorWindow := r.Windows[0]
+		priorWindow.Evidence.ObservedAt = now.Add(-30 * time.Minute)
+		priorWindow.Value.Kind = facts.Window5h
+		priorWindow.Value.DurationMinutes = facts.Some[int64](300)
+		r.Windows = append(r.Windows, priorWindow)
+		got := WithPlanLimits(rep, r, now)
+		a := got.Accounts[0]
+		if len(got.Accounts) != 1 || a.Key != key || a.Unattributed || a.Kind != usage.KindUnknown || a.Plan != "" || a.OrgKey != "" || !a.Active || !a.LastIdentityAt.Equal(r.Identities[0].Evidence.ObservedAt) || len(a.Limits) != 1 || a.Limits[0].WindowMinutes != 10080 {
+			t.Fatalf("mixed home spend and current login window: %+v", a)
+		}
+	})
+	t.Run("sole native owner and a different auth organization", func(t *testing.T) {
+		dir := t.TempDir()
+		transcript := filepath.Join(dir, "projects", "demo", "one.jsonl")
+		if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rows := `{"type":"session-owner","sessionId":"one","accountUuid":"native","organizationUuid":"native-org"}
+{"type":"assistant","sessionId":"one","cwd":"/work","timestamp":"2026-12-06T11:59:00Z","version":"2.1.267","message":{"id":"answer","model":"claude-opus-4-8","usage":{"input_tokens":100}}}
+`
+		if err := os.WriteFile(transcript, []byte(rows), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(transcript, now, now); err != nil {
+			t.Fatal(err)
+		}
+		report := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {dir}}}, now, []string{"/work"}, nil)
+		auth := r.Identities[0]
+		auth.Account.Home = dir
+		joined := WithPlanLimits(report, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
+		a := joined.Accounts[0]
+		if len(joined.Accounts) != 1 || a.RemoteKey == "" || a.OrgKey == auth.Account.Org || a.Kind != usage.KindSubscription || a.KindSource != "home-login" || a.Plan != "team" {
+			t.Fatalf("single owner did not receive compatible home login: %+v", a)
+		}
+	})
+}
+
+// xmvs: the empty listing and the usage row used different keys for one pi home.
+func TestPiHomeUsesOneKeyForListingAndUsage(t *testing.T) {
+	userHome := t.TempDir()
+	home := filepath.Join(userHome, ".pi")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "pi")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(userHome, "board.json")
+	if err := os.WriteFile(settings, []byte(`{"usage":{"accounts":{"pi@~/.pi":{"kind":"internal"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := usage.LoadSettings(settings, userHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Config.Homes = map[string][]string{usage.Pi: {home}}
+	rep := usage.Read(cfg.Config, time.Now(), nil, nil)
+	rep.Accounts = append(rep.Accounts, usage.Account{Harness: usage.Pi, Home: alias,
+		Sessions: []usage.Session{{ID: "one", Provider: "pi", Harness: usage.Pi}}})
+	want := "pi@" + canonicalTestPath(home)
+	rows := WithPlanLimits(rep, facts.Result{}, time.Now()).Accounts
+	if len(rows) != 1 || rows[0].Key != want || rows[0].Kind != usage.KindInternal || !rows[0].Listed || len(rows[0].Sessions) != 1 {
+		t.Fatalf("one declared pi home with listing and usage expected: %+v", rows)
 	}
 }
