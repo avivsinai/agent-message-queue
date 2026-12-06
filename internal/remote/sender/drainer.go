@@ -108,6 +108,22 @@ func (d *Drainer) replay(k Key) (bool, error) {
 		// that retried busy) is settled, never sent again.
 		return true, d.spool.MarkFailed(k, string(protocol.CodeBusy))
 	}
+	// Automatic recovery must not use the tombstone readmission reserved
+	// for a user's explicit resubmit. A previously refused busy submission
+	// stays refused even if its sender-side settlement write failed.
+	record, err := d.ep.Handle(&protocol.Command{
+		Schema: protocol.SchemaCommand, Op: protocol.OpRequestGet,
+		RequestRef: protocol.EncodeRef(env.CreatorHost, env.TargetID, env.RequestID),
+	}, core.Source{Host: env.CreatorHost})
+	if err != nil {
+		var refusal *protocol.Refusal
+		if !errors.As(err, &refusal) || refusal.Code != protocol.CodeNotFound {
+			return true, d.spool.MarkAttempt(k, string(classifyReply(nil, err)))
+		}
+	}
+	if reply, ok := record.(protocol.Reply); ok && reply.Snapshot.RequestID != "" && reply.Snapshot.State == protocol.StateRejected && reply.Snapshot.Code == protocol.CodeBusy {
+		return true, d.spool.MarkFailed(k, string(protocol.CodeBusy))
+	}
 	// A spooled submit carries no origin: the spool is a local file, and
 	// an origin is a carrier's claim that only the carrier may make.
 	reply, herr := d.ep.Handle(env.Command, core.Source{Host: env.CreatorHost})
