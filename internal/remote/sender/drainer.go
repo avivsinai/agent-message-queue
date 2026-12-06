@@ -23,6 +23,7 @@ package sender
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -51,6 +52,16 @@ type Drainer struct {
 	pendingDir  fsq.FileVersion
 	pendingAt   time.Time
 	pendingOK   bool
+	// draining is live Drain execution, not a durable pending envelope.
+	draining atomic.Int64
+}
+
+// Busy reports an executing drain, never the spool's durable envelopes.
+func (d *Drainer) Busy() (busy bool, what string) {
+	if d.draining.Load() != 0 {
+		return true, "a spool drain in progress"
+	}
+	return false, ""
 }
 
 // NewDrainer returns a drainer that replays pending envelopes in spool through
@@ -68,6 +79,8 @@ func NewDrainer(spool *Spool, ep *core.Endpoint) *Drainer {
 // A per-envelope error never aborts the sweep: one bad envelope must not stop
 // another's recovery (mirrors the carrier's ImportOnce contract).
 func (d *Drainer) Drain(_ context.Context) (int, error) {
+	d.draining.Add(1)
+	defer d.draining.Add(-1)
 	envs, err := d.pending()
 	if err != nil {
 		return 0, err
