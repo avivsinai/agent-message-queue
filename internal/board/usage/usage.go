@@ -1066,15 +1066,12 @@ func (s Session) Counted() bool { return len(s.events) > 0 }
 // HasPrompts reports whether the session's records held any typed prompt.
 func (s Session) HasPrompts() bool { return len(s.prompts) > 0 || s.promptsElsewhere }
 
-// Totals sums events in an inclusive window with an optional upper bound.
-// An omitted upper bound preserves the prior unbounded query.
-func (s Session) Totals(from time.Time, to ...time.Time) (Counts, time.Time) {
-	through := endOfQuery(to)
-
+// Totals sums events in the inclusive window [from, to].
+func (s Session) Totals(from, to time.Time) (Counts, time.Time) {
 	var c Counts
 	var asOf time.Time
 	for _, e := range s.events {
-		if e.at.Before(from) || (!through.IsZero() && e.at.After(through)) {
+		if e.at.Before(from) || e.at.After(to) {
 			continue
 		}
 		c = add(c, e.Counts)
@@ -1087,22 +1084,14 @@ func (s Session) Totals(from time.Time, to ...time.Time) (Counts, time.Time) {
 
 // ByModel sums events inside the inclusive window per model; "" holds the events
 // whose record names no model.
-func (s Session) ByModel(from time.Time, to ...time.Time) map[string]Counts {
-	through := endOfQuery(to)
+func (s Session) ByModel(from, to time.Time) map[string]Counts {
 	out := map[string]Counts{}
 	for _, e := range s.events {
-		if !e.at.Before(from) && (through.IsZero() || !e.at.After(through)) {
+		if !e.at.Before(from) && !e.at.After(to) {
 			out[e.model] = add(out[e.model], e.Counts)
 		}
 	}
 	return out
-}
-
-func endOfQuery(to []time.Time) time.Time {
-	if len(to) != 0 {
-		return to[0]
-	}
-	return time.Time{}
 }
 
 // Last is the newest counted event of the session: the prompt size of its
@@ -1128,10 +1117,10 @@ func (s Session) Last() (Counts, time.Time) {
 // next prompt's time; responses before the first prompt belong to no turn
 // and are counted in neither class. From is the oldest prompt read inside
 // the window, so a face can say what the figures cover; it is zero when
-// the session has no prompts. Turns is nil when the session has no prompt
-// events at all: an old record with no prompt rows is not measured, not
-// zero.
-func (s Session) Turns(from time.Time) *Turns {
+// the session has no prompts. Prompts after to open no turn, and responses
+// after to belong to no turn. Turns is nil when the window has no typed
+// prompts: an old record with no prompt rows is not measured, not zero.
+func (s Session) Turns(from, to time.Time) *Turns {
 	if len(s.prompts) == 0 {
 		return nil
 	}
@@ -1146,7 +1135,7 @@ func (s Session) Turns(from time.Time) *Turns {
 	sort.SliceStable(s.events, func(i, j int) bool { return s.events[i].at.Before(s.events[j].at) })
 	ei := 0
 	for i, p := range s.prompts {
-		if p.at.Before(from) {
+		if p.at.Before(from) || p.at.After(to) {
 			continue
 		}
 		// From names what the two counted columns cover: an other row
@@ -1168,7 +1157,9 @@ func (s Session) Turns(from time.Time) *Turns {
 			if !end.IsZero() && !e.at.Before(end) {
 				break
 			}
-			turn.Counts = add(turn.Counts, e.Counts)
+			if !e.at.After(to) {
+				turn.Counts = add(turn.Counts, e.Counts)
+			}
 		}
 		switch p.class {
 		case promptDoorbell:
