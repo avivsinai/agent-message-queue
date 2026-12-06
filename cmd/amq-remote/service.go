@@ -18,6 +18,7 @@ import (
 	legacyloginservice "github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 // The login service runs `amq-remote up --root <root>` when the user logs in,
@@ -265,7 +266,7 @@ func stableExecutable() (exe, warning string, err error) {
 // started with.
 func noteEndpointVersion(note func(boundary, subject, detail, remedy string), root, stateDir string) {
 	f, running, err := ipc.EndpointFeatures(stateDir)
-	if err != nil || !running || f.Version == version {
+	if err != nil || !running || (f.Version == version && (f.SelfUpgrade == nil || f.SelfUpgrade.Enabled)) {
 		return
 	}
 	runs := "amq-remote " + f.Version
@@ -283,7 +284,22 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 			}
 		}
 	}
-	note("service", "", "the endpoint for this root runs "+runs+"; this amq-remote is "+version+", so the endpoint does not have its changes", remedy)
+	if self := f.SelfUpgrade; self != nil {
+		switch {
+		case !self.Enabled:
+			note("service", "", "self-refresh is disabled ("+self.DisabledReason+"); the endpoint runs "+runs+", not "+version, remedy)
+		case self.State == selfupgrade.StateHeld || self.WaitingOn != "":
+			reason := self.WaitingOn
+			if reason == "" {
+				reason = self.Reason
+			}
+			note("service", "", "the endpoint for this root runs "+runs+" and waits for "+reason+" before refreshing to "+version, remedy)
+		default:
+			note("service", "", "the endpoint for this root runs "+runs+"; this amq-remote is "+version+", so the endpoint does not have its changes", remedy)
+		}
+		return
+	}
+	note("service", "", "the endpoint for this root runs "+runs+" with self-refresh disabled (the endpoint predates self-refresh); restart it onto "+version+" — later upgrades apply automatically", remedy)
 }
 
 // noteNoService advises the login service when the root has a link and no

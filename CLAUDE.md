@@ -43,7 +43,8 @@ Full release, signing, secret, and recovery procedures live in
 - Use `amq cleanup` for mailbox retention and `amq dlq purge` for an explicit
   dead-letter purge. Logs and derived extension caches have documented bounds.
 - AMQ remains daemon-free. Supervisors can run `wake` or `monitor`, but AMQ
-  does not own their lifecycle.
+  does not own their lifecycle. Remote `serve`/`up` refreshes only at a quiet
+  stop; it never restarts a conversation tool or harness.
 
 ## Build and Development Commands
 

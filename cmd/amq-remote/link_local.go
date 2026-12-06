@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -91,11 +92,32 @@ type localPage struct {
 
 // pageServer is the endpoint's loopback page server.
 type pageServer struct {
-	stateDir string
-	mu       sync.Mutex
-	origin   string // http://localhost:<port>, set once listening
-	port     int
-	pages    map[string]*localPage
+	stateDir  string
+	mu        sync.Mutex
+	origin    string // http://localhost:<port>, set once listening
+	port      int
+	pages     map[string]*localPage
+	callbacks atomic.Int32
+}
+
+func (ps *pageServer) Busy() (bool, string) {
+	if ps.callbacks.Load() != 0 {
+		return true, "local confirmation callback"
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	now := time.Now()
+	for _, page := range ps.pages {
+		select {
+		case <-page.done:
+			return true, "unread local confirmation page outcome"
+		default:
+		}
+		if now.Before(page.deadline) {
+			return true, "unanswered local confirmation page"
+		}
+	}
+	return false, ""
 }
 
 // ensure starts listening on the root's recorded port, recording a fresh one
@@ -231,6 +253,8 @@ func (ps *pageServer) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		ran := false
 		p.once.Do(func() {
+			ps.callbacks.Add(1)
+			defer ps.callbacks.Add(-1)
 			ran = true
 			msg, err := p.finish(res)
 			p.ok, p.message = err == nil, msg

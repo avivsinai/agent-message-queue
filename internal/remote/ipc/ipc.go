@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 // MaxRecordBytes bounds one IPC record; commands are already bounded by the
@@ -214,7 +215,8 @@ type Features struct {
 	Link bool `json:"link"`
 	// Version is the endpoint's own version; empty from an endpoint that
 	// does not report it.
-	Version string `json:"version,omitempty"`
+	Version     string              `json:"version,omitempty"`
+	SelfUpgrade *selfupgrade.Status `json:"self_upgrade,omitempty"`
 }
 
 // EndpointFeatures asks the endpoint at stateDir which features it serves.
@@ -251,14 +253,15 @@ func SocketPath(stateDir string) string {
 
 // Server accepts local connections and hands commands to the endpoint.
 type Server struct {
-	ep        *core.Endpoint
-	listener  net.Listener
-	path      string
-	registrar Registrar
-	link      LinkHandler
-	activity  ActivityHandler
-	prompt    PromptHandler
-	version   string
+	ep          *core.Endpoint
+	listener    net.Listener
+	path        string
+	registrar   Registrar
+	link        LinkHandler
+	activity    ActivityHandler
+	prompt      PromptHandler
+	version     string
+	selfUpgrade func() *selfupgrade.Status
 }
 
 // SetPromptHandler installs the prompt report handler. Call it before Serve.
@@ -273,6 +276,10 @@ func (s *Server) SetLinkHandler(h LinkHandler) { s.link = h }
 
 // SetVersion sets the version the endpoint reports. Call it before Serve.
 func (s *Server) SetVersion(v string) { s.version = v }
+
+// SetSelfUpgrade installs the bounded refresh observation omitted by older
+// endpoints. It is called before Serve accepts connections.
+func (s *Server) SetSelfUpgrade(status func() *selfupgrade.Status) { s.selfUpgrade = status }
 
 // SetRegistrar installs the live registration handler. Call it before Serve.
 func (s *Server) SetRegistrar(r Registrar) { s.registrar = r }
@@ -405,7 +412,12 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		}
 		writeRecord(conn, Response{Reply: reply})
 	case req.Features:
-		writeRecord(conn, Response{Reply: mustJSON(Features{Link: true, Version: s.version})})
+		features := Features{Link: true, Version: s.version}
+		if s.selfUpgrade != nil {
+			observed := s.selfUpgrade()
+			features.SelfUpgrade = observed
+		}
+		writeRecord(conn, Response{Reply: mustJSON(features)})
 	case req.Activity != nil:
 		s.streamActivity(ctx, conn, req)
 	case req.Register != nil:

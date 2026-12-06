@@ -49,13 +49,14 @@ const (
 // options can be forwarded by value: two registration sites would panic with
 // "flag redefined" on every up invocation.
 type serveFlags struct {
-	me           *string
-	useFake      *bool
-	codexSocket  *string
-	codexThread  *string
-	manifestPath *string
-	discover     *bool
-	poll         *time.Duration
+	me            *string
+	useFake       *bool
+	codexSocket   *string
+	codexThread   *string
+	manifestPath  *string
+	discover      *bool
+	poll          *time.Duration
+	noSelfUpgrade *bool
 }
 
 // defineServeFlags registers serve's flags on fs exactly once and returns
@@ -63,13 +64,14 @@ type serveFlags struct {
 // handle to amqio.DefaultHandle, up to its own supervisor default.
 func defineServeFlags(fs *flag.FlagSet, meDefault string) serveFlags {
 	return serveFlags{
-		me:           fs.String("me", meDefault, "endpoint mailbox handle in the root"),
-		useFake:      fs.Bool("fake", false, "register the deterministic fake runtime as target 'fake' (sugar: appends to manifest)"),
-		codexSocket:  fs.String("codex-socket", "", "unix socket of the running Codex app-server daemon; attaches its loaded threads (sugar: appends to manifest)"),
-		codexThread:  fs.String("codex-thread", "", "attach only this Codex thread id (with --codex-socket)"),
-		manifestPath: fs.String("manifest", "", "path to the adapter manifest (default: <stateDir>/manifest.json)"),
-		discover:     fs.Bool("discover", false, "list discovered adapter candidates and exit (attaches nothing)"),
-		poll:         fs.Duration("poll", 500*time.Millisecond, "AMQ import and reconciliation interval"),
+		me:            fs.String("me", meDefault, "endpoint mailbox handle in the root"),
+		useFake:       fs.Bool("fake", false, "register the deterministic fake runtime as target 'fake' (sugar: appends to manifest)"),
+		codexSocket:   fs.String("codex-socket", "", "unix socket of the running Codex app-server daemon; attaches its loaded threads (sugar: appends to manifest)"),
+		codexThread:   fs.String("codex-thread", "", "attach only this Codex thread id (with --codex-socket)"),
+		manifestPath:  fs.String("manifest", "", "path to the adapter manifest (default: <stateDir>/manifest.json)"),
+		discover:      fs.Bool("discover", false, "list discovered adapter candidates and exit (attaches nothing)"),
+		poll:          fs.Duration("poll", 500*time.Millisecond, "AMQ import and reconciliation interval"),
+		noSelfUpgrade: fs.Bool("no-self-upgrade", false, "disable replacement by a newer installed release"),
 	}
 }
 
@@ -239,6 +241,12 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	ep.SetDialogsOpen(dialog.OpenRequestIDs)           // the run-start dialog baseline (R1)
 	ep.SetLinkDialogs(&linkDialogSource{links: links}) // link-published dialogs (R3–R5)
 	links.start(ctx, ep, mfSnap)
+	refresh := newRemoteRefreshController(stateDir, *sf.noSelfUpgrade)
+	refresh.quiet = func() (bool, string) { return serveBusy(ep, links, machines, drainer) }
+	refresh.refreshStatus()
+	server.SetSelfUpgrade(refresh.ipcStatus)
+	selfUpgradeLogger.stderr = stderr
+	refreshStop := false
 	go func() {
 		t := time.NewTicker(*poll)
 		defer t.Stop()
@@ -248,30 +256,46 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		// lastImport is the import error last logged: a command that stays
 		// unimportable in inbox/new logs once, not once per poll.
 		lastImport := ""
+		checkRefresh := time.NewTicker(30 * time.Second)
+		defer checkRefresh.Stop()
+		settled := false
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-checkRefresh.C:
+				if refresh.poll() {
+					refreshStop = true
+					stop()
+					return
+				}
 			case <-reap.C:
 				reapDue = true
 			case <-t.C:
+				cleanTick := true
 				if _, err := carrier.ImportOnce(); err == nil {
 					lastImport = ""
 				} else if msg := err.Error(); msg != lastImport {
 					lastImport = msg
 					say(stderr, "import: %s", msg)
+					cleanTick = false
+				} else {
+					cleanTick = false
 				}
 				if err := ep.Tick(); err != nil {
 					say(stderr, "tick: %v", err)
+					cleanTick = false
 				}
 				links.tick()
 				relays.tick()
 				machines.tick(time.Now())
 				// Replay durable sender envelopes (CLI submits persisted while the
 				// companion was down).
-				if _, derr := drainer.Drain(ctx); derr != nil {
-					say(stderr, "drain: %v", derr)
+				_, drainErr := drainer.Drain(ctx)
+				if drainErr != nil {
+					say(stderr, "drain: %v", drainErr)
 				}
+				refresh.settleAfterCleanTick(drainErr == nil && cleanTick, &settled)
 				// Reap independent of Drain activity: a live submit settles
 				// its own envelope, so Drain finds nothing, and the settled
 				// envelopes must still go once they pass the horizon.
@@ -290,6 +314,12 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	relays.wait()
 	if cerr := ep.Close(); cerr != nil && err == nil {
 		err = cerr
+	}
+	if err == nil && refreshStop {
+		if supervisedRemote() {
+			return upRefreshExitCode, nil
+		}
+		refresh.replaceStandalone()
 	}
 	return 0, err
 }
