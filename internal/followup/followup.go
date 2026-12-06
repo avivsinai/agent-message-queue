@@ -341,7 +341,17 @@ func (m mailbox) settles(t Timer) bool {
 			}
 			entry := thread.EntryFromHeader(h)
 			if thread.NewsAbout(&request, &entry) {
-				return true
+				if slices.Contains(h.Refs, t.RequestID) {
+					return true
+				}
+				_, session, _ := strings.Cut(h.ReplyTo, "@")
+				project := h.ReplyProject
+				if project == "" {
+					project = h.FromProject
+				}
+				if session == t.TargetSession && project == t.TargetProject {
+					return true
+				}
 			}
 		}
 		return false
