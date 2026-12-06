@@ -45,11 +45,12 @@ type piLine struct {
 		Provider string          `json:"provider"`
 		Content  json.RawMessage `json:"content"`
 		Usage    *struct {
-			In         int64 `json:"input"`
-			Out        int64 `json:"output"`
-			CacheRead  int64 `json:"cacheRead"`
-			CacheWrite int64 `json:"cacheWrite"`
-			Cost       *struct {
+			In           int64 `json:"input"`
+			Out          int64 `json:"output"`
+			CacheRead    int64 `json:"cacheRead"`
+			CacheWrite   int64 `json:"cacheWrite"`
+			CacheWrite1h int64 `json:"cacheWrite1h"`
+			Cost         *struct {
 				Total             float64 `json:"total"`
 				TotalFromProvider bool    `json:"totalFromProvider"`
 			} `json:"cost"`
@@ -341,7 +342,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			provider = read.provider
 		}
 		u := l.Message.Usage
-		c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Out: u.Out}
+		c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheWrite1h, u.CacheWrite), Out: u.Out}
 		if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
 			total := u.Cost.Total
 			c.Cost, c.CostKind = &total, "catalog estimate"

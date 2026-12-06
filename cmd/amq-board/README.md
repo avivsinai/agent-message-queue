@@ -249,7 +249,7 @@ priced whole at the entry's `over` rates. If a Codex legacy increase exceeds
 the threshold and its individual prompt sizes are unknown, or if a fork's
 legacy overlap cannot be established, the model retains the unpriced tokens.
 The account detail reports `N usage events with unresolved request cost`.
-Cache writes Claude Code records
+Cache writes Claude Code and pi record
 as 1-hour writes are priced at `cache_write_1h`; the rest at
 `cache_write`. A cost pi recorded keeps its own kind. The override
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,

@@ -34,6 +34,23 @@ func claudeLineJSON(version, msgID string) string {
 
 var demoRoots = []string{"/work/demo"}
 
+func TestPiUncostedHourlyCacheWriteUsesHourlyPrice(t *testing.T) {
+	// agent-message-queue-qotz: a stock pi uncosted record may carry cacheWrite1h.
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, "agent", "sessions", "--work-demo--", "2026-10-22T10-00-00-000Z_eeeeeeee-0000-4000-8000-000000000005.jsonl"),
+		`{"type":"session","version":3,"id":"eeeeeeee-0000-4000-8000-000000000005","timestamp":"2026-10-22T10:00:00Z","cwd":"/work/demo"}`,
+		`{"type":"message","id":"m1","timestamp":"2026-10-22T10:00:05Z","message":{"role":"assistant","model":"fixture-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":50,"cacheWrite1h":30}}}`)
+	prices := Prices{Models: []Price{{Match: "fixture-model", Rates: Rates{CacheWrite: 2, CacheWrite1h: 10}}}}
+	a := Read(Config{Homes: map[string][]string{Pi: {home}}, Prices: prices}, testNow, demoRoots, nil).Accounts[0]
+	if len(a.Sessions) != 1 || len(a.Sessions[0].events) != 1 {
+		t.Fatalf("read = %+v, want one usage event", a.Sessions)
+	}
+	got, ok := prices.price(a.Sessions[0].events[0])
+	if ok || got.Cost == nil || math.Abs(*got.Cost-0.00034) > 1e-12 || got.Fresh() != 50 {
+		t.Fatalf("hourly fallback = %+v, %v; want cost 0.00034, fresh 50", got, ok)
+	}
+}
+
 // Each way a read can miss data leaves the totals incomplete, so the
 // account must say "at least", never show a complete figure. Regression for
 // Codex review of PR #1203 (P2: unreadable files, unsearchable directories
