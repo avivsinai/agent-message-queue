@@ -9,6 +9,9 @@ package usage
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -56,6 +59,47 @@ const maxLine = 16 << 20
 // maxRecordedSessionFileBytes bounds a seat-recorded session_file path.
 const maxRecordedSessionFileBytes = 4096
 
+// RemoteKey returns an opaque provider-scoped account identifier. The
+// version and length prefixes prevent cross-provider encoding collisions.
+func RemoteKey(provider, id string) string {
+	h := sha256.New()
+	for _, part := range []string{"usage-remote-v1", provider, id} {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		_, _ = h.Write(n[:])
+		_, _ = h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+type AccountKind string
+
+const (
+	KindSubscription AccountKind = "subscription"
+	KindMetered      AccountKind = "metered"
+	KindInternal     AccountKind = "internal"
+	KindUnknown      AccountKind = "unknown"
+)
+
+type KindSource string
+
+const (
+	KindSourceDeclared KindSource = "declared"
+	KindSourceHarness  KindSource = "harness"
+	KindSourceUnknown  KindSource = "unknown"
+)
+
+type AccountConfig struct {
+	Kind  AccountKind `json:"kind"`
+	Label string      `json:"label,omitempty"`
+}
+
+type IdentityMark struct {
+	At        time.Time
+	RemoteKey string
+	OrgKey    string
+}
+
 // Config says which homes to read and how much a run may spend.
 type Config struct {
 	// Homes lists, per harness, the home directories to read; each home is
@@ -68,7 +112,8 @@ type Config struct {
 	BudgetWall   time.Duration
 	BudgetBytes  int64
 	// Prices gives each counted event a list-price equivalent.
-	Prices Prices
+	Prices   Prices
+	Accounts map[string]AccountConfig
 }
 
 // DefaultConfig reads the default home of each harness under home.
@@ -145,7 +190,13 @@ type Session struct {
 	// ID is the root session id: a Claude sessionId, the root Codex thread,
 	// or a pi session id. A mapping from it to a worker is structural. It is
 	// empty for pi entries a fork copied whose origin file went unread.
-	ID string
+	ID            string
+	Provider      string
+	AccountKey    string
+	RemoteKey     string
+	OrgKey        string
+	FilePath      string
+	IdentityMarks []IdentityMark
 	// Unknown is set when a record of this session has a format version
 	// the reader was not checked against: that record is not counted, so
 	// the session's spend is unknown, or at least its counted events.
@@ -182,7 +233,8 @@ type Limit struct {
 	Status string `json:"status,omitempty"`
 	// Past marks a reached limit its account spent tokens after: it was
 	// reached, and requests were served since.
-	Past bool `json:"past,omitempty"`
+	Past            bool       `json:"past,omitempty"`
+	ProjectedRunout *time.Time `json:"projected_runout,omitempty"`
 }
 
 // Account is one harness home: its limits and the sessions of this project
@@ -191,9 +243,22 @@ type Account struct {
 	Key     string
 	Harness string
 	// Home is the harness home the account was read from.
-	Home     string
-	Limits   []Limit
-	Sessions []Session
+	Home           string
+	Provider       string
+	Homes          []string
+	TranscriptPath string `json:"transcript_path,omitempty"`
+	RemoteKey      string
+	OrgKey         string
+	Label          string
+	Kind           AccountKind
+	KindSource     KindSource
+	Plan           string
+	Active         bool
+	ActiveHomes    []string
+	Unattributed   bool
+	LastIdentityAt time.Time
+	Limits         []Limit
+	Sessions       []Session
 	// Files is the number of session files in the read span; Read is how
 	// many were read to the end and counted. Fewer means the totals are "at
 	// least": a file the budget stopped, one that could not be opened or
@@ -230,6 +295,7 @@ func (a Account) Partial() bool {
 type Report struct {
 	Now      time.Time
 	Accounts []Account
+	Declared map[string]AccountConfig
 	// PricesAsOf dates the price table the costs were computed with.
 	PricesAsOf string
 }
@@ -252,18 +318,16 @@ type Eligible func(cwd string) bool
 
 // budget is one run's shared allowance.
 type budget struct {
-	deadline      time.Time
-	bytes         int64
-	lastAvailable int64
-	clock         func() time.Time
-	head, body    *bufio.Reader
+	deadline   time.Time
+	bytes      int64
+	clock      func() time.Time
+	head, body *bufio.Reader
 }
 
 func (b *budget) spent() bool {
 	if b.bytes <= 0 {
 		return true
 	}
-	b.lastAvailable = b.bytes
 	return !b.clock().Before(b.deadline)
 }
 
@@ -354,11 +418,11 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		}
 	}
 	type home struct {
-		harness, path string
-		first         func(string) bool
-		files         []file
-		unlisted      bool
-		notes         []string
+		harness, path, canonical string
+		first                    func(string) bool
+		files                    []file
+		unlisted                 bool
+		notes                    []string
 	}
 	var homes []home
 	defer func() {
@@ -373,7 +437,20 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 	}()
 	for _, harness := range []string{Claude, Codex, Pi} {
 		for _, h := range cfg.Homes[harness] {
-			homes = append(homes, home{harness: harness, path: h, first: projectFirst(harness, h, roots)})
+			path := h
+			if resolved, err := filepath.EvalSymlinks(h); err == nil {
+				path = resolved
+			}
+			duplicate := false
+			for _, previous := range homes {
+				if previous.harness == harness && (previous.canonical == path || sameDirectory(previous.canonical, path)) {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				homes = append(homes, home{harness: harness, path: h, canonical: path, first: projectFirst(harness, h, roots)})
+			}
 		}
 	}
 	// Each home gets an equal share of what is left of a phase, so a large
@@ -489,7 +566,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
-	return Report{Now: now, Accounts: accounts, PricesAsOf: cfg.Prices.AsOf}
+	return Report{Now: now, Accounts: accounts, Declared: cfg.Accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
 func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, reader *Reader) Account {
@@ -704,6 +781,15 @@ func recordedPath(p string) (os.FileInfo, string) {
 		return nil, "not owned by user"
 	}
 	return info, ""
+}
+
+func sameDirectory(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
 
 func sameFileIn(info os.FileInfo, list []os.FileInfo) bool {
@@ -951,12 +1037,15 @@ func (s Session) Counted() bool { return len(s.events) > 0 }
 // HasPrompts reports whether the session's records held any typed prompt.
 func (s Session) HasPrompts() bool { return len(s.prompts) > 0 }
 
-// Totals sums events at or after from.
-func (s Session) Totals(from time.Time) (Counts, time.Time) {
+// Totals sums events in an inclusive window with an optional upper bound.
+// An omitted upper bound preserves the prior unbounded query.
+func (s Session) Totals(from time.Time, to ...time.Time) (Counts, time.Time) {
+	through := endOfQuery(to)
+
 	var c Counts
 	var asOf time.Time
 	for _, e := range s.events {
-		if e.at.Before(from) {
+		if e.at.Before(from) || (!through.IsZero() && e.at.After(through)) {
 			continue
 		}
 		c = add(c, e.Counts)
@@ -967,16 +1056,24 @@ func (s Session) Totals(from time.Time) (Counts, time.Time) {
 	return c, asOf
 }
 
-// ByModel sums events at or after from per model; "" holds the events
+// ByModel sums events inside the inclusive window per model; "" holds the events
 // whose record names no model.
-func (s Session) ByModel(from time.Time) map[string]Counts {
+func (s Session) ByModel(from time.Time, to ...time.Time) map[string]Counts {
+	through := endOfQuery(to)
 	out := map[string]Counts{}
 	for _, e := range s.events {
-		if !e.at.Before(from) {
+		if !e.at.Before(from) && (through.IsZero() || !e.at.After(through)) {
 			out[e.model] = add(out[e.model], e.Counts)
 		}
 	}
 	return out
+}
+
+func endOfQuery(to []time.Time) time.Time {
+	if len(to) != 0 {
+		return to[0]
+	}
+	return time.Time{}
 }
 
 // Last is the newest counted event of the session: the prompt size of its
