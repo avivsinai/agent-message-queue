@@ -37,28 +37,32 @@ func TestWithUsagePropagatesUnknownFromUncountedSession(t *testing.T) {
 	if view.Usage == nil || len(view.Usage.Accounts) == 0 {
 		t.Fatal("no account usage")
 	}
-	au := view.Usage.Accounts[0]
-	if len(au.Other) == 0 {
-		t.Fatal("no Other usage rows")
-	}
-	// The unknown reason must reach the fleet-level sum even though the
-	// session contributed zero counts. Without that, an unsupported
-	// version on a no-spend session would present a clean "$0.00" with no
-	// warning.
-	found := false
-	for _, w := range au.Other {
-		if w.Label == "last 7 d" && w.Unknown != "" {
-			found = true
-			if w.Unknown != "unsupported-version:999.0.0" {
-				t.Errorf("Unknown = %q, want %q", w.Unknown, "unsupported-version:999.0.0")
-			}
+	// Fleet rows carry the Unknown reason — that is the honest account
+	// condition every reader sees first.
+	fleetFound := false
+	for _, w := range view.Usage.Fleet {
+		if w.Label == "last 7 d" && w.Unknown == "unsupported-version:999.0.0" {
+			fleetFound = true
+		}
+		if w.Unknown != "" && w.Unknown != "unsupported-version:999.0.0" {
+			t.Errorf("unexpected fleet Unknown = %q", w.Unknown)
 		}
 	}
-	if !found {
-		t.Errorf("7d Other row carries Unknown = %+v, want unsupported-version reason", au.Other)
+	if !fleetFound {
+		t.Fatalf("fleet 7d row missing Unknown = unsupported-version: %+v", view.Usage.Fleet)
 	}
-	if !au.Partial {
-		t.Errorf("account not marked partial when an unsupported version is present")
+	// No phantom "other sessions (N): spent unknown" line: an account whose
+	// only session is uncounted has zero OtherSessions and the account's
+	// Other rows (locally empty shape,pre-existing) do not carry a spend
+	// claim. The unsupported-version reason lives on the fleet line.
+	au := view.Usage.Accounts[0]
+	if au.OtherSessions != 0 {
+		t.Errorf("OtherSessions = %d, want 0 (no unmapped counted session)", au.OtherSessions)
+	}
+	for _, w := range au.Other {
+		if w.Unknown != "" {
+			t.Errorf("Other %q carries Unknown = %q (would print 'other sessions (0): spent unknown'), want empty", w.Label, w.Unknown)
+		}
 	}
 }
 

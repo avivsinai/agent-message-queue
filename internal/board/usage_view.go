@@ -232,16 +232,14 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			// A session the read kept for its prompts but that counted no
 			// usage is not a session of the usage view: every count it
 			// joins is zero everywhere. Its Unknown reason still
-			// propagates, to the fleet line and to the account's Other
-			// row: a worker row is built per counted session, so a
-			// mapped-but-uncounted session has no owner row for the
-			// note. This is the only pass that records the no-counts
-			// Unknown reason; a counted session's own note below is
-			// reached on its own visit.
+			// propagates, to the fleet line only: a worker row is built
+			// per counted session, so an unmapped session's Other row
+			// here would print "other sessions in this project (0)" for
+			// an account that has none. account-level state stays its
+			// original shape.
 			if !s.Counted() {
 				if s.Unknown != "" {
 					fleetSpend.note(s)
-					otherSpend.note(s)
 				}
 				continue
 			}
