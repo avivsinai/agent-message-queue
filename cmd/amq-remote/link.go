@@ -235,14 +235,13 @@ func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error
 		Name: name, Pin: pin, StoreID: storeID, Key: key, Version: ls.version,
 		Connected: func() { go ls.refreshToolProfiles(ctx, name) },
 		Bindings:  func() []linkio.Binding { return ls.bindings(run, pin) },
-		ConsentKeyRevoked: func(id string) {
-			if _, err := linkio.DropConsentKey(ls.stateDir, name, id); err != nil {
-				say(ls.stderr, "link %s: drop consent key: %v", name, err)
-			}
+		ConsentKeyRevoked: func(id string) error {
+			_, err := linkio.DropConsentKey(ls.stateDir, name, id)
 			if run.carrier != nil {
 				run.carrier.RefreshConsentKeys()
 				run.carrier.RefreshGrants() // the owner is told which grants the key list change ended
 			}
+			return err
 		},
 		Revoked: func() { ls.retire(name) },
 		Handle:  func(cmd *protocol.Command, src core.Source) (any, error) { return ls.handle(cmd, src) },

@@ -74,8 +74,9 @@ type Config struct {
 	Version string
 	// Bindings returns the bindings shared with this link right now.
 	Bindings func() []Binding
-	// ConsentKeyRevoked drops a consent key the server says was removed.
-	ConsentKeyRevoked func(credentialID string)
+	// ConsentKeyRevoked drops a consent key durably. A returned error keeps
+	// the removal pending for a later retry.
+	ConsentKeyRevoked func(credentialID string) error
 	// Connected runs once after each connection reaches welcome, outside the
 	// carrier's lock. It must not block the connection.
 	Connected func()
@@ -147,32 +148,31 @@ type Carrier struct {
 	cfg  Config
 	host string
 
-	mu            sync.Mutex
-	writing       int // active network writes
-	consentWrites int // revoked-key callbacks executing their durable removal
-	sess          *session
-	acked         map[string]int64 // request_ref -> highest revision the server committed
-	ackOrder      []string         // FIFO for bounded eviction
-	offers        map[string]map[int64]*offer
-	byFrame       map[string]*offer
-	offerBytes    int
-	owed          map[string]int64
-	status        Status
-	sentBind      []byte                          // JCS of the last bindings the server was told
-	bindFrame     string                          // id of the bindings frame awaiting a possible refusal
-	conflicts     map[string]int64                // request_ref -> a revision the server holds with another digest
-	frameLimit    int                             // the smaller of MaxFrameBytes and the server's limit
-	oversize      map[string]int64                // request_ref -> a revision already logged as over the frame limit
-	revokes       map[string]bool                 // consent keys the server removed, waiting for the revoke worker
-	revokeWake    chan struct{}                   // wakes the revoke worker; holds at most one signal
-	liveKeys      atomic.Pointer[keySet]          // the key list as last read
-	keysMu        sync.Mutex                      // orders key list reads, so the snapshot is the latest read
-	revoked       atomic.Pointer[map[string]bool] // consent credential ids the server removed in this process
-	held          held                            // signed tasks waiting for the local confirmation
-	waiters       map[string]waiter               // frame id -> the request waiting for its reply
-	maxCalls      int                             // tool calls in flight, from welcome
-	shared        atomic.Pointer[map[string]bool] // binding names shared with the link when last read
-	grants        atomic.Pointer[Grants]          // the grant records as last read from the store
+	mu         sync.Mutex
+	writing    int // active network writes
+	sess       *session
+	acked      map[string]int64 // request_ref -> highest revision the server committed
+	ackOrder   []string         // FIFO for bounded eviction
+	offers     map[string]map[int64]*offer
+	byFrame    map[string]*offer
+	offerBytes int
+	owed       map[string]int64
+	status     Status
+	sentBind   []byte                          // JCS of the last bindings the server was told
+	bindFrame  string                          // id of the bindings frame awaiting a possible refusal
+	conflicts  map[string]int64                // request_ref -> a revision the server holds with another digest
+	frameLimit int                             // the smaller of MaxFrameBytes and the server's limit
+	oversize   map[string]int64                // request_ref -> a revision already logged as over the frame limit
+	revokes    map[string]revokePending        // consent removals not yet written
+	revokeWake chan struct{}                   // wakes the revoke worker; holds at most one signal
+	liveKeys   atomic.Pointer[keySet]          // the key list as last read
+	keysMu     sync.Mutex                      // orders key list reads, so the snapshot is the latest read
+	revoked    atomic.Pointer[map[string]bool] // consent credential ids the server removed in this process
+	held       held                            // signed tasks waiting for the local confirmation
+	waiters    map[string]waiter               // frame id -> the request waiting for its reply
+	maxCalls   int                             // tool calls in flight, from welcome
+	shared     atomic.Pointer[map[string]bool] // binding names shared with the link when last read
+	grants     atomic.Pointer[Grants]          // the grant records as last read from the store
 	// grantLife maps a stored grant's digest to the Mono reading at which
 	// its life ends, set when this run first read the grant.
 	grantLife atomic.Pointer[map[string]time.Duration]
@@ -267,7 +267,7 @@ func New(cfg Config) (*Carrier, error) {
 		owed:       map[string]int64{},
 		conflicts:  map[string]int64{},
 		oversize:   map[string]int64{},
-		revokes:    map[string]bool{},
+		revokes:    map[string]revokePending{},
 		revokeWake: make(chan struct{}, 1),
 		status:     Status{State: "offline"},
 		waiters:    map[string]waiter{},
@@ -561,9 +561,19 @@ func nonNil(b []Binding) []Binding {
 
 // Run dials the server and keeps the link up until ctx ends or the server
 // revokes the device. It returns nil on cancellation and ErrRevoked after a
-// permanent revoke, which it has already passed to Config.Revoked.
+// permanent revoke, which it has already passed to Config.Revoked. It joins
+// the consent-removal worker before returning.
 func (c *Carrier) Run(ctx context.Context) error {
-	go c.revokeWorker(ctx)
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		c.revokeWorker(workerCtx)
+		close(workerDone)
+	}()
+	defer func() {
+		stopWorker()
+		<-workerDone
+	}()
 	backoff := c.cfg.MinBackoff
 	for {
 		start := c.cfg.Now()
@@ -922,40 +932,115 @@ func (c *Carrier) handleReply(f Frame) {
 	}
 }
 
-// revokeWorker drops the consent keys the server removed, one at a time, off
-// the reader. Every removal the reader recorded is drained; none is dropped.
+const (
+	removeConsentRetry = time.Second
+	maxConsentRetry    = time.Minute
+)
+
+// revokePending is the clock state of an unfinished removal. The entry in
+// Carrier.revokes is the obligation: failure never drops it, and a callback
+// running under this state has already marked its key revoked in memory.
+type revokePending struct {
+	nextAt  time.Time
+	backoff time.Duration
+	lastErr string
+}
+
+// revokeWorker removes keys without blocking the reader. A removal stays
+// pending from acceptance through successful deletion, with capped backoff
+// and one log per distinct error. On cancellation one last pass attempts
+// every unfinished removal once. A directory that stays unwritable across
+// a kill cannot record the removal on this machine.
 func (c *Carrier) revokeWorker(ctx context.Context) {
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	var wake <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-c.revokeWake:
-			for {
-				id, ok := c.nextRevoke()
-				if !ok {
-					break
-				}
-				if c.cfg.ConsentKeyRevoked != nil {
-					c.cfg.ConsentKeyRevoked(id)
+			for _, id := range c.pendingRevokes(time.Time{}, true) {
+				if c.runConsentRemoval(id) != nil {
 					c.mu.Lock()
-					c.consentWrites--
+					last := c.revokes[id].lastErr
 					c.mu.Unlock()
+					c.cfg.Logf("link %s: consent removal %s unfinished at stop: %s", c.cfg.Name, id, last)
 				}
 			}
+			return
+		case <-c.revokeWake:
+		case <-wake:
+		}
+		if timer != nil && !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		wake = nil
+		for _, id := range c.pendingRevokes(c.cfg.Now(), false) {
+			_ = c.runConsentRemoval(id)
+		}
+		c.mu.Lock()
+		var next time.Time
+		for _, p := range c.revokes {
+			if !p.nextAt.IsZero() && (next.IsZero() || p.nextAt.Before(next)) {
+				next = p.nextAt
+			}
+		}
+		c.mu.Unlock()
+		if !next.IsZero() {
+			delay := next.Sub(c.cfg.Now())
+			if delay < 0 {
+				delay = 0
+			}
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			wake = timer.C
 		}
 	}
 }
 
-// nextRevoke takes one pending consent-key removal.
-func (c *Carrier) nextRevoke() (string, bool) {
+func (c *Carrier) pendingRevokes(now time.Time, lastPass bool) []string {
+	c.mu.Lock()
+	ids := make([]string, 0, len(c.revokes))
+	for id, p := range c.revokes {
+		if lastPass || p.nextAt.IsZero() || !p.nextAt.After(now) {
+			ids = append(ids, id)
+		}
+	}
+	c.mu.Unlock()
+	slices.Sort(ids)
+	return ids
+}
+
+func (c *Carrier) runConsentRemoval(id string) error {
+	err := c.cfg.ConsentKeyRevoked(id)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for id := range c.revokes {
+	if err == nil {
 		delete(c.revokes, id)
-		c.consentWrites++
-		return id, true
+		return nil
 	}
-	return "", false
+	p := c.revokes[id]
+	if p.backoff == 0 {
+		p.backoff = removeConsentRetry
+	} else {
+		p.backoff = min(p.backoff*2, maxConsentRetry)
+	}
+	p.nextAt = c.cfg.Now().Add(p.backoff)
+	if p.lastErr != err.Error() {
+		c.cfg.Logf("link %s: consent removal %s will retry: %v", c.cfg.Name, id, err)
+		p.lastErr = err.Error()
+	}
+	c.revokes[id] = p
+	return err
 }
 
 // handleRequest answers a frame the server sends. key_revoked stops the key
@@ -974,7 +1059,9 @@ func (c *Carrier) handleRequest(sess *session, f Frame) {
 			// disk write follows on the revoke worker.
 			c.markRevoked(b.CredentialID)
 			c.mu.Lock()
-			c.revokes[b.CredentialID] = true // the revoke worker does the disk work
+			if _, pending := c.revokes[b.CredentialID]; !pending {
+				c.revokes[b.CredentialID] = revokePending{}
+			}
 			c.mu.Unlock()
 			select {
 			case c.revokeWake <- struct{}{}:

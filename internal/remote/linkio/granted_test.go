@@ -345,11 +345,12 @@ func TestRevokedKeyEndsTheGrantOfAnotherKey(t *testing.T) {
 	fs, clk := newFakeServer(t), grantClock()
 	c, _ := startCarrier(t, fs, clk, func(cfg *Config) {
 		files(cfg)
-		cfg.ConsentKeyRevoked = func(id string) {
+		cfg.ConsentKeyRevoked = func(id string) error {
 			close(revoking)
 			<-drop
 			_, err := DropConsentKey(stateDir, "example", id)
 			dropped <- err
+			return err
 		}
 	})
 	wgen := fs.waitWelcome()
@@ -482,7 +483,7 @@ func TestKeyListEndIsPermanent(t *testing.T) {
 			}
 			return []ConsentKey{key}, nil
 		}
-		cfg.ConsentKeyRevoked = func(string) { withAdded.Store(false) }
+		cfg.ConsentKeyRevoked = func(string) error { withAdded.Store(false); return nil }
 		cfg.Bindings = func() []Binding { return []Binding{b} }
 		cfg.Grants = store
 		cfg.GrantInfoFor = func(Binding) (bool, string, int) { return true, "", protocol.MaxInputBytes }
