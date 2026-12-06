@@ -276,7 +276,7 @@ post-rejection resets still display separately. A turn mixing priced
 and unpriced responses marks its priced cost as a lower bound and does
 not claim the whole seat or fleet share.
 
-reported kind: subscription limits, metered dollars, internal tokens,
+Reported kinds are subscription limits, metered dollars, internal tokens,
 and unknown tokens with a labeled estimate. The combined fleet never shows
 one dollar total across kinds; subscription figures explicitly say
 `Estimated list-price equivalent · not billed`. When a new read is less
@@ -330,14 +330,15 @@ An unclosed request older than `obligation_max_age` expires, as in
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
-- `account_near_cap`: a harness account's freshest cap reading shows
-  90 percent or more of a cap used. A reading stays current until its
-  future reset time; without a reset time, its timestamp must sit
-  inside the 15-minute limit bound. The newest cap fact decides
-  before the threshold: an older 95-percent reading beside a newer
-  half-used one raises nothing. No mapped worker or card is needed.
-  Codex reports pre-limit figures; Claude Code and pi publish nothing
-  before the limit, so they give no line.
+- `account_near_cap`: an active harness account's freshest cap or
+  weekly-or-longer current window shows 90 percent or more used. The newest
+  fact for each cap/window decides before the threshold: an older 95-percent
+  reading beside a newer half-used one raises nothing. A future reset keeps
+  that reading current. A rolling plan window needs its reset; a cap without
+  one uses the 15-minute limit bound. Retained inactive identities do not
+  raise rolling-window alerts; legacy cap snapshots keep their cap rule.
+  Claude Code reads percent-left windows from the owner-wired terminal status line;
+  when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
   and has ready work assigned, past `ready_grace` (default 15 m).
 - `in_progress_not_worked`: a card has been in progress longer than

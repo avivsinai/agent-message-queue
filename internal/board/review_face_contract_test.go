@@ -1,0 +1,80 @@
+package board
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+)
+
+// Review of lf55: preserve provider-grouped typed accounts and alert turns
+// after B2's kind split, and never turn internal token facts into money.
+func TestTypedKindFaceKeepsIdentityTurnsAndTokenRows(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	price := 4.5
+	us := []Usage{{Window: usage.Window5h, Fresh: 15, Out: 1, CostUSD: &price}, {Window: usage.Window7d, Fresh: 20, Out: 2, CostUSD: &price}}
+	view := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: us}, {Kind: usage.KindInternal, Usage: us}}, Accounts: []AccountUsage{
+		{Key: "internal@/demo/pi", Provider: "internal", Harness: usage.Pi, Kind: usage.KindInternal, Workers: []WorkerUsage{{Handle: "worker", Session: "demo", Usage: us}}, Other: us, OtherSessions: 1, Models: []ModelUsage{{Model: "shared-model", Harness: usage.Pi, Usage: us}}},
+		{Key: "openai@/demo/home", Provider: "openai", Harness: usage.Codex, Kind: usage.KindSubscription, Label: "Current Team", Active: true, ActiveHomes: []string{"/demo/home"}},
+	}, SeatTurns: []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 2, DoorbellCost: &price, OwnerUnpriced: 9}}}
+	var b strings.Builder
+	writeUsage(&b, Model{Usage: view, GeneratedAt: now})
+	text := b.String()
+	for _, want := range []string{"openai:\n", "Current Team", "active in home", "openai@/demo/home", "alert turns, 7d: 2 turns at least $4.50"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("grouped usage lacks %q:\n%s", want, text)
+		}
+	}
+	page := buildCostPage(view, now)
+	if len(page.Seats) != 2 || len(page.Models) != 1 || page.Models[0].Share != "" || strings.Contains(page.Models[0].Cost, "$") || page.Models[0].Fresh != "20" || page.Models[0].Output != "2" {
+		t.Fatalf("internal seats/models = seats%+v models%+v", page.Seats, page.Models)
+	}
+	for _, row := range page.Seats {
+		if strings.Contains(row.Cost, "$") || strings.Contains(row.Cost5h, "$") || row.Share != "" {
+			t.Errorf("internal token row carries money/share: %+v", row)
+		}
+	}
+}
+
+func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	reset := now.Add(6 * 24 * time.Hour)
+	pct := 95.0
+	limit := usage.Limit{Kind: "window", Name: "seven_day", WindowMinutes: 10080, AsOf: now, ResetsAt: &reset, UsedPercent: &pct, Source: appServer}
+	limit.ProjectedRunout = projectedRunout(limit)
+	a := AccountUsage{Key: "openai:team", Provider: "openai", Harness: usage.Codex, Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{limit}}
+	us := []Usage{{Window: usage.Window7d, Out: 92, Unpriced: 92}}
+	view := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: us}}, Accounts: []AccountUsage{a}}
+	page := buildCostPage(view, now)
+	if !strings.HasPrefix(page.Headline, "168 h window quota 5% left.") {
+		t.Fatalf("headline does not lead with quota: %q", page.Headline)
+	}
+	var b strings.Builder
+	writeUsage(&b, Model{Usage: view, GeneratedAt: now})
+	if strings.Count(b.String(), "may run out") != 1 || !strings.Contains(b.String(), "5% left") || strings.Contains(b.String(), "of the window") || strings.Contains(b.String(), "$0.00") || !strings.Contains(b.String(), "7 d no price") {
+		t.Errorf("weekly projection, remaining percent, or unpriced facts: %s", b.String())
+	}
+	if !strings.Contains(strings.Join(page.Notes, " "), "92 tokens of a model with no price") {
+		t.Fatalf("unpriced output tokens disappear: %+v", page.Notes)
+	}
+
+	a.Active = false
+	view.Accounts = []AccountUsage{a}
+	if p := accountNearCap(Model{Usage: view}, now); len(p) != 0 {
+		t.Fatalf("inactive typed account warned: %+v", p)
+	}
+	a.Active = true
+	a.Limits[0].ResetsAt = nil
+	view.Accounts = []AccountUsage{a}
+	if p := accountNearCap(Model{Usage: view}, now); len(p) != 0 {
+		t.Fatalf("weekly reading without reset warned: %+v", p)
+	}
+	a = AccountUsage{Key: "claude:team", Harness: usage.Claude, Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", AsOf: now}}}
+	view.Accounts = []AccountUsage{a}
+	page = buildCostPage(view, now)
+	fallback := "No pre-limit quota reading (terminal status line not wired)"
+	if len(page.Limits) != 1 || strings.Count(page.Limits[0].Lines[0].Text+page.Limits[0].Lines[1].Text, fallback) != 1 {
+		t.Fatalf("rejection joins the terminal-relay fallback: %+v", page.Limits)
+	}
+}

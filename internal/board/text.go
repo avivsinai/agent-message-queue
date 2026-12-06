@@ -439,7 +439,7 @@ func writeOverviewText(w io.Writer, m Model, columns int, notice string) error {
 	writeInbox(&b, m.Inbox, m.GeneratedAt, false)
 	writeFloor(&b, m, m.GeneratedAt, true)
 	writeFlowOverview(&b, m)
-	fmt.Fprintln(&b, fleetCostHeadline(m.Usage))
+	fmt.Fprintln(&b, fleetCostHeadline(m.Usage, m.GeneratedAt))
 	var gaps []string
 	for _, s := range m.Sources {
 		status := string(s.Status)

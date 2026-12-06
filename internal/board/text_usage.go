@@ -21,6 +21,9 @@ func writeUsage(b *strings.Builder, m Model) {
 		return
 	}
 	now := m.GeneratedAt
+	if quota := quotaHeadline(u.Accounts, now); quota != "" {
+		fmt.Fprintf(b, "quota: %s\n", quota)
+	}
 	fmt.Fprintf(b, "usage: fleet %s\n", tokensOnly(u.Fleet))
 	if !legacyUsageFace(u) {
 		b.WriteString("fleet by account kind:\n")
@@ -44,16 +47,31 @@ func writeUsage(b *strings.Builder, m Model) {
 	if len(u.Accounts) == 0 {
 		return
 	}
-	if !legacyUsageFace(u) {
+	if !legacyUsageFace(u) || hasTypedAccount(u) {
 		b.WriteString("limits:\n")
-		for _, a := range u.Accounts {
-			fmt.Fprintf(b, "  %s: %s\n", accountName(a.Key), clean(limitsLine(a.Limits, now, a.Harness)))
+		provider := ""
+		for _, a := range orderedAccounts(u.Accounts) {
+			name := accountProvider(a)
+			if name != provider {
+				fmt.Fprintf(b, "  %s:\n", clean(name))
+				provider = name
+			}
+			fmt.Fprintf(b, "    %s%s: %s\n", accountLabel(a), accountState(a, now), clean(limitsLine(a.Limits, now, a.Harness)))
+			if figure := accountCostFigure(a); figure != "" {
+				fmt.Fprintf(b, "      %s\n", clean(figure))
+			}
+			if a.Kind == usage.KindUnknown {
+				fmt.Fprintf(b, "      Set usage.accounts[%s] to declare its billing kind.\n", clean(a.Key))
+			}
 			if a.OtherSessions > 0 {
 				other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
+				if a.Kind == usage.KindInternal {
+					other = fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), tokenFigure(a.Other))
+				}
 				if a.Detail != "" {
 					other += " · " + a.Detail
 				}
-				fmt.Fprintf(b, "    %s\n", clean(other))
+				fmt.Fprintf(b, "      %s\n", clean(other))
 			}
 		}
 		writeCost(b, u)
@@ -94,7 +112,10 @@ const costTop = 5
 // writeCost prints the list-price block: the fleet per window, then the
 // largest models and seats over the last window.
 func writeCost(b *strings.Builder, u *UsageView) {
+	// Declared typed accounts retain their turns. Only a solely legacy
+	// projection writes the original combined-dollar cost breakdown.
 	if !legacyUsageFace(u) && hasTypedAccount(u) {
+		writeTurnsLine(b, u, longestWindow(u))
 		return
 	}
 	if len(u.Fleet) == 0 {
@@ -159,7 +180,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	handles := map[string]map[string]bool{}
 	var other []Usage
 	others := 0
-	for _, a := range u.Accounts {
+	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
 			if last >= len(wk.Usage) {
 				continue
@@ -278,7 +299,7 @@ func costFigure(u Usage) string {
 	switch {
 	case u.Unknown != "":
 		return "spent unknown"
-	case u.CostUSD == nil && u.Unpriced+u.Fresh+u.CacheRead > 0:
+	case u.CostUSD == nil && u.Unpriced+u.Fresh+u.CacheRead+u.Out > 0:
 		return "no price"
 	case u.CostUSD == nil:
 		return dollars(0)
@@ -435,6 +456,9 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 	var parts []string
 	var read time.Time
 	stale := false
+	if harness == usage.Claude && !hasClaudeQuotaFact(ls) {
+		ls = append(ls, usage.Limit{Kind: "unknown", Reason: "status line relay off"})
+	}
 	for _, l := range ls {
 		bucket := ""
 		if l.Bucket != "" {
@@ -458,7 +482,7 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			if !l.AsOf.IsZero() {
 				p += ", read " + age(now.Sub(l.AsOf)) + " ago"
 			}
-			if l.ProjectedRunout != nil && paceAhead(l, now) <= 0 {
+			if l.ProjectedRunout != nil {
 				p += ", may run out " + resetTime(*l.ProjectedRunout, now)
 			}
 			parts = append(parts, p)
@@ -467,6 +491,8 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			switch {
 			case l.UsedPercent == nil:
 				p += "used unknown"
+			case l.ProjectedRunout != nil && paceAhead(l, now) > 0:
+				p += percent(100-*l.UsedPercent) + " left"
 			case paceAhead(l, now) > 0:
 				p += percent(*l.UsedPercent) + " used at " + strconv.Itoa(paceAhead(l, now)) + "% of the window: on pace to reach the limit before it resets"
 			default:
@@ -475,7 +501,7 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			if l.ResetsAt != nil {
 				p += ", resets " + resetTime(*l.ResetsAt, now)
 			}
-			if l.ProjectedRunout != nil && paceAhead(l, now) <= 0 {
+			if l.ProjectedRunout != nil {
 				p += ", may run out " + resetTime(*l.ProjectedRunout, now)
 			}
 			parts = append(parts, p)
@@ -582,6 +608,24 @@ func statuslineWindowName(l usage.Limit) string {
 		name = strings.TrimSuffix(name, " window")
 	}
 	return name
+}
+
+func hasClaudeQuotaFact(ls []usage.Limit) bool {
+	for _, l := range ls {
+		if l.Kind == "window" && l.Source == "claude-statusline" || l.Kind == "cap" || l.Kind == "unknown" && strings.Contains(l.Reason, "status line relay off") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasClaudeStatusline(ls []usage.Limit) bool {
+	for _, l := range ls {
+		if l.Kind == "window" && l.Source == "claude-statusline" {
+			return true
+		}
+	}
+	return false
 }
 
 // windowLimitName names a plan window by its duration.

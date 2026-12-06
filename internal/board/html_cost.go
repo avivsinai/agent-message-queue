@@ -81,7 +81,7 @@ type pageLimitLine struct {
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Headline: fleetCostHeadline(u), Window: windowName(usage.Window7d)}
+	p := pageCost{Headline: fleetCostHeadline(u, now), Window: windowName(usage.Window7d)}
 	if u == nil || len(u.Fleet) == 0 {
 		return p
 	}
@@ -94,6 +94,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
+	accounts := faceAccounts(u.Accounts)
 	partial := slices.ContainsFunc(u.Fleet, func(w Usage) bool { return w.Partial })
 	note := "A subscription is not billed this way."
 	if u.PricesAsOf != "" {
@@ -123,7 +124,23 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	}
 
 	var models []Usage
-	for _, mu := range u.FleetModels {
+	modelUsage := u.FleetModels
+	if splitsUsageKinds(u) {
+		modelUsage = nil
+		for _, a := range accounts {
+			for _, mu := range a.Models {
+				if a.Kind == usage.KindInternal {
+					mu.Usage = append([]Usage(nil), mu.Usage...)
+					for i := range mu.Usage {
+						mu.Usage[i].CostUSD, mu.Usage[i].CostKind = nil, ""
+						mu.Usage[i].Unpriced = 0
+					}
+				}
+				modelUsage = append(modelUsage, mu)
+			}
+		}
+	}
+	for _, mu := range modelUsage {
 		w, ok := windowOf(mu.Usage, longest.Window)
 		if !ok {
 			continue
@@ -144,7 +161,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	}
 	var seats []*seat
 	index := map[usage.RosterKey]*seat{}
-	for _, a := range u.Accounts {
+	for _, a := range accounts {
 		for _, wk := range a.Workers {
 			key := usage.RosterKey{Session: wk.Session, Handle: wk.Handle}
 			s := index[key]
@@ -180,7 +197,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		p.Seats = append(p.Seats, row)
 		seatUsage = append(seatUsage, w)
 	}
-	for _, a := range u.Accounts {
+	for _, a := range accounts {
 		if a.OtherSessions == 0 {
 			continue
 		}
@@ -197,7 +214,15 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if a.Unattributed {
 			row.Name = a.Provider + " unattributed sessions"
 		}
-		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
+		w5, has5h := windowOf(a.Other, usage.Window5h)
+		if a.Kind == usage.KindInternal {
+			row.Cost = tokenFigure(a.Other)
+			row.Cost5h = "tokens only"
+			row.OrMore, row.OrMore5h = false, false
+			if has5h {
+				row.Cost5h = tokenFigure([]Usage{w5})
+			}
+		} else if has5h {
 			row.Cost5h = clean(seatCostFigure(w5))
 			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			row.CacheShare, _ = cacheReadShare(w5)
@@ -217,13 +242,13 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if len(a.Limits) == 0 {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
 		}
+		const noReading = "No pre-limit quota reading (terminal status line not wired)"
 		for _, l := range a.Limits {
-			lf := l
-			lf.ProjectedRunout = nil
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{lf}, now, a.Harness)), Reached: l.Kind == "reached" && !l.Past})
-			if l.ProjectedRunout != nil {
-				pl.Lines = append(pl.Lines, pageLimitLine{Text: "May run out " + resetTime(*l.ProjectedRunout, now)})
-			}
+			text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past})
+		}
+		if a.Harness == usage.Claude && len(a.Limits) > 0 && !hasClaudeStatusline(a.Limits) {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: noReading})
 		}
 		if l := accountCostFigure(a); l != "" {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
@@ -279,7 +304,6 @@ func tokensOnly(us []Usage) string {
 func fleetWindowFigures(us []Usage) string {
 	var parts []string
 	for _, u := range us {
-		u.Unpriced = 0
 		parts = append(parts, windowName(u.Window)+" "+costFigure(u)+costOrMore(u))
 	}
 	return strings.Join(parts, " · ")
@@ -335,7 +359,33 @@ func hasTypedAccount(u *UsageView) bool {
 	return false
 }
 
-func fleetCostHeadline(u *UsageView) string {
+// faceAccounts provides the cost face's account projection without
+// changing the persisted account-kind totals. Internal model charges are
+// token measurements, not a wallet figure; no dollars join its row totals.
+func faceAccounts(accounts []AccountUsage) []AccountUsage {
+	out := append([]AccountUsage(nil), accounts...)
+	for i := range out {
+		a := &out[i]
+		if a.Kind != usage.KindInternal {
+			continue
+		}
+		a.Workers = append([]WorkerUsage(nil), a.Workers...)
+		for j := range a.Workers {
+			u := append([]Usage(nil), a.Workers[j].Usage...)
+			for k := range u {
+				u[k].CostUSD, u[k].CostKind = nil, ""
+			}
+			a.Workers[j].Usage = u
+		}
+		a.Other = append([]Usage(nil), a.Other...)
+		for k := range a.Other {
+			a.Other[k].CostUSD, a.Other[k].CostKind = nil, ""
+		}
+	}
+	return out
+}
+
+func fleetCostHeadline(u *UsageView, now time.Time) string {
 	if u == nil || len(u.Fleet) == 0 {
 		return "No token usage is recorded in this snapshot."
 	}
@@ -353,7 +403,11 @@ func fleetCostHeadline(u *UsageView) string {
 				parts = append(parts, "Unknown: "+tokensOnly(row.Usage)+" tokens; estimate "+fleetWindowFigures(row.Usage))
 			}
 		}
-		return strings.Join(parts, ". ") + "."
+		partsText := strings.Join(parts, ". ")
+		if quota := quotaHeadline(u.Accounts, now); quota != "" {
+			partsText = quota + ". " + partsText
+		}
+		return partsText + "."
 	}
 	var figures []string
 	priced, partial := false, false
@@ -373,6 +427,24 @@ func fleetCostHeadline(u *UsageView) string {
 		figures[0] = "at least " + figures[0]
 	}
 	return "List-price equivalent: " + strings.Join(figures, ", ") + "."
+}
+
+// quotaHeadline puts an imminent account quota before estimated spend.
+func quotaHeadline(accounts []AccountUsage, now time.Time) string {
+	for _, a := range accounts {
+		for i := range a.Limits {
+			l := &a.Limits[i]
+			if (l.Kind != "window" && l.Kind != "cap") || l.ProjectedRunout == nil || !capFresh(l, now) {
+				continue
+			}
+			used, ok := nearCapUsedPercent(l)
+			if !ok {
+				continue
+			}
+			return windowLimitName(*l) + " quota " + percent(nearCapLeftPercent(l, used)) + " left"
+		}
+	}
+	return ""
 }
 
 // longestWindow names the longest window of the fleet, "7d" unless the
@@ -396,7 +468,7 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 	// A seat's total cost for the share: the seat rows of the by-seat
 	// table, keyed the same way.
 	totals := map[string]float64{}
-	for _, a := range u.Accounts {
+	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
 			w, ok := windowOf(wk.Usage, longestWindow(u))
 			if !ok {

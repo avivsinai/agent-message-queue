@@ -26,12 +26,21 @@ func accountNearCap(m Model, now time.Time) []Problem {
 	}
 	var out []Problem
 	for _, a := range m.Usage.Accounts {
-		if a.Unattributed || a.Unlisted || a.RemoteKey != "" || a.Active || len(a.ActiveHomes) > 0 {
-			if !a.Active && len(a.ActiveHomes) == 0 {
-				continue
+		if !a.Active && len(a.ActiveHomes) == 0 && (a.Unattributed || a.Unlisted || a.RemoteKey != "") {
+			continue
+		}
+		limits := a.Limits
+		if !a.Active && len(a.ActiveHomes) == 0 {
+			// Retained identities never promote an old rolling plan window
+			// to an active-account alert. Legacy cap facts are independent.
+			limits = make([]usage.Limit, 0, len(a.Limits))
+			for _, l := range a.Limits {
+				if l.Kind != "window" {
+					limits = append(limits, l)
+				}
 			}
 		}
-		l := nearCapLimit(a.Limits, now)
+		l := nearCapLimit(limits, now)
 		if l == nil {
 			continue
 		}
@@ -65,7 +74,8 @@ func nearCapLimit(ls []usage.Limit, now time.Time) *usage.Limit {
 	freshest := make(map[string]*usage.Limit)
 	for i := range ls {
 		l := &ls[i]
-		if (l.Kind != "cap" && (l.Kind != "window" || l.WindowMinutes < 7*24*60)) || !capFresh(l, now) {
+		if (l.Kind != "cap" && (l.Kind != "window" || l.WindowMinutes < 7*24*60)) ||
+			(l.Kind == "window" && l.ResetsAt == nil) || !capFresh(l, now) {
 			continue
 		}
 		key := l.Name + "\x00" + l.Bucket
@@ -90,6 +100,8 @@ func nearCapLimit(ls []usage.Limit, now time.Time) *usage.Limit {
 	return best
 }
 
+// A rolling weekly plan near-cap warning requires the reset that defines
+// it; a no-reset cap alone may use the ordinary freshness duration below.
 // capFresh keeps a reset-bearing plan window or cap current until its
 // known reset, or a no-reset reading for the plan-limits freshness bound.
 func capFresh(l *usage.Limit, now time.Time) bool {
