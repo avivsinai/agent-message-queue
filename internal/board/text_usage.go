@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -47,36 +48,7 @@ func writeUsage(b *strings.Builder, m Model) {
 	if len(u.Accounts) == 0 {
 		return
 	}
-	if !legacyUsageFace(u) || hasTypedAccount(u) {
-		b.WriteString("limits:\n")
-		provider := ""
-		for _, a := range orderedAccounts(u.Accounts) {
-			name := accountProvider(a)
-			if name != provider {
-				fmt.Fprintf(b, "  %s:\n", clean(name))
-				provider = name
-			}
-			fmt.Fprintf(b, "    %s%s: %s\n", accountLabel(a), accountState(a, now), clean(limitsLine(a.Limits, now, a.Harness)))
-			if figure := accountCostFigure(a); figure != "" {
-				fmt.Fprintf(b, "      %s\n", clean(figure))
-			}
-			if a.Kind == usage.KindUnknown {
-				fmt.Fprintf(b, "      Set usage.accounts[%s] to declare its billing kind.\n", clean(a.Key))
-			}
-			if a.OtherSessions > 0 {
-				other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
-				if a.Kind == usage.KindInternal {
-					other = fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), tokenFigure(a.Other))
-				}
-				if a.Detail != "" {
-					other += " · " + a.Detail
-				}
-				fmt.Fprintf(b, "      %s\n", clean(other))
-			}
-		}
-		writeCost(b, u)
-		return
-	}
+
 	b.WriteString("limits:\n")
 	provider := ""
 	for _, a := range orderedAccounts(u.Accounts) {
@@ -170,7 +142,11 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		models = append(models, name+" "+costFigure(w)+costOrMore(w)+" ("+si(w.CacheRead)+" cached, "+si(w.Out)+" out)")
 	}
 	if len(models) > 0 {
-		fmt.Fprintf(b, "  by model, %s: %s\n", window, clean(topJoin(models)))
+		label := window
+		if len(u.FleetByKind) == 1 {
+			label += " · " + kindPhrase(u.FleetByKind[0].Kind)
+		}
+		fmt.Fprintf(b, "  by model, %s: %s\n", label, clean(topJoin(models)))
 	}
 	type seat struct {
 		key  usage.RosterKey
@@ -246,15 +222,21 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 	}
 	line := fmt.Sprintf("alert turns, %s: %d turns", window, turns)
 	if splitsUsageKinds(u) {
-		figures, partial, withheld := turnFigures(u, false, "")
-		if text := turnFiguresText(figures, partial, withheld); text != "" {
+		figures, withheld := turnFigures(u)
+		if text := turnFiguresText(figures, withheld); text != "" {
 			line += "; " + text
 		}
 		b.WriteString("  " + clean(line) + "\n")
 		return
 	}
-	figures, _, _ := turnFigures(u, false, usage.KindUnknown)
-	cost, priced := figures[usage.KindUnknown], len(figures) > 0
+	var cost float64
+	priced := false
+	for _, st := range u.SeatTurns {
+		if st.DoorbellCost != nil {
+			priced = true
+			cost += *st.DoorbellCost
+		}
+	}
 	line += " " + dollars(cost)
 	if open && priced {
 		line = strings.Replace(line, dollars(cost), "at least "+dollars(cost), 1)
@@ -519,7 +501,11 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 				p += " (" + percent(*l.RemainingPercent) + " left)"
 			}
 			if l.ResetsAt != nil {
-				p += ", resets " + resetTime(*l.ResetsAt, now)
+				if l.ResetsAt.After(now) {
+					p += ", resets " + resetTime(*l.ResetsAt, now)
+				} else {
+					p += ", reported reset was " + resetTime(*l.ResetsAt, now)
+				}
 			}
 			parts = append(parts, p)
 		case l.Kind == "reached" && l.Past:
@@ -653,7 +639,7 @@ func resetTime(t, now time.Time) string {
 	return t.Local().Format("Jan 2 15:04")
 }
 
-func percent(p float64) string { return strconv.FormatFloat(p, 'f', -1, 64) + "%" }
+func percent(p float64) string { return strconv.FormatFloat(math.Round(p), 'f', 0, 64) + "%" }
 
 // amount prints a decimal string with two decimals; the JSON face keeps the
 // source's string verbatim.
@@ -707,35 +693,52 @@ func accountProvider(a AccountUsage) string {
 	case usage.Pi:
 		return "pi"
 	}
+	if a.Harness == "" {
+		if i := strings.IndexAny(a.Key, ":@"); i > 0 {
+			return a.Key[:i]
+		}
+	}
 	return a.Harness
 }
 
-func accountLabel(a AccountUsage) string {
-	label := a.Label
+func accountDisplayName(a AccountUsage) string {
+	if a.Label != "" {
+		return clean(a.Label)
+	}
+	provider := accountProvider(a)
+	key := strings.TrimSuffix(a.Key, "#unattributed")
+	_, home, byHome := strings.Cut(key, "@")
+	if !byHome {
+		_, id, _ := strings.Cut(key, ":")
+		if !strings.ContainsAny(id, "/~") {
+			if id == "" {
+				return clean(provider)
+			}
+			return clean(provider + " #" + id[:min(len(id), 8)])
+		}
+		home = id
+	}
+	if userHome, err := os.UserHomeDir(); err == nil && (home == userHome || strings.HasPrefix(home, userHome+string(filepath.Separator))) {
+		home = "~" + strings.TrimPrefix(home, userHome)
+	} else if !strings.HasPrefix(home, "~") {
+		home = filepath.Base(home)
+	}
+	name := provider + " (" + home + ")"
 	if a.Unattributed || strings.HasSuffix(a.Key, "#unattributed") {
-		label = clean("unattributed " + accountName(a.Key))
-	} else if label == "" {
-		label = accountName(a.Key)
-	} else if home := accountHome(a); home != "" {
-		label += " (" + home + ")"
+		name += " · unattributed"
 	}
-	if a.Plan != "" {
-		label += " · " + a.Plan
-	}
-	if a.Key != "" {
-		label += " [" + a.Key + "]"
-	}
-	return clean(label)
+	return clean(name)
 }
 
-func accountHome(a AccountUsage) string {
-	if len(a.ActiveHomes) > 0 {
-		return filepath.Base(a.ActiveHomes[0])
+func accountLabel(a AccountUsage) string {
+	label := accountDisplayName(a)
+	if a.Plan != "" {
+		label += " · " + clean(a.Plan)
 	}
-	if i := strings.IndexAny(a.Key, ":@"); i >= 0 {
-		return filepath.Base(strings.TrimSuffix(a.Key[i+1:], "#unattributed"))
+	if a.Key != "" {
+		label += " [" + clean(a.Key) + "]"
 	}
-	return ""
+	return label
 }
 
 func accountState(a AccountUsage, now time.Time) string {

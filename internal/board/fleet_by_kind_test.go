@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,9 +84,9 @@ func TestFleetByKindSumsToFleetAcrossWindows(t *testing.T) {
 		}
 		line := `{"type":"assistant","timestamp":"` + now.Add(-time.Hour).Format(time.RFC3339Nano) + `","sessionId":"` + sid + `","cwd":"/work/demo","version":"2.1.300","message":{"id":"msg_ok","model":"claude-opus-5-5","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":` + fmtInt(int64(out)) + `}}` + extra + `}`
 		writeClaudeFile(t, home, sid, line)
-		rep := usage.Read(usage.Config{
-			Homes: map[string][]string{usage.Claude: {home}},
-		}, now, []string{"/work/demo"}, nil)
+		cfg := usage.DefaultConfig(home)
+		cfg.Homes = map[string][]string{usage.Claude: {home}}
+		rep := usage.Read(cfg, now, []string{"/work/demo"}, nil)
 		a := rep.Accounts[0]
 		a.Kind = kind
 		return a
@@ -123,6 +124,49 @@ func TestFleetByKindSumsToFleetAcrossWindows(t *testing.T) {
 	if view.FleetByKind[1].Kind != usage.KindInternal {
 		t.Errorf("kind 1 = %s, want internal", view.FleetByKind[1].Kind)
 	}
+	// Owner acceptance of lf55: the same model on four billing kinds
+	// retains three independent money figures and a tokens-only row.
+	rep.Accounts = append(rep.Accounts, mkHome(t, usage.KindSubscription, 500000, true), mkHome(t, usage.KindUnknown, 150000, false))
+	m := WithUsage(Model{GeneratedAt: now}, rep, nil)
+	p := buildCostPage(m.Usage, now)
+	if len(p.Models) != 4 {
+		t.Errorf("shared model has %d per-kind rows, want four", len(p.Models))
+	}
+	var text strings.Builder
+	if err := WriteViewText(&text, m, "cost"); err != nil {
+		t.Fatal(err)
+	}
+	_, models, _ := strings.Cut(text.String(), "by trailing model (7 d)")
+	for _, want := range []string{"subscription estimate · not billed): $10.00", "metered): $0.01", "unknown kind): $3.00", "internal tokens): last 7 d: 250 fresh"} {
+		if !strings.Contains(models, want) {
+			t.Errorf("trailing model table lacks %q: %s", want, models)
+		}
+	}
+	for _, row := range p.Models {
+		switch {
+		case strings.Contains(row.Harness, "internal tokens"):
+			if strings.Contains(row.Cost, "$") || row.Share != "" || row.Output != "250" {
+				t.Errorf("internal model row: %+v", row)
+			}
+		case !strings.Contains(row.Cost, "$") || row.Share != "all":
+			t.Errorf("priced model row: %+v", row)
+		}
+	}
+	// lf55: merely reading the same typed accounts again must not publish
+	// a generation. Exercise every window the production projector emits.
+	digest := func(rep usage.Report) string {
+		return DigestFacts(Acquisition{Usage: WithUsage(Model{}, rep, nil).Usage})
+	}
+	before := digest(rep)
+	rep.Now = rep.Now.Add(time.Minute)
+	if digest(rep) != before {
+		t.Error("a clock-only read changed the account-kind digest")
+	}
+	rep.Accounts = []usage.Account{metered}
+	if digest(rep) == before {
+		t.Error("removing internal spend did not change the digest")
+	}
+
 }
 
 func fmtInt(n int64) string {

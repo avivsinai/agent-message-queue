@@ -75,8 +75,8 @@ func TestBoardAttributesUsageThroughSessionConversations(t *testing.T) {
 	// Slice lf55 groups by provider; each exact subject still binds the
 	// harness-reported reading to its own home and limit, never another login.
 	for _, s := range []string{
-		"openai:\n    Codex ../usage/testdata/codex [codex:../usage/testdata/codex] · inactive · read 30 min ago: 118.0 credits as of 30 min ago",
-		"anthropic:\n    Claude ../usage/testdata/claude [claude:../usage/testdata/claude] · inactive · read 1 h ago: 5 h limit reached",
+		"openai:\n    openai (codex) [codex:../usage/testdata/codex] · inactive · read 30 min ago: 118.0 credits as of 30 min ago",
+		"anthropic:\n    anthropic (claude) [claude:../usage/testdata/claude] · inactive · read 1 h ago: 5 h limit reached",
 		"unknown model (pi) no price",
 	} {
 		if !strings.Contains(text, s) {

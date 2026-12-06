@@ -52,7 +52,7 @@ func TestKindSeatsNeverShareMixedMoney(t *testing.T) {
 			t.Errorf("text lacks %q:\n%s", want, text.String())
 		}
 	}
-	if len(p.Models) != 2 || p.Models[0].Share != "" || p.Models[1].Share != "" || p.Models[0].Cost != "no kind-safe total" || p.Models[0].Fresh != "30" {
+	if len(p.Models) != 2 || p.Models[0].Share != "" || p.Models[1].Share != "" || p.Models[0].Cost != "cost by kind unavailable" || p.Models[0].Fresh != "30" {
 		t.Errorf("model facts crossed kinds: %+v", p.Models)
 	}
 	if !strings.Contains(text.String(), "by trailing model") || !strings.Contains(text.String(), "subscription estimate") {
@@ -79,7 +79,7 @@ func kindFromSeat(meta string) usage.AccountKind {
 func TestQuotaHeadlineAndInactiveAllowance(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	capAccount := AccountUsage{Key: "openai:cap", Kind: usage.KindSubscription, Provider: "openai", Active: true, Limits: []usage.Limit{{Kind: "cap", Used: "95", Cap: "100", AsOf: now}, {Kind: "credits", Balance: "80", AsOf: now}}}
-	if got := quotaHeadline([]AccountUsage{capAccount}, now); !strings.Contains(got, "allowance 5% left") || !strings.Contains(got, "80.0 credits") || strings.Contains(got, "run out") {
+	if got := quotaHeadline([]AccountUsage{capAccount}, now); !strings.Contains(got, "openai #cap · spend cap · 5% left") || !strings.Contains(got, "openai #cap · 80 credits") || strings.Contains(got, "not reported") || strings.Contains(got, "run out") {
 		t.Fatalf("allowance headline = %q", got)
 	}
 	pct20, pct4 := 20.0, 96.0
@@ -93,20 +93,25 @@ func TestQuotaHeadlineAndInactiveAllowance(t *testing.T) {
 	inactive := AccountUsage{Key: "openai:old", Kind: usage.KindSubscription, Active: false, Limits: []usage.Limit{at(81.0)}}
 	active := AccountUsage{Key: "openai:current", Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{at(pct4)}}
 	v := &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, Accounts: []AccountUsage{inactive, active}}
-	if got := fleetCostHeadline(v, now); !strings.HasPrefix(got, "weekly quota 4% left.") {
+	if got := fleetCostHeadline(v, now); !strings.HasPrefix(got, "openai #current · weekly quota · 4% left, resets ") {
 		t.Errorf("wrong account won quota headline: %q", got)
 	}
 	healthy := []usage.Limit{at(pct20)}
 	healthy[0].ProjectedRunout = nil
 	active.Limits = healthy
 	v.Accounts = []AccountUsage{active}
-	if got := fleetCostHeadline(v, now); !strings.HasPrefix(got, "weekly quota 80% left.") {
+	if got := fleetCostHeadline(v, now); !strings.HasPrefix(got, "openai #current · weekly quota · 80% left, resets ") {
 		t.Errorf("healthy quota without runout was hidden: %q", got)
 	}
 	capAccount.Active = false
 	problems := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now)
 	if len(problems) != 0 {
 		t.Errorf("inactive cap must not alert = %+v", problems)
+	}
+	// lf55: the previous login can lack a known billing kind.
+	capAccount.Kind, capAccount.RemoteKey = usage.KindUnknown, "old-login"
+	if got := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now); len(got) != 0 {
+		t.Errorf("retained inactive login raised a cap alert: %+v", got)
 	}
 	capAccount.Limits[0].Used = "50"
 	if got := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now); len(got) != 0 {
@@ -163,5 +168,42 @@ func TestTypedPublicationRetainsTrailingModels(t *testing.T) {
 	page := buildCostPage(m.Usage, now)
 	if len(page.Models) != 1 || page.Models[0].Output != "1.0K" {
 		t.Fatalf("rendered trailing model = %+v", page.Models)
+	}
+}
+
+// lf55 owner acceptance: show comparable allowances tightest first, key each
+// account once, and keep a past harness reset only in the account detail.
+func TestCostViewOrdersCurrentAllowancesAndOmitsEmptySeats(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	past, future := now.Add(-time.Minute), now.Add(time.Hour)
+	sample := func(key, used string, reset *time.Time) AccountUsage {
+		return AccountUsage{Key: key, Provider: "openai", Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{{
+			Kind: "cap", Source: appServer, Used: used, Cap: "100", AsOf: now, ResetsAt: reset,
+		}}}
+	}
+	expired := sample("openai:old12345", "99", &past)
+	loose := sample("openai:wide1234", "41.3333", &future)
+	tight := sample("openai:tight123", "92.3333", &future)
+	anon := AccountUsage{Key: "pi@/example/home#unattributed", Provider: "pi", Unattributed: true}
+	v := &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, FleetByKind: []FleetKind{{Kind: usage.KindSubscription}}, Accounts: []AccountUsage{expired, loose, tight, anon}}
+	var b strings.Builder
+	if err := WriteViewText(&b, Model{Usage: v, GeneratedAt: now}, "cost"); err != nil {
+		t.Fatal(err)
+	}
+	text := b.String()
+	var lead string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "quota:") {
+			lead = line
+			break
+		}
+	}
+	wantTight := "openai #tight123 · spend cap · 8% left, resets " + resetTime(future, now)
+	wantLoose := "openai #wide1234 · spend cap · 59% left, resets " + resetTime(future, now)
+	if !strings.HasPrefix(lead, "quota: "+wantTight+" · "+wantLoose) || strings.Contains(lead, "old12345") {
+		t.Errorf("quota = %q", lead)
+	}
+	if strings.Contains(text, "by seat (") || !strings.Contains(text, "reported reset was "+resetTime(past, now)) || !strings.Contains(text, "pi (home) · unattributed ["+anon.Key+"]") || strings.Count(text, anon.Key) != 1 {
+		t.Errorf("cost detail = %s", text)
 	}
 }

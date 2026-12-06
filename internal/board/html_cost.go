@@ -130,33 +130,26 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	}
 
 	var models []Usage
-	modelUsage := trailingModels(u)
-	for _, mu := range modelUsage {
+	var modelKinds []usage.AccountKind
+	for _, mu := range trailingModels(u) {
 		w, ok := windowOf(mu.Usage, longest.Window)
 		if !ok {
 			continue
 		}
 		row := pageCostRow{Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out)}
-		if splitsUsageKinds(u) {
-			row.Harness += " · " + kindPhrase(modelKind(mu, accounts))
-		}
-		if splitsUsageKinds(u) && len(u.FleetByKind) > 1 {
-			row.Cost = "no kind-safe total"
-		} else if modelIsInternal(mu, accounts) && splitsUsageKinds(u) {
-			row.Cost = tokenFigure(mu.Usage)
+		if mu.kind != "" || splitsUsageKinds(u) {
+			row.Harness += " · " + kindPhrase(mu.kind)
+			row.Cost = clean(mu.figure(w))
 		} else {
 			row.Cost = clean(costFigure(w))
 			row.OrMore = w.Partial && w.CostUSD != nil
 		}
 		models = append(models, w)
+		modelKinds = append(modelKinds, mu.kind)
 		p.Models = append(p.Models, row)
 	}
-	if splitsUsageKinds(u) && len(u.FleetByKind) > 1 {
-		// With a mixed-kind publication no per-kind trailing total exists;
-		// withhold all model money rather than a made-up global share.
-		for i := range p.Models {
-			p.Models[i].Cost = "no kind-safe total"
-		}
+	if splitsUsageKinds(u) {
+		setKindShares(p.Models, models, modelKinds)
 	} else {
 		setShares(p.Models, models)
 	}
@@ -268,10 +261,6 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		seatUsage = append(seatUsage, w)
 		rowKinds = append(rowKinds, a.Kind)
 	}
-	seatModels := make([]ModelUsage, len(seatUsage))
-	for i := range seatUsage {
-		seatModels[i].Usage = []Usage{seatUsage[i]}
-	}
 	if splitsUsageKinds(u) {
 		setKindShares(p.Seats, seatUsage, rowKinds)
 	} else {
@@ -283,7 +272,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	provider := ""
 	for _, a := range orderedAccounts(u.Accounts) {
 		name := accountProvider(a)
-		pl := pageCostLimit{Group: name != provider, Account: clean(accountProvider(a) + " " + accountLabel(a) + accountState(a, now)), Detail: clean("key: " + a.Key)}
+		pl := pageCostLimit{Group: name != provider, Account: clean(accountDisplayName(a) + accountState(a, now)), Detail: clean("key: " + a.Key)}
 		provider = name
 		if len(a.Limits) == 0 {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
@@ -563,10 +552,15 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			turns += st.DoorbellTurns
 			owner += st.OwnerTurns
 		}
-		figures, partial, withheld := turnFigures(u, false, "")
+		figures, withheld := turnFigures(u)
 		if turns > 0 {
-			tot := &pageTurnTotal{Turns: strconv.Itoa(turns), Owner: strconv.Itoa(owner), OrMore: partial || withheld,
-				Cost: turnFiguresText(figures, partial, withheld)}
+			tot := &pageTurnTotal{Turns: strconv.Itoa(turns), Owner: strconv.Itoa(owner),
+				Cost: turnFiguresText(figures, withheld)}
+			if !splitsUsageKinds(u) {
+				for _, amount := range figures {
+					tot.OrMore = tot.OrMore || amount.partial
+				}
+			}
 			if tot.Cost == "" {
 				tot.Cost = "none"
 			}

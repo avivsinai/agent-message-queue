@@ -306,7 +306,7 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 	for _, want := range []string{
 		"cost (list-price equivalent, prices as of 2026-11-26):\n",
 		"  fleet: 5 h $58.00 · 7 d $58.00 · 94.0M tokens of an unpriced model not counted\n",
-		"  by model, 7 d: model-priced-1 $58.00 (10.0M cached, 500.0K out) · model-unpriced-1 no price (90.0M cached, 1.0M out)\n",
+		"  by model, 7 d · unknown kind: model-priced-1 $58.00 (10.0M cached, 500.0K out) · model-unpriced-1 no price (90.0M cached, 1.0M out)\n",
 		"  by seat, 7 d: w $58.00 + 94.0M tokens unpriced\n",
 	} {
 		if !strings.Contains(b.String(), want) {

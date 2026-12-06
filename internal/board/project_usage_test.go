@@ -48,9 +48,7 @@ func TestWithUsageStampsAStableWindowRange(t *testing.T) {
 }
 
 // Regression (agent-message-queue-szmf): a quiet pass yields the same
-// facts digest. WindowFrom is zeroed in the digest here; the added
-// WindowTo is omitted entirely (omitzero), so the v5 algorithm does not
-// change and FactsDigestVersion stays at v5.
+// facts digest. Neither trailing bound represents a new observation.
 func TestFactsDigestZeroesWindowTo(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	rows := []Usage{

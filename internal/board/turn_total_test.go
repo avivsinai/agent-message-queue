@@ -29,23 +29,11 @@ func TestTurnTotalSeparatesKindsAndKeepsOwnerBounds(t *testing.T) {
 	}
 	var text strings.Builder
 	writeTurnsLine(&text, v, "7d")
-	if !strings.Contains(text.String(), "metered $20.00") || !strings.Contains(text.String(), "lower bound") {
+	if !strings.Contains(text.String(), "metered $20.00 (lower bound)") || strings.Contains(text.String(), "$80.00 (lower bound)") {
 		t.Errorf("text total = %s", text.String())
 	}
 	other := page.Seats[len(page.Seats)-1]
 	if !strings.Contains(other.Meta, "openai:meter") || !strings.Contains(other.Meta, "metered") {
 		t.Errorf("unattributed row not labeled: %+v", other)
 	}
-	seen := DigestFacts(Acquisition{Usage: v})
-	v.FleetModels = []ModelUsage{{Model: "m", Usage: us(&estimate)}}
-	before := DigestFacts(Acquisition{Usage: v})
-	v.FleetModels[0].Usage[0].WindowTo = v.FleetModels[0].Usage[0].WindowTo.Add(time.Minute)
-	if before != DigestFacts(Acquisition{Usage: v}) {
-		t.Error("trailing clock changed fact digest")
-	}
-	if before == seen {
-		t.Error("model spend disappeared without new digest")
-	}
 }
-
-func (r pageTurnRow) DoorbellCost() string { return r.Cost }

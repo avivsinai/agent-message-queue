@@ -26,20 +26,12 @@ func accountNearCap(m Model, now time.Time) []Problem {
 	}
 	var out []Problem
 	for _, a := range m.Usage.Accounts {
-		if !activeAccount(a) && (a.Kind != "" && a.Kind != usage.KindUnknown || a.Unattributed || a.Unlisted || a.Kind == "" && a.RemoteKey != "") {
+		active := activeAccount(a)
+		legacy := a.Kind == "" && a.RemoteKey == "" && !a.Unattributed && !a.Unlisted
+		if !active && !legacy {
 			continue
 		}
-		limits := a.Limits
-		if !activeAccount(a) {
-			// Legacy cap facts are independent.
-			limits = make([]usage.Limit, 0, len(a.Limits))
-			for _, l := range a.Limits {
-				if l.Kind != "window" {
-					limits = append(limits, l)
-				}
-			}
-		}
-		l := nearCapLimit(limits, now)
+		l := nearCapLimit(a.Limits, now, active)
 		if l == nil {
 			continue
 		}
@@ -69,12 +61,12 @@ func accountNearCap(m Model, now time.Time) []Problem {
 
 // nearCapLimit picks the account's problem cap, or nil. The freshest fresh
 // fact for each cap decides whether that cap passes the threshold.
-func nearCapLimit(ls []usage.Limit, now time.Time) *usage.Limit {
+func nearCapLimit(ls []usage.Limit, now time.Time, active bool) *usage.Limit {
 	freshest := make(map[string]*usage.Limit)
 	for i := range ls {
 		l := &ls[i]
 		if (l.Kind != "cap" && (l.Kind != "window" || l.WindowMinutes < 7*24*60)) ||
-			(l.Kind == "window" && l.ResetsAt == nil) || !capFresh(l, now) {
+			(l.Kind == "window" && (!active || l.ResetsAt == nil)) || !capFresh(l, now) {
 			continue
 		}
 		key := l.Name + "\x00" + l.Bucket

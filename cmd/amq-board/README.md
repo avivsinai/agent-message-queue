@@ -260,11 +260,15 @@ and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. On a seat with two account kinds, money, shares and medians stay
-within a kind or are withheld when attribution is not established. Model
-rows retain trailing fleet totals; mixed-kind totals cannot be assigned
-to a type and are withheld. Inactive cap facts remain on account detail
-without floor alerts. Quota headlines use the active subscription's
-tightest window, or its observed allowance, independently of runout.
+within a kind or are withheld when attribution is not established. Each model has a trailing row per billing kind. Shared models keep
+subscription estimates, metered amounts, internal tokens and unknown-kind
+estimates separate. Inactive cap facts remain on account detail
+without floor alerts. The quota headline names each active subscription and
+its current windows, or its spend caps and credit balances when it has no
+current window. The smallest reported remaining percentage comes first.
+Percentages are rounded to whole numbers. A balance without a reported
+limit or reset appears on its own. A past reset stays in
+account detail as a historical reading.
 Tokens of a model with no price are never priced at zero; the
 figure that leaves them out says so (`unpriced_tokens` in JSON). A
 plan window half used and used faster than its clock reads, for

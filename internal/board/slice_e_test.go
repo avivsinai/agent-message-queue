@@ -46,7 +46,7 @@ func TestClaudeStatuslineFaceShowsRemaining(t *testing.T) {
 	}}}}}
 	var text strings.Builder
 	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
-	want := "5 h 87.5% left, resets 11:00, read 2 min ago"
+	want := "5 h 88% left, resets 11:00, read 2 min ago"
 	if !strings.Contains(text.String(), want) {
 		t.Fatalf("text = %q; want %q", text.String(), want)
 	}

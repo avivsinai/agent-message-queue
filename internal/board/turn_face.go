@@ -6,45 +6,43 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
-type turnKindFigures map[usage.AccountKind]float64
-
-// turnFigures totals only turns whose account kind is known and billable.
-// Mixed seat turns retain counts but cannot claim either kind's money.
-func turnFigures(u *UsageView, owner bool, fallback usage.AccountKind) (figures turnKindFigures, partial bool, withheld bool) {
-	figures = turnKindFigures{}
-	for _, st := range u.SeatTurns {
-		cost, unpriced := st.DoorbellCost, st.DoorbellUnpriced
-		n := st.DoorbellTurns
-		if owner {
-			cost, unpriced, n = st.OwnerCost, st.OwnerUnpriced, st.OwnerTurns
-		}
-		if n == 0 && cost == nil {
-			continue
-		}
-		kind, ok := turnMoney(u, st)
-		if !ok {
-			withheld = withheld || cost != nil || unpriced > 0
-			if fallback != "" {
-				kind, ok = fallback, true
-			}
-		}
-		if ok && cost != nil {
-			figures[kind] += *cost
-		}
-		partial = partial || st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || unpriced > 0
-	}
-	return figures, partial, withheld
+type turnAmount struct {
+	dollars         float64
+	priced, partial bool
 }
 
-func turnFiguresText(figures turnKindFigures, partial, withheld bool) string {
-	var lines []string
-	for _, kind := range []usage.AccountKind{usage.KindSubscription, usage.KindMetered, usage.KindUnknown} {
-		cost, ok := figures[kind]
+func turnFigures(u *UsageView) (map[usage.AccountKind]turnAmount, bool) {
+	figures := make(map[usage.AccountKind]turnAmount)
+	withheld := false
+	for _, st := range u.SeatTurns {
+		kind, ok := turnMoney(u, st)
 		if !ok {
+			withheld = withheld || st.DoorbellCost != nil || st.DoorbellUnpriced > 0
 			continue
 		}
-		line := kindPhrase(kind) + " " + dollars(cost)
-		if partial {
+		if kind == "" {
+			kind = usage.KindUnknown
+		}
+		amount := figures[kind]
+		if st.DoorbellCost != nil {
+			amount.dollars += *st.DoorbellCost
+			amount.priced = true
+		}
+		amount.partial = amount.partial || st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.DoorbellTurns > 0 && st.DoorbellCost == nil
+		figures[kind] = amount
+	}
+	return figures, withheld
+}
+
+func turnFiguresText(figures map[usage.AccountKind]turnAmount, withheld bool) string {
+	var lines []string
+	for _, kind := range []usage.AccountKind{usage.KindSubscription, usage.KindMetered, usage.KindUnknown} {
+		amount, ok := figures[kind]
+		if !ok || !amount.priced {
+			continue
+		}
+		line := kindPhrase(kind) + " " + dollars(amount.dollars)
+		if amount.partial {
 			line += " (lower bound)"
 		}
 		lines = append(lines, line)

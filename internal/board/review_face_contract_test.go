@@ -47,7 +47,7 @@ func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
 	us := []Usage{{Window: usage.Window7d, Out: 92, Unpriced: 92}}
 	view := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: us}}, Accounts: []AccountUsage{a}}
 	page := buildCostPage(view, now)
-	if !strings.HasPrefix(page.Headline, "168 h window quota 5% left.") {
+	if !strings.HasPrefix(page.Headline, "openai #team · 168 h window quota · 5% left, resets ") {
 		t.Fatalf("headline does not lead with quota: %q", page.Headline)
 	}
 	var b strings.Builder
