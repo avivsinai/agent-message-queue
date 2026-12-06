@@ -1,7 +1,6 @@
 package selfupgrade
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,26 +99,29 @@ type selfUpgradeSettings struct {
 }
 
 func readSelfUpgradeSetting(path string) (bool, string, error) {
-	info, err := os.Lstat(path)
+	file, err := openControllerStateFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, "", nil
 	}
 	if err != nil {
 		return false, "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
-		info.Size() < 0 || info.Size() > killSwitchLimit {
+	if file == nil {
+		return false, "", fmt.Errorf("%s is unavailable", path)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return false, "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() < 0 || info.Size() > killSwitchLimit {
 		return false, "", fmt.Errorf("%s is not a private regular file no larger than 64 KiB", path)
 	}
 	if err := ownedfile.ValidatePathOwnership("self-upgrade setting", path, info); err != nil {
 		return false, "", err
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false, "", err
-	}
 	var settings selfUpgradeSettings
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := json.NewDecoder(io.LimitReader(file, killSwitchLimit+1))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
 		return false, "", fmt.Errorf("decode self-upgrade setting: %w", err)

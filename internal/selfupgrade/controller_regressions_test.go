@@ -106,9 +106,9 @@ func TestControllerCheckCreatesNothingAndMemoizesRead(t *testing.T) {
 	calls := 0
 	oldCapture := controllerCaptureCandidate
 	t.Cleanup(func() { controllerCaptureCandidate = oldCapture })
-	controllerCaptureCandidate = func(path string) (ImageEvidence, error) {
+	controllerCaptureCandidate = func(path string) (controllerCandidateCapture, error) {
 		calls++
-		return CaptureImageEvidence(path, "1.1.0")
+		return captureControllerFixture(t, path, "1.1.0")
 	}
 	if got := f.controller.Check(now); got.State != StateReady {
 		t.Fatalf("first Check = %#v, want ready", got)
@@ -128,10 +128,10 @@ func TestControllerCheckCreatesNothingAndMemoizesRead(t *testing.T) {
 	if err := f.controller.Arm(f.candidate("1.1.0"), now); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.controller.Check(now.Add(2 * time.Second)); got.State != StateHeld || calls != 2 {
-		t.Fatalf("held after Arm = %#v, capture calls=%d, want two captures, initial then post-Arm", got, calls)
+	if got := f.controller.Check(now.Add(2 * time.Second)); got.State != StateHeld || calls != 3 {
+		t.Fatalf("held after Arm = %#v, capture calls=%d, want initial, Arm proof, then held capture", got, calls)
 	}
-	if got := f.controller.Check(now.Add(3 * time.Second)); got.State != StateHeld || calls != 2 {
+	if got := f.controller.Check(now.Add(3 * time.Second)); got.State != StateHeld || calls != 3 {
 		t.Fatalf("steady-state Check = %#v, capture calls=%d, want two", got, calls)
 	}
 }
@@ -169,6 +169,64 @@ func TestControllerReplaceRequiresSingleArmedHandOff(t *testing.T) {
 	}
 	if err := f.controller.Replace(now, []string{"amq-remote"}, nil); !errors.Is(err, ErrNoArmedAttempt) {
 		t.Fatalf("stray refresh Replace = %v, want ErrNoArmedAttempt", err)
+	}
+}
+
+func TestControllerReplaceDisarmsWithoutRefusingPreExec(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	f := newControllerFixture(t, "1.0.0", "1.1.0")
+	candidate := f.candidate("1.1.0")
+	if err := f.controller.Arm(candidate, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, ".amq", "self-upgrade.json"), []byte(`{"schema":1,"settings":{"self_upgrade":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.Replace(now, []string{"amq-remote"}, nil); err == nil {
+		t.Fatal("expected disabled Replace to return")
+	}
+	state := f.readState()
+	if state.Armed != nil || len(state.RefusedCandidates) != 0 {
+		t.Fatalf("pre-exec refusal or armed residue: %+v", state)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, ".amq", "self-upgrade.json"), []byte(`{"schema":1,"settings":{"self_upgrade":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.Arm(candidate, now); err == nil {
+		t.Fatal("retained attempt must still block a second arm")
+	}
+	if err := f.controller.Replace(now, []string{"amq-remote"}, nil); !errors.Is(err, ErrNoArmedAttempt) {
+		t.Fatalf("consumed handoff = %v", err)
+	}
+}
+
+func TestControllerReplaceConsumesBeforeExec(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	f := newControllerFixture(t, "1.0.0", "1.1.0")
+	oldExec := controllerExecImage
+	t.Cleanup(func() { controllerExecImage = oldExec })
+	if err := f.controller.Arm(f.candidate("1.1.0"), now); err != nil {
+		t.Fatal(err)
+	}
+	controllerExecImage = func(ImageEvidence, []string, []string) error { return nil }
+	if err := f.controller.Replace(now, []string{"amq-remote"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if state := f.readState(); state.Armed != nil || len(state.RefusedCandidates) != 0 {
+		t.Fatalf("consumed handoff = %+v", state)
+	}
+	if err := f.controller.Replace(now, []string{"amq-remote"}, nil); !errors.Is(err, ErrNoArmedAttempt) {
+		t.Fatalf("second Replace = %v", err)
+	}
+	state := f.readState()
+	armed := RefusedCandidateFromEvidence(f.candidate("1.1.0"))
+	state.Armed = &armed
+	if err := writeControllerState(f.controller.statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	f.controller.incumbent = f.candidate("1.1.0")
+	if err := f.controller.Replace(now, []string{"amq-remote"}, nil); !errors.Is(err, ErrNoArmedAttempt) {
+		t.Fatalf("same incumbent = %v", err)
 	}
 }
 

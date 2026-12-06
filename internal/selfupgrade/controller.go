@@ -86,7 +86,7 @@ type Controller struct {
 var (
 	controllerExecutable       = os.Executable
 	controllerCaptureImage     = CaptureImageEvidence
-	controllerCaptureCandidate = CaptureImageEvidenceWithEmbeddedVersion
+	controllerCaptureCandidate = captureControllerCandidate
 	controllerExecImage        = ExecImage
 	controllerInvocation       = invocationLocator(os.Args)
 )
@@ -119,6 +119,7 @@ func NewController(config Config) *Controller {
 	var err error
 	if c.locator, err = canonicalControllerPath(c.locator); err != nil {
 		c.reason = "resolve installed locator: " + err.Error()
+		c.logger.Print(c.reason)
 		return c
 	}
 	stateDir, err := canonicalControllerPath(config.StateDir)
@@ -188,6 +189,37 @@ func (c *Controller) captureRunning(binary, version string) (ImageEvidence, stri
 		}
 	}
 	return evidence, ""
+}
+
+type controllerCandidateCapture struct {
+	evidence ImageEvidence
+	info     os.FileInfo
+}
+
+func captureControllerCandidate(path string) (controllerCandidateCapture, error) {
+	file, before, err := openImageEvidenceFile(path)
+	if err != nil {
+		return controllerCandidateCapture{}, err
+	}
+	defer func() { _ = file.Close() }()
+	version, err := ReadEmbeddedVersionFromOpenFile(file)
+	if err != nil {
+		return controllerCandidateCapture{}, err
+	}
+	evidence, err := CaptureImageEvidenceFromOpenFile(file, path, version, ImageMethodPathnameObserved)
+	if err != nil {
+		return controllerCandidateCapture{}, err
+	}
+	after, err := file.Stat()
+	if err != nil || !sameControllerObservationInfo(before, after) {
+		return controllerCandidateCapture{}, ErrImageChangedWhileHashing
+	}
+	return controllerCandidateCapture{evidence: evidence, info: before}, nil
+}
+
+func resolveControllerLocator(path string) (string, error) {
+	resolved, _, err := controllerLocatorPath(path)
+	return resolved, err
 }
 
 // DefaultLocator finds the candidate locator without PATH search or child exec.
@@ -270,15 +302,23 @@ func (c *Controller) check(now time.Time) Decision {
 	}
 	resolved, info, err := controllerLocatorPath(c.locator)
 	if err != nil {
+		c.last = nil
 		return Decision{State: StateUnavailable, Reason: "resolve installed locator: " + err.Error()}
 	}
 	var candidate ImageEvidence
 	if c.last != nil && c.last.path == resolved && sameControllerObservationInfo(c.last.info, info) {
 		candidate = c.last.candidate
 	} else {
-		candidate, err = controllerCaptureCandidate(resolved)
+		capture, captureErr := controllerCaptureCandidate(resolved)
+		err = captureErr
 		if err != nil {
+			c.last = nil
 			return Decision{State: StateUnavailable, Reason: "capture installed candidate: " + err.Error()}
+		}
+		candidate, info = capture.evidence, capture.info
+		if info != nil && candidate.Method == ImageMethodPathnameObserved && !controllerObservationMatchesEvidence(info, candidate) {
+			c.last = nil
+			return Decision{State: StateUnavailable, Reason: "installed candidate changed while capturing evidence"}
 		}
 		c.last = &controllerObservation{path: resolved, info: info, candidate: candidate}
 	}
@@ -297,15 +337,23 @@ func (c *Controller) check(now time.Time) Decision {
 }
 
 func sameControllerObservationInfo(first, second os.FileInfo) bool {
-	return first != nil && second != nil && os.SameFile(first, second) && first.Size() == second.Size() && first.ModTime().Equal(second.ModTime())
+	left, leftOK := captureImageFileIdentity(first)
+	right, rightOK := captureImageFileIdentity(second)
+	return leftOK && rightOK && left == right && first.Size() == second.Size()
+}
+
+func controllerObservationMatchesEvidence(info os.FileInfo, evidence ImageEvidence) bool {
+	identity, ok := captureImageFileIdentity(info)
+	return ok && info.Size() == evidence.Size && identity.Device == evidence.Device && identity.Inode == evidence.Inode && identity.CTimeSec*1_000_000_000+identity.CTimeNsec == evidence.CTimeNS
 }
 
 func (c *Controller) readCandidate() (ImageEvidence, error) {
-	resolved, _, err := controllerLocatorPath(c.locator)
+	resolved, err := resolveControllerLocator(c.locator)
 	if err != nil {
 		return ImageEvidence{}, err
 	}
-	return controllerCaptureCandidate(resolved)
+	capture, err := controllerCaptureCandidate(resolved)
+	return capture.evidence, err
 }
 
 func sameControllerContent(first, second ImageEvidence) bool {
@@ -374,6 +422,20 @@ func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	current, err := c.readCandidate()
+	if err != nil {
+		c.last = nil
+		return err
+	}
+	if RefusedCandidateFromEvidence(current) != RefusedCandidateFromEvidence(candidate) {
+		// A ready Decision is only a hint: Arm proves candidate identity in
+		// full before writing. A fresh candidate may replace an outdated hint.
+		currentDigest := RefusedCandidateFromEvidence(current)
+		if c.decision.State != StateReady || RefusedCandidateFromEvidence(c.decision.Candidate) != currentDigest {
+			c.last = nil
+			return errors.New("installed candidate differs from the decision and armed candidate")
+		}
+	}
 	if reason, held, err := controllerHeld(state, candidate, now); err != nil || held {
 		if err != nil {
 			return err
@@ -410,20 +472,10 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 		return err
 	}
 	defer func() {
-		// The caller has made no successful image transition when this
-		// callback applies: stay on the current image and refuse the same
-		// hand-off next time while retaining its attempt for 24 hours.
 		if returnErr != nil {
 			state, readErr := readControllerState(c.statePath)
 			if readErr == nil && state.Armed != nil {
-				candidate := *state.Armed
 				state.Armed = nil
-				if !inconclusiveControllerError(returnErr) {
-					state.RefusedCandidates = RememberRefusal(state.RefusedCandidates, ImageEvidence{
-						Platform: candidate.Platform, Device: candidate.Device, Inode: candidate.Inode,
-						Size: candidate.Size, SHA256: candidate.SHA256, EmbeddedVersion: candidate.EmbeddedVersion,
-					})
-				}
 				returnErr = errors.Join(returnErr, writeControllerState(c.statePath, state))
 			}
 			returnErr = errors.Join(returnErr, readErr)
@@ -462,9 +514,32 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 		return fmt.Errorf("installed locator no longer holds an armed image: %w", err)
 	}
 	if RefusedCandidatesContain(state.RefusedCandidates, candidate) {
-		return fmt.Errorf("self-upgrade candidate was already refused")
+		state.Armed = nil
+		return errors.Join(errors.New("self-upgrade candidate was already refused"), writeControllerState(c.statePath, state))
 	}
-	return controllerExecImage(candidate, argv, WithInstalledImage(env, c.locator))
+	if sameControllerContent(c.incumbent, candidate) || !VersionStrictlyNewer(c.incumbent.EmbeddedVersion, candidate.EmbeddedVersion) {
+		state.Armed = nil
+		return errors.Join(ErrNoArmedAttempt, writeControllerState(c.statePath, state))
+	}
+	armed := *state.Armed
+	evidence := ImageEvidence{Platform: armed.Platform, Device: armed.Device, Inode: armed.Inode, Size: armed.Size, SHA256: armed.SHA256, EmbeddedVersion: armed.EmbeddedVersion}
+	state.Armed = nil
+	if err := writeControllerState(c.statePath, state); err != nil {
+		return err
+	}
+	if err := controllerExecImage(candidate, argv, WithInstalledImage(env, c.locator)); err != nil {
+		if !inconclusiveControllerError(err) {
+			current, readErr := readControllerState(c.statePath)
+			var writeErr error
+			if readErr == nil {
+				current.RefusedCandidates = RememberRefusal(current.RefusedCandidates, evidence)
+				writeErr = writeControllerState(c.statePath, current)
+			}
+			return errors.Join(err, readErr, writeErr)
+		}
+		return err
+	}
+	return nil
 }
 
 func inconclusiveControllerError(err error) bool {
@@ -492,13 +567,15 @@ func (c *Controller) Settle(now time.Time) error {
 		return err
 	}
 	changed := false
+	for _, attempt := range state.Attempts {
+		if attempt.Status == AttemptStatusAttempt && attempt.IsFutureUncertain(now) {
+			return errors.New("replacement attempt timestamp is uncertain")
+		}
+	}
 	for index := range state.Attempts {
 		attempt := &state.Attempts[index]
 		if attempt.Status != AttemptStatusAttempt || attempt.Candidate.SHA256 != c.incumbent.SHA256 || attempt.Candidate.EmbeddedVersion != c.incumbent.EmbeddedVersion {
 			continue
-		}
-		if attempt.IsFutureUncertain(now) {
-			return errors.New("replacement attempt timestamp is uncertain")
 		}
 		attempt.Status = AttemptStatusSettled
 		if state.Armed != nil && *state.Armed == attempt.Candidate {
@@ -533,8 +610,7 @@ func (c *Controller) Status() Status {
 	}
 	if off {
 		status.State, status.DisabledReason, status.Reason = StateDisabled, reason, reason
-	}
-	if c.reason != "" {
+	} else if c.reason != "" {
 		status.State, status.Reason = StateUnavailable, c.reason
 	} else if !off && status.State == "" {
 		status.State = StateNone

@@ -70,7 +70,9 @@ func TestControllerLocatorReplacementRetainsAttemptAndHoldsCandidate(t *testing.
 		t.Fatalf("Arm = %v", err)
 	}
 	candidateC := f.makeImage("candidate-c", "1.2.0", "different newer image")
-	controllerCaptureCandidate = func(string) (ImageEvidence, error) { return candidateC, nil }
+	controllerCaptureCandidate = func(string) (controllerCandidateCapture, error) {
+		return controllerCandidateCapture{evidence: candidateC}, nil
+	}
 	controllerExecImage = func(ImageEvidence, []string, []string) error {
 		t.Fatal("exec ran for a different locator candidate")
 		return nil
@@ -82,7 +84,9 @@ func TestControllerLocatorReplacementRetainsAttemptAndHoldsCandidate(t *testing.
 	if len(attempts) != 1 || !attempts[0].Matches(candidateB) || attempts[0].Status != AttemptStatusAttempt {
 		t.Fatalf("attempts = %#v, want retained B arm", attempts)
 	}
-	controllerCaptureCandidate = func(string) (ImageEvidence, error) { return candidateB, nil }
+	controllerCaptureCandidate = func(string) (controllerCandidateCapture, error) {
+		return controllerCandidateCapture{evidence: candidateB}, nil
+	}
 	decision := f.controller.Check(now.Add(2 * time.Second))
 	if decision.State != StateHeld {
 		t.Fatalf("next Check = %#v, want held on B", decision)
@@ -149,8 +153,8 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	running := f.makeImage("running", runningVersion, "running image")
 	controllerExecutable = func() (string, error) { return running.ExecutionPath, nil }
 	controllerCaptureImage = func(path, version string) (ImageEvidence, error) { return running, nil }
-	controllerCaptureCandidate = func(path string) (ImageEvidence, error) {
-		return CaptureImageEvidence(path, candidateVersion)
+	controllerCaptureCandidate = func(path string) (controllerCandidateCapture, error) {
+		return captureControllerFixture(t, path, candidateVersion)
 	}
 	controllerExecImage = func(ImageEvidence, []string, []string) error { return errors.New("unexpected exec") }
 	f.controller = NewController(Config{
@@ -187,4 +191,17 @@ func (f *controllerFixture) readState() controllerState {
 		f.t.Fatal(err)
 	}
 	return state
+}
+
+func captureControllerFixture(t *testing.T, path, version string) (controllerCandidateCapture, error) {
+	t.Helper()
+	evidence, err := CaptureImageEvidence(path, version)
+	if err != nil {
+		return controllerCandidateCapture{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return controllerCandidateCapture{}, err
+	}
+	return controllerCandidateCapture{evidence: evidence, info: info}, nil
 }
