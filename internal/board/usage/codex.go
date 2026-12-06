@@ -175,6 +175,7 @@ type codexAccount struct {
 }
 
 func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[codexFile]) {
+	acct.LimitObservations = []LimitObservation{}
 	since := now.Add(-span)
 	threads := map[string]*Session{}
 	parents := map[string]string{}
@@ -202,6 +203,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			child[read.id] = true
 		}
 		facts.merge(read.account)
+		acct.LimitObservations = append(acct.LimitObservations, read.limitObservations...)
 		if read.id == "" {
 			continue
 		}
@@ -264,6 +266,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	if facts.balance != "" {
 		acct.Limits = append(acct.Limits, Limit{Kind: "credits", Name: "credits", Balance: facts.balance, AsOf: facts.balanceAt, Source: "rollout"})
 	}
+	acct.LimitObservations = newestLimitObservations(acct.LimitObservations)
 	var reason string
 	switch {
 	case facts.unknown != "":
@@ -314,6 +317,7 @@ type codexFile struct {
 	fromStart                    bool
 	prompts                      []prompt
 	account                      codexAccount
+	limitObservations            []LimitObservation
 	last                         codexUsage
 	hasTotal                     bool
 	model                        string
@@ -409,6 +413,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 				return true
 			}
 			noteRateLimits(tc, &read.account)
+			read.noteLimitObservation(tc)
 			if tc.Payload.Info == nil || tc.Payload.Info.Total == nil {
 				return true
 			}
@@ -423,7 +428,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 		if baselineMissing {
 			off = max(0, off-backStep)
 			scanFrom = off
-			read.samples, read.prompts, read.hasTotal, read.model, read.turn = nil, nil, false, "", ""
+			read.samples, read.prompts, read.limitObservations, read.hasTotal, read.model, read.turn = nil, nil, nil, false, "", ""
 			continue
 		}
 		read.fromStart = off == 0
@@ -659,6 +664,42 @@ func noteRateLimits(tc codexTokenCount, facts *codexAccount) {
 			facts.reached = *rl.ReachedType
 		}
 	}
+}
+
+func (read *codexFile) noteLimitObservation(tc codexTokenCount) {
+	rl := tc.Payload.RateLimits
+	if rl == nil {
+		return
+	}
+	observation := func(limit Limit, cleared bool) {
+		provider := read.provider
+		if provider == "" {
+			provider = Codex
+		}
+		read.limitObservations = append(read.limitObservations,
+			LimitObservation{Provider: provider, RemoteKey: read.remote, Limit: limit, Cleared: cleared})
+	}
+	limit := Limit{Kind: "reached", AsOf: tc.Timestamp, Source: "rollout"}
+	cleared := true
+	if rl.ReachedType != nil && *rl.ReachedType != "" {
+		limit.Name = *rl.ReachedType
+		cleared = false
+	}
+	observation(limit, cleared)
+	if rl.Credits != nil && rl.Credits.Balance != nil {
+		provider := read.provider
+		if provider == "" {
+			provider = Codex
+		}
+		read.limitObservations = append(read.limitObservations,
+			LimitObservation{Provider: provider, RemoteKey: read.remote,
+				Limit: Limit{Kind: "credits", Name: "credits", Balance: *rl.Credits.Balance, AsOf: tc.Timestamp, Source: "rollout"}})
+	}
+	reason := "windows not reported by this plan"
+	if notNull(rl.Primary) || notNull(rl.Secondary) {
+		reason = "plan windows reported; this version does not read them"
+	}
+	observation(Limit{Kind: "unknown", Name: "windows", Source: "rollout", Reason: reason, AsOf: tc.Timestamp}, false)
 }
 
 func notNull(raw json.RawMessage) bool {

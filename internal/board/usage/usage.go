@@ -192,13 +192,14 @@ type Session struct {
 	// ID is the root session id: a Claude sessionId, the root Codex thread,
 	// or a pi session id. A mapping from it to a worker is structural. It is
 	// empty for pi entries a fork copied whose origin file went unread.
-	ID            string
-	Provider      string
-	AccountKey    string
-	RemoteKey     string
-	OrgKey        string
-	FilePath      string
-	IdentityMarks []IdentityMark
+	ID              string
+	Provider        string
+	AccountKey      string
+	RemoteKey       string
+	OrgKey          string
+	FilePath        string
+	IdentityMarks   []IdentityMark
+	CoveragePartial bool `json:"-"`
 	// Unknown is set when a record of this session has a format version
 	// the reader was not checked against: that record is not counted, so
 	// the session's spend is unknown, or at least its counted events.
@@ -246,6 +247,13 @@ type Limit struct {
 
 // Account is one harness home: its limits and the sessions of this project
 // it spent tokens in.
+type LimitObservation struct {
+	Provider  string
+	RemoteKey string
+	Limit     Limit
+	Cleared   bool
+}
+
 type Account struct {
 	Key     string
 	Harness string
@@ -268,6 +276,9 @@ type Account struct {
 	LastIdentityAt  time.Time
 	Limits          []Limit
 	Sessions        []Session
+	// Nil belongs to a legacy in-process report; empty is a newly read home.
+	LimitObservations []LimitObservation `json:"-"`
+	CoveragePartial   bool               `json:"-"`
 	// Files is the number of session files in the read span; Read is how
 	// many were read to the end and counted. Fewer means the totals are "at
 	// least": a file the budget stopped, one that could not be opened or
@@ -297,7 +308,7 @@ type Account struct {
 // Partial reports whether the account's totals miss anything: a file, a
 // line, or part of the file list.
 func (a Account) Partial() bool {
-	return a.Read < a.Files || a.Skipped > 0 || a.Unlisted || a.Unresolved > 0
+	return a.Read < a.Files || a.Skipped > 0 || a.Unlisted || a.Unresolved > 0 || a.CoveragePartial
 }
 
 // Report is one run of every reader.
@@ -477,25 +488,59 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		if len(recorded) == 0 {
 			continue
 		}
-		target := -1
-		var existing []os.FileInfo
-		seenPath := map[string]bool{}
+		first, configuredHomes := -1, 0
+		fallback := -1
+		var candidates []home
+		type source struct {
+			paths    map[string]bool
+			existing []os.FileInfo
+		}
+		sources := map[int]*source{}
 		for i := range homes {
 			if homes[i].harness != harness {
 				continue
 			}
-			if target < 0 {
-				target = i
+			if first < 0 {
+				first = i
 			}
+			candidates = append(candidates, homes[i])
+			configuredHomes++
+			s := &source{paths: map[string]bool{}}
 			for _, f := range homes[i].files {
-				clean := filepath.Clean(f.path)
-				seenPath[clean] = true
-				existing = append(existing, f.info)
+				s.paths[filepath.Clean(f.path)] = true
+				s.existing = append(s.existing, f.info)
 			}
+			sources[i] = s
 		}
-		if target < 0 {
+		if configuredHomes != 1 {
 			homes = append(homes, home{harness: harness, first: func(string) bool { return false }})
-			target = len(homes) - 1
+			fallback = len(homes) - 1
+			sources[fallback] = &source{paths: map[string]bool{}}
+		}
+		target := func(path string) int {
+			if configuredHomes == 1 {
+				return first
+			}
+			containing := -1
+			for i := range candidates {
+				rel, err := filepath.Rel(candidates[i].canonical, CanonicalHome(path))
+				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					if containing >= 0 {
+						return fallback
+					}
+					containing = i
+				}
+			}
+			if containing < 0 {
+				return fallback
+			}
+			h := candidates[containing]
+			for i := range homes {
+				if homes[i].harness == harness && homes[i].canonical == h.canonical {
+					return i
+				}
+			}
+			return fallback
 		}
 		for _, p := range recorded {
 			var f *os.File
@@ -508,20 +553,26 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			}
 			if reason != "" {
 				note := "recorded session_file skipped (" + reason + ")"
-				if !slices.Contains(homes[target].notes, note) {
-					homes[target].notes = append(homes[target].notes, note)
+				diagnosticHome := first
+				if diagnosticHome < 0 {
+					diagnosticHome = fallback
+				}
+				if !slices.Contains(homes[diagnosticHome].notes, note) {
+					homes[diagnosticHome].notes = append(homes[diagnosticHome].notes, note)
 				}
 				continue
 			}
-			if seenPath[p] || sameFileIn(info, existing) || info.ModTime().Before(since) {
+			i := target(p)
+			s := sources[i]
+			if s.paths[p] || sameFileIn(info, s.existing) || info.ModTime().Before(since) {
 				if f != nil {
 					_ = f.Close()
 				}
 				continue
 			}
-			seenPath[p] = true
-			existing = append(existing, info)
-			homes[target].files = append(homes[target].files, file{path: p, mtime: info.ModTime(), info: info, opened: f, recorded: true})
+			s.paths[p] = true
+			s.existing = append(s.existing, info)
+			homes[i].files = append(homes[i].files, file{path: p, mtime: info.ModTime(), info: info, opened: f, recorded: true})
 		}
 	}
 	if reader != nil {
@@ -566,6 +617,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 				evs[j].Counts = counts
 				if unresolved {
 					acct.Unresolved++
+					s.CoveragePartial = true
 				}
 			}
 			for j := range s.turnEvents {
@@ -573,6 +625,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			}
 		}
 		acct.Unlisted = h.unlisted
+		acct.CoveragePartial = h.unlisted || acct.Read != acct.Files || acct.Skipped > 0 || acct.Unresolved > 0
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
