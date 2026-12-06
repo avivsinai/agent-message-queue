@@ -459,9 +459,6 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	if c.reason != "" {
 		return errors.New(c.reason)
 	}
-	if len(argv) == 0 || argv[0] == "" {
-		return errors.New("self-upgrade argv is empty")
-	}
 	release, err := lockControllerState(c.lockPath)
 	if err != nil {
 		return err
@@ -481,11 +478,14 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	if err != nil {
 		return err
 	}
-	if off, reason := c.kill.Off(); off {
-		return fmt.Errorf("self-upgrade is disabled: %s", reason)
-	}
 	if state.Armed == nil {
 		return ErrNoArmedAttempt
+	}
+	if len(argv) == 0 || argv[0] == "" {
+		return errors.New("self-upgrade argv is empty")
+	}
+	if off, reason := c.kill.Off(); off {
+		return fmt.Errorf("self-upgrade is disabled: %s", reason)
 	}
 	for _, attempt := range state.Attempts {
 		if attempt.Status == AttemptStatusAttempt && attempt.IsFutureUncertain(now) {
