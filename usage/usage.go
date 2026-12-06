@@ -14,8 +14,19 @@ import (
 	"time"
 )
 
-// ProviderCodex names the Codex (ChatGPT plan) provider.
-const ProviderCodex = "codex"
+// Provider names.
+const (
+	ProviderCodex  = "codex"
+	ProviderClaude = "claude"
+)
+
+// Normalized account kinds carried by harness identity facts.
+const (
+	KindSubscription = "subscription"
+	KindMetered      = "metered"
+	KindInternal     = "internal"
+	KindUnknown      = "unknown"
+)
 
 // Presence says whether a source reported a field and how.
 type Presence uint8
@@ -78,6 +89,9 @@ type Account struct {
 	Home           string `json:"home"`
 	Remote         string `json:"remote,omitempty"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
+	// Org is the opaque organization hash used to join auth status to
+	// transcript-derived Claude accounts.
+	Org string `json:"org,omitempty"`
 }
 
 // RemoteKey hashes a provider's remote account id with a versioned,
@@ -171,6 +185,9 @@ type Identity struct {
 	// Type is the account type the source reported, for example "chatgpt".
 	Type Field[string] `json:"type"`
 	Plan Field[string] `json:"plan"`
+	// Kind is a normalized account classification. Claude auth status
+	// retains this field instead of its descriptive identity fields.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Failure is one collection failure, as a value. Code is stable; Detail is

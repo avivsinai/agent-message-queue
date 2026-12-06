@@ -357,8 +357,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	var limits <-chan usagefacts.Result
 	if cfg.Usage.Enabled && opt.limits != nil {
 		ch := make(chan usagefacts.Result, 1)
-		homes := cfg.Usage.Config.Homes[boardusage.Codex]
-		go func() { ch <- opt.limits(ctx, homes) }()
+		go func() { ch <- opt.limits(ctx, cfg.Usage.Config) }()
 		limits = ch
 	}
 	input := board.Acquire(ctx, env, sources, cfg.Board, version)
@@ -408,8 +407,8 @@ type usageRead func(boardusage.Config, time.Time, []string, boardusage.Mapping) 
 // worktrees (the directory itself outside Git); the worktree list is read
 // under ctx within worktreeTimeout. Spend goes to the worker an AMQ conversation record ties
 // the harness session to; the rest shows under the account's other
-// sessions. A non-nil limits delivers the Codex plan limit facts, which
-// replace the limits read from rollouts for the homes they cover.
+// sessions. A non-nil limits delivers the harness plan facts, which
+// replace the applicable limits for the homes they cover.
 func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.Settings, limits <-chan usagefacts.Result, read usageRead) board.Model {
 	if !st.Enabled {
 		return m
