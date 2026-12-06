@@ -151,21 +151,25 @@ func (s Store) SaveJournal(j edge.Journal) error {
 	return s.save(journalFile, journalFileV1{Schema: schema, Journal: j})
 }
 
-// LoadFacts reads the fact snapshot. A missing file is an empty Result.
+// LoadFacts reads the fact snapshot and merges hot-reloaded Claude
+// status-line readings. A missing file is an empty Result; an unreadable
+// collector snapshot is an error.
 func (s Store) LoadFacts() (usage.Result, error) {
 	var f factsFileV1
 	ok, err := s.load(factsFile, &f)
-	if err != nil || !ok {
+	if err != nil {
 		return usage.Result{}, err
 	}
-	if f.Schema != schema {
+	if ok && f.Schema != schema {
 		return usage.Result{}, fmt.Errorf("%s: schema %d, want %d", factsFile, f.Schema, schema)
 	}
-	return f.Facts, nil
+	return usage.Merge(f.Facts, s.loadStatuslineFacts(time.Now())), nil
 }
 
-// SaveFacts replaces the fact snapshot atomically and durably.
+// SaveFacts replaces collector facts atomically and durably without
+// discarding the independently produced Claude status-line snapshot.
 func (s Store) SaveFacts(r usage.Result) error {
+	r = usageResultWithoutStatusline(r)
 	return s.save(factsFile, factsFileV1{Schema: schema, Facts: r})
 }
 
