@@ -432,6 +432,9 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 			continue
 		}
 		read.fromStart = off == 0
+		// Checkpointed per-file evidence is bounded independently of the
+		// report count; resumptions merge later observations into it.
+		read.limitObservations = newestLimitObservations(read.limitObservations)
 		read.outcome = readIncomplete
 		if end.done {
 			read.outcome = readDone

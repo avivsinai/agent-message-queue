@@ -8,7 +8,11 @@ func newestLimitObservations(history []LimitObservation) []LimitObservation {
 	at := map[string]int{}
 	for _, observation := range history {
 		limit := observation.Limit
-		key := observation.Provider + "\x00" + observation.RemoteKey + "\x00" + limit.Kind + "\x00" + limit.Name + "\x00" + limit.Bucket
+		capability := limit.Name
+		if limit.Kind == "reached" {
+			capability = ""
+		}
+		key := observation.Provider + "\x00" + observation.RemoteKey + "\x00" + limit.Kind + "\x00" + capability + "\x00" + limit.Bucket
 		i, exists := at[key]
 		if !exists {
 			at[key] = len(out)

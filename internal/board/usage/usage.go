@@ -512,10 +512,13 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			}
 			sources[i] = s
 		}
-		if configuredHomes != 1 {
-			homes = append(homes, home{harness: harness, first: func(string) bool { return false }})
-			fallback = len(homes) - 1
-			sources[fallback] = &source{paths: map[string]bool{}}
+		independent := func() int {
+			if fallback < 0 {
+				homes = append(homes, home{harness: harness, first: func(string) bool { return false }})
+				fallback = len(homes) - 1
+				sources[fallback] = &source{paths: map[string]bool{}}
+			}
+			return fallback
 		}
 		target := func(path string) int {
 			if configuredHomes == 1 {
@@ -526,13 +529,13 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 				rel, err := filepath.Rel(candidates[i].canonical, CanonicalHome(path))
 				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 					if containing >= 0 {
-						return fallback
+						return independent()
 					}
 					containing = i
 				}
 			}
 			if containing < 0 {
-				return fallback
+				return independent()
 			}
 			h := candidates[containing]
 			for i := range homes {
@@ -540,7 +543,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 					return i
 				}
 			}
-			return fallback
+			return independent()
 		}
 		for _, p := range recorded {
 			var f *os.File
@@ -555,21 +558,30 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 				note := "recorded session_file skipped (" + reason + ")"
 				diagnosticHome := first
 				if diagnosticHome < 0 {
-					diagnosticHome = fallback
+					diagnosticHome = independent()
 				}
 				if !slices.Contains(homes[diagnosticHome].notes, note) {
 					homes[diagnosticHome].notes = append(homes[diagnosticHome].notes, note)
 				}
 				continue
 			}
-			i := target(p)
-			s := sources[i]
-			if s.paths[p] || sameFileIn(info, s.existing) || info.ModTime().Before(since) {
+			// Physical deduplication precedes routing: a supplemental
+			// alias of a listed file must not move its counted usage.
+			deduplicated := false
+			for _, s := range sources {
+				if s.paths[p] || sameFileIn(info, s.existing) {
+					deduplicated = true
+					break
+				}
+			}
+			if deduplicated || info.ModTime().Before(since) {
 				if f != nil {
 					_ = f.Close()
 				}
 				continue
 			}
+			i := target(p)
+			s := sources[i]
 			s.paths[p] = true
 			s.existing = append(s.existing, info)
 			homes[i].files = append(homes[i].files, file{path: p, mtime: info.ModTime(), info: info, opened: f, recorded: true})
@@ -625,7 +637,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			}
 		}
 		acct.Unlisted = h.unlisted
-		acct.CoveragePartial = h.unlisted || acct.Read != acct.Files || acct.Skipped > 0 || acct.Unresolved > 0
+		acct.CoveragePartial = h.unlisted || acct.Read != acct.Files || acct.Skipped > 0
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}

@@ -2,6 +2,7 @@ package usage
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -28,7 +29,66 @@ func TestLoginLimitObservationsStayWithTheirOwner(t *testing.T) {
 			writeFile(t, path, header(fixture.id, fixture.login),
 				fmt.Sprintf(`{"timestamp":"2026-10-22T%s:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":0,"total_tokens":100}},"rate_limits":{"credits":{"balance":%q}}}}`, fixture.at, fixture.balance))
 		}
+		clearPath := filepath.Join(home, "sessions", "2026", "10", "22", "rollout-2026-10-22T11-00-00-clear.jsonl")
+		writeFile(t, clearPath, header("clear", "A"),
+			`{"timestamp":"2026-10-22T11:59:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"rate_limit_reached_type":"primary"}}}`,
+			`{"timestamp":"2026-10-22T12:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{}}}`)
 		got := Read(Config{Homes: map[string][]string{Codex: {home}}}, testNow, demoRoots, nil).Accounts[0].LimitObservations
+		var reached []LimitObservation
+		for _, observation := range got {
+			if observation.Limit.Kind == "reached" && observation.RemoteKey == topusage.RemoteKey(Codex, "A") {
+				reached = append(reached, observation)
+			}
+		}
+		if len(reached) != 1 || !reached[0].Cleared || !reached[0].Limit.AsOf.Equal(testNow) {
+			t.Errorf("newer rate-limit report did not replace the reached value: %+v", reached)
+		}
+
+		// Staff gate: checkpointed per-file evidence does not grow with
+		// the number of repeated observations of the same owner.
+		home = t.TempDir()
+		path := filepath.Join(home, "sessions/2026/10/22/rollout-clear.jsonl")
+		lines := []string{header("clear", "A")}
+		row := func(at time.Time, rates string) string {
+			return fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","rate_limits":%s}}`, at.Format(time.RFC3339), rates)
+		}
+		for i := 0; i < 1000; i++ {
+			lines = append(lines, row(testNow.Add(time.Duration(i-2001)*time.Second), `{"credits":{"balance":"7"}}`))
+		}
+		writeFile(t, path, lines...)
+		var reader Reader
+		cfg := Config{Homes: map[string][]string{Codex: {home}}}
+		initial := reader.Read(cfg, testNow, demoRoots, nil)
+		old := reader.codex[path]
+		if old.next == 0 || initial.Accounts[0].LimitObservations == nil || len(old.facts.limitObservations) != 3 {
+			t.Fatalf("checkpoint fixture facts=%+v next=%d prefix=%d account=%+v", old.facts.limitObservations, old.next, old.prefixBytes, initial.Accounts[0].LimitObservations)
+		}
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintln(f, row(testNow.Add(-time.Second), `{"credits":{"balance":"7"},"rate_limit_reached_type":"primary"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		warm := reader.Read(cfg, testNow, demoRoots, nil)
+		fresh := Read(cfg, testNow, demoRoots, nil)
+		if !reflect.DeepEqual(warm, fresh) {
+			t.Fatalf("appended checkpoint evidence differs from fresh read: warm=%+v fresh=%+v", warm, fresh)
+		}
+		var balance, hasAppendedReached bool
+		for _, observation := range warm.Accounts[0].LimitObservations {
+			balance = balance || observation.Limit.Kind == "credits" && observation.Limit.Balance == "7"
+			hasAppendedReached = hasAppendedReached || observation.Limit.Kind == "reached" && observation.Limit.Name == "primary"
+		}
+		if !balance || !hasAppendedReached {
+			t.Fatalf("warm read lost appended credit or reached evidence: %+v", warm.Accounts[0].LimitObservations)
+		}
+		if next := reader.codex[path]; len(next.facts.limitObservations) > 3 || next.prefixBytes < old.next {
+			t.Errorf("checkpointed observations grew or suffix reuse failed: %d -> %d, prefix %d -> %d", len(old.facts.limitObservations), len(next.facts.limitObservations), old.next, next.prefixBytes)
+		}
 		for _, tc := range []struct {
 			remote  string
 			balance string
@@ -97,10 +157,37 @@ func TestUnreadFileMarksHomeCoveragePartialForEveryAccount(t *testing.T) {
 			t.Errorf("positive named sessions owe a separate evidence gap: %+v", session)
 		}
 	}
+
+	// Finding 4, staff gate: a positively attributed pricing gap is scoped
+	// to that owner; it does not add an unowned home-wide evidence gap.
+	home = t.TempDir()
+	for i, tokens := range []int{300000, 100} {
+		id := fmt.Sprintf("owner%d", i)
+		writeFile(t, filepath.Join(home, "sessions/2026/10/22/rollout-"+id+".jsonl"),
+			fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/work/demo","cli_version":"0.163.0","creator_account_id":%q,"model_provider":"openai","source":"cli"}}`, id, id),
+			`{"type":"turn_context","payload":{"turn_id":"turn","model":"m"}}`,
+			fmt.Sprintf(`{"timestamp":"2026-10-22T11:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"total_tokens":%d}}}}`, tokens, tokens))
+	}
+	prices := Prices{Models: []Price{{Match: "m", OverPromptTokens: 200000, Over: &Rates{Input: 2}, Rates: Rates{Input: 1}}}}
+	acct = Read(Config{Homes: map[string][]string{Codex: {home}}, Prices: prices}, testNow, demoRoots, nil).Accounts[0]
+	if acct.Files != 2 || acct.Read != 2 || acct.Unresolved != 1 || len(acct.Sessions) != 2 {
+		t.Fatalf("scoped pricing fixture mismatches physical evidence: %+v", acct)
+	}
+	if acct.CoveragePartial {
+		t.Error("positively scoped unresolved price was copied onto the home")
+	}
+	for _, session := range acct.Sessions {
+		unresolved := session.RemoteKey == RemoteKey(Codex, "owner0")
+		if session.CoveragePartial != unresolved {
+			t.Errorf("owner session partial=%t, want %t", session.CoveragePartial, unresolved)
+		}
+	}
 }
 
 // agent-message-queue-zada: an accepted supplemental recorded file belongs
 // to its containing configured home regardless of configuration order.
+// Finding 1, staff gate: contain different recorded paths without counting
+// one physical transcript repeatedly, or creating an unused fallback home.
 func TestRecordedFileKeepsContainingHomeAcrossHomeOrder(t *testing.T) {
 	home1, home2 := CanonicalHome(t.TempDir()), CanonicalHome(t.TempDir())
 	recorded := filepath.Join(home2, "custom", "recorded.jsonl")
@@ -129,8 +216,32 @@ func TestRecordedFileKeepsContainingHomeAcrossHomeOrder(t *testing.T) {
 				}
 			}
 		}
-		if count != 1 {
-			t.Errorf("recorded supplemental file appears %d times, want 1", count)
+		if len(cold.Accounts) != 2 || count != 1 {
+			t.Errorf("recorded supplemental file appears %d times across %d accounts, want 1/2", count, len(cold.Accounts))
 		}
+	}
+	listed := filepath.Join(home1, "agent/sessions/--work-demo--/listed.jsonl")
+	writeFile(t, listed,
+		`{"type":"session","version":3,"id":"listed","cwd":"/work/demo"}`,
+		`{"type":"message","id":"listed-response","timestamp":"2026-10-22T11:58:00Z","message":{"role":"assistant","provider":"gateway","model":"m","usage":{"input":100}}}`)
+	alias := filepath.Join(home2, "alias.jsonl")
+	if err := os.Link(listed, alias); err != nil {
+		t.Fatal(err)
+	}
+	report := Read(Config{Homes: map[string][]string{Pi: {home1, home2}}, SessionFiles: map[string][]string{Pi: {alias}}}, testNow, demoRoots, nil)
+	files := 0
+	var input int64
+	for _, account := range report.Accounts {
+		if account.Home == "" {
+			t.Errorf("physical alias created an unused independent source: %q", account.Key)
+		}
+		files += account.Files
+		for _, session := range account.Sessions {
+			counts, _ := session.Totals(testNow.Add(-span), testNow)
+			input += counts.In
+		}
+	}
+	if files != 1 || input != 100 {
+		t.Errorf("recorded physical alias counted Files=%d input=%d, want 1/100", files, input)
 	}
 }
