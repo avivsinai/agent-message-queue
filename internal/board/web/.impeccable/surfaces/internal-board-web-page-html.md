@@ -11,14 +11,8 @@ Mode: Operate. Primary target: internal/board/web/page.html. Related targets: pa
 
 ## Direction contract
 
-THESIS: The board reads like a well-set operations page: every record says what it is in one plain sentence, and the owner's queue is a row of items with their own ages, not a count. It refuses the equal-width card wall where empty stages take the same room as full ones.
+Start each primary view with the view name and one large fact. Inbox leads with the waiting count, Flow with the first populated stage and its count, Floor with the first recorded state count, and Cost with the fleet cost sentence. The ink-colored masthead and three-stroke queue mark identify the project at a glance.
 
-OWN-WORLD: "Signal". The ratified cool neutral canvas, white or charcoal surfaces, and cobalt reserved for what needs the owner. Hierarchy and rhythm carry the beauty: a 2rem/700 view headline at -0.03em, stage heads in sentence case at 1.125rem with the count at the right, card titles at 1rem/600, a one-sentence summary in ink at .875rem, metadata muted. A conventional-commit prefix (fix(board):) becomes a quiet monospace chip, so the title starts with its noun. Flat surfaces, fine dividers, no shadows, no gradients.
+On a wide screen, Inbox places decisions and mail side by side. Each Flow stage occupies a horizontal row with its cards in a grid. Floor places individual warnings above seat plates grouped by session. Cost uses aligned figures and grouped account readings.
 
-STORY: The owner opens Flow, reads the Needs-you attention line and its oldest age, follows its link to the Inbox, scans the stages for what moved, and opens a card only for provenance and commands.
-
-FIRST VIEWPORT: 1440px: header with project and snapshot age; a Needs-you attention line linking to the Inbox with the oldest age; coverage as one inline line naming the gaps; then the stage board where an empty stage is a narrow rail (word and 0, vertical) and full stages share the width. 390px: Needs-you directly under the header, before navigation detail and search.
-
-FORM: Signal, a refinement inside the ratified Work Navigator world (no concept seed: extension of an established surface, owner chose Signal over Ledger and Instrument on 2026-11-02).
-
-FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
+On a phone, the masthead wraps, mail follows the decision list, stage names stay horizontal, plates stack and the Cost tables expose each cell’s label. Focus follows the visible controls. Statuses retain their written evidence in both themes.
