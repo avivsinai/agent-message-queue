@@ -555,7 +555,7 @@ func referencedRemoteFiles(root string, open map[string]bool) (map[string]bool, 
 // openers of those obligations) when one of those openers keeps a copy
 // outside candidates, so an answered opener never stays without the path to
 // its answer. It keeps one path per closed obligation and nothing below it.
-func keepClosersOfKeptOpeners(root string, candidates []fsq.HistoryFile, closers map[string][]string, ids map[string]map[string]bool) ([]fsq.HistoryFile, error) {
+func keepClosersOfKeptOpeners(root string, candidates []fsq.HistoryFile, closers map[string][]string, ids map[string]string) ([]fsq.HistoryFile, error) {
 	removing := map[string]bool{}
 	for _, c := range candidates {
 		removing[c.Path] = true
@@ -580,7 +580,7 @@ func keepClosersOfKeptOpeners(root string, candidates []fsq.HistoryFile, closers
 				return nil, err
 			}
 			for _, e := range entries {
-				id := historyID(fsq.HistoryID(e.Name()), ids, e.Name())
+				id := historyID(filepath.Join(dir, e.Name()), ids)
 				if openers[id] && e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".md") && !removing[filepath.Join(dir, e.Name())] {
 					keptCopy[id] = true
 				}

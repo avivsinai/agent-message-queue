@@ -380,22 +380,22 @@ func reduceObligations(scanRoots []thread.ScanRoot, cutoff time.Time, onError fu
 // historyIDs returns all storage names by which a message participates in
 // history retention. Bridged messages retain their header ID but use a
 // transfer-derived occurrence filename and receipt name.
-func historyIDs(scan thread.ScanResult) map[string]map[string]bool {
-	ids := map[string]map[string]bool{}
+func historyIDs(scan thread.ScanResult) map[string]string {
+	ids := map[string]string{}
 	for _, entry := range scan.Entries {
-		ids[entry.ID] = map[string]bool{}
 		for _, occurrence := range entry.Occurrences {
-			ids[entry.ID][fsq.HistoryID(filepath.Base(occurrence.Path))] = true
+			ids[filepath.Clean(occurrence.Path)] = entry.ID
+			ids[fsq.HistoryID(filepath.Base(occurrence.Path))] = entry.ID
 		}
 	}
 	return ids
 }
 
-func historyID(id string, ids map[string]map[string]bool, file string) string {
-	if aliases, ok := ids[id]; ok && aliases[fsq.HistoryID(filepath.Base(file))] {
+func historyID(path string, ids map[string]string) string {
+	if id, ok := ids[filepath.Clean(path)]; ok {
 		return id
 	}
-	return fsq.HistoryID(filepath.Base(file))
+	return fsq.HistoryID(filepath.Base(path))
 }
 
 // openObligationIDs protects storage occurrences as well as header IDs.
@@ -441,13 +441,15 @@ func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool
 	for _, id := range replies {
 		ids[id] = true
 	}
+	headerIDs := make(map[string]bool, len(ids))
 	for id := range ids {
-		for name := range aliases[id] {
+		headerIDs[id] = true
+	}
+	for name, id := range aliases {
+		if headerIDs[id] {
 			ids[name] = true
 		}
-	}
-	for id := range closers {
-		for name := range aliases[id] {
+		if _, ok := closers[id]; ok {
 			closers[name] = closers[id]
 		}
 	}

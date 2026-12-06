@@ -2,13 +2,13 @@ package cli
 
 import (
 	"fmt"
-	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
@@ -103,13 +103,20 @@ func TestCleanupHistoryKeepsUnresolvedBridgedObligation(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	original := filepath.Join(fsq.AgentInboxNew(s1, "beta"), ids["q"]+".md")
+	msg, err := format.ReadMessageFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(fsq.AgentOutboxSent(s1, "alpha"), ids["q"]+".md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(original); err != nil {
+		t.Fatal(err)
+	}
 	stored := filepath.Base(bridge.TransferFilename("source", bridge.DeriveTransferID("source", "alpha", ids["q"], "dest:beta")))
 	path := filepath.Join(fsq.AgentInboxCur(s1, "beta"), stored)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	msg, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(s1, "beta"), ids["q"]+".md"))
-	if err != nil {
 		t.Fatal(err)
 	}
 	msg.Body = "[image: " + filepath.Join(fsq.AgentRemoteFiles(s1, "beta"), "evidence.png") + "]\n"
@@ -332,50 +339,70 @@ func TestCleanupHistoryCutsAPlainReplyChainToTheBound(t *testing.T) {
 // closing answer but removed the status between it and the question, so the
 // answer's lineage broke and the question looked open again.
 func TestCleanupHistoryKeepsThePathToAClosingAnswer(t *testing.T) {
-	for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
-		t.Setenv(key, "")
-	}
-	base := filepath.Join(t.TempDir(), defaultCoopRoot)
-	start := time.Now().UTC().Add(-3 * 24 * time.Hour)
-	ids, _ := writeThreadOpenMessages(t, base, []threadOpenMessage{
-		{name: "q", from: "alpha@s1", to: "beta@s1,delta@s1", kind: format.KindQuestion, thread: "work"},
-		{name: "d", from: "delta@s1", to: "alpha@s1", kind: format.KindAnswer, thread: "work", refs: []string{"q"}},
-		{name: "s", from: "beta@s1", to: "alpha@s1", kind: format.KindStatus, thread: "work", refs: []string{"q"}},
-		{name: "r", from: "beta@s1", to: "alpha@s1", kind: format.KindAnswer, thread: "work", refs: []string{"s"}},
-	}, func(i int, _ threadOpenMessage) time.Time { return start.Add(time.Duration(i) * time.Hour) })
-	s1 := filepath.Join(base, "s1")
-	for _, move := range [][2]string{{"beta", "q"}, {"delta", "q"}, {"alpha", "d"}, {"alpha", "s"}, {"alpha", "r"}} {
-		if err := os.Rename(filepath.Join(fsq.AgentInboxNew(s1, move[0]), ids[move[1]]+".md"), filepath.Join(fsq.AgentInboxCur(s1, move[0]), ids[move[1]]+".md")); err != nil {
-			t.Fatal(err)
+	for _, bridged := range []bool{false, true} {
+		name := "ordinary filename"
+		if bridged {
+			name = "bridged opener"
 		}
-	}
-	// The long answer pushes alpha's and beta's mailboxes past a bound that
-	// delta's mailbox, which keeps the question, fits.
-	for _, path := range []string{filepath.Join(fsq.AgentOutboxSent(s1, "beta"), ids["r"]+".md"), filepath.Join(fsq.AgentInboxCur(s1, "alpha"), ids["r"]+".md")} {
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = f.WriteString(strings.Repeat("x", 8192))
-		_ = f.Close()
-	}
-	var bound int64
-	for _, path := range []string{filepath.Join(fsq.AgentInboxCur(s1, "delta"), ids["q"]+".md"), filepath.Join(fsq.AgentOutboxSent(s1, "delta"), ids["d"]+".md")} {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bound += info.Size()
-	}
-	if after := runThreadOpenJSON(t, base); len(after.Obligations) != 0 {
-		t.Fatalf("obligations before cleanup = %+v, want none", after.Obligations)
-	}
-	if _, _, err := captureEnvOutput(t, func() error {
-		return runCleanup([]string{"--history-max-size", fmt.Sprintf("%dB", bound), "--root", s1, "--yes"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if after := runThreadOpenJSON(t, base); len(after.Obligations) != 0 {
-		t.Fatalf("obligations after cleanup = %+v, want none", after.Obligations)
+		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{envRoot, envBaseRoot, envSession, envRootID, envBaseRootID, envMe} {
+				t.Setenv(key, "")
+			}
+			base := filepath.Join(t.TempDir(), defaultCoopRoot)
+			start := time.Now().UTC().Add(-3 * 24 * time.Hour)
+			ids, _ := writeThreadOpenMessages(t, base, []threadOpenMessage{
+				{name: "q", from: "alpha@s1", to: "beta@s1,delta@s1", kind: format.KindQuestion, thread: "work"},
+				{name: "d", from: "delta@s1", to: "alpha@s1", kind: format.KindAnswer, thread: "work", refs: []string{"q"}},
+				{name: "s", from: "beta@s1", to: "alpha@s1", kind: format.KindStatus, thread: "work", refs: []string{"q"}},
+				{name: "r", from: "beta@s1", to: "alpha@s1", kind: format.KindAnswer, thread: "work", refs: []string{"s"}},
+			}, func(i int, _ threadOpenMessage) time.Time { return start.Add(time.Duration(i) * time.Hour) })
+			s1 := filepath.Join(base, "s1")
+			for _, move := range [][2]string{{"beta", "q"}, {"delta", "q"}, {"alpha", "d"}, {"alpha", "s"}, {"alpha", "r"}} {
+				if err := os.Rename(filepath.Join(fsq.AgentInboxNew(s1, move[0]), ids[move[1]]+".md"), filepath.Join(fsq.AgentInboxCur(s1, move[0]), ids[move[1]]+".md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if bridged {
+				original := filepath.Join(fsq.AgentInboxCur(s1, "delta"), ids["q"]+".md")
+				stored := filepath.Base(bridge.TransferFilename("source", bridge.DeriveTransferID("source", "alpha", ids["q"], "dest:delta")))
+				if err := os.Rename(original, filepath.Join(filepath.Dir(original), stored)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The long answer pushes alpha's and beta's mailboxes past a bound that
+			// delta's mailbox, which keeps the question, fits.
+			for _, path := range []string{filepath.Join(fsq.AgentOutboxSent(s1, "beta"), ids["r"]+".md"), filepath.Join(fsq.AgentInboxCur(s1, "alpha"), ids["r"]+".md")} {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = f.WriteString(strings.Repeat("x", 8192))
+				_ = f.Close()
+			}
+			var bound int64
+			kept := filepath.Join(fsq.AgentInboxCur(s1, "delta"), ids["q"]+".md")
+			if bridged {
+				stored := filepath.Base(bridge.TransferFilename("source", bridge.DeriveTransferID("source", "alpha", ids["q"], "dest:delta")))
+				kept = filepath.Join(filepath.Dir(kept), stored)
+			}
+			for _, path := range []string{kept, filepath.Join(fsq.AgentOutboxSent(s1, "delta"), ids["d"]+".md")} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				bound += info.Size()
+			}
+			if after := runThreadOpenJSON(t, base); len(after.Obligations) != 0 {
+				t.Fatalf("obligations before cleanup = %+v, want none", after.Obligations)
+			}
+			if _, _, err := captureEnvOutput(t, func() error {
+				return runCleanup([]string{"--history-max-size", fmt.Sprintf("%dB", bound), "--root", s1, "--yes"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if after := runThreadOpenJSON(t, base); len(after.Obligations) != 0 {
+				t.Fatalf("obligations after cleanup = %+v, want none", after.Obligations)
+			}
+		})
 	}
 }
