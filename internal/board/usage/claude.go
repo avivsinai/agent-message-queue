@@ -89,9 +89,9 @@ func claudeCwd(line []byte) (string, bool) {
 	return l.Cwd, true
 }
 
-// claudeRelayOff is what the account shows without a plan figure: Claude
+// ClaudeRelayOff is what the account shows without a plan figure: Claude
 // Code writes plan usage only to its status line.
-const claudeRelayOff = "limit unknown (status line relay off)"
+const ClaudeRelayOff = "limit unknown (status line relay off)"
 
 // claudeUserKey gates the prompt pass: a transcript's user rows carry it,
 // and so do a few assistant rows through quoted words, which the parse
@@ -504,7 +504,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 	case unknown != "":
 		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: "limit unknown (" + unknown + ")"})
 	default:
-		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: claudeRelayOff})
+		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: ClaudeRelayOff})
 	}
 }
 

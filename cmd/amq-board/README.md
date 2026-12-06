@@ -286,8 +286,10 @@ For an identified Claude account, the board uses the declared billing kind
 first, then a current five-hour or weekly status-line window from its
 transcript, then a matching organization from the login status. A complete
 native home read showing one owner can also use that home's consistent
-login kind and plan. The JSON field `kind_source` identifies these sources
-as `declared`, `statusline`, `harness`, or `home-login`.
+login kind and plan. After a login switch, the board shows the home's login
+kind on the previous sole owner until the new login records its first turn.
+The JSON field `kind_source` identifies these sources as `declared`,
+`statusline`, `harness`, or `home-login`.
 
 An owner can relay the documented Claude Code status-line JSON into
 `amq-board statusline` from their own status-line script. The command
