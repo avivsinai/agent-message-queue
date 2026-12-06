@@ -396,7 +396,12 @@ func TestCleanupHistoryKeepsThePathToAClosingAnswer(t *testing.T) {
 				t.Fatalf("obligations before cleanup = %+v, want none", after.Obligations)
 			}
 			if _, _, err := captureEnvOutput(t, func() error {
-				return runCleanup([]string{"--history-max-size", fmt.Sprintf("%dB", bound), "--root", s1, "--yes"})
+				cleanupRoot := s1
+				if bridged {
+					t.Chdir(filepath.Dir(s1))
+					cleanupRoot = filepath.Base(s1)
+				}
+				return runCleanup([]string{"--history-max-size", fmt.Sprintf("%dB", bound), "--root", cleanupRoot, "--yes"})
 			}); err != nil {
 				t.Fatal(err)
 			}

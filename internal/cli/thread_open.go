@@ -392,7 +392,7 @@ func historyIDs(scan thread.ScanResult) map[string]string {
 }
 
 func historyID(path string, ids map[string]string) string {
-	if id, ok := ids[filepath.Clean(path)]; ok {
+	if id, ok := ids[absPath(path)]; ok {
 		return id
 	}
 	return fsq.HistoryID(filepath.Base(path))
