@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,7 +69,8 @@ func LoadSettings(path, home string) (Settings, error) {
 		user, st.Warnings = userPrices(path, u.Prices)
 		st.Config.Prices = st.Config.Prices.with(user)
 	}
-	for key, raw := range u.Accounts {
+	for _, key := range slices.Sorted(maps.Keys(u.Accounts)) {
+		raw := u.Accounts[key]
 		normalized, warning := accountDeclarationKey(key, home)
 		if warning != "" {
 			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: %s; ignored", path, key, warning))
@@ -76,7 +78,8 @@ func LoadSettings(path, home string) (Settings, error) {
 		}
 		var entry AccountConfig
 		if err := json.Unmarshal(raw, &entry); err != nil {
-			return st, fmt.Errorf("%s: usage.accounts[%q]: %w", path, key, err)
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: %v; ignored", path, key, err))
+			continue
 		}
 		if entry.Kind != KindSubscription && entry.Kind != KindMetered && entry.Kind != KindInternal {
 			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: invalid kind %q; ignored", path, key, entry.Kind))
@@ -84,7 +87,7 @@ func LoadSettings(path, home string) (Settings, error) {
 		}
 		st.Config.Accounts[normalized] = entry
 	}
-	for i := 0; i < 2; i++ {
+	{
 		full := map[string]bool{}
 		for key := range st.Config.Accounts {
 			at := strings.IndexByte(key, '@')
@@ -96,8 +99,10 @@ func LoadSettings(path, home string) (Settings, error) {
 		}
 		collides := func(candidate string) bool {
 			candidateID := accountHashPart(candidate)
-			for key := range full {
-				if key != candidate && strings.HasPrefix(accountHashPart(key), candidateID) {
+			for _, key := range slices.Sorted(maps.Keys(full)) {
+				provider, _, _ := strings.Cut(key, ":")
+				candidateProvider, _, _ := strings.Cut(candidate, ":")
+				if provider == candidateProvider && key != candidate && strings.HasPrefix(accountHashPart(key), candidateID) {
 					return true
 				}
 			}
@@ -160,6 +165,9 @@ func accountDeclarationKey(key, home string) (string, string) {
 		p, err := expandHome(selector, home)
 		if err != nil || provider == "" || strings.ContainsAny(p, "@\x00") || strings.ContainsAny(provider, ":@\x00") || provider != strings.ToLower(strings.TrimSpace(provider)) {
 			return "", "invalid provider-scoped home key"
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			p = resolved
 		}
 		return provider + "@" + p, ""
 	}

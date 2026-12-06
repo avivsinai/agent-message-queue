@@ -189,7 +189,7 @@ func (t *transcript[F]) resumeFrom(f *os.File, previous *transcript[F], b *budge
 func (t *transcript[F]) finish(f *os.File, end scanEnd, caching bool) {
 	t.cacheable = end.done || end.byteLimited
 	t.byteLimited = end.byteLimited
-	if end.done && !end.unterminated && end.lastLine == 0 && end.offset == t.next {
+	if (end.done || end.byteLimited) && !end.unterminated && end.lastLine == 0 && end.offset == t.next {
 		return
 	}
 	t.next = 0

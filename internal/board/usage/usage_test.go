@@ -776,6 +776,38 @@ func TestWarmReaderConvergesAcrossBudgetedPasses(t *testing.T) {
 	}
 }
 
+// Regression for agy's gate of 22a8da15: a byte-limited resumed read
+// that completed no new line erased its own resumable boundary.
+func TestBudgetStopBeforeNewLineKeepsByteCutCheckpoint(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("stable file versions require Darwin or Linux")
+	}
+	home := t.TempDir()
+	path := filepath.Join(home, "projects", "-work-demo", "session.jsonl")
+	header := claudeLineJSON("2.1.300", "msg_a")
+	writeFile(t, path, header, strings.Repeat("x", 2048))
+	clock := func() time.Time { return time.Now().Add(2 * fsq.FileVersionSettle) }
+	r := &Reader{claude: map[string]transcript[claudeFile]{}}
+	base := Config{Homes: map[string][]string{Claude: {home}}}
+	cfg := base
+	cfg.BudgetBytes = int64(len(header) + 128)
+	readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, r)
+	initial := r.claude[path].next
+	if initial == 0 || !r.claude[path].byteLimited {
+		t.Fatalf("priming checkpoint = next %d byteLimited %v", initial, r.claude[path].byteLimited)
+	}
+	cfg.BudgetBytes = int64(len(header) + 1)
+	readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, r)
+	if r.claude[path].next != initial {
+		t.Fatalf("zero-new-line pass changed checkpoint %d to %d", initial, r.claude[path].next)
+	}
+	warm := readWithCheckpoints(base, testNow, demoRoots, nil, clock, r)
+	counts, _ := warm.Accounts[0].Sessions[0].Totals(testNow.Add(-span))
+	if got := counts.Fresh(); got != 927 {
+		t.Fatalf("completion replayed or lost usage: fresh tokens %d want 927", got)
+	}
+}
+
 func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.T) {
 	realDir := func() string {
 		t.Helper()
@@ -893,6 +925,76 @@ func TestAccountDeclarationFullHashPrefixCollisionRefusesPrefix(t *testing.T) {
 		if len(key) != len("openai:")+32 {
 			t.Errorf("collision was accepted as %q", key)
 		}
+	}
+}
+
+func TestAccountDeclarationsScopePrefixToProvider(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, "board.json")
+	content := `{"usage":{"accounts":{"openai:01234567":{"kind":"metered"},"anthropic:0123456789abcdef0123456789abcdef":{"kind":"metered"}}}}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadSettings(path, home)
+	if err != nil || len(st.Config.Accounts) != 2 || len(st.Warnings) != 0 {
+		t.Fatalf("cross-provider prefix: accounts=%+v warnings=%v err=%v", st.Config.Accounts, st.Warnings, err)
+	}
+}
+
+func TestAccountDeclarationWarningsAreSorted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	writeFile(t, path, `{"usage":{"accounts":{"invalid-z":"metered","invalid-a":"metered","openai:01234567":{"kind":"metered"}}}}`)
+	home := t.TempDir()
+	for i := 0; i < 100; i++ {
+		st, err := LoadSettings(path, home)
+		if err != nil || len(st.Warnings) != 2 || !strings.Contains(st.Warnings[0], `["invalid-a"]`) || !strings.Contains(st.Warnings[1], `["invalid-z"]`) {
+			t.Fatalf("run %d warnings=%v err=%v", i, st.Warnings, err)
+		}
+	}
+}
+
+func TestAccountDeclarationsCanonicalizeHomeAndKeepGoodEntryAfterBadJSON(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix symlink permissions")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "real")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "board.json")
+	content := fmt.Sprintf(`{"usage":{"accounts":{"openai@%s":{"kind":"metered"},"openai:01234567":{"kind":"metered"},"openai:89abcdef":"metered"}}}`, link)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadSettings(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Config.Accounts) != 2 || st.Config.Accounts["openai@"+canonical].Kind != KindMetered || st.Config.Accounts["openai:01234567"].Kind != KindMetered {
+		t.Fatalf("canonical declarations=%+v", st.Config.Accounts)
+	}
+	if len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "openai:89abcdef") || !strings.Contains(st.Warnings[0], "ignored") {
+		t.Fatalf("bad entry warning=%v", st.Warnings)
+	}
+}
+
+func TestAccountConfigJSONUsesDeclaredKindAndOptionalLabel(t *testing.T) {
+	short, err := json.Marshal(AccountConfig{Kind: KindMetered})
+	if err != nil || string(short) != `{"kind":"metered"}` {
+		t.Fatalf("kind only=%s err=%v", short, err)
+	}
+	full, err := json.Marshal(AccountConfig{Kind: KindSubscription, Label: "work"})
+	if err != nil || string(full) != `{"kind":"subscription","label":"work"}` {
+		t.Fatalf("labeled=%s err=%v", full, err)
 	}
 }
 

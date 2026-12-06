@@ -144,7 +144,7 @@ func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func
 	}
 	r := b.scanner(f)
 	start := b.bytes
-	var lastLine, completeOffset int64
+	lastLine, completeOffset := int64(0), off
 	for {
 		if b.spent() {
 			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline), offset: completeOffset, lastLine: lastLine}

@@ -90,8 +90,8 @@ const (
 )
 
 type AccountConfig struct {
-	Kind  AccountKind
-	Label string
+	Kind  AccountKind `json:"kind"`
+	Label string      `json:"label,omitempty"`
 }
 
 type IdentityMark struct {
