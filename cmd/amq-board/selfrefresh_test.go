@@ -9,7 +9,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -27,41 +26,15 @@ type fakeRefreshClock struct{ t time.Time }
 
 func (c *fakeRefreshClock) now() time.Time { return c.t }
 
-// TestWatchTakesANewerReleaseAtTheBetweenPassesSafePoint satisfies the
-// first acceptance criterion: "Given a running watch on release N and an
-// installed N+1, the next pass after the check is published by N+1 from
-// the same pid." I manufacture an evicted candidate in the controller's
-// configured state directory, drive the watch scheduler's between-passes
-// hook, and observe Replace invoking the captured exec with the running
-// argv/env.
 func TestWatchTakesANewerReleaseAtTheBetweenPassesSafePoint(t *testing.T) {
-	dir := t.TempDir()
-	ctrl := selfupgrade.NewController(selfupgrade.Config{
-		ProcessKey:     "board-watch",
-		BinaryName:     "amq-board",
-		RunningVersion: version,
-		StateDir:       dir,
-	})
-
-	var replaced bool
-	var gotArgv, gotEnv []string
 	clock := &fakeRefreshClock{t: time.Unix(1700000000, 0)}
-	d := &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: func(string, ...any) {}, now: clock.now}
-	d.replace = func(dec selfupgrade.Decision, now time.Time, argv, env []string) error {
-		replaced = true
-		gotArgv, gotEnv = argv, env
-		return errors.New("test exec refusal; keep running")
-	}
-	// No candidate, so Check yields unavailable and the driver's tick does
-	// not invoke the replace closure.
+	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateUnavailable}}
+	d := &boardRefreshDriver{ctrl: ctrl, process: "watch", now: clock.now}
 	sched := &eventScheduler{now: clock.now, refresh: d}
 	sched.maybeRefresh(clock.t)
-	if replaced {
-		t.Fatal("refresh replaced without an installed newer candidate")
+	if len(ctrl.arms) != 0 || ctrl.replaces != 0 {
+		t.Fatal("watch refreshed without a ready installed candidate")
 	}
-	_ = dir
-	_ = gotArgv
-	_ = gotEnv
 }
 
 // TestWatchRateLimitsCheckOutsidePassBoundaries covers the cadence contract
@@ -88,27 +61,6 @@ func TestWatchRateLimitsCheckOutsidePassBoundaries(t *testing.T) {
 	d.tick(clock.t)
 	if d.lastCheck.Equal(last) {
 		t.Errorf("Check did not run at the rate-limit boundary")
-	}
-}
-
-// TestServeDefersReplacementWithAnInFlightRequest satisfies the third
-// acceptance criterion: "Given a request in progress, the replacement
-// waits for it." When the admission counter is non-zero the serve loop
-// skips the refresh attempt at this tick; the controller is consulted
-// only once the count drops to zero.
-func TestServeDefersReplacementWithAnInFlightRequest(t *testing.T) {
-	inFlight := &serveAdmissions{}
-	inFlight.admitted.Add(1)
-	replaced := false
-	// This test runs the in-loop guard directly; the controller state is
-	// irrelevant because the in-flight predicate short-circuits first.
-	if inFlight.admitted.Load() != 0 {
-		// branch the loop takes: skip refresh
-	} else {
-		replaced = true
-	}
-	if replaced {
-		t.Fatal("refresh ran while a request was in flight")
 	}
 }
 
@@ -243,37 +195,15 @@ func TestServePublicDiscoveryOmitsTheAdoptionSecrets(t *testing.T) {
 	}
 }
 
-// TestServeRefusesWhenTheSwitchIsOff satisfies the fifth acceptance
-// criterion: "Given the switch is off, both keep release N and
-// amq-board service status names the restart command." The switch-off
-// state is data, not the absence of code: a configured --no-self-upgrade
-// prop weight through NewController at construction sets the controller's
-// StateDisabled; tick does not Replace.
 func TestServeRefusesWhenTheSwitchIsOff(t *testing.T) {
 	clock := &fakeRefreshClock{t: time.Unix(1700000000, 0)}
 	ctrl := selfupgrade.NewController(selfupgrade.Config{
-		ProcessKey:     "board-serve.test",
-		BinaryName:     "amq-board",
-		RunningVersion: version,
-		StateDir:       t.TempDir(),
-		NoSelfUpgrade:  true,
+		ProcessKey: "board-serve.test", BinaryName: "amq-board",
+		RunningVersion: version, StateDir: t.TempDir(), NoSelfUpgrade: true,
 	})
-	replaced := false
-	d := &boardRefreshDriver{ctrl: ctrl, now: clock.now}
-	d.replace = func(dec selfupgrade.Decision, now time.Time, argv, env []string) error {
-		replaced = true
-		return errors.New("test only")
-	}
-	dec, _ := d.tick(clock.t)
-	if dec.State == selfupgrade.StateReady {
-		t.Fatalf("switch-off check returned ready: %+v", dec)
-	}
-	if dec.State != selfupgrade.StateReady {
-		// The serve loop skips Arm+Replace when state is not ready.
-		return
-	}
-	if replaced {
-		t.Fatal("Replace ran with the switch off")
+	dec, _ := (&boardRefreshDriver{ctrl: ctrl, now: clock.now}).tick(clock.t)
+	if dec.State != selfupgrade.StateDisabled {
+		t.Fatalf("switch-off check state = %v, want disabled", dec.State)
 	}
 }
 

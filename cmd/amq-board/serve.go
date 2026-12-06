@@ -196,22 +196,20 @@ func runServe(args []string) int {
 	stateDir := filepath.Join(pidDir, "board")
 	ctrl := newBoardServeController(stateDir, pid, logf)
 	refresh := newServeRefreshDriver(ctrl, logf)
-	// R2 settle on the new image: after one clean serving pass (Serve
-	// still running, no exit yet and no error waiting in `served`), the
-	// new image reports its own success. On the first session we have no
-	// fresh arm to settle — only the recut state's armed attempt of THIS
-	// pid+controller matters. We settle conflict-free once and the
-	// controller's Settle is idempotent for a missing arm.
-	// Settle after the first clean serving pass on the new image.
-	// Controller.Settle is keyed to the running image's own digest/version
-	// captured at start; a hold exists only when the prior image armed
-	// this exact running image. No loop is introduced: on a fresh start
-	// the controller returns ErrNoArmedAttempt and we never retry.
-	refresh.settle(time.Now())
 
 	code := 0
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
+	// R2 settle behind a real first clean serving tick on the new image
+	// (lead #2 + peer follow-up #1): one settled observation requires
+	// (a) an observed ticker interval, (b) admitted == 0 — the same
+	// predicate the refresh branch itself uses, and (c) no Serve
+	// error observed. An error in `served` aborts the settle (we
+	// never reach the case arm). One settle attempt per image; an
+	// ErrNoArmedAttempt reply is a no-op, not an infinite retry.
+	firstCleanTick := time.NewTimer(500 * time.Millisecond)
+	defer firstCleanTick.Stop()
+	settled := false
 loop:
 	for {
 		select {
@@ -221,6 +219,18 @@ loop:
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			code = exitGeneral
 			break loop
+		case <-firstCleanTick.C:
+			if !settled {
+				// An idle first tick Settles once. With a request in flight,
+				// retry while it remains inside this process; the new image gets
+				// its own timer if Replace occurs first. A Serve error exits above.
+				if admitted.admitted.Load() == 0 {
+					refresh.settle(time.Now())
+					settled = true
+				} else {
+					firstCleanTick.Reset(100 * time.Millisecond)
+				}
+			}
 		case <-ticker.C:
 			if admitted.admitted.Load() != 0 {
 				continue
@@ -229,65 +239,25 @@ loop:
 			if dec.State != selfupgrade.StateReady {
 				continue
 			}
-			listenerFile, err := listenerDup(ln)
-			if err != nil {
-				logf("self-refresh listener hand-over failed: %v", err)
-				continue
-			}
-			if err := clearCloseOnExec(listenerFile); err != nil {
-				_ = listenerFile.Close()
-				logf("self-refresh listener hand-over failed: %v", err)
-				continue
-			}
-			// Stop admission on the listening socket AND cancel any
-			// future request carried by an already-open keep-alive
-			// connection. srv.SetKeepAlivesEnabled(false) closes each
-			// keep-alive connection after its current handler
-			// completes, so no further requests arrive there. Closing
-			// ln blocks new connections.
-			srv.SetKeepAlivesEnabled(false)
-			_ = stopAdmission(ln)
-			drained := admitted.waitAdmittedBounded(answerTimeout + 5*time.Second)
-			// Drain results: drain the *old* Serve goroutine's buffered
-			// value — it always finishes once we close ln — before any
-			// resume binds the next Serve call.
-			<-served
-			if !drained {
-				// R6: when handlers outlast the action timeout +margin,
-				// abandon the refresh and resume. The stale Serve's
-				// buffered result is dropped from the variable; the
-				// next startServe uses a fresh channel.
-				_ = setCloseOnExec(listenerFile)
-				ln = mustListenerFromFile(listenerFile, logf)
-				_ = listenerFile.Close()
-				if ln == nil {
-					code = exitGeneral
-					break loop
-				}
-				srv.SetKeepAlivesEnabled(true)
+			nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+				srv: &srv, ln: ln, admitted: admitted, dec: dec, refresh: refresh,
+				env: os.Environ(), argv: os.Args, logf: logf,
+				drainTimeout:   answerTimeout + 5*time.Second,
+				receiveStopped: func() { <-served },
+			})
+			switch outcome {
+			case serveRefreshedNext:
+				break loop
+			case serveResumedOld:
+				ln = nextLn
 				startServe(ln)
 				continue
-			}
-			newEnv := withListenerFDInEnv(os.Environ(), listenerFile, ln.Addr())
-			replaceErr := refresh.replaceWithArmedAttempt(dec, os.Args, newEnv)
-			// Replace on success never returns. On return, restore the
-			// close-on-exec bit and continue serving on the saved
-			// listener descriptor.
-			_ = setCloseOnExec(listenerFile)
-			if replaceErr != nil {
-				logf("self-refresh deferred: %v", replaceErr)
-				ln = mustListenerFromFile(listenerFile, logf)
-				_ = listenerFile.Close()
-				if ln == nil {
-					code = exitGeneral
-					break loop
-				}
-				srv.SetKeepAlivesEnabled(true)
-				startServe(ln)
+			case serveAborted:
+				code = exitGeneral
+				break loop
+			case serveHoldCandidate:
 				continue
 			}
-			_ = listenerFile.Close()
-			break loop
 		}
 	}
 	// End the view: no new request, then wait for the running refresh,
@@ -299,19 +269,6 @@ loop:
 	live.Wait()
 	removeServeFile(record.PID)
 	return code
-}
-
-// mustListenerFromFile wraps the original *os.File in a net.Listener
-// via net.FileListener (which duplicates the descriptor). Returns nil on
-// wrap failure; the caller closes *os.File regardless and aborts the
-// refresh branch. Used on every post-return / post-timeout resume.
-func mustListenerFromFile(f *os.File, logf func(string, ...any)) net.Listener {
-	nl, err := net.FileListener(f)
-	if err != nil {
-		logf("self-refresh resume: %v", err)
-		return nil
-	}
-	return nl
 }
 
 // serveFile is the discovery record of a running serve, below ~/.amq.

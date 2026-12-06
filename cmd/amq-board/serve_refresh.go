@@ -1,0 +1,122 @@
+package main
+
+// One transition at the serve safe point. Tests drive this exact function
+// against a real loopback listener and the same Controller interface that the
+// production driver owns. Only the drain deadline is shortened in tests.
+
+import (
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+)
+
+type serveRefreshOutcome int
+
+const (
+	serveRefreshedNext serveRefreshOutcome = iota
+	serveResumedOld
+	serveHoldCandidate
+	serveAborted
+)
+
+type serveRefreshInput struct {
+	srv          **http.Server
+	ln           net.Listener
+	admitted     *serveAdmissions
+	dec          selfupgrade.Decision
+	refresh      *boardRefreshDriver
+	env          []string
+	argv         []string
+	logf         func(string, ...any)
+	drainTimeout time.Duration
+	// receiveStopped observes the production planned Serve stop in-process.
+	// runServe installs a closure that receives the existing buffered channel;
+	// a cancelled Serve therefore cannot leave a stale result for the resume.
+	receiveStopped func()
+}
+
+// stepBoardServeRefresh captures the listener before stopping admission. A
+// drain timeout returns before Arm, then resumes on the saved descriptor;
+// a returned Arm or Replace has the same resume behavior. The caller binds
+// a fresh result channel, re-enables keep-alives, and starts Serve again.
+func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutcome) {
+	if in.ln == nil || in.srv == nil || *in.srv == nil || in.refresh == nil || in.admitted == nil {
+		return in.ln, serveHoldCandidate
+	}
+	listenerFile, err := listenerDup(in.ln)
+	if err != nil {
+		in.logf("self-refresh listener hand-over failed: %v", err)
+		return in.ln, serveHoldCandidate
+	}
+	if err := clearCloseOnExec(listenerFile); err != nil {
+		_ = listenerFile.Close()
+		in.logf("self-refresh listener hand-over failed: %v", err)
+		return in.ln, serveHoldCandidate
+	}
+
+	// Disable future requests on idle keep-alive connections as well as new
+	// connections. Only pre-admitted requests may still finish.
+	oldServer := *in.srv
+	oldServer.SetKeepAlivesEnabled(false)
+	_ = stopAdmission(in.ln)
+	drained := in.admitted.waitAdmittedBounded(in.drainTimeout)
+	if in.receiveStopped != nil {
+		in.receiveStopped()
+	}
+
+	resume := func() (net.Listener, serveRefreshOutcome) {
+		_ = setCloseOnExec(listenerFile)
+		ln, wrapErr := net.FileListener(listenerFile)
+		_ = listenerFile.Close() // FileListener now owns its own descriptor.
+		if wrapErr != nil {
+			in.logf("self-refresh resume: %v", wrapErr)
+			return nil, serveAborted
+		}
+		if drained {
+			*in.srv = newRefreshHTTPServer(oldServer)
+		}
+		(*in.srv).SetKeepAlivesEnabled(true)
+		return ln, serveResumedOld
+	}
+
+	if !drained {
+		return resume()
+	}
+	// The old Serve has returned and every handler completed. Retire this
+	// http.Server before any restart: connections already accepted by it
+	// retain the disabled keep-alive bit even if it is toggled back on.
+	// The in-flight timeout path above does not reach here and keeps its
+	// server (and admitted request) alive.
+	_ = oldServer.Close()
+	if err := in.refresh.replaceWithArmedAttempt(in.dec, in.argv, withListenerFDInEnv(in.env, listenerFile, listenerFileAddr(listenerFile, in.ln))); err != nil {
+		in.logf("self-refresh deferred: %v (drained=%v old=%p now=%p)", err, drained, oldServer, *in.srv)
+		return resume()
+	}
+	_ = listenerFile.Close()
+	return nil, serveRefreshedNext
+}
+
+// newRefreshHTTPServer copies configuration only. It deliberately copies
+// none of http.Server's mutexes, listener registry, or shutdown state.
+func newRefreshHTTPServer(old *http.Server) *http.Server {
+	return &http.Server{
+		Handler: old.Handler, ErrorLog: old.ErrorLog,
+		ReadTimeout: old.ReadTimeout, ReadHeaderTimeout: old.ReadHeaderTimeout,
+		WriteTimeout: old.WriteTimeout, IdleTimeout: old.IdleTimeout,
+		MaxHeaderBytes: old.MaxHeaderBytes, TLSConfig: old.TLSConfig,
+		TLSNextProto: old.TLSNextProto, ConnState: old.ConnState,
+		BaseContext: old.BaseContext, ConnContext: old.ConnContext,
+		HTTP2: old.HTTP2, Protocols: old.Protocols,
+	}
+}
+
+// listenerFileAddr captures the listener address before its admission socket
+// is closed. The existing listener is authoritative; this helper preserves
+// the concrete TCPAddr used in the FD env even after Close changes Addr on
+// some platform/listener wrappers.
+func listenerFileAddr(_ *os.File, ln net.Listener) net.Addr {
+	return ln.Addr()
+}

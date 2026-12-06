@@ -25,11 +25,9 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
-	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 // serveRefreshEnvName carries the FD number of the inherited listener and
@@ -161,20 +159,6 @@ func inheritServeListener(env []string) (net.Listener, error) {
 // adopt check reads ln.Addr() just like the rest of the serve boot
 // path. Kept only as documentation of why the previous text-compare
 // design was wrong.
-
-// newServeRefreshDriver builds the serve-side driver. argv is the
-// running os.Args (re-exec the same invocation the operator started), env
-// is the post-stop environment the serve loop assembles with the listener
-// hand-over descriptor already inside it. The Replace closure passes the
-// ready Decision straight through to Arm (the candidate the Check just
-// observed), so the two-step path is one critical section and the
-// post-stop env the loop built is the one sent to exec.
-func newServeRefreshDriver(ctrl *selfupgrade.Controller, logf func(string, ...any)) *boardRefreshDriver {
-	return &boardRefreshDriver{
-		ctrl: ctrl, process: "serve", logf: logf, now: time.Now,
-		replace: armAndReplace(ctrl),
-	}
-}
 
 // joinServeFile joins dir and the serve.<pid>.json basename without
 // escaping the directory; R6 tests that the path basename is the record.

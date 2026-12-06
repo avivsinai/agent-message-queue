@@ -187,10 +187,7 @@ func runSync(args []string) int {
 		sched := startEventScheduler(run, floor, logf, time.Now)
 		stateDir := boardStoreStateDir(initial.BaseRoot)
 		ctrl := newBoardWatchController(stateDir, logf)
-		sched.refresh = &boardRefreshDriver{
-			ctrl: ctrl, process: "watch", logf: logf, now: time.Now,
-			replace: armAndReplace(ctrl),
-		}
+		sched.refresh = &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: logf, now: time.Now}
 		return sched.await(ctx)
 	}
 	return watchLoop(ctx, false, run.pass, nil, func(context.Context) bool { return true }, log)
