@@ -761,3 +761,46 @@ func TestRunPartialReadKeepsTheInterval(t *testing.T) {
 		t.Fatalf("app-server ran %d times in 6 intervals, want 6", f.runs)
 	}
 }
+
+func TestRunKeepsPriorCodexAccountQuotaAfterLoginSwitches(t *testing.T) {
+	f, fx, req, _ := setup(t, "app-server-windows.jsonl", "0.163.0")
+	first := collect.Run(context.Background(), req, fx)
+	if len(first.Windows) == 0 || len(first.Money) == 0 {
+		t.Fatalf("precondition lacks windows or money: %+v", first)
+	}
+	priorRemote := first.Windows[0].Account.Remote
+	f.stdout = bytes.ReplaceAll(f.stdout, []byte("00000000-0000-4000-8000-000000000002"), []byte("00000000-0000-4000-8000-000000000003"))
+	f.clock = f.clock.Add(20 * time.Minute)
+	got := collect.Run(context.Background(), req, fx)
+	if priorRemote == "" {
+		t.Fatal("fixture did not identify the first codex account")
+	}
+	switchRemote := ""
+	for _, w := range got.Windows {
+		if w.Evidence.ObservedAt.Equal(f.clock) {
+			switchRemote = w.Account.Remote
+		}
+	}
+	if switchRemote == "" || switchRemote == priorRemote {
+		t.Fatalf("test did not switch codex accounts: %+v", got.Windows)
+	}
+	assertRetainedAccounts := func(result usage.Result) {
+		home := result.ForHome(usage.ProviderCodex, req.Codex.Homes[0])
+		windows, money := map[string]bool{}, map[string]bool{}
+		for _, w := range home.Windows {
+			windows[w.Account.Remote] = true
+		}
+		for _, m := range home.Money {
+			money[m.Account.Remote] = true
+		}
+		if len(home.Windows) != len(first.Windows)*2 || len(home.Money) != len(first.Money)*2 || !windows[priorRemote] || !windows[switchRemote] || !money[priorRemote] || !money[switchRemote] {
+			t.Fatalf("login switch lost or duplicated an account's quota: %+v", result)
+		}
+		if len(home.Identities) != 2 {
+			t.Fatalf("login history lost: %+v", result.Identities)
+		}
+	}
+	assertRetainedAccounts(got)
+	assertRetainedAccounts(collect.Read(context.Background(), fx.Store))
+	assertRetainedAccounts(collect.Run(context.Background(), req, fx))
+}

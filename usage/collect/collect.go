@@ -359,7 +359,6 @@ func collectClaude(ctx context.Context, req Request, home string, facts usage.Re
 func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, journal edge.Journal, fx edge.Effects) usage.Result {
 	home := attempt.Key.Home
 	provider := attempt.Key.Provider
-	next := got
 	prev := facts.ForHome(provider, home)
 	identityOnly := provider == usage.ProviderCodex && len(got.Windows) == 0 && len(got.Money) == 0
 	if len(got.Identities) > 0 {
@@ -377,14 +376,16 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 			}
 		}
 	}
-	if identityOnly || provider == usage.ProviderClaude {
-		prev.Failures = nil
-		// Identity-only auth neither replaces nor re-attributes quota or
-		// unrelated account observations; other sources set their own age.
-		next = usage.Merge(prev, got)
-	} else {
-		next.Identities = append(next.Identities, prev.Identities...)
+	prev.Failures = nil
+	// Identity-only auth never re-attributes quota or another login.
+	// A full Codex read replaces only observations of accounts present
+	// in its reply, preserving other logins in this home.
+	if provider == usage.ProviderCodex && !identityOnly {
+		prev.Windows = retainOtherAccounts(prev.Windows, got)
+		prev.Money = retainOtherAccounts(prev.Money, got)
+		prev.Buckets = retainOtherAccounts(prev.Buckets, got)
 	}
+	next := usage.Merge(prev, got)
 	facts = usage.Merge(facts.WithoutHome(provider, home), next)
 
 	var problems usage.Result
@@ -425,6 +426,29 @@ func droppedAttempts(j edge.Journal) usage.Result {
 	var out usage.Result
 	for _, d := range j.Dropped {
 		out = usage.Merge(out, infraFailure(usage.FailJournalRecovered, errors.New("dropped "+d)))
+	}
+	return out
+}
+
+// retainOtherAccounts drops only readings of accounts explicitly present
+// in the new home read; an account switch must not delete another login's
+// durable quota, money or bucket observations.
+func retainOtherAccounts[T any](prior []usage.Fact[T], got usage.Result) []usage.Fact[T] {
+	replaced := map[string]bool{}
+	for _, w := range got.Windows {
+		replaced[w.Account.Provider+"\x00"+w.Account.Remote] = true
+	}
+	for _, m := range got.Money {
+		replaced[m.Account.Provider+"\x00"+m.Account.Remote] = true
+	}
+	for _, b := range got.Buckets {
+		replaced[b.Account.Provider+"\x00"+b.Account.Remote] = true
+	}
+	out := make([]usage.Fact[T], 0, len(prior))
+	for _, f := range prior {
+		if !replaced[f.Account.Provider+"\x00"+f.Account.Remote] {
+			out = append(out, f)
+		}
 	}
 	return out
 }

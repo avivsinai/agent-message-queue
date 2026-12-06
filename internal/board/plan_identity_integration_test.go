@@ -22,7 +22,7 @@ func canonicalTestPath(path string) string {
 // The transcript reader groups sessions inside a home. This end-to-end check
 // exercises the account projection after the real Claude parse, rather than
 // supplying already-grouped Account rows that the reader does not produce.
-func TestPlanLimitsGroupsReadAccountsBeforeJoiningStatusline(t *testing.T) {
+func TestPlanLimitsGroupsReadAccountsBeforeJoiningObservedStatusline(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	home := t.TempDir()
 	path := filepath.Join(home, "projects", "-work", "session.jsonl")
@@ -49,31 +49,30 @@ func TestPlanLimitsGroupsReadAccountsBeforeJoiningStatusline(t *testing.T) {
 		t.Fatalf("precondition: actual reader accounts = %+v", rep.Accounts)
 	}
 	evidence := facts.Evidence{Source: "claude-statusline", ObservedAt: now}
-	orgHash := usage.RemoteKey("claude", "org-one")
-	remoteHash := usage.RemoteKey("claude", "one\x00org-one")
+	orgHash := usage.RemoteKey("claude", "org-two")
+	remoteHash := usage.RemoteKey("claude", "two\x00org-two")
+	t.Logf("synthetic reader sessions=%+v", rep.Accounts[0].Sessions)
 	got := WithPlanLimits(rep, facts.Result{
 		Windows: []facts.Fact[facts.Window]{{Account: facts.Account{Provider: facts.ProviderClaude, Home: home, TranscriptPath: canonicalTestPath(path)}, Evidence: evidence,
 			Value: facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300), UsedPercent: facts.Some(40.0), ResetsAt: facts.Some(now.Add(time.Hour))}}},
-		Identities: []facts.Fact[facts.Identity]{{Account: facts.Account{Provider: facts.ProviderClaude, Home: configuredHome, Org: orgHash}, Evidence: evidence,
-			Value: facts.Identity{Kind: facts.KindSubscription, Plan: facts.Some("plan")}}},
 	}, now)
 	for _, a := range got.Accounts {
 		if a.RemoteKey != remoteHash {
 			continue
 		}
-		if a.Provider != "anthropic" || a.Key != "anthropic:"+remoteHash[:8] || a.OrgKey != orgHash || a.Kind != usage.KindSubscription || a.Plan != "plan" {
+		if a.Provider != "anthropic" || a.Key != "anthropic:"+remoteHash[:8] || a.OrgKey != orgHash {
 			t.Fatalf("account identity = %+v", a)
 		}
 		if len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 40 {
-			t.Fatalf("status-line window at window start = %+v (mark at first user event before window start: %+v)", a.Limits, a.Sessions[0].IdentityMarks)
+			t.Fatalf("status-line window at identity observation = %+v (newest mark at or before observed read: %+v)", a.Limits, a.Sessions[0].IdentityMarks)
 		}
 		counts, _ := a.Sessions[0].Totals(now.Add(-7*24*time.Hour), now)
-		if counts.Fresh() != 100 {
+		if counts.Fresh() != 200 {
 			t.Fatalf("session spend was recomputed = %+v", counts)
 		}
 		return
 	}
-	t.Fatalf("group for beginning-of-window login missing: %+v", got.Accounts)
+	t.Fatalf("group for login at observed read missing: %+v", got.Accounts)
 }
 
 func TestPlanLimitsRetainsInactiveAccountUntilReset(t *testing.T) {

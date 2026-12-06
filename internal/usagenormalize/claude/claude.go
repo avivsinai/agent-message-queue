@@ -25,6 +25,7 @@ func Normalize(data []byte, home string, ev usage.Evidence) usage.Result {
 	var raw struct {
 		AuthMethod       *json.RawMessage `json:"authMethod"`
 		OrgID            string           `json:"orgId"`
+		StoredOrgID      string           `json:"storedLoginOrganizationUuid"`
 		SubscriptionType string           `json:"subscriptionType"`
 		PlanTier         string           `json:"planTier"`
 	}
@@ -50,8 +51,12 @@ func Normalize(data []byte, home string, ev usage.Evidence) usage.Result {
 	if plan != "" {
 		id.Plan = usage.Some(plan)
 	}
-	if raw.OrgID != "" {
-		acct.Org = usage.RemoteKey(usage.ProviderClaude, raw.OrgID)
+	org := raw.OrgID
+	if org == "" {
+		org = raw.StoredOrgID
+	}
+	if org != "" {
+		acct.Org = usage.RemoteKey(usage.ProviderClaude, org)
 	}
 	return usage.Result{Identities: []usage.Fact[usage.Identity]{{
 		Account: acct, Value: id, Evidence: ev,

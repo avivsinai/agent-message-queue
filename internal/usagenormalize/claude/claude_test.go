@@ -32,6 +32,14 @@ func TestNormalizeAuthMethodStoresOnlyAccountKind(t *testing.T) {
 			if plan != "pro" || got.Identities[0].Account.Org != usage.RemoteKey(usage.ProviderClaude, "private-id") {
 				t.Errorf("%s permitted identity = %+v", tc.method, got.Identities[0])
 			}
+			fallback, _ := json.Marshal(map[string]any{"email": "private@example.invalid", "orgName": "private", "storedLoginOrganizationUuid": "stored-id", "authMethod": tc.method})
+			elsewhere := Normalize(fallback, "/claude-home", usage.Evidence{Source: Source, Contract: Contract})
+			if len(elsewhere.Identities) != 1 || elsewhere.Identities[0].Account.Org != usage.RemoteKey(usage.ProviderClaude, "stored-id") {
+				t.Errorf("%s stored organization fallback = %+v", tc.method, elsewhere.Identities)
+			}
+			if serialized, _ := json.Marshal(elsewhere); strings.Contains(string(serialized), "stored-id") || strings.Contains(string(serialized), "private@") {
+				t.Errorf("stored fallback retained raw identity: %s", serialized)
+			}
 			if got.Identities[0].Account.Remote != "" {
 				t.Errorf("auth source fabricated a final account key: %+v", got.Identities[0])
 			}
