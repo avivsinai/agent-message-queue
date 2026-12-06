@@ -7,7 +7,6 @@ package main
 import (
 	"net"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -36,6 +35,9 @@ type serveRefreshInput struct {
 	// runServe installs a closure that receives the existing buffered channel;
 	// a cancelled Serve therefore cannot leave a stale result for the resume.
 	receiveStopped func()
+	// Production waits for asynchronous page refreshes, bounded by the same
+	// action budget. Nil selects a handler-only test fixture.
+	waitPageWork func(time.Duration) bool
 }
 
 // stepBoardServeRefresh captures the listener before stopping admission. A
@@ -51,15 +53,12 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 		in.logf("self-refresh listener hand-over failed: %v", err)
 		return in.ln, serveHoldCandidate
 	}
-	if err := clearCloseOnExec(listenerFile); err != nil {
-		_ = listenerFile.Close()
-		in.logf("self-refresh listener hand-over failed: %v", err)
-		return in.ln, serveHoldCandidate
-	}
-
+	// Keep CLOEXEC throughout drain and Arm. Only Controller.Replace needs
+	// the cleared flag, after the bounded armed attempt has been recorded.
 	// Disable future requests on idle keep-alive connections as well as new
 	// connections. Only pre-admitted requests may still finish.
 	oldServer := *in.srv
+	in.admitted.beginStopping()
 	oldServer.SetKeepAlivesEnabled(false)
 	_ = stopAdmission(in.ln)
 	drained := in.admitted.waitAdmittedBounded(in.drainTimeout)
@@ -79,6 +78,7 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 			*in.srv = newRefreshHTTPServer(oldServer)
 		}
 		(*in.srv).SetKeepAlivesEnabled(true)
+		in.admitted.resume()
 		return ln, serveResumedOld
 	}
 
@@ -91,8 +91,20 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 	// The in-flight timeout path above does not reach here and keeps its
 	// server (and admitted request) alive.
 	_ = oldServer.Close()
-	if err := in.refresh.replaceWithArmedAttempt(in.dec, in.argv, withListenerFDInEnv(in.env, listenerFile, listenerFileAddr(listenerFile, in.ln))); err != nil {
-		in.logf("self-refresh deferred: %v (drained=%v old=%p now=%p)", err, drained, oldServer, *in.srv)
+	if in.waitPageWork != nil && !in.waitPageWork(in.drainTimeout) {
+		return resume()
+	}
+	// Arm while neither HTTP handlers nor background page work are live.
+	if err := in.refresh.arm(in.dec); err != nil {
+		in.logf("self-refresh deferred: %v", err)
+		return resume()
+	}
+	if err := clearCloseOnExec(listenerFile); err != nil {
+		in.logf("self-refresh listener hand-over failed: %v", err)
+		return resume()
+	}
+	if err := in.refresh.replace(in.argv, withListenerFDInEnv(in.env, listenerFile, in.ln.Addr())); err != nil {
+		in.logf("self-refresh deferred: %v", err)
 		return resume()
 	}
 	_ = listenerFile.Close()
@@ -111,12 +123,4 @@ func newRefreshHTTPServer(old *http.Server) *http.Server {
 		BaseContext: old.BaseContext, ConnContext: old.ConnContext,
 		HTTP2: old.HTTP2, Protocols: old.Protocols,
 	}
-}
-
-// listenerFileAddr captures the listener address before its admission socket
-// is closed. The existing listener is authoritative; this helper preserves
-// the concrete TCPAddr used in the FD env even after Close changes Addr on
-// some platform/listener wrappers.
-func listenerFileAddr(_ *os.File, ln net.Listener) net.Addr {
-	return ln.Addr()
 }

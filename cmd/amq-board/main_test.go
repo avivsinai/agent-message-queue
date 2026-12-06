@@ -51,6 +51,7 @@ func buildAMQTestBinary() {
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
+	boardRunFromStore = func(string) error { return nil }
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
 		if notify := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); notify != "" && os.Args[1] == "reply" {
 			client := http.Client{Timeout: 5 * time.Second}

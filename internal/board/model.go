@@ -57,7 +57,10 @@ type Input struct {
 	Config  Config
 	Now     time.Time
 	Version string
-	Dir     string
+	// SelfRefresh is evidence from a publisher with this capability. Its
+	// absence is the pre-self-refresh publisher record.
+	SelfRefresh bool `json:"self_refresh,omitempty"`
+	Dir         string
 }
 
 // Model is the board: what every face renders.

@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
@@ -305,4 +307,79 @@ func readKeepAliveResponse(t *testing.T, reader *bufio.Reader) string {
 
 func refreshFixtureDriverLog(ctrl refreshController, logf func(string, ...any)) *boardRefreshDriver {
 	return &boardRefreshDriver{ctrl: ctrl, process: "serve", logf: logf, now: time.Now}
+}
+
+func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := newServeAdmissions()
+	srv := &http.Server{Handler: admitted.wrap(http.NotFoundHandler())}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig, bool) board.Model {
+		time.Sleep(30 * time.Millisecond)
+		return board.Model{GeneratedAt: time.Now()}
+	}}
+	// Refresh uses the same WaitGroup that Live.Wait and the production helper
+	// share, without manufacturing work unrelated to the production counter.
+	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
+	if !live.Refresh(context.Background(), true) {
+		t.Fatal("could not start page work")
+	}
+	ctrl := &recordingRefreshController{replaceErr: errors.New("injected exec refusal")}
+	nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+		srv: &srv, ln: ln, admitted: admitted,
+		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
+		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},
+		env: []string{}, logf: t.Logf, drainTimeout: time.Second,
+		receiveStopped: func() { <-served }, waitPageWork: live.WaitTimeout,
+	})
+	if outcome != serveResumedOld {
+		t.Fatalf("returned Replace outcome = %v", outcome)
+	}
+	if nextLn != nil {
+		_ = nextLn.Close()
+	}
+	live.Wait()
+	if len(ctrl.arms) != 1 || ctrl.replaces != 1 {
+		t.Fatalf("completed page work did not permit one Arm/Replace: %d %d", len(ctrl.arms), ctrl.replaces)
+	}
+}
+
+func TestServeRefreshPageWorkTimeoutDoesNotArm(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := newServeAdmissions()
+	srv := &http.Server{Handler: admitted.wrap(http.NotFoundHandler())}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	release := make(chan struct{})
+	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig, bool) board.Model {
+		<-release
+		return board.Model{GeneratedAt: time.Now()}
+	}}
+	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
+	if got := live.Request(); got != "started" {
+		t.Fatalf("could not start page work: %s", got)
+	}
+	ctrl := &recordingRefreshController{}
+	nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+		srv: &srv, ln: ln, admitted: admitted,
+		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
+		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},
+		env: []string{}, logf: t.Logf, drainTimeout: 30 * time.Millisecond,
+		receiveStopped: func() { <-served }, waitPageWork: live.WaitTimeout,
+	})
+	close(release)
+	live.Wait()
+	if nextLn != nil {
+		_ = nextLn.Close()
+	}
+	if outcome != serveResumedOld || len(ctrl.arms) != 0 || ctrl.replaces != 0 {
+		t.Fatalf("timed page work outcome=%v Arm=%d Replace=%d", outcome, len(ctrl.arms), ctrl.replaces)
+	}
 }

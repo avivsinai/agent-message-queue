@@ -29,6 +29,12 @@ import (
 // boardSelfUpgradeInterval matches the watch's existing 30 s self-upgrade
 // poll cadence (and the slice-1 contract). Every face Check never runs more
 // often than this and is additionally gated by the wait's own cadence.
+var boardNoSelfUpgrade bool
+
+// boardRunFromStore is replaced by TestMain so tests never re-exec their
+// own test runner when exercising route and controller behavior.
+var boardRunFromStore = selfupgrade.RunFromStore
+
 const boardSelfUpgradeInterval = 30 * time.Second
 
 // boardSelfUpgradeTimer is the periodic cadence for both faces. A slower
@@ -75,7 +81,9 @@ func (d *boardRefreshDriver) tick(now time.Time) (selfupgrade.Decision, bool) {
 	}
 	dueTimer := d.lastTimer.IsZero() || now.Sub(d.lastTimer) >= boardSelfUpgradeTimer
 	dueRate := d.lastCheck.IsZero() || now.Sub(d.lastCheck) >= boardSelfUpgradeInterval
-	if !dueTimer && !dueRate {
+	// The long poll supplements checks at idle moments; it never bypasses
+	// the minimum interval since the previous Check.
+	if !dueRate || !dueTimer && d.lastCheck.IsZero() {
 		return selfupgrade.Decision{State: d.lastState}, false
 	}
 	dec := d.ctrl.Check(now)
@@ -90,14 +98,24 @@ func (d *boardRefreshDriver) tick(now time.Time) (selfupgrade.Decision, bool) {
 // replaceWithArmedAttempt passes the exact checked candidate through Arm and
 // then runs Replace once. Every return keeps the running image alive.
 func (d *boardRefreshDriver) replaceWithArmedAttempt(dec selfupgrade.Decision, argv, env []string) error {
+	if err := d.arm(dec); err != nil {
+		return err
+	}
+	return d.replace(argv, env)
+}
+
+func (d *boardRefreshDriver) arm(dec selfupgrade.Decision) error {
 	if d.ctrl == nil {
 		return nil
 	}
-	now := d.now()
-	if err := d.ctrl.Arm(dec.Candidate, now); err != nil {
-		return err
+	return d.ctrl.Arm(dec.Candidate, d.now())
+}
+
+func (d *boardRefreshDriver) replace(argv, env []string) error {
+	if d.ctrl == nil {
+		return nil
 	}
-	return d.ctrl.Replace(now, argv, env)
+	return d.ctrl.Replace(d.now(), argv, env)
 }
 
 func newServeRefreshDriver(ctrl refreshController, logf func(string, ...any)) *boardRefreshDriver {
@@ -110,6 +128,7 @@ func newServeRefreshDriver(ctrl refreshController, logf func(string, ...any)) *b
 func newBoardWatchController(stateDir string, logf func(string, ...any)) *selfupgrade.Controller {
 	return selfupgrade.NewController(selfupgrade.Config{
 		ProcessKey:     "board-watch",
+		NoSelfUpgrade:  boardNoSelfUpgrade,
 		BinaryName:     "amq-board",
 		RunningVersion: version,
 		StateDir:       stateDir,
@@ -123,6 +142,7 @@ func newBoardWatchController(stateDir string, logf func(string, ...any)) *selfup
 func newBoardServeController(stateDir string, pid int, logf func(string, ...any)) *selfupgrade.Controller {
 	return selfupgrade.NewController(selfupgrade.Config{
 		ProcessKey:     fmt.Sprintf("board-serve.%d", pid),
+		NoSelfUpgrade:  boardNoSelfUpgrade,
 		BinaryName:     "amq-board",
 		RunningVersion: version,
 		StateDir:       stateDir,
@@ -176,7 +196,10 @@ func (s *eventScheduler) maybeRefresh(now time.Time) {
 	if s.refresh == nil {
 		return
 	}
-	dec, _ := s.refresh.tick(now)
+	dec, fresh := s.refresh.tick(now)
+	if !fresh {
+		return
+	}
 	if dec.State != selfupgrade.StateReady {
 		return
 	}

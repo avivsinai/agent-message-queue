@@ -20,22 +20,32 @@ import (
 //   - switch on: the watch takes the newer installed release at its
 //     next quiet moment; no action is required from the operator.
 //
-// The switch is read through selfupgrade.NewKillSwitch(false, nil) so
-// the fields the controller would use at a live safe point reflect the
-// same truth the operator reads here. No knob, no exported state file
-// beyond the contract.
+// self_refresh false or absent selects the one-time service-install
+// instruction; capability plus a live switch selects the automatic/off text.
+// OlderPublisherNotice retains the prior two-state calling form for snapshots
+// known to carry self-refresh evidence. Service and main pass the evidence.
 func OlderPublisherNotice(publisher, reader string) string {
+	return publisherNotice(publisher, reader, true)
+}
+
+// OlderPublisherNoticeWithCapability distinguishes old snapshot records,
+// whose absent boolean means their publisher had no self-refresh mechanism.
+func OlderPublisherNoticeWithCapability(publisher, reader string, capable bool) string {
+	return publisherNotice(publisher, reader, capable)
+}
+
+func publisherNotice(publisher, reader string, capable bool) string {
 	oldVersion, oldOK := semver.Parse(publisher)
 	newVersion, newOK := semver.Parse(reader)
 	if !oldOK || !newOK || semver.CompareCore(oldVersion, newVersion) >= 0 {
 		return ""
 	}
-	switchTerminal := fmt.Sprintf("the watch runs %s; installed is %s", publisher, reader)
+	if !capable {
+		return fmt.Sprintf("published by amq-board %s, which predates self-refresh; run amq-board service install once to move to %s", publisher, reader)
+	}
 	off, source := selfupgrade.NewKillSwitch(false, nil).Off()
 	if off {
-		return fmt.Sprintf("%s; self-refresh is off (%s); run amq-board service install to move to %s.",
-			switchTerminal, source, reader)
+		return fmt.Sprintf("published by amq-board %s; installed is %s; self-refresh is off (%s); run amq-board service install to move to %s", publisher, reader, source, reader)
 	}
-	return fmt.Sprintf("%s; the watch takes %s by itself at its next quiet moment.",
-		switchTerminal, reader)
+	return fmt.Sprintf("published by amq-board %s; the watch takes %s by itself at its next pass", publisher, reader)
 }

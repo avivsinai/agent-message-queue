@@ -27,7 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
-const serveUsage = `Usage: amq-board serve
+const serveUsage = `Usage: amq-board serve [--no-self-upgrade]
 
 Serve the published board on 127.0.0.1. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
@@ -37,8 +37,12 @@ The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 `
 
 func runServe(args []string) int {
+	if err := boardRunFromStore(version); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board: keeps running from the installed image:", err)
+	}
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	flags.BoolVar(&boardNoSelfUpgrade, "no-self-upgrade", false, "keep the running release until restart")
 	flags.Usage = func() { fmt.Fprint(os.Stderr, serveUsage) }
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -117,9 +121,7 @@ func runServe(args []string) int {
 				adoptReason = "self-refresh descriptor unreadable: " + herr.Error()
 			} else if inheritedLn != nil {
 				// Conversion materialised the kernel-bound listener; use
-				// its Addr() — the env-declared address was wrong in the
-				// earlier draft and the contract comparison here is
-				// against this bound address.
+				// its Addr() — the adoption check compares the real bound address.
 				adoptedAddr = inheritedLn.Addr().String()
 				r, reason := readServeRecordForAdoption(dir, pid, holder, adoptedAddr)
 				if reason == "" {
@@ -176,11 +178,11 @@ func runServe(args []string) int {
 	}
 
 	go func() { live.Loop(ctx, board.ServeEvery) }()
-	// The each-Serve call gets its own result channel. A planned stop
+	// Each Serve call gets its own result channel. A planned stop
 	// closes (and therefore triggers the return of) the currently-bound
 	// Serve; I drain that channel immediately before starting the next
 	// Serve so a stale closed-listener error can never be misread as a
-	// post-resume failure (lead #4).
+	// post-resume failure in the intended current Serve call.
 	var served chan error
 	startServe := func(ln net.Listener) {
 		served = make(chan error, 1)
@@ -188,7 +190,7 @@ func runServe(args []string) int {
 	}
 	startServe(ln)
 
-	// R6 refresh driver (one per running pid). State lives beside
+	// The refresh driver has one controller per running pid. State lives beside
 	// serve.<pid>.json so a service sharing the same home does not race on
 	// the record. Replace hand-off captures the listener descriptor BEFORE
 	// the http server stops (so an unready candidate leaves the listener
@@ -200,13 +202,7 @@ func runServe(args []string) int {
 	code := 0
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
-	// R2 settle behind a real first clean serving tick on the new image
-	// (lead #2 + peer follow-up #1): one settled observation requires
-	// (a) an observed ticker interval, (b) admitted == 0 — the same
-	// predicate the refresh branch itself uses, and (c) no Serve
-	// error observed. An error in `served` aborts the settle (we
-	// never reach the case arm). One settle attempt per image; an
-	// ErrNoArmedAttempt reply is a no-op, not an infinite retry.
+	// Settle only after an idle serving observation with no queued error.
 	firstCleanTick := time.NewTimer(500 * time.Millisecond)
 	defer firstCleanTick.Stop()
 	settled := false
@@ -220,11 +216,14 @@ loop:
 			code = exitGeneral
 			break loop
 		case <-firstCleanTick.C:
+			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
+			if stopServing {
+				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				code = exitGeneral
+				break loop
+			}
 			if !settled {
-				// An idle first tick Settles once. With a request in flight,
-				// retry while it remains inside this process; the new image gets
-				// its own timer if Replace occurs first. A Serve error exits above.
-				if admitted.admitted.Load() == 0 {
+				if idle {
 					refresh.settle(time.Now())
 					settled = true
 				} else {
@@ -232,7 +231,7 @@ loop:
 				}
 			}
 		case <-ticker.C:
-			if admitted.admitted.Load() != 0 {
+			if admitted.count() != 0 {
 				continue
 			}
 			dec, _ := refresh.tick(time.Now())
@@ -244,6 +243,7 @@ loop:
 				env: os.Environ(), argv: os.Args, logf: logf,
 				drainTimeout:   answerTimeout + 5*time.Second,
 				receiveStopped: func() { <-served },
+				waitPageWork:   live.WaitTimeout,
 			})
 			switch outcome {
 			case serveRefreshedNext:
@@ -269,6 +269,19 @@ loop:
 	live.Wait()
 	removeServeFile(record.PID)
 	return code
+}
+
+// cleanServeObservation gives a failed Serve or cancellation priority when
+// its channel is already ready at the clean-tick observation.
+func cleanServeObservation(ctx context.Context, served <-chan error, admitted *serveAdmissions) (idle bool, stop bool, serveErr error) {
+	select {
+	case <-ctx.Done():
+		return false, true, context.Cause(ctx)
+	case err := <-served:
+		return false, true, err
+	default:
+		return admitted.count() == 0, false, nil
+	}
 }
 
 // serveFile is the discovery record of a running serve, below ~/.amq.

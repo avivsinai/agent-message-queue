@@ -110,11 +110,15 @@ func boardSyncLog(stderr *os.File) io.Writer {
 }
 
 func runSync(args []string) int {
+	if err := boardRunFromStore(version); err != nil {
+		_, _ = fmt.Fprintln(boardSyncLog(os.Stderr), "amq-board: keeps running from the installed image:", err)
+	}
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
 	log := boardSyncLog(os.Stderr)
 	flags := flag.NewFlagSet("amq-board sync", flag.ContinueOnError)
 	flags.SetOutput(log)
+	flags.BoolVar(&boardNoSelfUpgrade, "no-self-upgrade", false, "keep the running release until restart")
 	init := flags.Bool("init", false, "initialize the project store for the first time")
 	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")

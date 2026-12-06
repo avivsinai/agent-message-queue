@@ -290,6 +290,7 @@ type serviceState struct {
 	Path    string
 	Exe     string
 	Version string
+	Notice  string
 	LogPath string
 	Session string
 	Running bool
@@ -306,7 +307,7 @@ func runServiceStatus(asJSON bool) int {
 	if asJSON {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"state": st.State, "reason": st.Reason, "fix": st.Fix, "dir": st.Dir, "path": st.Path, "executable": st.Exe,
-			"version": st.Version, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
+			"version": st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
 		})
 		return 0
 	}
@@ -320,6 +321,9 @@ func runServiceStatus(asJSON bool) int {
 	}
 	if st.Exe != "" {
 		fmt.Printf("Runs %s (%s).\n", st.Exe, st.Version)
+	}
+	if st.Notice != "" {
+		fmt.Println(st.Notice)
 	}
 	session := board.SessionDescription(st.Session)
 	if st.Session == "" {
@@ -335,6 +339,28 @@ func runServiceStatus(asJSON bool) int {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
 	}
 	return 0
+}
+
+// servicePublisherNotice reads the same store installed for this unit and
+// never substitutes the installed executable for the publisher's evidence.
+func servicePublisherNotice(st serviceState) string {
+	baseRoot, ok := strings.CutSuffix(st.LogPath, "/extensions/board/watch.log")
+	if !ok || baseRoot == "" {
+		return ""
+	}
+	env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe))
+	if err != nil {
+		return "publisher version unavailable"
+	}
+	store, _, err := resolveBoardSession(context.Background(), env, st.Session)
+	if err != nil {
+		return "publisher version unavailable"
+	}
+	state, err := store.ReadView(context.Background())
+	if err != nil || store.Dir != filepath.Join(baseRoot, "extensions", "board") {
+		return "publisher version unavailable"
+	}
+	return OlderPublisherNoticeWithCapability(state.Input.Version, version, state.Input.SelfRefresh)
 }
 
 func boardBinaryVersion(runner board.Runner, dir, exe string) string {
@@ -465,6 +491,9 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	st.Exe = inst.Exe
 	st.Version = boardBinaryVersion(runner, inst.Dir, st.Exe)
 	st.Running = u.Running() == nil
+	if notice := servicePublisherNotice(st); notice != "" {
+		st.Notice = notice
+	}
 	// The notify handles from the unit's args.
 	for i, arg := range inst.Args {
 		if arg == "--session" && i+1 < len(inst.Args) {
