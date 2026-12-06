@@ -540,6 +540,64 @@ func TestRunClaudeAuthStoresOnlyNormalizedIdentity(t *testing.T) {
 
 // Auth status may initialize an empty home. No reservation or command reaches
 // such a home, and no harness kind is manufactured.
+func TestRunSkipsIneligibleClaudeHomesWithoutStarvingOtherProviders(t *testing.T) {
+	f, fx, req, _ := setup(t, "app-server-windows.jsonl", "0.163.0")
+	empty := filepath.Join(t.TempDir(), "empty-claude")
+	valid := filepath.Join(t.TempDir(), "working-claude")
+	for _, home := range []string{empty} {
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(valid, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req.Claude = collect.Claude{Bin: "claude", Homes: []string{empty, valid}}
+	run := fx.Command
+	var claudeRuns []string
+	fx.Command = func(ctx context.Context, c edge.Command) edge.CommandReply {
+		if slices.Contains(c.Args, "status") {
+			for _, entry := range c.Env {
+				if home, ok := strings.CutPrefix(entry, "CLAUDE_CONFIG_DIR="); ok {
+					claudeRuns = append(claudeRuns, home)
+				}
+			}
+			return edge.CommandReply{Stdout: []byte(`{"authMethod":"api_key"}`), ExitCode: usage.Some(0)}
+		}
+		return run(ctx, c)
+	}
+	if collect.Due(usage.Result{}, collect.Request{Claude: collect.Claude{Bin: "claude", Homes: []string{empty}}}, now) {
+		t.Fatal("home without projects always looks due")
+	}
+	got := collect.Run(context.Background(), req, fx)
+	if len(got.ForHome(usage.ProviderCodex, req.Codex.Homes[0]).Windows) == 0 {
+		t.Fatalf("empty Claude home starved Codex: %+v", got)
+	}
+	f.clock = f.clock.Add(time.Second)
+	got = collect.Run(context.Background(), req, fx)
+	if len(got.ForHome(usage.ProviderClaude, valid).Identities) != 1 || !slices.Equal(claudeRuns, []string{valid}) {
+		t.Fatalf("empty home starved runnable Claude home: runs=%v facts=%+v", claudeRuns, got)
+	}
+	f.clock = f.clock.Add(req.Interval + time.Second)
+	got = collect.Run(context.Background(), req, fx)
+	if f.runs != 2 || len(got.ForHome(usage.ProviderCodex, req.Codex.Homes[0]).Windows) == 0 {
+		t.Fatalf("Codex did not refresh after other homes: runs=%d facts=%+v", f.runs, got)
+	}
+	journal, err := fx.Store.LoadJournal()
+	if err != nil || len(journal.Attempts) != 3 {
+		t.Fatalf("skipped home created attempts: %+v err=%v", journal.Attempts, err)
+	}
+	noBinary := collect.Request{Interval: req.Interval, Deadline: req.Deadline, Codex: collect.Codex{Homes: req.Codex.Homes}, Claude: collect.Claude{Homes: []string{valid}}}
+	if collect.Due(usage.Result{}, noBinary, now) {
+		t.Fatal("blank binaries look due")
+	}
+	before := f.runs
+	collect.Run(context.Background(), noBinary, fx)
+	if f.runs != before || len(claudeRuns) != 1 {
+		t.Fatal("blank binary invoked a command")
+	}
+}
+
 func TestRunSkipsClaudeHomeWithoutProjects(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "usage")
 	store, err := usagecache.New(dir)

@@ -208,8 +208,8 @@ func TestWithPlanLimitsPreservesInactiveLoginAfterIdentityChange(t *testing.T) {
 	rep := usage.Report{Now: now, Accounts: []usage.Account{{
 		Key: "claude:home", Harness: usage.Claude, Home: "/claude",
 		Sessions: []usage.Session{
-			{Provider: "anthropic", AccountKey: "early", RemoteKey: "early", OrgKey: "org-one", IdentityMarks: []usage.IdentityMark{{At: now.Add(-time.Hour), RemoteKey: "early", OrgKey: "org-one"}}},
-			{Provider: "anthropic", AccountKey: "later", RemoteKey: "later", OrgKey: "org-two", IdentityMarks: []usage.IdentityMark{{At: now.Add(-2 * time.Hour), RemoteKey: "later", OrgKey: "org-two"}}},
+			{Provider: "anthropic", AccountKey: "early", RemoteKey: "early", OrgKey: "org-one", FilePath: "/claude/session.jsonl", IdentityMarks: []usage.IdentityMark{{At: now.Add(-time.Hour), RemoteKey: "early", OrgKey: "org-one"}}},
+			{Provider: "anthropic", AccountKey: "later", RemoteKey: "later", OrgKey: "org-two", FilePath: "/claude/session.jsonl", IdentityMarks: []usage.IdentityMark{{At: now.Add(-2 * time.Hour), RemoteKey: "later", OrgKey: "org-two"}}},
 		},
 	}}}
 	identities := []facts.Fact[facts.Identity]{

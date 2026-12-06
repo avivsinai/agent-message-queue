@@ -91,10 +91,25 @@ func Due(facts usage.Result, req Request, now time.Time) bool {
 	return false
 }
 
-func dueProvider(facts usage.Result, provider, bin string, homes []string, now time.Time, interval time.Duration) bool {
+func eligibleHomes(provider, bin string, homes []string) []string {
 	if bin == "" {
-		return false
+		return nil
 	}
+	out := make([]string, 0, len(homes))
+	for _, home := range homes {
+		if provider == usage.ProviderClaude {
+			projects, err := os.Stat(filepath.Join(home, "projects"))
+			if err != nil || !projects.IsDir() {
+				continue
+			}
+		}
+		out = append(out, home)
+	}
+	return out
+}
+
+func dueProvider(facts usage.Result, provider, bin string, homes []string, now time.Time, interval time.Duration) bool {
+	homes = eligibleHomes(provider, bin, homes)
 	for _, h := range homes {
 		f := facts.ForHome(provider, h)
 		a := usage.Assess(facts, provider, h, now, interval)
@@ -207,8 +222,10 @@ func noDue(req Request, attempts []usage.Attempt, now time.Time) bool {
 }
 
 func nextHome(req Request, attempts []usage.Attempt, now time.Time) (provider, home string, ok bool) {
-	codexHome, codexOK := usagehold.Next(usage.ProviderCodex, req.Codex.Homes, attempts, now, usagehold.DefaultRules)
-	claudeHome, claudeOK := usagehold.Next(usage.ProviderClaude, req.Claude.Homes, attempts, now, usagehold.DefaultRules)
+	codexHomes := eligibleHomes(usage.ProviderCodex, req.Codex.Bin, req.Codex.Homes)
+	claudeHomes := eligibleHomes(usage.ProviderClaude, req.Claude.Bin, req.Claude.Homes)
+	codexHome, codexOK := usagehold.Next(usage.ProviderCodex, codexHomes, attempts, now, usagehold.DefaultRules)
+	claudeHome, claudeOK := usagehold.Next(usage.ProviderClaude, claudeHomes, attempts, now, usagehold.DefaultRules)
 	switch {
 	case !codexOK && !claudeOK:
 		return "", "", false

@@ -108,8 +108,8 @@ func TestPlanLimitsAmbiguousOrganizationDoesNotActivateBothLogins(t *testing.T) 
 		return []usage.IdentityMark{{At: at, RemoteKey: remote, OrgKey: "shared-org"}}
 	}
 	rep := usage.Report{Accounts: []usage.Account{{Harness: usage.Claude, Home: home, Sessions: []usage.Session{
-		{Provider: "anthropic", AccountKey: "anthropic:old", RemoteKey: "old", OrgKey: "shared-org", IdentityMarks: mark("old", now.Add(-time.Hour))},
-		{Provider: "anthropic", AccountKey: "anthropic:current", RemoteKey: "current", OrgKey: "shared-org", IdentityMarks: mark("current", now.Add(-time.Minute))},
+		{Provider: "anthropic", AccountKey: "anthropic:old", RemoteKey: "old", OrgKey: "shared-org", FilePath: "/claude/old.jsonl", IdentityMarks: mark("old", now.Add(-time.Hour))},
+		{Provider: "anthropic", AccountKey: "anthropic:current", RemoteKey: "current", OrgKey: "shared-org", FilePath: "/claude/current.jsonl", IdentityMarks: mark("current", now.Add(-time.Minute))},
 	}}}}
 	auth := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: home, Org: "shared-org"},
 		Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription}}
@@ -126,7 +126,7 @@ func TestPlanLimitsAccountFieldsReachView(t *testing.T) {
 	rep := usage.Report{Now: now, Accounts: []usage.Account{{
 		Harness: usage.Claude, Home: "/claude", Provider: "anthropic", Label: "work", ActiveHomes: []string{"/claude"},
 		RemoteKey: "remote", OrgKey: "org", Sessions: []usage.Session{{
-			Provider: "anthropic", AccountKey: "anthropic:remote", RemoteKey: "remote", OrgKey: "org",
+			Provider: "anthropic", AccountKey: "anthropic:remote", RemoteKey: "remote", OrgKey: "org", FilePath: "/claude/current.jsonl",
 			IdentityMarks: []usage.IdentityMark{{At: now, RemoteKey: "remote", OrgKey: "org"}},
 		}},
 	}}}

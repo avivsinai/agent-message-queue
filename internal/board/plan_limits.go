@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -250,6 +251,10 @@ func planLimitsForAccount(rollout []usage.Limit, r facts.Result, provider, remot
 func splitSessionAccounts(in []usage.Account) []usage.Account {
 	var out []usage.Account
 	for _, home := range in {
+		if len(home.Sessions) == 0 {
+			out = append(out, home)
+			continue
+		}
 		start := len(out)
 		listed, listedIDs, unlisted, detail := home.Listed, home.ListedIDs, home.Unlisted, home.Detail
 		if home.Harness == usage.Pi {
@@ -272,8 +277,11 @@ func splitSessionAccounts(in []usage.Account) []usage.Account {
 				group := usage.Account{
 					Key: key, Harness: home.Harness, Home: home.Home, Provider: provider, RemoteKey: remoteKey,
 					Sessions: members, Kind: usage.KindUnknown, KindSource: usage.KindSourceUnknown,
+					Limits: slices.Clone(home.Limits),
 				}
 				if i == 0 {
+					group.Files, group.Read = home.Files, home.Read
+					group.Unverified, group.Unresolved, group.Skipped = home.Unverified, home.Unresolved, home.Skipped
 					group.Listed, group.ListedIDs, group.Unlisted, group.Detail = home.Listed, home.ListedIDs, home.Unlisted, home.Detail
 				}
 				out = append(out, group)
@@ -475,6 +483,15 @@ func mergeAccountHomes(in []usage.Account) []usage.Account {
 		b.Skipped += a.Skipped
 		b.Active = b.Active || a.Active
 		b.Unlisted = b.Unlisted || a.Unlisted
+		b.Listed = b.Listed || a.Listed
+		for _, id := range a.ListedIDs {
+			if !slices.Contains(b.ListedIDs, id) {
+				b.ListedIDs = append(b.ListedIDs, id)
+			}
+		}
+		if b.Detail == "" {
+			b.Detail = a.Detail
+		}
 	}
 	return out
 }
@@ -711,6 +728,9 @@ func resolveActiveHomes(accounts []usage.Account, r facts.Result) {
 				}
 			}
 			for _, s := range a.Sessions {
+				if !sessionInHome(s.FilePath, home) {
+					continue
+				}
 				for _, mark := range s.IdentityMarks {
 					if mark.RemoteKey == a.RemoteKey {
 						accept(accountObservation{at: mark.At})
@@ -736,6 +756,20 @@ func resolveActiveHomes(accounts []usage.Account, r facts.Result) {
 		slices.Sort(a.ActiveHomes)
 		a.Active = len(a.ActiveHomes) > 0
 	}
+}
+
+func sessionInHome(path, home string) bool {
+	if path == "" || home == "" || !filepath.IsAbs(path) || !filepath.IsAbs(home) {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	rel, err := filepath.Rel(home, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func applyDeclarations(rep *usage.Report) {
