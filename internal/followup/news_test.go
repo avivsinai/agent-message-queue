@@ -218,6 +218,47 @@ func TestPromoteNewsAndCompletionTimers(t *testing.T) {
 	}
 }
 
+// agent-message-queue-bq5j: another session or project is not this news target.
+func TestNewsSettlementMatchesTargetRouting(t *testing.T) {
+	sent := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	requestID := "2026-12-06T12-00-00.000Z_pid1_00000000"
+	for _, tc := range []struct {
+		name          string
+		session       string
+		replyProject  string
+		fromProject   string
+		targetSession string
+		targetProject string
+		reply         bool
+		want          bool
+	}{
+		{name: "another session local clock", session: "other"},
+		{name: "another project local clock", fromProject: "other"},
+		{name: "another session routed clock", session: "other", targetSession: "target", targetProject: "peer"},
+		{name: "another project routed clock", session: "target", replyProject: "other", fromProject: "peer", targetSession: "target", targetProject: "peer"},
+		{name: "matching target", session: "target", fromProject: "peer", targetSession: "target", targetProject: "peer", want: true},
+		{name: "foreign sender referenced reply", session: "other", reply: true, want: true},
+		{name: "unreferenced base-root news", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := format.Header{
+				ID: "2026-12-06T12-01-00.000Z_pid1_00000001", From: "bob",
+				Created: sent.Add(time.Minute).Format(time.RFC3339Nano), ReplyTo: "bob@" + tc.session,
+				ReplyProject: tc.replyProject, FromProject: tc.fromProject,
+			}
+			if tc.reply {
+				h.Refs = []string{requestID}
+			}
+			box := mailbox{inbox: []format.Header{h}}
+			timer := Timer{Kind: KindNews, RequestID: requestID, To: "bob", Sent: sent,
+				TargetSession: tc.targetSession, TargetProject: tc.targetProject}
+			if got := box.settles(timer); got != tc.want {
+				t.Fatalf("settles = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // The first-news review found false notices for bridged and routed senders
 // and for missing sent copies; the first use in the field found one for a
 // report that referenced another request.
