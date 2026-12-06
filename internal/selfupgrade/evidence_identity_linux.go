@@ -10,7 +10,7 @@ import (
 type imageFileIdentity struct {
 	Device    uint64
 	Inode     uint64
-	Mode      uint16
+	Mode      uint32
 	UID       uint32
 	MTimeSec  int64
 	MTimeNsec int64

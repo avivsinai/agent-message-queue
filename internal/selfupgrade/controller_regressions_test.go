@@ -230,6 +230,48 @@ func TestControllerReplaceConsumesBeforeExec(t *testing.T) {
 	}
 }
 
+func TestControllerReplaceChecksHandoffBeforeArguments(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	t.Run("disabledNoHandoff", func(t *testing.T) {
+		f := newControllerFixture(t, "1.0.0", "1.1.0")
+		if err := os.WriteFile(filepath.Join(f.dir, ".amq", "self-upgrade.json"), []byte(`{"schema":1,"settings":{"self_upgrade":false}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.controller.Replace(now, []string{"amq-remote"}, nil); !errors.Is(err, ErrNoArmedAttempt) {
+			t.Fatalf("unarmed classification = %v", err)
+		}
+	})
+	t.Run("invalidInvocationConsumesHandoff", func(t *testing.T) {
+		f := newControllerFixture(t, "1.0.0", "1.1.0")
+		d := f.controller.Check(now)
+		if err := f.controller.Arm(d.Candidate, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.controller.Replace(now, nil, nil); err == nil {
+			t.Fatal("empty argv accepted")
+		}
+		if s := f.readState(); s.Armed != nil || len(s.Attempts) != 1 {
+			t.Fatalf("invalid invocation state = %#v", s)
+		}
+	})
+}
+
+func TestControllerArmRejectsSupersededDecision(t *testing.T) {
+	f := newControllerFixture(t, "1.0.0", "1.1.0")
+	before := f.controller.Check(time.Unix(1_700_000_000, 0))
+	later := f.makeImage("release-two", "1.2.0", "second fixture release")
+	old := controllerCaptureCandidate
+	t.Cleanup(func() { controllerCaptureCandidate = old })
+	controllerCaptureCandidate = func(string) (controllerCandidateCapture, error) {
+		return controllerCandidateCapture{evidence: later}, nil
+	}
+	f.controller.last = nil
+	f.controller.decision = Decision{State: StateReady, Candidate: later}
+	if err := f.controller.Arm(before.Candidate, time.Unix(1_700_000_000, 0)); err == nil || len(f.readState().Attempts) != 0 {
+		t.Fatal("superseded decision consumed an attempt")
+	}
+}
+
 func captureControllerTestImage(t *testing.T, path, version string) ImageEvidence {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
