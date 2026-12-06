@@ -15,9 +15,13 @@ import (
 func TestMergePublishedUsagePerAccountSelection(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	mkAcc := func(key string, partial bool, other, worker int64) AccountUsage {
+		detail := "complete"
+		if partial {
+			detail = "partial: reach budget"
+		}
 		return AccountUsage{
 			Key: key, Harness: usage.Claude,
-			Partial: partial,
+			Partial: partial, Detail: detail,
 			Other: []Usage{
 				{Window: "7d", Label: "last 7 d", Fresh: other, WindowFrom: now.Add(-7 * 24 * time.Hour), WindowTo: now},
 			},
@@ -82,6 +86,19 @@ func TestMergePublishedUsagePerAccountSelection(t *testing.T) {
 			// prev.Fleet or next.Fleet bucket.
 			if g := got.Fleet[0].Fresh; g != tc.wantOther+tc.wantWr {
 				t.Errorf("fleet Fresh = %d, want %d (sum of selected sides)", g, tc.wantOther+tc.wantWr)
+			}
+			if tc.wantOther == 100 {
+				// The kept-case: prev is the complete side; its Detail is
+				// the diagnosis the chosen figure came with, never next's
+				// budget-limited narration.
+				if got := got.Accounts[0].Detail; got != "complete" {
+					t.Errorf("kept-prev case Detail = %q, want prev's %q", got, "complete")
+				}
+			} else {
+				// Any case where next wins keeps next's partial narration.
+				if tc.next && got.Accounts[0].Detail != "partial: reach budget" {
+					t.Errorf("partial-next case Detail = %q, want %q", got.Accounts[0].Detail, "partial: reach budget")
+				}
 			}
 		})
 	}

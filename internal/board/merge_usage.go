@@ -54,12 +54,17 @@ func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *Usa
 // keepPrevSpentSide carries prev's (Other, Workers, Models, OtherSessions,
 // Listed*, Unlisted) over next's account metadata, keeps next's Limits
 // (the newest per-account fact reading), and keeps prev's account-level
-// Partial=false because the watch's complete view is the truth.
+// Partial=false because the watch's complete view is the truth. Detail
+// describes the residual read coverage, so it must belong to the
+// selected side too — carrying next's budget-limited diagnosis onto
+// the watch's complete figure would print "partial: 0 of 10 files" beside a
+// view the watch proved whole.
 func keepPrevSpentSide(next, prev AccountUsage) AccountUsage {
 	next.Other, next.Workers, next.Models = prev.Other, prev.Workers, prev.Models
 	next.OtherSessions = prev.OtherSessions
 	next.ListedIDs, next.Listed, next.Unlisted = prev.ListedIDs, prev.Listed, prev.Unlisted
 	next.Partial = false
+	next.Detail = prev.Detail
 	return next
 }
 
