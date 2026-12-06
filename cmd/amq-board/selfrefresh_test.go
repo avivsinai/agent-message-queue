@@ -379,6 +379,7 @@ func TestServeListenerDescriptorSurvivesAnInProcessHandOver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listener File(): %v", err)
 	}
+	defer func() { _ = dup.Close() }()
 	defer func() { _ = ln.Close() }()
 	if err := clearCloseOnExec(dup); err != nil {
 		t.Fatalf("clear FD_CLOEXEC: %v", err)

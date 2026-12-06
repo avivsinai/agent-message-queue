@@ -295,11 +295,6 @@ type serviceState struct {
 	Running bool
 	Notify  string
 	As      string
-	// RestartCommand names the operator-facing action that takes a stale
-	// watch --watch or stale serve to a newer image. Self-refresh handles
-	// that move at a safe moment by itself, but the operator may invoke the
-	// install command explicitly when self-refresh is disabled.
-	RestartCommand string
 }
 
 func runServiceStatus(asJSON bool) int {
@@ -500,12 +495,6 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	} else {
 		st.State = "stale"
 	}
-	// Self-refresh status (slice 2): report the publisher version the watch
-	// would refresh to and, when self-refresh is disabled, surface the
-	// operator-facing restart command. boardBinaryVersion already probes
-	// the running executable; we compare it against the on-disk exe
-	// compared with this unit's recorded path.
-	st.RestartCommand = "amq-board service install"
 	return st, nil
 }
 

@@ -145,8 +145,15 @@ func inheritServeListener(env []string) (net.Listener, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	// The *os.File now aliases the duped listener descriptor; do not double
-	// close the FD from outside — net.FileListener's wrap owns it.
+	// net.FileListener returns a NEW net.Listener wrapping a dup'd descriptor.
+	// The original *os.File still owns the raw fd; close it so the leaked fd
+	// retires here, once, instead of relying on the finalizer. The critical
+	// distinction: the FD number registered as the hand-over entry in env
+	// must stay live across exec for the child to find it, so clearing the
+	// CLOEXEC bit happens on the consumer side before exec; in the adopting
+	// process the *os.File wrapper becomes redundant the moment
+	// FileListener returns.
+	_ = f.Close()
 	return ln, nil
 }
 
