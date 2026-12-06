@@ -15,6 +15,9 @@ import (
 // Every figure is the text view's wording of the published usage view.
 type pageCost struct {
 	Headline      string
+	Quotas        []quotaItem
+	FleetTokens   string
+	Kinds         []pageCostKind
 	Notes         []string
 	Window        string
 	Models, Seats []pageCostRow
@@ -31,6 +34,15 @@ type pageCost struct {
 	TurnsEmpty string
 	TurnsNote  string
 	TurnsTotal *pageTurnTotal
+}
+
+type pageCostKind struct {
+	Label, Note string
+	Windows     []pageKindWindow
+}
+
+type pageKindWindow struct {
+	Figure, Tokens string
 }
 
 // pageTurnRow is one seat's line of the turns table.
@@ -65,44 +77,63 @@ type pageCostRow struct {
 	Other                            bool
 }
 
-// pageCostLimit is one account and its limits, one line each. Detail is the
-// account's home path, which is not a headline; the page puts it in Details.
-// Group identifies the first row in the ordered provider grouping.
+// pageCostLimit holds the account label, its declaration key and its limit readings.
+// ProviderHeading opens a group at the first account of each provider.
 type pageCostLimit struct {
-	Group   bool
-	Account string
-	Detail  string
-	Lines   []pageLimitLine
+	ProviderHeading string
+	Plan            string
+	Account         string
+	Key             string
+	Inactive        bool
+	Lines           []pageLimitLine
+}
+
+// KeyParts preserves the exact copyable key while exposing safe line breaks.
+func (a pageCostLimit) KeyParts() []string {
+	var parts []string
+	start := 0
+	for i, r := range a.Key {
+		if i > start && (r == '@' || r == '/' || r == '#') {
+			parts = append(parts, a.Key[start:i])
+			start = i
+		}
+	}
+	return append(parts, a.Key[start:])
 }
 
 type pageLimitLine struct {
-	Text    string
-	Reached bool
+	Remaining *quotaRemaining
+	Text      string
+	Reached   bool
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Headline: fleetCostHeadline(u, now), Window: windowName(usage.Window7d)}
+	p := pageCost{Window: windowName(usage.Window7d)}
+	if u != nil && len(u.Fleet) > 0 {
+		p.Quotas = quotaItems(u.Accounts, now)
+	}
+	if splitsUsageKinds(u) && len(u.Fleet) > 0 {
+		p.FleetTokens = tokensOnly(u.Fleet)
+		p.Kinds = fleetKindRows(u.FleetByKind)
+	} else {
+		p.Headline = fleetCostHeadlineWithoutQuota(u)
+	}
 	if u == nil || len(u.Fleet) == 0 {
 		return p
 	}
 	if !u.HeldSince.IsZero() {
 		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; the newest read was partial.")
 	}
-	if splitsUsageKinds(u) {
-		p.Notes = append(p.Notes, "No dollar total across account kinds. A subscription is not billed this way.")
-	}
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
 	accounts := faceAccounts(u.Accounts)
 	partial := slices.ContainsFunc(u.Fleet, func(w Usage) bool { return w.Partial })
-	note := "A subscription is not billed this way."
 	if u.PricesAsOf != "" {
-		note = "Prices as of " + clean(u.PricesAsOf) + ". " + note
+		p.Notes = append(p.Notes, "Prices as of "+clean(u.PricesAsOf)+".")
 	}
-	p.Notes = append(p.Notes, note)
-	if splitsUsageKinds(u) {
-		p.Notes = append(p.Notes, "Model rows retain their trailing windows; figures are labeled by account kind. Subscription estimates and metered charges are never added or shared.")
+	if len(p.Kinds) == 0 {
+		p.Notes = append(p.Notes, "A subscription is not billed this way.")
 	}
 
 	if partial {
@@ -123,10 +154,8 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		}
 		p.Notes = append(p.Notes, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
 	}
-	if n := longest.Unpriced; n > 0 {
-		if len(u.FleetByKind) == 0 || u.FleetByKind[0].Kind != usage.KindInternal {
-			p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
-		}
+	if n := longest.Unpriced; n > 0 && len(p.Kinds) == 0 {
+		p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
 	}
 
 	var models []Usage
@@ -272,8 +301,16 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	provider := ""
 	for _, a := range orderedAccounts(u.Accounts) {
 		name := accountProvider(a)
-		pl := pageCostLimit{Group: name != provider, Account: clean(accountDisplayName(a) + accountState(a, now)), Detail: clean("key: " + a.Key)}
-		provider = name
+		pl := pageCostLimit{
+			Account:  clean(accountDisplayName(a) + accountState(a, now)),
+			Key:      clean(a.Key),
+			Plan:     clean(a.Plan),
+			Inactive: !activeAccount(a) && !a.Unattributed,
+		}
+		if name != provider {
+			pl.ProviderHeading = clean(name)
+			provider = name
+		}
 		if a.Unattributed {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: unmarkedSessions})
 		} else {
@@ -283,7 +320,11 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			const noReading = "No pre-limit quota reading (terminal status line not wired)"
 			for _, l := range a.Limits {
 				text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
-				pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past})
+				line := pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past}
+				if (l.Kind == "window" || l.Kind == "cap" || l.Kind == "credits") && capFresh(&l, now) {
+					line.Remaining = remainingQuota(&l)
+				}
+				pl.Lines = append(pl.Lines, line)
 			}
 			if a.Harness == usage.Claude && len(a.Limits) > 0 && !hasClaudeStatusline(a.Limits) {
 				pl.Lines = append(pl.Lines, pageLimitLine{Text: noReading})
@@ -335,9 +376,13 @@ func windowOf(us []Usage, window string) (Usage, bool) {
 func tokensOnly(us []Usage) string {
 	var parts []string
 	for _, u := range us {
-		parts = append(parts, windowName(u.Window)+" "+si(u.Fresh)+" fresh, "+si(u.CacheRead)+" cached, "+si(u.Out)+" output")
+		parts = append(parts, windowName(u.Window)+" "+windowTokenCounts(u))
 	}
 	return strings.Join(parts, " · ")
+}
+
+func windowTokenCounts(u Usage) string {
+	return si(u.Fresh) + " fresh, " + si(u.CacheRead) + " cached, " + si(u.Out) + " output"
 }
 
 func fleetWindowFigures(us []Usage) string {
@@ -422,6 +467,55 @@ func faceAccounts(accounts []AccountUsage) []AccountUsage {
 		}
 	}
 	return out
+}
+
+// fleetKindRows uses the published order and keeps each figure in its own billing kind.
+func fleetKindRows(kinds []FleetKind) []pageCostKind {
+	var rows []pageCostKind
+	for _, k := range kinds {
+		var row pageCostKind
+		var notes []string
+		switch k.Kind {
+		case usage.KindSubscription:
+			row.Label = "Subscription"
+			notes = append(notes, "Estimated list-price equivalent · not billed")
+		case usage.KindMetered:
+			row.Label = "Metered"
+		case usage.KindInternal:
+			row.Label = "Internal"
+		case usage.KindUnknown:
+			row.Label = "Unknown"
+			notes = append(notes, "Billing kind unknown · estimated list-price equivalent")
+		default:
+			continue
+		}
+		for _, id := range []string{usage.Window5h, usage.Window7d} {
+			window, ok := windowOf(k.Usage, id)
+			cell := pageKindWindow{Figure: "—"}
+			if ok {
+				if k.Kind == usage.KindInternal || k.Kind == usage.KindUnknown {
+					cell.Tokens = windowTokenCounts(window)
+				}
+				if k.Kind == usage.KindInternal {
+					cell.Figure = ""
+				} else {
+					// Name unpriced tokens below their own windows. Preserve "no price"
+					// when the unpriced count is the only evidence of usage.
+					if window.Unpriced > 0 {
+						notes = append(notes, windowName(id)+" · "+si(window.Unpriced)+" tokens unpriced")
+						if window.CostUSD != nil {
+							window.Unpriced = 0
+						}
+					}
+					cell.Figure = strings.TrimSpace(costFigure(window)) + costOrMore(window)
+				}
+			}
+			row.Windows = append(row.Windows, cell)
+		}
+		row.Note = strings.Join(notes, " · ")
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func fleetCostHeadline(u *UsageView, now time.Time) string {

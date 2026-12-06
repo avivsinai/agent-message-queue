@@ -47,16 +47,16 @@ func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
 	us := []Usage{{Window: usage.Window7d, Out: 92, Unpriced: 92}}
 	view := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: us}}, Accounts: []AccountUsage{a}}
 	page := buildCostPage(view, now)
-	if !strings.HasPrefix(page.Headline, "openai #team · 168 h window quota · 5% left, resets ") {
-		t.Fatalf("headline does not lead with quota: %q", page.Headline)
+	if len(page.Quotas) != 1 || !strings.HasPrefix(page.Quotas[0].sentence(), "openai #team · 168 h window quota · 5% left, resets ") {
+		t.Fatalf("page lacks current quota: %+v", page.Quotas)
 	}
 	var b strings.Builder
 	writeUsage(&b, Model{Usage: view, GeneratedAt: now})
 	if strings.Count(b.String(), "may run out") != 1 || !strings.Contains(b.String(), "5% left") || strings.Contains(b.String(), "of the window") || strings.Contains(b.String(), "$0.00") || !strings.Contains(b.String(), "7 d no price") {
 		t.Errorf("weekly projection, remaining percent, or unpriced facts: %s", b.String())
 	}
-	if !strings.Contains(strings.Join(page.Notes, " "), "92 tokens of a model with no price") {
-		t.Fatalf("unpriced output tokens disappear: %+v", page.Notes)
+	if len(page.Kinds) != 1 || !strings.Contains(page.Kinds[0].Note, "7 d · 92 tokens unpriced") {
+		t.Fatalf("unpriced output tokens disappear: %+v", page.Kinds)
 	}
 
 	a.Active = false

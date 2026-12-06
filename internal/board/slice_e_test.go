@@ -154,12 +154,12 @@ func TestAccountKindFacesAndRunout(t *testing.T) {
 	page := buildCostPage(view, now)
 	var html string
 	for _, l := range page.Limits {
-		html += l.Account + " " + l.Detail + " "
+		html += l.Account + " " + l.Key + " "
 		for _, line := range l.Lines {
 			html += line.Text + " "
 		}
 	}
-	for _, want := range []string{"key: anthropic:current", "active in .claude", "unattributed", "Inactive", "Estimated list-price equivalent · not billed"} {
+	for _, want := range []string{"anthropic:current", "active in .claude", "unattributed", "Inactive", "Estimated list-price equivalent · not billed"} {
 		want = strings.ToLower(want)
 		if !strings.Contains(strings.ToLower(html), want) {
 			t.Errorf("html lacks %q: %s", want, html)

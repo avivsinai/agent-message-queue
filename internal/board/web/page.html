@@ -239,27 +239,43 @@
 {{end}}
 {{with .Cost}}
 <section class="view view-cost" id="view-cost" data-view="cost" aria-labelledby="heading-cost">
-  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><div class="cost-summary"><p class="cost-headline">{{.Headline}}</p>{{range .Notes}}<p>{{.}}</p>{{end}}{{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}</div></div></div>
+  <div class="view-heading"><div>
+    <h1 id="heading-cost">Cost</h1>
+    <div class="cost-summary">
+      {{with .Quotas}}<ul class="quota-items" aria-label="Remaining allowances">
+        {{range .}}<li{{with .Remaining}} data-quota-state="{{.State}}"{{end}}>
+          <div class="quota-value"><strong>{{.Figure}}</strong>{{with .Remaining}}{{with .State}}<span>{{.}}</span>{{end}}{{end}}</div>
+          <p>{{.Caption}}{{with .Reset}} · resets {{.}}{{end}}</p>
+          <small>{{.Account}}</small>
+          {{with .Remaining}}{{template "quota-meter" .}}{{end}}
+        </li>{{end}}
+      </ul>{{end}}
+      {{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}
+      {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
+      {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
+        <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>
+        {{range .Kinds}}<tbody><tr><th scope="row">{{.Label}}</th>
+          {{range .Windows}}<td>{{.Figure}}{{with .Tokens}}<span>{{.}}</span>{{end}}</td>{{end}}
+        </tr>{{with .Note}}<tr><td colspan="3" class="kind-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
+      </table>{{end}}
+      {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
+      {{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}
+    </div>
+  </div></div>
   {{if .HasUsage}}
+  {{if .Kinds}}{{template "cost-limits" .}}{{end}}
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
-    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
+    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Cost.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
-  {{if or .Turns .TurnsEmpty .TurnsNote}}<div class="cost-table">{{if .Turns}}<table role="table">
-    <caption>Turns a mail alert started, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Alert turns</th><th role="columnheader" scope="col" class="num">Their cost</th><th role="columnheader" scope="col" class="num">Share of the seat's cost</th><th role="columnheader" scope="col" class="num">Median cost of one</th><th role="columnheader" scope="col" class="num">Turns you started</th></tr></thead>
-    <tbody role="rowgroup">{{range .Turns}}<tr role="row"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Alert turns">{{.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost">{{.Share}}</td><td role="cell" class="num" data-label="Median cost of one">{{.Median}}</td><td role="cell" class="num" data-label="Turns you started">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr role="row" class="is-total"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">All seats</span></th><td role="cell" class="num" data-label="Alert turns">{{.TurnsTotal.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.TurnsTotal.Cost}}</span>{{if .TurnsTotal.OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost"></td><td role="cell" class="num" data-label="Median cost of one"></td><td role="cell" class="num" data-label="Turns you started">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">Turns a mail alert started, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.TurnsEmpty}}</h2></div></div>{{end}}{{if .TurnsNote}}<p class="request-note">{{.TurnsNote}}</p>{{end}}</div>
-  {{end}}
-  <section class="cost-limits" aria-labelledby="cost-limits"><h2 class="cost-caption" id="cost-limits">Limits</h2>
-    <ul class="work-list limit-list">{{range .Limits}}<li><h3 class="limit-account">{{.Account}}</h3>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>{{end}}{{if .Detail}}<details class="limit-detail"><summary>Details</summary><p class="token">{{.Detail}}</p></details>{{end}}</li>{{else}}<li class="muted">No account limits were read.</li>{{end}}</ul>
-  </section>
+  {{if not .Kinds}}{{template "cost-turns" .}}{{template "cost-limits" .}}{{end}}
   <div class="cost-table">{{if .Models}}<table role="table">
-    <caption>By model, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">Share</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
-    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
+    <caption>{{if .Kinds}}By trailing model{{else}}By model{{end}}, {{.Window}}</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
+    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Cost.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>
+  {{if .Kinds}}{{template "cost-turns" .}}{{end}}
   {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads. <a href="#view-sources">Sources</a> says what this snapshot read.</p></div></div>{{end}}
 </section>
 {{end}}
@@ -410,7 +426,33 @@
   </div>
 </article>
 {{end}}
-{{define "share"}}{{if .}}<span class="share">{{.}}<svg class="share-bar" aria-hidden="true" focusable="false"><rect width="{{.}}" height="100%"></rect></svg></span>{{else}}<span class="muted">not counted</span>{{end}}{{end}}
+{{define "cost-limits"}}
+<section class="cost-limits" aria-labelledby="cost-limits"><h2 class="cost-caption" id="cost-limits">Limits</h2>
+  <div class="work-list limit-list">{{range .Limits}}
+    {{with .ProviderHeading}}<h3>{{.}}</h3>{{end}}
+    <article{{if .Inactive}} class="is-inactive"{{end}}>
+      <header><h4 class="limit-account">{{.Account}}</h4>{{with .Plan}}<p>{{.}}</p>{{end}}
+        {{if and .Key (not $.Kinds)}}<details class="limit-detail"><summary>Account key</summary><code>{{.Key}}</code></details>{{end}}
+      </header>
+      <div>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>
+        {{with .Remaining}}<div class="limit-remaining" data-quota-state="{{.State}}">
+          <span>{{.Label}}{{with .State}} · {{.}}{{end}}</span>{{template "quota-meter" .}}
+        </div>{{end}}{{end}}</div>
+      {{if and $.Kinds .Key}}<code class="account-key">{{range $i, $part := .KeyParts}}{{if $i}}<wbr>{{end}}<span>{{$part}}</span>{{end}}</code>{{end}}
+    </article>
+  {{else}}<p class="muted">No account limits were read.</p>{{end}}</div>
+</section>
+{{end}}
+{{define "quota-meter"}}<svg class="quota-meter" role="meter" aria-label="Remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Value}}" aria-valuetext="{{.Label}}{{with .State}} · {{.}}{{end}}" viewBox="0 0 100 4" preserveAspectRatio="none"><rect width="{{.Value}}" height="4"></rect></svg>{{end}}
+{{define "cost-turns"}}
+{{if or .Turns .TurnsEmpty .TurnsNote}}<div class="cost-table">{{if .Turns}}<table role="table">
+    <caption>Turns a mail alert started, {{.Window}}</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Alert turns</th><th role="columnheader" scope="col" class="num">Their cost</th><th role="columnheader" scope="col" class="num">Share of the seat's cost</th><th role="columnheader" scope="col" class="num">Median cost of one</th><th role="columnheader" scope="col" class="num">Turns you started</th></tr></thead>
+    <tbody role="rowgroup">{{range .Turns}}<tr role="row"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Alert turns">{{.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost">{{.Share}}</td><td role="cell" class="num" data-label="Median cost of one">{{.Median}}</td><td role="cell" class="num" data-label="Turns you started">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr role="row" class="is-total"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">All seats</span></th><td role="cell" class="num" data-label="Alert turns">{{.TurnsTotal.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.TurnsTotal.Cost}}</span>{{if .TurnsTotal.OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost"></td><td role="cell" class="num" data-label="Median cost of one"></td><td role="cell" class="num" data-label="Turns you started">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
+  </table>{{else}}<h2 class="cost-caption">Turns a mail alert started, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.TurnsEmpty}}</h2></div></div>{{end}}{{if .TurnsNote}}<p class="request-note">{{.TurnsNote}}</p>{{end}}</div>
+  {{end}}
+{{end}}
+{{define "share"}}{{if .}}<span class="share">{{.}}<svg class="share-bar" aria-hidden="true" focusable="false"><rect width="{{if eq . "all"}}100%{{else}}{{.}}{{end}}" height="100%"></rect></svg></span>{{else}}<span class="muted">not counted</span>{{end}}{{end}}
 {{define "title"}}{{if .Prefix}}<span class="cc">{{.Prefix}}</span> {{end}}{{.Title}}{{end}}
 {{define "owners"}}{{range $i, $o := .}}{{if $i}}, {{end}}{{if $o.Unmapped}}<span class="sr-only">not mapped: </span>{{end}}{{$o.Name}}{{end}}{{end}}
 {{define "coverage-body"}}{{if .}}{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{else}}<p>Every source the board reads was read in full.</p>{{end}}{{end}}
