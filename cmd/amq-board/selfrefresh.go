@@ -52,11 +52,12 @@ type boardRefreshDriver struct {
 	lastTimer time.Time
 	lastState selfupgrade.State
 
-	// Optional capture seam for tests. Production code passes a full env via
-	// os.Environ; a test exec assertion just watches the argv/env here.
-	replace func(now time.Time, argv, env []string) error
-
-	afterSuccessfulPass func()
+	// Optional capture seam for tests. Production code passes the running
+	// os.Args[++] and the post-stop environment here via the Replace
+	// closure; signature mirrors the runtime of Arm+Replace: the decision
+	// whose candidate arms the attempt, the argv/env the next image
+	// inherits. This closure is the only path to the underlying exec.
+	replace func(dec selfupgrade.Decision, now time.Time, argv, env []string) error
 }
 
 func (d *boardRefreshDriver) settle(now time.Time) {
@@ -90,11 +91,12 @@ func (d *boardRefreshDriver) tick(now time.Time) (selfupgrade.Decision, bool) {
 	return dec, true
 }
 
-// replace arms the candidate in dec, then Replaces with the running
-// argv/env. Successful Replace never returns. When it returns, what is
-// logged is informational: the caller keeps going on the running image.
-// The closure is injectable for the no-child tests, exactly the way
-// internal/keepalive/app/selfupgrade_test.go captures image-exec.
+// replaceWithArmedAttempt is the single entry point tests and the loop
+// call after a Ready tick. The closure receives the decision (so the
+// Arm candidate is the same one checked), the now the caller passed
+// (rate-limit already applied), and the argv/env the driver is wired
+// to export. Returning the error means the caller keeps running the
+// old image; a successful exec never returns.
 func (d *boardRefreshDriver) replaceWithArmedAttempt(dec selfupgrade.Decision, argv, env []string) error {
 	if d.ctrl == nil {
 		return nil
@@ -102,16 +104,19 @@ func (d *boardRefreshDriver) replaceWithArmedAttempt(dec selfupgrade.Decision, a
 	if d.replace == nil {
 		return errors.New("self-refresh driver has no executor")
 	}
-	return d.replace(d.now(), argv, env)
+	return d.replace(dec, d.now(), argv, env)
 }
 
-// armAndReplace is the production Replace closure for both faces: Arm with
-// the candidate already held in dec, then Replace. The controller does its
-// own re-validation of running/refs/eligibility/switch at exec time. The
-// arm so happens before the normal stop; Replace is what actually swaps
-// the image.
-func armAndReplace(ctrl *selfupgrade.Controller, dec selfupgrade.Decision) func(now time.Time, argv, env []string) error {
-	return func(now time.Time, argv, env []string) error {
+// armAndReplace is the production Replace closure for both faces: Arm the
+// candidate inside the same critical section the controller exposes, then
+// Replace with the same argv/env. The controller re-validates refs,
+// eligibility and the kill switch at exec time. argv/env come from the
+// caller — the watch hands the running os.Args+os.Environ, the serve hands
+// the running os.Args+os.Environ with the hand-over descriptor entry — so
+// the next image inherits exactly those, not a fresh snapshot of the
+// environment that may have moved between the check and the exec.
+func armAndReplace(ctrl *selfupgrade.Controller) func(dec selfupgrade.Decision, now time.Time, argv, env []string) error {
+	return func(dec selfupgrade.Decision, now time.Time, argv, env []string) error {
 		if err := ctrl.Arm(dec.Candidate, now); err != nil {
 			return err
 		}
@@ -129,7 +134,6 @@ func newBoardWatchController(stateDir string, logf func(string, ...any)) *selfup
 		RunningVersion: version,
 		StateDir:       stateDir,
 		Logger:         boardLog(logf),
-		NoSelfUpgrade:  os.Getenv("AMQ_NO_SELF_UPGRADE") == "1",
 	})
 }
 
@@ -143,7 +147,6 @@ func newBoardServeController(stateDir string, pid int, logf func(string, ...any)
 		RunningVersion: version,
 		StateDir:       stateDir,
 		Logger:         boardLog(logf),
-		NoSelfUpgrade:  os.Getenv("AMQ_NO_SELF_UPGRADE") == "1",
 	})
 }
 
@@ -164,8 +167,6 @@ func (w boardLogWriter) Write(p []byte) (int, error) {
 }
 
 var _ io.Writer = boardLogWriter{}
-var _ = os.Stderr
-var _ = selfupgrade.NewController
 
 // boardStoreStateDir resolves the watch state directory from a board.Store.
 // Equivalent to NewStore's construction, but tolerates the empty store that

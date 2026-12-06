@@ -112,23 +112,26 @@ func runServe(args []string) int {
 	if err == nil {
 		dir := filepath.Join(pidDir, "board")
 		if holder, herr := launch.HolderOf(pid); herr == nil {
-			if f, addr, herr := inheritServeListener(os.Environ()); herr == nil && f != nil {
-				adoptedAddr = addr.String()
+			inheritedLn, herr := inheritServeListener(os.Environ())
+			if herr != nil {
+				adoptReason = "self-refresh descriptor unreadable: " + herr.Error()
+			} else if inheritedLn != nil {
+				// Conversion materialised the kernel-bound listener; use
+				// its Addr() — the env-declared address was wrong in the
+				// earlier draft and the contract comparison here is
+				// against this bound address.
+				adoptedAddr = inheritedLn.Addr().String()
 				r, reason := readServeRecordForAdoption(dir, pid, holder, adoptedAddr)
 				if reason == "" {
-					if tcp, terr := net.FileListener(f); terr == nil {
-						_ = ln.Close()
-						ln = tcp
-						adoptedSecret = r.Token
-						live.WriteToken = r.WriteToken
-						adopted = true
-					}
+					_ = ln.Close()
+					ln = inheritedLn
+					adoptedSecret = r.Token
+					live.WriteToken = r.WriteToken
+					adopted = true
 				} else {
 					adoptReason = "self-refresh fell back to a fresh listener: " + reason
+					_ = inheritedLn.Close()
 				}
-				_ = f.Close()
-			} else if herr != nil {
-				adoptReason = "self-refresh descriptor unreadable: " + herr.Error()
 			}
 		} else if os.Getenv(serveRefreshEnvName) != "" {
 			adoptReason = "self-refresh process-start unavailable: " + herr.Error()
@@ -183,7 +186,7 @@ func runServe(args []string) int {
 	// usable); the driver passes the new descriptor through env only.
 	stateDir := filepath.Join(pidDir, "board")
 	ctrl := newBoardServeController(stateDir, pid, logf)
-	refresh := newServeRefreshDriver(ctrl, os.Args, os.Environ(), pid, logf)
+	refresh := newServeRefreshDriver(ctrl, logf)
 
 	code := 0
 	ticker := time.NewTicker(60 * time.Second)
@@ -210,15 +213,42 @@ loop:
 				logf("self-refresh listener hand-over failed: %v", err)
 				continue
 			}
-			// Stop admission, then wait for already-admitted handlers to
-			// finish before exec (the normal stop semantic).
+			// TCPListener.File returns the descriptor with FD_CLOEXEC set;
+			// clear it before the exec so the next image still has the
+			// listener open. Restored on a returned Replace so a future
+			// child of the running image (none today) does not leak it.
+			if err := clearCloseOnExec(listenerFile); err != nil {
+				_ = listenerFile.Close()
+				logf("self-refresh listener hand-over failed: %v", err)
+				continue
+			}
+			// Stop admission on the listening socket AND cancel any
+			// future request carried by an already-open keep-alive
+			// connection (lead's #3: stop admission means no admission
+			// on kept-alive connections either). Setting keep-alives
+			// off on the *http.Server makes closes happen on the
+			// existing handlers, while closing ln blocks new connections.
+			srv.SetKeepAlivesEnabled(false)
 			_ = stopAdmission(ln)
-			waitAdmitted(admitted)
+			admitted.waitAdmittedBounded(answerTimeout + 5*time.Second)
 			newEnv := withListenerFDInEnv(os.Environ(), listenerFile, ln.Addr())
-			if err := refresh.replaceWithArmedAttempt(dec, os.Args, newEnv); err != nil {
-				// A returned Replace leaves the running image on the
-				// listener; resume admission through a fresh Serve call.
-				logf("self-refresh deferred: %v", err)
+			replaceErr := refresh.replaceWithArmedAttempt(dec, os.Args, newEnv)
+			// Replace on success never returns. On return, restore the
+			// close-on-exec bit and continue serving on the saved
+			// listener descriptor. The saved Serve result through the
+			// serving goroutine's channel is left alone; rebind serve
+			// here with a fresh listener constructed from the saved
+			// descriptor.
+			_ = setCloseOnExec(listenerFile)
+			if replaceErr != nil {
+				logf("self-refresh deferred: %v", replaceErr)
+				resumeLn, resumeErr := net.FileListener(listenerFile)
+				if resumeErr != nil {
+					logf("self-refresh resume: %v", resumeErr)
+					code = exitGeneral
+					break loop
+				}
+				ln = resumeLn
 				go func() { served <- srv.Serve(ln) }()
 				continue
 			}
@@ -247,12 +277,12 @@ const serveFile = "serve.json"
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
 // them from serve.json, which keeps its current discovery shape.
 type serveRecord struct {
-	URL          string        `json:"url"`
-	Token        string        `json:"token"`
-	PID          int           `json:"pid"`
-	StartedAt    time.Time     `json:"started_at"`
-	ProcessStart string        `json:"process_start,omitempty"`
-	WriteToken   string        `json:"write_token,omitempty"`
+	URL          string    `json:"url"`
+	Token        string    `json:"token"`
+	PID          int       `json:"pid"`
+	StartedAt    time.Time `json:"started_at"`
+	ProcessStart string    `json:"process_start,omitempty"`
+	WriteToken   string    `json:"write_token,omitempty"`
 }
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
@@ -276,6 +306,19 @@ func withServeLock(fn func(dir string) error) error {
 // serve.json can name another running serve when the one it names stops.
 func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
+// publicServeRecord is the discovery-only view of a serveRecord: it
+// carries URL, Token (the URL secret), PID and StartedAt, but never the
+// sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
+// writers of serve.json — writeServeFile on initial publication and
+// removeServeFile when the pointer has to move to a younger live serve
+// once this one stops — MUST go through this helper before they marshal,
+// so neither leaks the hand-over material to the discovery path local
+// clients read.
+func publicServeRecord(r serveRecord) serveRecord {
+	r.ProcessStart, r.WriteToken = "", ""
+	return r
+}
+
 // writeServeFile publishes r as this serve's own record and as
 // ~/.amq/board/serve.json, atomically, mode 0600: the token in it opens every
 // route of the server.
@@ -291,8 +334,7 @@ func writeServeFile(r serveRecord) error {
 		return err
 	}
 	selfData = append(selfData, '\n')
-	public := r
-	public.ProcessStart, public.WriteToken = "", ""
+	public := publicServeRecord(r)
 	publicData, err := json.MarshalIndent(public, "", "  ")
 	if err != nil {
 		return err
@@ -348,6 +390,7 @@ func removeServeFile(pid int) {
 		if !found {
 			return os.Remove(path)
 		}
+		next = publicServeRecord(next)
 		data, err := json.MarshalIndent(next, "", "  ")
 		if err != nil {
 			return err

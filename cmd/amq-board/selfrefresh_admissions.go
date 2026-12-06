@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // serveAdmissions tracks the current number of active HTTP handlers.
@@ -44,24 +45,34 @@ func (a *serveAdmissions) wrap(inner http.Handler) http.Handler {
 	})
 }
 
-// connState satisfies http.Server.ConnState. The counter itself is bound
-// at the Handler level (see wrap), so this hook is kept as documentation:
-// a request has a handler-level increment; mirroring here would double
-// count.
-func (a *serveAdmissions) connState(net.Conn, http.ConnState) {}
-
-// waitAdmitted blocks until the admitted count is zero, or returns when
-// the caller-supplied channel has a signal. Tests pass an unbuffered stop
-// channel; production code uses a 90s+margin context from stop().
-func (a *serveAdmissions) waitAdmitted() {
-	for a.admitted.Load() != 0 {
+// waitAdmittedBounded waits up to timeout for the in-flight handler count
+// to drop to zero. The timeout mirrors R6: 90s action timeout plus a
+// small margin. Serving admission on existing keep-alive connections is
+// addressed in the driver's http.Server config via ConnState hook rejecting
+// new requests once we start stopping listener-level admission (closing
+// ln). The actual drain is best-effort: handlers that exceed the bound
+// are left to the running image when :1)says it keeps going.
+// Returns true iff admitted reached zero within the timeout.
+func (a *serveAdmissions) waitAdmittedBounded(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for a.admitted.Load() != 0 && time.Now().Before(deadline) {
 		if a.notify == nil {
 			a.notify = make(chan struct{})
 		}
-		<-a.notify
-		a.notify = nil
-		a.once = sync.Once{}
+		n := a.notify
+		select {
+		case <-n:
+		case <-time.After(minDuration(time.Until(deadline), time.Second/4)):
+		}
 	}
+	return a.admitted.Load() == 0
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // stopAdmission is a thin wrapper so the serve loop's stop step costs one
@@ -69,8 +80,4 @@ func (a *serveAdmissions) waitAdmitted() {
 // stop; the loop binds it to its own local.
 func stopAdmission(ln net.Listener) error {
 	return ln.Close()
-}
-
-func waitAdmitted(a *serveAdmissions) {
-	a.waitAdmitted()
 }

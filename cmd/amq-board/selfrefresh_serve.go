@@ -20,6 +20,7 @@ package main
 // lives in this file plus selfrefresh_handover_{darwin|linux}_*.go.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
@@ -35,44 +37,47 @@ import (
 // (ASCII NUL separator keeps the env value free of spaces).
 const serveRefreshEnvName = "AMQ_BOARD_SERVE_LISTENER_FD"
 
-// serveHandOver is everything the next image adopts instead of allocating
-// a new listener and tokens. It is read from serve.<pid>.json after the
-// per-file access checks below, never from the environment.
-type serveHandOver struct {
-	DescriptorFD int
-	BoundAddr    string
-	URL          string
-	Secret       string
-	WriteToken   string
-	ProcessStart string
-	PID          int
-	StartedAt    time.Time
-}
-
-// readServeRecordForAdoption reads ownServeFile(pid) and applies the
-// adoption guards R6 lists: regular non-symlink, owner+mode 0600, pid and
-// process-start match, both tokens well formed, bound address matches the
-// inherited listener. Caller is responsible for the inherited listener
-// address; this function only inspects the persisted record.
+// readServeRecordForAdoption validates AND decodes the sealed hand-over
+// record through a single owned no-follow open (R6 guard list):
+//   - the file is regular (after open+fstat, so a symlink race cannot
+//     substitute a different inode between Lstat and the read)
+//   - mode is exactly 0600
+//   - effective UID owns the file
+//   - the record's pid matches the running pid
+//   - its process-start token matches this pid's
+//   - both tokens are well-formed 32-hex strings
+//   - the URL agrees with the kernel's bound listener address
 //
-// The second return value is the reason line on failure ("adopt serve.<pid>.json: <why>"),
-// exactly as R6 requires, and is empty when the record is usable.
+// Returns the decoded record on success. The second return is the reason
+// line R6 asks the caller to print when adoption is rejected.
 func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentity, boundAddr string) (serveRecord, string) {
-	path := ownServeFile(pid)
-	full := joinServeFile(dir, path)
-	ln, err := os.Lstat(full)
+	full := joinServeFile(dir, ownServeFile(pid))
+	f, err := os.OpenFile(full, openRecordFlags, 0o400)
 	if err != nil {
-		return serveRecord{}, fmt.Sprintf("record missing: %v", err)
+		return serveRecord{}, fmt.Sprintf("open %s: %v", full, err)
 	}
-	if !ln.Mode().IsRegular() {
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return serveRecord{}, fmt.Sprintf("stat %s: %v", full, err)
+	}
+	if !info.Mode().IsRegular() {
 		return serveRecord{}, "not a regular file"
 	}
-	if ln.Mode().Perm() != 0o600 {
-		return serveRecord{}, fmt.Sprintf("mode %04o is not 0600", ln.Mode().Perm())
+	if info.Mode().Perm() != 0o600 {
+		return serveRecord{}, fmt.Sprintf("mode %04o is not 0600", info.Mode().Perm())
 	}
-	r, ok := readServeRecord(full)
-	if !ok {
-		return serveRecord{}, "unreadable or not JSON"
+	if ownedUID(info) != uint32(os.Geteuid()) {
+		return serveRecord{}, "file is not owned by the effective user"
+	}
+	if err := ownedfile.ValidatePathOwnership("serve.<pid>.json", full, info); err != nil {
+		return serveRecord{}, err.Error()
+	}
+	decoder := json.NewDecoder(f)
+	decoder.DisallowUnknownFields()
+	var r serveRecord
+	if err := decoder.Decode(&r); err != nil {
+		return serveRecord{}, fmt.Sprintf("decode: %v", err)
 	}
 	if r.PID != pid {
 		return serveRecord{}, fmt.Sprintf("pid %d is not mine", r.PID)
@@ -80,11 +85,11 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 	if r.ProcessStart == "" || r.ProcessStart != holder.ProcessStart {
 		return serveRecord{}, "process-start token does not match this pid"
 	}
-	if r.Token == "" {
-		return serveRecord{}, "missing URL secret"
+	if !isHex32(r.Token) {
+		return serveRecord{}, "URL secret is not a 32-hex token"
 	}
-	if r.WriteToken == "" {
-		return serveRecord{}, "missing write token"
+	if !isHex32(r.WriteToken) {
+		return serveRecord{}, "write token is not a 32-hex token"
 	}
 	if boundAddr != "" && r.URL != "http://"+boundAddr {
 		return serveRecord{}, fmt.Sprintf("recorded URL %s does not match listener %s", r.URL, boundAddr)
@@ -92,67 +97,76 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 	return r, ""
 }
 
-// serveRecord gains the write token and process-start token for the next
-// image; serve.json unchanged (it does not have ProcessStart or WriteToken
-// fields today and does not gain any). Keep serve.Record JSON tags
-// distinct per designed contract.
-type serveRecordTokens struct {
-	WriteToken   string `json:"write_token,omitempty"`
-	ProcessStart string `json:"process_start,omitempty"`
+// isHex32 returns true iff s is exactly 32 lower-case hex characters — the
+// format randomToken uses at generate time and the URL secret hosts.
+func isHex32(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // inheritServeListener inspects the inherited descriptor named by the
-// hand-over env. Returns nil when no descriptor was named by the parent
-// image (the normal serve start). The file on return is non-blocking — it
-// is handed to http.Server.Serve, which will own its lifecycle.
-func inheritServeListener(env []string) (*os.File, net.Addr, error) {
+// hand-over env. The returned listener is the kernel's truth: it is
+// materialized from the numeric FD via net.FileListener so the caller
+// compares its Addr() to the recorded URL rather than whatever string
+// the parent env claims. Malformed descriptor values are a typed
+// refusal, mirrored by R1's "keep the running image" path.
+//
+// Returns nil listener (no hand-over env) when the parent was not started
+// from a refreshed image.
+func inheritServeListener(env []string) (net.Listener, error) {
 	raw := lookupEnv(env, serveRefreshEnvName)
 	if raw == "" {
-		return nil, nil, nil
+		return nil, nil
 	}
 	var fd int
 	var addr string
 	n, err := fmt.Sscanf(raw, "%d %s", &fd, &addr)
 	if err != nil || n != 2 || fd <= 0 {
-		return nil, nil, fmt.Errorf("malformed listener descriptor handover: %q", raw)
+		return nil, fmt.Errorf("malformed listener descriptor handover: %q", raw)
 	}
 	f := os.NewFile(uintptr(fd), "amq-board serve listener")
 	if f == nil {
-		return nil, nil, errors.New("listener fd could not be wrapped")
+		return nil, errors.New("listener fd could not be wrapped")
 	}
-	// The incoming Addr must be checked by the caller against what the
-	// record holds. We return it without forcing an OS call so tests can
-	// inject a fake addr.
-	return f, fakeAddr(addr), nil
+	// Wrap AND report the address from the kernel-bound listener; the
+	// address from the env is not trusted for the adoption comparison.
+	ln, err := net.FileListener(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	// The *os.File now aliases the duped listener descriptor; do not double
+	// close the FD from outside — net.FileListener's wrap owns it.
+	return ln, nil
 }
 
-// fakeAddr wraps an address for the adoption check without opening an
-// OS listener in the test path. Wrap once and let net carry it through.
-type fakeAddr string
+// fakeAddr and the env-string comparison are no longer used here: the
+// adopt check reads ln.Addr() just like the rest of the serve boot
+// path. Kept only as documentation of why the previous text-compare
+// design was wrong.
 
-func (a fakeAddr) Network() string { return "tcp" }
-func (a fakeAddr) String() string  { return string(a) }
-
-// serveRefreshDriver is the loop's per-iteration hook, called from inside
-// the safe point where no handler is running. It Arm's and Replace's via
-// the same closure shape as the watch driver, but passes a richer env that
-// includes the hand-over descriptor.
-type serveRefreshDriver struct {
-	boardRefreshDriver
-}
-
-// newServeRefreshDriver builds the serve-side driver. argv/env are
-// captured at construction (they do not change) so the loop carries only
-// time. Replace resets the env with the FD hand-over before exec.
-func newServeRefreshDriver(ctrl *selfupgrade.Controller, argv, env []string, pid int, logf func(string, ...any)) *serveRefreshDriver {
-	d := &serveRefreshDriver{boardRefreshDriver: boardRefreshDriver{
+// newServeRefreshDriver builds the serve-side driver. argv is the
+// running os.Args (re-exec the same invocation the operator started), env
+// is the post-stop environment the serve loop assembles with the listener
+// hand-over descriptor already inside it. The Replace closure passes the
+// ready Decision straight through to Arm (the candidate the Check just
+// observed), so the two-step path is one critical section and the
+// post-stop env the loop built is the one sent to exec.
+func newServeRefreshDriver(ctrl *selfupgrade.Controller, logf func(string, ...any)) *boardRefreshDriver {
+	return &boardRefreshDriver{
 		ctrl: ctrl, process: "serve", logf: logf, now: time.Now,
-	}}
-	d.replace = func(now time.Time, _, _ []string) error {
-		dec, _ := d.tick(now)
-		return armAndReplace(ctrl, dec)(now, argv, env)
+		replace: armAndReplace(ctrl),
 	}
-	return d
 }
 
 // joinServeFile joins dir and the serve.<pid>.json basename without
