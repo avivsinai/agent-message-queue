@@ -128,6 +128,13 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// Kind, KindSource, Plan, RemoteKey describe which login this account is:
+	// its rate plan category, where the kind was decided, the reported plan
+	// label and the hashed remote account id. Carried, never computed here.
+	Kind       usage.AccountKind `json:"kind,omitempty"`
+	KindSource usage.KindSource  `json:"kind_source,omitempty"`
+	Plan       string            `json:"plan,omitempty"`
+	RemoteKey  string            `json:"remote_key,omitempty"`
 	// ListedIDs holds the native session ids of the session files the read
 	// listed in this account's homes, whether or not rows came back from
 	// them; the Floor's not-measured reason (a) reads it.
@@ -215,7 +222,13 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey}
+		// ProjectedRunout is the time the current pace exhausts the window
+		// when it is before the reset; nothing else is a pace claim.
+		au.Limits = append([]usage.Limit(nil), au.Limits...)
+		for i := range au.Limits {
+			au.Limits[i].ProjectedRunout = projectedRunout(au.Limits[i], r.Now)
+		}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
@@ -588,6 +601,7 @@ func sumUsage(a, b []Usage) []Usage {
 			x.Label = windowName(x.Window) + ", windows differ by account"
 			x.WindowFrom = earlier(x.WindowFrom, y.WindowFrom)
 		}
+		x.WindowTo = later(x.WindowTo, y.WindowTo)
 		a[i] = x
 	}
 	return a
@@ -690,4 +704,30 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 		out = append(out, h)
 	}
 	return out
+}
+
+// projectedRunout derives a limit's projected exhaust time from the
+// reported used percentage and window bounds. The rule is one linear pace:
+// runout = windowStart + (now - windowStart) * 100/usedPct, surfaced only
+// when it lands strictly before the reported reset. Returns nil when the
+// reading is not an active window, the percent is at or beyond an edge, the
+// reset is past, or the extrapolated time is at or after the reset.
+func projectedRunout(l usage.Limit, now time.Time) *time.Time {
+	if l.Kind != "window" || l.UsedPercent == nil || l.WindowMinutes <= 0 || l.ResetsAt == nil {
+		return nil
+	}
+	p := *l.UsedPercent
+	if p <= 0 || p >= 100 {
+		return nil
+	}
+	windowStart := l.ResetsAt.Add(-time.Duration(l.WindowMinutes) * time.Minute)
+	if !now.After(windowStart) || !now.Before(*l.ResetsAt) {
+		return nil
+	}
+	elapsed := now.Sub(windowStart)
+	runout := windowStart.Add(time.Duration(float64(elapsed) * 100.0 / p))
+	if !runout.Before(*l.ResetsAt) {
+		return nil
+	}
+	return &runout
 }
