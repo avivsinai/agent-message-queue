@@ -102,7 +102,9 @@ func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Tim
 	}
 	path := filepath.Join(root, "usage", statuslineFactFile)
 	previous, found, readErr := readStatuslineFile(path)
-	if readErr != nil {
+	if errors.Is(readErr, errCorruptStatusline) {
+		previous = statuslineFileV1{}
+	} else if readErr != nil {
 		return readErr
 	}
 	if old, exists := previous.Homes[home]; exists && entriesEqualValues(old, e) && now.Sub(old.ObservedAt) < statuslineRefreshAfter {
@@ -235,6 +237,8 @@ func windowsEqual(a, b *statuslineWindow) bool {
 	return a.ResetsAt == nil || a.ResetsAt.Equal(*b.ResetsAt)
 }
 
+var errCorruptStatusline = errors.New("invalid Claude status-line cache")
+
 func readStatuslineFile(path string) (statuslineFileV1, bool, error) {
 	data, err := fsq.ReadRegularNoFollowBounded(path, maxFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -245,9 +249,7 @@ func readStatuslineFile(path string) (statuslineFileV1, bool, error) {
 	}
 	var f statuslineFileV1
 	if json.Unmarshal(data, &f) != nil || f.Schema != 1 {
-		// Recovery through the next valid atomic write is safe only for
-		// untrusted contents, not an unsafe file type or unreadable file.
-		return statuslineFileV1{}, true, nil
+		return statuslineFileV1{}, true, errCorruptStatusline
 	}
 	return f, true, nil
 }

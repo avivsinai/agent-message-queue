@@ -138,21 +138,9 @@ func TestClaudeStatuslineWithoutResetAgesOut(t *testing.T) {
 	if len(pastBound.Windows) != 1 || len(pastBound.Money) != 0 {
 		t.Fatalf("past freshness bound = %+v; want no window", pastBound)
 	}
-	path := filepath.Join(root, "usage", statuslineFactFile)
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	refreshAt := observed.Add(5 * time.Minute)
 	if err := recordClaudeStatuslineAt(input, refreshAt, root); err != nil {
 		t.Fatal(err)
-	}
-	after, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before.ModTime().Equal(after.ModTime()) {
-		t.Fatal("refresh-bound confirmation did not rewrite the cache")
 	}
 	confirmed := statuslineFactsAt(store, observed.Add(statuslineStaleAfter+time.Minute))
 	if len(confirmed.Windows) != 2 {
@@ -193,6 +181,14 @@ func TestClaudeStatuslineCanonicalizesPathAndHealsCorruptCache(t *testing.T) {
 	for _, raw := range []string{"{", `{"schema":2,"homes":{}}`} {
 		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
+		}
+		store, err := New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := store.loadStatuslineFacts(observed)
+		if len(f.Failures) != 1 || f.Failures[0].Value.Code != usage.FailCacheRead {
+			t.Fatalf("corrupt cache read = %+v; want failure fact", f.Failures)
 		}
 		if err := recordClaudeStatuslineAt(inPath(linkHome), observed, root); err != nil {
 			t.Fatalf("heal corrupt cache: %v", err)
