@@ -42,6 +42,7 @@ type linkSet struct {
 	root, stateDir, version string
 	manifestFile            string
 	stderr                  io.Writer
+	wg                      sync.WaitGroup
 
 	mu       sync.Mutex
 	ep       *core.Endpoint
@@ -207,13 +208,18 @@ func (ls *linkSet) sync(mf manifest.File) {
 		ls.byHost[run.carrier.Host()] = run.carrier
 		ls.mu.Unlock()
 		name := l.Name
+		ls.wg.Add(1)
 		go func() {
+			defer ls.wg.Done()
 			if err := run.carrier.Run(ctx); errors.Is(err, linkio.ErrRevoked) {
 				say(ls.stderr, "link %s: the server revoked this device; the link is retired", name)
 			}
 		}()
 	}
 }
+
+// wait returns only after each carrier has finished its stop-time obligations.
+func (ls *linkSet) wait() { ls.wg.Wait() }
 
 func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error) {
 	key, err := linkio.LoadDeviceKey(ls.stateDir, l.Name)

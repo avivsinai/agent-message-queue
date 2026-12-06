@@ -564,7 +564,9 @@ func nonNil(b []Binding) []Binding {
 // permanent revoke, which it has already passed to Config.Revoked. It joins
 // the consent-removal worker before returning.
 func (c *Carrier) Run(ctx context.Context) error {
-	workerCtx, stopWorker := context.WithCancel(ctx)
+	// serveOnce must retire the connection before the revoke worker's final
+	// pass, including a key_revoked already executing in readLoop.
+	workerCtx, stopWorker := context.WithCancel(context.Background())
 	workerDone := make(chan struct{})
 	go func() {
 		c.revokeWorker(workerCtx)
@@ -960,8 +962,7 @@ func (c *Carrier) revokeWorker(ctx context.Context) {
 	}()
 	var wake <-chan time.Time
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			for _, id := range c.pendingRevokes(time.Time{}, true) {
 				if c.runConsentRemoval(id) != nil {
 					c.mu.Lock()
@@ -971,6 +972,10 @@ func (c *Carrier) revokeWorker(ctx context.Context) {
 				}
 			}
 			return
+		}
+		select {
+		case <-ctx.Done():
+			continue
 		case <-c.revokeWake:
 		case <-wake:
 		}
@@ -1023,9 +1028,9 @@ func (c *Carrier) pendingRevokes(now time.Time, lastPass bool) []string {
 func (c *Carrier) runConsentRemoval(id string) error {
 	err := c.cfg.ConsentKeyRevoked(id)
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err == nil {
 		delete(c.revokes, id)
+		c.mu.Unlock()
 		return nil
 	}
 	p := c.revokes[id]
@@ -1035,11 +1040,13 @@ func (c *Carrier) runConsentRemoval(id string) error {
 		p.backoff = min(p.backoff*2, maxConsentRetry)
 	}
 	p.nextAt = c.cfg.Now().Add(p.backoff)
-	if p.lastErr != err.Error() {
-		c.cfg.Logf("link %s: consent removal %s will retry: %v", c.cfg.Name, id, err)
-		p.lastErr = err.Error()
-	}
+	newError := p.lastErr != err.Error()
+	p.lastErr = err.Error()
 	c.revokes[id] = p
+	c.mu.Unlock()
+	if newError {
+		c.cfg.Logf("link %s: consent removal %s will retry: %v", c.cfg.Name, id, err)
+	}
 	return err
 }
 
