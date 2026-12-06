@@ -235,7 +235,7 @@ each entry is a model id or prefix, longest match wins. Override or
 extend it under `{"usage":{"prices":{"models":[...]}}}` in
 `~/.amq/board.json`.
 
-Claude and pi record each response's model in `message.model`. A Codex thread that is resumed after a login switch stays counted to the account that created it. Codex reads
+Claude and pi record each response's model in `message.model`. Codex reads
 active rollouts under `sessions/` and flat `archived_sessions/rollout-*.jsonl`
 files. It counts each native `(thread_id, response_id)` once in its owning
 rollout, using the request model or the preceding `turn_context` model.

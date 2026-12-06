@@ -206,6 +206,11 @@ type Session struct {
 	// a session whose records hold no readable prompt rows.
 	prompts []prompt
 	events  []event
+	// A turn belongs to the native session. When its responses span accounts,
+	// one part carries all prompts and responses for Turns. The other parts
+	// report that their prompts are elsewhere.
+	turnEvents       []event
+	promptsElsewhere bool
 }
 
 // Limit is one account fact about what is left. It is never per worker.
@@ -553,13 +558,17 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		given := b.bytes
 		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, reader)
 		for i := range acct.Sessions {
-			evs := acct.Sessions[i].events
+			s := &acct.Sessions[i]
+			evs := s.events
 			for j := range evs {
 				counts, unresolved := cfg.Prices.price(evs[j])
 				evs[j].Counts = counts
 				if unresolved {
 					acct.Unresolved++
 				}
+			}
+			for j := range s.turnEvents {
+				s.turnEvents[j].Counts, _ = cfg.Prices.price(s.turnEvents[j])
 			}
 		}
 		acct.Unlisted = h.unlisted
@@ -1035,7 +1044,7 @@ func displayHome(home string) string {
 func (s Session) Counted() bool { return len(s.events) > 0 }
 
 // HasPrompts reports whether the session's records held any typed prompt.
-func (s Session) HasPrompts() bool { return len(s.prompts) > 0 }
+func (s Session) HasPrompts() bool { return len(s.prompts) > 0 || s.promptsElsewhere }
 
 // Totals sums events in an inclusive window with an optional upper bound.
 // An omitted upper bound preserves the prior unbounded query.
@@ -1109,6 +1118,9 @@ func (s Session) Turns(from time.Time) *Turns {
 	out := &Turns{}
 	sort.SliceStable(s.prompts, func(i, j int) bool { return s.prompts[i].at.Before(s.prompts[j].at) })
 	oldest := time.Time{}
+	if s.turnEvents != nil {
+		s.events = s.turnEvents
+	}
 	// Sort events once: they arrive in file order, which is timestamp
 	// order in practice, and the single walk needs it.
 	sort.SliceStable(s.events, func(i, j int) bool { return s.events[i].at.Before(s.events[j].at) })

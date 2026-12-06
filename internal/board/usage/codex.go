@@ -202,51 +202,34 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			child[read.id] = true
 		}
 		facts.merge(read.account)
-		if read.id != "" {
-			rollouts = append(rollouts, read)
+		if read.id == "" {
+			continue
 		}
-		if read.unknown != "" || len(read.samples) > 0 || len(read.prompts) > 0 || read.provider != "" || read.remote != "" {
-			s := threads[read.id]
-			if s == nil {
-				s = &Session{Harness: Codex, ID: read.id}
-				threads[read.id] = s
-			}
-			if read.provider != "" {
-				s.Provider, s.RemoteKey, s.FilePath = read.provider, read.remote, fl.path
-			}
-			if read.unknown != "" {
-				s.Unknown = read.unknown
-			}
-			if !child[read.id] {
-				s.prompts = append(s.prompts, read.prompts...)
-			}
+		rollouts = append(rollouts, read)
+		s := threads[read.id]
+		if s == nil {
+			s = &Session{Harness: Codex, ID: read.id, FilePath: fl.path}
+			threads[read.id] = s
+		}
+		if read.unknown != "" {
+			s.Unknown = read.unknown
+		}
+		if !child[read.id] {
+			s.prompts = append(s.prompts, read.prompts...)
 		}
 	}
-	threadAttrs := map[string]*sessionAttribution{}
-	for _, read := range rollouts {
-		a := ownerAttr(threadAttrs, read.id)
-		for _, prompt := range read.prompts {
-			a.prompts = append(a.prompts, sessionIdentity{at: prompt.at, provider: read.provider, remoteKey: read.remote})
-		}
-		a.filePath = threads[read.id].FilePath
-	}
+	threadAttrs := sessionAttributions{}
 	reconcileCodex(rollouts, threads, since, threadAttrs)
 	// A child thread's spend rolls up to its root through recorded parents;
 	// a parent outside the read set still collects it under its own id.
 	roots := map[string]*Session{}
-	sessionOwner := map[string]sessionIdentity{}
-	for _, f := range rollouts {
-		id := sessionIdentity{provider: f.provider, remoteKey: f.remote}
-		sessionOwner[f.id] = id
-	}
-	rootAttrs := map[string]*sessionAttribution{}
+	rootAttrs := sessionAttributions{}
 	for _, id := range slices.Sorted(maps.Keys(threads)) {
 		s := threads[id]
 		if !s.Counted() && !s.HasPrompts() && s.Unknown == "" {
 			continue
 		}
 		root := id
-		rootIdentity := sessionIdentity{provider: "openai"}
 		for hops := 0; hops < 64; hops++ {
 			p, ok := parents[root]
 			if !ok || p == "" {
@@ -254,14 +237,9 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			}
 			root = p
 		}
-		rootIdentity = sessionOwner[root]
-		if rootIdentity.provider == "" {
-			rootIdentity.provider = "openai"
-		}
-		s.Provider, s.RemoteKey = rootIdentity.provider, rootIdentity.remoteKey
 		r := roots[root]
 		if r == nil {
-			r = &Session{Harness: Codex, ID: root, Provider: rootIdentity.provider, RemoteKey: rootIdentity.remoteKey}
+			r = &Session{Harness: Codex, ID: root}
 			roots[root] = r
 		}
 		r.events = append(r.events, s.events...)
@@ -271,16 +249,12 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 		if r.Unknown == "" {
 			r.Unknown = s.Unknown
 		}
-		from := threadAttrs[Codex+"\x00"+id]
-		if from != nil {
-			to := ownerAttr(rootAttrs, root)
+		to := rootAttrs.session(root)
+		if from := threadAttrs[id]; from != nil {
 			to.events = append(to.events, from.events...)
-			if !child[id] {
-				to.prompts = append(to.prompts, from.prompts...)
-			}
-			if id == root {
-				to.filePath = from.filePath
-			}
+		}
+		if id == root {
+			to.filePath = s.FilePath
 		}
 	}
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(roots), rootAttrs)
@@ -534,16 +508,7 @@ type codexHistory struct {
 	requests map[codexRequestID]*codexSample
 }
 
-func ownerAttr(attr map[string]*sessionAttribution, id string) *sessionAttribution {
-	a := attr[Codex+"\x00"+id]
-	if a == nil {
-		a = &sessionAttribution{}
-		attr[Codex+"\x00"+id] = a
-	}
-	return a
-}
-
-func reconcileCodex(files []codexFile, threads map[string]*Session, since time.Time, attr map[string]*sessionAttribution) {
+func reconcileCodex(files []codexFile, threads map[string]*Session, since time.Time, attr sessionAttributions) {
 	h := codexHistory{map[string]*codexStep{}, map[codexEdge]*codexStep{}, map[codexRequestID]*codexSample{}}
 	starts := make([]*codexStep, len(files))
 	for i, f := range files {
@@ -560,7 +525,7 @@ func reconcileCodex(files []codexFile, threads map[string]*Session, since time.T
 	}
 	for i, f := range files {
 		if len(f.samples) != 0 {
-			h.collect(f, starts[i], threads[f.id], since, ownerAttr(attr, f.id))
+			h.collect(f, starts[i], threads[f.id], since, attr.session(f.id))
 		}
 	}
 }
@@ -645,7 +610,7 @@ func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, s
 		}
 		if !ev.at.Before(since) {
 			session.events = append(session.events, ev)
-			id := sessionIdentity{provider: row.provider, remoteKey: row.remote, at: row.at}
+			id := sessionIdentity{provider: row.provider, remoteKey: row.remote}
 			attrs.events = append(attrs.events, id)
 		}
 	}
