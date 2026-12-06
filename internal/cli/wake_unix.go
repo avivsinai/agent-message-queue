@@ -19,6 +19,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/desktopnotice"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/fsnotify/fsnotify"
 	"golang.org/x/sys/unix"
 )
@@ -2827,6 +2828,8 @@ func (s *wakeStart) prepareNotifier() error {
 		),
 		s.resumeEligible,
 	)
+	s.selfUpgrade.startupEnabled = s.selfUpgrade.Enabled
+	s.selfUpgrade.killSwitch = selfupgrade.NewKillSwitch(*s.flags.noSelfUpgrade, nil)
 	if err := loadWakeSelfUpgradeAttemptAtStartup(
 		&s.selfUpgrade,
 		s.activeAgentDir,
@@ -3210,6 +3213,15 @@ func validWakeReloadTransportGeneration(generation string) bool {
 
 func (s *wakeStart) recordStartupSelfUpgrade(cfg *wakeConfig) {
 	selfUpgrade := s.selfUpgrade
+	if decision, off := selfUpgrade.sharedSwitchDecision(cfg.root, cfg.me); off {
+		selfUpgrade.Enabled = false
+		if err := recordWakeSelfUpgradeDecision(
+			s.activeAgentDir, s.currentWake, selfUpgrade, decision,
+		); err != nil {
+			_ = writeWakeDiagnostic(cfg, "amq wake: record self-upgrade startup diagnostic: %v; continuing\n", err)
+		}
+		return
+	}
 	initialSelfUpgrade := selfUpgrade
 	initialSelfUpgradeDecision := wakeSelfUpgradeIdleDecision(selfUpgrade)
 	if state, decision, vetoed := wakeSelfUpgradeSettingsVeto(

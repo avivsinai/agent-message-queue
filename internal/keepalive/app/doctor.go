@@ -4,6 +4,7 @@ import (
 	"flag"
 
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 func (a App) doctor(args []string) error {
@@ -29,7 +30,9 @@ func (a App) doctor(args []string) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(a.Stdout, doctorReport{File: file, SelfUpgrade: doctorSelfUpgradeSetting(settingsPath)})
+	return printJSON(a.Stdout, doctorReport{
+		File: file, SelfUpgrade: doctorSelfUpgradeSetting(settingsPath, *registryPath),
+	})
 }
 
 // doctorReport is the registry file plus the self_upgrade setting a
@@ -41,16 +44,18 @@ type doctorReport struct {
 }
 
 type doctorSetting struct {
-	Value  bool   `json:"value"`
-	Source string `json:"source"`
-	Path   string `json:"path"`
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Value      bool   `json:"value"`
+	Source     string `json:"source"`
+	Path       string `json:"path"`
+	Status     string `json:"status"`
+	Error      string `json:"error,omitempty"`
+	DisabledBy string `json:"disabled_by,omitempty"`
+	Restart    string `json:"restart,omitempty"`
 }
 
 // doctorSelfUpgradeSetting shows a refused file with the default, the value
 // a starting supervisor runs with; a running one keeps its last good value.
-func doctorSelfUpgradeSetting(path string) doctorSetting {
+func doctorSelfUpgradeSetting(path, registryPath string) doctorSetting {
 	read := readKeepaliveSettings(path)
 	setting := doctorSetting{Value: true, Source: "default", Path: path, Status: keepaliveSettingsStatusOK}
 	switch {
@@ -60,6 +65,11 @@ func doctorSelfUpgradeSetting(path string) doctorSetting {
 		setting.Status = keepaliveSettingsStatusAbsent
 	case read.selfUpgradeSet:
 		setting.Value, setting.Source = read.selfUpgrade, "file"
+	}
+	if off, source := selfupgrade.NewKillSwitch(false, nil).Off(); off {
+		setting.Value = false
+		setting.DisabledBy = source
+		setting.Restart = "restart the supervisor: amq-keepalive supervise --registry " + registryPath
 	}
 	return setting
 }

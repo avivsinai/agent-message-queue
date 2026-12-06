@@ -126,6 +126,9 @@ with `--no-self-upgrade`; it logs that a restart is needed. A refused file
 (bad JSON, unknown key, newer schema, symlink) keeps the last good value and is
 logged once; a supervisor that starts with a refused file runs without it.
 `amq-keepalive doctor` shows the file's value under `self_upgrade`.
+`AMQ_NO_SELF_UPGRADE=1` or `self_upgrade: false` in
+`~/.amq/self-upgrade.json` also turns off replacement; the shared file
+applies live and a refused edit retains its last good value.
 
 Before replacement, keepalive records a bounded unsettled attempt. A fresh
 matching unsettled attempt is refused until a healthy pass settles it. This

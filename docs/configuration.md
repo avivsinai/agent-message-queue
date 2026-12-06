@@ -89,10 +89,13 @@ to refresh the granted tool profiles and the default profile.
 - A refused edit (bad syntax, unknown key, failed validation, failed trust
   check) keeps the last good value and is reported once, not on every check.
 - The self-upgrade kill switch (`self_upgrade`) in `amq wake` and
-  `amq-keepalive supervise`: `false` stops new replacements live, and `true`
-  enables them again in a process that started enabled. `true` cannot enable
-  a process started with `--no-self-upgrade`, because enabling needs the
-  baseline a process captures at start; restart it.
+  `amq-keepalive supervise` (`~/.amq/self-upgrade.json`,
+  `~/.amq/wake.settings`, `.wake.settings`, and
+  `~/.amq/keepalive/settings.json`): any `false` stops new replacements live,
+  and `true` enables them again in a process that started enabled. `true`
+  cannot enable a process started with `--no-self-upgrade`, because enabling
+  needs the baseline a process captures at start; restart it.
+  `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start.
 - Identity is the exception. A value bound into a lock, a target, or resume
   state is fixed for the life of the process: `--me`, `--root`, `--harness`,
   `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
@@ -106,6 +109,19 @@ self-upgrade. A self-upgrade under a refused machine file can therefore change
 the effective settings. While the machine file is refused, a running wake keeps
 its last good machine settings, and `amq wake config` shows the values without
 the machine layer. See [Wake operations](wake-operations.md#live-settings).
+
+## Commands not replaced in place
+
+These commands retain their ordinary launch lifecycle. AMQ does not poll or
+replace them in the background.
+
+| Command | Reason |
+| --- | --- |
+| `amq-acp` (default stdio) | The parent client owns the stdio pipes and negotiated stateful JSON-RPC session; restart it from the client. |
+| `amq-acp host` | It owns a live child harness process group; AMQ never restarts a user's harness. |
+| `amq-remote mcp` | The parent harness or IDE owns the stdio pipes and negotiated MCP session; `amq-remote serve` can refresh behind it. |
+| `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
+| `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
 
 ## The per-user home
 

@@ -1980,6 +1980,10 @@ func maintainWakeSelfUpgradeAtLoopBoundary(
 	}
 	// The setting stops new candidates; a restart request already published
 	// above is control-plane state and finishes.
+	if decision, off := cfg.selfUpgrade.sharedSwitchDecision(cfg.root, cfg.me); off {
+		cfg.selfUpgrade.Enabled = false
+		return recordWakeSelfUpgradeDecision(agentDir, cfg.inspectTerminalGeneration(), cfg.selfUpgrade, decision)
+	}
 	if state, decision, vetoed := wakeSelfUpgradeSettingsVeto(
 		cfg.selfUpgrade,
 		cfg.settings,
