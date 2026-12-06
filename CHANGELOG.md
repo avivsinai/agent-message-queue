@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.222.0](https://github.com/avivsinai/agent-message-queue/compare/v0.221.0...v0.222.0) (2026-12-06)
+
+
+### Features
+
+* **board:** show current allowances and costs by billing kind ([#1926](https://github.com/avivsinai/agent-message-queue/issues/1926)) ([b6528cc](https://github.com/avivsinai/agent-message-queue/commit/b6528ccbf6fbdede40ff971df5f948120d67f38d))
+
+
+### Bug Fixes
+
+* **board:** attribute Claude subscriptions and unify home account keys ([#1928](https://github.com/avivsinai/agent-message-queue/issues/1928)) ([a503ae4](https://github.com/avivsinai/agent-message-queue/commit/a503ae490cfd076c0865c7c5bc4ec4e7656c0a5a))
+* **board:** preserve per-account plan facts and provider identity ([#1923](https://github.com/avivsinai/agent-message-queue/issues/1923)) ([ab9b4d7](https://github.com/avivsinai/agent-message-queue/commit/ab9b4d71adb87d59387f2ad37937da7a9424fa8b))
+* **board:** read a large usage home to full coverage across watch passes ([8ba63ea](https://github.com/avivsinai/agent-message-queue/commit/8ba63ea8bc4904a02db39253db8a288b21524210))
+* **ci:** skip secret scans for closed pull requests ([#1918](https://github.com/avivsinai/agent-message-queue/issues/1918)) ([0f8a3b6](https://github.com/avivsinai/agent-message-queue/commit/0f8a3b67af5678790aa544204cb56575e9881f4f))
+* **cleanup:** retain unresolved bridged history by occurrence path ([#1921](https://github.com/avivsinai/agent-message-queue/issues/1921)) ([ec08ca0](https://github.com/avivsinai/agent-message-queue/commit/ec08ca0623f6e9495682cfbb907439b11bfa7aab))
+* **cli:** refuse oversized messages before any mail publication ([#1922](https://github.com/avivsinai/agent-message-queue/issues/1922)) ([b72a9f5](https://github.com/avivsinai/agent-message-queue/commit/b72a9f5c8baffb40fc8b98c58e6fdb1310d8d8fe))
+* **followup:** settle reminders only within their routing target ([#1927](https://github.com/avivsinai/agent-message-queue/issues/1927)) ([cc83941](https://github.com/avivsinai/agent-message-queue/commit/cc83941911b56a5e9e57970cea785915a09abb99))
+* **remote:** allow protocol-bounded result envelopes in IPC replies ([#1925](https://github.com/avivsinai/agent-message-queue/issues/1925)) ([10da472](https://github.com/avivsinai/agent-message-queue/commit/10da47265093a9a26469993b3edd43c0b7636435))
+* **remote:** never readmit a refused busy tombstone ([#1919](https://github.com/avivsinai/agent-message-queue/issues/1919)) ([e59835a](https://github.com/avivsinai/agent-message-queue/commit/e59835a0dee37ef878d4c5a924dcac91732df3f5))
+* **usage:** keep priced turns with their native session ([#1920](https://github.com/avivsinai/agent-message-queue/issues/1920)) ([396150e](https://github.com/avivsinai/agent-message-queue/commit/396150e14262b78b9ebce4eaf008e2c411ac3dad))
+
 ## [0.221.0](https://github.com/avivsinai/agent-message-queue/compare/v0.220.0...v0.221.0) (2026-12-06)
 
 
