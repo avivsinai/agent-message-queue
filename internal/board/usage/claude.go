@@ -44,6 +44,9 @@ type claudeLine struct {
 		ResetsAt      int64  `json:"resetsAt"`
 		RateLimitType string `json:"rateLimitType"`
 	} `json:"quotaLimits"`
+	// RequestID with message.id identifies one API response across the
+	// session files of a home.
+	RequestID string `json:"requestId"`
 }
 
 var claudeUsageKeys = [][]byte{[]byte(`"usage"`), []byte(`"quotaLimits"`)}
@@ -177,6 +180,7 @@ func harnessClass(text string) (promptClass, bool) {
 
 type claudeFact struct {
 	id, message, unknown string
+	request              string
 	at                   time.Time
 	class                promptClass
 	spend                event
@@ -192,8 +196,16 @@ type claudeFile struct {
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
 	sessions := map[string]*Session{}
-	// seen holds each counted message's index in its session's events.
+	// seen holds each counted message's index in its session's events. It keys
+	// rows with no request id.
 	seen := map[string]map[string]int{}
+	// seenByRequest keys a spend row by (message id, request id) home-wide. A
+	// row that carries a request id is one event per home, owned by the
+	// session that visits it first; the newest row is its value.
+	seenByRequest := map[string]struct {
+		session string
+		index   int
+	}{}
 	var reached *Limit
 	var unknown string
 	since := now.Add(-span)
@@ -243,6 +255,22 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			if row.message == "" {
 				continue
 			}
+			if row.request != "" {
+				key := row.message + "\x00" + row.request
+				if existing, ok := seenByRequest[key]; ok {
+					if !row.spend.at.Before(sessions[existing.session].events[existing.index].at) {
+						sessions[existing.session].events[existing.index] = row.spend
+					}
+					continue
+				}
+				s := session(row.id)
+				seenByRequest[key] = struct {
+					session string
+					index   int
+				}{session: row.id, index: len(s.events)}
+				s.events = append(s.events, row.spend)
+				continue
+			}
 			ids := seen[row.id]
 			if ids == nil {
 				ids = map[string]int{}
@@ -250,7 +278,9 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			}
 			s := session(row.id)
 			if i, ok := ids[row.message]; ok {
-				s.events[i] = row.spend
+				if !row.spend.at.Before(s.events[i].at) {
+					s.events[i] = row.spend
+				}
 				continue
 			}
 			ids[row.message] = len(s.events)
@@ -344,6 +374,7 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 	}
 	if u := l.Message.Usage; u != nil && l.Message.ID != "" && !l.IsAPIErrorMessage && l.Message.Model != "<synthetic>" {
 		fact.message = l.Message.ID
+		fact.request = l.RequestID
 		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
 	}
 	return fact, fact.message != "" || fact.reached != nil
