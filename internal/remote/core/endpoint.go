@@ -238,14 +238,14 @@ func (e *Endpoint) Busy() (busy bool, what string) {
 		return true, "a publication in progress"
 	case len(e.answering) != 0:
 		return true, "an answer in progress"
-	case e.inFlight != 0:
-		return true, "a request in progress"
 	case len(e.drainObligations) != 0:
 		return true, "an outstanding publication obligation"
 	case len(e.visible) != 0:
 		return true, "a delivered revision awaiting its completion mark"
 	case len(e.failed) != 0:
 		return true, "an unresolved storage-failure projection"
+	case e.inFlight != 0:
+		return true, "a request in progress"
 	default:
 		return false, ""
 	}

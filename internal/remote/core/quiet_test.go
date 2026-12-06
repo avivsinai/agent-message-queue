@@ -3,6 +3,8 @@ package core
 import (
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 )
 
 // agent-message-queue-ogfz: an admitted handler is live, whereas durable
@@ -13,6 +15,12 @@ func TestBusyReportsAdmittedHandlersNotDurableState(t *testing.T) {
 	if busy, text := component.Busy(); !busy || text != "a request in progress" {
 		t.Fatalf("live handler Busy() = %t, %q", busy, text)
 	}
+	component.inFlight = 1
+	component.drainObligations = map[requests.Key]int64{{RequestID: "request"}: 1}
+	if busy, text := component.Busy(); !busy || text != "an outstanding publication obligation" {
+		t.Fatalf("specific publication obligation Busy() = %t, %q", busy, text)
+	}
+	component.drainObligations = nil
 	component.inFlight = 0
 	if busy, text := component.Busy(); busy || text != "" {
 		t.Fatalf("durable-only state Busy() = %t, %q", busy, text)
