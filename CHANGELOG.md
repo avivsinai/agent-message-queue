@@ -8,6 +8,18 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.223.0](https://github.com/avivsinai/agent-message-queue/compare/v0.222.0...v0.223.0) (2026-12-06)
+
+
+### Features
+
+* **board:** show remaining subscription allowances on the Cost page ([#1931](https://github.com/avivsinai/agent-message-queue/issues/1931)) ([5421dfc](https://github.com/avivsinai/agent-message-queue/commit/5421dfcc522d327181a156efe333974ed4044293))
+
+
+### Bug Fixes
+
+* **board:** inherit native account identity for Claude subagents ([#1930](https://github.com/avivsinai/agent-message-queue/issues/1930)) ([9abea90](https://github.com/avivsinai/agent-message-queue/commit/9abea909d6e5802bdd0bc01ccd81e514ca5d5c64))
+
 ## [0.222.0](https://github.com/avivsinai/agent-message-queue/compare/v0.221.0...v0.222.0) (2026-12-06)
 
 
