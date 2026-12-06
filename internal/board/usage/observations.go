@@ -4,7 +4,7 @@ package usage
 // observation for the same owner/capability/bucket replaces the older one;
 // it never overwrites the evidence of another owner.
 func newestLimitObservations(history []LimitObservation) []LimitObservation {
-	out := make([]LimitObservation, 0, len(history))
+	out := make([]LimitObservation, 0)
 	at := map[string]int{}
 	for _, observation := range history {
 		limit := observation.Limit

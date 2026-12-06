@@ -60,8 +60,10 @@ func TestLoginLimitObservationsStayWithTheirOwner(t *testing.T) {
 		cfg := Config{Homes: map[string][]string{Codex: {home}}}
 		initial := reader.Read(cfg, testNow, demoRoots, nil)
 		old := reader.codex[path]
-		if old.next == 0 || initial.Accounts[0].LimitObservations == nil || len(old.facts.limitObservations) != 3 {
-			t.Fatalf("checkpoint fixture facts=%+v next=%d prefix=%d account=%+v", old.facts.limitObservations, old.next, old.prefixBytes, initial.Accounts[0].LimitObservations)
+		// Retained allocation must be bounded too, not just visible length:
+		// slicing or truncating a 3000-element backing array is not enough.
+		if old.next == 0 || initial.Accounts[0].LimitObservations == nil || len(old.facts.limitObservations) != 3 || cap(old.facts.limitObservations) > 4 {
+			t.Fatalf("checkpoint did not bound retained per-file observations: len=%d cap=%d next=%d prefix=%d", len(old.facts.limitObservations), cap(old.facts.limitObservations), old.next, old.prefixBytes)
 		}
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
