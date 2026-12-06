@@ -18,6 +18,7 @@ type codexMeta struct {
 	Payload struct {
 		ID         string          `json:"id"`
 		Cwd        string          `json:"cwd"`
+		ForkedFrom string          `json:"forked_from_id"`
 		CLIVersion string          `json:"cli_version"`
 		Source     json.RawMessage `json:"source"`
 	} `json:"payload"`
@@ -37,6 +38,7 @@ type codexUsage struct {
 	CacheWrite int64 `json:"cache_write_input_tokens"`
 	Out        int64 `json:"output_tokens"`
 	Total      int64 `json:"total_tokens"`
+	Reasoning  int64 `json:"reasoning_output_tokens"`
 }
 
 // codexTokenCount is one token_count event. total_token_usage is the
@@ -46,9 +48,10 @@ type codexUsage struct {
 type codexTokenCount struct {
 	Timestamp time.Time `json:"timestamp"`
 	Payload   struct {
-		Type string `json:"type"`
-		Info *struct {
-			Total codexUsage `json:"total_token_usage"`
+		Type   string `json:"type"`
+		TurnID string `json:"turn_id"`
+		Info   *struct {
+			Total *codexUsage `json:"total_token_usage"`
 			// Last is the newest request's own usage: its input is the
 			// prompt size that picks a price tier.
 			Last *codexUsage `json:"last_token_usage"`
@@ -68,11 +71,25 @@ type codexTokenCount struct {
 type codexTurn struct {
 	Type    string `json:"type"`
 	Payload struct {
-		Model string `json:"model"`
+		Model  string `json:"model"`
+		TurnID string `json:"turn_id"`
 	} `json:"payload"`
 }
 
-var codexKeys = [][]byte{[]byte(`"token_count"`), []byte(`"turn_context"`)}
+var codexKeys = [][]byte{[]byte(`"token_count"`), []byte(`"turn_context"`), []byte(`"token_usage_record"`)}
+
+// The request ledger carries the provider's per-response counters.
+type codexRequest struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	Payload   struct {
+		Thread   string      `json:"thread_id"`
+		Response string      `json:"response_id"`
+		Turn     string      `json:"turn_id"`
+		Model    string      `json:"model"`
+		Usage    *codexUsage `json:"usage"`
+	} `json:"payload"`
+}
 
 // codexUserKey gates the prompt pass: a rollout's user messages carry it.
 var codexUserKey = []byte(`"role":"user"`)
@@ -158,6 +175,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	parents := map[string]string{}
 	child := map[string]bool{}
 	var facts codexAccount
+	var rollouts []codexFile
 	for i := range files {
 		if b.spent() {
 			break
@@ -179,7 +197,10 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			child[read.id] = true
 		}
 		facts.merge(read.account)
-		if read.unknown != "" || len(read.events) > 0 || len(read.prompts) > 0 {
+		if read.id != "" {
+			rollouts = append(rollouts, read)
+		}
+		if read.unknown != "" || len(read.samples) > 0 || len(read.prompts) > 0 {
 			s := threads[read.id]
 			if s == nil {
 				s = &Session{Harness: Codex, ID: read.id}
@@ -188,17 +209,20 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			if read.unknown != "" {
 				s.Unknown = read.unknown
 			}
-			s.events = append(s.events, read.events...)
 			if !child[read.id] {
 				s.prompts = append(s.prompts, read.prompts...)
 			}
 		}
 	}
+	reconcileCodex(rollouts, threads, since)
 	// A child thread's spend rolls up to its root through recorded parents;
 	// a parent outside the read set still collects it under its own id.
 	roots := map[string]*Session{}
 	for _, id := range slices.Sorted(maps.Keys(threads)) {
 		s := threads[id]
+		if !s.Counted() && !s.HasPrompts() && s.Unknown == "" {
+			continue
+		}
 		root := id
 		for hops := 0; hops < 64; hops++ {
 			p, ok := parents[root]
@@ -273,7 +297,9 @@ type codexFile struct {
 	id, parent, version, unknown string
 	outcome                      readOutcome
 	skipped                      int
-	events                       []event
+	samples                      []codexSample
+	fork, turn                   string
+	fromStart                    bool
 	prompts                      []prompt
 	account                      codexAccount
 	last                         codexUsage
@@ -295,7 +321,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 		data.cacheable = true
 		return data
 	}
-	read.id, read.version = meta.Payload.ID, meta.Payload.CLIVersion
+	read.id, read.version, read.fork = meta.Payload.ID, meta.Payload.CLIVersion, meta.Payload.ForkedFrom
 	var spawn codexSpawn
 	if len(meta.Payload.Source) > 0 && json.Unmarshal(meta.Payload.Source, &spawn) == nil {
 		if p := spawn.Subagent.ThreadSpawn.ParentThreadID; p != "" && p != read.id {
@@ -316,9 +342,9 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 	data.start = seekWindow(f, info.Size(), since, b, &data.window)
 	off, scanFrom := data.start, data.start
 	if previous != nil && previous.cwd == data.cwd && previous.facts.id == read.id &&
-		previous.facts.version == read.version && previous.facts.parent == read.parent {
+		previous.facts.version == read.version && previous.facts.parent == read.parent && previous.facts.fork == read.fork {
 		scanFrom = data.resumeFrom(f, previous, b)
-		read.events, read.prompts = slices.Clip(read.events), slices.Clip(read.prompts)
+		read.samples, read.prompts = slices.Clip(read.samples), slices.Clip(read.prompts)
 	}
 	for {
 		baselineMissing := false
@@ -333,17 +359,38 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 			}
 			var turn codexTurn
 			if bytes.Contains(raw, codexKeys[1]) && json.Unmarshal(raw, &turn) == nil && turn.Type == "turn_context" {
+				read.turn = turn.Payload.TurnID
 				if turn.Payload.Model != "" {
 					read.model = turn.Payload.Model
 				}
 				return true
+			}
+			if bytes.Contains(raw, codexKeys[2]) {
+				var req codexRequest
+				if json.Unmarshal(raw, &req) == nil && req.Type == "token_usage_record" {
+					r := req.Payload
+					if r.Thread != "" && r.Response != "" && r.Usage != nil {
+						model := r.Model
+						if model == "" {
+							model = read.model
+						}
+						read.samples = append(read.samples, codexSample{
+							event: event{at: req.Timestamp, model: model, prompt: r.Usage.In, Counts: r.Usage.counts()},
+							owner: r.Thread, response: r.Response, turn: r.Turn,
+						})
+						if !req.Timestamp.Before(since) {
+							data.window.include(req.Timestamp)
+						}
+					}
+					return true
+				}
 			}
 			var tc codexTokenCount
 			if json.Unmarshal(raw, &tc) != nil || tc.Payload.Type != "token_count" {
 				return true
 			}
 			noteRateLimits(tc, &read.account)
-			if tc.Payload.Info == nil {
+			if tc.Payload.Info == nil || tc.Payload.Info.Total == nil {
 				return true
 			}
 			if !read.hasTotal && !tc.Timestamp.Before(since) && off > 0 {
@@ -357,16 +404,17 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 		if baselineMissing {
 			off = max(0, off-backStep)
 			scanFrom = off
-			read.events, read.hasTotal, read.model = nil, false, ""
+			read.samples, read.prompts, read.hasTotal, read.model, read.turn = nil, nil, false, "", ""
 			continue
 		}
+		read.fromStart = off == 0
 		read.outcome = readIncomplete
 		if end.done {
 			read.outcome = readDone
 		}
 		// A growing file can resume only if it never needed to back up
-		// for a baseline. On a rewind, earlier attempts affect prompts
-		// and limits, and belong to the current seek result.
+		// for a baseline. On a rewind, the earlier attempts contribute
+		// to the read budget and belong to this seek result.
 		data.finish(f, end, caching && off == data.start)
 		data.prefixBytes = before - b.bytes + scanFrom - off
 		return data
@@ -374,26 +422,176 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 }
 
 func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWindow) {
-	cur := tc.Payload.Info.Total
-	// A total at or below the highest so far is no new spend.
+	cur := *tc.Payload.Info.Total
 	if read.hasTotal && cur.Total <= read.last.Total {
 		return
 	}
-	delta := cur
-	if read.hasTotal {
-		prev := read.last
-		delta = codexUsage{In: cur.In - prev.In, Cached: cur.Cached - prev.Cached, CacheWrite: cur.CacheWrite - prev.CacheWrite, Out: cur.Out - prev.Out}
-	}
+	delta := cur.minus(read.last)
 	read.last, read.hasTotal = cur, true
-	if tc.Timestamp.Before(since) {
-		return // the baseline, not counted
+	var last codexUsage
+	if tc.Payload.Info.Last != nil {
+		last = *tc.Payload.Info.Last
 	}
-	var prompt int64
-	if last := tc.Payload.Info.Last; last != nil {
-		prompt = last.In
+	ev := event{at: tc.Timestamp, model: read.model, prompt: last.In, Counts: delta.counts()}
+	if delta.In != last.In {
+		ev.incrementInput = delta.In
 	}
-	read.events = append(read.events, event{at: tc.Timestamp, model: read.model, prompt: prompt, Counts: Counts{In: delta.In - delta.Cached, CacheRead: delta.Cached, CacheWrite: delta.CacheWrite, Out: delta.Out}})
-	window.include(tc.Timestamp)
+	turn := tc.Payload.TurnID
+	if turn == "" {
+		turn = read.turn
+	}
+	read.samples = append(read.samples, codexSample{event: ev, total: cur, last: last, turn: turn})
+	if !tc.Timestamp.Before(since) {
+		window.include(tc.Timestamp)
+	}
+}
+
+// A sample is either an identified API response or an increase in the
+// legacy thread counters. The raw evidence survives an append checkpoint.
+type codexSample struct {
+	event
+	owner, response, turn string
+	total, last           codexUsage
+}
+
+func (u codexUsage) counts() Counts {
+	return Counts{In: u.In - u.Cached, CacheRead: u.Cached, CacheWrite: u.CacheWrite, Out: u.Out}
+}
+
+func (u codexUsage) minus(prev codexUsage) codexUsage {
+	return codexUsage{
+		In: u.In - prev.In, Cached: u.Cached - prev.Cached, CacheWrite: u.CacheWrite - prev.CacheWrite,
+		Out: u.Out - prev.Out, Total: u.Total - prev.Total, Reasoning: u.Reasoning - prev.Reasoning,
+	}
+}
+
+// A legacy increase is identified by its counters and the chain of increases
+// before it in a rollout read from its start.
+type codexStep struct {
+	first              *codexSample
+	mirrored           bool
+	next               *codexStep
+	diverged, complete bool
+}
+
+type codexEdge struct {
+	previous    *codexStep
+	total, last codexUsage
+	turn        string
+}
+
+type codexRequestID struct{ thread, response string }
+
+type codexHistory struct {
+	roots    map[string]*codexStep
+	edges    map[codexEdge]*codexStep
+	requests map[codexRequestID]*codexSample
+}
+
+func reconcileCodex(files []codexFile, threads map[string]*Session, since time.Time) {
+	h := codexHistory{map[string]*codexStep{}, map[codexEdge]*codexStep{}, map[codexRequestID]*codexSample{}}
+	starts := make([]*codexStep, len(files))
+	for i, f := range files {
+		start := &codexStep{}
+		if f.fromStart {
+			if root := h.roots[f.id]; root != nil {
+				start = root
+			} else {
+				h.roots[f.id] = start
+			}
+		}
+		starts[i] = start
+		h.index(f, start)
+	}
+	for i, f := range files {
+		if len(f.samples) != 0 {
+			h.collect(f, starts[i], threads[f.id], since)
+		}
+	}
+}
+
+// Index all files before emitting spend: a legacy-only copy can be listed
+// before the copy that carries the identified response and its mirror.
+func (h *codexHistory) index(f codexFile, step *codexStep) {
+	requestTurns := map[string]bool{}
+	for i := range f.samples {
+		row := &f.samples[i]
+		if row.response == "" {
+			continue
+		}
+		if row.turn != "" {
+			requestTurns[row.turn] = true
+		}
+		key := codexRequestID{row.owner, row.response}
+		if old := h.requests[key]; row.owner == f.id && (old == nil || row.at.Before(old.at)) {
+			h.requests[key] = row
+		}
+	}
+	for i := range f.samples {
+		row := &f.samples[i]
+		if row.response != "" {
+			continue
+		}
+		edge := codexEdge{step, row.total, row.last, row.turn}
+		next := h.edges[edge]
+		if next == nil {
+			next = &codexStep{}
+			h.edges[edge] = next
+		}
+		if step.next == nil {
+			step.next = next
+		} else if step.next != next {
+			step.diverged = true
+		}
+		if next.first == nil || row.at.Before(next.first.at) {
+			next.first = row
+		}
+		next.mirrored = next.mirrored || requestTurns[row.turn]
+		step = next
+	}
+	if f.outcome == readDone {
+		step.complete = true
+	}
+}
+
+func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, since time.Time) {
+	parent := h.roots[f.fork]
+	if !f.fromStart {
+		parent = nil
+	}
+	unresolved := f.fork != ""
+	conflicting := false
+	for i := range f.samples {
+		row := &f.samples[i]
+		ev := row.event
+		if row.response != "" {
+			if h.requests[codexRequestID{row.owner, row.response}] != row {
+				continue
+			}
+		} else {
+			conflicting = conflicting || step.diverged
+			step = h.edges[codexEdge{step, row.total, row.last, row.turn}]
+			if parent != nil {
+				next := h.edges[codexEdge{parent, row.total, row.last, row.turn}]
+				// After a verified shared prefix, a divergence is local
+				// when the parent's next step or its end was actually read.
+				unresolved = parent.first == nil || parent.next == nil && !parent.complete
+				parent = next
+				if parent != nil {
+					continue
+				}
+			}
+			if step.first != row || step.mirrored {
+				continue
+			}
+			if unresolved || conflicting {
+				ev.Unpriced = ev.Fresh() + ev.CacheRead
+			}
+		}
+		if !ev.at.Before(since) {
+			session.events = append(session.events, ev)
+		}
+	}
 }
 
 // rolloutMeta finds the session_meta among the rollout's first lines.
