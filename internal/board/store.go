@@ -1291,7 +1291,12 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		a.Input.Known = known
 		state.Input = a.Input
-		state.Usage = a.Usage
+		// The manual sync publishes next's view beside the watch's stored
+		// one. mergePublishedUsage picks per-account whose spend rows
+		// stand, using the watch's last confirmed time for the held
+		// generation as the freshness bound's clock.
+		confirmedAt := held.SourceObservedAt(s.Freshness())
+		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
@@ -1619,6 +1624,8 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
+	// A stored usage view is immutable; a read shares it and attachUsage
+	// marks a copy.
 	m.Usage = s.Usage
 	m.UsageState = s.UsageState
 	attachUsage(&m)
@@ -1887,9 +1894,6 @@ type Attachment struct {
 	Message   Message `json:"message"`
 	Cancelled bool    `json:"owner_cancelled"`
 }
-
-// A stored usage view is immutable; a read shares it and attachUsage
-// marks a copy.
 
 // messageActions preserves exact routing while refusing unsafe terminal text.
 func messageActions(message Message) []Action {
