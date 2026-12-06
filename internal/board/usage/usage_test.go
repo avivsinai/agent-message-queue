@@ -6,10 +6,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	topusage "github.com/avivsinai/agent-message-queue/usage"
 )
 
 var testNow = time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
@@ -699,6 +703,79 @@ func TestTotalsAndByModelExcludeRecordsAfterReadTime(t *testing.T) {
 	}
 }
 
+// Regression for the stalled over-budget watch.
+
+// Regression for symlinked settings paths naming one physical home.
+func TestAliasedHomeCountsOneDirectoryOnce(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "projects", "-work-demo", "aaaaaaaa-0000-4000-8000-000000000001.jsonl")
+	writeFile(t, path, claudeLineJSON("2.1.300", "msg_a"))
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	rep := Read(Config{Homes: map[string][]string{Claude: {home, alias}}}, testNow, demoRoots, nil)
+	if len(rep.Accounts) != 1 {
+		t.Fatalf("accounts = %d, want one", len(rep.Accounts))
+	}
+	a := rep.Accounts[0]
+	if !sameDirectory(a.Home, home) || len(a.Sessions) != 1 {
+		t.Fatalf("account = %+v", a)
+	}
+	c, _ := a.Sessions[0].Totals(testNow.Add(-span), testNow)
+	if c.Fresh() != 927 {
+		t.Fatalf("fresh = %d, want 927 once", c.Fresh())
+	}
+}
+
+func TestWarmReaderConvergesAcrossBudgetedPasses(t *testing.T) {
+	home := t.TempDir()
+	padding := `{"type":"progress","data":"` + strings.Repeat("x", 510) + `"}`
+	const budgetBytes = int64(64 << 10)
+	for i := 0; i < 3; i++ {
+		path := filepath.Join(home, "projects", "-work-demo", fmt.Sprintf("%016x.jsonl", i))
+		line := strings.Replace(claudeLineJSON("2.1.300", fmt.Sprintf("aaaaaaaa-0000-4000-8000-%012d", i+1)), "msg_a", fmt.Sprintf("msg_%d", i), 1)
+		lines := []string{line}
+		for len(strings.Join(lines, "\n")) < int(budgetBytes) {
+			lines = append(lines, padding)
+		}
+		writeFile(t, path, lines...)
+		if err := os.Chtimes(path, testNow.Add(-time.Minute), testNow.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{Homes: map[string][]string{Claude: {home}}, BudgetBytes: budgetBytes}
+	diskNow := time.Now().Add(2 * fsq.FileVersionSettle)
+	clock := func() time.Time { return diskNow }
+	oneShot := read(cfg, testNow, demoRoots, nil, clock)
+	if len(oneShot.Accounts) != 1 || !oneShot.Accounts[0].Partial() {
+		t.Fatalf("cold read partial = %+v", oneShot.Accounts)
+	}
+	reader := &Reader{claude: map[string]transcript[claudeFile]{}, codex: map[string]transcript[codexFile]{}, pi: map[string]transcript[piFileRead]{}}
+	var warm Report
+	for pass := 1; pass <= 4; pass++ {
+		warm = readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, reader)
+		if pass < 4 && !warm.Accounts[0].Partial() {
+			t.Fatalf("pass %d complete too soon", pass)
+		}
+	}
+	if warm.Accounts[0].Partial() {
+		t.Fatalf("fourth warm pass still partial: %+v", warm.Accounts[0])
+	}
+	fresh := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil)
+	if !reflect.DeepEqual(warm, fresh) {
+		t.Fatalf("warm full read differs from fresh:\nwarm %+v\nfresh %+v", warm, fresh)
+	}
+	var got int64
+	for _, sess := range warm.Accounts[0].Sessions {
+		c, _ := sess.Totals(testNow.Add(-span), testNow)
+		got += c.Fresh()
+	}
+	if want := int64(3 * 927); got != want {
+		t.Fatalf("totals = %d, want %d exactly once", got, want)
+	}
+}
+
 func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.T) {
 	realDir := func() string {
 		t.Helper()
@@ -777,5 +854,57 @@ func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.
 		if !strings.Contains(acct.Detail, want) {
 			t.Errorf("account Detail = %q, want reason %q", acct.Detail, want)
 		}
+	}
+}
+
+// Regression for the ratified declared-account key grammar.
+func TestAccountDeclarationsAcceptOnlyProviderScopedKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	writeFile(t, path, `{"usage":{"accounts":{"openai:01234567":{"kind":"metered","label":"work"},"anthropic@~/claude":{"kind":"subscription","label":"personal"},"0123456789abcdef0123456789abcdef1234?" :{"kind":"internal"},"x:y:z":{"kind":"unknown"}}}}`)
+	st, err := LoadSettings(path, "/home/owner")
+	if err != nil {
+		t.Fatalf("accepted declarations refused: %v", err)
+	}
+	if len(st.Config.Accounts) != 2 {
+		t.Fatalf("accounts = %+v; len %d want 2, warnings %v", st.Config.Accounts, len(st.Config.Accounts), st.Warnings)
+	}
+	if got := st.Config.Accounts["openai:01234567"]; got.Kind != KindMetered || got.Label != "work" {
+		t.Fatalf("metered declaration = %+v", got)
+	}
+	if got := st.Config.Accounts["anthropic@"+filepath.Join("/home/owner", "claude")]; got.Kind != KindSubscription || got.Label != "personal" {
+		t.Fatalf("home declaration = %+v", got)
+	}
+	if len(st.Warnings) != 2 {
+		t.Fatalf("warnings = %v, want both invalid keys skipped", st.Warnings)
+	}
+}
+
+func TestAccountDeclarationFullHashPrefixCollisionRefusesPrefix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	writeFile(t, path, `{"usage":{"accounts":{"openai:0123456789abcdef0123456789abcdef":{"kind":"metered"},"openai:0123456700000000abcdef0123456789":{"kind":"internal"},"openai:01234567":{"kind":"internal"}}}}`)
+	st, err := LoadSettings(path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Config.Accounts) != 2 || len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "prefix collision") {
+		t.Fatalf("config = %+v warnings = %v", st.Config.Accounts, st.Warnings)
+	}
+	for key := range st.Config.Accounts {
+		if len(key) != len("openai:")+32 {
+			t.Errorf("collision was accepted as %q", key)
+		}
+	}
+}
+
+func TestUsageReportCarriesDeclarationsAndOpaqueHashes(t *testing.T) {
+	cfg := Config{Homes: map[string][]string{Claude: {t.TempDir()}}, Accounts: map[string]AccountConfig{"anthropic:01234567": {Kind: KindSubscription, Label: "declared"}}}
+	rep := Read(cfg, testNow, demoRoots, nil)
+	if rep.Declared["anthropic:01234567"].Kind != KindSubscription || rep.Declared["anthropic:01234567"].Label != "declared" {
+		t.Fatalf("declared = %+v", rep.Declared)
+	}
+	const remote = "opaque-account\x00opaque-organization"
+	got, want := RemoteKey(Claude, remote), topusage.RemoteKey(Claude, remote)
+	if got != want || len(got) != 32 || strings.Contains(got, "opaque") {
+		t.Fatalf("RemoteKey = %q, want established hash %q", got, want)
 	}
 }

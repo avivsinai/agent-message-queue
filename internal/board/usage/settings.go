@@ -48,7 +48,8 @@ func LoadSettings(path, home string) (Settings, error) {
 				Wall  string `json:"wall"`
 				Bytes string `json:"bytes"`
 			} `json:"budget"`
-			Prices json.RawMessage `json:"prices"`
+			Prices   json.RawMessage            `json:"prices"`
+			Accounts map[string]json.RawMessage `json:"accounts"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -58,6 +59,7 @@ func LoadSettings(path, home string) (Settings, error) {
 	if u == nil {
 		return st, nil
 	}
+	st.Config.Accounts = make(map[string]AccountConfig, len(u.Accounts))
 	if u.Enabled != nil {
 		st.Enabled = *u.Enabled
 	}
@@ -65,6 +67,48 @@ func LoadSettings(path, home string) (Settings, error) {
 		var user []Price
 		user, st.Warnings = userPrices(path, u.Prices)
 		st.Config.Prices = st.Config.Prices.with(user)
+	}
+	for key, raw := range u.Accounts {
+		normalized, warning := accountDeclarationKey(key, home)
+		if warning != "" {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: %s; ignored", path, key, warning))
+			continue
+		}
+		var entry AccountConfig
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return st, fmt.Errorf("%s: usage.accounts[%q]: %w", path, key, err)
+		}
+		if entry.Kind != KindSubscription && entry.Kind != KindMetered && entry.Kind != KindInternal {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: invalid kind %q; ignored", path, key, entry.Kind))
+			continue
+		}
+		st.Config.Accounts[normalized] = entry
+	}
+	for i := 0; i < 2; i++ {
+		full := map[string]bool{}
+		for key := range st.Config.Accounts {
+			at := strings.IndexByte(key, '@')
+			if at < 0 {
+				if id := accountHashPart(key); len(id) == 32 {
+					full[key] = true
+				}
+			}
+		}
+		collides := func(candidate string) bool {
+			candidateID := accountHashPart(candidate)
+			for key := range full {
+				if key != candidate && strings.HasPrefix(accountHashPart(key), candidateID) {
+					return true
+				}
+			}
+			return false
+		}
+		for key := range st.Config.Accounts {
+			if id := accountHashPart(key); len(id) == 8 && collides(key) {
+				delete(st.Config.Accounts, key)
+				st.Warnings = append(st.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: prefix collision; ignored", path, key))
+			}
+		}
 	}
 	for harness, list := range u.Homes {
 		if harness != Claude && harness != Codex && harness != Pi {
@@ -97,6 +141,40 @@ func LoadSettings(path, home string) (Settings, error) {
 		}
 	}
 	return st, nil
+}
+
+func accountHashPart(key string) string {
+	if _, id, ok := strings.Cut(key, ":"); ok {
+		return id
+	}
+	return ""
+}
+
+func accountDeclarationKey(key, home string) (string, string) {
+	provider, selector, ok := strings.Cut(key, ":")
+	if !ok {
+		provider, selector, ok = strings.Cut(key, "@")
+		if !ok {
+			return "", "key must name provider:hash or provider@home"
+		}
+		p, err := expandHome(selector, home)
+		if err != nil || provider == "" || strings.ContainsAny(p, "@\x00") || strings.ContainsAny(provider, ":@\x00") || provider != strings.ToLower(strings.TrimSpace(provider)) {
+			return "", "invalid provider-scoped home key"
+		}
+		return provider + "@" + p, ""
+	}
+	if !ok || provider == "" || provider != strings.ToLower(strings.TrimSpace(provider)) || strings.ContainsAny(provider, "@\x00") {
+		return "", "invalid provider"
+	}
+	if len(selector) != 8 && len(selector) != 32 {
+		return "", "account hash must have 8 or 32 hex characters"
+	}
+	for _, b := range []byte(selector) {
+		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+			return "", "account hash must have 8 or 32 lowercase hex characters"
+		}
+	}
+	return key, ""
 }
 
 // userPrices reads the user's price entries, each on its own: a refused

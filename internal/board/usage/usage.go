@@ -318,18 +318,16 @@ type Eligible func(cwd string) bool
 
 // budget is one run's shared allowance.
 type budget struct {
-	deadline      time.Time
-	bytes         int64
-	lastAvailable int64
-	clock         func() time.Time
-	head, body    *bufio.Reader
+	deadline   time.Time
+	bytes      int64
+	clock      func() time.Time
+	head, body *bufio.Reader
 }
 
 func (b *budget) spent() bool {
 	if b.bytes <= 0 {
 		return true
 	}
-	b.lastAvailable = b.bytes
 	return !b.clock().Before(b.deadline)
 }
 

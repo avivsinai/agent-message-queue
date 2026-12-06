@@ -89,8 +89,6 @@ type transcript[F any] struct {
 	start, next int64
 	lastLine    int64
 	prefixBytes int64
-	charged     int64
-	minBytes    int64
 	boundary    [sha256.Size]byte
 	facts       F
 }
@@ -110,13 +108,12 @@ func loadTranscript[F any](cache map[string]transcript[F], path string, since ti
 		v, stable, err = fsq.LstatVersion(path, b.clock())
 		versioned = err == nil
 		old, ok := cache[path]
-		if ok && err == nil && old.fits(b.bytes) && old.window.covers(since) &&
+		if ok && err == nil && old.window.covers(since) &&
 			(old.cwd == "" || old.inProject == eligible(old.cwd)) {
-			if stable && old.settled && v == old.version {
-				b.bytes -= old.charged
+			if stable && old.settled && v == old.version && !old.byteLimited {
 				return old
 			}
-			if old.next > 0 && v.GrewFrom(old.version) {
+			if old.next > 0 && (v.GrewFrom(old.version) || old.byteLimited && v == old.version) {
 				resume = &old
 			}
 		}
@@ -136,16 +133,12 @@ func loadTranscript[F any](cache map[string]transcript[F], path string, since ti
 			stable = stable && settled
 		}
 	}
-	left := b.bytes
-	b.lastAvailable = left
 	data := read(f, resume)
 	if cache == nil {
 		return data
 	}
-	data.charged = left - b.bytes
-	data.minBytes = left - b.lastAvailable + 1
-	// A recent file version can only support an append checkpoint. To
-	// skip an open later, the version must have been settled when read.
+	// A byte-limited checkpoint is resumable immediately. Its later
+	// settled version can reuse the facts without reopening them.
 	if versioned && data.cacheable && (stable || data.next > 0) {
 		if after, _, err := fsq.LstatVersion(path, b.clock()); err == nil && after == v {
 			if _, ok := cache[path]; ok || len(cache) < transcriptLimit {
@@ -159,15 +152,6 @@ func loadTranscript[F any](cache map[string]transcript[F], path string, since ti
 		delete(cache, path)
 	}
 	return data
-}
-
-// A byte-limited read is reusable while the allowance would pass every
-// earlier budget check and stop at the same check as the last read.
-func (t transcript[F]) fits(bytes int64) bool {
-	if t.byteLimited {
-		return t.minBytes <= bytes && bytes <= t.charged
-	}
-	return bytes > t.charged
 }
 
 func lineHash(f *os.File, end, length int64) ([sha256.Size]byte, bool) {
@@ -187,7 +171,7 @@ func lineHash(f *os.File, end, length int64) ([sha256.Size]byte, bool) {
 // resumeFrom reuses the prior parser contribution after the caller checks
 // that the current header identifies the same session.
 func (t *transcript[F]) resumeFrom(f *os.File, previous *transcript[F], b *budget) int64 {
-	if t.start != previous.start || b.bytes <= previous.prefixBytes {
+	if t.start != previous.start {
 		return t.start
 	}
 	boundary, ok := lineHash(f, previous.next, previous.lastLine)
@@ -195,18 +179,21 @@ func (t *transcript[F]) resumeFrom(f *os.File, previous *transcript[F], b *budge
 		return t.start
 	}
 	t.facts = previous.facts
+	t.next, t.lastLine, t.boundary = previous.next, previous.lastLine, previous.boundary
 	if previous.window.bounded {
 		t.window.include(previous.window.through)
 	}
-	b.bytes -= previous.prefixBytes
 	return previous.next
 }
 
 func (t *transcript[F]) finish(f *os.File, end scanEnd, caching bool) {
 	t.cacheable = end.done || end.byteLimited
 	t.byteLimited = end.byteLimited
+	if end.done && !end.unterminated && end.lastLine == 0 && end.offset == t.next {
+		return
+	}
 	t.next = 0
-	if caching && end.done && !end.unterminated {
+	if (end.done || end.byteLimited) && !end.unterminated {
 		if boundary, ok := lineHash(f, end.offset, end.lastLine); ok {
 			t.next, t.lastLine, t.boundary = end.offset, end.lastLine, boundary
 		}
