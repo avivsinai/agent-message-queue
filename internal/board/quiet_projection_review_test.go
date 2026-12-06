@@ -47,8 +47,8 @@ func TestQuietUsageDigestAndProjectionLeaveStoredFactsUnchanged(t *testing.T) {
 			for range 20 {
 				got := state.ProjectFresh(DefaultConfig(), later, "test", Freshness{}).Usage
 				for _, rows := range [][]Usage{got.Fleet, got.FleetModels[0].Usage, got.Accounts[0].Workers[0].Usage, got.Accounts[0].Models[0].Usage} {
-					if rows[0].WindowFrom != later.Add(-5*time.Hour) {
-						t.Errorf("trailing window not projected at read: %s", rows[0].WindowFrom)
+					if rows[0].WindowFrom != at {
+						t.Errorf("read moved the window start: %s (want fixed at %s)", rows[0].WindowFrom, at)
 					}
 				}
 			}

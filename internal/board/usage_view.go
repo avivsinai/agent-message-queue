@@ -15,6 +15,11 @@ import (
 type Usage struct {
 	Window     string    `json:"window"`
 	WindowFrom time.Time `json:"window_from"`
+	// WindowTo is the read clock that measured the sum. Stored with it;
+	// a projection at read time changes no window field. Zeroed in the
+	// facts digest together with WindowFrom so an unchanged pass stays
+	// quiet.
+	WindowTo   time.Time `json:"window_to,omitzero"`
 	Label      string    `json:"label"`
 	In         int64     `json:"input"`
 	CacheRead  int64     `json:"cache_read"`
@@ -94,6 +99,10 @@ type SeatTurns struct {
 	// UnmeasuredHarness names the harness of an unmeasured session, for
 	// the coverage note when no seat can carry it.
 	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
+	// DoorbellUnpriced, OwnerUnpriced carry unpriced-token totals per class;
+	// a mixed turn has both dollars and unpriced and is not an "all" share.
+	DoorbellUnpriced int64 `json:"doorbell_unpriced_tokens,omitzero"`
+	OwnerUnpriced    int64 `json:"owner_unpriced_tokens,omitzero"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -220,10 +229,13 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
 		for _, s := range a.Sessions {
-			// A session the read kept for its prompts but that counted no
-			// usage is not a session of the usage view: every count it
-			// joins is zero everywhere.
+			// A session with a reason and no counts marks the fleet state
+			// only: it has no worker row and is not one of the account's
+			// other sessions.
 			if !s.Counted() {
+				if s.Unknown != "" {
+					fleetSpend.note(s)
+				}
 				continue
 			}
 			models.add(s, windows, au.Partial)
@@ -397,14 +409,14 @@ func reachedLimit(ls []usage.Limit) *usage.Limit {
 
 type window struct {
 	name, label string
-	from        time.Time
+	from, to    time.Time
 }
 
 // trailingWindows are the 5 h and 7 d windows that end now.
 func trailingWindows(now time.Time) []window {
 	return []window{
-		{name: usage.Window5h, label: "last 5 h", from: now.Add(-5 * time.Hour)},
-		{name: usage.Window7d, label: "last 7 d", from: now.Add(-7 * 24 * time.Hour)},
+		{name: usage.Window5h, label: "last 5 h", from: now.Add(-5 * time.Hour), to: now},
+		{name: usage.Window7d, label: "last 7 d", from: now.Add(-7 * 24 * time.Hour), to: now},
 	}
 }
 
@@ -453,7 +465,7 @@ func (st *spendState) unknown() string {
 
 func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown string) Usage {
 	return Usage{
-		Window: w.name, WindowFrom: w.from.UTC(), Label: w.label,
+		Window: w.name, WindowFrom: w.from.UTC(), WindowTo: w.to.UTC(), Label: w.label,
 		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite, Out: c.Out, Fresh: c.Fresh(),
 		CostUSD: c.Cost, CostKind: c.CostKind, Unpriced: c.Unpriced, AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
 	}
@@ -633,6 +645,8 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
 			st.DoorbellMedian = &m
 		}
+		st.DoorbellUnpriced = t.Doorbell.Unpriced
+		st.OwnerUnpriced = t.Owner.Unpriced
 		out = append(out, st)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

@@ -1619,7 +1619,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
-	m.Usage = projectUsage(s.Usage, now)
+	m.Usage = s.Usage
 	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
@@ -1888,50 +1888,8 @@ type Attachment struct {
 	Cancelled bool    `json:"owner_cancelled"`
 }
 
-// projectUsage carries last measured tokens forward and puts their windows
-// at the current projection clock. An unchanged watch has no new spend.
-func projectUsage(view *UsageView, now time.Time) *UsageView {
-	if view == nil {
-		return nil
-	}
-	out := *view
-	out.Fleet = projectUsageRows(view.Fleet, now)
-	out.FleetModels = projectModelUsage(view.FleetModels, now)
-	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
-	for i := range out.Accounts {
-		a := &out.Accounts[i]
-		a.Other = projectUsageRows(a.Other, now)
-		a.Models = projectModelUsage(a.Models, now)
-		a.Workers = append([]WorkerUsage(nil), a.Workers...)
-		for j := range a.Workers {
-			a.Workers[j].Usage = projectUsageRows(a.Workers[j].Usage, now)
-		}
-	}
-	return &out
-}
-
-func projectModelUsage(models []ModelUsage, now time.Time) []ModelUsage {
-	out := append([]ModelUsage(nil), models...)
-	for i := range out {
-		out[i].Usage = projectUsageRows(out[i].Usage, now)
-	}
-	return out
-}
-
-func projectUsageRows(rows []Usage, now time.Time) []Usage {
-	out := append([]Usage(nil), rows...)
-	for j := range out {
-		if out[j].Label != "last 5 h" && out[j].Label != "last 7 d" {
-			continue
-		}
-		span := 7 * 24 * time.Hour
-		if out[j].Label == "last 5 h" {
-			span = 5 * time.Hour
-		}
-		out[j].WindowFrom = now.Add(-span)
-	}
-	return out
-}
+// A stored usage view is immutable; a read shares it and attachUsage
+// marks a copy.
 
 // messageActions preserves exact routing while refusing unsafe terminal text.
 func messageActions(message Message) []Action {

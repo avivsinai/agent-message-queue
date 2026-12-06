@@ -7,22 +7,22 @@
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <title>{{.Project}} · AMQ</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>
 <body>
 <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
-<div class="shell">
-<header class="mast">
-  <div class="mast-id"><a class="brand" href="#view-flow">AMQ</a><span class="project">{{.Project}}</span></div>
+<header class="mast-band"><div class="mast">
+  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" aria-hidden="true" focusable="false"><image width="30" height="30" href="{{template "queue-mark"}}"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}>{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
   {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
-</header>
+</div></header>
+<div class="shell">
 <div class="workspace">
 <nav class="navigation" aria-label="Board views">
   <a href="#view-inbox" data-view-link="inbox"{{if .Inbox.Count}} aria-label="Inbox, {{.Inbox.Count}} waiting"{{end}}>Inbox{{if .Inbox.Count}} <span class="nav-count">{{.Inbox.Count}}</span>{{end}}</a>
@@ -40,6 +40,7 @@
 {{with .Inbox}}
 <section class="view view-inbox" id="view-inbox"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} data-view="inbox" aria-labelledby="heading-inbox">
   <div class="view-heading"><div><h1 id="heading-inbox">Inbox</h1><p class="view-headline">{{.Headline}}</p></div></div>
+  <div class="inbox-layout"><div class="inbox-decisions">
   <div class="work-list">{{range .Items}}
   <article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
     <div class="item-main">
@@ -107,6 +108,7 @@
     </article>{{end}}
     </div></details>{{end}}
   </section>{{end}}
+  </div>
   {{if or .Mail .OldMail}}<section class="inbox-mail" aria-labelledby="inbox-mail">
     <h2 class="request-group-head" id="inbox-mail">Mail for you</h2>
     <p class="request-note">Unread mail is not counted as a decision. Mail older than the obligation age{{if .MaxAge}} ({{.MaxAge}}){{end}} folds into one line.</p>
@@ -121,11 +123,14 @@
       </div></details>{{end}}
     </div>
   </section>{{end}}
+  </div>
 </section>
 {{end}}
 {{with .Flow}}
 <section class="view view-flow" id="view-flow" data-view="flow" aria-labelledby="heading-flow">
-  <div class="view-heading"><h1 id="heading-flow">Flow</h1></div>
+  <div class="view-heading"><div><h1 id="heading-flow">Flow</h1>
+    <p class="flow-counts">{{$hasWork := false}}{{range .Stages}}{{if .Count}}{{$hasWork = true}}<span>{{.Count}} <span class="stage-name">{{.Title}}</span></span> {{end}}{{end}}{{if not $hasWork}}<span>No work recorded.</span>{{end}}</p>
+  </div></div>
   <section class="attention" aria-labelledby="needs-you">
     <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you in the Inbox</span></a>{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}} <span class="attention-go" aria-hidden="true">→</span>{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
   </section>
@@ -157,7 +162,7 @@
 {{end}}
 {{with .Floor}}
 <section class="view view-floor" id="view-floor" data-view="floor" aria-labelledby="heading-floor">
-  <div class="view-heading"><div><h1 id="heading-floor">Floor</h1><p class="view-description current-facts">{{.Summary}}</p><p class="view-description stale-facts">{{.StaleSummary}}</p>{{if and (not $.Stale) .Counts}}<p class="floor-counts current-only">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}</div>
+  <div class="view-heading"><div><h1 id="heading-floor">Floor</h1>{{if and (not $.Stale) .Counts}}<p class="floor-counts current-only">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}<p class="view-description current-facts">{{.Summary}}</p><p class="view-description stale-facts">{{.StaleSummary}}</p></div>
   <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
   {{if .Problems}}<ul class="floor-problems current-only">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}{{if .Detail}}<details class="problem-detail"><summary>Details</summary><p>{{.Detail}}</p></details>{{end}}</li>{{end}}</ul>{{if .MoreProblems}}<details class="floor-problems-more current-only"><summary>{{len .MoreProblems}} more {{if eq (len .MoreProblems) 1}}problem{{else}}problems{{end}}</summary><ul class="floor-problems">{{range .MoreProblems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}{{if .Detail}}<details class="problem-detail"><summary>Details</summary><p>{{.Detail}}</p></details>{{end}}</li>{{end}}</ul></details>{{end}}
   {{else if .ProblemsNote}}<p class="floor-problems-note">{{.ProblemsNote}}</p>
@@ -234,7 +239,7 @@
 {{end}}
 {{with .Cost}}
 <section class="view view-cost" id="view-cost" data-view="cost" aria-labelledby="heading-cost">
-  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><div class="cost-summary"><p>{{.Headline}}</p>{{range .Notes}}<p>{{.}}</p>{{end}}{{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}</div></div></div>
+  <div class="view-heading"><div><h1 id="heading-cost">Cost</h1><div class="cost-summary"><p class="cost-headline">{{.Headline}}</p>{{range .Notes}}<p>{{.}}</p>{{end}}{{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}</div></div></div>
   {{if .HasUsage}}
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
@@ -421,3 +426,5 @@
 {{define "cmd"}}
 <div class="cmd"><label class="cmd-label">{{.Label}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
 {{end}}
+
+{{define "queue-mark"}}data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%223%22%20fill%3D%22%233455e1%22/%3E%3Cpath%20d%3D%22M3%203h10v2H3zm0%204h8v2H3zm0%204h6v2H3z%22%20fill%3D%22white%22/%3E%3C/svg%3E{{end}}
