@@ -263,6 +263,17 @@ plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
 
+An owner can relay the documented Claude Code status-line JSON into
+`amq-board statusline` from their own status-line script. The command
+reads only the JSON's documented `transcript_path`, plan windows and
+reset times, never the transcript, credentials or Claude settings. It
+always exits 0 without output. Current live Claude windows print the
+percent left, reset time and reading age. Without one, Claude shows
+`No pre-limit quota reading (terminal status line not wired)`; saved
+post-rejection resets still display separately. A turn mixing priced
+and unpriced responses marks its priced cost as a lower bound and does
+not claim the whole seat or fleet share.
+
 The usage watch keeps per-file usage checkpoints in memory (with no user
 setting) and reads only appended lines while the file identity, header and last
 complete line match; otherwise it rereads the transcript within the usage

@@ -27,11 +27,13 @@ func writeUsage(b *strings.Builder, m Model) {
 	b.WriteString("limits:\n")
 	for _, a := range u.Accounts {
 		fmt.Fprintf(b, "  %s: %s\n", accountName(a.Key), clean(limitsLine(a.Limits, now, a.Harness)))
-		other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
-		if a.Detail != "" {
-			other += " · " + a.Detail
+		if a.OtherSessions > 0 {
+			other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
+			if a.Detail != "" {
+				other += " · " + a.Detail
+			}
+			fmt.Fprintf(b, "    %s\n", clean(other))
 		}
-		fmt.Fprintf(b, "    %s\n", clean(other))
 	}
 	writeCost(b, u)
 }
@@ -153,12 +155,14 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 		return
 	}
 	turns, cost, priced := 0, 0.0, false
+	open := false
 	for _, st := range u.SeatTurns {
 		turns += st.DoorbellTurns
 		if st.DoorbellCost != nil {
 			cost += *st.DoorbellCost
 			priced = true
 		}
+		open = open || st.DoorbellUnpriced > 0 || st.Unmeasured > 0
 	}
 	if turns == 0 {
 		return
@@ -170,10 +174,12 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 		}
 	}
 	line := fmt.Sprintf("alert turns, %s: %d turns %s", window, turns, dollars(cost))
-	if !priced {
+	if open && priced {
+		line = strings.Replace(line, dollars(cost), "at least "+dollars(cost), 1)
+	} else if !priced {
 		line += " or more"
 	}
-	if fleet > 0 && priced {
+	if fleet > 0 && priced && !open {
 		line += fmt.Sprintf(" (%.1f%% of fleet)", 100*cost/fleet)
 	}
 	b.WriteString("  " + clean(line) + "\n")
@@ -386,6 +392,20 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 			stale = stale || l.Status == string(facts.StatusStale)
 		}
 		switch {
+		case l.Kind == "window" && harness == usage.Claude && l.Source == "claude-statusline":
+			p := bucket + statuslineWindowName(l) + " "
+			if l.UsedPercent == nil {
+				p += "left unknown"
+			} else {
+				p += percent(100-*l.UsedPercent) + " left"
+			}
+			if l.ResetsAt != nil {
+				p += ", resets " + resetTime(*l.ResetsAt, now)
+			}
+			if !l.AsOf.IsZero() {
+				p += ", read " + age(now.Sub(l.AsOf)) + " ago"
+			}
+			parts = append(parts, p)
 		case l.Kind == "window":
 			p := bucket + windowLimitName(l) + " "
 			switch {
@@ -426,6 +446,9 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 		}
 	}
 	if len(parts) == 0 {
+		if harness == usage.Claude {
+			return "No pre-limit quota reading (terminal status line not wired)"
+		}
 		return "limit unknown"
 	}
 	if !read.IsZero() {
@@ -490,6 +513,14 @@ func paceAhead(l usage.Limit, now time.Time) int {
 		return 0
 	}
 	return max(1, int(math.Round(elapsed)))
+}
+
+func statuslineWindowName(l usage.Limit) string {
+	name := windowLimitName(l)
+	if name != "5 h" && name != "weekly" {
+		name = strings.TrimSuffix(name, " window")
+	}
+	return name
 }
 
 // windowLimitName names a plan window by its duration.

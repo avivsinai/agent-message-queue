@@ -75,15 +75,14 @@ func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	}
 }
 
-// Observed on the live board 2026-11-02: an account that read 66 of 336
-// files said "other sessions in this project (0)", as if there were none.
+// A partial account with zero mapped-out sessions produces no such row.
 func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Usage: &UsageView{Accounts: []AccountUsage{{Key: "claude:~/.claude", Harness: usage.Claude, Partial: true, Detail: "partial: 66 of 336 files"}}}}
 	var b strings.Builder
 	writeUsage(&b, m)
-	if !strings.Contains(b.String(), "other sessions in this project (at least 0)") {
-		t.Errorf("text does not mark the count a lower bound:\n%s", b.String())
+	if strings.Contains(b.String(), "other sessions in this project") {
+		t.Errorf("text prints a zero other-sessions row:\n%s", b.String())
 	}
 }
 

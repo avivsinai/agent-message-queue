@@ -337,9 +337,9 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 		row.Cost = costOrNone(st.DoorbellCost)
 		// A figure is a lower bound when a turn had no priced response
 		// or a session of the seat was not measured.
-		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0
+		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0 || st.DoorbellUnpriced > 0
 		k := st.Session + "\x00" + st.Handle
-		if st.DoorbellCost != nil && totals[k] > 0 {
+		if st.DoorbellUnpriced == 0 && st.Unmeasured == 0 && st.DoorbellCost != nil && totals[k] > 0 {
 			row.Share = shareWords(100 * *st.DoorbellCost / totals[k])
 		}
 		if st.DoorbellMedian != nil {
@@ -365,7 +365,7 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			} else if st.DoorbellTurns > 0 {
 				anyOpen = true
 			}
-			if st.Unmeasured > 0 {
+			if st.Unmeasured > 0 || st.DoorbellUnpriced > 0 {
 				anyOpen = true
 			}
 		}
