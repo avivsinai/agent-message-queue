@@ -679,6 +679,26 @@ func TestSessionFileIDMatchesListedIDsAndMapping(t *testing.T) {
 // session_file; unsafe paths (symlink, grandparent symlink, .. segment,
 // doubled separator, over-length, non-.jsonl, relative) fail closed with
 // a reason in the account coverage note.
+
+// Regression for a future row leaking into a read-time query.
+func TestTotalsAndByModelExcludeRecordsAfterReadTime(t *testing.T) {
+	home := t.TempDir()
+	past := strings.Replace(claudeLineJSON("2.1.300", "msg_a"), `"message":{"id"`, `"message":{"model":"claude-test","id"`, 1)
+	future := strings.Replace(past, "2026-10-22T11:00:00.000Z", testNow.Add(time.Minute).Format(time.RFC3339Nano), 1)
+	future = strings.Replace(future, "msg_a", "msg_future", 1)
+	future = strings.Replace(future, "claude-test", "claude-future", 1)
+	writeFile(t, filepath.Join(home, "projects", "-work-demo", "aaaaaaaa-0000-4000-8000-000000000001.jsonl"), past, future)
+	s := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions[0]
+	c, asOf := s.Totals(testNow.Add(-span), testNow)
+	if c.Fresh() != 927 || !asOf.Equal(testNow.Add(-time.Hour)) {
+		t.Fatalf("totals = fresh %d as-of %s, want 927 through the read time", c.Fresh(), asOf)
+	}
+	models := s.ByModel(testNow.Add(-span), testNow)
+	if len(models) != 1 || models["claude-test"].Fresh() != 927 {
+		t.Fatalf("models = %+v, want only the record at or before now", models)
+	}
+}
+
 func TestRecordedPiSessionFileMeasuresUnconfiguredHomeAndFailsClosed(t *testing.T) {
 	realDir := func() string {
 		t.Helper()
