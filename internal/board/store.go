@@ -1125,7 +1125,13 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	s.ProjectID = a.ProjectID
 	digest := a.factsMarker()
 	notifierSame := a.NotifierHandle == "" || a.NotifierHandle == held.NotifierHandle
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version {
+	// A held view's hold must end the quiet path: a partial pass with the
+	// same facts as the pass before would otherwise never reach commit,
+	// and the held figure would survive LimitsStaleAfter. Once the hold
+	// expires, commit runs, mergePublishedUsage returns next, and the next
+	// pass is quiet again.
+	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
@@ -1291,7 +1297,12 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		a.Input.Known = known
 		state.Input = a.Input
-		state.Usage = a.Usage
+		// The manual sync publishes next's view beside the watch's stored
+		// one. mergePublishedUsage picks the published spend side,
+		// using the watch's last confirmed time for the held
+		// generation as the freshness bound's clock.
+		confirmedAt := held.SourceObservedAt(s.Freshness())
+		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
@@ -1619,6 +1630,8 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
+	// A stored usage view is immutable; a read shares it and attachUsage
+	// marks a copy.
 	m.Usage = s.Usage
 	m.UsageState = s.UsageState
 	attachUsage(&m)
@@ -1887,9 +1900,6 @@ type Attachment struct {
 	Message   Message `json:"message"`
 	Cancelled bool    `json:"owner_cancelled"`
 }
-
-// A stored usage view is immutable; a read shares it and attachUsage
-// marks a copy.
 
 // messageActions preserves exact routing while refusing unsafe terminal text.
 func messageActions(message Message) []Action {
