@@ -229,17 +229,19 @@ type Endpoint struct {
 // In particular, an uncertain request or an unacknowledged durable result
 // is replayed after a restart and does not hold a refresh.
 func (e *Endpoint) Busy() (busy bool, what string) {
-	e.mu.Lock()
+	if !e.mu.TryLock() {
+		return true, "the endpoint is working"
+	}
 	defer e.mu.Unlock()
 	switch {
-	case e.inFlight != 0:
-		return true, "a turn in progress"
 	case len(e.publishing) != 0 || len(e.pubPending) != 0:
 		return true, "a publication in progress"
-	case len(e.drainObligations) != 0:
-		return true, "an outstanding publication obligation"
 	case len(e.answering) != 0:
 		return true, "an answer in progress"
+	case e.inFlight != 0:
+		return true, "a request in progress"
+	case len(e.drainObligations) != 0:
+		return true, "an outstanding publication obligation"
 	case len(e.visible) != 0:
 		return true, "a delivered revision awaiting its completion mark"
 	case len(e.failed) != 0:

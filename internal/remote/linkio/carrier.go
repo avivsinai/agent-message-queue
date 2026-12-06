@@ -189,6 +189,9 @@ type Carrier struct {
 	mintLocksMu    sync.Mutex
 	mintLocks      map[string]*sync.Mutex
 	retiringGrants map[string]int // under mu: earlier connections still finishing work for each grant key
+	// retired keeps every former connection visible until its dispatcher has
+	// completed every claimed job, including ordinary non-grant jobs.
+	retired map[*dispatcher]struct{}
 	// namedMu serializes writers of named, which holds each grant a
 	// grant_revoke/2 names from the frame that named it until the store
 	// decided and the snapshot was published. A grant in it admits no task
@@ -680,6 +683,9 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	}
 	sess.lastPing.Store(lastPing.Load())
 	c.mu.Lock()
+	if c.sess != nil {
+		c.retireDispatcherLocked(c.sess.dispatch)
+	}
 	c.sess = sess
 	// A new connection starts with an empty cache: the next sweep offers
 	// every revision still owed, and the server's insert is idempotent.
@@ -702,6 +708,9 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	}
 	defer func() {
 		connCancel()
+		c.mu.Lock()
+		c.retireDispatcherLocked(sess.dispatch)
+		c.mu.Unlock()
 		c.retireGrantQueues(sess.dispatch)
 		c.mu.Lock()
 		if c.sess == sess {
@@ -720,6 +729,25 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	go sess.writeLoop(connCtx, connCancel)
 	go c.watchdog(connCtx, connCancel, sess, &lastPing)
 	return c.readLoop(connCtx, sess)
+}
+
+// retireDispatcherLocked retains a stopped session's completed-job horizon.
+// Its dispatcher stops enqueueing after cancellation and drains registered
+// jobs before the immutable pointer is forgotten. Caller holds c.mu.
+func (c *Carrier) retireDispatcherLocked(d *dispatcher) {
+	if d == nil {
+		return
+	}
+	if c.retired == nil {
+		c.retired = map[*dispatcher]struct{}{}
+	}
+	c.retired[d] = struct{}{}
+	go func() {
+		<-d.drained
+		c.mu.Lock()
+		delete(c.retired, d)
+		c.mu.Unlock()
+	}()
 }
 
 // watchdog closes a connection that saw no ping for PingTimeout: the server
@@ -786,8 +814,10 @@ func (c *Carrier) handshake(ctx context.Context, ws *websocket.Conn) (welcomeBod
 		return welcomeBody{}, nil, err
 	}
 	// Before registration, handshake has no visible writer span. Only its
-	// registered network writes participate in the quiet snapshot.
-	if err := ws.Write(hctx, websocket.MessageText, frame); err != nil {
+	c.beginWrite()
+	err = ws.Write(hctx, websocket.MessageText, frame)
+	c.endWrite()
+	if err != nil {
 		return welcomeBody{}, nil, fmt.Errorf("hello: %w", err)
 	}
 	wf, err := readFrame(hctx, ws)
@@ -906,9 +936,6 @@ func (c *Carrier) revokeWorker(ctx context.Context) {
 					break
 				}
 				if c.cfg.ConsentKeyRevoked != nil {
-					c.mu.Lock()
-					c.consentWrites++
-					c.mu.Unlock()
 					c.cfg.ConsentKeyRevoked(id)
 					c.mu.Lock()
 					c.consentWrites--
@@ -925,6 +952,7 @@ func (c *Carrier) nextRevoke() (string, bool) {
 	defer c.mu.Unlock()
 	for id := range c.revokes {
 		delete(c.revokes, id)
+		c.consentWrites++
 		return id, true
 	}
 	return "", false
@@ -1272,15 +1300,21 @@ func (s *session) send(lane chan []byte, frame []byte) bool {
 	}
 }
 
+func (c *Carrier) beginWrite() {
+	c.mu.Lock()
+	c.writing++
+	c.mu.Unlock()
+}
+
+func (c *Carrier) endWrite() {
+	c.mu.Lock()
+	c.writing--
+	c.mu.Unlock()
+}
+
 func (s *session) writeFrame(ctx context.Context, frame []byte) error {
-	s.carrier.mu.Lock()
-	s.carrier.writing++
-	s.carrier.mu.Unlock()
-	defer func() {
-		s.carrier.mu.Lock()
-		s.carrier.writing--
-		s.carrier.mu.Unlock()
-	}()
+	s.carrier.beginWrite()
+	defer s.carrier.endWrite()
 	return s.ws.Write(ctx, websocket.MessageText, frame)
 }
 
