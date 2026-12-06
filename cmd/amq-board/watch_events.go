@@ -256,6 +256,13 @@ type eventScheduler struct {
 	lastPass     time.Time
 	nextPass     time.Time
 	nextFloor    time.Time
+	// refresh is non-nil only when --watch is active. At the end of each
+	// pass the driver runs the cadence Check; on Ready it Arms, runs the
+	// normal stop and Replaces. The returned channels let the driver
+	// pick between the timer and an interruptible wait cycle, since after
+	// an armed attempt os/exec replaces the running image and the
+	// loop never resumes.
+	refresh *boardRefreshDriver
 }
 
 func (s *eventScheduler) report(format string, args ...any) {
@@ -474,14 +481,20 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.mailboxFacts = beforePass
 			}
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
+			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
 					s.failCause(err.Error())
 					s.nextPass = s.now().Add(watchRetryGap)
+				} else if s.refresh != nil {
+					s.refresh.settle(now)
 				}
 			} else {
 				s.nextPass = s.now().Add(watchRetryGap)
 			}
+		}
+		if s.refresh != nil {
+			s.maybeRefresh(now)
 		}
 		wait := s.nextPass
 		if s.events != nil || s.watcher != nil {

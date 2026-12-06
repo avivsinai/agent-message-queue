@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.FileConfig, board.Freshness, error) {
@@ -182,9 +183,23 @@ func runSync(args []string) int {
 	limits := &serveLimits{}
 	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial}
 	floor := floorStep(run, *as, recipients, log)
+	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
-		logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
-		return startEventScheduler(run, floor, logf, time.Now).await(ctx)
+		// Darwin copies the running image into the version store once, so a
+		// package install that prunes the Cellar does not unlink the
+		// running vnode and break tccd attribution. Linux is a no-op.
+		_ = selfupgrade.RunFromStore(version)
+		sched := startEventScheduler(run, floor, logf, time.Now)
+		stateDir := boardStoreStateDir(initial.BaseRoot)
+		ctrl := newBoardWatchController(stateDir, logf)
+		sched.refresh = &boardRefreshDriver{
+			ctrl: ctrl, process: "watch", logf: logf, now: time.Now,
+		}
+		sched.refresh.replace = func(now time.Time, argv, env []string) error {
+			dec, _ := sched.refresh.tick(now)
+			return armAndReplace(ctrl, dec)(now, argv, env)
+		}
+		return sched.await(ctx)
 	}
 	return watchLoop(ctx, false, run.pass, nil, func(context.Context) bool { return true }, log)
 }
