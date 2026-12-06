@@ -279,8 +279,9 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 			},
 			// Second file holds only an earlier partial row of the same key. The
 			// winner rule keeps the complete row's 1000 tokens; the old
-			// last-visit-wins rule would replace it with 50. The file's later
-			// mtime makes it visit before the original file.
+			// last-visit-wins rule would replace it with 50. The original file's
+			// later mtime makes it visit first; the second file's visit then
+			// offers an older row and the rule keeps the complete one.
 			"projects/-work-demo/cccccccc-0000-4000-8000-000000000007.jsonl": {
 				`{"type":"assistant","timestamp":"2026-10-22T10:00:01.000Z","sessionId":"cccccccc-0000-4000-8000-000000000007","cwd":"/work/demo","version":"2.1.300","message":{"id":"msg_a","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":50}},"requestId":"req-001"}`,
 			},

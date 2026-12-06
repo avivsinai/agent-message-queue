@@ -44,10 +44,8 @@ type claudeLine struct {
 		ResetsAt      int64  `json:"resetsAt"`
 		RateLimitType string `json:"rateLimitType"`
 	} `json:"quotaLimits"`
-	// RequestID identifies one API request across every Claude Code session
-	// file. A forked or copied transcript repeats the same request row under
-	// a different sessionId, so the reader keys a spend event by
-	// (message.id, requestId) home-wide and counts it once.
+	// RequestID with message.id identifies one API response across the
+	// session files of a home.
 	RequestID string `json:"requestId"`
 }
 
@@ -198,12 +196,8 @@ type claudeFile struct {
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
 	sessions := map[string]*Session{}
-	// seen holds each counted message's index in its session's events. A row
-	// whose request id is non-empty is keyed home-wide by
-	// (message id, request id); a row with no request id keeps the per-session
-	// (session id, message id) key. The first session that holds the key owns
-	// the event; a later row with the same key, from any file of the home,
-	// replaces the spend in place as for streaming rows in one file.
+	// seen holds each counted message's index in its session's events. It keys
+	// rows with no request id.
 	seen := map[string]map[string]int{}
 	// seenByRequest keys a spend row by (message id, request id) home-wide. A
 	// row that carries a request id is one event per home, owned by the
