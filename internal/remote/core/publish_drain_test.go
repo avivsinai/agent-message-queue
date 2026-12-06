@@ -90,6 +90,10 @@ func TestPublishDoesNotBlockConcurrentHandles(t *testing.T) {
 		t.Fatal("first publisher never started")
 	}
 
+	if busy, why := ep.Busy(); !busy || why == "a turn in progress" {
+		t.Errorf("blocked publisher reported as busy=%t reason=%q", busy, why)
+	}
+
 	// Start the second Handle on a DIFFERENT key/target. It must reach
 	// publication while the first is still held (publish outside e.mu).
 	secondReached := make(chan struct{})

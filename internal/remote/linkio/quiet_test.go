@@ -20,6 +20,7 @@ func TestCarrierBusySeparatesLiveWorkFromDurableRecords(t *testing.T) {
 		{name: "write", component: &Carrier{writing: 1}, text: "a write in progress"},
 		{name: "consent write", component: &Carrier{consentWrites: 1}, text: "a grant or consent revocation awaiting its durable decision"},
 		{name: "request", component: &Carrier{sess: &session{dispatch: queued}}, text: "a link request queued or running"},
+		{name: "retired connection", component: &Carrier{retired: map[*dispatcher]struct{}{queued: {}}}, text: "a request from a retired connection still running"},
 		{name: "held task", component: &Carrier{held: held{tasks: map[string]*HeldTask{"task": {NotAfter: fixed.Add(time.Minute)}}}, cfg: Config{Now: func() time.Time { return fixed }}}, text: "a held task waiting for the user's confirmation"},
 	}
 	for _, tc := range cases {
@@ -42,14 +43,26 @@ func TestCarrierBusySeparatesLiveWorkFromDurableRecords(t *testing.T) {
 	if busy, text := durable.Busy(); busy || text != "" {
 		t.Fatalf("expired task Busy() = %t, %q", busy, text)
 	}
+	legacy := map[string]uint64{"grant": 1}
+	durable.revokedBindings.Store(&legacy)
+	if busy, text := durable.Busy(); !busy || text != "a grant revocation awaiting its replacement generation" {
+		t.Fatalf("unwritten replacement generation Busy() = %t, %q", busy, text)
+	}
+	legacy = map[string]uint64{}
+	durable.revokedBindings.Store(&legacy)
 	named := map[namedRevoke]namedHold{{binding: "one", digest: "d"}: {held: 1, awaitingReplay: true}}
 	durable.named.Store(&named)
-	if busy, text := durable.Busy(); busy || text != "" {
-		t.Fatalf("replay/held-marked but decided grant Busy() = %t, %q", busy, text)
+	if busy, text := durable.Busy(); !busy || text != "a grant revocation awaiting its durable decision" {
+		t.Fatalf("undecided store replay Busy() = %t, %q", busy, text)
 	}
 	named = map[namedRevoke]namedHold{{binding: "one", digest: "d"}: {unsettled: true}}
 	durable.named.Store(&named)
 	if busy, text := durable.Busy(); !busy || text != "a grant revocation awaiting its durable decision" {
 		t.Fatalf("unsettled grant Busy() = %t, %q", busy, text)
+	}
+	named = map[namedRevoke]namedHold{{binding: "one", digest: "d"}: {}}
+	durable.named.Store(&named)
+	if busy, text := durable.Busy(); busy || text != "" {
+		t.Fatalf("settled revocation Busy() = %t, %q", busy, text)
 	}
 }

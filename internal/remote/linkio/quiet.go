@@ -10,13 +10,20 @@ func (c *Carrier) Busy() (busy bool, what string) {
 	writing := c.writing != 0
 	waiting := len(c.waiters) != 0
 	retiring := len(c.retiringGrants) != 0 || len(c.revokes) != 0 || c.consentWrites != 0
+	retired := len(c.retired) != 0
 	sess := c.sess
+	legacyGrants := c.revokedBindings.Load()
+	unwritten := legacyGrants != nil && len(*legacyGrants) != 0
 	c.mu.Unlock()
 	switch {
 	case waiting:
 		return true, "a link call waiting for its response"
 	case retiring:
 		return true, "a grant or consent revocation awaiting its durable decision"
+	case unwritten:
+		return true, "a grant revocation awaiting its replacement generation"
+	case retired:
+		return true, "a request from a retired connection still running"
 	case writing:
 		return true, "a write in progress"
 	}
@@ -33,7 +40,7 @@ func (c *Carrier) Busy() (busy bool, what string) {
 	revoking := false
 	if pendingGrant != nil {
 		for _, hold := range *pendingGrant {
-			if hold.unsettled {
+			if hold.unsettled || hold.awaitingReplay {
 				revoking = true
 				break
 			}
