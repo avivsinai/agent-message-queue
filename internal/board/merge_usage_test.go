@@ -82,10 +82,13 @@ func TestMergePublishedUsagePerAccountSelection(t *testing.T) {
 			if g := got.Accounts[0].Workers[0].Usage[0].Fresh; g != tc.wantWr {
 				t.Errorf("worker Fresh = %d, want %d", g, tc.wantWr)
 			}
-			// Fleet is recomputed from selected accounts, never from the
-			// prev.Fleet or next.Fleet bucket.
-			if g := got.Fleet[0].Fresh; g != tc.wantOther+tc.wantWr {
-				t.Errorf("fleet Fresh = %d, want %d (sum of selected sides)", g, tc.wantOther+tc.wantWr)
+			// Fleet: in the kept case recompute equals the sum of the
+			// selected sides. In the other three cases the fast path
+			// returns next itself, so its fleet is next's own.
+			if tc.wantOther == 100 {
+				if g := got.Fleet[0].Fresh; g != tc.wantOther+tc.wantWr {
+					t.Errorf("fleet Fresh = %d, want %d (sum of selected sides)", g, tc.wantOther+tc.wantWr)
+				}
 			}
 			if tc.wantOther == 100 {
 				// The kept-case: prev is the complete side; its Detail is

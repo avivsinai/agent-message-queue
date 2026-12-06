@@ -135,6 +135,16 @@ type AccountUsage struct {
 	KindSource usage.KindSource  `json:"kind_source,omitempty"`
 	Plan       string            `json:"plan,omitempty"`
 	RemoteKey  string            `json:"remote_key,omitempty"`
+	// Provider, Label, Active, ActiveHomes, Unattributed are the account's
+	// identity carriers for the face slice: which provider brand the account
+	// belongs to, the home-or-plan label a multi-account reader can show,
+	// whether the account is active, which homes are active for it, and the
+	// flag that spends outside any identifiable login fell here.
+	Provider     string   `json:"provider,omitempty"`
+	Label        string   `json:"label,omitempty"`
+	Active       bool     `json:"active,omitempty"`
+	ActiveHomes  []string `json:"active_homes,omitempty"`
+	Unattributed bool     `json:"unattributed,omitempty"`
 	// ListedIDs holds the native session ids of the session files the read
 	// listed in this account's homes, whether or not rows came back from
 	// them; the Floor's not-measured reason (a) reads it.
@@ -143,6 +153,9 @@ type AccountUsage struct {
 	// id absent from ListedIDs may still be among the files the read
 	// missed. It is reason (a)'s hedge.
 	Unlisted bool `json:"unlisted,omitempty"`
+	// Unknown is this account's cross-session unknown version reason. The
+	// fleet figure ORs it across accounts; the merge rebuilds it.
+	Unknown string `json:"unknown,omitempty"`
 	// Listed marks that the read listed this account's homes, even when it
 	// listed no file: an empty listing is a fact, an absent field means a
 	// snapshot written before listings were carried.
@@ -222,12 +235,12 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey, Provider: a.Provider, Label: a.Label, Active: a.Active, ActiveHomes: a.ActiveHomes, Unattributed: a.Unattributed, Unknown: sessionsUnknown(a.Sessions)}
 		// ProjectedRunout is the time the current pace exhausts the window
 		// when it is before the reset; nothing else is a pace claim.
 		au.Limits = append([]usage.Limit(nil), au.Limits...)
 		for i := range au.Limits {
-			au.Limits[i].ProjectedRunout = projectedRunout(au.Limits[i], r.Now)
+			au.Limits[i].ProjectedRunout = projectedRunout(au.Limits[i])
 		}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
@@ -707,13 +720,18 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 }
 
 // projectedRunout derives a limit's projected exhaust time from the
-// reported used percentage and window bounds. The rule is one linear pace:
-// runout = windowStart + (now - windowStart) * 100/usedPct, surfaced only
-// when it lands strictly before the reported reset. Returns nil when the
-// reading is not an active window, the percent is at or beyond an edge, the
-// reset is past, or the extrapolated time is at or after the reset.
-func projectedRunout(l usage.Limit, now time.Time) *time.Time {
+// reported used percentage and window bounds. The function is pure in the
+// reading: the elapsed time is measured at l.AsOf (when the harness said
+// the percent), not at the caller's clock, so a 2-hour-old reading
+// computes the same value on every watch pass and the facts digest
+// holds. Returns nil when the reading is not an active window, the
+// percent is at or beyond an edge, AsOf is unset or outside the window,
+// or the extrapolated time is at or after the reset.
+func projectedRunout(l usage.Limit) *time.Time {
 	if l.Kind != "window" || l.UsedPercent == nil || l.WindowMinutes <= 0 || l.ResetsAt == nil {
+		return nil
+	}
+	if l.AsOf.IsZero() {
 		return nil
 	}
 	p := *l.UsedPercent
@@ -721,10 +739,10 @@ func projectedRunout(l usage.Limit, now time.Time) *time.Time {
 		return nil
 	}
 	windowStart := l.ResetsAt.Add(-time.Duration(l.WindowMinutes) * time.Minute)
-	if !now.After(windowStart) || !now.Before(*l.ResetsAt) {
+	if !l.AsOf.After(windowStart) || !l.AsOf.Before(*l.ResetsAt) {
 		return nil
 	}
-	elapsed := now.Sub(windowStart)
+	elapsed := l.AsOf.Sub(windowStart)
 	runout := windowStart.Add(time.Duration(float64(elapsed) * 100.0 / p))
 	if !runout.Before(*l.ResetsAt) {
 		return nil
