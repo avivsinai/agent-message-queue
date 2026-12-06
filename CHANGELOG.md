@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.224.0](https://github.com/avivsinai/agent-message-queue/compare/v0.223.0...v0.224.0) (2026-12-06)
+
+
+### Bug Fixes
+
+* **board:** bound usage queries by the report clock ([#1933](https://github.com/avivsinai/agent-message-queue/issues/1933)) ([139e7c5](https://github.com/avivsinai/agent-message-queue/commit/139e7c588012859fd56e0096674f3a038e19f834))
+* **board:** price one-hour Pi cache writes at their actual rate ([#1934](https://github.com/avivsinai/agent-message-queue/issues/1934)) ([075fd57](https://github.com/avivsinai/agent-message-queue/commit/075fd572e1bdcf3a9e0c87c99443117501713cb7))
+
 ## [0.223.0](https://github.com/avivsinai/agent-message-queue/compare/v0.222.0...v0.223.0) (2026-12-06)
 
 
