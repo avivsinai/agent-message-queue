@@ -665,6 +665,31 @@ func TestRunKeepsClaudeIdentityDueAfterFailedAttempt(t *testing.T) {
 	}
 }
 
+func TestDueDoesNotSubstituteIdentityForCodexQuota(t *testing.T) {
+	for _, provider := range []string{usage.ProviderCodex, usage.ProviderClaude} {
+		home := filepath.Join(t.TempDir(), provider)
+		req := collect.Request{Interval: 5 * time.Minute}
+		if provider == usage.ProviderCodex {
+			req.Codex = collect.Codex{Bin: "codex", Homes: []string{home}}
+		} else {
+			req.Claude = collect.Claude{Bin: "claude", Homes: []string{home}}
+		}
+		identity := usage.Identity{Kind: usage.KindSubscription}
+		if provider == usage.ProviderCodex {
+			identity.Type = usage.Some("chatgpt")
+		}
+		account := usage.Account{Provider: provider, Home: home}
+		got := usage.Result{
+			Windows: []usage.Fact[usage.Window]{{Account: account, Evidence: usage.Evidence{ObservedAt: now.Add(-time.Hour)},
+				Value: usage.Window{Reported: usage.Present, Kind: usage.Window5h, UsedPercent: usage.Some(25.0)}}},
+			Identities: []usage.Fact[usage.Identity]{{Account: account, Evidence: usage.Evidence{ObservedAt: now}, Value: identity}},
+		}
+		if gotDue := collect.Due(got, req, now); gotDue != (provider == usage.ProviderCodex) {
+			t.Errorf("%s Due = %t with stale quota and fresh identity", provider, gotDue)
+		}
+	}
+}
+
 // Each home is paced alone: inside one interval every home is read once,
 // and a further pass finds each held by its own read.
 func TestRunPacesPerHome(t *testing.T) {

@@ -3,6 +3,7 @@ package board
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -118,5 +119,27 @@ func TestPlanLimitsAmbiguousOrganizationDoesNotActivateBothLogins(t *testing.T) 
 		if a.RemoteKey == "old" && a.Active || a.RemoteKey == "current" && !a.Active {
 			t.Fatalf("organization-only auth activated multiple logins: %+v", a)
 		}
+	}
+}
+
+func TestPlanLimitsAccountFieldsReachView(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	rep := usage.Report{Now: now, Accounts: []usage.Account{{
+		Harness: usage.Claude, Home: "/claude", Provider: "anthropic", Label: "work", ActiveHomes: []string{"/claude"},
+		RemoteKey: "remote", OrgKey: "org", Sessions: []usage.Session{{
+			Provider: "anthropic", AccountKey: "anthropic:remote", RemoteKey: "remote", OrgKey: "org",
+			IdentityMarks: []usage.IdentityMark{{At: now, RemoteKey: "remote", OrgKey: "org"}},
+		}},
+	}}}
+	auth := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org"},
+		Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription}}
+	projected := WithPlanLimits(rep, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
+	view := WithUsage(Model{}, projected, usage.Mapping{}).Usage
+	if view == nil || len(view.Accounts) != 1 {
+		t.Fatalf("view accounts = %+v", view)
+	}
+	a := view.Accounts[0]
+	if a.Key != "anthropic:remote" || a.Provider != "anthropic" || a.Label != "work" || !a.Active || !slices.Equal(a.ActiveHomes, []string{"/claude"}) || a.Unattributed || a.RemoteKey != "remote" || a.Kind != usage.KindSubscription || a.KindSource != usage.KindSourceHarness || a.Limits == nil || !view.HeldSince.IsZero() {
+		t.Fatalf("view account identity = %+v", a)
 	}
 }

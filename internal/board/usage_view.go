@@ -64,6 +64,13 @@ type UsageView struct {
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// HeldSince is set while the published spend is from an earlier
+	// complete read because the newest read was less complete; it is the
+	// time that read was last confirmed, and the figure is held no longer
+	// than LimitsStaleAfter after it. Stays in the facts digest — the
+	// first hold publishes one generation, later partial passes carry
+	// the same value and stay quiet.
+	HeldSince time.Time `json:"held_since,omitzero"`
 	// ListedIDs holds, per harness, the native session ids of the session
 	// files the read listed in its homes, whether or not any rows came
 	// back from them. Reason (a) compares a seat's ready record against
@@ -128,6 +135,23 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// Kind, KindSource, Plan, RemoteKey describe which login this account is:
+	// its rate plan category, where the kind was decided, the reported plan
+	// label and the hashed remote account id. Carried, never computed here.
+	Kind       usage.AccountKind `json:"kind,omitempty"`
+	KindSource usage.KindSource  `json:"kind_source,omitempty"`
+	Plan       string            `json:"plan,omitempty"`
+	RemoteKey  string            `json:"remote_key,omitempty"`
+	// Provider, Label, Active, ActiveHomes, Unattributed are the account's
+	// identity carriers for the face slice: which provider brand the account
+	// belongs to, the home-or-plan label a multi-account reader can show,
+	// whether the account is active, which homes are active for it, and the
+	// flag that spends outside any identifiable login fell here.
+	Provider     string   `json:"provider,omitempty"`
+	Label        string   `json:"label,omitempty"`
+	Active       bool     `json:"active,omitempty"`
+	ActiveHomes  []string `json:"active_homes,omitempty"`
+	Unattributed bool     `json:"unattributed,omitempty"`
 	// ListedIDs holds the native session ids of the session files the read
 	// listed in this account's homes, whether or not rows came back from
 	// them; the Floor's not-measured reason (a) reads it.
@@ -215,7 +239,13 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey, Provider: a.Provider, Label: a.Label, Active: a.Active, ActiveHomes: a.ActiveHomes, Unattributed: a.Unattributed}
+		// ProjectedRunout is the time the current pace exhausts the window
+		// when it is before the reset; nothing else is a pace claim.
+		au.Limits = append([]usage.Limit(nil), au.Limits...)
+		for i := range au.Limits {
+			au.Limits[i].ProjectedRunout = projectedRunout(au.Limits[i])
+		}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
@@ -588,6 +618,7 @@ func sumUsage(a, b []Usage) []Usage {
 			x.Label = windowName(x.Window) + ", windows differ by account"
 			x.WindowFrom = earlier(x.WindowFrom, y.WindowFrom)
 		}
+		x.WindowTo = later(x.WindowTo, y.WindowTo)
 		a[i] = x
 	}
 	return a
@@ -690,4 +721,35 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 		out = append(out, h)
 	}
 	return out
+}
+
+// projectedRunout derives a limit's projected exhaust time from the
+// reported used percentage and window bounds. The function is pure in the
+// reading: the elapsed time is measured at l.AsOf (when the harness said
+// the percent), not at the caller's clock, so a 2-hour-old reading
+// computes the same value on every watch pass and the facts digest
+// holds. Returns nil when the reading is not an active window, the
+// percent is at or beyond an edge, AsOf is unset or outside the window,
+// or the extrapolated time is at or after the reset.
+func projectedRunout(l usage.Limit) *time.Time {
+	if l.Kind != "window" || l.UsedPercent == nil || l.WindowMinutes <= 0 || l.ResetsAt == nil {
+		return nil
+	}
+	if l.AsOf.IsZero() {
+		return nil
+	}
+	p := *l.UsedPercent
+	if p <= 0 || p >= 100 {
+		return nil
+	}
+	windowStart := l.ResetsAt.Add(-time.Duration(l.WindowMinutes) * time.Minute)
+	if !l.AsOf.After(windowStart) || !l.AsOf.Before(*l.ResetsAt) {
+		return nil
+	}
+	elapsed := l.AsOf.Sub(windowStart)
+	runout := windowStart.Add(time.Duration(float64(elapsed) * 100.0 / p))
+	if !runout.Before(*l.ResetsAt) {
+		return nil
+	}
+	return &runout
 }

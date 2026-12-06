@@ -105,7 +105,10 @@ func dueProvider(facts usage.Result, provider, bin string, homes []string, now t
 				freshIdentity = true
 			}
 		}
-		if a.Status != usage.StatusFresh && !freshIdentity {
+		if provider == usage.ProviderCodex && a.Status != usage.StatusFresh {
+			return true
+		}
+		if provider == usage.ProviderClaude && a.Status != usage.StatusFresh && !freshIdentity {
 			return true
 		}
 	}

@@ -189,6 +189,9 @@ func usageFacts(view *UsageView) *UsageView {
 			// evidence times and must publish when they change.
 			if a.Limits[i].Source == appServer {
 				a.Limits[i].AsOf = time.Time{}
+				// ProjectedRunout is derived from AsOf; zero it together
+				// so a quiet pass over an unchanged reading stays quiet.
+				a.Limits[i].ProjectedRunout = nil
 			}
 		}
 		a.Models = append([]ModelUsage(nil), a.Models...)
