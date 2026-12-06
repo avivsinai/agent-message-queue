@@ -427,6 +427,8 @@ func (c *Controller) Arm(candidate ImageEvidence, now time.Time) error {
 		c.last = nil
 		return err
 	}
+	// Ready decisions are advisory: Arm revalidates the supplied candidate
+	// under the lock before writing, so a later Check cannot revive it.
 	if RefusedCandidateFromEvidence(current) != RefusedCandidateFromEvidence(candidate) {
 		c.last = nil
 		return errors.New("installed candidate differs from the decision and armed candidate")
@@ -457,6 +459,11 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reason != "" {
+		// No state ever written proves there is no handoff, even when the
+		// incumbent is unreadable. An unreadable record remains a refusal.
+		if _, err := os.Lstat(c.statePath); errors.Is(err, os.ErrNotExist) {
+			return ErrNoArmedAttempt
+		}
 		return errors.New(c.reason)
 	}
 	release, err := lockControllerState(c.lockPath)
