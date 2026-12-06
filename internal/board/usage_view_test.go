@@ -242,6 +242,12 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 // are 1-hour writes.
 func twoModelUsage(t *testing.T, extra ...usage.Account) Model {
 	t.Helper()
+	m, _ := twoModelUsageReport(t, extra...)
+	return m
+}
+
+func twoModelUsageReport(t *testing.T, extra ...usage.Account) (Model, usage.Report) {
+	t.Helper()
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	const sid = "aaaaaaaa-0000-4000-8000-000000000001"
 	row := func(id, model string, in, read, write, out int) string {
@@ -262,7 +268,7 @@ func twoModelUsage(t *testing.T, extra ...usage.Account) Model {
 	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {home}}, Prices: prices}, now, []string{"/work/demo"}, mapping)
 	rep.Accounts = append(rep.Accounts, extra...)
 	m := Model{GeneratedAt: now, Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "w", ValidHandle: true}}}}}}
-	return WithUsage(m, rep, mapping)
+	return WithUsage(m, rep, mapping), rep
 }
 
 // A row's cost is its priced tokens at list prices, the whole request at

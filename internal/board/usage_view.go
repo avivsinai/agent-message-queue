@@ -66,6 +66,9 @@ type UsageView struct {
 	// FleetModels is the fleet's spend per harness and model over the
 	// trailing windows.
 	FleetModels []ModelUsage `json:"fleet_models"`
+	// FleetModelsByKind preserves the same trailing windows and accounting
+	// rules as FleetModels without sharing a price across billing kinds.
+	FleetModelsByKind []ModelUsage `json:"fleet_models_by_kind,omitempty"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
 	// HeldSince is set while the published spend is from an earlier
@@ -117,9 +120,10 @@ type SeatTurns struct {
 // ModelUsage is the spend of one model in each window. Model "" is the
 // spend whose record names no model.
 type ModelUsage struct {
-	Model   string  `json:"model"`
-	Harness string  `json:"harness"`
-	Usage   []Usage `json:"usage"`
+	Model   string            `json:"model"`
+	Harness string            `json:"harness"`
+	Usage   []Usage           `json:"usage"`
+	Kind    usage.AccountKind `json:"kind,omitempty"`
 }
 
 // AccountUsage is one harness account. Limits are account facts and never
@@ -232,6 +236,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
 	trailing := trailingWindows(r.Now)
 	fleetModels := modelSums{}
+	fleetModelsByKind := modelSums{}
 	// Fleet is the per-kind sums summed over every account. Each kind's
 	// sum travels the same windows and makeUsage call; the total and the
 	// kinds share the same loop, never two copies of the rule.
@@ -279,6 +284,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			}
 			models.add(s, windows, au.Partial)
 			fleetModels.add(s, trailing, au.Partial)
+			fleetModelsByKind.addKind(s, trailing, au.Partial, accountKind(a))
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
 			if t := s.Turns(trailing[len(trailing)-1].from); mapped && t != nil {
 				if seatTurns[key] == nil {
@@ -361,6 +367,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			view.FleetByKind = append(view.FleetByKind, FleetKind{Kind: k, Usage: sum.usage(trailing)})
 		}
 		view.FleetModels = fleetModels.view(trailing)
+		view.FleetModelsByKind = fleetModelsByKind.view(trailing)
 		view.SeatTurns = seatTurnsView(seatTurns, seatUnmeasured, seatUnmeasuredHarness)
 		named := map[usage.RosterKey]bool{}
 		for key := range seatTurns {
@@ -591,7 +598,10 @@ func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown s
 // is partial only when an account that spent that model is partial.
 type modelSums map[modelKey]*modelSum
 
-type modelKey struct{ harness, model string }
+type modelKey struct {
+	harness, model string
+	kind           usage.AccountKind
+}
 
 type modelSum struct {
 	counts  []usage.Counts
@@ -599,9 +609,13 @@ type modelSum struct {
 }
 
 func (ms modelSums) add(s usage.Session, windows []window, partial bool) {
+	ms.addKind(s, windows, partial, usage.KindUnknown)
+}
+
+func (ms modelSums) addKind(s usage.Session, windows []window, partial bool, kind usage.AccountKind) {
 	for i, win := range windows {
 		for model, c := range s.ByModel(win.from) {
-			k := modelKey{harness: s.Harness, model: model}
+			k := modelKey{harness: s.Harness, model: model, kind: kind}
 			if ms[k] == nil {
 				ms[k] = &modelSum{counts: make([]usage.Counts, len(windows))}
 			}
@@ -616,7 +630,7 @@ func (ms modelSums) add(s usage.Session, windows []window, partial bool) {
 func (ms modelSums) view(windows []window) []ModelUsage {
 	out := []ModelUsage{}
 	for k, sum := range ms {
-		mu := ModelUsage{Model: k.model, Harness: k.harness}
+		mu := ModelUsage{Model: k.model, Harness: k.harness, Kind: k.kind}
 		for i, win := range windows {
 			mu.Usage = append(mu.Usage, makeUsage(win, sum.counts[i], time.Time{}, sum.partial, ""))
 		}

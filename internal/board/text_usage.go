@@ -115,6 +115,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	// Declared typed accounts retain their turns. Only a solely legacy
 	// projection writes the original combined-dollar cost breakdown.
 	if !legacyUsageFace(u) && hasTypedAccount(u) {
+		writeTypedBreakdown(b, u)
 		writeTurnsLine(b, u, longestWindow(u))
 		return
 	}
@@ -229,12 +230,16 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 		return
 	}
 	turns, cost, priced := 0, 0.0, false
-	open := false
+	open, mixed := false, false
+	byKind := map[usage.AccountKind]float64{}
 	for _, st := range u.SeatTurns {
 		turns += st.DoorbellTurns
-		if st.DoorbellCost != nil {
+		if kind, ok := turnMoney(u, st); ok && st.DoorbellCost != nil {
 			cost += *st.DoorbellCost
+			byKind[kind] += *st.DoorbellCost
 			priced = true
+		} else if st.DoorbellCost != nil {
+			mixed = true
 		}
 		open = open || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.Unmeasured > 0
 	}
@@ -248,12 +253,26 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 		}
 	}
 	line := fmt.Sprintf("alert turns, %s: %d turns %s", window, turns, dollars(cost))
-	if open && priced {
+	if splitsUsageKinds(u) {
+		var figures []string
+		for _, kind := range []usage.AccountKind{usage.KindSubscription, usage.KindMetered, usage.KindUnknown} {
+			if v, ok := byKind[kind]; ok {
+				figures = append(figures, kindPhrase(kind)+" "+dollars(v))
+			}
+		}
+		if mixed {
+			figures = append(figures, "mixed-kind cost withheld")
+		}
+		line = fmt.Sprintf("alert turns, %s: %d turns", window, turns)
+		if len(figures) != 0 {
+			line += "; " + strings.Join(figures, "; ")
+		}
+	} else if open && priced {
 		line = strings.Replace(line, dollars(cost), "at least "+dollars(cost), 1)
 	} else if !priced {
 		line += " or more"
 	}
-	if fleet > 0 && priced && !open {
+	if !splitsUsageKinds(u) && fleet > 0 && priced && !open {
 		line += fmt.Sprintf(" (%.1f%% of fleet)", 100*cost/fleet)
 	}
 	b.WriteString("  " + clean(line) + "\n")
@@ -610,18 +629,11 @@ func statuslineWindowName(l usage.Limit) string {
 	return name
 }
 
-func hasClaudeQuotaFact(ls []usage.Limit) bool {
-	for _, l := range ls {
-		if l.Kind == "window" && l.Source == "claude-statusline" || l.Kind == "cap" || l.Kind == "unknown" && strings.Contains(l.Reason, "status line relay off") {
-			return true
-		}
-	}
-	return false
-}
+func hasClaudeQuotaFact(ls []usage.Limit) bool { return hasClaudeStatusline(ls) }
 
 func hasClaudeStatusline(ls []usage.Limit) bool {
 	for _, l := range ls {
-		if l.Kind == "window" && l.Source == "claude-statusline" {
+		if l.Kind == "window" && l.Source == "claude-statusline" || strings.Contains(l.Reason, "status line relay off") {
 			return true
 		}
 	}

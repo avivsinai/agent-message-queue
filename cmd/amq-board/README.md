@@ -259,7 +259,15 @@ entry, or a later entry with a match already listed, logs a warning
 and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
-each. Tokens of a model with no price are never priced at zero; the
+each. Typed accounts retain separate model rows for each billing kind;
+their trailing windows match the fleet rather than an account reset. On a
+seat with two account kinds, money, shares and medians stay within a kind or
+are withheld when attribution is not established. Internal rows always
+report turns and tokens, not dollars or public-price warnings. Typed cap
+facts are reportable for an inactive account, but rolling windows require
+activity. Quota headlines use the active subscription's tightest window, or
+its observed allowance, independently of projected runout.
+Tokens of a model with no price are never priced at zero; the
 figure that leaves them out says so (`unpriced_tokens` in JSON). A
 plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
