@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.225.1](https://github.com/avivsinai/agent-message-queue/compare/v0.225.0...v0.225.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **board:** publish no empty account row for a home with unread files ([#1939](https://github.com/avivsinai/agent-message-queue/issues/1939)) ([89e9f17](https://github.com/avivsinai/agent-message-queue/commit/89e9f17cf8b1ca27b4837f6577c3f2d1e068cd0d))
+
 ## [0.225.0](https://github.com/avivsinai/agent-message-queue/compare/v0.224.0...v0.225.0) (2026-12-06)
 
 
