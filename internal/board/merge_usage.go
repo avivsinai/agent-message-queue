@@ -2,6 +2,8 @@ package board
 
 import (
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // mergePublishedUsage selects one side of each account's spend rows: a
@@ -24,9 +26,17 @@ import (
 // It is not prev.Usage.Fleet's WindowTo: a quiet watch publishes no new
 // generation so its own WindowTo ages out while the watch is still alive
 // and confirming the same generation at every pass.
+//
+// SeatTurns and TurnCoverage come from next wherever an account's spend is
+// kept from prev; the watch's own next pass publishes a complete view
+// in their place. The fast path keeps next unchanged when no account is
+// selected from prev; no caller has to prove the recomputation is exact
+// in that case.
 func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *UsageView {
 	if next == nil {
-		return prev
+		// A pass that turns usage off publishes no view; never resurrect
+		// the stored one.
+		return nil
 	}
 	if prev == nil {
 		return next
@@ -36,18 +46,31 @@ func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *Usa
 	for _, pa := range prev.Accounts {
 		byKey[pa.Key] = pa
 	}
+	var kept int
+	if fresh {
+		for _, na := range next.Accounts {
+			if pa, ok := byKey[na.Key]; ok && na.Partial && !pa.Partial {
+				kept++
+			}
+		}
+	}
+	if kept == 0 {
+		return next
+	}
 	out := &UsageView{PricesAsOf: next.PricesAsOf, TurnCoverage: next.TurnCoverage, SeatTurns: next.SeatTurns}
 	for _, na := range next.Accounts {
 		chosen := na
-		if pa, ok := byKey[na.Key]; ok && fresh && na.Partial && !pa.Partial {
-			chosen = keepPrevSpentSide(na, pa)
+		if pa, ok := byKey[na.Key]; ok {
+			if fresh && na.Partial && !pa.Partial {
+				chosen = keepPrevSpentSide(na, pa)
+			}
 		}
 		out.Accounts = append(out.Accounts, chosen)
 	}
 	// Accounts the merged view's next side does not carry belong to no
 	// account this pass: they are not rolled forward from prev.
 	out.Fleet = fleetFromSelected(out.Accounts, next.Fleet)
-	out.FleetModels = fleetModelsFromSelected(out.Accounts, next.FleetModels)
+	out.FleetModels = fleetModelsFromSelected(out.Accounts)
 	return out
 }
 
@@ -68,30 +91,69 @@ func keepPrevSpentSide(next, prev AccountUsage) AccountUsage {
 	return next
 }
 
-// fleetFromSelected sums each account's Other and Workers rows per window
-// using the existing sumUsage helper. next.Fleet supplies the window
-// labels used on the outside when every account still aligns; sumUsage
-// degrades the label when windows differ.
+// fleetFromSelected sums each account's Other and Workers rows per
+// window. nextFleet supplies the construction-time window labels and
+// time bounds (the [from,to] the snapshot read); sumUsage widens them
+// when accounts disagree. Partial ORs across accounts (and stands when
+// any account has an uncounted unknown-version session, matching
+// WithUsage's fleet stamp); Unknown ORs the per-account unknown reason.
 func fleetFromSelected(accounts []AccountUsage, nextFleet []Usage) []Usage {
 	out := append([]Usage(nil), nextFleet...)
 	for i := range out {
-		out[i] = Usage{Window: out[i].Window, Label: out[i].Label}
+		// Keep Window/Label/from/to construction labels; zero what the
+		// selection recomputes.
+		label := out[i].Label
+		if label == "" {
+			switch out[i].Window {
+			case "5h":
+				label = "last 5 h"
+			case "7d":
+				label = "last 7 d"
+			}
+		}
+		out[i] = Usage{Window: out[i].Window, WindowFrom: out[i].WindowFrom, WindowTo: out[i].WindowTo, Label: label}
 	}
 	for _, a := range accounts {
 		for _, w := range a.Workers {
 			out = sumUsage(out, w.Usage)
 		}
 		out = sumUsage(out, a.Other)
+		for i := range out {
+			out[i].Partial = out[i].Partial || a.Partial || a.Unknown != ""
+			out[i].Unknown = orUnknown(out[i].Unknown, a.Unknown)
+		}
 	}
 	return out
 }
 
+func orUnknown(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a == b {
+		return a
+	}
+	return a + ", " + b
+}
+
+// sessionsUnknown is the OR of every session's Unknown reason, matching
+// usage.UsageByWindow's UnknownAggregation.
+func sessionsUnknown(sessions []usage.Session) string {
+	var u string
+	for _, s := range sessions {
+		u = orUnknown(u, s.Unknown)
+	}
+	return u
+}
+
 // fleetModelsFromSelected rebuilds FleetModels from each account's Models
 // list. ModelUsage entries with identical (model, harness) are summed.
-func fleetModelsFromSelected(accounts []AccountUsage, _ []ModelUsage) []ModelUsage {
+func fleetModelsFromSelected(accounts []AccountUsage) []ModelUsage {
 	type key struct{ model, harness string }
 	var order []key
 	byKey := map[key][]Usage{}
+	partialBy := map[key]bool{}
+	unknownBy := map[key]string{}
 	for _, a := range accounts {
 		for _, mu := range a.Models {
 			k := key{model: mu.Model, harness: mu.Harness}
@@ -99,11 +161,20 @@ func fleetModelsFromSelected(accounts []AccountUsage, _ []ModelUsage) []ModelUsa
 				order = append(order, k)
 			}
 			byKey[k] = sumUsage(byKey[k], mu.Usage)
+			if a.Partial {
+				partialBy[k] = true
+			}
+			unknownBy[k] = orUnknown(unknownBy[k], a.Unknown)
 		}
 	}
 	out := make([]ModelUsage, 0, len(byKey))
 	for _, k := range order {
-		out = append(out, ModelUsage{Model: k.model, Harness: k.harness, Usage: byKey[k]})
+		r := byKey[k]
+		for i := range r {
+			r[i].Partial = partialBy[k]
+			r[i].Unknown = unknownBy[k]
+		}
+		out = append(out, ModelUsage{Model: k.model, Harness: k.harness, Usage: r})
 	}
 	return out
 }
