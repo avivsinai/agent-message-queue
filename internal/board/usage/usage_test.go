@@ -268,6 +268,18 @@ func TestEachSpendRecordCountsOnce(t *testing.T) {
 		{"claude streaming rows", Claude, map[string][]string{
 			"projects/-work-demo/" + sid + ".jsonl": {claudeRow(1), claudeRow(650)},
 		}, 2 + 650, nil, nil, nil},
+		// Regression (agent-message-queue-3dbw): a Claude response forked or
+		// copied into a second session file shares (message id, request id)
+		// with the original. Count it once, at the session that holds the
+		// first visit of the key.
+		{"claude copy counted once by request id", Claude, map[string][]string{
+			"projects/-work-demo/aaaaaaaa-0000-4000-8000-000000000001.jsonl": {
+				`{"type":"assistant","timestamp":"2026-10-22T10:00:02.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","cwd":"/work/demo","version":"2.1.300","message":{"id":"msg_a","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}},"requestId":"req-001"}`,
+			},
+			"projects/-work-demo/cccccccc-0000-4000-8000-000000000007.jsonl": {
+				`{"type":"assistant","timestamp":"2026-10-22T10:00:02.000Z","sessionId":"cccccccc-0000-4000-8000-000000000007","cwd":"/work/demo","version":"2.1.300","message":{"id":"msg_a","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1000}},"requestId":"req-001"}`,
+			},
+		}, 1000, nil, nil, nil},
 		{"codex total goes down", Codex, map[string][]string{
 			"sessions/2026/10/22/rollout-2026-10-22T11-00-00-cccccccc-0000-4000-8000-000000000003.jsonl": {
 				`{"timestamp":"2026-10-22T11:00:00.000Z","type":"session_meta","payload":{"id":"cccccccc-0000-4000-8000-000000000003","cwd":"/work/demo","cli_version":"0.163.0","source":"cli"}}`,

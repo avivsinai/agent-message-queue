@@ -44,6 +44,11 @@ type claudeLine struct {
 		ResetsAt      int64  `json:"resetsAt"`
 		RateLimitType string `json:"rateLimitType"`
 	} `json:"quotaLimits"`
+	// RequestID identifies one API request across every Claude Code session
+	// file. A forked or copied transcript repeats the same request row under
+	// a different sessionId, so the reader keys a spend event by
+	// (message.id, requestId) home-wide and counts it once.
+	RequestID string `json:"requestId"`
 }
 
 var claudeUsageKeys = [][]byte{[]byte(`"usage"`), []byte(`"quotaLimits"`)}
@@ -177,6 +182,7 @@ func harnessClass(text string) (promptClass, bool) {
 
 type claudeFact struct {
 	id, message, unknown string
+	request              string
 	at                   time.Time
 	class                promptClass
 	spend                event
@@ -192,8 +198,20 @@ type claudeFile struct {
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
 	sessions := map[string]*Session{}
-	// seen holds each counted message's index in its session's events.
+	// seen holds each counted message's index in its session's events. A row
+	// whose request id is non-empty is keyed home-wide by
+	// (message id, request id); a row with no request id keeps the per-session
+	// (session id, message id) key. The first session that holds the key owns
+	// the event; a later row with the same key, from any file of the home,
+	// replaces the spend in place as for streaming rows in one file.
 	seen := map[string]map[string]int{}
+	// seenByRequest keys a spend row by (message id, request id) home-wide so a
+	// forked or copied transcript counts once, even when the second copy lands
+	// in a different session id.
+	seenByRequest := map[string]struct {
+		session string
+		index   int
+	}{}
 	var reached *Limit
 	var unknown string
 	since := now.Add(-span)
@@ -241,6 +259,24 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				reached = row.reached
 			}
 			if row.message == "" {
+				continue
+			}
+			// Home-wide dedup: a row that carries a request id belongs to one API
+			// request across every Claude session file of this home. A fork or
+			// copy then decides ownership at first visit. Streaming semantics
+			// (last row wins) are preserved.
+			if row.request != "" {
+				key := row.message + "\x00" + row.request
+				if existing, ok := seenByRequest[key]; ok {
+					sessions[existing.session].events[existing.index] = row.spend
+					continue
+				}
+				s := session(row.id)
+				seenByRequest[key] = struct {
+					session string
+					index   int
+				}{session: row.id, index: len(s.events)}
+				s.events = append(s.events, row.spend)
 				continue
 			}
 			ids := seen[row.id]
@@ -344,6 +380,7 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 	}
 	if u := l.Message.Usage; u != nil && l.Message.ID != "" && !l.IsAPIErrorMessage && l.Message.Model != "<synthetic>" {
 		fact.message = l.Message.ID
+		fact.request = l.RequestID
 		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
 	}
 	return fact, fact.message != "" || fact.reached != nil
