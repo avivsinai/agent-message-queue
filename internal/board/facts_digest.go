@@ -189,6 +189,9 @@ func usageFacts(view *UsageView) *UsageView {
 			// evidence times and must publish when they change.
 			if a.Limits[i].Source == appServer {
 				a.Limits[i].AsOf = time.Time{}
+				// ProjectedRunout is derived from AsOf; zero it together
+				// so a quiet pass over an unchanged reading stays quiet.
+				a.Limits[i].ProjectedRunout = nil
 			}
 		}
 		a.Models = append([]ModelUsage(nil), a.Models...)
@@ -208,6 +211,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 	for i := range out {
 		if out[i].Label == "last 5 h" || out[i].Label == "last 7 d" {
 			out[i].WindowFrom = time.Time{}
+			out[i].WindowTo = time.Time{}
 		}
 	}
 	return out

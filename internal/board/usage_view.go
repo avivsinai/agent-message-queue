@@ -15,6 +15,11 @@ import (
 type Usage struct {
 	Window     string    `json:"window"`
 	WindowFrom time.Time `json:"window_from"`
+	// WindowTo is the read clock that measured the sum. Stored with it;
+	// a projection at read time changes no window field. Zeroed in the
+	// facts digest together with WindowFrom so an unchanged pass stays
+	// quiet.
+	WindowTo   time.Time `json:"window_to,omitzero"`
 	Label      string    `json:"label"`
 	In         int64     `json:"input"`
 	CacheRead  int64     `json:"cache_read"`
@@ -47,6 +52,10 @@ type Usage struct {
 type UsageView struct {
 	Fleet    []Usage        `json:"fleet"`
 	Accounts []AccountUsage `json:"accounts"`
+	// FleetByKind splits Fleet by account kind over the same trailing
+	// windows; the rows of all kinds sum to Fleet. An account with no
+	// kind counts as unknown.
+	FleetByKind []FleetKind `json:"fleet_by_kind,omitempty"`
 	// SeatTurns holds, largest doorbell cost first, the seats whose
 	// sessions have prompt events, for the 7 d window.
 	SeatTurns []SeatTurns `json:"seat_turns,omitempty"`
@@ -59,6 +68,11 @@ type UsageView struct {
 	FleetModels []ModelUsage `json:"fleet_models"`
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
+	// HeldSince is set while the published spend is from an earlier
+	// complete read because the newest read was less complete; it is the
+	// time that read was last confirmed, and the figure is held no longer
+	// than LimitsStaleAfter after it.
+	HeldSince time.Time `json:"held_since,omitzero"`
 	// ListedIDs holds, per harness, the native session ids of the session
 	// files the read listed in its homes, whether or not any rows came
 	// back from them. Reason (a) compares a seat's ready record against
@@ -94,6 +108,10 @@ type SeatTurns struct {
 	// UnmeasuredHarness names the harness of an unmeasured session, for
 	// the coverage note when no seat can carry it.
 	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
+	// DoorbellUnpriced, OwnerUnpriced carry unpriced-token totals per class;
+	// a mixed turn has both dollars and unpriced and is not an "all" share.
+	DoorbellUnpriced int64 `json:"doorbell_unpriced_tokens,omitzero"`
+	OwnerUnpriced    int64 `json:"owner_unpriced_tokens,omitzero"`
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -119,6 +137,23 @@ type AccountUsage struct {
 	Models  []ModelUsage `json:"models"`
 	Partial bool         `json:"partial"`
 	Detail  string       `json:"detail,omitempty"`
+	// Kind, KindSource, Plan, RemoteKey describe which login this account is:
+	// its rate plan category, where the kind was decided, the reported plan
+	// label and the hashed remote account id. Carried, never computed here.
+	Kind       usage.AccountKind `json:"kind,omitempty"`
+	KindSource usage.KindSource  `json:"kind_source,omitempty"`
+	Plan       string            `json:"plan,omitempty"`
+	RemoteKey  string            `json:"remote_key,omitempty"`
+	// Provider, Label, Active, ActiveHomes, Unattributed are the account's
+	// identity carriers for the face slice: which provider brand the account
+	// belongs to, the home-or-plan label a multi-account reader can show,
+	// whether the account is active, which homes are active for it, and the
+	// flag that spends outside any identifiable login fell here.
+	Provider     string   `json:"provider,omitempty"`
+	Label        string   `json:"label,omitempty"`
+	Active       bool     `json:"active,omitempty"`
+	ActiveHomes  []string `json:"active_homes,omitempty"`
+	Unattributed bool     `json:"unattributed,omitempty"`
 	// ListedIDs holds the native session ids of the session files the read
 	// listed in this account's homes, whether or not rows came back from
 	// them; the Floor's not-measured reason (a) reads it.
@@ -197,16 +232,28 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
 	trailing := trailingWindows(r.Now)
 	fleetModels := modelSums{}
-	fleet := make([]usage.Counts, len(trailing))
-	fleetAsOf := make([]time.Time, len(trailing))
-	fleetSpend := spendState{}
-	fleetPartial := false
+	// Fleet is the per-kind sums summed over every account. Each kind's
+	// sum travels the same windows and makeUsage call; the total and the
+	// kinds share the same loop, never two copies of the rule.
+	kindOrder := []usage.AccountKind{usage.KindSubscription, usage.KindMetered, usage.KindInternal, usage.KindUnknown}
+	byKind := map[usage.AccountKind]*fleetSum{usage.KindUnknown: newFleetSum(trailing)}
+	total := newFleetSum(trailing)
 	seatUnmeasured := map[usage.RosterKey]bool{}
 	seatUnmeasuredHarness := map[usage.RosterKey]string{}
 	seatTurns := map[usage.RosterKey]*usage.Turns{}
 	for _, a := range r.Accounts {
+		k := accountKind(a)
+		if _, ok := byKind[k]; !ok {
+			byKind[k] = newFleetSum(trailing)
+		}
 		windows := accountWindows(a, r.Now)
-		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed}
+		au := AccountUsage{Key: a.Key, Harness: a.Harness, Limits: a.Limits, Workers: []WorkerUsage{}, Partial: a.Partial(), Detail: a.Detail, Unlisted: a.Unlisted, Listed: a.Listed, Kind: a.Kind, KindSource: a.KindSource, Plan: a.Plan, RemoteKey: a.RemoteKey, Provider: a.Provider, Label: a.Label, Active: a.Active, ActiveHomes: a.ActiveHomes, Unattributed: a.Unattributed}
+		// ProjectedRunout is the time the current pace exhausts the window
+		// when it is before the reset; nothing else is a pace claim.
+		au.Limits = append([]usage.Limit(nil), au.Limits...)
+		for i := range au.Limits {
+			au.Limits[i].ProjectedRunout = projectedRunout(au.Limits[i])
+		}
 		if au.Limits == nil {
 			au.Limits = []usage.Limit{}
 		}
@@ -220,10 +267,14 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
 		for _, s := range a.Sessions {
-			// A session the read kept for its prompts but that counted no
-			// usage is not a session of the usage view: every count it
-			// joins is zero everywhere.
+			// A session with a reason and no counts marks the fleet state
+			// only: it has no worker row and is not one of the account's
+			// other sessions.
 			if !s.Counted() {
+				if s.Unknown != "" {
+					total.note(s)
+					byKind[accountKind(a)].note(s)
+				}
 				continue
 			}
 			models.add(s, windows, au.Partial)
@@ -261,12 +312,8 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 				au.OtherSessions++
 				otherSpend.note(s)
 			}
-			fleetSpend.note(s)
-			for i, win := range trailing {
-				c, asOf := s.Totals(win.from)
-				fleet[i] = usage.Add(fleet[i], c)
-				fleetAsOf[i] = later(fleetAsOf[i], asOf)
-			}
+			total.add(s, trailing)
+			byKind[accountKind(a)].add(s, trailing)
 			for i, win := range windows {
 				c, asOf := s.Totals(win.from)
 				if mapped {
@@ -301,12 +348,17 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		}
 		au.Models = models.view(windows)
 		au.ListedIDs = a.ListedIDs
-		fleetPartial = fleetPartial || au.Partial
+		fleetPartialFor(total, byKind, au)
 		view.Accounts = append(view.Accounts, au)
 	}
 	if len(r.Accounts) > 0 {
-		for i, win := range trailing {
-			view.Fleet = append(view.Fleet, makeUsage(win, fleet[i], fleetAsOf[i], fleetPartial, fleetSpend.unknown()))
+		view.Fleet = total.usage(trailing)
+		for _, k := range kindOrder {
+			sum, ok := byKind[k]
+			if !ok || sum.empty() {
+				continue
+			}
+			view.FleetByKind = append(view.FleetByKind, FleetKind{Kind: k, Usage: sum.usage(trailing)})
 		}
 		view.FleetModels = fleetModels.view(trailing)
 		view.SeatTurns = seatTurnsView(seatTurns, seatUnmeasured, seatUnmeasuredHarness)
@@ -397,14 +449,14 @@ func reachedLimit(ls []usage.Limit) *usage.Limit {
 
 type window struct {
 	name, label string
-	from        time.Time
+	from, to    time.Time
 }
 
 // trailingWindows are the 5 h and 7 d windows that end now.
 func trailingWindows(now time.Time) []window {
 	return []window{
-		{name: usage.Window5h, label: "last 5 h", from: now.Add(-5 * time.Hour)},
-		{name: usage.Window7d, label: "last 7 d", from: now.Add(-7 * 24 * time.Hour)},
+		{name: usage.Window5h, label: "last 5 h", from: now.Add(-5 * time.Hour), to: now},
+		{name: usage.Window7d, label: "last 7 d", from: now.Add(-7 * 24 * time.Hour), to: now},
 	}
 }
 
@@ -426,8 +478,84 @@ func accountWindows(a usage.Account, now time.Time) []window {
 	return ws
 }
 
-// spendState tracks whether any session behind a total was counted, and
-// why one was not.
+// FleetKind is one account kind's fleet spend across the trailing
+// windows. FleetByKind splits Fleet: each usage row across kinds sums
+// to Fleet for that window.
+type FleetKind struct {
+	Kind  usage.AccountKind `json:"kind"`
+	Usage []Usage           `json:"usage"`
+}
+
+// fleetSum holds per-window counts, as-of stamps and the spend state for
+// one class of accounts (the fleet total, or one kind). makeUsage
+// materialises it on read; there is one rule shared with the account and
+// worker rows.
+type fleetSum struct {
+	counts  []usage.Counts
+	asOf    []time.Time
+	spend   spendState
+	partial bool
+}
+
+func newFleetSum(windows []window) *fleetSum {
+	return &fleetSum{counts: make([]usage.Counts, len(windows)), asOf: make([]time.Time, len(windows))}
+}
+
+func (fs *fleetSum) note(s usage.Session) { fs.spend.note(s) }
+
+// add notes the session and adds its per-window counted rows. Called for
+// the fleet total and for the session's account-kind sum.
+func (fs *fleetSum) add(s usage.Session, windows []window) {
+	fs.spend.note(s)
+	for i, win := range windows {
+		c, asOf := s.Totals(win.from)
+		fs.counts[i] = usage.Add(fs.counts[i], c)
+		fs.asOf[i] = later(fs.asOf[i], asOf)
+	}
+}
+
+func (fs *fleetSum) usage(windows []window) []Usage {
+	out := make([]Usage, len(windows))
+	for i, win := range windows {
+		out[i] = makeUsage(win, fs.counts[i], fs.asOf[i], fs.partial, fs.spend.unknown())
+	}
+	return out
+}
+
+func (fs *fleetSum) empty() bool {
+	for _, c := range fs.counts {
+		if c.In != 0 || c.Out != 0 || c.CacheRead != 0 || c.CacheWrite != 0 || c.Unpriced != 0 || c.Fresh() != 0 {
+			return false
+		}
+	}
+	return fs.spend.unknown() == ""
+}
+
+// accountKind reports the bucket an account belongs to; an unset Kind
+// groups under unknown.
+func accountKind(a usage.Account) usage.AccountKind {
+	if a.Kind == "" {
+		return usage.KindUnknown
+	}
+	return a.Kind
+}
+
+// fleetPartialFor ORs a partial account into every fleet sum it
+// contributed to; the total always picks it up.
+func fleetPartialFor(total *fleetSum, byKind map[usage.AccountKind]*fleetSum, a AccountUsage) {
+	if !a.Partial {
+		return
+	}
+	total.partial = true
+	k := a.Kind
+	if k == "" {
+		k = usage.KindUnknown
+	}
+	if sum, ok := byKind[k]; ok {
+		sum.partial = true
+	}
+}
+
 type spendState struct {
 	counted bool
 	reason  string
@@ -453,7 +581,7 @@ func (st *spendState) unknown() string {
 
 func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown string) Usage {
 	return Usage{
-		Window: w.name, WindowFrom: w.from.UTC(), Label: w.label,
+		Window: w.name, WindowFrom: w.from.UTC(), WindowTo: w.to.UTC(), Label: w.label,
 		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite, Out: c.Out, Fresh: c.Fresh(),
 		CostUSD: c.Cost, CostKind: c.CostKind, Unpriced: c.Unpriced, AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
 	}
@@ -576,6 +704,7 @@ func sumUsage(a, b []Usage) []Usage {
 			x.Label = windowName(x.Window) + ", windows differ by account"
 			x.WindowFrom = earlier(x.WindowFrom, y.WindowFrom)
 		}
+		x.WindowTo = later(x.WindowTo, y.WindowTo)
 		a[i] = x
 	}
 	return a
@@ -633,6 +762,8 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
 			st.DoorbellMedian = &m
 		}
+		st.DoorbellUnpriced = t.Doorbell.Unpriced
+		st.OwnerUnpriced = t.Owner.Unpriced
 		out = append(out, st)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -676,4 +807,35 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 		out = append(out, h)
 	}
 	return out
+}
+
+// projectedRunout derives a limit's projected exhaust time from the
+// reported used percentage and window bounds. The function is pure in the
+// reading: the elapsed time is measured at l.AsOf (when the harness said
+// the percent), not at the caller's clock, so a 2-hour-old reading
+// computes the same value on every watch pass and the facts digest
+// holds. Returns nil when the reading is not an active window, the
+// percent is at or beyond an edge, AsOf is unset or outside the window,
+// or the extrapolated time is at or after the reset.
+func projectedRunout(l usage.Limit) *time.Time {
+	if l.Kind != "window" || l.UsedPercent == nil || l.WindowMinutes <= 0 || l.ResetsAt == nil {
+		return nil
+	}
+	if l.AsOf.IsZero() {
+		return nil
+	}
+	p := *l.UsedPercent
+	if p <= 0 || p >= 100 {
+		return nil
+	}
+	windowStart := l.ResetsAt.Add(-time.Duration(l.WindowMinutes) * time.Minute)
+	if !l.AsOf.After(windowStart) || !l.AsOf.Before(*l.ResetsAt) {
+		return nil
+	}
+	elapsed := l.AsOf.Sub(windowStart)
+	runout := windowStart.Add(time.Duration(float64(elapsed) * 100.0 / p))
+	if !runout.Before(*l.ResetsAt) {
+		return nil
+	}
+	return &runout
 }

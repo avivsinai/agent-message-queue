@@ -150,11 +150,33 @@ func (p Prices) lookup(model string) (Price, bool) {
 	var best Price
 	found := false
 	for _, e := range p.Models {
-		if strings.HasPrefix(model, e.Match) && (!found || len(e.Match) > len(best.Match)) {
+		if !isModelPrefix(model, e.Match) {
+			continue
+		}
+		if !found || len(e.Match) > len(best.Match) {
 			best, found = e, true
 		}
 	}
 	return best, found
+}
+
+// isModelPrefix reports whether model begins with prefix at a model-name
+// boundary: a string equal to the prefix, or one that extends it with a
+// delimiter. The table's dated and tier variants all use a delimiter;
+// refusing the bare character prefix stops a new family like
+// claude-opus-5-50 from matching claude-opus-5-5.
+func isModelPrefix(model, prefix string) bool {
+	if prefix == "" || !strings.HasPrefix(model, prefix) {
+		return false
+	}
+	if len(model) == len(prefix) {
+		return true
+	}
+	switch model[len(prefix)] {
+	case '-', '@', ':', '.', '/':
+		return true
+	}
+	return false
 }
 
 // price gives an event its cost: a cost the harness recorded stays, a

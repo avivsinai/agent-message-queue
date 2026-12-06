@@ -45,6 +45,7 @@ const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
+       amq-board statusline
        amq-board attach|detach --task ID --message KEY
        amq-board dismiss --message KEY
        amq-board cancel|reopen --scope action --message KEY
@@ -63,15 +64,23 @@ First initialization is explicit; an existing or interrupted store needs
 recovery and is never replaced. Native Beads and admitted AMQ outcomes
 have permanent task IDs. The configured trackers carry task facts.
 Owner commands make scoped local corrections; they never write sources.
+statusline reads Claude Code's documented status-line JSON from stdin and
+silently records plan-limit readings; the owner wires it in their own script.
 `
 
 func main() {
-	os.Exit(run(os.Args[1:]))
+	os.Exit(runWithIO(os.Args[1:], os.Stdin, os.Stdout))
 }
 
 func run(args []string) int {
+	return runWithIO(args, nil, io.Discard)
+}
+
+func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "statusline":
+			return statusline(args[1:], stdin, stdout)
 		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
 			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release. The CLI exits with code 2. There is no replacement command.")
 			return 2
