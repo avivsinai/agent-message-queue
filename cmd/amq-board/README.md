@@ -241,6 +241,8 @@ files. It counts each native `(thread_id, response_id)` once in its owning
 rollout, using the request model or the preceding `turn_context` model.
 Legacy turns without request records contribute increases in the thread's
 cumulative counters. A count without a model appears under `unknown model`.
+A Codex thread that is resumed after a login switch stays counted to the
+account that created it.
 
 A request whose prompt is over an entry's `over_prompt_tokens` is
 priced whole at the entry's `over` rates. If a Codex legacy increase exceeds
@@ -257,11 +259,49 @@ entry, or a later entry with a match already listed, logs a warning
 and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
-each. Tokens of a model with no price are never priced at zero; the
+each. On a seat with two account kinds, money, shares and medians stay
+within a kind or are withheld when attribution is not established. Each model has a trailing row per billing kind. Shared models keep
+subscription estimates, metered amounts, internal tokens and unknown-kind
+estimates separate. Inactive cap facts remain on account detail
+without floor alerts. The quota headline names each active subscription and
+its current windows, or its spend caps and credit balances when it has no
+current window. The smallest reported remaining percentage comes first.
+Percentages are rounded to whole numbers. A balance without a reported
+limit or reset appears on its own. A past reset stays in
+account detail as a historical reading.
+Tokens of a model with no price are never priced at zero; the
 figure that leaves them out says so (`unpriced_tokens` in JSON). A
 plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
+
+An owner can relay the documented Claude Code status-line JSON into
+`amq-board statusline` from their own status-line script. The command
+reads only the JSON's documented `transcript_path`, plan windows and
+reset times, never the transcript, credentials or Claude settings. It
+always exits 0 without output. Current live Claude windows print the
+percent left, reset time and reading age. Without one, Claude shows
+`No pre-limit quota reading (terminal status line not wired)`; saved
+post-rejection resets still display separately. A turn mixing priced
+and unpriced responses marks its priced cost as a lower bound and does
+not claim the whole seat or fleet share.
+
+Reported kinds are subscription limits, metered dollars, internal tokens,
+and unknown tokens with a labeled estimate. The combined fleet never shows
+one dollar total across kinds; subscription figures explicitly say
+`Estimated list-price equivalent · not billed`. When a new read is less
+complete than the last full read briefly retained for its spend, the Cost
+face names the last complete reading time instead of mixing the two reads.
+
+Accounts group under their provider. Current logins list first with their
+active harness home; after a login switch the retained account reads
+`inactive` with its reading age and reset detail. Each account prints its
+key for use under `usage.accounts` in `~/.amq/board.json`. A declared
+internal account reports tokens rather than a public-price total. A
+subscription's dollar estimate is explicitly not billed. A session without
+a structural login identity is labeled unattributed instead of being merged
+into the current login, and never alone raises an active-account near-cap
+alert.
 
 The usage watch keeps per-file usage checkpoints in memory (with no user
 setting) and reads only appended lines while the file identity, header and last
@@ -300,14 +340,15 @@ An unclosed request older than `obligation_max_age` expires, as in
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
-- `account_near_cap`: a harness account's freshest cap reading shows
-  90 percent or more of a cap used. A reading stays current until its
-  future reset time; without a reset time, its timestamp must sit
-  inside the 15-minute limit bound. The newest cap fact decides
-  before the threshold: an older 95-percent reading beside a newer
-  half-used one raises nothing. No mapped worker or card is needed.
-  Codex reports pre-limit figures; Claude Code and pi publish nothing
-  before the limit, so they give no line.
+- `account_near_cap`: an active harness account's freshest cap or
+  weekly-or-longer current window shows 90 percent or more used. The newest
+  fact for each cap/window decides before the threshold: an older 95-percent
+  reading beside a newer half-used one raises nothing. A future reset keeps
+  that reading current. A rolling plan window needs its reset; a cap without
+  one uses the 15-minute limit bound. Retained inactive identities do not
+  raise rolling-window alerts; legacy cap snapshots keep their cap rule.
+  Claude Code reads percent-left windows from the owner-wired terminal status line;
+  when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
   and has ready work assigned, past `ready_grace` (default 15 m).
 - `in_progress_not_worked`: a card has been in progress longer than

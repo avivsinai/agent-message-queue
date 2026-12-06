@@ -167,10 +167,12 @@ func usageFacts(view *UsageView) *UsageView {
 	}
 	out := *view
 	out.Fleet = usageRowsFacts(view.Fleet)
-	out.FleetModels = append([]ModelUsage(nil), view.FleetModels...)
-	for i := range out.FleetModels {
-		out.FleetModels[i].Usage = usageRowsFacts(out.FleetModels[i].Usage)
+	out.FleetByKind = append([]FleetKind(nil), view.FleetByKind...)
+	for i := range out.FleetByKind {
+		out.FleetByKind[i].Usage = usageRowsFacts(out.FleetByKind[i].Usage)
+		out.FleetByKind[i].Models = modelUsageFacts(out.FleetByKind[i].Models)
 	}
+	out.FleetModels = modelUsageFacts(view.FleetModels)
 	if view.ListedIDs != nil {
 		out.ListedIDs = make(map[string][]string, len(view.ListedIDs))
 		for provider, ids := range view.ListedIDs {
@@ -194,10 +196,7 @@ func usageFacts(view *UsageView) *UsageView {
 				a.Limits[i].ProjectedRunout = nil
 			}
 		}
-		a.Models = append([]ModelUsage(nil), a.Models...)
-		for i := range a.Models {
-			a.Models[i].Usage = usageRowsFacts(a.Models[i].Usage)
-		}
+		a.Models = modelUsageFacts(a.Models)
 		a.Workers = append([]WorkerUsage(nil), a.Workers...)
 		for j := range a.Workers {
 			a.Workers[j].Usage = usageRowsFacts(a.Workers[j].Usage)
@@ -206,13 +205,22 @@ func usageFacts(view *UsageView) *UsageView {
 	return &out
 }
 
+func modelUsageFacts(models []ModelUsage) []ModelUsage {
+	out := append([]ModelUsage(nil), models...)
+	for i := range out {
+		out[i].Usage = usageRowsFacts(out[i].Usage)
+	}
+	return out
+}
+
 func usageRowsFacts(rows []Usage) []Usage {
 	out := append([]Usage(nil), rows...)
 	for i := range out {
 		if out[i].Label == "last 5 h" || out[i].Label == "last 7 d" {
 			out[i].WindowFrom = time.Time{}
-			out[i].WindowTo = time.Time{}
 		}
+		// WindowTo dates the read even when WindowFrom is a reported reset boundary.
+		out[i].WindowTo = time.Time{}
 	}
 	return out
 }
@@ -221,7 +229,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 // uses. Any change to the fact or projection leases bumps it: an older
 // generation cannot enter a new no-change algorithm with bytes it never
 // compared.
-const FactsDigestVersion = "v5"
+const FactsDigestVersion = "v6"
 
 // SameFacts reports whether a just-acquired result equals the published
 // one. Older markers stay on the always-commit compatibility branch until

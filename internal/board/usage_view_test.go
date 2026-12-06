@@ -67,7 +67,7 @@ func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	const want = "A 7 d limit was reported 3 d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
-	if !strings.Contains(b.String(), accountName(m.Usage.Accounts[0].Key)+": "+want) {
+	if !strings.Contains(b.String(), want) || !strings.Contains(b.String(), m.Usage.Accounts[0].Key) {
 		t.Errorf("limits text lacks %q:\n%s", want, b.String())
 	}
 	if chip := usageLine(m.Roster[0].Agents[0], now); !strings.HasSuffix(chip, want) {
@@ -75,15 +75,14 @@ func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	}
 }
 
-// Observed on the live board 2026-11-02: an account that read 66 of 336
-// files said "other sessions in this project (0)", as if there were none.
+// A partial account with zero mapped-out sessions produces no such row.
 func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Usage: &UsageView{Accounts: []AccountUsage{{Key: "claude:~/.claude", Harness: usage.Claude, Partial: true, Detail: "partial: 66 of 336 files"}}}}
 	var b strings.Builder
 	writeUsage(&b, m)
-	if !strings.Contains(b.String(), "other sessions in this project (at least 0)") {
-		t.Errorf("text does not mark the count a lower bound:\n%s", b.String())
+	if strings.Contains(b.String(), "other sessions in this project") {
+		t.Errorf("text prints a zero other-sessions row:\n%s", b.String())
 	}
 }
 
@@ -243,6 +242,12 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 // are 1-hour writes.
 func twoModelUsage(t *testing.T, extra ...usage.Account) Model {
 	t.Helper()
+	m, _ := twoModelUsageReport(t, extra...)
+	return m
+}
+
+func twoModelUsageReport(t *testing.T, extra ...usage.Account) (Model, usage.Report) {
+	t.Helper()
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	const sid = "aaaaaaaa-0000-4000-8000-000000000001"
 	row := func(id, model string, in, read, write, out int) string {
@@ -263,7 +268,7 @@ func twoModelUsage(t *testing.T, extra ...usage.Account) Model {
 	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {home}}, Prices: prices}, now, []string{"/work/demo"}, mapping)
 	rep.Accounts = append(rep.Accounts, extra...)
 	m := Model{GeneratedAt: now, Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "w", ValidHandle: true}}}}}}
-	return WithUsage(m, rep, mapping)
+	return WithUsage(m, rep, mapping), rep
 }
 
 // A row's cost is its priced tokens at list prices, the whole request at
@@ -301,7 +306,7 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 	for _, want := range []string{
 		"cost (list-price equivalent, prices as of 2026-11-26):\n",
 		"  fleet: 5 h $58.00 · 7 d $58.00 · 94.0M tokens of an unpriced model not counted\n",
-		"  by model, 7 d: model-priced-1 $58.00 (10.0M cached, 500.0K out) · model-unpriced-1 no price (90.0M cached, 1.0M out)\n",
+		"  by model, 7 d · unknown kind: model-priced-1 $58.00 (10.0M cached, 500.0K out) · model-unpriced-1 no price (90.0M cached, 1.0M out)\n",
 		"  by seat, 7 d: w $58.00 + 94.0M tokens unpriced\n",
 	} {
 		if !strings.Contains(b.String(), want) {

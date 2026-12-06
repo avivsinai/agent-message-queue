@@ -13,21 +13,25 @@ import (
 // becomes a floor problem: 90 percent used, 10 percent left.
 const accountNearCapThreshold = 90.0
 
-// accountNearCap reports one problem per account whose newest cap reading
-// shows 90 percent or more used. A future reset keeps that reading current:
-// cap usage cannot decrease inside its reset period. A reading without a
-// reset uses the plan-limits 15-minute rule. The newest fact for a cap decides before the
-// threshold: an older 95-percent reading beside a newer 50-percent one
-// raises nothing. It needs no mapped worker and no card: the fact is the
-// account's. Harnesses that report nothing before the limit (Claude Code,
-// pi) have no such fact and stay silent.
+// accountNearCap reports one problem per account whose newest cap or
+// seven-day window reading shows 90 percent or more used. A future reset
+// keeps that reading current: usage cannot decrease inside its reset period.
+// Without a reset, the plan-limits 15-minute freshness bound applies. The
+// newest fact for each window or cap decides before the threshold: an older
+// 95-percent reading beside a newer 50-percent one raises nothing. It needs
+// no mapped worker and no card: the fact is the account's.
 func accountNearCap(m Model, now time.Time) []Problem {
 	if m.Usage == nil {
 		return nil
 	}
 	var out []Problem
 	for _, a := range m.Usage.Accounts {
-		l := nearCapLimit(a.Limits, now)
+		active := activeAccount(a)
+		legacy := a.Kind == "" && a.RemoteKey == "" && !a.Unattributed && !a.Unlisted
+		if !active && !legacy {
+			continue
+		}
+		l := nearCapLimit(a.Limits, now, active)
 		if l == nil {
 			continue
 		}
@@ -57,11 +61,12 @@ func accountNearCap(m Model, now time.Time) []Problem {
 
 // nearCapLimit picks the account's problem cap, or nil. The freshest fresh
 // fact for each cap decides whether that cap passes the threshold.
-func nearCapLimit(ls []usage.Limit, now time.Time) *usage.Limit {
+func nearCapLimit(ls []usage.Limit, now time.Time, active bool) *usage.Limit {
 	freshest := make(map[string]*usage.Limit)
 	for i := range ls {
 		l := &ls[i]
-		if l.Kind != "cap" || !capFresh(l, now) {
+		if (l.Kind != "cap" && (l.Kind != "window" || l.WindowMinutes < 7*24*60)) ||
+			(l.Kind == "window" && (!active || l.ResetsAt == nil)) || !capFresh(l, now) {
 			continue
 		}
 		key := l.Name + "\x00" + l.Bucket
@@ -86,9 +91,10 @@ func nearCapLimit(ls []usage.Limit, now time.Time) *usage.Limit {
 	return best
 }
 
-// capFresh keeps a reading current until a known reset: cap usage cannot
-// decrease inside its reset period. With no reset, its own time must be
-// within the plan-limits bound. A past reset needs a new reading.
+// A rolling weekly plan near-cap warning requires the reset that defines
+// it; a no-reset cap alone may use the ordinary freshness duration below.
+// capFresh keeps a reset-bearing plan window or cap current until its
+// known reset, or a no-reset reading for the plan-limits freshness bound.
 func capFresh(l *usage.Limit, now time.Time) bool {
 	if l.AsOf.IsZero() || l.AsOf.After(now) {
 		return false

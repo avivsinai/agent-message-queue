@@ -67,7 +67,9 @@ type pageCostRow struct {
 
 // pageCostLimit is one account and its limits, one line each. Detail is the
 // account's home path, which is not a headline; the page puts it in Details.
+// Group identifies the first row in the ordered provider grouping.
 type pageCostLimit struct {
+	Group   bool
 	Account string
 	Detail  string
 	Lines   []pageLimitLine
@@ -79,19 +81,30 @@ type pageLimitLine struct {
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Headline: fleetCostHeadline(u), Window: windowName(usage.Window7d)}
+	p := pageCost{Headline: fleetCostHeadline(u, now), Window: windowName(usage.Window7d)}
 	if u == nil || len(u.Fleet) == 0 {
 		return p
+	}
+	if !u.HeldSince.IsZero() {
+		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; the newest read was partial.")
+	}
+	if splitsUsageKinds(u) {
+		p.Notes = append(p.Notes, "No dollar total across account kinds. A subscription is not billed this way.")
 	}
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]
 	p.Window = clean(windowName(longest.Window))
+	accounts := faceAccounts(u.Accounts)
 	partial := slices.ContainsFunc(u.Fleet, func(w Usage) bool { return w.Partial })
 	note := "A subscription is not billed this way."
 	if u.PricesAsOf != "" {
 		note = "Prices as of " + clean(u.PricesAsOf) + ". " + note
 	}
 	p.Notes = append(p.Notes, note)
+	if splitsUsageKinds(u) {
+		p.Notes = append(p.Notes, "Model rows retain their trailing windows; figures are labeled by account kind. Subscription estimates and metered charges are never added or shared.")
+	}
+
 	if partial {
 		// One muted note names the lower bounds for every figure marked
 		// "or more" below, with the harnesses whose files were not all read.
@@ -111,38 +124,57 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		p.Notes = append(p.Notes, "Lower bounds: "+note+". Figures marked “or more” count only the files it read.")
 	}
 	if n := longest.Unpriced; n > 0 {
-		p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
+		if len(u.FleetByKind) == 0 || u.FleetByKind[0].Kind != usage.KindInternal {
+			p.Notes = append(p.Notes, si(n)+" tokens of a model with no price are not counted.")
+		}
 	}
 
 	var models []Usage
-	for _, mu := range u.FleetModels {
+	var modelKinds []usage.AccountKind
+	for _, mu := range trailingModels(u) {
 		w, ok := windowOf(mu.Usage, longest.Window)
 		if !ok {
 			continue
 		}
+		row := pageCostRow{Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out)}
+		if mu.kind != "" || splitsUsageKinds(u) {
+			row.Harness += " · " + kindPhrase(mu.kind)
+			row.Cost = clean(mu.figure(w))
+		} else {
+			row.Cost = clean(costFigure(w))
+			row.OrMore = w.Partial && w.CostUSD != nil
+		}
 		models = append(models, w)
-		p.Models = append(p.Models, pageCostRow{
-			Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Cost: clean(costFigure(w)),
-			Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out), OrMore: w.Partial && w.CostUSD != nil,
-		})
+		modelKinds = append(modelKinds, mu.kind)
+		p.Models = append(p.Models, row)
 	}
-	setShares(p.Models, models)
+	if splitsUsageKinds(u) {
+		setKindShares(p.Models, models, modelKinds)
+	} else {
+		setShares(p.Models, models)
+	}
 	p.ModelsEmpty = "No spend per model is recorded in this snapshot."
 
 	type seat struct {
 		key       usage.RosterKey
+		kind      usage.AccountKind
+		account   string
 		harnesses []string
 		usage     []Usage
 	}
 	var seats []*seat
-	index := map[usage.RosterKey]*seat{}
-	for _, a := range u.Accounts {
+	index := map[string]*seat{}
+	for _, a := range accounts {
 		for _, wk := range a.Workers {
 			key := usage.RosterKey{Session: wk.Session, Handle: wk.Handle}
-			s := index[key]
+			indexKey := key.Session + "\x00" + key.Handle
+			if splitsUsageKinds(u) {
+				indexKey += "\x00" + a.Key
+			}
+			s := index[indexKey]
 			if s == nil {
-				s = &seat{key: key}
-				index[key] = s
+				s = &seat{key: key, kind: a.Kind, account: a.Key}
+				index[indexKey] = s
 				seats = append(seats, s)
 			}
 			if h := harnessLabel(a.Harness); !containsString(s.harnesses, h) {
@@ -158,12 +190,31 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		return dollarsOf(a) > dollarsOf(b)
 	})
 	var seatUsage []Usage
+	var rowKinds []usage.AccountKind
 	for _, s := range seats {
 		w, _ := windowOf(s.usage, longest.Window)
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", "), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil}
+		meta := clean(s.key.Session) + " · " + strings.Join(s.harnesses, ", ")
+		if splitsUsageKinds(u) {
+			meta += " · " + kindPhrase(s.kind) + " · " + s.account
+		}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, OrMore: w.Partial && w.CostUSD != nil}
+		if s.kind == usage.KindInternal && splitsUsageKinds(u) {
+			row.Cost = tokenFigure(s.usage)
+			row.OrMore = false
+		} else {
+			row.Cost = clean(seatCostFigure(w))
+			if splitsUsageKinds(u) {
+				row.Cost = kindPhrase(s.kind) + " · " + row.Cost
+			}
+		}
 		if w5, ok := windowOf(s.usage, usage.Window5h); ok {
 			row.Cost5h = clean(seatCostFigure(w5))
-			row.OrMore5h = w5.Partial && w5.CostUSD != nil
+			if s.kind == usage.KindInternal && splitsUsageKinds(u) {
+				row.Cost5h = tokenFigure([]Usage{w5})
+				row.OrMore5h = false
+			} else {
+				row.OrMore5h = w5.Partial && w5.CostUSD != nil
+			}
 			if !w5.LastAt.IsZero() && w5.LastContextTokens > 0 {
 				row.Context = si(w5.LastContextTokens) + ", " + age(now.Sub(w5.LastAt)) + " ago"
 			}
@@ -171,8 +222,9 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		}
 		p.Seats = append(p.Seats, row)
 		seatUsage = append(seatUsage, w)
+		rowKinds = append(rowKinds, s.kind)
 	}
-	for _, a := range u.Accounts {
+	for _, a := range accounts {
 		if a.OtherSessions == 0 {
 			continue
 		}
@@ -180,26 +232,66 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
 		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: clean(seatCostFigure(w)), OrMore: w.Partial && w.CostUSD != nil, Other: true}
-		if w5, ok := windowOf(a.Other, usage.Window5h); ok {
+		if a.Kind == usage.KindInternal {
+			row.Cost = "tokens only"
+			row.Cost5h = "tokens only"
+			row.OrMore = false
+			row.OrMore5h = false
+		}
+		if splitsUsageKinds(u) {
+			row.Meta += " · " + kindPhrase(a.Kind) + " · " + a.Key
+		}
+		if a.Unattributed {
+			row.Name = a.Provider + " unattributed sessions"
+		}
+		w5, has5h := windowOf(a.Other, usage.Window5h)
+		if a.Kind == usage.KindInternal {
+			row.Cost = tokenFigure(a.Other)
+			row.Cost5h = "tokens only"
+			row.OrMore, row.OrMore5h = false, false
+			if has5h {
+				row.Cost5h = tokenFigure([]Usage{w5})
+			}
+		} else if has5h {
 			row.Cost5h = clean(seatCostFigure(w5))
 			row.OrMore5h = w5.Partial && w5.CostUSD != nil
 			row.CacheShare, _ = cacheReadShare(w5)
 		}
 		p.Seats = append(p.Seats, row)
 		seatUsage = append(seatUsage, w)
+		rowKinds = append(rowKinds, a.Kind)
 	}
-	setShares(p.Seats, seatUsage)
+	if splitsUsageKinds(u) {
+		setKindShares(p.Seats, seatUsage, rowKinds)
+	} else {
+		setShares(p.Seats, seatUsage)
+	}
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
 	buildTurnsTable(&p, u)
-	for _, a := range u.Accounts {
-		pl := pageCostLimit{Account: clean(limitAccountName(a.Key)), Detail: clean(a.Key)}
+	provider := ""
+	for _, a := range orderedAccounts(u.Accounts) {
+		name := accountProvider(a)
+		pl := pageCostLimit{Group: name != provider, Account: clean(accountDisplayName(a) + accountState(a, now)), Detail: clean("key: " + a.Key)}
+		provider = name
 		if len(a.Limits) == 0 {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
 		}
+		const noReading = "No pre-limit quota reading (terminal status line not wired)"
 		for _, l := range a.Limits {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(limitsLine([]usage.Limit{l}, now, a.Harness)), Reached: l.Kind == "reached" && !l.Past})
+			text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past})
 		}
+		if a.Harness == usage.Claude && len(a.Limits) > 0 && !hasClaudeStatusline(a.Limits) {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: noReading})
+		}
+		if l := accountCostFigure(a); l != "" {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
+		}
+		if a.Kind == usage.KindUnknown {
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Set usage.accounts[" + clean(a.Key) + "] to declare its billing kind."})
+		}
+
 		p.Limits = append(p.Limits, pl)
 	}
 	return p
@@ -235,19 +327,21 @@ func windowOf(us []Usage, window string) (Usage, bool) {
 	return Usage{}, false
 }
 
-// limitAccountName names a limits account by its harness, which is what
-// the user knows; the home path is a detail, not a heading.
-func limitAccountName(key string) string {
-	harness, _, _ := strings.Cut(key, ":")
-	switch harness {
-	case usage.Claude:
-		return "Claude"
-	case usage.Codex:
-		return "Codex"
-	case usage.Pi:
-		return "pi"
+// tokensOnly sums no money and lists each window's own token counts.
+func tokensOnly(us []Usage) string {
+	var parts []string
+	for _, u := range us {
+		parts = append(parts, windowName(u.Window)+" "+si(u.Fresh)+" fresh, "+si(u.CacheRead)+" cached, "+si(u.Out)+" output")
 	}
-	return clean(harness)
+	return strings.Join(parts, " · ")
+}
+
+func fleetWindowFigures(us []Usage) string {
+	var parts []string
+	for _, u := range us {
+		parts = append(parts, windowName(u.Window)+" "+costFigure(u)+costOrMore(u))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // fleetWindowPhrase names a trailing fleet window in a sentence.
@@ -276,9 +370,86 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-func fleetCostHeadline(u *UsageView) string {
+// splitsUsageKinds keeps an ordinary undeclared home on the established
+// Cost face. A declared kind separates its money/token facts instead.
+func splitsUsageKinds(u *UsageView) bool {
+	return u != nil && len(u.FleetByKind) > 0 && !legacyUsageFace(u)
+}
+
+// legacyUsageFace preserves the established one-home, undeclared account
+// projection. A typed or split-kind projection includes the account face.
+func legacyUsageFace(u *UsageView) bool {
+	return len(u.FleetByKind) == 0 || len(u.FleetByKind) == 1 && u.FleetByKind[0].Kind == usage.KindUnknown
+}
+
+func hasTypedAccount(u *UsageView) bool {
+	if u == nil {
+		return false
+	}
+	for _, a := range u.Accounts {
+		if a.Kind != usage.KindUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+// faceAccounts provides the cost face's account projection without
+// changing the persisted account-kind totals. Internal model charges are
+// token measurements, not a wallet figure; no dollars join its row totals.
+func faceAccounts(accounts []AccountUsage) []AccountUsage {
+	out := append([]AccountUsage(nil), accounts...)
+	for i := range out {
+		a := &out[i]
+		if a.Kind != usage.KindInternal {
+			continue
+		}
+		a.Workers = append([]WorkerUsage(nil), a.Workers...)
+		for j := range a.Workers {
+			u := append([]Usage(nil), a.Workers[j].Usage...)
+			for k := range u {
+				u[k].CostUSD, u[k].CostKind = nil, ""
+			}
+			a.Workers[j].Usage = u
+		}
+		a.Other = append([]Usage(nil), a.Other...)
+		for k := range a.Other {
+			a.Other[k].CostUSD, a.Other[k].CostKind = nil, ""
+		}
+	}
+	return out
+}
+
+func fleetCostHeadline(u *UsageView, now time.Time) string {
+	if u == nil || len(u.Fleet) == 0 {
+		return fleetCostHeadlineWithoutQuota(u)
+	}
+	if quota := quotaHeadline(u.Accounts, now); quota != "" {
+		return quota + ". " + fleetCostHeadlineWithoutQuota(u)
+	}
+	return fleetCostHeadlineWithoutQuota(u)
+}
+
+func fleetCostHeadlineWithoutQuota(u *UsageView) string {
 	if u == nil || len(u.Fleet) == 0 {
 		return "No token usage is recorded in this snapshot."
+	}
+	if splitsUsageKinds(u) {
+		var parts []string
+		for _, row := range u.FleetByKind {
+			switch row.Kind {
+			case usage.KindSubscription:
+				parts = append(parts, "Subscription limits below; estimated list-price equivalent · not billed: "+fleetWindowFigures(row.Usage))
+			case usage.KindMetered:
+				parts = append(parts, "Metered: "+fleetWindowFigures(row.Usage))
+			case usage.KindInternal:
+				parts = append(parts, "Internal: "+tokensOnly(row.Usage)+" tokens only")
+			case usage.KindUnknown:
+				parts = append(parts, "Unknown: "+tokensOnly(row.Usage)+" tokens; estimate "+fleetWindowFigures(row.Usage))
+			}
+		}
+		partsText := strings.Join(parts, ". ")
+		return partsText + "."
 	}
 	var figures []string
 	priced, partial := false, false
@@ -321,7 +492,7 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 	// A seat's total cost for the share: the seat rows of the by-seat
 	// table, keyed the same way.
 	totals := map[string]float64{}
-	for _, a := range u.Accounts {
+	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
 			w, ok := windowOf(wk.Usage, longestWindow(u))
 			if !ok {
@@ -337,47 +508,60 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 		row.Cost = costOrNone(st.DoorbellCost)
 		// A figure is a lower bound when a turn had no priced response
 		// or a session of the seat was not measured.
-		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0
+		row.OrMore = (st.DoorbellTurns > 0 && st.DoorbellCost == nil) || st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0
 		k := st.Session + "\x00" + st.Handle
-		if st.DoorbellCost != nil && totals[k] > 0 {
+		if st.DoorbellUnpriced == 0 && st.OwnerUnpriced == 0 && st.Unmeasured == 0 && st.DoorbellCost != nil && totals[k] > 0 {
 			row.Share = shareWords(100 * *st.DoorbellCost / totals[k])
 		}
 		if st.DoorbellMedian != nil {
 			row.Median = dollars(*st.DoorbellMedian)
 		}
 		row.Owner = strconv.Itoa(st.OwnerTurns)
-		if st.OwnerCost != nil {
-			row.Owner += " · " + dollars(*st.OwnerCost)
+		kind, money := turnMoney(u, st)
+		if !money {
+			row.Cost, row.Share, row.Median = "—", "", "—"
+			if kinds := seatKinds(u, st); len(kinds) == 1 && kinds[0] == usage.KindInternal {
+				row.Cost = workerTokens(st, u.Accounts)
+			}
+		} else {
+			if kind == usage.KindSubscription && row.Cost != "none" {
+				row.Cost = "estimate · " + row.Cost
+			}
+			if st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.Unmeasured > 0 {
+				if row.Cost != "none" {
+					row.Cost += " (lower bound)"
+				}
+			}
+			if st.OwnerCost != nil {
+				row.Owner += " · " + dollars(*st.OwnerCost)
+				if kind == usage.KindSubscription {
+					row.Owner += " (estimate)"
+				}
+				if st.OwnerUnpriced > 0 || st.Unmeasured > 0 {
+					row.Owner += " (lower bound)"
+				}
+			}
 		}
 		p.Turns = append(p.Turns, row)
 	}
 	// The totals row: the sum over the seat rows, marked "or more" when
 	// any seat's figure is a lower bound.
 	if len(p.Turns) > 0 {
-		turns, cost, priced, anyOpen := 0, 0.0, false, false
-		owner := 0
+		turns, owner := 0, 0
 		for _, st := range u.SeatTurns {
 			turns += st.DoorbellTurns
 			owner += st.OwnerTurns
-			if st.DoorbellCost != nil {
-				cost += *st.DoorbellCost
-				priced = true
-			} else if st.DoorbellTurns > 0 {
-				anyOpen = true
-			}
-			if st.Unmeasured > 0 {
-				anyOpen = true
-			}
 		}
+		figures, withheld := turnFigures(u)
 		if turns > 0 {
-			tot := &pageTurnTotal{
-				Turns:  strconv.Itoa(turns),
-				Owner:  strconv.Itoa(owner),
-				OrMore: anyOpen,
+			tot := &pageTurnTotal{Turns: strconv.Itoa(turns), Owner: strconv.Itoa(owner),
+				Cost: turnFiguresText(figures, withheld)}
+			if !splitsUsageKinds(u) {
+				for _, amount := range figures {
+					tot.OrMore = tot.OrMore || amount.partial
+				}
 			}
-			if priced {
-				tot.Cost = dollars(cost)
-			} else {
+			if tot.Cost == "" {
 				tot.Cost = "none"
 			}
 			p.TurnsTotal = tot
