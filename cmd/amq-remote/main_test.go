@@ -119,13 +119,26 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// synchronizedTestWriter protects an in-process endpoint's streams when its
+// logs continue after the command that started it has returned.
+type synchronizedTestWriter struct {
+	mu sync.Mutex
+	bytes.Buffer
+}
+
+func (w *synchronizedTestWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Buffer.Write(p)
+}
+
 // startServeWithArgs starts serve with explicit arguments and the same
 // readiness probe + cleanup contract as startServe.
 func startServeWithArgs(t *testing.T, args []string, root string) {
 	t.Helper()
 	done := make(chan int, 1)
 	go func() {
-		var out, errBuf bytes.Buffer
+		var out, errBuf synchronizedTestWriter
 		done <- run(args, strings.NewReader(""), &out, &errBuf)
 	}()
 	t.Cleanup(func() {
@@ -158,7 +171,7 @@ func startServe(t *testing.T) string {
 
 	done := make(chan int, 1)
 	go func() {
-		var out, errBuf bytes.Buffer
+		var out, errBuf synchronizedTestWriter
 		done <- run([]string{"serve", "--fake", "--root", root}, strings.NewReader(""), &out, &errBuf)
 	}()
 	t.Cleanup(func() {

@@ -165,6 +165,11 @@ Mailbox layout:
   restart-only. Do not add configuration that a running process reads only at
   startup; which processes reload what is in
   [configuration.md](docs/configuration.md#hot-reload).
+  A command that runs for hours takes a strictly newer installed release at
+  its safe point through `internal/selfupgrade`, or is listed in
+  `docs/configuration.md` with its one-line reason. `amq-remote up`'s
+  replacement execs the new supervisor in the same PID, so its terminal and
+  launchd ownership survive.
 
 ## CLI Surface and Coordination
 

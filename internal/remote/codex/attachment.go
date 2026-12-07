@@ -1581,6 +1581,17 @@ type openDialog struct {
 	sending, resolvedWhileSending bool
 }
 
+// Busy reports only native approvals with live response/resolution work.
+// Request-directory entries and already-resolved pages are not this state.
+func (a *Attachment) Busy() (busy bool, what string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.dialogs) != 0 {
+		return true, "an approval waiting for its response and resolution"
+	}
+	return false, ""
+}
+
 // endLocked closes the dialog with how it ended, once.
 func (d *openDialog) endLocked(outcome, by string) {
 	if d.outcome != "" {

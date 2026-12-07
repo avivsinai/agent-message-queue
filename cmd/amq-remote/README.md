@@ -17,11 +17,16 @@ checksum. See [INSTALL.md](../../INSTALL.md). `amq upgrade` leaves these
 binaries unchanged; update them with `brew upgrade amq` or from the release
 asset.
 
-A running endpoint runs the binary it started with. After an upgrade, stop
-its `amq-remote up` (Ctrl-C, or SIGTERM to its pid) and run `amq-remote up`
-again. A command that needs the upgraded endpoint, such as `link add`, says
-"restart amq-remote up first". `amq-remote doctor` notes an endpoint that runs
-another version than the installed binary, with the command that restarts it.
+A running endpoint self-upgrades from its installed release when its live work is
+quiet. It completes normal shutdown before `up` replaces itself, in the same
+supervisor so its PID and terminal survive; direct `serve` replaces itself.
+Install updates with `brew upgrade amq` or the release asset. Disable this with
+`--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE=1`, or `self_upgrade=false` in
+`~/.amq/self-upgrade.json`. `amq-remote doctor` reports disabled, held, or old
+refresh state and the command that restarts `up` or the login service.
+
+A command that requires an older endpoint's new features says to restart
+`amq-remote up`; self-refresh does not introduce a new admission protocol.
 
 `make build` also produces a local `amq-remote` and `amq-owner-sign` next to
 `amq`.
@@ -87,7 +92,11 @@ endpoint holds the root) is not respawned; any other exit, a crash included,
 is. A refusal that may pass, such as `storage_full`, `store_closed` or
 `draining`, makes `serve` exit 1. A second `up` for the
 same root exits 6 (`endpoint_already_running`) while the first supervisor
-holds the lifetime lock.
+holds the lifetime lock. A quiet 30-second refresh check persists one armed
+image before the ordinary stop; serve returns 75 only when supervised, and `up`
+replaces itself before the normal respawn loop. Read/no-handoff failures follow
+ordinary crash accounting. `--no-self-upgrade` disables that stop on both
+commands. The two commands share the `remote` Controller record.
 
 `sessions`, `inspect`, `submit`, `status`, `wait`, `cancel`,
 `requests release`, and `doctor` talk to a running endpoint. `status` also reads the local sender spool when
@@ -669,7 +678,9 @@ command changes a unit it did not write. `doctor` names `service install` when
 the root has a link and no current service for it. It also notes a running
 endpoint that reports another version than the installed binary (or none), with
 `service install` as the command that restarts it when a login service runs
-this root, and a restart of `amq-remote up` otherwise. `--fix` does not restart
+this root, and a restart of `amq-remote up` otherwise. Doctor promises a future
+refresh only while the controller reports a strictly newer applicable candidate;
+known refusals and unavailable state carry their reason. `--fix` does not restart
 the endpoint.
 
 A link lives in exactly one root, normally the machine root; its state is
@@ -730,7 +741,7 @@ and exit 2.
 | --- | --- | --- |
 | `--registry PATH` | keepalive companion registry | Registry file for this supervisor. |
 | `--max-restarts N` | `0` | Respawns before giving up. `0` means unlimited. |
-| `--self PATH` | this executable | `amq-remote` binary used to spawn `serve`. |
+| `--self PATH` | this executable | `amq-remote` binary used to spawn `serve`. An explicit path is the incumbent and disables automatic refresh for this run. |
 
 `up` takes no positional arguments. A flag `serve` does not define, other
 than `--self`, `--registry`, and `--max-restarts`, is exit 2.

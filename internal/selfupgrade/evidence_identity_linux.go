@@ -10,6 +10,10 @@ import (
 type imageFileIdentity struct {
 	Device    uint64
 	Inode     uint64
+	Mode      uint32
+	UID       uint32
+	MTimeSec  int64
+	MTimeNsec int64
 	CTimeSec  int64
 	CTimeNsec int64
 }
@@ -31,6 +35,10 @@ func captureImageFileIdentity(info os.FileInfo) (imageFileIdentity, bool) {
 	return imageFileIdentity{
 		Device:    uint64(stat.Dev),
 		Inode:     uint64(stat.Ino),
+		Mode:      stat.Mode,
+		UID:       stat.Uid,
+		MTimeSec:  int64(stat.Mtim.Sec),
+		MTimeNsec: int64(stat.Mtim.Nsec),
 		CTimeSec:  int64(stat.Ctim.Sec),
 		CTimeNsec: int64(stat.Ctim.Nsec),
 	}, true

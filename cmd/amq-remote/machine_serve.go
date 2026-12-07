@@ -454,7 +454,10 @@ type machineRun struct {
 
 	// in is the inbound loop's state. The loop runs on one connection at a
 	// time, and only it touches in.
-	in inbound
+	// Only the inbound goroutine writes handed. The lock is a short
+	// map observation, never held across cursor disk IO or Owner.
+	handMu sync.RWMutex
+	in     inbound
 }
 
 // machineOutboxDir is the outbox of agent on the relay relayKey under the
@@ -638,6 +641,33 @@ func (run *machineRun) prune(now time.Time) error {
 	run.pruned = now
 	_, err := run.out.Prune(now, machineOutboxKeep)
 	return err
+}
+
+func (ms *machineSet) Busy() (bool, string) {
+	ms.mu.Lock()
+	run := ms.run
+	ms.mu.Unlock()
+	if run == nil {
+		return false, ""
+	}
+	if run.srv != nil {
+		if busy, what := run.srv.Busy(); busy {
+			return true, what
+		}
+	}
+	if port := run.port.p.Load(); port != nil {
+		if busy, what := port.Busy(); busy {
+			return true, what
+		}
+	}
+	run.handMu.RLock()
+	defer run.handMu.RUnlock()
+	for _, handed := range run.in.handed {
+		if !isClosed(handed.done) {
+			return true, "machine inbound completion"
+		}
+	}
+	return false, ""
 }
 
 // inbound is the inbound loop's state, kept across the connections of one
@@ -831,7 +861,10 @@ func (run *machineRun) subscribe(ctx context.Context, conn *relay.Conn, routes [
 func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered bool) {
 	in := &run.in
 	id, at := evt.ID.Hex(), int64(evt.CreatedAt)
-	if _, ok := in.handed[id]; ok {
+	run.handMu.RLock()
+	_, exists := in.handed[id]
+	run.handMu.RUnlock()
+	if exists {
 		return at, true
 	}
 	channel := ""
@@ -860,7 +893,10 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 	if run.stopping.Load() {
 		return at, false
 	}
-	in.handed[id] = handedEvent{at: at, done: run.srv.Owner(buzzop.Inbound{Channel: channel, Event: evt})}
+	done := run.srv.Owner(buzzop.Inbound{Channel: channel, Event: evt})
+	run.handMu.Lock()
+	in.handed[id] = handedEvent{at: at, done: done}
+	run.handMu.Unlock()
 	return at, true
 }
 
@@ -876,7 +912,10 @@ func (run *machineRun) loadCursor(now time.Time) {
 	if in.loaded {
 		return
 	}
-	in.loaded, in.handed, in.dropped = true, map[string]handedEvent{}, map[string]int64{}
+	in.loaded, in.dropped = true, map[string]int64{}
+	run.handMu.Lock()
+	in.handed = map[string]handedEvent{}
+	run.handMu.Unlock()
 	in.newest = now.Add(-machineOverlap).Unix()
 	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(run.state, run.cursorRel()), 4096)
 	var c inboundCursor
@@ -898,6 +937,7 @@ func (run *machineRun) loadCursor(now time.Time) {
 // the next run asks for it again.
 func (run *machineRun) settle(now time.Time) {
 	in := &run.in
+	run.handMu.Lock()
 	c, open := in.newest, false
 	for _, h := range in.handed {
 		if !isClosed(h.done) && (!open || h.at < c) {
@@ -911,6 +951,7 @@ func (run *machineRun) settle(now time.Time) {
 			delete(in.handed, id)
 		}
 	}
+	run.handMu.Unlock()
 	for id, at := range in.dropped {
 		if at < floor {
 			delete(in.dropped, id)

@@ -135,10 +135,11 @@ func writeClaim(path string, c eventClaim) (won bool, err error) {
 // route and, while it holds turns, one worker that runs them in order. The
 // head of a FIFO is the turn its worker runs.
 type ownerTurns struct {
-	mu      sync.Mutex
-	quit    <-chan struct{} // the machine workers' quit; nil while they do not run
-	queues  map[string][]ownerTurn
-	workers sync.WaitGroup
+	mu              sync.Mutex
+	quit            <-chan struct{} // the machine workers' quit; nil while they do not run
+	queues          map[string][]ownerTurn
+	decisionWorkers int
+	workers         sync.WaitGroup
 }
 
 // ownerTurn is one owner message to run as a turn; done closes when it has
@@ -180,8 +181,14 @@ func (o *ownerTurns) spawn(fn func()) bool {
 		return false
 	}
 	o.workers.Add(1)
+	o.decisionWorkers++
 	go func() {
 		defer o.workers.Done()
+		defer func() {
+			o.mu.Lock()
+			o.decisionWorkers--
+			o.mu.Unlock()
+		}()
 		fn()
 	}()
 	return true

@@ -49,13 +49,14 @@ const (
 // options can be forwarded by value: two registration sites would panic with
 // "flag redefined" on every up invocation.
 type serveFlags struct {
-	me           *string
-	useFake      *bool
-	codexSocket  *string
-	codexThread  *string
-	manifestPath *string
-	discover     *bool
-	poll         *time.Duration
+	me            *string
+	useFake       *bool
+	codexSocket   *string
+	codexThread   *string
+	manifestPath  *string
+	discover      *bool
+	poll          *time.Duration
+	noSelfUpgrade *bool
 }
 
 // defineServeFlags registers serve's flags on fs exactly once and returns
@@ -63,18 +64,48 @@ type serveFlags struct {
 // handle to amqio.DefaultHandle, up to its own supervisor default.
 func defineServeFlags(fs *flag.FlagSet, meDefault string) serveFlags {
 	return serveFlags{
-		me:           fs.String("me", meDefault, "endpoint mailbox handle in the root"),
-		useFake:      fs.Bool("fake", false, "register the deterministic fake runtime as target 'fake' (sugar: appends to manifest)"),
-		codexSocket:  fs.String("codex-socket", "", "unix socket of the running Codex app-server daemon; attaches its loaded threads (sugar: appends to manifest)"),
-		codexThread:  fs.String("codex-thread", "", "attach only this Codex thread id (with --codex-socket)"),
-		manifestPath: fs.String("manifest", "", "path to the adapter manifest (default: <stateDir>/manifest.json)"),
-		discover:     fs.Bool("discover", false, "list discovered adapter candidates and exit (attaches nothing)"),
-		poll:         fs.Duration("poll", 500*time.Millisecond, "AMQ import and reconciliation interval"),
+		me:            fs.String("me", meDefault, "endpoint mailbox handle in the root"),
+		useFake:       fs.Bool("fake", false, "register the deterministic fake runtime as target 'fake' (sugar: appends to manifest)"),
+		codexSocket:   fs.String("codex-socket", "", "unix socket of the running Codex app-server daemon; attaches its loaded threads (sugar: appends to manifest)"),
+		codexThread:   fs.String("codex-thread", "", "attach only this Codex thread id (with --codex-socket)"),
+		manifestPath:  fs.String("manifest", "", "path to the adapter manifest (default: <stateDir>/manifest.json)"),
+		discover:      fs.Bool("discover", false, "list discovered adapter candidates and exit (attaches nothing)"),
+		poll:          fs.Duration("poll", 500*time.Millisecond, "AMQ import and reconciliation interval"),
+		noSelfUpgrade: fs.Bool("no-self-upgrade", false, "disable replacement by a newer installed release"),
+	}
+}
+
+type serveRunResult struct {
+	code    int
+	replace func() error
+	err     error
+}
+
+func serveStop(code int, err error) serveRunResult { return serveRunResult{code: code, err: err} }
+
+// serveStandalone replaces in the same process after an ordinary stop. If
+// replacement returns (for example, verification refused the candidate), it
+// keeps the running image alive by running the endpoint again.
+func serveStandalone(run func() serveRunResult) (int, error) {
+	for {
+		result := run()
+		if result.replace == nil {
+			return result.code, result.err
+		}
+		if err := result.replace(); err != nil {
+			selfUpgradeLogger.Error("installed release replacement did not apply; continuing on running image: %v", err)
+		}
 	}
 }
 
 // serve runs the endpoint: store, attachments, IPC socket, AMQ import loop.
 func serve(args []string, stdout, stderr io.Writer) (int, error) {
+	return serveStandalone(func() serveRunResult {
+		return runServe(args, stdout, stderr)
+	})
+}
+
+func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := addCommon(fs)
@@ -85,16 +116,16 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(stdout)
 			fs.PrintDefaults()
-			return 0, nil
+			return serveRunResult{}
 		}
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
+		return serveStop(protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err))
 	}
 	if *poll <= 0 {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll)
+		return serveStop(protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll))
 	}
 	stateDir, err := c.stateDir()
 	if err != nil {
-		return protocol.ExitUsage, err
+		return serveStop(protocol.ExitUsage, err)
 	}
 	manifestFile := manifest.DefaultPath(stateDir)
 	if *manifestPath != "" {
@@ -104,7 +135,8 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	// EnsureAgent, no store, no socket, so it also works while an endpoint
 	// for this root is running.
 	if *discover {
-		return discoverAndPrint(c.root, stateDir, manifestFile, *codexSocket, stdout, stderr)
+		code, err := discoverAndPrint(c.root, stateDir, manifestFile, *codexSocket, stdout, stderr)
+		return serveStop(code, err)
 	}
 	stdout = logSink(stateDir, stdout)
 	stderr = logSink(stateDir, stderr)
@@ -157,7 +189,7 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		if *codexThread == "" {
 			threads, err = codex.LoadedThreads(*codexSocket)
 			if err != nil {
-				return 0, fmt.Errorf("list codex threads: %w", err)
+				return serveStop(1, fmt.Errorf("list codex threads: %w", err))
 			}
 		}
 		for _, id := range threads {
@@ -180,7 +212,8 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		_, ep, carrier, _, err = serveStartupFrom(stateDir, c.root, *me, manifestFile, mfSnap, sugar, carrierPublish, &carrier, stderr, wireCarrier(c.root, stderr))
 	}
 	if err != nil {
-		return serveStartupError(err, sugar, manifestFile)
+		code, err := serveStartupError(err, sugar, manifestFile)
+		return serveStop(code, err)
 	}
 	// carrier.Warn and the cross-project reply router are installed
 	// inside startupSequence (wireCarrier) BEFORE Reconcile, so the startup
@@ -193,13 +226,13 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	spool, err := sender.Open(stateDir)
 	if err != nil {
 		_ = ep.Close()
-		return 0, err
+		return serveStop(0, err)
 	}
 	drainer := sender.NewDrainer(spool, ep)
 	server, err := ipc.Listen(stateDir, ep)
 	if err != nil {
 		_ = ep.Close()
-		return 0, err
+		return serveStop(0, err)
 	}
 	server.SetVersion(version)
 	server.SetRegistrar(liveRegistrar(c.root, stateDir, *me, ep))
@@ -239,6 +272,12 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	ep.SetDialogsOpen(dialog.OpenRequestIDs)           // the run-start dialog baseline (R1)
 	ep.SetLinkDialogs(&linkDialogSource{links: links}) // link-published dialogs (R3–R5)
 	links.start(ctx, ep, mfSnap)
+	refresh := newRemoteRefreshController(stateDir, *sf.noSelfUpgrade)
+	refresh.quiet = func() (bool, string) { return serveBusy(ep, links, machines, drainer) }
+	refresh.refreshStatus()
+	server.SetSelfUpgrade(refresh.ipcStatus)
+	selfUpgradeLogger.stderr = stderr
+	refreshStop := false
 	go func() {
 		t := time.NewTicker(*poll)
 		defer t.Stop()
@@ -248,30 +287,46 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		// lastImport is the import error last logged: a command that stays
 		// unimportable in inbox/new logs once, not once per poll.
 		lastImport := ""
+		checkRefresh := time.NewTicker(30 * time.Second)
+		defer checkRefresh.Stop()
+		settled, retrySettle := false, false
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-checkRefresh.C:
+				if refresh.poll(&settled, &retrySettle) {
+					refreshStop = true
+					stop()
+					return
+				}
 			case <-reap.C:
 				reapDue = true
 			case <-t.C:
+				cleanTick := true
 				if _, err := carrier.ImportOnce(); err == nil {
 					lastImport = ""
 				} else if msg := err.Error(); msg != lastImport {
 					lastImport = msg
 					say(stderr, "import: %s", msg)
+					cleanTick = false
+				} else {
+					cleanTick = false
 				}
 				if err := ep.Tick(); err != nil {
 					say(stderr, "tick: %v", err)
+					cleanTick = false
 				}
 				links.tick()
 				relays.tick()
 				machines.tick(time.Now())
 				// Replay durable sender envelopes (CLI submits persisted while the
 				// companion was down).
-				if _, derr := drainer.Drain(ctx); derr != nil {
-					say(stderr, "drain: %v", derr)
+				_, drainErr := drainer.Drain(ctx)
+				if drainErr != nil {
+					say(stderr, "drain: %v", drainErr)
 				}
+				refresh.settleAfterCleanTick(drainErr == nil && cleanTick, &settled, &retrySettle)
 				// Reap independent of Drain activity: a live submit settles
 				// its own envelope, so Drain finds nothing, and the settled
 				// envelopes must still go once they pass the horizon.
@@ -291,7 +346,13 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	if cerr := ep.Close(); cerr != nil && err == nil {
 		err = cerr
 	}
-	return 0, err
+	if err == nil && refreshStop {
+		if supervisedRemote() {
+			return serveStop(upRefreshExitCode, nil)
+		}
+		return serveRunResult{replace: refresh.replaceStandalone}
+	}
+	return serveStop(0, err)
 }
 
 // serveExitCode is serve's exit for an error it returned without one. Exit 6

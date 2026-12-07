@@ -147,30 +147,32 @@ type Carrier struct {
 	cfg  Config
 	host string
 
-	mu         sync.Mutex
-	sess       *session
-	acked      map[string]int64 // request_ref -> highest revision the server committed
-	ackOrder   []string         // FIFO for bounded eviction
-	offers     map[string]map[int64]*offer
-	byFrame    map[string]*offer
-	offerBytes int
-	owed       map[string]int64
-	status     Status
-	sentBind   []byte                          // JCS of the last bindings the server was told
-	bindFrame  string                          // id of the bindings frame awaiting a possible refusal
-	conflicts  map[string]int64                // request_ref -> a revision the server holds with another digest
-	frameLimit int                             // the smaller of MaxFrameBytes and the server's limit
-	oversize   map[string]int64                // request_ref -> a revision already logged as over the frame limit
-	revokes    map[string]bool                 // consent keys the server removed, waiting for the revoke worker
-	revokeWake chan struct{}                   // wakes the revoke worker; holds at most one signal
-	liveKeys   atomic.Pointer[keySet]          // the key list as last read
-	keysMu     sync.Mutex                      // orders key list reads, so the snapshot is the latest read
-	revoked    atomic.Pointer[map[string]bool] // consent credential ids the server removed in this process
-	held       held                            // signed tasks waiting for the local confirmation
-	waiters    map[string]waiter               // frame id -> the request waiting for its reply
-	maxCalls   int                             // tool calls in flight, from welcome
-	shared     atomic.Pointer[map[string]bool] // binding names shared with the link when last read
-	grants     atomic.Pointer[Grants]          // the grant records as last read from the store
+	mu            sync.Mutex
+	writing       int // active network writes
+	consentWrites int // revoked-key callbacks executing their durable removal
+	sess          *session
+	acked         map[string]int64 // request_ref -> highest revision the server committed
+	ackOrder      []string         // FIFO for bounded eviction
+	offers        map[string]map[int64]*offer
+	byFrame       map[string]*offer
+	offerBytes    int
+	owed          map[string]int64
+	status        Status
+	sentBind      []byte                          // JCS of the last bindings the server was told
+	bindFrame     string                          // id of the bindings frame awaiting a possible refusal
+	conflicts     map[string]int64                // request_ref -> a revision the server holds with another digest
+	frameLimit    int                             // the smaller of MaxFrameBytes and the server's limit
+	oversize      map[string]int64                // request_ref -> a revision already logged as over the frame limit
+	revokes       map[string]bool                 // consent keys the server removed, waiting for the revoke worker
+	revokeWake    chan struct{}                   // wakes the revoke worker; holds at most one signal
+	liveKeys      atomic.Pointer[keySet]          // the key list as last read
+	keysMu        sync.Mutex                      // orders key list reads, so the snapshot is the latest read
+	revoked       atomic.Pointer[map[string]bool] // consent credential ids the server removed in this process
+	held          held                            // signed tasks waiting for the local confirmation
+	waiters       map[string]waiter               // frame id -> the request waiting for its reply
+	maxCalls      int                             // tool calls in flight, from welcome
+	shared        atomic.Pointer[map[string]bool] // binding names shared with the link when last read
+	grants        atomic.Pointer[Grants]          // the grant records as last read from the store
 	// grantLife maps a stored grant's digest to the Mono reading at which
 	// its life ends, set when this run first read the grant.
 	grantLife atomic.Pointer[map[string]time.Duration]
@@ -187,6 +189,9 @@ type Carrier struct {
 	mintLocksMu    sync.Mutex
 	mintLocks      map[string]*sync.Mutex
 	retiringGrants map[string]int // under mu: earlier connections still finishing work for each grant key
+	// retired keeps every former connection visible until its dispatcher has
+	// completed every claimed job, including ordinary non-grant jobs.
+	retired map[*dispatcher]struct{}
 	// namedMu serializes writers of named, which holds each grant a
 	// grant_revoke/2 names from the frame that named it until the store
 	// decided and the snapshot was published. A grant in it admits no task
@@ -674,10 +679,13 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	sess := &session{
 		ws: ws, gen: gen, prefix: newPrefix(), frameLimit: frameLimit,
 		control: make(chan []byte, controlQueue), data: make(chan []byte, dataQueue),
-		dispatch: newDispatcher(connCtx),
+		dispatch: newDispatcher(connCtx), carrier: c,
 	}
 	sess.lastPing.Store(lastPing.Load())
 	c.mu.Lock()
+	if c.sess != nil {
+		c.retireDispatcherLocked(c.sess.dispatch)
+	}
 	c.sess = sess
 	// A new connection starts with an empty cache: the next sweep offers
 	// every revision still owed, and the server's insert is idempotent.
@@ -700,6 +708,9 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	}
 	defer func() {
 		connCancel()
+		c.mu.Lock()
+		c.retireDispatcherLocked(sess.dispatch)
+		c.mu.Unlock()
 		c.retireGrantQueues(sess.dispatch)
 		c.mu.Lock()
 		if c.sess == sess {
@@ -718,6 +729,25 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	go sess.writeLoop(connCtx, connCancel)
 	go c.watchdog(connCtx, connCancel, sess, &lastPing)
 	return c.readLoop(connCtx, sess)
+}
+
+// retireDispatcherLocked retains a stopped session's completed-job horizon.
+// Its dispatcher stops enqueueing after cancellation and drains registered
+// jobs before the immutable pointer is forgotten. Caller holds c.mu.
+func (c *Carrier) retireDispatcherLocked(d *dispatcher) {
+	if d == nil {
+		return
+	}
+	if c.retired == nil {
+		c.retired = map[*dispatcher]struct{}{}
+	}
+	c.retired[d] = struct{}{}
+	go func() {
+		<-d.drained
+		c.mu.Lock()
+		delete(c.retired, d)
+		c.mu.Unlock()
+	}()
 }
 
 // watchdog closes a connection that saw no ping for PingTimeout: the server
@@ -783,7 +813,11 @@ func (c *Carrier) handshake(ctx context.Context, ws *websocket.Conn) (welcomeBod
 	if err != nil {
 		return welcomeBody{}, nil, err
 	}
-	if err := ws.Write(hctx, websocket.MessageText, frame); err != nil {
+	// Before registration, handshake has no visible writer span. Only its
+	c.beginWrite()
+	err = ws.Write(hctx, websocket.MessageText, frame)
+	c.endWrite()
+	if err != nil {
 		return welcomeBody{}, nil, fmt.Errorf("hello: %w", err)
 	}
 	wf, err := readFrame(hctx, ws)
@@ -903,6 +937,9 @@ func (c *Carrier) revokeWorker(ctx context.Context) {
 				}
 				if c.cfg.ConsentKeyRevoked != nil {
 					c.cfg.ConsentKeyRevoked(id)
+					c.mu.Lock()
+					c.consentWrites--
+					c.mu.Unlock()
 				}
 			}
 		}
@@ -915,6 +952,7 @@ func (c *Carrier) nextRevoke() (string, bool) {
 	defer c.mu.Unlock()
 	for id := range c.revokes {
 		delete(c.revokes, id)
+		c.consentWrites++
 		return id, true
 	}
 	return "", false
@@ -1245,6 +1283,7 @@ type session struct {
 	control    chan []byte // acknowledgements and refusals: never waits behind data
 	data       chan []byte
 	dispatch   *dispatcher
+	carrier    *Carrier
 }
 
 func (s *session) nextID() string {
@@ -1259,6 +1298,24 @@ func (s *session) send(lane chan []byte, frame []byte) bool {
 	default:
 		return false
 	}
+}
+
+func (c *Carrier) beginWrite() {
+	c.mu.Lock()
+	c.writing++
+	c.mu.Unlock()
+}
+
+func (c *Carrier) endWrite() {
+	c.mu.Lock()
+	c.writing--
+	c.mu.Unlock()
+}
+
+func (s *session) writeFrame(ctx context.Context, frame []byte) error {
+	s.carrier.beginWrite()
+	defer s.carrier.endWrite()
+	return s.ws.Write(ctx, websocket.MessageText, frame)
 }
 
 // writeLoop is the one writer. The control lane always goes first.
@@ -1276,7 +1333,7 @@ func (s *session) writeLoop(ctx context.Context, cancel context.CancelFunc) {
 			}
 		}
 		wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
-		err := s.ws.Write(wctx, websocket.MessageText, frame)
+		err := s.writeFrame(wctx, frame)
 		wcancel()
 		if err != nil {
 			cancel()
