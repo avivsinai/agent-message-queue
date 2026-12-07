@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 const (
@@ -120,27 +122,25 @@ func decodeKeepaliveSettings(raw []byte, read *keepaliveSettingsRead) error {
 	return nil
 }
 
-// The shared switch applies to new replacement attempts on this pass.
-func (controller *selfUpgradeController) observeSharedSwitch() (bool, string) {
-	if controller == nil || controller.sharedSwitch == nil {
-		return false, ""
-	}
-	off, source := controller.sharedSwitch.Off()
-	controller.disabledByShared = off
-	return off, source
-}
-
 // reloadSettings re-reads the settings file once per supervise pass and
 // returns a line to log, or "" when the file is unchanged. Only
 // self_upgrade=false takes effect live; true cannot enable a supervisor
 // started with --no-self-upgrade, because enabling needs the startup
 // baseline. A refused file keeps the last good value.
-func (controller *selfUpgradeController) reloadSettings() string {
+func (controller *selfUpgradeDriver) reloadSettings() string {
 	if controller == nil || controller.settingsPath == "" {
 		return ""
 	}
-	if off, source := controller.observeSharedSwitch(); off {
-		if !controller.sharedNotice && controller.enabled {
+	var status selfupgrade.Status
+	var off bool
+	var source string
+	if controller.ctrl != nil {
+		status = controller.ctrl.Status()
+		off = !status.Enabled
+		source = status.DisabledReason
+	}
+	if off {
+		if !controller.sharedNotice && !controller.noSelfUpgrade {
 			controller.sharedNotice = true
 			return "amq-keepalive self-upgrade disabled by " + source + "; restart the supervisor onto the newer image"
 		}
@@ -165,10 +165,16 @@ func (controller *selfUpgradeController) reloadSettings() string {
 	switch {
 	case !read.selfUpgrade && !wasDisabled:
 		return fmt.Sprintf("amq-keepalive self-upgrade disabled by self_upgrade=false in %s", controller.settingsPath)
-	case read.selfUpgrade && read.selfUpgradeSet && !controller.enabled:
+	case read.selfUpgrade && (controller.noSelfUpgrade || controller.ctrl == nil || !status.Eligible):
+		reason := status.DisabledReason
+		if controller.noSelfUpgrade {
+			reason = "disabled by --no-self-upgrade"
+		} else if controller.ctrl == nil || reason == "" {
+			reason = controller.unavailable
+		}
 		return fmt.Sprintf(
 			"amq-keepalive self-upgrade stays %s; self_upgrade=true in %s needs a restart to enable",
-			controller.reason, controller.settingsPath,
+			reason, controller.settingsPath,
 		)
 	case read.selfUpgrade && wasDisabled:
 		return fmt.Sprintf("amq-keepalive self-upgrade is no longer disabled by %s", controller.settingsPath)

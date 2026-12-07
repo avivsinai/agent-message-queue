@@ -213,10 +213,13 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	oldCapture := controllerCaptureCandidate
 	oldExecutable := controllerExecutable
 	oldRunning := controllerCaptureImage
+	oldInvocation := controllerInvocation
 	t.Cleanup(func() {
 		controllerExecImage, controllerCaptureCandidate = oldExec, oldCapture
 		controllerExecutable, controllerCaptureImage = oldExecutable, oldRunning
+		controllerInvocation = oldInvocation
 	})
+	controllerInvocation = f.locator
 	running := f.makeImage("running", runningVersion, "running image")
 	controllerExecutable = func() (string, error) { return running.ExecutionPath, nil }
 	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) { return path, running, nil }

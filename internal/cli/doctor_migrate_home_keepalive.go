@@ -436,7 +436,7 @@ func migrateHomeOwnLock(name string) bool {
 
 func migrateHomeLockName(name string) bool {
 	switch name {
-	case "registry.json.lock", "registry.json.registration.lock", ".selfupgrade.lock":
+	case "registry.json.lock", "registry.json.registration.lock", ".selfupgrade.lock", ".selfupgrade.keepalive.lock":
 		return true
 	}
 	return strings.HasPrefix(name, "registry.json.up-") && strings.HasSuffix(name, ".lock")
