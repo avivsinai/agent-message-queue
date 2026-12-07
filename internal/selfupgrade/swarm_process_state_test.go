@@ -31,7 +31,7 @@ func TestSwarmPIDProcessKeysPreserveIndependentArmedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	running := f.makeImage("settled-a", "1.1.0", "new A image")
-	controllerCaptureImage = func(string, string) (ImageEvidence, error) { return running, nil }
+	controllerCaptureImage = func(path, _ string) (string, ImageEvidence, error) { return path, running, nil }
 	settledA := controller("swarm-bridge.501", "1.1.0")
 	if err := settledA.Settle(now.Add(time.Second)); err != nil {
 		t.Fatal(err)
