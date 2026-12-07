@@ -291,18 +291,18 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 		return
 	}
 	if self := f.SelfUpgrade; self == nil {
-		note("service", "", "the endpoint runs "+runs+" (predates automatic self-refresh); "+action+" once to move onto "+version+" — later upgrades apply automatically.", remedy)
+		note("service", "", "the endpoint runs "+runs+" (predates automatic self-refresh); "+action+" once to move onto "+version+" — later upgrades apply automatically", remedy)
 		return
 	} else if !self.Enabled {
-		text := "the endpoint runs " + runs + " with self-upgrade disabled (" + self.DisabledReason + "); " + action + " to restart onto " + version + "."
+		text := "the endpoint runs " + runs + " with self-upgrade disabled (" + self.DisabledReason + "); " + action + " to restart onto " + version
 		note("service", "", text, remedy)
 		return
 	} else if self.State == selfupgrade.StateReady && self.CandidateVersion == version {
 		text := "the endpoint runs " + runs + " and will refresh to " + version + " when idle"
 		if self.WaitingOn != "" {
-			text += " (waits for " + self.WaitingOn + "; or " + action + " now)."
+			text += " (waits for " + self.WaitingOn + "; or " + action + " now)"
 		} else {
-			text += " (or " + action + " now)."
+			text += " (or " + action + " now)"
 		}
 		note("service", "", text, remedy)
 		return
@@ -311,7 +311,7 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 		if reason == "" {
 			reason = "it sees no newer release at its install path"
 		}
-		note("service", "", "the endpoint runs "+runs+" and reports no refresh to "+version+" ("+reason+"); "+action+" to restart onto "+version+".", remedy)
+		note("service", "", "the endpoint runs "+runs+" and reports no refresh to "+version+" ("+reason+"); "+action+" to restart onto "+version, remedy)
 		return
 	}
 }
