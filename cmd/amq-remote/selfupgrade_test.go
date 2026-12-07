@@ -96,12 +96,12 @@ func TestServeSettlesOnceAfterCleanRegularTick(t *testing.T) {
 
 func TestStandaloneReplacementFailureRunsAgain(t *testing.T) {
 	runs := 0
-	code, err := serveStandalone(func() (int, error, func() error) {
+	code, err := serveStandalone(func() serveRunResult {
 		runs++
 		if runs == 1 {
-			return 0, nil, func() error { return errors.New("verification refused") }
+			return serveRunResult{replace: func() error { return errors.New("verification refused") }}
 		}
-		return 0, nil, nil
+		return serveRunResult{}
 	})
 	if err != nil || code != 0 || runs != 2 {
 		t.Fatalf("code=%d err=%v runs=%d, want a second run", code, err, runs)

@@ -75,16 +75,24 @@ func defineServeFlags(fs *flag.FlagSet, meDefault string) serveFlags {
 	}
 }
 
+type serveRunResult struct {
+	code    int
+	replace func() error
+	err     error
+}
+
+func serveStop(code int, err error) serveRunResult { return serveRunResult{code: code, err: err} }
+
 // serveStandalone replaces in the same process after an ordinary stop. If
 // replacement returns (for example, verification refused the candidate), it
 // keeps the running image alive by running the endpoint again.
-func serveStandalone(run func() (int, error, func() error)) (int, error) {
+func serveStandalone(run func() serveRunResult) (int, error) {
 	for {
-		code, err, replace := run()
-		if replace == nil {
-			return code, err
+		result := run()
+		if result.replace == nil {
+			return result.code, result.err
 		}
-		if err := replace(); err != nil {
+		if err := result.replace(); err != nil {
 			selfUpgradeLogger.Error("installed release replacement did not apply; continuing on running image: %v", err)
 		}
 	}
@@ -92,12 +100,12 @@ func serveStandalone(run func() (int, error, func() error)) (int, error) {
 
 // serve runs the endpoint: store, attachments, IPC socket, AMQ import loop.
 func serve(args []string, stdout, stderr io.Writer) (int, error) {
-	return serveStandalone(func() (int, error, func() error) {
+	return serveStandalone(func() serveRunResult {
 		return runServe(args, stdout, stderr)
 	})
 }
 
-func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error) {
+func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := addCommon(fs)
@@ -108,16 +116,16 @@ func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(stdout)
 			fs.PrintDefaults()
-			return 0, nil, nil
+			return serveRunResult{}
 		}
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err), nil
+		return serveStop(protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err))
 	}
 	if *poll <= 0 {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll), nil
+		return serveStop(protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll))
 	}
 	stateDir, err := c.stateDir()
 	if err != nil {
-		return protocol.ExitUsage, err, nil
+		return serveStop(protocol.ExitUsage, err)
 	}
 	manifestFile := manifest.DefaultPath(stateDir)
 	if *manifestPath != "" {
@@ -128,7 +136,7 @@ func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error
 	// for this root is running.
 	if *discover {
 		code, err := discoverAndPrint(c.root, stateDir, manifestFile, *codexSocket, stdout, stderr)
-		return code, err, nil
+		return serveStop(code, err)
 	}
 	stdout = logSink(stateDir, stdout)
 	stderr = logSink(stateDir, stderr)
@@ -181,7 +189,7 @@ func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error
 		if *codexThread == "" {
 			threads, err = codex.LoadedThreads(*codexSocket)
 			if err != nil {
-				return 0, fmt.Errorf("list codex threads: %w", err), nil
+				return serveStop(1, fmt.Errorf("list codex threads: %w", err))
 			}
 		}
 		for _, id := range threads {
@@ -205,7 +213,7 @@ func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error
 	}
 	if err != nil {
 		code, err := serveStartupError(err, sugar, manifestFile)
-		return code, err, nil
+		return serveStop(code, err)
 	}
 	// carrier.Warn and the cross-project reply router are installed
 	// inside startupSequence (wireCarrier) BEFORE Reconcile, so the startup
@@ -218,13 +226,13 @@ func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error
 	spool, err := sender.Open(stateDir)
 	if err != nil {
 		_ = ep.Close()
-		return 0, err, nil
+		return serveStop(0, err)
 	}
 	drainer := sender.NewDrainer(spool, ep)
 	server, err := ipc.Listen(stateDir, ep)
 	if err != nil {
 		_ = ep.Close()
-		return 0, err, nil
+		return serveStop(0, err)
 	}
 	server.SetVersion(version)
 	server.SetRegistrar(liveRegistrar(c.root, stateDir, *me, ep))
@@ -340,11 +348,11 @@ func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error
 	}
 	if err == nil && refreshStop {
 		if supervisedRemote() {
-			return upRefreshExitCode, nil, nil
+			return serveStop(upRefreshExitCode, nil)
 		}
-		return 0, nil, refresh.replaceStandalone
+		return serveRunResult{replace: refresh.replaceStandalone}
 	}
-	return 0, err, nil
+	return serveStop(0, err)
 }
 
 // serveExitCode is serve's exit for an error it returned without one. Exit 6
