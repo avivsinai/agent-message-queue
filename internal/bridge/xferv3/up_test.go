@@ -87,14 +87,14 @@ func TestStatusListsOwedAndHoldPIDIsSingleton(t *testing.T) {
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- HoldPID(mac.root, func() error {
+		done <- HoldPID(mac.root, "0.100.0", func() error {
 			close(started)
 			time.Sleep(200 * time.Millisecond)
 			return nil
 		})
 	}()
 	<-started
-	if err := HoldPID(mac.root, func() error { return nil }); err != ErrUpRunning {
+	if err := HoldPID(mac.root, "0.100.0", func() error { return nil }); err != ErrUpRunning {
 		t.Fatalf("second up = %v, want ErrUpRunning", err)
 	}
 	if err := <-done; err != nil {

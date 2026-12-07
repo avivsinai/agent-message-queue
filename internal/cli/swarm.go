@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/swarm"
 )
 
@@ -545,6 +546,11 @@ func resolveAgentID(explicit, teamName, handle string) string {
 
 // --- bridge ---
 
+var (
+	runPreparedSwarmBridge = executeSwarmBridge
+	runSwarmFromStore      = selfupgrade.RunFromStore
+)
+
 func runSwarmBridge(args []string) error {
 	fs := flag.NewFlagSet("swarm bridge", flag.ContinueOnError)
 	common := addCommonFlags(fs)
@@ -552,6 +558,7 @@ func runSwarmBridge(args []string) error {
 	agentIDFlag := fs.String("agent-id", "", "Agent Teams agent_id (auto-detect from team config)")
 	pollFlag := fs.Bool("poll", false, "Use polling instead of fsnotify")
 	pollIntervalFlag := fs.Duration("poll-interval", 3*time.Second, "Poll interval for task changes (polling mode)")
+	noSelfUpgradeFlag := fs.Bool("no-self-upgrade", false, "keep the current binary when a newer release is installed")
 
 	usage := usageWithFlags(fs, "amq swarm bridge --team <name> --me <agent> [options]",
 		"Run the swarm bridge process.",
@@ -614,19 +621,26 @@ func runSwarmBridge(args []string) error {
 	}
 
 	cfg := swarm.BridgeConfig{
-		TeamName:     *teamFlag,
-		AgentHandle:  me,
-		AgentID:      agentID,
-		AMQRoot:      root,
-		PollInterval: pollInterval,
-		UsePoll:      *pollFlag,
+		TeamName:      *teamFlag,
+		AgentHandle:   me,
+		AgentID:       agentID,
+		AMQRoot:       root,
+		PollInterval:  pollInterval,
+		UsePoll:       *pollFlag,
+		StateDir:      baseRootOf(root),
+		Version:       cliVersion,
+		NoSelfUpgrade: *noSelfUpgradeFlag,
 	}
 
-	if err := writeSwarmBridgeStart(cfg, common.JSON); err != nil {
+	return runPreparedSwarmBridge(context.Background(), cfg, common.JSON)
+}
+
+func executeSwarmBridge(ctx context.Context, cfg swarm.BridgeConfig, jsonOutput bool) error {
+	if err := writeSwarmBridgeStart(cfg, jsonOutput); err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	// Handle Ctrl+C gracefully
@@ -638,7 +652,10 @@ func runSwarmBridge(args []string) error {
 		cancel()
 	}()
 
-	err = swarm.RunBridge(ctx, cfg)
+	if err := runSwarmFromStore(cliVersion); err != nil {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: keeps running from the installed image: %v\n", err)
+	}
+	err := swarm.RunBridge(ctx, cfg)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}

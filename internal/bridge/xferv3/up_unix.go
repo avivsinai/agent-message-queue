@@ -11,7 +11,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-func HoldPID(root string, fn func() error) error {
+// HoldPID keeps the up lock while fn runs and writes the running version beside
+// the PID. Existing pidfiles without the version line remain valid readers' input.
+func HoldPID(root, version string, fn func() error) error {
 	path := pidPath(root)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -32,7 +34,7 @@ func HoldPID(root string, fn func() error) error {
 	if err := file.Truncate(0); err != nil {
 		return err
 	}
-	if _, err := file.WriteString(strconv.Itoa(os.Getpid()) + "\n"); err != nil {
+	if _, err := file.WriteString(strconv.Itoa(os.Getpid()) + "\nversion=" + version + "\n"); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {

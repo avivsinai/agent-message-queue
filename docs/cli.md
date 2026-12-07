@@ -2371,6 +2371,8 @@ Options:
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -no-self-upgrade
+        keep the current binary when a newer release is installed
   -poll
         Use polling instead of fsnotify
   -poll-interval duration

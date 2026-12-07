@@ -17,12 +17,15 @@ import (
 
 // BridgeConfig holds configuration for the swarm bridge process.
 type BridgeConfig struct {
-	TeamName     string
-	AgentHandle  string        // AMQ handle for the external agent (e.g., "codex")
-	AgentID      string        // Agent Teams agent_id
-	AMQRoot      string        // AMQ root directory
-	PollInterval time.Duration // How often to check for task changes (polling mode)
-	UsePoll      bool          // Force polling instead of fsnotify
+	TeamName      string
+	AgentHandle   string        // AMQ handle for the external agent (e.g., "codex")
+	AgentID       string        // Agent Teams agent_id
+	AMQRoot       string        // AMQ root directory
+	PollInterval  time.Duration // How often to check for task changes (polling mode)
+	UsePoll       bool          // Force polling instead of fsnotify
+	StateDir      string        // Per-process hand-off and bounded attempt record
+	Version       string        // Embedded running release supplied by the CLI
+	NoSelfUpgrade bool          // One-shot process opt-out; shared file remains live
 }
 
 // BridgeEvent represents a task change detected by the bridge.
@@ -61,6 +64,13 @@ func BridgeMode(cfg BridgeConfig) string {
 // and AMQ messages. Uses fsnotify by default, falling back to polling on error
 // or when cfg.UsePoll is set.
 func RunBridge(ctx context.Context, cfg BridgeConfig) error {
+	return runBridge(ctx, cfg, newBridgeRefresher(cfg))
+}
+
+func runBridge(ctx context.Context, cfg BridgeConfig, refresh bridgeRefresher) error {
+	if refresh == nil {
+		refresh = noopBridgeRefresh{}
+	}
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = 3 * time.Second
 	}
@@ -74,11 +84,22 @@ func RunBridge(ctx context.Context, cfg BridgeConfig) error {
 	if err != nil {
 		return err
 	}
+	if err := refresh.settle(); err != nil {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
+	}
 
 	if cfg.UsePoll {
-		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied)
+		replaced, err := bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
+		if replaced && ctx.Err() == nil {
+			return runBridge(ctx, cfg, refresh)
+		}
+		return err
 	}
-	return bridgeWithFsnotify(ctx, cfg, lastStates, lastDepsSatisfied)
+	replaced, err := bridgeWithFsnotify(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
+	if replaced && ctx.Err() == nil {
+		return runBridge(ctx, cfg, refresh)
+	}
+	return err
 }
 
 func initialScan(cfg BridgeConfig) (map[string]string, map[string]bool, error) {
@@ -100,33 +121,44 @@ func initialScan(cfg BridgeConfig) (map[string]string, map[string]bool, error) {
 	return lastStates, lastDepsSatisfied, nil
 }
 
-func bridgeWithPolling(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
+func bridgeWithPolling(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher) (bool, error) {
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-ticker.C:
 			processPollEvents(cfg, lastStates, lastDepsSatisfied)
+			replace, err := refresh.armReady()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "amq swarm bridge: %v\n", err)
+				continue
+			}
+			if replace == nil {
+				continue
+			}
+			ticker.Stop()
+			replace()
+			return true, nil
 		}
 	}
 }
 
-func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
+func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher) (bool, error) {
 	tasksDir := TeamTasksDir(cfg.TeamName)
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: fsnotify unavailable (%v), falling back to polling\n", err)
-		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied)
+		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
 	}
 	defer func() { _ = watcher.Close() }()
 
 	if err := watcher.Add(tasksDir); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: cannot watch %s (%v), falling back to polling\n", tasksDir, err)
-		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied)
+		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
 	}
 
 	// Catch-up poll: events between initialScan and watcher.Add would be missed.
@@ -163,11 +195,11 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 				debounceTimer.Stop()
 			}
 			mu.Unlock()
-			return ctx.Err()
+			return false, ctx.Err()
 
 		case event, ok := <-watcher.Events:
 			if !ok {
-				return fmt.Errorf("bridge: watcher closed")
+				return false, fmt.Errorf("bridge: watcher closed")
 			}
 			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) != 0 {
 				resetDebounce()
@@ -175,13 +207,29 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
-				return fmt.Errorf("bridge: watcher closed")
+				return false, fmt.Errorf("bridge: watcher closed")
 			}
 			_, _ = fmt.Fprintf(os.Stderr, "bridge: watcher error: %v\n", err)
 
 		case <-trigger:
 			processPollEvents(cfg, lastStates, lastDepsSatisfied)
 		}
+		replace, err := refresh.armReady()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "amq swarm bridge: %v\n", err)
+			continue
+		}
+		if replace == nil {
+			continue
+		}
+		mu.Lock()
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+		mu.Unlock()
+		_ = watcher.Close()
+		replace()
+		return true, nil
 	}
 }
 

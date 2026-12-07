@@ -14,8 +14,30 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
+
+var (
+	startUpWatch     = watchUpLoop
+	startUpFromStore = selfupgrade.RunFromStore
+	newUpWatcher     = func() (*upWatcher, error) { return newRealUpWatcher() }
+)
+
+type upWatcher struct {
+	events <-chan fsnotify.Event
+	errors <-chan error
+	add    func(string) error
+	close  func() error
+}
+
+func newRealUpWatcher() (*upWatcher, error) {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, err
+	}
+	return &upWatcher{events: watcher.Events, errors: watcher.Errors, add: watcher.Add, close: watcher.Close}, nil
+}
 
 func runUp(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge up", flag.ContinueOnError)
@@ -25,6 +47,7 @@ func runUp(args []string) error {
 	ack := fs.Bool("acknowledge-empty-ledger", false, "allow start when mail exists and the v3 ledger is empty")
 	once := fs.Bool("once", false, "run one status tick and exit")
 	interval := fs.Duration("interval", 15*time.Minute, "owed-mail timer")
+	noSelfUpgrade := fs.Bool("no-self-upgrade", false, "keep the current binary when a newer release is installed")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -38,7 +61,10 @@ func runUp(args []string) error {
 		return err
 	}
 	if *ensure {
-		bin, err := os.Executable()
+		bin, warning, err := loginservice.StableBinary(os.Args[0], "amq-bridge")
+		if warning != "" {
+			fmt.Fprintln(os.Stderr, "amq-bridge:", warning)
+		}
 		if err != nil {
 			return err
 		}
@@ -48,17 +74,18 @@ func runUp(args []string) error {
 	if !*once {
 		// The courier runs from the version store, so a package manager that
 		// deletes the installed image leaves it a named image.
-		if err := selfupgrade.RunFromStore(version); err != nil {
+		if err := startUpFromStore(version); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-bridge: keeps running from the installed image:", err)
 		}
 	}
-	return xferv3.HoldPID(*root, func() error {
+	return xferv3.HoldPID(*root, version, func() error {
 		if *once {
 			return printStatus(*root)
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return watchUp(ctx, *root, *interval)
+		logf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
+		ctrl := newUpController(*root, version, *noSelfUpgrade)
+		driver := &upRefreshDriver{ctrl: ctrl, argv: os.Args, env: os.Environ(), now: time.Now, logf: logf}
+		return startUpWatch(context.Background(), *root, *interval, driver)
 	})
 }
 
@@ -121,54 +148,112 @@ func printStatus(root string) error {
 		}
 		fmt.Printf("peer=%s id=%s reason=%s age=%s\n", item.Peer, item.ID, reason, item.Age.Round(time.Second))
 	}
+	printUpRefresh(root, "amq-bridge")
 	if report.Unhealthy {
 		return fmt.Errorf("xferv3: status is unhealthy")
 	}
 	return nil
 }
 
-func watchUp(ctx context.Context, root string, interval time.Duration) error {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return err
+func watchUpLoop(ctx context.Context, root string, interval time.Duration, refresh upRefresher) error {
+	for ctx.Err() == nil {
+		replace, err := watchUpPass(ctx, root, interval, refresh)
+		if err != nil {
+			return err
+		}
+		if !replace {
+			return nil
+		}
 	}
-	defer func() { _ = watcher.Close() }()
+	return nil
+}
+
+func watchUpPass(ctx context.Context, root string, interval time.Duration, refresh upRefresher) (bool, error) {
+	pass, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	watcher, err := newUpWatcher()
+	if err != nil {
+		return false, err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = watcher.close()
+		}
+	}()
 	tx := filepath.Join(root, "bridge", "tx")
 	if err := os.MkdirAll(tx, 0o700); err != nil {
-		return err
+		return false, err
 	}
 	if err := watchTxTree(watcher, tx); err != nil {
-		return err
+		return false, err
+	}
+	cleanTick := func() {
+		if err := settleStatusTick(root, refresh); err != nil {
+			fmt.Fprintf(os.Stderr, "amq-bridge: %v\n", err)
+		}
 	}
 	timer := time.NewTimer(jitter(interval))
 	defer timer.Stop()
 	for {
 		select {
-		case ev := <-watcher.Events:
+		case ev, ok := <-watcher.events:
+			if !ok {
+				return false, nil
+			}
 			if ev.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
 				info, err := os.Stat(ev.Name)
 				if err == nil && info.IsDir() {
-					_ = watcher.Add(ev.Name)
+					_ = watcher.add(ev.Name)
 				}
 			}
-			_ = printStatus(root)
+			cleanTick()
 			resetTimer(timer, interval)
 		case <-timer.C:
 			_ = watchTxTree(watcher, tx)
-			_ = printStatus(root)
+			cleanTick()
 			resetTimer(timer, interval)
-		case err := <-watcher.Errors:
+		case err := <-watcher.errors:
 			if err != nil {
-				return err
+				return false, err
 			}
-		case <-ctx.Done():
-			return nil
+		case <-pass.Done():
+			return false, nil
+		}
+		if refresh == nil {
+			continue
+		}
+		replace, err := refresh.armReady()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-bridge:", err)
+			continue
+		}
+		if replace != nil {
+			timer.Stop()
+			if err := watcher.close(); err != nil {
+				fmt.Fprintf(os.Stderr, "amq-bridge: close file watcher: %v\n", err)
+			}
+			closed = true
+			stop()
+			replace()
+			return true, nil
 		}
 	}
 }
 
-func watchTxTree(watcher *fsnotify.Watcher, tx string) error {
-	if err := watcher.Add(tx); err != nil {
+func settleStatusTick(root string, refresh upRefresher) error {
+	err := printStatus(root)
+	if err != nil || refresh == nil {
+		return nil
+	}
+	if err := refresh.settle(); err != nil {
+		return fmt.Errorf("self-refresh settle: %w", err)
+	}
+	return nil
+}
+
+func watchTxTree(watcher *upWatcher, tx string) error {
+	if err := watcher.add(tx); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(tx)
@@ -177,7 +262,7 @@ func watchTxTree(watcher *fsnotify.Watcher, tx string) error {
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
-			if err := watcher.Add(filepath.Join(tx, entry.Name())); err != nil {
+			if err := watcher.add(filepath.Join(tx, entry.Name())); err != nil {
 				return err
 			}
 		}

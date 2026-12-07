@@ -45,7 +45,13 @@ written until the fingerprint matches. Agents do not run `peer add`,
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
 and reprints `status` on a jittered timer. `--ensure` prints the launchd
-plist. `discard --peer P --id ID` logs a discard fact and drops the owed
+plist with the stable executable path. Between status passes, a verified
+strictly newer installed release replaces the running image while the
+supervisor retains its PID and lock identity. `--no-self-upgrade`,
+`AMQ_NO_SELF_UPGRADE`, and `~/.amq/self-upgrade.json` prevent new replacements;
+a returned replacement reports one line and keeps running the old image.
+`status` reads the PID and version separately and says when to restart
+`amq-bridge up`. `discard --peer P --id ID` logs a discard fact and drops the owed
 file. On the destination root, pipe the source's public record into:
 
 ```sh
