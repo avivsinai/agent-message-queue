@@ -59,45 +59,44 @@ type boardRefreshDriver struct {
 	now     func() time.Time
 
 	lastCheck time.Time
-	lastTimer time.Time
 	settled   bool
 	lastState selfupgrade.State
+	settleErr string
 }
 
 func (d *boardRefreshDriver) settle(now time.Time) {
 	if d.ctrl == nil || d.settled {
 		return
 	}
-	d.settled = true
-	if err := d.ctrl.Settle(now); err != nil && d.logf != nil {
-		d.logf("self-upgrade settle: %v", err)
+	err := d.ctrl.Settle(now)
+	if err != nil {
+		if d.logf != nil && err.Error() != d.settleErr {
+			d.logf("self-upgrade settle: %v", err)
+		}
+		d.settleErr = err.Error()
+		return
 	}
+	d.settled = true
+	d.settleErr = ""
 }
 
 func (d *boardRefreshDriver) nextTimer(now time.Time) time.Time {
-	if d.lastTimer.IsZero() {
+	if d.lastCheck.IsZero() {
 		return now
 	}
-	return d.lastTimer.Add(boardSelfUpgradeTimer)
+	return d.lastCheck.Add(boardSelfUpgradeTimer)
 }
 
-// tick rate limits Check independently of the loop's own cadence.
+// tick uses one clock for the 30-second rate limit and the independent timer.
 func (d *boardRefreshDriver) tick(now time.Time) (selfupgrade.Decision, bool) {
+	if !d.lastCheck.IsZero() && now.Sub(d.lastCheck) < boardSelfUpgradeInterval {
+		return selfupgrade.Decision{}, false
+	}
+	d.lastCheck = now
 	if d.ctrl == nil {
 		return selfupgrade.Decision{}, false
 	}
-	dueTimer := d.lastTimer.IsZero() || now.Sub(d.lastTimer) >= boardSelfUpgradeTimer
-	dueRate := d.lastCheck.IsZero() || now.Sub(d.lastCheck) >= boardSelfUpgradeInterval
-	// The long poll supplements checks at idle moments; it never bypasses
-	// the minimum interval since the previous Check.
-	if !dueRate {
-		return selfupgrade.Decision{}, false
-	}
 	dec := d.ctrl.Check(now)
-	d.lastCheck = now
-	if dueTimer {
-		d.lastTimer = now
-	}
 	d.lastState = dec.State
 	return dec, true
 }
@@ -143,9 +142,13 @@ func newBoardWatchController(stateDir string, noSelfUpgrade bool, logf func(stri
 	})
 }
 
-// newBoardServeController builds the serve controller contracted by R6.
-// Each running instance has its own key so two serves sharing a state
-// directory (and the shared ~ file) never race over one record.
+// boardServeStatePaths supplies both files for a stopped serve's process key.
+func boardServeStatePaths(stateDir string, pid int) (state, lock string) {
+	return selfupgrade.StatePaths(stateDir, fmt.Sprintf("board-serve.%d", pid))
+}
+
+// newBoardServeController builds one PID-keyed serve controller contracted
+// by R6 so concurrent serves cannot race over the same undo record.
 func newBoardServeController(stateDir string, pid int, noSelfUpgrade bool, logf func(string, ...any)) *selfupgrade.Controller {
 	return selfupgrade.NewController(selfupgrade.Config{
 		ProcessKey:     fmt.Sprintf("board-serve.%d", pid),
@@ -201,7 +204,7 @@ func boardStoreStateDir(projectBaseRoot string) string {
 // refuses retry for AttemptMaxAge.
 func (d *boardRefreshDriver) ready(now time.Time) (selfupgrade.Decision, bool) {
 	dec, fresh := d.tick(now)
-	if !fresh || dec.State != selfupgrade.StateReady {
+	if !fresh || dec.State != selfupgrade.StateReady || !d.settled {
 		return selfupgrade.Decision{}, false
 	}
 	return dec, true

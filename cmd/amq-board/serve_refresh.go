@@ -93,7 +93,10 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 	// The in-flight timeout path above does not reach here and keeps its
 	// server (and admitted request) alive.
 	shutdownContext, cancel := context.WithTimeout(context.Background(), time.Until(deadline))
-	_ = oldServer.Shutdown(shutdownContext)
+	if err := oldServer.Shutdown(shutdownContext); err != nil {
+		cancel()
+		return resume()
+	}
 	cancel()
 	remaining := time.Until(deadline)
 	if in.waitPageWork != nil && (remaining <= 0 || !in.waitPageWork(remaining)) {

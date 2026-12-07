@@ -26,15 +26,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"sync"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
 // serveRefreshEnvName carries the FD number of the inherited listener and
-// the address the listener must still be bound to. Format: "<fd>\x00<addr>"
-// (ASCII NUL separator keeps the env value free of spaces).
+// the address the listener must still be bound to. Format: "<fd> <addr>".
 const serveRefreshEnvName = "AMQ_BOARD_SERVE_LISTENER_FD"
 
 // readServeRecordForAdoption validates AND decodes the sealed hand-over
@@ -159,29 +157,11 @@ func inheritServeListener(env []string) (net.Listener, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	// Both descriptors belong to this inbound handover. The caller owns the
-	// wrapper across routing/adoption and closes it on every other exit.
-	// Close also retires the original raw descriptor, not just FileListener's
-	// duplicate, even if project resolution fails before adoption is reached.
-	return &inheritedServeListener{Listener: ln, raw: f}, nil
-}
-
-type inheritedServeListener struct {
-	net.Listener
-	raw  *os.File
-	once sync.Once
-	err  error
-}
-
-func (l *inheritedServeListener) Close() error {
-	l.once.Do(func() {
-		l.err = l.Listener.Close()
-		rawErr := l.raw.Close()
-		if l.err == nil {
-			l.err = rawErr
-		}
-	})
-	return l.err
+	_ = f.Close()
+	// FileListener has its own duplicated descriptor; the inherited raw FD
+	// retires above. Returning the concrete *net.TCPListener keeps every
+	// later listener handover valid instead of hiding the concrete type.
+	return ln, nil
 }
 
 // fakeAddr and the env-string comparison are no longer used here: the

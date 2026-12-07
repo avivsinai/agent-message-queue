@@ -52,16 +52,20 @@ func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	next, err := listenerDup(adopted)
+	if err != nil {
+		t.Fatalf("second handover lost the concrete TCP listener: %v", err)
+	}
+	_ = next.Close()
 	// Close transfers ownership out of this test fixture before probing the raw
 	// original descriptor handed to the environment.
 	if err := adopted.Close(); err != nil {
 		t.Fatal(err)
 	}
 	// If inheritServeListener retired the *os.File it built internally,
-	// another explicit syscall.Close(original.Fd()) will report EBADF.
-	// If instead the file was dropped without .Close, the fd stays live
-	// and the close call returns success — i.e. the peer-probe symptom.
-	if err := syscall.Close(int(original.Fd())); err == nil {
+	// F_GETFD reports EBADF after the owned raw descriptor closes.
+	// If the file were dropped without Close, the raw descriptor would remain live.
+	if _, _, err := syscall.Syscall(syscall.SYS_FCNTL, original.Fd(), syscall.F_GETFD, 0); err == 0 {
 		t.Error("the raw inherited listener descriptor stayed open after net.FileListener duplicated it")
 	}
 	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, original.Fd(), syscall.F_GETFD, 0)

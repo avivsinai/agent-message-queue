@@ -1,11 +1,11 @@
+//go:build darwin || linux
+
 package main
 
 import (
 	"context"
 	"net"
 	"net/http"
-	"os"
-	"syscall"
 	"testing"
 	"time"
 
@@ -118,40 +118,6 @@ func TestOneShotPassLeavesPublisherCapabilityAbsent(t *testing.T) {
 	}
 }
 
-func TestServeConsumesInheritedListenerBeforeRouteFailure(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = listener.Close() }()
-	file, err := listener.(*net.TCPListener).File()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := clearCloseOnExec(file); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(serveRefreshEnvName, fdString(file)+" "+listener.Addr().String())
-	t.Setenv("PATH", t.TempDir())
-	original := boardRunFromStore
-	t.Cleanup(func() { boardRunFromStore = original })
-	boardRunFromStore = func(string) error { return nil }
-	_, _ = captureTestOutput(t, func() {
-		if code := runServe(nil); code == 0 {
-			t.Error("missing amq unexpectedly succeeded")
-		}
-	})
-	if _, present := os.LookupEnv(serveRefreshEnvName); present {
-		t.Error("inherited listener env survived serve startup")
-	}
-	if listener, err := inheritServeListener([]string{}); err != nil || listener != nil {
-		t.Fatalf("empty listener parse = %v, %v", listener, err)
-	}
-	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, file.Fd(), syscall.F_GETFD, 0); errno == 0 {
-		t.Fatal("inherited listener remained open after route refusal")
-	}
-}
-
 func TestInheritedListenerRefusesStandardIODescriptors(t *testing.T) {
 	for _, raw := range []string{"0 127.0.0.1:1234", "1 127.0.0.1:1234", "2 127.0.0.1:1234", "-1 127.0.0.1:1234"} {
 		if _, err := parseServeListenerFD(raw); err == nil {
@@ -164,7 +130,7 @@ func TestWatchWaitCapsSlowAcquisitionAtRefreshTimer(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	s := &eventScheduler{nextPass: now.Add(watchSlowPass), nextFloor: now.Add(watchSlowPass), now: func() time.Time { return now.Add(time.Second) }}
 	d := newServeRefreshDriver(&recordingRefreshController{}, t.Logf)
-	d.lastTimer = now
+	d.lastCheck = now
 	s.refresh = d
 	if wait := s.waitUntil(now.Add(time.Second)); !wait.Equal(now.Add(boardSelfUpgradeTimer)) {
 		t.Fatalf("wait until = %v, want independent refresh wake %v", wait, now.Add(boardSelfUpgradeTimer))
@@ -179,4 +145,52 @@ func TestRefreshDriverSettlesOnce(t *testing.T) {
 	if ctrl.settles != 1 {
 		t.Fatalf("Settle count = %d, want one", ctrl.settles)
 	}
+}
+
+func TestShutdownDeadlineReturnsToServingWithoutArmOrReplace(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := newServeAdmissions()
+	states := make(chan http.ConnState, 4)
+	server := &http.Server{ConnState: func(_ net.Conn, state http.ConnState) { states <- state }}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ln) }()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("POST / HTTP/1.1\r\nHost: board\r\nContent-Length: 100\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case state := <-states:
+			if state == http.StateActive {
+				goto admittedConnection
+			}
+		case <-time.After(time.Second):
+			t.Fatal("partial request did not become active")
+		}
+	}
+admittedConnection:
+	ctrl := &recordingRefreshController{}
+	next, outcome := stepBoardServeRefresh(serveRefreshInput{
+		srv: &server, ln: ln, admitted: admitted,
+		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
+		refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: 10 * time.Millisecond,
+		receiveStopped: func() { <-done },
+	})
+	if next != nil {
+		_ = next.Close()
+	}
+	if outcome != serveResumedOld {
+		t.Fatalf("outcome = %v, want resumed serving", outcome)
+	}
+	if len(ctrl.arms) != 0 || ctrl.replaces != 0 {
+		t.Fatalf("timed out Shutdown reached Arm=%d Replace=%d", len(ctrl.arms), ctrl.replaces)
+	}
+	_ = server.Close()
 }

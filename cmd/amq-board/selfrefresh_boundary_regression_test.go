@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package main
 
 // Regressions for the staff HOLD on the preceding board refresh head. These
@@ -28,6 +30,7 @@ func TestWatchReturnedReplaceCannotReuseStaleDecision(t *testing.T) {
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, replaceErr: errors.New("returned exec")}
 	d := newServeRefreshDriver(ctrl, t.Logf)
 	d.now = func() time.Time { return now }
+	d.settle(now) // The preceding clean observation settles before Arm.
 	s := eventScheduler{refresh: d}
 	s.maybeRefresh(now)
 	s.maybeRefresh(now.Add(time.Second))

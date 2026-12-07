@@ -216,6 +216,7 @@ func TestWatchReadyDecisionArmsThenReplacesOnce(t *testing.T) {
 	clock := &fakeRefreshClock{t: time.Unix(1700000000, 0)}
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, replaceErr: errors.New("injected exec refusal")}
 	d := &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: func(string, ...any) {}, now: clock.now}
+	d.settle(clock.t) // The first clean observation precedes readiness.
 	sched := &eventScheduler{now: clock.now, refresh: d}
 	sched.maybeRefresh(clock.t)
 	if len(ctrl.arms) != 1 || ctrl.arms[0] != refreshFixtureCandidate {

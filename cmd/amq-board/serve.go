@@ -56,9 +56,13 @@ func runServe(args []string) int {
 	// The inherited descriptor is consumed here regardless of later routing,
 	// ownership or adoption failures. It must never leak to answer actions.
 	inheritedLn, inheritErr := inheritServeListener(os.Environ())
+	adopted := false
 	_ = os.Unsetenv(serveRefreshEnvName)
 	defer func() {
-		if inheritedLn != nil {
+		// Before adoption we own the inbound listener. Once adopted, the
+		// concrete net.Listener transferred into http.Server.Serve on start
+		// and its serving loop owns it; do not close it from this defer.
+		if !adopted && inheritedLn != nil {
 			_ = inheritedLn.Close()
 		}
 	}()
@@ -118,7 +122,6 @@ func runServe(args []string) int {
 	// and a sealed hand-over record, take those instead of allocating new
 	// ones, so the open browser page keeps its URL.
 	pid := os.Getpid()
-	adopted := false
 	var adoptedAddr, adoptReason, adoptedSecret string
 	pidDir, err := amqhome.EnsureDir()
 	if err == nil {
@@ -210,7 +213,6 @@ func runServe(args []string) int {
 	// Settle only after an idle serving observation with no queued error.
 	firstCleanTick := time.NewTimer(500 * time.Millisecond)
 	defer firstCleanTick.Stop()
-	settled := false
 loop:
 	for {
 		select {
@@ -227,18 +229,25 @@ loop:
 				code = exitGeneral
 				break loop
 			}
-			if !settled {
+			if !refresh.settled {
 				if idle {
 					refresh.settle(time.Now())
-					settled = true
 				} else {
 					firstCleanTick.Reset(100 * time.Millisecond)
 				}
 			}
 		case <-ticker.C:
-			if admitted.count() != 0 {
+			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
+			if stopServing {
+				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				code = exitGeneral
+				break loop
+			}
+			if !idle {
 				continue
 			}
+			refresh.settle(time.Now())
+
 			dec, ready := refresh.ready(time.Now())
 			if !ready {
 				continue
@@ -387,6 +396,7 @@ func readServeRecord(path string) (serveRecord, bool) {
 // another. Records of dead serves are removed.
 func removeServeFile(pid int) {
 	_ = withServeLock(func(dir string) error {
+		removeServeUpgradeFiles(dir, pid)
 		_ = os.Remove(filepath.Join(dir, ownServeFile(pid)))
 		path := filepath.Join(dir, serveFile)
 		current, ok := readServeRecord(path)
@@ -402,6 +412,7 @@ func removeServeFile(pid int) {
 				continue
 			}
 			if !pidAlive(r.PID) {
+				removeServeUpgradeFiles(dir, r.PID)
 				_ = os.Remove(other)
 				continue
 			}
@@ -420,6 +431,12 @@ func removeServeFile(pid int) {
 		_, err = fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), serveFile), append(data, '\n'), 0o600)
 		return err
 	})
+}
+
+func removeServeUpgradeFiles(dir string, pid int) {
+	state, lock := boardServeStatePaths(dir, pid)
+	_ = os.Remove(state)
+	_ = os.Remove(lock)
 }
 
 // randomToken is 128 random bits, hex encoded.
