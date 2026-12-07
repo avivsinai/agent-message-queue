@@ -101,9 +101,10 @@ func runWakeCheck(args []string) error {
 	fs := flag.NewFlagSet("wake check", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	jsonSchema := addJSONSchemaFlag(fs)
+	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	usage := usageWithFlags(
 		fs,
-		"amq wake check --me <agent> [options]",
+		"amq wake check --me <agent> [--session <name>] [options]",
 		"Inspect wake start and restart capability without mutation.",
 		"",
 		"Reports whether this process can start a full-strength terminal wake,",
@@ -127,7 +128,10 @@ func runWakeCheck(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
-	root := resolveRoot(common.Root)
+	root, _, err := resolveMailboxRoot(common, *sessionFlag)
+	if err != nil {
+		return err
+	}
 	if err := validateKnownHandles(root, common.Strict, me); err != nil {
 		return err
 	}
