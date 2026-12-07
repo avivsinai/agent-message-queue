@@ -42,6 +42,7 @@ const (
 // resolved image recorded in .wake.lock.
 type wakeSelfUpgradeState struct {
 	Enabled              bool
+	startupEnabled       bool
 	Eligible             bool
 	Locator              string
 	Reason               string
@@ -51,6 +52,8 @@ type wakeSelfUpgradeState struct {
 	startupRefusalReason string
 	restartPending       bool
 	refusalPending       *wakeSelfUpgradeRefusalPending
+	killSwitch           *selfupgrade.KillSwitch
+	disabledByShared     bool
 	// settingsVetoed is set while the recorded decision is a settings veto,
 	// so the tick that clears it records the state again.
 	settingsVetoed bool
@@ -225,6 +228,27 @@ func wakeSelfUpgradeDisabledByEnv() bool {
 	default:
 		return false
 	}
+}
+
+// The shared switch prevents new automatic replacements. Restart state
+// already published remains owned by the normal restart state machine.
+func (state *wakeSelfUpgradeState) sharedSwitchDecision(root, agent string) (wakeSelfUpgradeDecision, bool) {
+	if state == nil || state.killSwitch == nil {
+		return wakeSelfUpgradeDecision{}, false
+	}
+	off, source := state.killSwitch.Off()
+	if !off {
+		if state.disabledByShared {
+			state.Enabled = state.startupEnabled
+		}
+		return wakeSelfUpgradeDecision{}, false
+	}
+	state.Enabled = false
+	state.disabledByShared = true
+	return wakeSelfUpgradeDecision{
+		Action: wakeSelfUpgradeActionDisabled,
+		Reason: "disabled by " + source + "; run " + wakeRestartRemedy(root, agent).String() + " to refresh the running image",
+	}, true
 }
 
 // captureWakeSelfUpgradeStartupState never follows the launch locator for

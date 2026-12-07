@@ -76,6 +76,9 @@ type selfUpgradeController struct {
 	settingsSeen       bool
 	settingsObserved   keepaliveSettingsRead
 	disabledBySettings bool
+	sharedSwitch       *selfupgrade.KillSwitch
+	disabledByShared   bool
+	sharedNotice       bool
 }
 
 type selfUpgradeObservation struct {
@@ -110,7 +113,10 @@ type selfUpgradeAttemptsFile struct {
 }
 
 func newSelfUpgradeController(registryPath, locator, version string, enabled bool) *selfUpgradeController {
-	controller := &selfUpgradeController{enabled: enabled}
+	controller := &selfUpgradeController{
+		enabled:      enabled,
+		sharedSwitch: selfupgrade.NewKillSwitch(!enabled, nil),
+	}
 	if !enabled {
 		controller.reason = "disabled by --no-self-upgrade"
 		return controller
@@ -687,7 +693,10 @@ func writeSelfUpgradeJSONFile(path string, data []byte) error {
 }
 
 func (controller *selfUpgradeController) maintain(ctx context.Context) error {
-	if controller == nil || !controller.enabled || !controller.eligible || controller.disabledBySettings {
+	if controller == nil || !controller.enabled || !controller.eligible {
+		return nil
+	}
+	if off, _ := controller.observeSharedSwitch(); off || controller.disabledBySettings {
 		return nil
 	}
 	if ctx != nil {

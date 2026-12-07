@@ -120,6 +120,16 @@ func decodeKeepaliveSettings(raw []byte, read *keepaliveSettingsRead) error {
 	return nil
 }
 
+// The shared switch applies to new replacement attempts on this pass.
+func (controller *selfUpgradeController) observeSharedSwitch() (bool, string) {
+	if controller == nil || controller.sharedSwitch == nil {
+		return false, ""
+	}
+	off, source := controller.sharedSwitch.Off()
+	controller.disabledByShared = off
+	return off, source
+}
+
 // reloadSettings re-reads the settings file once per supervise pass and
 // returns a line to log, or "" when the file is unchanged. Only
 // self_upgrade=false takes effect live; true cannot enable a supervisor
@@ -128,6 +138,15 @@ func decodeKeepaliveSettings(raw []byte, read *keepaliveSettingsRead) error {
 func (controller *selfUpgradeController) reloadSettings() string {
 	if controller == nil || controller.settingsPath == "" {
 		return ""
+	}
+	if off, source := controller.observeSharedSwitch(); off {
+		if !controller.sharedNotice && controller.enabled {
+			controller.sharedNotice = true
+			return "amq-keepalive self-upgrade disabled by " + source + "; restart the supervisor onto the newer image"
+		}
+		controller.sharedNotice = true
+	} else {
+		controller.sharedNotice = false
 	}
 	read := readKeepaliveSettings(controller.settingsPath)
 	if controller.settingsSeen && read.sameObservation(controller.settingsObserved) {
