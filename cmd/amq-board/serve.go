@@ -22,10 +22,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-const serveUsage = `Usage: amq-board serve
+const serveUsage = `Usage: amq-board serve [--no-self-upgrade]
 
 Serve the published board on 127.0.0.1. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
@@ -37,6 +38,7 @@ The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
 	flags.Usage = func() { fmt.Fprint(os.Stderr, serveUsage) }
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -48,6 +50,22 @@ func runServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return exitUsage
 	}
+	if err := boardRunFromStore(version); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board: keeps running from the installed image:", err)
+	}
+	// The inherited descriptor is consumed here regardless of later routing,
+	// ownership or adoption failures. It must never leak to answer actions.
+	inheritedLn, inheritErr := inheritServeListener(os.Environ())
+	adopted := false
+	_ = os.Unsetenv(serveRefreshEnvName)
+	defer func() {
+		// Before adoption we own the inbound listener. Once adopted, the
+		// concrete net.Listener transferred into http.Server.Serve on start
+		// and its serving loop owns it; do not close it from this defer.
+		if !adopted && inheritedLn != nil {
+			_ = inheritedLn.Close()
+		}
+	}()
 	dir, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -100,29 +118,161 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
-	secret, err := randomToken()
-	if err != nil {
-		_ = ln.Close()
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		return exitGeneral
+	// Self-refresh adoption (R6): when the previous image left a descriptor
+	// and a sealed hand-over record, take those instead of allocating new
+	// ones, so the open browser page keeps its URL.
+	pid := os.Getpid()
+	var adoptedAddr, adoptReason, adoptedSecret string
+	pidDir, err := amqhome.EnsureDir()
+	if err == nil {
+		if holder, herr := launch.HolderOf(pid); herr == nil {
+			if inheritErr != nil {
+				adoptReason = "self-refresh descriptor unreadable: " + inheritErr.Error()
+			} else if inheritedLn != nil {
+				// Adoption compares the kernel's bound address, not the env string.
+				adoptedAddr = inheritedLn.Addr().String()
+				r, reason := readServeRecordForAdoption(filepath.Join(pidDir, "board"), pid, holder, adoptedAddr)
+				if reason == "" {
+					_ = ln.Close()
+					ln = inheritedLn
+					adoptedSecret = r.Token
+					live.WriteToken = r.WriteToken
+					adopted = true
+				} else {
+					adoptReason = "self-refresh fell back to a fresh listener: " + reason
+				}
+			}
+		} else if inheritedLn != nil || inheritErr != nil {
+			adoptReason = "self-refresh process-start unavailable: " + herr.Error()
+		}
+	} else if inheritedLn != nil || inheritErr != nil {
+		adoptReason = "self-refresh home unavailable: " + err.Error()
+	}
+	if !adopted && inheritedLn != nil {
+		_ = inheritedLn.Close()
+	}
+	if adopted && adoptReason == "" {
+		// The registry record below publishes through writeServeFile.
+	} else if adoptReason != "" {
+		logf("amq-board: %s", adoptReason)
+	}
+	secret := ""
+	if adopted {
+		secret = adoptedSecret
+	} else {
+		var err error
+		secret, err = randomToken()
+		if err != nil {
+			_ = ln.Close()
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitGeneral
+		}
 	}
 	host := ln.Addr().String()
-	srv := &http.Server{Handler: live.Handler(secret, host), BaseContext: func(net.Listener) context.Context { return ctx }, ReadTimeout: 20 * time.Second, ReadHeaderTimeout: 10 * time.Second}
+	admitted := newServeAdmissions()
+	srv := &http.Server{
+		Handler:           admitted.wrap(live.Handler(secret, host)),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadTimeout:       20 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	fmt.Printf("amq-board: serving http://%s/%s/\n", host, secret)
-	record := serveRecord{URL: "http://" + host, Token: secret, PID: os.Getpid(), StartedAt: time.Now().UTC()}
+	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken}
+	if holder, herr := launch.HolderOf(pid); herr == nil {
+		record.ProcessStart = holder.ProcessStart
+	}
 	if err := writeServeFile(record); err != nil {
 		logf("serve.json not written; local clients will not find this server: %v", err)
 	}
 
 	go func() { live.Loop(ctx, board.ServeEvery) }()
-	served := make(chan error, 1)
-	go func() { served <- srv.Serve(ln) }()
+	// Each Serve call gets its own result channel. A planned stop
+	// closes (and therefore triggers the return of) the currently-bound
+	// Serve; I drain that channel immediately before starting the next
+	// Serve so a stale closed-listener error can never be misread as a
+	// post-resume failure in the intended current Serve call.
+	var served chan error
+	startServe := func(ln net.Listener) {
+		served = make(chan error, 1)
+		go func() { served <- srv.Serve(ln) }()
+	}
+	startServe(ln)
+
+	// The refresh driver has one controller per running pid. State lives beside
+	// serve.<pid>.json so a service sharing the same home does not race on
+	// the record. Replace hand-off captures the listener descriptor BEFORE
+	// the http server stops (so an unready candidate leaves the listener
+	// usable); the driver passes the new descriptor through env only.
+	stateDir := filepath.Join(pidDir, "board")
+	ctrl := newBoardServeController(stateDir, pid, *noSelfUpgrade, logf)
+	refresh := newServeRefreshDriver(ctrl, logf)
+
 	code := 0
-	select {
-	case <-ctx.Done():
-	case err := <-served:
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		code = exitGeneral
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	// Settle only after an idle serving observation with no queued error.
+	firstCleanTick := time.NewTimer(500 * time.Millisecond)
+	defer firstCleanTick.Stop()
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case err := <-served:
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			code = exitGeneral
+			break loop
+		case <-firstCleanTick.C:
+			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
+			if stopServing {
+				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				code = exitGeneral
+				break loop
+			}
+			if !refresh.settled {
+				if idle {
+					refresh.settle(time.Now())
+				} else {
+					firstCleanTick.Reset(100 * time.Millisecond)
+				}
+			}
+		case <-ticker.C:
+			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
+			if stopServing {
+				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				code = exitGeneral
+				break loop
+			}
+			if !idle {
+				continue
+			}
+			refresh.settle(time.Now())
+
+			dec, ready := refresh.ready(time.Now())
+			if !ready {
+				continue
+			}
+			nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
+				srv: &srv, ln: ln, admitted: admitted, dec: dec, refresh: refresh,
+				env: os.Environ(), argv: os.Args, logf: logf,
+				drainTimeout:   answerTimeout + 5*time.Second,
+				receiveStopped: func() { <-served },
+				waitPageWork:   live.WaitTimeout,
+			})
+			switch outcome {
+			case serveRefreshedNext:
+				break loop
+			case serveResumedOld:
+				ln = nextLn
+				startServe(ln)
+				continue
+			case serveAborted:
+				code = exitGeneral
+				break loop
+			case serveHoldCandidate:
+				continue
+			}
+		}
 	}
 	// End the view: no new request, then wait for the running refresh,
 	// whose commands the cancelled context kills.
@@ -135,16 +285,35 @@ func runServe(args []string) int {
 	return code
 }
 
+// cleanServeObservation gives a failed Serve or cancellation priority when
+// its channel is already ready at the clean-tick observation.
+func cleanServeObservation(ctx context.Context, served <-chan error, admitted *serveAdmissions) (idle bool, stop bool, serveErr error) {
+	select {
+	case <-ctx.Done():
+		return false, true, context.Cause(ctx)
+	case err := <-served:
+		return false, true, err
+	default:
+		return admitted.count() == 0, false, nil
+	}
+}
+
 // serveFile is the discovery record of a running serve, below ~/.amq.
 const serveFile = "serve.json"
 
 // serveRecord is what a local client needs to read a running serve:
 // URL/<token>/model.json. The record is stale when PID is not alive.
+//
+// ProcessStart and WriteToken are present ONLY in serve.<pid>.json — they
+// are the adoption secrets for self-refresh (R6). writeServeFile omits
+// them from serve.json, which keeps its current discovery shape.
 type serveRecord struct {
-	URL       string    `json:"url"`
-	Token     string    `json:"token"`
-	PID       int       `json:"pid"`
-	StartedAt time.Time `json:"started_at"`
+	URL          string    `json:"url"`
+	Token        string    `json:"token"`
+	PID          int       `json:"pid"`
+	StartedAt    time.Time `json:"started_at"`
+	ProcessStart string    `json:"process_start,omitempty"`
+	WriteToken   string    `json:"write_token,omitempty"`
 }
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
@@ -168,20 +337,46 @@ func withServeLock(fn func(dir string) error) error {
 // serve.json can name another running serve when the one it names stops.
 func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
+// publicServeRecord is the discovery-only view of a serveRecord: it
+// carries URL, Token (the URL secret), PID and StartedAt, but never the
+// sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
+// writers of serve.json — writeServeFile on initial publication and
+// removeServeFile when the pointer has to move to a younger live serve
+// once this one stops — MUST go through this helper before they marshal,
+// so neither leaks the hand-over material to the discovery path local
+// clients read.
+func publicServeRecord(r serveRecord) serveRecord {
+	r.ProcessStart, r.WriteToken = "", ""
+	return r
+}
+
 // writeServeFile publishes r as this serve's own record and as
 // ~/.amq/board/serve.json, atomically, mode 0600: the token in it opens every
 // route of the server.
+//
+// serve.<pid>.json is the sealed hand-over record (R6): it carries the
+// process-start token and the action write token in addition to the
+// discovery fields. serve.json (the discovery pointer reachable by other
+// clients) only carries the discovery fields, so its JSON shape today does
+// not change.
 func writeServeFile(r serveRecord) error {
-	data, err := json.MarshalIndent(r, "", "  ")
+	selfData, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
+	selfData = append(selfData, '\n')
+	public := publicServeRecord(r)
+	publicData, err := json.MarshalIndent(public, "", "  ")
+	if err != nil {
+		return err
+	}
+	publicData = append(publicData, '\n')
 	return withServeLock(func(dir string) error {
-		for _, name := range []string{ownServeFile(r.PID), serveFile} {
-			if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), name), data, 0o600); err != nil {
-				return err
-			}
+		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), ownServeFile(r.PID)), selfData, 0o600); err != nil {
+			return err
+		}
+		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), serveFile), publicData, 0o600); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -201,6 +396,7 @@ func readServeRecord(path string) (serveRecord, bool) {
 // another. Records of dead serves are removed.
 func removeServeFile(pid int) {
 	_ = withServeLock(func(dir string) error {
+		removeServeUpgradeFiles(dir, pid)
 		_ = os.Remove(filepath.Join(dir, ownServeFile(pid)))
 		path := filepath.Join(dir, serveFile)
 		current, ok := readServeRecord(path)
@@ -216,6 +412,7 @@ func removeServeFile(pid int) {
 				continue
 			}
 			if !pidAlive(r.PID) {
+				removeServeUpgradeFiles(dir, r.PID)
 				_ = os.Remove(other)
 				continue
 			}
@@ -226,6 +423,7 @@ func removeServeFile(pid int) {
 		if !found {
 			return os.Remove(path)
 		}
+		next = publicServeRecord(next)
 		data, err := json.MarshalIndent(next, "", "  ")
 		if err != nil {
 			return err
@@ -233,6 +431,12 @@ func removeServeFile(pid int) {
 		_, err = fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), serveFile), append(data, '\n'), 0o600)
 		return err
 	})
+}
+
+func removeServeUpgradeFiles(dir string, pid int) {
+	state, lock := boardServeStatePaths(dir, pid)
+	_ = os.Remove(state)
+	_ = os.Remove(lock)
 }
 
 // randomToken is 128 random bits, hex encoded.

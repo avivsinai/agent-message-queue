@@ -3,32 +3,50 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
-func TestOlderPublisherNotice(t *testing.T) {
+func TestOlderPublisherNoticesAllCapabilityStates(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(selfupgrade.EnvNoSelfUpgrade, "")
 	tests := []struct {
-		name, publisher, reader string
-		older                   bool
+		name, publisher, reader, want string
+		capable                       bool
+		switchOff                     bool
 	}{
-		{name: "older publisher", publisher: "0.200.0", reader: "0.201.0", older: true},
-		{name: "same version", publisher: "0.201.0", reader: "0.201.0"},
+		{
+			name:      "evidence absent means publisher predates self refresh",
+			publisher: "0.200.0", reader: "0.201.0", capable: false,
+			want: "published by amq-board 0.200.0, which predates self-refresh; run amq-board service install once to move to 0.201.0",
+		},
+		{
+			name:      "capable switch off names source and restart command",
+			publisher: "0.200.0", reader: "0.201.0", capable: true, switchOff: true,
+			want: "published by amq-board 0.200.0; installed is 0.201.0; self-refresh is off (AMQ_NO_SELF_UPGRADE); run amq-board service install to move to 0.201.0",
+		},
+		{
+			name:      "capable switch on takes newer release next pass",
+			publisher: "0.200.0", reader: "0.201.0", capable: true,
+			want: "published by amq-board 0.200.0; the watch takes 0.201.0 by itself at its next pass",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := OlderPublisherNotice(test.publisher, test.reader)
-			if test.older {
-				want := "published by amq-board 0.200.0; this is 0.201.0. Restart the watch (amq-board sync --watch), or run amq-board service install again, to publish with 0.201.0."
-				if got != want {
-					t.Fatalf("notice = %q, want %q", got, want)
-				}
-				if strings.Count(got, "0.200.0") != 1 || strings.Count(got, "0.201.0") != 2 {
-					t.Fatalf("notice has wrong versions: %q", got)
-				}
-				return
+			if test.switchOff {
+				t.Setenv(selfupgrade.EnvNoSelfUpgrade, "1")
 			}
-			if got != "" {
-				t.Fatalf("same-version notice = %q, want none", got)
+			got := OlderPublisherNoticeWithCapability(test.publisher, test.reader, test.capable)
+			if got != test.want {
+				t.Fatalf("notice = %q; want %q", got, test.want)
 			}
 		})
+	}
+	if got := OlderPublisherNoticeWithCapability("0.201.0", "0.201.0", true); got != "" {
+		t.Fatalf("same-version notice = %q, want none", got)
+	}
+	got := OlderPublisherNoticeWithCapability("0.200.0", "0.201.0", true)
+	if strings.Count(got, "0.200.0") != 1 || strings.Count(got, "0.201.0") != 1 {
+		t.Fatalf("switch-on notice versions = %q", got)
 	}
 }

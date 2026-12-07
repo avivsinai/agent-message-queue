@@ -256,6 +256,13 @@ type eventScheduler struct {
 	lastPass     time.Time
 	nextPass     time.Time
 	nextFloor    time.Time
+	// refresh is non-nil only when --watch is active. At the end of each
+	// pass the driver runs the cadence Check; on Ready it Arms, runs the
+	// normal stop and Replaces. The returned channels let the driver
+	// pick between the timer and an interruptible wait cycle, since after
+	// an armed attempt os/exec replaces the running image and the
+	// loop never resumes.
+	refresh *boardRefreshDriver
 }
 
 func (s *eventScheduler) report(format string, args ...any) {
@@ -404,6 +411,28 @@ func (s *eventScheduler) close() { s.closeWatch() }
 
 // Start acquires immediately. Subsequent work follows a queue change, a
 // reader request, a ten-minute floor, or a watch-failure recovery.
+// waitUntil includes acquisition, debounce, floor and independent refresh
+// wakeups. The refresh timer must cap the ten-minute idle acquisition wait.
+func (s *eventScheduler) waitUntil(now time.Time) time.Time {
+	wait := s.nextPass
+	if s.events != nil || s.watcher != nil {
+		if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
+			wait = at
+		}
+	}
+	if s.nextFloor.Before(wait) {
+		wait = s.nextFloor
+	}
+	// The self-refresh clock is an independent five-minute wakeup,
+	// not merely a rate limit evaluated at the ten-minute slow pass.
+	if s.refresh != nil {
+		if at := s.refresh.nextTimer(s.now()); at.Before(wait) {
+			wait = at
+		}
+	}
+	return wait
+}
+
 func (s *eventScheduler) await(ctx context.Context) int {
 	defer s.close()
 	if s.now == nil {
@@ -478,20 +507,17 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				if err := s.rebuild(state); err != nil {
 					s.failCause(err.Error())
 					s.nextPass = s.now().Add(watchRetryGap)
+				} else if s.refresh != nil {
+					s.refresh.settle(now)
 				}
 			} else {
 				s.nextPass = s.now().Add(watchRetryGap)
 			}
 		}
-		wait := s.nextPass
-		if s.events != nil || s.watcher != nil {
-			if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
-				wait = at
-			}
+		if s.refresh != nil {
+			s.maybeRefresh(s.now())
 		}
-		if s.nextFloor.Before(wait) {
-			wait = s.nextFloor
-		}
+		wait := s.waitUntil(s.now())
 		tick, stop := pause(wait.Sub(s.now()))
 		select {
 		case <-ctx.Done():

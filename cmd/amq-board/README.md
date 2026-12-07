@@ -580,6 +580,19 @@ transports cap at 4 MiB. The panel starts no acquisition, no
 initialization and no worker. Run `amq-board sync --watch` separately
 for updates.
 
+The running watch and the running page each move to a strictly newer
+installed release on their own at a quiet moment: the watch between
+passes when no acquisition or notification is in flight; the page when
+no HTTP handler is admitted. A refresh is the normal stop, then the
+new image with the listener descriptor carried through
+`AMQ_BOARD_SERVE_LISTENER_FD` only — the sealed `serve.<pid>.json`
+record lets the next image adopt the same address, the URL secret and
+the action token, so an open browser page keeps its URL without
+reload. Either switch off (`--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE`
+or `~/.amq/self-upgrade.json`) keeps the running release and
+`amq-board service status` names `amq-board service install` as the
+explicit restart command.
+
 ## Serve and login service
 
 `amq-board serve` follows `pane.json` on its existing polls. The page

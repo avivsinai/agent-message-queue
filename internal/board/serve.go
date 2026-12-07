@@ -133,6 +133,24 @@ func (l *Live) Wait() {
 	l.active.Wait()
 }
 
+// WaitTimeout returns false if page work outlives its stop budget. The
+// caller then keeps this image alive rather than abandoning the refresh.
+func (l *Live) WaitTimeout(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		l.active.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // Loop waits for requests. ReadRequests enables a build on each read route;
 // an idle server has no ticker and does no work.
 func (l *Live) Loop(ctx context.Context, _ time.Duration) {

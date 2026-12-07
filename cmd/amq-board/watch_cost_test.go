@@ -30,11 +30,15 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := board.NewStore(root, identity, "host-watch-test")
+	ctx := context.Background()
+	host, err := boardHostID(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	store, err := board.NewStore(root, identity, host)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = store.Init(ctx); err != nil {
 		t.Fatal(err)
 	}

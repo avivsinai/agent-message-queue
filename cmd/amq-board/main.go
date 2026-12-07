@@ -231,7 +231,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	default:
 		// The snapshot writer may precede this reader's build. This is
 		// text-only, so the JSON selection and other views do not add it.
-		notice := OlderPublisherNotice(publisher, version)
+		notice := OlderPublisherNoticeWithCapability(publisher, version, state.Input.SelfRefresh)
 		err = board.WriteTextWithNotice(os.Stdout, model, notice)
 	}
 	if err != nil {
