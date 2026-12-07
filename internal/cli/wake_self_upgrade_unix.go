@@ -240,7 +240,6 @@ func (state *wakeSelfUpgradeState) sharedSwitchDecision(root, agent string) (wak
 	if !off {
 		if state.disabledByShared {
 			state.Enabled = state.startupEnabled
-			state.disabledByShared = false
 		}
 		return wakeSelfUpgradeDecision{}, false
 	}

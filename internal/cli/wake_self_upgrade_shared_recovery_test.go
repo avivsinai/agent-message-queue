@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package cli
 
 import (
@@ -64,6 +66,42 @@ func TestSharedSwitchRecoveryClearsWakeDiagnosticWithUnchangedProbe(t *testing.T
 		t.Fatal(err)
 	}
 	maintain()
+}
+
+func TestSharedSwitchRecoveryRetriesAFailedDiagnostic(t *testing.T) {
+	fixture := newWakeRestartFixture(t)
+	state := selfUpgradeStateForUnchangedLocator(t)
+	state.startupEnabled = state.Enabled
+	state.killSwitch = selfupgrade.NewKillSwitch(false, nil)
+	state.Enabled = false
+	state.disabledByShared = true
+	cfg := wakeConfig{
+		root: fixture.root, me: fixture.agent, selfUpgrade: state,
+		settings:                  defaultWakeSettings(),
+		inspectTerminalGeneration: func() wakeLockInspection { return fixture.lock },
+	}
+	failedInspection := fixture.lock
+	failedInspection.Lock.Generation = "owner changed between inspection and recording"
+	cfg.inspectTerminalGeneration = func() wakeLockInspection { return failedInspection }
+	err := maintainWakeSelfUpgradeAtLoopBoundary(
+		&cfg, fixture.agentDir, fixedWakeAdmissionWatcher{errors: make(chan error)}, false, false,
+	)
+	if err == nil || !strings.Contains(err.Error(), "wake changed before self-upgrade diagnostic publication") {
+		t.Fatalf("failed diagnostic write = %v", err)
+	}
+	if !cfg.selfUpgrade.disabledByShared || !cfg.selfUpgrade.Enabled {
+		t.Fatalf("failed recovery lost marker or enabled state: %+v", cfg.selfUpgrade)
+	}
+	cfg.inspectTerminalGeneration = func() wakeLockInspection { return fixture.lock }
+	if err := maintainWakeSelfUpgradeAtLoopBoundary(
+		&cfg, fixture.agentDir, fixedWakeAdmissionWatcher{errors: make(chan error)}, false, false,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.selfUpgrade.disabledByShared {
+		t.Fatal("successful recovery retained the shared veto marker")
+	}
+	assertWakeSelfUpgradeDiagnosticAction(t, fixture, wakeSelfUpgradeActionUnchanged)
 }
 
 func TestWakeLocalDisableKeepsItsLegacySettingsContract(t *testing.T) {
