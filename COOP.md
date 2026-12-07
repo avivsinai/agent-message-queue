@@ -375,15 +375,6 @@ seats, declare the three handles there and follow [Running co-op mode](#running-
 In each seat, run `amq env --json` and check `me` and `session_name`, then
 run `amq drain --for-turn` once.
 
-On an expensive seat such as the lead, configure `hold_normal` and
-`hold_low` so routine results can share a turn (see
-[Hold by priority](docs/wake-operations.md#hold-by-priority)). Run this
-inside the lead's `factory` seat:
-
-```sh
-amq wake config --me lead --hold-normal 2m --hold-low 10m
-```
-
 ### Brief the builder and check the floor
 
 **Lead.** Write the outcome, permitted files and worktree, expected completion
