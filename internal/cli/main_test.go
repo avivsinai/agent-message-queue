@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/update"
 )
 
@@ -133,7 +134,8 @@ func runTestHelperProcess(m *testing.M) {
 // from inside a coop session every test that passes --root to a temp dir
 // would look like a refused cross-tree send (#144).
 func clearRoutingEnv() {
-	for _, k := range []string{"AM_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT", "AM_BASE_ROOT_ID", "AM_SESSION", "AMQ_GLOBAL_ROOT", envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD"} {
+	testenv.ClearSessionRouting()
+	for _, k := range []string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD"} {
 		_ = os.Unsetenv(k)
 	}
 }

@@ -1,4 +1,4 @@
-// Package testenv isolates integration tests from the caller’s environment.
+// Package testenv isolates tests from the caller's environment.
 package testenv
 
 import (
@@ -15,5 +15,13 @@ func LeaveCallerTmux(t testing.TB) {
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// ClearSessionRouting removes a caller's queue pin before tests resolve
+// temporary roots. Each test that needs a session sets its own environment.
+func ClearSessionRouting() {
+	for _, name := range []string{"AM_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT", "AM_BASE_ROOT_ID", "AM_SESSION", "AMQ_GLOBAL_ROOT"} {
+		_ = os.Unsetenv(name)
 	}
 }
