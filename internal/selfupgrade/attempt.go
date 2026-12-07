@@ -78,6 +78,15 @@ func (attempt Attempt) Matches(evidence ImageEvidence) bool {
 	return attempt.Candidate == RefusedCandidateFromEvidence(evidence)
 }
 
+// SameImage reports whether evidence has the content this attempt installed.
+// A process runs a staged or stored copy of the installed file, so a running
+// image shares the candidate's hash and version and never its inode.
+func (attempt Attempt) SameImage(evidence ImageEvidence) bool {
+	return attempt.Candidate.SHA256 != "" &&
+		attempt.Candidate.SHA256 == evidence.SHA256 &&
+		attempt.Candidate.EmbeddedVersion == evidence.EmbeddedVersion
+}
+
 func (attempt Attempt) RefusalReason() string {
 	return fmt.Sprintf(
 		"replacement attempt was armed at %s and did not settle; refusing while the attempt is fresh relative to the recorded timestamp",

@@ -175,6 +175,43 @@ func TestWakeSelfUpgradeAttemptPersistsBeforeRestartExec(t *testing.T) {
 	}
 }
 
+func TestRunningStagedWakeSettlesItsAttempt(t *testing.T) {
+	// agent-message-queue-6f2g: the running stage shares content, not inode.
+	fixture := newWakeRestartFixture(t)
+	removeWakeRestartRecordForTest(t, fixture)
+	candidatePath := writeWakeSelfUpgradeCandidate(t, t.TempDir(), "candidate")
+	candidate, err := captureWakeImageEvidence(candidatePath, "0.228.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := fixture.record
+	record.Source = wakeRestartSourceSelf
+	record.Candidate = candidate
+	setWakeSelfUpgradeAttemptClock(t, time.Unix(1_700_000_000, 0))
+	if err := withWakeMutationScopeInDir(fixture.agentDir, wakeGuardWait, func(scope *wakeMutationScope) error {
+		return writeWakeRestartRecordAt(scope, record)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := persistWakeSelfUpgradeAttemptAtBoundary(fixture.agentDir, fixture.lock, record); err != nil {
+		t.Fatal(err)
+	}
+	running := candidate
+	running.Device++
+	running.Inode++
+	state := selfUpgradeStateForCandidate(t, candidatePath)
+	inspection := inspectWakeLock(fixture.root, fixture.agent)
+	if !inspection.IdentityConfirmed {
+		t.Fatal("fixture wake has no confirmed identity")
+	}
+	if err := settleWakeSelfUpgradeAttemptAtBoundary(&state, fixture.agentDir, inspection, running); err != nil {
+		t.Fatal(err)
+	}
+	if got := readWakeSelfUpgradeAttemptForTest(t, fixture); got.Status != selfupgrade.AttemptStatusSettled {
+		t.Fatalf("running staged copy left attempt unsettled: %#v", got)
+	}
+}
+
 func setWakeSelfUpgradeAttemptClock(t *testing.T, now time.Time) {
 	t.Helper()
 	previous := wakeSelfUpgradeNow
