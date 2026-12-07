@@ -5,7 +5,6 @@ package selfupgrade
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +27,6 @@ func TestControllerExplicitLocatorUsesAmbientImageWhenStoreCopySurvivesLocator(t
 		if !status.Eligible || status.State == StateUnavailable {
 			t.Fatalf("store controller with matching ambient installed image = %#v", status)
 		}
-		fmt.Fprint(os.Stdout, "survived\n")
 		return
 	}
 	t.Setenv(EnvInstalledImage, "")
