@@ -94,7 +94,8 @@ func TestDoctorNamesSharedSelfUpgradeSwitch(t *testing.T) {
 	}
 	registryPath := testRegistryTempPath(t)
 	output := &bytes.Buffer{}
-	code := (App{Stdout: output, Stderr: &bytes.Buffer{}}).Run(
+	diagnostics := &bytes.Buffer{}
+	code := (App{Stdout: output, Stderr: diagnostics}).Run(
 		context.Background(), []string{"doctor", "--registry", registryPath},
 	)
 	if code != 0 {
@@ -109,5 +110,17 @@ func TestDoctorNamesSharedSelfUpgradeSwitch(t *testing.T) {
 	if got := report.SelfUpgrade["disabled_by"]; got != "~/.amq/self-upgrade.json" ||
 		!strings.Contains(fmt.Sprint(report.SelfUpgrade["restart"]), "restart") {
 		t.Fatalf("doctor shared switch = %#v, want source and restart instruction", report.SelfUpgrade)
+	}
+	if err := os.WriteFile(path, []byte(`{bad`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if code := (App{Stdout: output, Stderr: diagnostics}).Run(
+		context.Background(), []string{"doctor", "--registry", registryPath},
+	); code != 0 {
+		t.Fatalf("doctor with refused switch exit = %d", code)
+	}
+	if !strings.Contains(diagnostics.String(), "self-upgrade setting refused") {
+		t.Fatalf("doctor stderr = %q, want shared switch refusal", diagnostics.String())
 	}
 }

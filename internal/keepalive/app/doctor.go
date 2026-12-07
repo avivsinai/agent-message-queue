@@ -2,6 +2,9 @@ package app
 
 import (
 	"flag"
+	"io"
+	"log"
+	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -31,7 +34,7 @@ func (a App) doctor(args []string) error {
 		return err
 	}
 	return printJSON(a.Stdout, doctorReport{
-		File: file, SelfUpgrade: doctorSelfUpgradeSetting(settingsPath, *registryPath),
+		File: file, SelfUpgrade: doctorSelfUpgradeSetting(settingsPath, *registryPath, a.Stderr),
 	})
 }
 
@@ -55,7 +58,7 @@ type doctorSetting struct {
 
 // doctorSelfUpgradeSetting shows a refused file with the default, the value
 // a starting supervisor runs with; a running one keeps its last good value.
-func doctorSelfUpgradeSetting(path, registryPath string) doctorSetting {
+func doctorSelfUpgradeSetting(path, registryPath string, stderr io.Writer) doctorSetting {
 	read := readKeepaliveSettings(path)
 	setting := doctorSetting{Value: true, Source: "default", Path: path, Status: keepaliveSettingsStatusOK}
 	switch {
@@ -66,7 +69,10 @@ func doctorSelfUpgradeSetting(path, registryPath string) doctorSetting {
 	case read.selfUpgradeSet:
 		setting.Value, setting.Source = read.selfUpgrade, "file"
 	}
-	if off, source := selfupgrade.NewKillSwitch(false, nil).Off(); off {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	if off, source := selfupgrade.NewKillSwitch(false, log.New(stderr, "self-upgrade: ", 0)).Off(); off {
 		setting.Value = false
 		setting.DisabledBy = source
 		setting.Restart = "restart the supervisor: amq-keepalive supervise --registry " + registryPath

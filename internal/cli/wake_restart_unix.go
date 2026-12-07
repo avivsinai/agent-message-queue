@@ -1978,6 +1978,7 @@ func maintainWakeSelfUpgradeAtLoopBoundary(
 		}
 		cfg.selfUpgrade.restartPending = false
 	}
+	sharedVetoCleared := cfg.selfUpgrade.disabledByShared
 	// The setting stops new candidates; a restart request already published
 	// above is control-plane state and finishes.
 	if decision, off := cfg.selfUpgrade.sharedSwitchDecision(cfg.root, cfg.me); off {
@@ -1992,6 +1993,16 @@ func maintainWakeSelfUpgradeAtLoopBoundary(
 		cfg.selfUpgrade.settingsVetoed = true
 		return recordWakeSelfUpgradeDecision(agentDir, cfg.inspectTerminalGeneration(), state, decision)
 	}
+	if sharedVetoCleared {
+		// An unchanged probe must not preserve the shared veto record after it
+		// clears; only its idle decision replaces the shared-off diagnosis.
+		if err := recordWakeSelfUpgradeDecision(
+			agentDir, cfg.inspectTerminalGeneration(), cfg.selfUpgrade,
+			wakeSelfUpgradeIdleDecision(cfg.selfUpgrade),
+		); err != nil {
+			return err
+		}
+	}
 	if cfg.selfUpgrade.settingsVetoed {
 		// Later ticks return early while the locator is unchanged, so the
 		// veto record would otherwise outlive the veto.
@@ -2005,6 +2016,7 @@ func maintainWakeSelfUpgradeAtLoopBoundary(
 		}
 		cfg.selfUpgrade.settingsVetoed = false
 	}
+	cfg.selfUpgrade.disabledByShared = false
 	if cfg.selfUpgrade.Enabled && cfg.selfUpgrade.Eligible {
 		for _, attempt := range cfg.selfUpgrade.attempts {
 			if attempt.Status == selfupgrade.AttemptStatusAttempt && attempt.IsFutureUncertain(wakeSelfUpgradeNow()) {

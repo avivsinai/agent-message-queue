@@ -2829,7 +2829,7 @@ func (s *wakeStart) prepareNotifier() error {
 		s.resumeEligible,
 	)
 	s.selfUpgrade.startupEnabled = s.selfUpgrade.Enabled
-	s.selfUpgrade.killSwitch = selfupgrade.NewKillSwitch(*s.flags.noSelfUpgrade, nil)
+	s.selfUpgrade.killSwitch = selfupgrade.NewKillSwitch(false, nil)
 	if err := loadWakeSelfUpgradeAttemptAtStartup(
 		&s.selfUpgrade,
 		s.activeAgentDir,
@@ -3215,6 +3215,7 @@ func (s *wakeStart) recordStartupSelfUpgrade(cfg *wakeConfig) {
 	selfUpgrade := s.selfUpgrade
 	if decision, off := selfUpgrade.sharedSwitchDecision(cfg.root, cfg.me); off {
 		selfUpgrade.Enabled = false
+		cfg.selfUpgrade.disabledByShared = true
 		if err := recordWakeSelfUpgradeDecision(
 			s.activeAgentDir, s.currentWake, selfUpgrade, decision,
 		); err != nil {
