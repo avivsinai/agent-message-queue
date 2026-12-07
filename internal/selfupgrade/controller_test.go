@@ -1,6 +1,8 @@
 package selfupgrade
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -93,6 +95,71 @@ func TestControllerLocatorReplacementRetainsAttemptAndHoldsCandidate(t *testing.
 	}
 }
 
+func TestControllerExplicitLocatorMustNameRunningImage(t *testing.T) {
+	dir := t.TempDir()
+	running := captureControllerTestImage(t, filepath.Join(dir, "running", "amq-keepalive"), "1.0.0")
+	locator := filepath.Join(dir, "installed", "amq-keepalive")
+	captureControllerTestImage(t, locator, "1.0.0")
+	oldExecutable, oldCapture := controllerExecutable, controllerCaptureImage
+	t.Cleanup(func() { controllerExecutable, controllerCaptureImage = oldExecutable, oldCapture })
+	controllerExecutable = func() (string, error) { return running.ExecutionPath, nil }
+	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", ImageEvidence{}, err
+		}
+		return resolved, running, nil
+	}
+	c := NewController(Config{ProcessKey: "keepalive", BinaryName: "amq-keepalive", Locator: locator, RunningVersion: "1.0.0", StateDir: filepath.Join(dir, "state")})
+	if status := c.Status(); status.Eligible || status.State != StateUnavailable || status.Reason != "installed locator does not name the running image" {
+		t.Fatalf("explicit different locator Status = %#v, want exact unavailable identity refusal", status)
+	}
+}
+
+func TestControllerExplicitLocatorAcceptsStoredCopyWithoutRecordedInstalledImage(t *testing.T) {
+	dir := t.TempDir()
+	contents := []byte("same running and installed content")
+	digest := sha256.Sum256(contents)
+	runningDir := filepath.Join(dir, "home", ".amq", "state", "versions", hex.EncodeToString(digest[:]))
+	if err := os.MkdirAll(runningDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runningPath := filepath.Join(runningDir, "amq-keepalive")
+	locator := filepath.Join(dir, "installed", "amq-keepalive")
+	if err := os.MkdirAll(filepath.Dir(locator), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{runningPath, locator} {
+		if err := os.WriteFile(path, contents, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	running, err := CaptureImageEvidence(runningPath, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv(EnvNoSelfUpgrade, "")
+	t.Setenv(EnvInstalledImage, "")
+	oldExecutable, oldCapture := controllerExecutable, controllerCaptureImage
+	t.Cleanup(func() { controllerExecutable, controllerCaptureImage = oldExecutable, oldCapture })
+	controllerExecutable = func() (string, error) { return runningPath, nil }
+	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", ImageEvidence{}, err
+		}
+		return resolved, running, nil
+	}
+	c := NewController(Config{ProcessKey: "keepalive", BinaryName: "amq-keepalive", Locator: locator, RunningVersion: "1.0.0", StateDir: filepath.Join(dir, "state")})
+	if status := c.Status(); !status.Eligible || status.State == StateUnavailable {
+		t.Fatalf("stored-copy explicit locator Status = %#v, want eligible with no recorded installed image", status)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "state")); !os.IsNotExist(err) {
+		t.Fatalf("accepted explicit locator created state before Arm: %v", err)
+	}
+}
+
 func TestControllerSettleUsesRunningImageNotLocator(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	f := newControllerFixture(t, "1.2.0", "1.3.0")
@@ -158,7 +225,7 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	}
 	controllerExecImage = func(ImageEvidence, []string, []string) error { return errors.New("unexpected exec") }
 	f.controller = NewController(Config{
-		ProcessKey: "remote", RunningVersion: runningVersion, Locator: f.locator,
+		ProcessKey: "remote", RunningVersion: runningVersion,
 		StateDir: filepath.Join(dir, "state"),
 	})
 	return f

@@ -15,7 +15,7 @@ func TestSwarmPIDProcessKeysPreserveIndependentArmedRecords(t *testing.T) {
 	}
 	stateDir := filepath.Join(f.dir, "state")
 	controller := func(processKey, runningVersion string) *Controller {
-		return NewController(Config{ProcessKey: processKey, RunningVersion: runningVersion, Locator: f.locator, StateDir: stateDir})
+		return NewController(Config{ProcessKey: processKey, RunningVersion: runningVersion, StateDir: stateDir})
 	}
 	now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
 	a := controller("swarm-bridge.501", "1.0.0")
