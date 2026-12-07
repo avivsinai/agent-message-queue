@@ -52,7 +52,11 @@ func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = adopted.Close() }()
+	// Close transfers ownership out of this test fixture before probing the raw
+	// original descriptor handed to the environment.
+	if err := adopted.Close(); err != nil {
+		t.Fatal(err)
+	}
 	// If inheritServeListener retired the *os.File it built internally,
 	// another explicit syscall.Close(original.Fd()) will report EBADF.
 	// If instead the file was dropped without .Close, the fd stays live

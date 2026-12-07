@@ -29,8 +29,6 @@ import (
 // boardSelfUpgradeInterval matches the watch's existing 30 s self-upgrade
 // poll cadence (and the slice-1 contract). Every face Check never runs more
 // often than this and is additionally gated by the wait's own cadence.
-var boardNoSelfUpgrade bool
-
 // boardRunFromStore is replaced by TestMain so tests never re-exec their
 // own test runner when exercising route and controller behavior.
 var boardRunFromStore = selfupgrade.RunFromStore
@@ -62,16 +60,25 @@ type boardRefreshDriver struct {
 
 	lastCheck time.Time
 	lastTimer time.Time
+	settled   bool
 	lastState selfupgrade.State
 }
 
 func (d *boardRefreshDriver) settle(now time.Time) {
-	if d.ctrl == nil {
+	if d.ctrl == nil || d.settled {
 		return
 	}
+	d.settled = true
 	if err := d.ctrl.Settle(now); err != nil && d.logf != nil {
 		d.logf("self-upgrade settle: %v", err)
 	}
+}
+
+func (d *boardRefreshDriver) nextTimer(now time.Time) time.Time {
+	if d.lastTimer.IsZero() {
+		return now
+	}
+	return d.lastTimer.Add(boardSelfUpgradeTimer)
 }
 
 // tick rate limits Check independently of the loop's own cadence.
@@ -83,8 +90,8 @@ func (d *boardRefreshDriver) tick(now time.Time) (selfupgrade.Decision, bool) {
 	dueRate := d.lastCheck.IsZero() || now.Sub(d.lastCheck) >= boardSelfUpgradeInterval
 	// The long poll supplements checks at idle moments; it never bypasses
 	// the minimum interval since the previous Check.
-	if !dueRate || !dueTimer && d.lastCheck.IsZero() {
-		return selfupgrade.Decision{State: d.lastState}, false
+	if !dueRate {
+		return selfupgrade.Decision{}, false
 	}
 	dec := d.ctrl.Check(now)
 	d.lastCheck = now
@@ -125,10 +132,10 @@ func newServeRefreshDriver(ctrl refreshController, logf func(string, ...any)) *b
 // newBoardWatchController builds the watch controller contracted by the
 // spec. The store directory is the state directory of the watch so the
 // record and attempts live beside the publish state it owns.
-func newBoardWatchController(stateDir string, logf func(string, ...any)) *selfupgrade.Controller {
+func newBoardWatchController(stateDir string, noSelfUpgrade bool, logf func(string, ...any)) *selfupgrade.Controller {
 	return selfupgrade.NewController(selfupgrade.Config{
 		ProcessKey:     "board-watch",
-		NoSelfUpgrade:  boardNoSelfUpgrade,
+		NoSelfUpgrade:  noSelfUpgrade,
 		BinaryName:     "amq-board",
 		RunningVersion: version,
 		StateDir:       stateDir,
@@ -139,10 +146,10 @@ func newBoardWatchController(stateDir string, logf func(string, ...any)) *selfup
 // newBoardServeController builds the serve controller contracted by R6.
 // Each running instance has its own key so two serves sharing a state
 // directory (and the shared ~ file) never race over one record.
-func newBoardServeController(stateDir string, pid int, logf func(string, ...any)) *selfupgrade.Controller {
+func newBoardServeController(stateDir string, pid int, noSelfUpgrade bool, logf func(string, ...any)) *selfupgrade.Controller {
 	return selfupgrade.NewController(selfupgrade.Config{
 		ProcessKey:     fmt.Sprintf("board-serve.%d", pid),
-		NoSelfUpgrade:  boardNoSelfUpgrade,
+		NoSelfUpgrade:  noSelfUpgrade,
 		BinaryName:     "amq-board",
 		RunningVersion: version,
 		StateDir:       stateDir,
@@ -192,15 +199,20 @@ func boardStoreStateDir(projectBaseRoot string) string {
 // then Replace with the running os.Args and env. A returned Replace logs
 // once and the loop continues on the running image; the held attempt then
 // refuses retry for AttemptMaxAge.
+func (d *boardRefreshDriver) ready(now time.Time) (selfupgrade.Decision, bool) {
+	dec, fresh := d.tick(now)
+	if !fresh || dec.State != selfupgrade.StateReady {
+		return selfupgrade.Decision{}, false
+	}
+	return dec, true
+}
+
 func (s *eventScheduler) maybeRefresh(now time.Time) {
 	if s.refresh == nil {
 		return
 	}
-	dec, fresh := s.refresh.tick(now)
-	if !fresh {
-		return
-	}
-	if dec.State != selfupgrade.StateReady {
+	dec, ready := s.refresh.ready(now)
+	if !ready {
 		return
 	}
 	env := os.Environ()

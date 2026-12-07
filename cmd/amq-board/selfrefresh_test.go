@@ -118,9 +118,11 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 	}
 	host := "127.0.0.1:43210"
 	cases := []struct {
-		name   string
-		mutate func(*serveRecord)
-		chmod  os.FileMode
+		name        string
+		mutate      func(*serveRecord)
+		chmod       os.FileMode
+		suffix      string
+		missingAddr bool
 	}{
 		{name: "wrong mode", chmod: 0o644},
 		{name: "missing process start", mutate: func(r *serveRecord) { r.ProcessStart = "" }},
@@ -129,6 +131,8 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 		{name: "missing write token", mutate: func(r *serveRecord) { r.WriteToken = "" }},
 		{name: "missing secret", mutate: func(r *serveRecord) { r.Token = "" }},
 		{name: "address mismatch", mutate: func(r *serveRecord) { r.URL = "http://127.0.0.1:1" }},
+		{name: "trailing data", suffix: "{}"},
+		{name: "missing bound address", missingAddr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,10 +155,14 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 			if mode == 0 {
 				mode = 0o600
 			}
-			if err := os.WriteFile(path, append(data, '\n'), mode); err != nil {
+			if err := os.WriteFile(path, append(append(data, '\n'), tc.suffix...), mode); err != nil {
 				t.Fatal(err)
 			}
-			if _, reason := readServeRecordForAdoption(dir, pid, holder, host); reason == "" {
+			address := host
+			if tc.missingAddr {
+				address = ""
+			}
+			if _, reason := readServeRecordForAdoption(dir, pid, holder, address); reason == "" {
 				t.Fatal("corrupted hand-over record was accepted")
 			}
 		})

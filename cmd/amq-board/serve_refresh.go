@@ -5,6 +5,7 @@ package main
 // production driver owns. Only the drain deadline is shortened in tests.
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"time"
@@ -58,6 +59,7 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 	// Disable future requests on idle keep-alive connections as well as new
 	// connections. Only pre-admitted requests may still finish.
 	oldServer := *in.srv
+	deadline := time.Now().Add(in.drainTimeout)
 	in.admitted.beginStopping()
 	oldServer.SetKeepAlivesEnabled(false)
 	_ = stopAdmission(in.ln)
@@ -90,8 +92,11 @@ func stepBoardServeRefresh(in serveRefreshInput) (net.Listener, serveRefreshOutc
 	// retain the disabled keep-alive bit even if it is toggled back on.
 	// The in-flight timeout path above does not reach here and keeps its
 	// server (and admitted request) alive.
-	_ = oldServer.Close()
-	if in.waitPageWork != nil && !in.waitPageWork(in.drainTimeout) {
+	shutdownContext, cancel := context.WithTimeout(context.Background(), time.Until(deadline))
+	_ = oldServer.Shutdown(shutdownContext)
+	cancel()
+	remaining := time.Until(deadline)
+	if in.waitPageWork != nil && (remaining <= 0 || !in.waitPageWork(remaining)) {
 		return resume()
 	}
 	// Arm while neither HTTP handlers nor background page work are live.

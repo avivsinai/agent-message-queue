@@ -2,8 +2,9 @@ package main
 
 // Staff regression ttue item 6: service status reads the installed watch's
 // publisher evidence from its own store, then shares one capability-aware
-// notice with the ordinary text view. The test route is entirely synthetic;
-// no real HOME, login unit or mailbox is used.
+// notice with the ordinary text view. The publication comes from the production watch pass with no capability or
+// input-version literal supplied by the test. Service reads that store in
+// text and JSON and confirms the automatic-upgrade notice.
 
 import (
 	"context"
@@ -14,14 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
 func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 	dir := evalSymlinksFatal(t, t.TempDir())
-	root := filepath.Join(dir, ".agent-mail")
 	ctx := context.Background()
 	// HOME is isolated before any amqhome identity file is created.
 	previousDir, err := os.Getwd()
@@ -33,46 +31,29 @@ func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("PATH", dir)
-	t.Setenv("AMQ_NO_SELF_UPGRADE", "1")
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.StableTreeIdentity(root)
+	t.Setenv("AMQ_NO_SELF_UPGRADE", "")
+	oldVersion := version
+	version = "0.225.0"
+	// Actual watch publication supplies capability and version itself.
+	// Service status must read this exact store and see the notice.
+	run, _ := watchFixture(t)
+	published, err := run.pass(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := boardHostID(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(root, identity, host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := store.ReadContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = store.CommitState(ctx, board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{
-		Now: initial.Input.Now, Version: "0.225.0", SelfRefresh: true,
-		Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	store := run.store
+	root := store.BaseRoot
+	identity := store.BaseRootID
 	exe := filepath.Join(dir, "amq-board")
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho 0.226.0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldExe, oldRun, oldOut, oldVersion := serviceExecutable, loginservice.Run, loginservice.RunOutput, version
+	oldExe, oldRun, oldOut := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	installedVersion := "0.226.0"
 	t.Cleanup(func() {
 		serviceExecutable, loginservice.Run, loginservice.RunOutput, version = oldExe, oldRun, oldOut, oldVersion
 	})
-	version = "0.226.0"
+	version = installedVersion
 	serviceExecutable = func() (string, error) { return exe, nil }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "\tstate = running\n\tpid = 73\n", nil }
 	loginservice.Run = func(string, ...string) error { return nil }
@@ -102,7 +83,8 @@ func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	amq := filepath.Join(dir, "amq")
-	script := "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n"
+	t.Setenv("PATH", dir)
+	script := "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = --json ] && [ \"$3\" = --session ] && [ \"$4\" = sample ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n"
 	if err := os.WriteFile(amq, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -125,12 +107,12 @@ func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 			t.Fatalf("status code=%d output err=%v: %s", code, err, output)
 		}
 		text := string(output)
-		for _, part := range []string{"0.226.0", "0.225.0", "published by amq-board", "AMQ_NO_SELF_UPGRADE", "amq-board service install"} {
+		for _, part := range []string{"0.226.0", published.Input.Version, "published by amq-board", "takes 0.226.0 by itself"} {
 			if !strings.Contains(text, part) {
 				t.Errorf("json=%v status omits %q: %s", jsonOut, part, text)
 			}
 		}
-		wantNotice := "published by amq-board 0.225.0; installed is 0.226.0; self-refresh is off (AMQ_NO_SELF_UPGRADE); run amq-board service install to move to 0.226.0"
+		wantNotice := "published by amq-board " + published.Input.Version + "; the watch takes 0.226.0 by itself at its next pass"
 		if !strings.Contains(text, wantNotice) {
 			t.Errorf("json=%v missing exact publisher notice %q: %s", jsonOut, wantNotice, text)
 		}

@@ -23,8 +23,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"sync"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
@@ -71,11 +73,14 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 	if err := ownedfile.ValidatePathOwnership("serve.<pid>.json", full, info); err != nil {
 		return serveRecord{}, err.Error()
 	}
-	decoder := json.NewDecoder(f)
+	decoder := json.NewDecoder(io.LimitReader(f, 64<<10))
 	decoder.DisallowUnknownFields()
 	var r serveRecord
 	if err := decoder.Decode(&r); err != nil {
 		return serveRecord{}, fmt.Sprintf("decode: %v", err)
+	}
+	if trailing := struct{}{}; decoder.Decode(&trailing) != io.EOF {
+		return serveRecord{}, "trailing data after adoption record"
 	}
 	if r.PID != pid {
 		return serveRecord{}, fmt.Sprintf("pid %d is not mine", r.PID)
@@ -89,7 +94,10 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 	if !isHex32(r.WriteToken) {
 		return serveRecord{}, "write token is not a 32-hex token"
 	}
-	if boundAddr != "" && r.URL != "http://"+boundAddr {
+	if boundAddr == "" {
+		return serveRecord{}, "listener has no bound address"
+	}
+	if r.URL != "http://"+boundAddr {
 		return serveRecord{}, fmt.Sprintf("recorded URL %s does not match listener %s", r.URL, boundAddr)
 	}
 	return r, ""
@@ -121,16 +129,24 @@ func isHex32(s string) bool {
 //
 // Returns nil listener (no hand-over env) when the parent was not started
 // from a refreshed image.
+func parseServeListenerFD(raw string) (int, error) {
+	var fd int
+	var addr string
+	n, err := fmt.Sscanf(raw, "%d %s", &fd, &addr)
+	if err != nil || n != 2 || fd < 3 {
+		return 0, fmt.Errorf("malformed listener descriptor handover: %q", raw)
+	}
+	return fd, nil
+}
+
 func inheritServeListener(env []string) (net.Listener, error) {
 	raw := lookupEnv(env, serveRefreshEnvName)
 	if raw == "" {
 		return nil, nil
 	}
-	var fd int
-	var addr string
-	n, err := fmt.Sscanf(raw, "%d %s", &fd, &addr)
-	if err != nil || n != 2 || fd <= 0 {
-		return nil, fmt.Errorf("malformed listener descriptor handover: %q", raw)
+	fd, err := parseServeListenerFD(raw)
+	if err != nil {
+		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), "amq-board serve listener")
 	if f == nil {
@@ -143,16 +159,29 @@ func inheritServeListener(env []string) (net.Listener, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	// net.FileListener returns a NEW net.Listener wrapping a dup'd descriptor.
-	// The original *os.File still owns the raw fd; close it so the leaked fd
-	// retires here, once, instead of relying on the finalizer. The critical
-	// distinction: the FD number registered as the hand-over entry in env
-	// must stay live across exec for the child to find it, so clearing the
-	// CLOEXEC bit happens on the consumer side before exec; in the adopting
-	// process the *os.File wrapper becomes redundant the moment
-	// FileListener returns.
-	_ = f.Close()
-	return ln, nil
+	// Both descriptors belong to this inbound handover. The caller owns the
+	// wrapper across routing/adoption and closes it on every other exit.
+	// Close also retires the original raw descriptor, not just FileListener's
+	// duplicate, even if project resolution fails before adoption is reached.
+	return &inheritedServeListener{Listener: ln, raw: f}, nil
+}
+
+type inheritedServeListener struct {
+	net.Listener
+	raw  *os.File
+	once sync.Once
+	err  error
+}
+
+func (l *inheritedServeListener) Close() error {
+	l.once.Do(func() {
+		l.err = l.Listener.Close()
+		rawErr := l.raw.Close()
+		if l.err == nil {
+			l.err = rawErr
+		}
+	})
+	return l.err
 }
 
 // fakeAddr and the env-string comparison are no longer used here: the

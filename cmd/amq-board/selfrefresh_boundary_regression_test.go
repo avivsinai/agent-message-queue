@@ -142,7 +142,7 @@ func TestAcceptedConnectionCannotEnterAfterStop(t *testing.T) {
 	}
 }
 
-func TestBothCommandsCallFromStoreAndContinueOnRefusal(t *testing.T) {
+func TestFromStoreRunsAfterFlagsOnlyForLongLivedCommands(t *testing.T) {
 	original := boardRunFromStore
 	t.Cleanup(func() { boardRunFromStore = original })
 	called := 0
@@ -150,17 +150,22 @@ func TestBothCommandsCallFromStoreAndContinueOnRefusal(t *testing.T) {
 		called++
 		return errors.New("fixture unavailable")
 	}
-	for _, args := range [][]string{{"serve", "--help"}, {"sync", "--watch", "--help"}} {
-		_, stderr := captureTestOutput(t, func() {
-			if code := run(args); code != 0 {
-				t.Errorf("run(%v) exit %d", args, code)
-			}
-		})
+	t.Setenv("PATH", t.TempDir())
+	for _, args := range [][]string{{"serve", "--help"}, {"sync", "--watch", "--help"}, {"sync"}, {"sync", "--watch", "--notify=owner"}} {
+		before := called
+		_, _ = captureTestOutput(t, func() { _ = run(args) })
+		if called != before {
+			t.Errorf("%v unexpectedly entered the version store", args)
+		}
+	}
+	for _, args := range [][]string{{"serve"}, {"sync", "--watch"}} {
+		before := called
+		_, stderr := captureTestOutput(t, func() { _ = run(args) })
+		if called != before+1 {
+			t.Errorf("%v did not enter the version store exactly once", args)
+		}
 		if !strings.Contains(stderr, "amq-board: keeps running from the installed image: fixture unavailable") {
 			t.Errorf("%v lacks continuation reason: %q", args, stderr)
 		}
-	}
-	if called != 2 {
-		t.Fatalf("from-store calls = %d, want one per command", called)
 	}
 }

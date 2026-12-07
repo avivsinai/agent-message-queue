@@ -110,15 +110,12 @@ func boardSyncLog(stderr *os.File) io.Writer {
 }
 
 func runSync(args []string) int {
-	if err := boardRunFromStore(version); err != nil {
-		_, _ = fmt.Fprintln(boardSyncLog(os.Stderr), "amq-board: keeps running from the installed image:", err)
-	}
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
 	log := boardSyncLog(os.Stderr)
 	flags := flag.NewFlagSet("amq-board sync", flag.ContinueOnError)
 	flags.SetOutput(log)
-	flags.BoolVar(&boardNoSelfUpgrade, "no-self-upgrade", false, "keep the running release until restart")
+	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
 	init := flags.Bool("init", false, "initialize the project store for the first time")
 	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
@@ -148,6 +145,11 @@ func runSync(args []string) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board sync:", err)
 		return exitUsage
+	}
+	if *watch {
+		if err := boardRunFromStore(version); err != nil {
+			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
+		}
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -190,7 +192,7 @@ func runSync(args []string) int {
 	if *watch {
 		sched := startEventScheduler(run, floor, logf, time.Now)
 		stateDir := boardStoreStateDir(initial.BaseRoot)
-		ctrl := newBoardWatchController(stateDir, logf)
+		ctrl := newBoardWatchController(stateDir, *noSelfUpgrade, logf)
 		sched.refresh = &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: logf, now: time.Now}
 		return sched.await(ctx)
 	}
@@ -287,6 +289,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
+	acquisition.Input.SelfRefresh = r.watch
 	history, messages, evidence, answerReceipts := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, state.Messages)
 	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
 	acquisition.Messages, acquisition.Evidence = messages, evidence

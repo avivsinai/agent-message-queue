@@ -411,6 +411,28 @@ func (s *eventScheduler) close() { s.closeWatch() }
 
 // Start acquires immediately. Subsequent work follows a queue change, a
 // reader request, a ten-minute floor, or a watch-failure recovery.
+// waitUntil includes acquisition, debounce, floor and independent refresh
+// wakeups. The refresh timer must cap the ten-minute idle acquisition wait.
+func (s *eventScheduler) waitUntil(now time.Time) time.Time {
+	wait := s.nextPass
+	if s.events != nil || s.watcher != nil {
+		if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
+			wait = at
+		}
+	}
+	if s.nextFloor.Before(wait) {
+		wait = s.nextFloor
+	}
+	// The self-refresh clock is an independent five-minute wakeup,
+	// not merely a rate limit evaluated at the ten-minute slow pass.
+	if s.refresh != nil {
+		if at := s.refresh.nextTimer(s.now()); at.Before(wait) {
+			wait = at
+		}
+	}
+	return wait
+}
+
 func (s *eventScheduler) await(ctx context.Context) int {
 	defer s.close()
 	if s.now == nil {
@@ -481,7 +503,6 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.mailboxFacts = beforePass
 			}
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
-			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
 					s.failCause(err.Error())
@@ -494,17 +515,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 		}
 		if s.refresh != nil {
-			s.maybeRefresh(now)
+			s.maybeRefresh(s.now())
 		}
-		wait := s.nextPass
-		if s.events != nil || s.watcher != nil {
-			if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
-				wait = at
-			}
-		}
-		if s.nextFloor.Before(wait) {
-			wait = s.nextFloor
-		}
+		wait := s.waitUntil(s.now())
 		tick, stop := pause(wait.Sub(s.now()))
 		select {
 		case <-ctx.Done():

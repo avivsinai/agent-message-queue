@@ -24,7 +24,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
-	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 const serveUsage = `Usage: amq-board serve [--no-self-upgrade]
@@ -37,12 +36,9 @@ The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 `
 
 func runServe(args []string) int {
-	if err := boardRunFromStore(version); err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: keeps running from the installed image:", err)
-	}
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
-	flags.BoolVar(&boardNoSelfUpgrade, "no-self-upgrade", false, "keep the running release until restart")
+	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
 	flags.Usage = func() { fmt.Fprint(os.Stderr, serveUsage) }
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -54,6 +50,18 @@ func runServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return exitUsage
 	}
+	if err := boardRunFromStore(version); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board: keeps running from the installed image:", err)
+	}
+	// The inherited descriptor is consumed here regardless of later routing,
+	// ownership or adoption failures. It must never leak to answer actions.
+	inheritedLn, inheritErr := inheritServeListener(os.Environ())
+	_ = os.Unsetenv(serveRefreshEnvName)
+	defer func() {
+		if inheritedLn != nil {
+			_ = inheritedLn.Close()
+		}
+	}()
 	dir, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -114,16 +122,13 @@ func runServe(args []string) int {
 	var adoptedAddr, adoptReason, adoptedSecret string
 	pidDir, err := amqhome.EnsureDir()
 	if err == nil {
-		dir := filepath.Join(pidDir, "board")
 		if holder, herr := launch.HolderOf(pid); herr == nil {
-			inheritedLn, herr := inheritServeListener(os.Environ())
-			if herr != nil {
-				adoptReason = "self-refresh descriptor unreadable: " + herr.Error()
+			if inheritErr != nil {
+				adoptReason = "self-refresh descriptor unreadable: " + inheritErr.Error()
 			} else if inheritedLn != nil {
-				// Conversion materialised the kernel-bound listener; use
-				// its Addr() — the adoption check compares the real bound address.
+				// Adoption compares the kernel's bound address, not the env string.
 				adoptedAddr = inheritedLn.Addr().String()
-				r, reason := readServeRecordForAdoption(dir, pid, holder, adoptedAddr)
+				r, reason := readServeRecordForAdoption(filepath.Join(pidDir, "board"), pid, holder, adoptedAddr)
 				if reason == "" {
 					_ = ln.Close()
 					ln = inheritedLn
@@ -132,17 +137,21 @@ func runServe(args []string) int {
 					adopted = true
 				} else {
 					adoptReason = "self-refresh fell back to a fresh listener: " + reason
-					_ = inheritedLn.Close()
 				}
 			}
-		} else if os.Getenv(serveRefreshEnvName) != "" {
+		} else if inheritedLn != nil || inheritErr != nil {
 			adoptReason = "self-refresh process-start unavailable: " + herr.Error()
 		}
-		if adopted && adoptReason == "" {
-			// the registry record below publishes via writeServeFile
-		} else if adoptReason != "" {
-			logf("amq-board: %s", adoptReason)
-		}
+	} else if inheritedLn != nil || inheritErr != nil {
+		adoptReason = "self-refresh home unavailable: " + err.Error()
+	}
+	if !adopted && inheritedLn != nil {
+		_ = inheritedLn.Close()
+	}
+	if adopted && adoptReason == "" {
+		// The registry record below publishes through writeServeFile.
+	} else if adoptReason != "" {
+		logf("amq-board: %s", adoptReason)
 	}
 	secret := ""
 	if adopted {
@@ -165,16 +174,12 @@ func runServe(args []string) int {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	fmt.Printf("amq-board: serving http://%s/%s/\n", host, secret)
-	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC()}
-	if err := writeServeFile(record); err != nil {
-		logf("serve.json not written; local clients will not find this server: %v", err)
-	}
+	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
-		record.WriteToken = live.WriteToken
-		if err := writeServeFile(record); err != nil {
-			logf("serve.%d.json not written: %v", pid, err)
-		}
+	}
+	if err := writeServeFile(record); err != nil {
+		logf("serve.json not written; local clients will not find this server: %v", err)
 	}
 
 	go func() { live.Loop(ctx, board.ServeEvery) }()
@@ -196,7 +201,7 @@ func runServe(args []string) int {
 	// the http server stops (so an unready candidate leaves the listener
 	// usable); the driver passes the new descriptor through env only.
 	stateDir := filepath.Join(pidDir, "board")
-	ctrl := newBoardServeController(stateDir, pid, logf)
+	ctrl := newBoardServeController(stateDir, pid, *noSelfUpgrade, logf)
 	refresh := newServeRefreshDriver(ctrl, logf)
 
 	code := 0
@@ -234,8 +239,8 @@ loop:
 			if admitted.count() != 0 {
 				continue
 			}
-			dec, _ := refresh.tick(time.Now())
-			if dec.State != selfupgrade.StateReady {
+			dec, ready := refresh.ready(time.Now())
+			if !ready {
 				continue
 			}
 			nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{

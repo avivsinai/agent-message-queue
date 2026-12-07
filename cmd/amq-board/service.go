@@ -357,7 +357,7 @@ func servicePublisherNotice(st serviceState) string {
 		return "publisher version unavailable"
 	}
 	state, err := store.ReadView(context.Background())
-	if err != nil || store.Dir != filepath.Join(baseRoot, "extensions", "board") {
+	if err != nil || store.Dir != filepath.Join(filepath.Clean(baseRoot), "extensions", "board") {
 		return "publisher version unavailable"
 	}
 	return OlderPublisherNoticeWithCapability(state.Input.Version, version, state.Input.SelfRefresh)
@@ -491,9 +491,6 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	st.Exe = inst.Exe
 	st.Version = boardBinaryVersion(runner, inst.Dir, st.Exe)
 	st.Running = u.Running() == nil
-	if notice := servicePublisherNotice(st); notice != "" {
-		st.Notice = notice
-	}
 	// The notify handles from the unit's args.
 	for i, arg := range inst.Args {
 		if arg == "--session" && i+1 < len(inst.Args) {
@@ -523,6 +520,9 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 		st.State = "current"
 	} else {
 		st.State = "stale"
+	}
+	if notice := servicePublisherNotice(st); notice != "" {
+		st.Notice = notice
 	}
 	return st, nil
 }
