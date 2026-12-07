@@ -34,7 +34,7 @@ func runPeerAdd(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
-	allowIn := fs.String("allow-in", "", "comma-separated inbound handles")
+	allowIn := fs.String("allow-in", "", "comma-separated local handles that this peer may deliver to")
 	x25519 := fs.String("x25519", "", "peer's 64-character lowercase X25519 public hex")
 	from := fs.String("from", "", "file holding the peer's identity public output (default: stdin)")
 	fromLine := fs.String("from-line", "", "pairing line from peer line")

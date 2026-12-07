@@ -2541,7 +2541,7 @@ Writes nothing until --confirm-fingerprint matches the peer line.
 
 Options:
   -allow-in string
-        comma-separated inbound handles
+        comma-separated local handles that this peer may deliver to
   -confirm-fingerprint string
         26-character fingerprint that must match before the pin is written
   -from-line string

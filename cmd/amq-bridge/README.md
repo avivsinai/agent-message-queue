@@ -38,8 +38,9 @@ amq-bridge peer line --root "$AM_ROOT" --fingerprint
 ```
 
 `amq peer pair --confirm-fingerprint <26-char> --allow-in <handles> '<line>'`
-execs `amq-bridge peer add` and prints the local line. The pin is not
-written until the fingerprint matches. Agents do not run `peer add`,
+execs `amq-bridge peer add` and prints the local line. `--allow-in` names the
+local handles that the peer may deliver to. The pin is not written until the
+fingerprint matches. Agents do not run `peer add`,
 `peer remove`, or `peer pair`.
 
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
