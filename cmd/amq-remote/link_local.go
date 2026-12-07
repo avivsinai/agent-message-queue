@@ -108,14 +108,15 @@ func (ps *pageServer) Busy() (bool, string) {
 	defer ps.mu.Unlock()
 	now := time.Now()
 	for _, page := range ps.pages {
+		if !now.Before(page.deadline) {
+			continue
+		}
 		select {
 		case <-page.done:
 			return true, "unread local confirmation page outcome"
 		default:
 		}
-		if now.Before(page.deadline) {
-			return true, "unanswered local confirmation page"
-		}
+		return true, "unanswered local confirmation page"
 	}
 	return false, ""
 }

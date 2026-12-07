@@ -75,8 +75,29 @@ func defineServeFlags(fs *flag.FlagSet, meDefault string) serveFlags {
 	}
 }
 
+// serveStandalone replaces in the same process after an ordinary stop. If
+// replacement returns (for example, verification refused the candidate), it
+// keeps the running image alive by running the endpoint again.
+func serveStandalone(run func() (int, error, func() error)) (int, error) {
+	for {
+		code, err, replace := run()
+		if replace == nil {
+			return code, err
+		}
+		if err := replace(); err != nil {
+			selfUpgradeLogger.Error("installed release replacement did not apply; continuing on running image: %v", err)
+		}
+	}
+}
+
 // serve runs the endpoint: store, attachments, IPC socket, AMQ import loop.
 func serve(args []string, stdout, stderr io.Writer) (int, error) {
+	return serveStandalone(func() (int, error, func() error) {
+		return runServe(args, stdout, stderr)
+	})
+}
+
+func runServe(args []string, stdout, stderr io.Writer) (int, error, func() error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := addCommon(fs)
@@ -87,16 +108,16 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(stdout)
 			fs.PrintDefaults()
-			return 0, nil
+			return 0, nil, nil
 		}
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
+		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err), nil
 	}
 	if *poll <= 0 {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll)
+		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll), nil
 	}
 	stateDir, err := c.stateDir()
 	if err != nil {
-		return protocol.ExitUsage, err
+		return protocol.ExitUsage, err, nil
 	}
 	manifestFile := manifest.DefaultPath(stateDir)
 	if *manifestPath != "" {
@@ -106,7 +127,8 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	// EnsureAgent, no store, no socket, so it also works while an endpoint
 	// for this root is running.
 	if *discover {
-		return discoverAndPrint(c.root, stateDir, manifestFile, *codexSocket, stdout, stderr)
+		code, err := discoverAndPrint(c.root, stateDir, manifestFile, *codexSocket, stdout, stderr)
+		return code, err, nil
 	}
 	stdout = logSink(stateDir, stdout)
 	stderr = logSink(stateDir, stderr)
@@ -159,7 +181,7 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		if *codexThread == "" {
 			threads, err = codex.LoadedThreads(*codexSocket)
 			if err != nil {
-				return 0, fmt.Errorf("list codex threads: %w", err)
+				return 0, fmt.Errorf("list codex threads: %w", err), nil
 			}
 		}
 		for _, id := range threads {
@@ -182,7 +204,8 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		_, ep, carrier, _, err = serveStartupFrom(stateDir, c.root, *me, manifestFile, mfSnap, sugar, carrierPublish, &carrier, stderr, wireCarrier(c.root, stderr))
 	}
 	if err != nil {
-		return serveStartupError(err, sugar, manifestFile)
+		code, err := serveStartupError(err, sugar, manifestFile)
+		return code, err, nil
 	}
 	// carrier.Warn and the cross-project reply router are installed
 	// inside startupSequence (wireCarrier) BEFORE Reconcile, so the startup
@@ -195,13 +218,13 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	spool, err := sender.Open(stateDir)
 	if err != nil {
 		_ = ep.Close()
-		return 0, err
+		return 0, err, nil
 	}
 	drainer := sender.NewDrainer(spool, ep)
 	server, err := ipc.Listen(stateDir, ep)
 	if err != nil {
 		_ = ep.Close()
-		return 0, err
+		return 0, err, nil
 	}
 	server.SetVersion(version)
 	server.SetRegistrar(liveRegistrar(c.root, stateDir, *me, ep))
@@ -258,13 +281,13 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 		lastImport := ""
 		checkRefresh := time.NewTicker(30 * time.Second)
 		defer checkRefresh.Stop()
-		settled := false
+		settled, retrySettle := false, false
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-checkRefresh.C:
-				if refresh.poll() {
+				if refresh.poll(&settled, &retrySettle) {
 					refreshStop = true
 					stop()
 					return
@@ -295,7 +318,7 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 				if drainErr != nil {
 					say(stderr, "drain: %v", drainErr)
 				}
-				refresh.settleAfterCleanTick(drainErr == nil && cleanTick, &settled)
+				refresh.settleAfterCleanTick(drainErr == nil && cleanTick, &settled, &retrySettle)
 				// Reap independent of Drain activity: a live submit settles
 				// its own envelope, so Drain finds nothing, and the settled
 				// envelopes must still go once they pass the horizon.
@@ -317,11 +340,11 @@ func serve(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	if err == nil && refreshStop {
 		if supervisedRemote() {
-			return upRefreshExitCode, nil
+			return upRefreshExitCode, nil, nil
 		}
-		refresh.replaceStandalone()
+		return 0, nil, refresh.replaceStandalone
 	}
-	return 0, err
+	return 0, err, nil
 }
 
 // serveExitCode is serve's exit for an error it returned without one. Exit 6

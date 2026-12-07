@@ -38,7 +38,7 @@ func TestUpWaitDelayKillsSigtermIgnoringChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	const delay = 400 * time.Millisecond
-	sp := &execSpawner{binary: bin, waitDelay: delay, env: append(os.Environ(), "GO_TEST_HELPER_UP611132=1")}
+	sp := &execSpawner{image: bin, argv0: bin, waitDelay: delay, env: append(os.Environ(), "GO_TEST_HELPER_UP611132=1")}
 	cmdArgs := []string{"-test.run=TestHelperSigtermIgnoringChild$"}
 
 	ctx, cancel := context.WithCancel(context.Background())

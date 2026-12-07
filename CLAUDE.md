@@ -43,8 +43,7 @@ Full release, signing, secret, and recovery procedures live in
 - Use `amq cleanup` for mailbox retention and `amq dlq purge` for an explicit
   dead-letter purge. Logs and derived extension caches have documented bounds.
 - AMQ remains daemon-free. Supervisors can run `wake` or `monitor`, but AMQ
-  does not own their lifecycle. Remote `serve`/`up` refreshes only at a quiet
-  stop; it never restarts a conversation tool or harness.
+  does not own their lifecycle.
 
 ## Build and Development Commands
 
@@ -166,6 +165,11 @@ Mailbox layout:
   restart-only. Do not add configuration that a running process reads only at
   startup; which processes reload what is in
   [configuration.md](docs/configuration.md#hot-reload).
+  A command that runs for hours takes a strictly newer installed release at
+  its safe point through `internal/selfupgrade`, or is listed in
+  `docs/configuration.md` with its one-line reason. `amq-remote up`'s
+  replacement execs the new supervisor in the same PID, so its terminal and
+  launchd ownership survive.
 
 ## CLI Surface and Coordination
 

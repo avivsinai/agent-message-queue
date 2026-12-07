@@ -41,6 +41,7 @@ func (p *fakeProc) Signal(os.Signal) error { return nil }
 // fakeSpawner returns a sequence of processes from a queue.
 type fakeSpawner struct {
 	mu     sync.Mutex
+	args   []string
 	procs  []fakeProc
 	spawns int
 }
@@ -48,6 +49,7 @@ type fakeSpawner struct {
 func (s *fakeSpawner) Spawn(ctx context.Context, args []string) (process, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.args = append([]string(nil), args...)
 	idx := s.spawns
 	s.spawns++
 	if idx >= len(s.procs) {

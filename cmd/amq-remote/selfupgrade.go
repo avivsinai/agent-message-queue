@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,6 +32,7 @@ type remoteRefresh struct {
 
 	mu          sync.Mutex
 	observation *selfupgrade.Status
+	settleError string
 }
 
 func newRemoteRefresh(controller refreshController, quiet func() (bool, string)) *remoteRefresh {
@@ -75,42 +75,64 @@ func (r *remoteRefresh) tick() bool {
 		return false
 	}
 	now := r.now()
+	decision := r.controller.Check(now)
 	busy, what := false, ""
 	if r.quiet != nil {
 		busy, what = r.quiet()
 	}
 	r.controller.SetWaitingOn(what)
-	if busy {
-		return false
-	}
-	decision := r.controller.Check(now)
-	if decision.State != selfupgrade.StateReady {
+	if busy || decision.State != selfupgrade.StateReady {
 		return false
 	}
 	return r.controller.Arm(decision.Candidate, now) == nil
 }
 
-func (r *remoteRefresh) poll() bool {
+func (r *remoteRefresh) poll(settled, retrySettle *bool) bool {
+	if !*settled {
+		// Until its first clean poll passes, no Arm is due. A failed Settle
+		// retries only here (every 30s), not on every regular tick.
+		if !*retrySettle {
+			r.refreshStatus()
+			return false
+		}
+		*settled = r.settle()
+		if *settled {
+			*retrySettle = false
+		}
+		return false
+	}
 	armed := r.tick()
 	r.refreshStatus()
 	return armed
 }
 
-func (r *remoteRefresh) settleAfterCleanTick(clean bool, settled *bool) {
-	if clean && !*settled {
+func (r *remoteRefresh) settleAfterCleanTick(clean bool, settled, retrySettle *bool) {
+	if !clean || *settled || *retrySettle {
+		return
+	}
+	if r.settle() {
 		*settled = true
-		r.settle()
+	} else {
+		*retrySettle = true
 	}
 }
 
-func (r *remoteRefresh) settle() {
+func (r *remoteRefresh) settle() bool {
 	if r == nil || r.controller == nil {
-		return
+		return false
 	}
 	if err := r.controller.Settle(r.now()); err != nil {
-		selfUpgradeLogger.Error("settle replacement attempt: %v", err)
+		r.mu.Lock()
+		if r.settleError != err.Error() {
+			r.settleError = err.Error()
+			selfUpgradeLogger.Error("settle replacement attempt: %v", err)
+		}
+		r.mu.Unlock()
+		r.refreshStatus()
+		return false
 	}
 	r.refreshStatus()
+	return true
 }
 
 func (r *remoteRefresh) replaceUp() error {
@@ -120,20 +142,11 @@ func (r *remoteRefresh) replaceUp() error {
 	return r.controller.Replace(r.now(), os.Args, os.Environ())
 }
 
-func (r *remoteRefresh) replaceStandalone() {
+func (r *remoteRefresh) replaceStandalone() error {
 	if r == nil || r.controller == nil {
-		return
+		return selfupgrade.ErrNoArmedAttempt
 	}
-	if err := r.controller.Replace(r.now(), os.Args, os.Environ()); err != nil {
-		selfUpgradeLogger.Error("installed release replacement did not apply; continuing on running image: %v", err)
-	}
-}
-
-func isOrdinarySwapReadFailure(err error) bool {
-	if err == nil || errors.Is(err, selfupgrade.ErrNoArmedAttempt) {
-		return false
-	}
-	return strings.Contains(err.Error(), ".selfupgrade.")
+	return r.controller.Replace(r.now(), os.Args, os.Environ())
 }
 
 func supervisedRemote() bool { return os.Getenv(envRemoteSupervised) == "1" }

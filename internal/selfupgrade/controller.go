@@ -27,6 +27,11 @@ const (
 	StateHeld        State = "held"
 )
 
+// ErrHandoffUnreadable differs from an ordinary exit: the handoff record
+// cannot be read or validated. Its errors.Is classification preserves the
+// underlying filesystem or validation error.
+var ErrHandoffUnreadable = errors.New("self-upgrade handoff record is unreadable")
+
 // ErrNoArmedAttempt means the single refresh hand-off is not present.
 var ErrNoArmedAttempt = errors.New("no self-upgrade hand-off is armed")
 
@@ -467,7 +472,7 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	// Classify it read-only: an unarmed exit must not create state or a lock.
 	state, err := readControllerState(c.statePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrHandoffUnreadable, err)
 	}
 	if state.Armed == nil {
 		return ErrNoArmedAttempt
@@ -489,7 +494,7 @@ func (c *Controller) Replace(now time.Time, argv, env []string) (returnErr error
 	}()
 	state, err = readControllerState(c.statePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrHandoffUnreadable, err)
 	}
 	if state.Armed == nil {
 		return ErrNoArmedAttempt

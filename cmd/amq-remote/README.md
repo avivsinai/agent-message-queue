@@ -739,7 +739,7 @@ and exit 2.
 | --- | --- | --- |
 | `--registry PATH` | keepalive companion registry | Registry file for this supervisor. |
 | `--max-restarts N` | `0` | Respawns before giving up. `0` means unlimited. |
-| `--self PATH` | this executable | `amq-remote` binary used to spawn `serve`. |
+| `--self PATH` | this executable | `amq-remote` binary used to spawn `serve`. An explicit path is the incumbent and disables automatic refresh for this run. |
 
 `up` takes no positional arguments. A flag `serve` does not define, other
 than `--self`, `--registry`, and `--max-restarts`, is exit 2.

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -69,14 +70,16 @@ func (p *execProcess) Signal(sig os.Signal) error {
 // shutdown bound the supervisor contract promises: SIGTERM, then a grace
 // period, then the kernel takes the child and up exits.
 type execSpawner struct {
-	binary    string
+	image     string
+	argv0     string
 	waitDelay time.Duration
 	// env, when non-nil, replaces the child's environment. nil inherits.
 	env []string
 }
 
 func (s *execSpawner) Spawn(ctx context.Context, args []string) (process, error) {
-	cmd := exec.CommandContext(ctx, s.binary, args...)
+	cmd := exec.CommandContext(ctx, s.image, args...)
+	cmd.Args[0] = s.argv0
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
@@ -137,7 +140,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	me := sf.me
 	registryPath := fs.String("registry", mustDefaultRegistryPath(), "keepalive companion registry file path")
 	maxRestarts := fs.Int("max-restarts", 0, "maximum respawns before giving up (0 = unlimited)")
-	self := fs.String("self", defaultUpSelf(), "amq-remote executable path to spawn serve")
+	self := fs.String("self", "", "amq-remote executable path to spawn serve (default this executable)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(stdout)
@@ -274,7 +277,16 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	// bare as --fake, which would flip an explicit opt-out back on).
 	serveArgs := buildServeArgs(fs, c.root, *me)
 
-	sp := newSpawner(*self)
+	image, argv0 := *self, *self
+	locator := selfupgrade.DefaultLocator()
+	explicitSelf := *self != ""
+	if !explicitSelf {
+		image, argv0 = upServeImage(), locator
+		if argv0 == "" {
+			argv0 = image
+		}
+	}
+	sp := newSpawner(image)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
@@ -285,29 +297,39 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		serveArgs:   serveArgs,
 		refresh:     newRemoteRefreshController(filepath.Join(c.root, stateDirName), *sf.noSelfUpgrade),
 	}
+	if configured, ok := sp.(*execSpawner); ok {
+		configured.image, configured.argv0 = image, argv0
+		if explicitSelf {
+			configured.env = omitInstalledImageEnv(os.Environ())
+		} else {
+			configured.env = supervisedRemoteEnv(nil, locator)
+		}
+	}
+	if explicitSelf {
+		cfg.serveArgs = append(cfg.serveArgs, "--no-self-upgrade")
+		cfg.refresh = nil
+		say(stderr, "amq-remote up: --self names the serve image; self-refresh is off for this run")
+	}
 	return runUpLoop(ctx, cfg, sp, stderr)
 }
 
-// defaultUpSelf keeps the package manager's stable locator, never the
-// transient store image a refresh is running from.
-func defaultUpSelf() string {
-	if installed := os.Getenv(selfupgrade.EnvInstalledImage); installed != "" {
-		return installed
-	}
-	return executablePath()
+// upServeImage is the incumbent; the separately derived locator is argv[0].
+func upServeImage() string {
+	return upIncumbentImage()
 }
 
-// The up process has already moved to a verified version-store image. Spawn
-// that same image, never the installed link, which can now name a different
-// release (including a refused one). The stable locator remains the durable
-// installed-image identity inherited by every child.
-func newExecSpawner(self string) spawner {
-	binary := self
-	if installed := os.Getenv(selfupgrade.EnvInstalledImage); installed != "" {
-		binary = executablePath()
-		self = installed
+func omitInstalledImageEnv(env []string) []string {
+	out := env[:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, selfupgrade.EnvInstalledImage+"=") {
+			out = append(out, entry)
+		}
 	}
-	return &execSpawner{binary: binary, waitDelay: upWaitDelay, env: supervisedRemoteEnv(nil, self)}
+	return out
+}
+
+func newExecSpawner(self string) spawner {
+	return &execSpawner{image: self, argv0: self, waitDelay: upWaitDelay, env: supervisedRemoteEnv(nil, self)}
 }
 
 // prepareSecureDir creates dir (and parents) with 0700 and tightens an
@@ -499,15 +521,13 @@ func runUpLoop(ctx context.Context, cfg upConfig, sp spawner, stderr io.Writer) 
 			}
 			if cfg.refresh != nil && code == upRefreshExitCode && ctx.Err() == nil {
 				rerr := cfg.refresh.replaceUp()
-				if errors.Is(rerr, selfupgrade.ErrNoArmedAttempt) {
-					say(stderr, "amq-remote up: serve requested a refresh without an armed handoff (possibly before Settle); using ordinary supervision: %v", rerr)
-				} else if rerr == nil || !isOrdinarySwapReadFailure(rerr) {
+				if errors.Is(rerr, selfupgrade.ErrNoArmedAttempt) || errors.Is(rerr, selfupgrade.ErrHandoffUnreadable) {
+					say(stderr, "amq-remote up: no usable armed handoff for child exit 75; using ordinary supervision: %v", rerr)
+				} else {
 					if rerr != nil {
 						say(stderr, "amq-remote up: installed release replacement did not apply; restarting the original supervisor without consuming its crash budget: %v", rerr)
 					}
 					continue
-				} else {
-					say(stderr, "amq-remote up: cannot read the refresh handoff for child exit 75; using ordinary supervision: %v", rerr)
 				}
 			}
 			if code == 0 {

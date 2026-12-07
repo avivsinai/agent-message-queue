@@ -264,6 +264,19 @@ func TestControllerReplaceUnarmedClassifiesUnavailableEvidence(t *testing.T) {
 	}
 }
 
+func TestControllerReplaceWrapsUnreadableHandoff(t *testing.T) {
+	f := newControllerFixture(t, "1.0.0", "1.1.0")
+	if err := os.MkdirAll(filepath.Dir(f.controller.statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.controller.statePath, []byte("not JSON"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.Replace(time.Unix(1_700_000_000, 0), []string{"amq-remote"}, nil); !errors.Is(err, ErrHandoffUnreadable) || errors.Is(err, ErrNoArmedAttempt) {
+		t.Fatalf("unreadable record = %v", err)
+	}
+}
+
 func TestControllerConsumedHandoffClassifiesUnavailableEvidence(t *testing.T) {
 	f := newControllerFixture(t, "1.0.0", "1.1.0")
 	candidate := f.candidate("1.1.0")

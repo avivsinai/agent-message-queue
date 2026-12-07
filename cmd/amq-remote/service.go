@@ -18,7 +18,6 @@ import (
 	legacyloginservice "github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
-	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 // The login service runs `amq-remote up --root <root>` when the user logs in,
@@ -266,40 +265,35 @@ func stableExecutable() (exe, warning string, err error) {
 // started with.
 func noteEndpointVersion(note func(boundary, subject, detail, remedy string), root, stateDir string) {
 	f, running, err := ipc.EndpointFeatures(stateDir)
-	if err != nil || !running || (f.Version == version && (f.SelfUpgrade == nil || f.SelfUpgrade.Enabled)) {
+	if err != nil || !running || f.Version == version {
 		return
 	}
 	runs := "amq-remote " + f.Version
 	if f.Version == "" {
 		runs = "an amq-remote that does not report its version"
 	}
-	remedy := "stop `amq-remote up` for this root and start it again"
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		if path, err := legacyloginservice.Path(); err == nil {
-			if canonical, err := karegistry.CanonicalRoot(root); err == nil {
-				root = canonical
-			}
-			if st, err := inspectService(root, path); err == nil && st.State != "missing" && st.State != "other_root" {
-				remedy = "run `amq-remote service install --root " + shQuote(root) + "` again; it restarts the endpoint"
-			}
+		if canonical, err := karegistry.CanonicalRoot(root); err == nil {
+			root = canonical
 		}
 	}
+	install := "amq-remote service install --root " + shQuote(root)
 	if self := f.SelfUpgrade; self != nil {
-		switch {
-		case !self.Enabled:
-			note("service", "", "self-refresh is disabled ("+self.DisabledReason+"); the endpoint runs "+runs+", not "+version, remedy)
-		case self.State == selfupgrade.StateHeld || self.WaitingOn != "":
-			reason := self.WaitingOn
-			if reason == "" {
-				reason = self.Reason
-			}
-			note("service", "", "the endpoint for this root runs "+runs+" and waits for "+reason+" before refreshing to "+version, remedy)
-		default:
-			note("service", "", "the endpoint for this root runs "+runs+"; this amq-remote is "+version+", so the endpoint does not have its changes", remedy)
+		if !self.Enabled {
+			text := "the endpoint runs " + runs + " with self-upgrade disabled (" + self.DisabledReason + "); run `" + install + "` to restart onto " + version + "."
+			note("service", "", text, "run `"+install+"`")
+			return
 		}
+		text := "the endpoint runs " + runs + " and will refresh to " + version + " when idle"
+		if self.WaitingOn != "" {
+			text += " (waits for " + self.WaitingOn + ")"
+		} else {
+			text += " (or run `" + install + "` now)."
+		}
+		note("service", "", text, "run `"+install+"`")
 		return
 	}
-	note("service", "", "the endpoint for this root runs "+runs+" with self-refresh disabled (the endpoint predates self-refresh); restart it onto "+version+" — later upgrades apply automatically", remedy)
+	note("service", "", "the endpoint runs "+runs+" (predates automatic self-refresh); run `"+install+"` once to move onto "+version+" — later upgrades apply automatically.", "run `"+install+"`")
 }
 
 // noteNoService advises the login service when the root has a link and no

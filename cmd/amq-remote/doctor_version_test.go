@@ -8,15 +8,12 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
-// After an upgrade the endpoint keeps the binary it started with; doctor
-// notes the version it reports when that is not this binary's.
 func TestDoctorNotesAnEndpointOfAnotherVersion(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	// notes are doctor's notes about an endpoint that reports reported.
-	notes := func(reported string) []string {
-		// A short path: the endpoint's socket path has a length limit.
+	notes := func(reported string, upgrade *selfupgrade.Status) string {
 		root, err := os.MkdirTemp("", "dev")
 		if err != nil {
 			t.Fatal(err)
@@ -31,17 +28,38 @@ func TestDoctorNotesAnEndpointOfAnotherVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv.SetVersion(reported)
+		if upgrade != nil {
+			srv.SetSelfUpgrade(func() *selfupgrade.Status { return upgrade })
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		go func() { _ = srv.Serve(ctx) }()
-		var details []string
-		noteEndpointVersion(func(_, _, detail, _ string) { details = append(details, detail) }, root, stateDir)
-		return details
+		var notes []string
+		noteEndpointVersion(func(_, _, detail, _ string) { notes = append(notes, detail) }, root, stateDir)
+		return strings.Join(notes, "\n")
 	}
-	if got := notes("0.0.1"); len(got) != 1 || !strings.Contains(got[0], "runs amq-remote 0.0.1") {
-		t.Fatalf("notes = %q, want one that says the endpoint runs amq-remote 0.0.1", got)
-	}
-	if got := notes(version); len(got) != 0 {
-		t.Fatalf("endpoint at this version = %q, want no note", got)
+	for _, tc := range []struct {
+		name    string
+		version string
+		upgrade *selfupgrade.Status
+		want    []string
+	}{
+		{name: "sameReleaseDisabled", version: version, upgrade: &selfupgrade.Status{DisabledReason: "--no-self-upgrade"}, want: []string{}},
+		{name: "predates", version: "0.0.1", want: []string{"predates automatic self-refresh", "later upgrades apply automatically"}},
+		{name: "disabled", version: "0.0.1", upgrade: &selfupgrade.Status{DisabledReason: "--no-self-upgrade"}, want: []string{"self-upgrade disabled (--no-self-upgrade)", "restart onto"}},
+		{name: "enabled", version: "0.0.1", upgrade: &selfupgrade.Status{Enabled: true}, want: []string{"will refresh to", "when idle"}},
+		{name: "waitingPage", version: "0.0.1", upgrade: &selfupgrade.Status{Enabled: true, WaitingOn: "unread local confirmation page outcome"}, want: []string{"will refresh to", "waits for unread local confirmation page outcome"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := notes(tc.version, tc.upgrade)
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("notice = %q, missing %q", got, want)
+				}
+			}
+			if tc.version == version && got != "" {
+				t.Errorf("same-release notice = %q, want none", got)
+			}
+		})
 	}
 }

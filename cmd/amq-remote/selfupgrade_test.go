@@ -38,51 +38,92 @@ func TestPageServerBusyIncludesUnreadCompletedOutcome(t *testing.T) {
 }
 
 type remoteRefreshControllerStub struct {
-	status  selfupgrade.Status
-	settles atomic.Int32
+	status    selfupgrade.Status
+	decision  selfupgrade.Decision
+	settles   atomic.Int32
+	checks    atomic.Int32
+	arms      atomic.Int32
+	settleErr error
 }
 
 func (s *remoteRefreshControllerStub) Check(time.Time) selfupgrade.Decision {
-	return selfupgrade.Decision{}
+	s.checks.Add(1)
+	return s.decision
 }
-func (s *remoteRefreshControllerStub) Arm(selfupgrade.ImageEvidence, time.Time) error { return nil }
+func (s *remoteRefreshControllerStub) Arm(selfupgrade.ImageEvidence, time.Time) error {
+	s.arms.Add(1)
+	return nil
+}
 func (s *remoteRefreshControllerStub) Replace(time.Time, []string, []string) error {
 	return selfupgrade.ErrNoArmedAttempt
 }
-func (s *remoteRefreshControllerStub) Settle(time.Time) error     { s.settles.Add(1); return nil }
+func (s *remoteRefreshControllerStub) Settle(time.Time) error {
+	s.settles.Add(1)
+	return s.settleErr
+}
 func (s *remoteRefreshControllerStub) Status() selfupgrade.Status { return s.status }
 func (s *remoteRefreshControllerStub) SetWaitingOn(string)        {}
 
 func TestServeSettlesOnceAfterCleanRegularTick(t *testing.T) {
 	controller := &remoteRefreshControllerStub{}
 	refresh := newRemoteRefresh(controller, nil)
-	settled := false
-	refresh.settleAfterCleanTick(false, &settled)
+	settled, retrySettle := false, false
+	refresh.settleAfterCleanTick(false, &settled, &retrySettle)
 	if settled || controller.settles.Load() != 0 {
 		t.Fatal("dirty tick settled")
 	}
-	for range []int{1, 2} {
-		refresh.settleAfterCleanTick(true, &settled)
+	controller.settleErr = errors.New("busy handoff write")
+	refresh.settleAfterCleanTick(true, &settled, &retrySettle)
+	if settled || !retrySettle || controller.settles.Load() != 1 {
+		t.Fatal("failed settle did not stay retryable")
 	}
+	refresh.settleAfterCleanTick(true, &settled, &retrySettle)
 	if controller.settles.Load() != 1 {
-		t.Fatalf("settles = %d, want one", controller.settles.Load())
+		t.Fatal("regular tick retried settle")
+	}
+	controller.settleErr = nil
+	refresh.poll(&settled, &retrySettle)
+	if !settled || retrySettle {
+		t.Fatal("poll did not settle successfully")
+	}
+	for range []int{1, 2} {
+		refresh.settleAfterCleanTick(true, &settled, &retrySettle)
+	}
+	if controller.settles.Load() != 2 {
+		t.Fatalf("settles = %d, want failure then success", controller.settles.Load())
 	}
 }
 
-func TestUpOnlyArmedHandoffSkipsCrashBudget(t *testing.T) {
-	r := newRemoteRefresh(&remoteRefreshControllerStub{}, nil)
-	err := r.replaceUp()
-	if !errors.Is(err, selfupgrade.ErrNoArmedAttempt) {
-		t.Fatalf("unarmed exit classified as replacement failure: %v", err)
+func TestStandaloneReplacementFailureRunsAgain(t *testing.T) {
+	runs := 0
+	code, err := serveStandalone(func() (int, error, func() error) {
+		runs++
+		if runs == 1 {
+			return 0, nil, func() error { return errors.New("verification refused") }
+		}
+		return 0, nil, nil
+	})
+	if err != nil || code != 0 || runs != 2 {
+		t.Fatalf("code=%d err=%v runs=%d, want a second run", code, err, runs)
+	}
+}
+
+func TestRemoteRefreshChecksBeforeBusyDefersArm(t *testing.T) {
+	controller := &remoteRefreshControllerStub{decision: selfupgrade.Decision{State: selfupgrade.StateReady}}
+	busy := true
+	refresh := newRemoteRefresh(controller, func() (bool, string) { return busy, "live turn" })
+	settled, retrySettle := true, false
+	if refresh.poll(&settled, &retrySettle) || controller.checks.Load() != 1 || controller.arms.Load() != 0 {
+		t.Fatalf("busy poll: checks=%d arms=%d", controller.checks.Load(), controller.arms.Load())
+	}
+	busy = false
+	if !refresh.poll(&settled, &retrySettle) || controller.checks.Load() != 2 || controller.arms.Load() != 1 {
+		t.Fatalf("quiet poll: checks=%d arms=%d", controller.checks.Load(), controller.arms.Load())
 	}
 }
 
 func TestIPCOneLineRefreshStatusIsAObservation(t *testing.T) {
-	root, err := os.MkdirTemp("/Users/aviv.s/workspace/agent-message-queue-wt-scratch/amit8/rcew", "ipc-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := shortHome(t)
 	server, err := ipc.Listen(root, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -106,23 +147,19 @@ func TestIPCOneLineRefreshStatusIsAObservation(t *testing.T) {
 	}
 }
 
-func TestDefaultUpSelfAndChildImageSeparateStableAndRunningLocators(t *testing.T) {
-	stable := "/stable/amq-remote"
-	t.Setenv(selfupgrade.EnvInstalledImage, stable)
-	if got := defaultUpSelf(); got != stable {
-		t.Fatalf("default --self = %q", got)
+func TestPageServerBusyIgnoresAnExpiredDonePage(t *testing.T) {
+	srv := &pageServer{pages: map[string]*localPage{}}
+	page := &localPage{deadline: time.Now().Add(-time.Second), done: make(chan struct{})}
+	close(page.done)
+	// Seed a page that expired after registration: add deliberately prunes
+	// an already-expired page before a caller can reach this hold predicate.
+	srv.pages["expired"] = page
+	if busy, _ := srv.Busy(); busy {
+		t.Fatal("expired completed page blocks refresh")
 	}
-	spawner, ok := newExecSpawner(stable).(*execSpawner)
-	if !ok || spawner.binary != executablePath() {
-		t.Fatalf("child must use the up's verified running image: %#v", spawner)
-	}
-	found := map[string]string{}
-	for _, entry := range spawner.env {
-		key, value, _ := strings.Cut(entry, "=")
-		found[key] = value
-	}
-	if found[selfupgrade.EnvInstalledImage] != stable || found[envRemoteSupervised] != "1" {
-		t.Fatalf("stable=%q supervised=%q", found[selfupgrade.EnvInstalledImage], found[envRemoteSupervised])
+	srv.callbacks.Add(1)
+	if busy, _ := srv.Busy(); !busy {
+		t.Fatal("executing callback did not block refresh")
 	}
 }
 
