@@ -1557,7 +1557,7 @@ Options:
 ```text
 $ amq wake check --help
 Usage:
-  amq wake check --me <agent> [options]
+  amq wake check --me <agent> [--session <name>] [options]
 
 Inspect wake start and restart capability without mutation.
 
@@ -1576,6 +1576,8 @@ Options:
         Agent handle (or AM_ME)
   -root string
         Root directory for the queue (default ".agent-mail")
+  -session string
+        Target session under the resolved base root
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
