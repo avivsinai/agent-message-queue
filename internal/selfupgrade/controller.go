@@ -132,10 +132,16 @@ func NewController(config Config) *Controller {
 		c.reason = "resolve self-upgrade state directory: " + err.Error()
 		return c
 	}
-	c.statePath = filepath.Join(stateDir, ".selfupgrade."+config.ProcessKey+".json")
-	c.lockPath = filepath.Join(stateDir, ".selfupgrade."+config.ProcessKey+".lock")
+	c.statePath, c.lockPath = StatePaths(stateDir, config.ProcessKey)
 	c.incumbent, c.reason = c.captureRunning(config.BinaryName, config.RunningVersion)
 	return c
+}
+
+// StatePaths names the controller record and attempt lock for one process.
+// Callers removing a stopped process's records must use this same key.
+func StatePaths(stateDir, processKey string) (state, lock string) {
+	base := filepath.Join(stateDir, ".selfupgrade."+processKey)
+	return base + ".json", base + ".lock"
 }
 
 func controllerConfigError(config Config) string {

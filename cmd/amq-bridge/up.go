@@ -80,7 +80,8 @@ func runUp(args []string) error {
 	}
 	return xferv3.HoldPID(*root, version, func() error {
 		if *once {
-			return printStatus(*root)
+			_, err := printStatus(*root)
+			return err
 		}
 		logf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
 		ctrl := newUpController(*root, version, *noSelfUpgrade)
@@ -102,7 +103,9 @@ func runStatus(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
-	return printStatus(*root)
+	_, err := printStatus(*root)
+	printUpRefresh(*root, "amq-bridge")
+	return err
 }
 
 func runDiscard(args []string) error {
@@ -135,10 +138,12 @@ func runDiscard(args []string) error {
 	return nil
 }
 
-func printStatus(root string) error {
-	report, err := xferv3.CollectStatus(root)
+var collectUpStatus = xferv3.CollectStatus
+
+func printStatus(root string) (xferv3.Report, error) {
+	report, err := collectUpStatus(root)
 	if err != nil {
-		return err
+		return report, err
 	}
 	fmt.Printf("owed=%d oldest=%s ledger_bytes=%d uncertain=%d\n", len(report.Owed), report.OldestAge.Round(time.Second), report.LedgerBytes, report.Uncertain)
 	for _, item := range report.Owed {
@@ -148,16 +153,15 @@ func printStatus(root string) error {
 		}
 		fmt.Printf("peer=%s id=%s reason=%s age=%s\n", item.Peer, item.ID, reason, item.Age.Round(time.Second))
 	}
-	printUpRefresh(root, "amq-bridge")
 	if report.Unhealthy {
-		return fmt.Errorf("xferv3: status is unhealthy")
+		return report, fmt.Errorf("xferv3: status is unhealthy")
 	}
-	return nil
+	return report, nil
 }
 
 func watchUpLoop(ctx context.Context, root string, interval time.Duration, refresh upRefresher) error {
 	for ctx.Err() == nil {
-		replace, err := watchUpPass(ctx, root, interval, refresh)
+		replace, err := watchUpPass(ctx, root, interval, refresh, 30*time.Second)
 		if err != nil {
 			return err
 		}
@@ -168,7 +172,7 @@ func watchUpLoop(ctx context.Context, root string, interval time.Duration, refre
 	return nil
 }
 
-func watchUpPass(ctx context.Context, root string, interval time.Duration, refresh upRefresher) (bool, error) {
+func watchUpPass(ctx context.Context, root string, interval time.Duration, refresh upRefresher, refreshInterval time.Duration) (bool, error) {
 	pass, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	watcher, err := newUpWatcher()
@@ -193,8 +197,11 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			fmt.Fprintf(os.Stderr, "amq-bridge: %v\n", err)
 		}
 	}
+	cleanTick()
 	timer := time.NewTimer(jitter(interval))
 	defer timer.Stop()
+	refreshTicker := time.NewTicker(refreshInterval)
+	defer refreshTicker.Stop()
 	for {
 		select {
 		case ev, ok := <-watcher.events:
@@ -217,6 +224,7 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			if err != nil {
 				return false, err
 			}
+		case <-refreshTicker.C:
 		case <-pass.Done():
 			return false, nil
 		}
@@ -234,6 +242,7 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 				fmt.Fprintf(os.Stderr, "amq-bridge: close file watcher: %v\n", err)
 			}
 			closed = true
+			refreshTicker.Stop()
 			stop()
 			replace()
 			return true, nil
@@ -242,14 +251,22 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 }
 
 func settleStatusTick(root string, refresh upRefresher) error {
-	err := printStatus(root)
-	if err != nil || refresh == nil {
-		return nil
+	report, err := printStatus(root)
+	return settleStatusReport(report, err, refresh)
+}
+
+func settleStatusReport(report xferv3.Report, reportErr error, refresh upRefresher) error {
+	// An unhealthy report proves the running status query completed; an I/O
+	// failure does not. Business-loop health must not suppress process recovery.
+	if reportErr != nil && !report.Unhealthy {
+		return reportErr
 	}
-	if err := refresh.settle(); err != nil {
-		return fmt.Errorf("self-refresh settle: %w", err)
+	if refresh != nil {
+		if err := refresh.settle(); err != nil {
+			return fmt.Errorf("self-refresh settle: %w", err)
+		}
 	}
-	return nil
+	return reportErr
 }
 
 func watchTxTree(watcher *upWatcher, tx string) error {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,11 +10,41 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/swarm"
 )
 
+func TestSwarmBridgeMovesToStoreBeforeStartupReporting(t *testing.T) {
+	previousStore := runSwarmFromStore
+	previousStart := writeSwarmBridgeStartJSON
+	t.Cleanup(func() {
+		runSwarmFromStore = previousStore
+		writeSwarmBridgeStartJSON = previousStart
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	order := []string{}
+	runSwarmFromStore = func(string) error {
+		order = append(order, "store")
+		cancel()
+		return errors.New("test store unavailable")
+	}
+	writeSwarmBridgeStartJSON = func(swarm.BridgeConfig, bool) error {
+		order = append(order, "report")
+		return nil
+	}
+	claude := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	if err := os.MkdirAll(filepath.Join(claude, "tasks", "release"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := executeSwarmBridge(ctx, swarm.BridgeConfig{TeamName: "release", AMQRoot: t.TempDir(), AgentHandle: "codex"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(order) < 1 || order[0] != "store" {
+		t.Fatalf("entrance order = %v, want store before startup report", order)
+	}
+}
+
 func TestSwarmBridgeNoSelfUpgradeFlagReachesRunningConfig(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("AM_ROOT", root)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
 	previous := runPreparedSwarmBridge
 	t.Cleanup(func() { runPreparedSwarmBridge = previous })
 	var captured swarm.BridgeConfig

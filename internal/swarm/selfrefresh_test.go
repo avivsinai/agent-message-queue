@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,14 +15,19 @@ import (
 
 type bridgeTestController struct {
 	decision   selfupgrade.Decision
+	checks     int
 	arms       int
 	replaces   int
 	settles    int
+	settleErr  []error
 	argv       []string
 	replaceErr error
 }
 
-func (f *bridgeTestController) Check(time.Time) selfupgrade.Decision { return f.decision }
+func (f *bridgeTestController) Check(time.Time) selfupgrade.Decision {
+	f.checks++
+	return f.decision
+}
 func (f *bridgeTestController) Arm(selfupgrade.ImageEvidence, time.Time) error {
 	f.arms++
 	return nil
@@ -33,6 +39,11 @@ func (f *bridgeTestController) Replace(_ time.Time, argv, _ []string) error {
 }
 func (f *bridgeTestController) Settle(time.Time) error {
 	f.settles++
+	if len(f.settleErr) != 0 {
+		err := f.settleErr[0]
+		f.settleErr = f.settleErr[1:]
+		return err
+	}
 	return nil
 }
 
@@ -41,6 +52,9 @@ type bridgeTestRefresher struct {
 	arms         int
 	events       *[]string
 	onSecondPass func()
+	onReplace    func()
+	onSecondArm  func()
+	replaced     bool
 }
 
 func (f *bridgeTestRefresher) settle() error {
@@ -51,16 +65,27 @@ func (f *bridgeTestRefresher) settle() error {
 	}
 	return nil
 }
+func (f *bridgeTestRefresher) processKey() string { return "" }
+
 func (f *bridgeTestRefresher) armReady() (func(), error) {
 	f.arms++
 	*f.events = append(*f.events, "arm")
+	if f.replaced {
+		if f.arms == 2 && f.onSecondArm != nil {
+			f.onSecondArm()
+		}
+		return nil, nil
+	}
 	return func() {
 		*f.events = append(*f.events, "replace")
+		f.replaced = true
+		if f.onReplace != nil {
+			f.onReplace()
+		}
 	}, nil
 }
 
 func TestSwarmConfiguredSwitchReachesRealController(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	t.Setenv(selfupgrade.EnvNoSelfUpgrade, "")
 	driver := newBridgeRefresher(BridgeConfig{Version: "1.0.0", NoSelfUpgrade: true, StateDir: t.TempDir()})
 	refresh, ok := driver.(*bridgeRefreshDriver)
@@ -80,37 +105,73 @@ func TestSwarmConfiguredSwitchReachesRealController(t *testing.T) {
 func TestSwarmDisabledDecisionNeverArmsOrReplaces(t *testing.T) {
 	ctrl := &bridgeTestController{decision: selfupgrade.Decision{State: selfupgrade.StateDisabled}}
 	driver := &bridgeRefreshDriver{ctrl: ctrl, now: time.Now}
+	if err := driver.settle(); err != nil {
+		t.Fatal(err)
+	}
 	replace, err := driver.armReady()
 	if err != nil || replace != nil || ctrl.arms != 0 || ctrl.replaces != 0 {
 		t.Fatalf("disabled decision = %v armed=%d replaced=%d error=%v", replace != nil, ctrl.arms, ctrl.replaces, err)
 	}
 }
 
-func TestSwarmReturnedReplacementResetsTaskBaselineWithoutRedelivery(t *testing.T) {
-	root := t.TempDir()
-	nonce := "codex"
-	_, tasks := setupTasksDir(t, "release")
-	writeTasksJSON(t, tasks, []map[string]any{{"id": "one", "title": "already claimed", "status": TaskStatusInProgress, "assigned_to": nonce}})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	events := []string{}
-	refresh := &bridgeTestRefresher{events: &events, onSecondPass: cancel}
-	cfg := BridgeConfig{TeamName: "release", AgentHandle: nonce, AMQRoot: root, UsePoll: true, PollInterval: time.Millisecond}
-	if err := runBridge(ctx, cfg, refresh); err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatalf("runBridge = %v, want stop after returned replacement", err)
+func TestSwarmRefreshRetriesSettleBeforeCheckOrArm(t *testing.T) {
+	ctrl := &bridgeTestController{decision: selfupgrade.Decision{State: selfupgrade.StateReady}, settleErr: []error{errors.New("record failed")}}
+	driver := &bridgeRefreshDriver{ctrl: ctrl, now: time.Now}
+	if err := driver.settle(); err == nil {
+		t.Fatal("first settle succeeded; want retryable refusal")
 	}
-	if refresh.settles != 2 || refresh.arms != 1 {
-		t.Fatalf("settles/arms = %d/%d, want clean scans 2/1", refresh.settles, refresh.arms)
+	replace, err := driver.armReady()
+	if err != nil || replace != nil || ctrl.checks != 0 || ctrl.arms != 0 {
+		t.Fatalf("unsettled driver checked or armed: %v, %v", replace != nil, err)
 	}
-	inbox, err := os.ReadDir(filepath.Join(root, "agents", nonce, "inbox", "new"))
-	if err != nil && !os.IsNotExist(err) {
+	if err := driver.settle(); err != nil {
 		t.Fatal(err)
 	}
-	if len(inbox) != 0 {
-		t.Fatalf("replacement re-delivered old task state: %d messages", len(inbox))
+	if err := driver.settle(); err != nil {
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(events, []string{"settle", "arm", "replace", "settle"}) {
-		t.Fatalf("lifecycle = %v, want poll before stop and replaced-image re-baseline", events)
+	if ctrl.settles != 2 {
+		t.Fatalf("settles = %d, want first failure and one successful retry", ctrl.settles)
+	}
+	replace, err = driver.armReady()
+	if err != nil || replace == nil || ctrl.checks != 1 || ctrl.arms != 1 {
+		t.Fatalf("settled READY driver = %v, %v", replace != nil, err)
+	}
+}
+
+func TestSwarmReturnedReplacementRetainsStateAndDeliversChanges(t *testing.T) {
+	root := t.TempDir()
+	nonce := "codex"
+	_, tasks := setupTasksDir(t, t.Name())
+	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "assigned task", "status": TaskStatusInProgress, "assigned_to": nonce})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	events := []string{}
+
+	refresh := &bridgeTestRefresher{events: &events}
+	refresh.onReplace = func() {
+		if err := CompleteTask(t.Name(), "one", nonce, "", map[string]any{"proof": "returned incumbent"}); err != nil {
+			t.Errorf("complete real task: %v", err)
+		}
+	}
+	refresh.onSecondArm = cancel
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: nonce, AMQRoot: root, UsePoll: true, PollInterval: 20 * time.Millisecond}
+	if err := runBridge(ctx, cfg, refresh); !errors.Is(err, context.Canceled) {
+		t.Fatalf("runBridge = %v, want stop after the incumbent's next pass", err)
+	}
+	inbox, err := os.ReadDir(filepath.Join(root, "agents", nonce, "inbox", "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inbox) != 1 {
+		t.Fatalf("messages = %d, want exactly one update after returned replacement", len(inbox))
+	}
+	data, err := os.ReadFile(filepath.Join(root, "agents", nonce, "inbox", "new", inbox[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "task_completed") || !strings.Contains(string(data), "assigned task") {
+		t.Fatalf("message = %s, want the transition made during returned Replace", data)
 	}
 }
 
@@ -122,7 +183,7 @@ func TestSwarmPollingStopsItsNormalTickerBeforeReplacement(t *testing.T) {
 	if err != nil || !replaced {
 		t.Fatalf("poll = %v, %v, want normal stopped replacement boundary", replaced, err)
 	}
-	if !reflect.DeepEqual(events, []string{"arm", "replace"}) {
+	if !reflect.DeepEqual(events, []string{"settle", "arm", "replace"}) {
 		t.Fatalf("events = %v, want arm, normal-stop then replacement", events)
 	}
 }
@@ -132,6 +193,9 @@ func TestSwarmRefreshUsesCurrentArgumentsAtReplacement(t *testing.T) {
 	now := time.Now()
 	logs := []string{}
 	driver := &bridgeRefreshDriver{ctrl: ctrl, now: func() time.Time { return now }, argv: []string{"amq", "swarm", "bridge", "--me", "codex"}, env: []string{"HOME=scratch"}, logf: func(_ string, _ ...any) { logs = append(logs, "returned") }}
+	if err := driver.settle(); err != nil {
+		t.Fatal(err)
+	}
 	replace, err := driver.armReady()
 	if err != nil || replace == nil {
 		t.Fatalf("armReady = %v, %v", replace != nil, err)

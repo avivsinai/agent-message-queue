@@ -547,8 +547,9 @@ func resolveAgentID(explicit, teamName, handle string) string {
 // --- bridge ---
 
 var (
-	runPreparedSwarmBridge = executeSwarmBridge
-	runSwarmFromStore      = selfupgrade.RunFromStore
+	runPreparedSwarmBridge    = executeSwarmBridge
+	runSwarmFromStore         = selfupgrade.RunFromStore
+	writeSwarmBridgeStartJSON = writeSwarmBridgeStart
 )
 
 func runSwarmBridge(args []string) error {
@@ -636,7 +637,10 @@ func runSwarmBridge(args []string) error {
 }
 
 func executeSwarmBridge(ctx context.Context, cfg swarm.BridgeConfig, jsonOutput bool) error {
-	if err := writeSwarmBridgeStart(cfg, jsonOutput); err != nil {
+	if err := runSwarmFromStore(cliVersion); err != nil {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: keeps running from the installed image: %v\n", err)
+	}
+	if err := writeSwarmBridgeStartJSON(cfg, jsonOutput); err != nil {
 		return err
 	}
 
@@ -652,9 +656,6 @@ func executeSwarmBridge(ctx context.Context, cfg swarm.BridgeConfig, jsonOutput 
 		cancel()
 	}()
 
-	if err := runSwarmFromStore(cliVersion); err != nil {
-		fmt.Fprintf(os.Stderr, "amq swarm bridge: keeps running from the installed image: %v\n", err)
-	}
 	err := swarm.RunBridge(ctx, cfg)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return err

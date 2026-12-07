@@ -18,12 +18,13 @@ type upRefreshController interface {
 }
 
 type upRefreshDriver struct {
-	ctrl upRefreshController
-	argv []string
-	env  []string
-	now  func() time.Time
-	logf func(string, ...any)
-	last time.Time
+	ctrl    upRefreshController
+	argv    []string
+	env     []string
+	now     func() time.Time
+	logf    func(string, ...any)
+	last    time.Time
+	settled bool
 }
 
 func newUpController(root, runningVersion string, noSelfUpgrade bool) *selfupgrade.Controller {
@@ -37,7 +38,7 @@ func newUpController(root, runningVersion string, noSelfUpgrade bool) *selfupgra
 // armReady returns cleanup work, never permission to discard an in-flight tick.
 // The caller finishes its normal stop before replacement.
 func (d *upRefreshDriver) armReady() (func(), error) {
-	if d == nil || d.ctrl == nil {
+	if d == nil || d.ctrl == nil || !d.settled {
 		return nil, nil
 	}
 	now := d.now()
@@ -61,10 +62,14 @@ func (d *upRefreshDriver) armReady() (func(), error) {
 }
 
 func (d *upRefreshDriver) settle() error {
-	if d == nil || d.ctrl == nil {
+	if d == nil || d.ctrl == nil || d.settled {
 		return nil
 	}
-	return d.ctrl.Settle(d.now())
+	if err := d.ctrl.Settle(d.now()); err != nil {
+		return err
+	}
+	d.settled = true
+	return nil
 }
 
 type upRefresher interface {
@@ -87,10 +92,14 @@ func (s *upRefreshStatus) line(binary string) string {
 	if s.predates {
 		return fmt.Sprintf("up pid %d predates self-refresh; restart %s up once", s.pid, binary)
 	}
-	if s.running != "" && s.installed != "" && selfupgrade.VersionStrictlyNewer(s.running, s.installed) && s.disabled != "" {
-		return fmt.Sprintf("up pid %d runs %s %s; installed is %s; self-refresh is off (%s); restart %s up to move to %s", s.pid, binary, s.running, s.installed, s.disabled, binary, s.installed)
+	if s.running == "" {
+		return ""
 	}
-	return ""
+	line := fmt.Sprintf("up pid %d runs %s %s", s.pid, binary, s.running)
+	if s.installed != "" && selfupgrade.VersionStrictlyNewer(s.running, s.installed) && s.disabled != "" {
+		line += fmt.Sprintf("; installed is %s; self-refresh is off (%s); restart %s up to move to %s", s.installed, s.disabled, binary, s.installed)
+	}
+	return line
 }
 
 func printUpRefresh(root, binary string) {

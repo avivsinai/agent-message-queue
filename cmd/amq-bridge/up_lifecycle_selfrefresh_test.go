@@ -29,7 +29,7 @@ type upTestRefresher struct {
 func (f *upTestRefresher) settle() error {
 	f.settles++
 	*f.events = append(*f.events, "settle")
-	if f.settles == 2 {
+	if f.settles == 4 && f.stopped != nil {
 		f.stopped()
 	}
 	return nil
@@ -71,17 +71,17 @@ func TestWatchUpReturnedReplaceReopensWatcherWithSameDriver(t *testing.T) {
 	if len(watchers) != 2 || !closed[0] || !closed[1] {
 		t.Fatalf("watchers/closes = %d/%v; both passes must close watchers", len(watchers), closed)
 	}
-	if !refresh.replaced || refresh.arms != 1 || refresh.settles != 2 {
-		t.Fatalf("arms/settles/replaced = %d/%d/%v, want one arm/two clean passes", refresh.arms, refresh.settles, refresh.replaced)
+	if !refresh.replaced || refresh.arms != 1 || refresh.settles != 4 {
+		t.Fatalf("arms/settles/replaced = %d/%d/%v, want one arm/two setup-and-clean passes", refresh.arms, refresh.settles, refresh.replaced)
 	}
-	if len(events) < 4 || !reflect.DeepEqual(events[:4], []string{"settle", "arm", "replace", "settle"}) {
-		t.Fatalf("lifecycle = %v, want Settle, arm, normal stop Replace, new-pass Settle", events)
+	want := []string{"settle", "settle", "arm", "replace", "settle", "settle"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("lifecycle = %v, want initial and clean-pass settles with retained driver", events)
 	}
 }
 
 func TestUpPidStatusReadsHeldFileAndPredatesMissingVersionLine(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
 	t.Setenv(selfupgrade.EnvNoSelfUpgrade, "")
 	previousInstalled := readInstalledUpVersion
 	previousDisabled := readUpDisabledSource

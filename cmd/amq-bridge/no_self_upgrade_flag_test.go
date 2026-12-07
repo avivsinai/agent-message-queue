@@ -14,7 +14,6 @@ func TestRunUpEnsureUsesTheInstalledProgramPath(t *testing.T) {
 	dir := t.TempDir()
 	// StableBinary excludes temporary Go builds, not an explicitly supplied
 	// installed image. A scratch HOME gives this image a durable test path.
-	t.Setenv("HOME", dir)
 	t.Setenv("TMPDIR", filepath.Join(dir, "scratch"))
 	installed := filepath.Join(dir, "Applications", "amq-bridge")
 	if err := os.MkdirAll(filepath.Dir(installed), 0o700); err != nil {

@@ -20,35 +20,47 @@ type bridgeController interface {
 type bridgeRefresher interface {
 	settle() error
 	armReady() (func(), error)
+	processKey() string
 }
 
 type noopBridgeRefresh struct{}
 
 func (noopBridgeRefresh) settle() error             { return nil }
 func (noopBridgeRefresh) armReady() (func(), error) { return nil, nil }
+func (noopBridgeRefresh) processKey() string        { return "" }
 
 type bridgeRefreshDriver struct {
-	ctrl bridgeController
-	now  func() time.Time
-	argv []string
-	env  []string
-	logf func(string, ...any)
-	last time.Time
+	ctrl    bridgeController
+	key     string
+	now     func() time.Time
+	argv    []string
+	env     []string
+	logf    func(string, ...any)
+	last    time.Time
+	settled bool
 }
 
 func newBridgeRefresher(cfg BridgeConfig) bridgeRefresher {
 	if cfg.Version == "" {
 		return noopBridgeRefresh{}
 	}
-	return &bridgeRefreshDriver{ctrl: selfupgrade.NewController(selfupgrade.Config{
-		ProcessKey: "swarm-bridge", BinaryName: "amq", RunningVersion: cfg.Version,
+	key := fmt.Sprintf("swarm-bridge.%d", os.Getpid())
+	return &bridgeRefreshDriver{key: key, ctrl: selfupgrade.NewController(selfupgrade.Config{
+		ProcessKey: key, BinaryName: "amq", RunningVersion: cfg.Version,
 		NoSelfUpgrade: cfg.NoSelfUpgrade, Logger: log.New(os.Stderr, "amq swarm bridge: ", 0),
 		StateDir: filepath.Join(cfg.StateDir, "meta"),
 	}), now: time.Now, argv: os.Args, env: os.Environ(), logf: func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }}
 }
 
+func (d *bridgeRefreshDriver) processKey() string {
+	if d == nil {
+		return ""
+	}
+	return d.key
+}
+
 func (d *bridgeRefreshDriver) armReady() (func(), error) {
-	if d == nil || d.ctrl == nil {
+	if d == nil || d.ctrl == nil || !d.settled {
 		return nil, nil
 	}
 	now := d.now()
@@ -71,8 +83,12 @@ func (d *bridgeRefreshDriver) armReady() (func(), error) {
 }
 
 func (d *bridgeRefreshDriver) settle() error {
-	if d == nil || d.ctrl == nil {
+	if d == nil || d.ctrl == nil || d.settled {
 		return nil
 	}
-	return d.ctrl.Settle(d.now())
+	if err := d.ctrl.Settle(d.now()); err != nil {
+		return err
+	}
+	d.settled = true
+	return nil
 }
