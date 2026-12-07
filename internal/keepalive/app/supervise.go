@@ -55,13 +55,10 @@ func (a App) supervise(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	selfUpgrade := newSelfUpgradeController(*registryPath, *self, a.SelfVersion, !*noSelfUpgrade)
+	selfUpgrade := newSelfUpgradeDriver(*registryPath, *self, a.SelfVersion, *noSelfUpgrade, a.Stderr)
 	selfUpgrade.settingsPath = settingsPath
-	if selfUpgrade.enabled && !selfUpgrade.eligible && selfUpgrade.reason != "" {
-		_, _ = fmt.Fprintf(a.Stderr, "amq-keepalive self-upgrade unavailable: %s\n", selfUpgrade.reason)
-	}
-	if selfUpgrade.startupRefusalReason != "" {
-		_, _ = fmt.Fprintf(a.Stderr, "amq-keepalive self-upgrade refused: %s\n", selfUpgrade.startupRefusalReason)
+	if selfUpgrade.unavailable != "" {
+		_, _ = fmt.Fprintf(a.Stderr, "amq-keepalive self-upgrade unavailable: %s\n", selfUpgrade.unavailable)
 	}
 
 	runOnce := func(emitJSON bool) error {
@@ -70,7 +67,7 @@ func (a App) supervise(ctx context.Context, args []string) error {
 			return err
 		}
 		if selfUpgradeHealthyPass(results) {
-			if err := selfUpgrade.markSettled(); err != nil {
+			if err := selfUpgrade.settle(); err != nil {
 				return err
 			}
 		}

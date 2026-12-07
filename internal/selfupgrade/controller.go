@@ -117,6 +117,7 @@ func NewController(config Config) *Controller {
 	if c.reason != "" {
 		return c
 	}
+	explicit := config.Locator != ""
 	c.locator = config.Locator
 	if c.locator == "" {
 		c.locator = DefaultLocator()
@@ -133,7 +134,7 @@ func NewController(config Config) *Controller {
 		return c
 	}
 	c.statePath, c.lockPath = StatePaths(stateDir, config.ProcessKey)
-	c.incumbent, c.reason = c.captureRunning(config.BinaryName, config.RunningVersion)
+	c.incumbent, c.reason = c.captureRunning(config.BinaryName, config.RunningVersion, explicit)
 	return c
 }
 
@@ -169,7 +170,7 @@ func validControllerKey(key string) bool {
 	return true
 }
 
-func (c *Controller) captureRunning(binary, version string) (ImageEvidence, string) {
+func (c *Controller) captureRunning(binary, version string, explicitLocator bool) (ImageEvidence, string) {
 	path, err := controllerExecutable()
 	if err != nil {
 		return ImageEvidence{}, "resolve running image: " + err.Error()
@@ -180,6 +181,29 @@ func (c *Controller) captureRunning(binary, version string) (ImageEvidence, stri
 	}
 	if binary != "" && filepath.Base(resolved) != binary {
 		return ImageEvidence{}, "running image name differs from configured program"
+	}
+	if explicitLocator {
+		located, _, err := controllerLocatorPath(c.locator)
+		if err != nil {
+			return ImageEvidence{}, err.Error()
+		}
+		if !InStore(resolved) {
+			if located != resolved {
+				return ImageEvidence{}, "installed locator does not name the running image"
+			}
+			return evidence, ""
+		}
+		recorded, err := InstalledImage()
+		if err != nil || filepath.Clean(recorded) != filepath.Clean(c.locator) {
+			matched, err := StoredCopyOf(resolved, c.locator)
+			if err != nil {
+				return ImageEvidence{}, "running from the version store without its installed locator"
+			}
+			if !matched {
+				return ImageEvidence{}, "running from the version store without its installed locator"
+			}
+		}
+		return evidence, ""
 	}
 	if InStore(resolved) {
 		recorded, err := InstalledImage()

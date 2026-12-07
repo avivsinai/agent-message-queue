@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 func TestKeepaliveSelfUpgradeLive(t *testing.T) {
@@ -80,8 +81,8 @@ func TestKeepaliveSelfUpgradeLive(t *testing.T) {
 		_, _ = cmd.Process.Wait()
 	})
 
-	statePath := filepath.Join(install, selfUpgradeStateFileName)
-	waitForKeepaliveVersion(t, statePath, "1.0.0")
+	statePath, _ := selfupgrade.StatePaths(install, "keepalive")
+	waitForKeepaliveCall(t, callLog)
 	registryBefore, err := os.ReadFile(registryPath)
 	if err != nil {
 		t.Fatalf("read initial registry: %v", err)
@@ -167,8 +168,12 @@ func waitForKeepaliveVersion(t *testing.T, statePath, want string) {
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(statePath)
 		if err == nil {
-			var state selfUpgradeStateFile
-			if json.Unmarshal(data, &state) == nil && state.IncumbentVersion == want {
+			var state struct {
+				Attempts []selfupgrade.Attempt `json:"attempts"`
+			}
+			if json.Unmarshal(data, &state) == nil && len(state.Attempts) == 1 &&
+				state.Attempts[0].Status == selfupgrade.AttemptStatusSettled &&
+				state.Attempts[0].Candidate.EmbeddedVersion == want {
 				return
 			}
 		}
@@ -176,6 +181,19 @@ func waitForKeepaliveVersion(t *testing.T, statePath, want string) {
 	}
 	data, _ := os.ReadFile(statePath)
 	t.Fatalf("keepalive did not publish incumbent version %q at %s: %s", want, statePath, string(data))
+}
+
+func waitForKeepaliveCall(t *testing.T, callLog string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(callLog)
+		if err == nil && len(data) > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("keepalive made no supervised wake check at %s", callLog)
 }
 
 func keepaliveAppRepoRoot(t *testing.T) string {

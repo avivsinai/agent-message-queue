@@ -130,10 +130,11 @@ logged once; a supervisor that starts with a refused file runs without it.
 `~/.amq/self-upgrade.json` also turns off replacement; the shared file
 applies live and a refused edit retains its last good value.
 
-Before replacement, keepalive records a bounded unsettled attempt. A fresh
-matching unsettled attempt is refused until a healthy pass settles it. This
-prevents immediate repeated replacement but cannot recover an image that dies
-before its replacement process reaches maintenance.
+Before replacement, keepalive's shared self-upgrade controller records a
+bounded unsettled attempt and durable refusal memory across supervisor
+restarts. A fresh matching unsettled attempt is refused until a healthy pass
+settles it. This prevents immediate repeated replacement but cannot recover an
+image that dies before its replacement process reaches maintenance.
 
 ### Detached wake diagnostics
 

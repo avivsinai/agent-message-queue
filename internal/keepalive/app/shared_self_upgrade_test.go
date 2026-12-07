@@ -5,13 +5,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
+
+type observeSelfUpgradeController struct {
+	*selfupgrade.Controller
+	checks int
+}
+
+func (r *observeSelfUpgradeController) Check(t time.Time) selfupgrade.Decision {
+	r.checks++
+	return r.Controller.Check(t)
+}
 
 func TestSharedSelfUpgradeSwitchDefersExecAndNamesSource(t *testing.T) {
 	t.Setenv(selfupgrade.EnvNoSelfUpgrade, "")
@@ -22,62 +34,43 @@ func TestSharedSelfUpgradeSwitchDefersExecAndNamesSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	locator := filepath.Join(dir, "locator")
-	incumbentPath := filepath.Join(dir, "incumbent")
-	writeExecutableForSelfUpgradeTest(t, incumbentPath, "same image")
-	if err := os.Link(incumbentPath, locator); err != nil {
+	locator := filepath.Join(dir, "amq-keepalive")
+	if err := os.WriteFile(locator, []byte("non-release image"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	previousExecutable := selfUpgradeExecutable
-	t.Cleanup(func() { selfUpgradeExecutable = previousExecutable })
-	selfUpgradeExecutable = func() (string, error) { return incumbentPath, nil }
-	controller := newSelfUpgradeController(filepath.Join(dir, "registry.json"), locator, "1.0.0", true)
-	if !controller.eligible {
-		t.Fatalf("test controller ineligible: %s", controller.reason)
-	}
-	writeExecutableForSelfUpgradeTest(t, locator, "new image")
-	previousCandidate := selfUpgradeCaptureCandidate
-	previousExec := selfUpgradeExecImage
-	t.Cleanup(func() {
-		selfUpgradeCaptureCandidate = previousCandidate
-		selfUpgradeExecImage = previousExec
-	})
-	selfUpgradeCaptureCandidate = func(path string) (selfupgrade.ImageEvidence, error) {
-		return captureSelfUpgradeTestImage(t, path, "1.1.0"), nil
-	}
-	execs := 0
-	selfUpgradeExecImage = func(selfupgrade.ImageEvidence, []string, []string) error {
-		if execs > 0 {
-			t.Fatal("replacement repeated without a fresh candidate")
-		}
-		execs++
-		return nil
-	}
+	driver := newSelfUpgradeDriver(filepath.Join(dir, "registry.json"), locator, "1.0.0", false, io.Discard)
+	observer := &observeSelfUpgradeController{Controller: driver.ctrl.(*selfupgrade.Controller)}
+	driver.ctrl = observer
+	driver.settingsPath = path
 	for _, tc := range []struct {
 		content string
-		execs   int
+		wantOff bool
 	}{
-		{`{"schema":1,"settings":{"self_upgrade":false}}`, 0},
-		{`{bad`, 0},
-		{`{"schema":1,"settings":{"self_upgrade":true}}`, 1},
+		{`{"schema":1,"settings":{"self_upgrade":false}}`, true},
+		{`{bad`, true},
+		{`{"schema":1,"settings":{"self_upgrade":true}}`, false},
 	} {
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := controller.maintain(context.Background()); err != nil {
-			t.Fatalf("maintain() error = %v", err)
+		if notice := driver.reloadSettings(); tc.content == `{"schema":1,"settings":{"self_upgrade":false}}` && !strings.Contains(notice, "~/.amq/self-upgrade.json") {
+			t.Fatalf("notice = %q, want switch source", notice)
 		}
-		if execs != tc.execs {
-			t.Fatalf("after %q exec calls = %d, want %d", tc.content, execs, tc.execs)
+		_ = driver.maintain(context.Background())
+		if tc.wantOff && observer.checks != 0 {
+			t.Fatalf("switch permitted candidate observation after %s", tc.content)
 		}
+	}
+	if observer.checks != 1 {
+		t.Fatalf("candidate observations after cold switch recovery = %d, want 1", observer.checks)
 	}
 	t.Setenv(selfupgrade.EnvNoSelfUpgrade, "1")
-	controller.sharedSwitch = selfupgrade.NewKillSwitch(false, nil)
-	if err := controller.maintain(context.Background()); err != nil {
-		t.Fatalf("maintain() error = %v", err)
-	}
-	if execs != 1 {
-		t.Fatalf("shared environment switch did not prevent another exec: %d calls", execs)
+	restarted := newSelfUpgradeDriver(filepath.Join(dir, "registry.json"), locator, "1.0.0", false, io.Discard)
+	restartedObserver := &observeSelfUpgradeController{Controller: restarted.ctrl.(*selfupgrade.Controller)}
+	restarted.ctrl = restartedObserver
+	_ = restarted.maintain(context.Background())
+	if restartedObserver.checks != 0 {
+		t.Fatalf("environment switch permitted candidate observation")
 	}
 }
 
