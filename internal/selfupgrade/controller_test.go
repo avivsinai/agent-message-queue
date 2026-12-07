@@ -93,6 +93,27 @@ func TestControllerLocatorReplacementRetainsAttemptAndHoldsCandidate(t *testing.
 	}
 }
 
+func TestControllerExplicitLocatorMustNameRunningImage(t *testing.T) {
+	dir := t.TempDir()
+	running := captureControllerTestImage(t, filepath.Join(dir, "running", "amq-keepalive"), "1.0.0")
+	locator := filepath.Join(dir, "installed", "amq-keepalive")
+	captureControllerTestImage(t, locator, "1.0.0")
+	oldExecutable, oldCapture := controllerExecutable, controllerCaptureImage
+	t.Cleanup(func() { controllerExecutable, controllerCaptureImage = oldExecutable, oldCapture })
+	controllerExecutable = func() (string, error) { return running.ExecutionPath, nil }
+	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", ImageEvidence{}, err
+		}
+		return resolved, running, nil
+	}
+	c := NewController(Config{ProcessKey: "keepalive", BinaryName: "amq-keepalive", Locator: locator, RunningVersion: "1.0.0", StateDir: filepath.Join(dir, "state")})
+	if status := c.Status(); status.Eligible || status.State != StateUnavailable || status.Reason != "installed locator does not name the running image" {
+		t.Fatalf("explicit different locator Status = %#v, want exact unavailable identity refusal", status)
+	}
+}
+
 func TestControllerSettleUsesRunningImageNotLocator(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	f := newControllerFixture(t, "1.2.0", "1.3.0")
@@ -146,10 +167,13 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	oldCapture := controllerCaptureCandidate
 	oldExecutable := controllerExecutable
 	oldRunning := controllerCaptureImage
+	oldInvocation := controllerInvocation
 	t.Cleanup(func() {
 		controllerExecImage, controllerCaptureCandidate = oldExec, oldCapture
 		controllerExecutable, controllerCaptureImage = oldExecutable, oldRunning
+		controllerInvocation = oldInvocation
 	})
+	controllerInvocation = f.locator
 	running := f.makeImage("running", runningVersion, "running image")
 	controllerExecutable = func() (string, error) { return running.ExecutionPath, nil }
 	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) { return path, running, nil }
@@ -158,7 +182,7 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	}
 	controllerExecImage = func(ImageEvidence, []string, []string) error { return errors.New("unexpected exec") }
 	f.controller = NewController(Config{
-		ProcessKey: "remote", RunningVersion: runningVersion, Locator: f.locator,
+		ProcessKey: "remote", RunningVersion: runningVersion,
 		StateDir: filepath.Join(dir, "state"),
 	})
 	return f
