@@ -68,9 +68,18 @@ func TestControllerStartThroughSymlinkAndPIDKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := ""
-	controllerCaptureImage = func(path, version string) (ImageEvidence, error) {
+	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) {
+		path, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", ImageEvidence{}, err
+		}
+		path, err = canonicalControllerPath(path)
+		if err != nil {
+			return "", ImageEvidence{}, err
+		}
 		seen = path
-		return CaptureImageEvidence(path, version)
+		evidence, err := CaptureImageEvidence(path, version)
+		return path, evidence, err
 	}
 	c := NewController(Config{ProcessKey: "board-serve.10234", BinaryName: "amq-board", RunningVersion: "1.0.0", StateDir: filepath.Join(dir, "fresh-state")})
 	if c.reason != "" || seen != resolvedRunning {

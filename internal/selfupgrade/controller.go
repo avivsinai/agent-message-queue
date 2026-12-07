@@ -90,7 +90,7 @@ type Controller struct {
 
 var (
 	controllerExecutable       = os.Executable
-	controllerCaptureImage     = CaptureImageEvidence
+	controllerCaptureImage     = captureRunningImage
 	controllerCaptureCandidate = captureControllerCandidate
 	controllerExecImage        = ExecImage
 	controllerInvocation       = invocationLocator(os.Args)
@@ -168,15 +168,7 @@ func (c *Controller) captureRunning(binary, version string) (ImageEvidence, stri
 	if err != nil {
 		return ImageEvidence{}, "resolve running image: " + err.Error()
 	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return ImageEvidence{}, "resolve running image: " + err.Error()
-	}
-	resolved, err = canonicalControllerPath(resolved)
-	if err != nil {
-		return ImageEvidence{}, "resolve running image: " + err.Error()
-	}
-	evidence, err := controllerCaptureImage(resolved, version)
+	resolved, evidence, err := controllerCaptureImage(path, version)
 	if err != nil {
 		return ImageEvidence{}, "capture running image: " + err.Error()
 	}

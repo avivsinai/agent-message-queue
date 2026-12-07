@@ -678,7 +678,9 @@ command changes a unit it did not write. `doctor` names `service install` when
 the root has a link and no current service for it. It also notes a running
 endpoint that reports another version than the installed binary (or none), with
 `service install` as the command that restarts it when a login service runs
-this root, and a restart of `amq-remote up` otherwise. `--fix` does not restart
+this root, and a restart of `amq-remote up` otherwise. Doctor promises a future
+refresh only while the controller reports a strictly newer applicable candidate;
+known refusals and unavailable state carry their reason. `--fix` does not restart
 the endpoint.
 
 A link lives in exactly one root, normally the machine root; its state is

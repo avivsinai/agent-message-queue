@@ -68,42 +68,39 @@ func (r *remoteRefresh) ipcStatus() *selfupgrade.Status {
 	return status
 }
 
-// tick selects a refresh safe point only after a persisted Arm succeeds.
-// The ordinary endpoint and carrier shutdown remains the correctness bound.
-func (r *remoteRefresh) tick() bool {
+// observe refreshes read-only candidate and live-work evidence; Arm is the
+// separate stop boundary. This remains useful while settlement is failing.
+func (r *remoteRefresh) observe() (bool, selfupgrade.Decision) {
 	if r == nil || r.controller == nil {
-		return false
+		return false, selfupgrade.Decision{}
 	}
-	now := r.now()
-	decision := r.controller.Check(now)
+	decision := r.controller.Check(r.now())
 	busy, what := false, ""
 	if r.quiet != nil {
 		busy, what = r.quiet()
 	}
 	r.controller.SetWaitingOn(what)
-	if busy || decision.State != selfupgrade.StateReady {
-		return false
-	}
-	return r.controller.Arm(decision.Candidate, now) == nil
+	r.refreshStatus()
+	return busy, decision
 }
 
 func (r *remoteRefresh) poll(settled, retrySettle *bool) bool {
 	if !*settled {
-		// Until its first clean poll passes, no Arm is due. A failed Settle
-		// retries only here (every 30s), not on every regular tick.
-		if !*retrySettle {
+		r.observe()
+		if *retrySettle {
+			*settled = r.settle()
+			if *settled {
+				*retrySettle = false
+			}
 			r.refreshStatus()
-			return false
-		}
-		*settled = r.settle()
-		if *settled {
-			*retrySettle = false
 		}
 		return false
 	}
-	armed := r.tick()
-	r.refreshStatus()
-	return armed
+	busy, decision := r.observe()
+	if busy || decision.State != selfupgrade.StateReady {
+		return false
+	}
+	return r.controller.Arm(decision.Candidate, r.now()) == nil
 }
 
 func (r *remoteRefresh) settleAfterCleanTick(clean bool, settled, retrySettle *bool) {

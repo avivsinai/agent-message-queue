@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -98,6 +99,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_TEST_HELPER_UP611132") == "1" {
 		os.Exit(m.Run())
 	}
+	// Keep this execution-boundary fixture's compiler even though the sanitized
+	// PATH must not find the operator's harness binaries.
+	testGoCompiler, _ = exec.LookPath("go")
 	home, err := os.MkdirTemp("", "amqr-home")
 	if err == nil {
 		home, err = filepath.EvalSymlinks(home)
@@ -118,6 +122,10 @@ func TestMain(m *testing.M) {
 	_ = os.RemoveAll(home)
 	os.Exit(code)
 }
+
+// The compiler is resolved before TestMain scrubs PATH, to prepare the actual
+// executable verification fixture at the upgrade/exec boundary.
+var testGoCompiler string
 
 // startServeWithArgs starts serve with explicit arguments and the same
 // readiness probe + cleanup contract as startServe.

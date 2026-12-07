@@ -65,7 +65,7 @@ func (s *remoteRefreshControllerStub) Status() selfupgrade.Status { return s.sta
 func (s *remoteRefreshControllerStub) SetWaitingOn(string)        {}
 
 func TestServeSettlesOnceAfterCleanRegularTick(t *testing.T) {
-	controller := &remoteRefreshControllerStub{}
+	controller := &remoteRefreshControllerStub{status: selfupgrade.Status{Enabled: true, CandidateVersion: "1.1.0"}}
 	refresh := newRemoteRefresh(controller, nil)
 	settled, retrySettle := false, false
 	refresh.settleAfterCleanTick(false, &settled, &retrySettle)
@@ -81,15 +81,24 @@ func TestServeSettlesOnceAfterCleanRegularTick(t *testing.T) {
 	if controller.settles.Load() != 1 {
 		t.Fatal("regular tick retried settle")
 	}
-	controller.settleErr = nil
 	refresh.poll(&settled, &retrySettle)
-	if !settled || retrySettle {
-		t.Fatal("poll did not settle successfully")
+	observed := refresh.ipcStatus()
+	if settled || !retrySettle || controller.checks.Load() != 1 || controller.arms.Load() != 0 || observed == nil || observed.CandidateVersion != "1.1.0" {
+		t.Fatalf("failed-settle poll = settled %v retry %v checks=%d arms=%d status=%+v; want observation, retry, and no Arm", settled, retrySettle, controller.checks.Load(), controller.arms.Load(), observed)
+	}
+	if refresh.poll(&settled, &retrySettle) || controller.checks.Load() != 2 || controller.arms.Load() != 0 {
+		t.Fatalf("persistent Settle failure suppressed observation or armed: checks=%d arms=%d", controller.checks.Load(), controller.arms.Load())
+	}
+	controller.settleErr = nil
+	refresh.settleAfterCleanTick(false, &settled, &retrySettle)
+	refresh.poll(&settled, &retrySettle)
+	if !settled || retrySettle || controller.checks.Load() != 3 || controller.arms.Load() != 0 {
+		t.Fatalf("poll did not observe and retry settlement: settled=%v retry=%v checks=%d arms=%d", settled, retrySettle, controller.checks.Load(), controller.arms.Load())
 	}
 	for range []int{1, 2} {
 		refresh.settleAfterCleanTick(true, &settled, &retrySettle)
 	}
-	if controller.settles.Load() != 2 {
+	if controller.settles.Load() != 4 {
 		t.Fatalf("settles = %d, want failure then success", controller.settles.Load())
 	}
 }

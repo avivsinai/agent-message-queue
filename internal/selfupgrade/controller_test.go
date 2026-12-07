@@ -152,7 +152,7 @@ func newControllerFixture(t *testing.T, runningVersion, candidateVersion string)
 	})
 	running := f.makeImage("running", runningVersion, "running image")
 	controllerExecutable = func() (string, error) { return running.ExecutionPath, nil }
-	controllerCaptureImage = func(path, version string) (ImageEvidence, error) { return running, nil }
+	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) { return path, running, nil }
 	controllerCaptureCandidate = func(path string) (controllerCandidateCapture, error) {
 		return captureControllerFixture(t, path, candidateVersion)
 	}

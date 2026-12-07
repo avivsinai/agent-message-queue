@@ -278,13 +278,20 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	serveArgs := buildServeArgs(fs, c.root, *me)
 
 	image, argv0 := *self, *self
-	locator := selfupgrade.DefaultLocator()
+	locator := ""
+	var refresh *remoteRefresh
 	explicitSelf := *self != ""
-	if !explicitSelf {
-		image, argv0 = upServeImage(), locator
+	if explicitSelf {
+		serveArgs = append(serveArgs, "--no-self-upgrade")
+		say(stderr, "amq-remote up: --self names the serve image; self-refresh is off for this run")
+	} else {
+		image = upServeImage()
+		locator = selfupgrade.DefaultLocator()
+		argv0 = locator
 		if argv0 == "" {
 			argv0 = image
 		}
+		refresh = newRemoteRefreshController(filepath.Join(c.root, stateDirName), *sf.noSelfUpgrade)
 	}
 	sp := newSpawner(image)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -295,7 +302,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		backoffBase: supervisor.DefaultFailureBackoffBase,
 		backoffMax:  supervisor.DefaultFailureBackoffMax,
 		serveArgs:   serveArgs,
-		refresh:     newRemoteRefreshController(filepath.Join(c.root, stateDirName), *sf.noSelfUpgrade),
+		refresh:     refresh,
 	}
 	if configured, ok := sp.(*execSpawner); ok {
 		configured.image, configured.argv0 = image, argv0
@@ -306,9 +313,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		}
 	}
 	if explicitSelf {
-		cfg.serveArgs = append(cfg.serveArgs, "--no-self-upgrade")
 		cfg.refresh = nil
-		say(stderr, "amq-remote up: --self names the serve image; self-refresh is off for this run")
 	}
 	return runUpLoop(ctx, cfg, sp, stderr)
 }
