@@ -75,6 +75,11 @@ func TestRunCoopNamedInjectOnAttendedSeatSkipsTheNamedCandidate(t *testing.T) {
 // the inject step, and the inputFree closure refuses it: nothing is
 // injected and the manual reminder is the only output.
 func TestRunCoopNamedInjectOnAttendedSeatRefusesTheUnnamedCandidate(t *testing.T) {
+	oldTimeout, oldSleep := coopNamedTUIReadbackTimeout, coopNamedReadbackSleep
+	t.Cleanup(func() { coopNamedTUIReadbackTimeout, coopNamedReadbackSleep = oldTimeout, oldSleep })
+	coopNamedTUIReadbackTimeout = time.Second
+	coopNamedReadbackSleep = func(time.Duration) {}
+
 	oldInject := coopNamedTTYInject
 	t.Cleanup(func() { coopNamedTTYInject = oldInject })
 	injections := 0
