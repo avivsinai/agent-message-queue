@@ -107,15 +107,6 @@ func mustDefaultRegistryPath() string {
 	return path
 }
 
-// executablePath returns the path to the current amq-remote binary.
-func executablePath() string {
-	path, err := os.Executable()
-	if err != nil {
-		return os.Args[0]
-	}
-	return path
-}
-
 // up runs serve under supervision: spawn, respawn on non-zero exit with
 // exponential backoff (reusing keepalive's failure-backoff constants), and
 // stop on clean exit 0. newSpawner builds the spawner from the --self path;
