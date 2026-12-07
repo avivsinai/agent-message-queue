@@ -42,6 +42,8 @@ type linkSet struct {
 	root, stateDir, version string
 	manifestFile            string
 	stderr                  io.Writer
+	wg                      sync.WaitGroup
+	stopped                 bool
 
 	mu       sync.Mutex
 	ep       *core.Endpoint
@@ -152,8 +154,13 @@ func (ls *linkSet) tick() {
 // wait on; only the map swap holds it.
 func (ls *linkSet) sync(mf manifest.File) {
 	ls.mu.Lock()
-	parent := ls.ctx
+	parent, stopped := ls.ctx, ls.stopped
 	ls.mu.Unlock()
+	if stopped {
+		// wait joins carriers against the contexts canceled by serve.stop;
+		// a late poll cannot cancel them again before the join observes them.
+		return
+	}
 	if parent == nil {
 		return
 	}
@@ -197,7 +204,7 @@ func (ls *linkSet) sync(mf manifest.File) {
 			continue
 		}
 		ls.mu.Lock()
-		if ls.running[l.Name] != nil || ls.retired[run.carrier.Host()] {
+		if ls.stopped || ls.running[l.Name] != nil || ls.retired[run.carrier.Host()] {
 			ls.mu.Unlock()
 			cancel()
 			continue
@@ -205,14 +212,27 @@ func (ls *linkSet) sync(mf manifest.File) {
 		run.cancel = cancel
 		ls.running[l.Name] = run
 		ls.byHost[run.carrier.Host()] = run.carrier
+		// Admitting a run to the join set and publishing it are one stop
+		// decision: no carrier can begin once wait has closed the set.
+		ls.wg.Add(1)
 		ls.mu.Unlock()
 		name := l.Name
 		go func() {
+			defer ls.wg.Done()
 			if err := run.carrier.Run(ctx); errors.Is(err, linkio.ErrRevoked) {
 				say(ls.stderr, "link %s: the server revoked this device; the link is retired", name)
 			}
 		}()
 	}
+}
+
+// wait closes the set to new carriers, then returns after every existing
+// carrier has finished its stop-time obligations. No sync can Add beside Wait.
+func (ls *linkSet) wait() {
+	ls.mu.Lock()
+	ls.stopped = true
+	ls.mu.Unlock()
+	ls.wg.Wait()
 }
 
 func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error) {
@@ -235,14 +255,13 @@ func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error
 		Name: name, Pin: pin, StoreID: storeID, Key: key, Version: ls.version,
 		Connected: func() { go ls.refreshToolProfiles(ctx, name) },
 		Bindings:  func() []linkio.Binding { return ls.bindings(run, pin) },
-		ConsentKeyRevoked: func(id string) {
-			if _, err := linkio.DropConsentKey(ls.stateDir, name, id); err != nil {
-				say(ls.stderr, "link %s: drop consent key: %v", name, err)
-			}
+		ConsentKeyRevoked: func(id string) error {
+			_, err := linkio.DropConsentKey(ls.stateDir, name, id)
 			if run.carrier != nil {
 				run.carrier.RefreshConsentKeys()
 				run.carrier.RefreshGrants() // the owner is told which grants the key list change ended
 			}
+			return err
 		},
 		Revoked: func() { ls.retire(name) },
 		Handle:  func(cmd *protocol.Command, src core.Source) (any, error) { return ls.handle(cmd, src) },

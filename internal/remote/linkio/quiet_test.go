@@ -18,7 +18,7 @@ func TestCarrierBusySeparatesLiveWorkFromDurableRecords(t *testing.T) {
 		{name: "call", component: &Carrier{waiters: map[string]waiter{"request": {}}}, text: "a link call waiting for its response"},
 		{name: "retiring grant", component: &Carrier{retiringGrants: map[string]int{"grant": 1}}, text: "a grant or consent revocation awaiting its durable decision"},
 		{name: "write", component: &Carrier{writing: 1}, text: "a write in progress"},
-		{name: "consent write", component: &Carrier{consentWrites: 1}, text: "a grant or consent revocation awaiting its durable decision"},
+		{name: "consent removal", component: &Carrier{revokes: map[string]revokePending{"credential": {}}}, text: "a consent removal that is not yet written"},
 		{name: "request", component: &Carrier{sess: &session{dispatch: queued}}, text: "a link request queued or running"},
 		{name: "retired connection", component: &Carrier{retired: map[*dispatcher]struct{}{queued: {}}}, text: "a request from a retired connection still running"},
 		{name: "held task", component: &Carrier{held: held{tasks: map[string]*HeldTask{"task": {NotAfter: fixed.Add(time.Minute)}}}, cfg: Config{Now: func() time.Time { return fixed }}}, text: "a held task waiting for the user's confirmation"},

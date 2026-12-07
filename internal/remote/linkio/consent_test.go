@@ -342,7 +342,7 @@ func TestRevokedKeyStaysRevokedPastAStaleKeyRead(t *testing.T) {
 			}
 			return []ConsentKey{key}, nil
 		},
-		ConsentKeyRevoked: func(string) {},
+		ConsentKeyRevoked: func(string) error { return nil },
 		Handle: func(*protocol.Command, core.Source) (any, error) {
 			handled <- struct{}{}
 			return protocol.Reply{Outcome: protocol.Outcome{Op: protocol.OpRequestSubmit, Evidence: "submitted"}}, nil
@@ -378,13 +378,14 @@ func TestEveryKeyRemovalReachesTheRevokeWorker(t *testing.T) {
 	const n = 100
 	c, err := New(Config{
 		Name: "example", Pin: Pin{URL: "wss://link.example.test/link", ServerID: testServerID}, StoreID: "st_example", Key: dk,
-		ConsentKeyRevoked: func(id string) {
+		ConsentKeyRevoked: func(id string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			dropped[id] = true
 			if len(dropped) == n {
 				close(all)
 			}
+			return nil
 		},
 	})
 	if err != nil {

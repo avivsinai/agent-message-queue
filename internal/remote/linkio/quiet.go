@@ -9,7 +9,8 @@ func (c *Carrier) Busy() (busy bool, what string) {
 	c.mu.Lock()
 	writing := c.writing != 0
 	waiting := len(c.waiters) != 0
-	retiring := len(c.retiringGrants) != 0 || len(c.revokes) != 0 || c.consentWrites != 0
+	retiring := len(c.retiringGrants) != 0
+	removing := len(c.revokes) != 0
 	retired := len(c.retired) != 0
 	sess := c.sess
 	legacyGrants := c.revokedBindings.Load()
@@ -18,6 +19,8 @@ func (c *Carrier) Busy() (busy bool, what string) {
 	switch {
 	case waiting:
 		return true, "a link call waiting for its response"
+	case removing:
+		return true, "a consent removal that is not yet written"
 	case retiring:
 		return true, "a grant or consent revocation awaiting its durable decision"
 	case unwritten:

@@ -343,6 +343,7 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	stop()
 	machines.close()
 	relays.wait()
+	links.wait()
 	if cerr := ep.Close(); cerr != nil && err == nil {
 		err = cerr
 	}
