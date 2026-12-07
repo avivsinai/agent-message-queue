@@ -29,7 +29,7 @@ func runPeerPair(args []string) error {
 	common := addCommonFlags(fs)
 	fromLine := fs.String("from-line", "", "pairing line from amq-bridge peer line")
 	confirm := fs.String("confirm-fingerprint", "", "26-character fingerprint that must match before the pin is written")
-	allowIn := fs.String("allow-in", "", "comma-separated inbound handles")
+	allowIn := fs.String("allow-in", "", "comma-separated local handles that this peer may deliver to")
 	usage := usageWithFlags(fs, "amq peer pair [line] [options]",
 		"Exec amq-bridge peer add, then print the local pairing line.",
 		"Writes nothing until --confirm-fingerprint matches the peer line.")
