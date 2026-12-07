@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.226.0](https://github.com/avivsinai/agent-message-queue/compare/v0.225.1...v0.226.0) (2026-12-07)
+
+
+### Features
+
+* **remote:** take a newer installed release at a quiet moment ([#1941](https://github.com/avivsinai/agent-message-queue/issues/1941)) ([08b1b09](https://github.com/avivsinai/agent-message-queue/commit/08b1b0901df0c1a1bc8d8448eed15937cc3765d7))
+* **wake:** one switch turns self-upgrade off for the wake and the keepalive ([#1944](https://github.com/avivsinai/agent-message-queue/issues/1944)) ([10aba89](https://github.com/avivsinai/agent-message-queue/commit/10aba891c183902c5e814f7e02dda1c6d66b1960))
+
+
+### Bug Fixes
+
+* **remote:** keep a consent-key removal after a failed delete and a restart ([#1943](https://github.com/avivsinai/agent-message-queue/issues/1943)) ([7a2bfee](https://github.com/avivsinai/agent-message-queue/commit/7a2bfee36d772f28d33621d7bbe856ed5aaba349))
+
 ## [0.225.1](https://github.com/avivsinai/agent-message-queue/compare/v0.225.0...v0.225.1) (2026-12-06)
 
 
