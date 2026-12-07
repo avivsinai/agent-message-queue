@@ -66,12 +66,12 @@ func BridgeMode(cfg BridgeConfig) string {
 // and AMQ messages. Uses fsnotify by default, falling back to polling on error
 // or when cfg.UsePoll is set.
 func RunBridge(ctx context.Context, cfg BridgeConfig) error {
+	if cfg.StateDir == "" {
+		cfg.StateDir = cfg.AMQRoot
+	}
 	refresh := newBridgeRefresher(cfg)
 	if key := refresh.processKey(); key != "" {
 		stateDir := filepath.Join(cfg.StateDir, "meta")
-		if err := os.MkdirAll(stateDir, 0o700); err != nil {
-			return err
-		}
 		statePath, lockPath := selfupgrade.StatePaths(stateDir, key)
 		defer func() {
 			for _, path := range []string{statePath, lockPath} {
@@ -224,35 +224,32 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) != 0 {
 				resetDebounce()
 			}
+			continue
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
 				return false, fmt.Errorf("bridge: watcher closed")
 			}
 			_, _ = fmt.Fprintf(os.Stderr, "bridge: watcher error: %v\n", err)
+			continue
 
 		case <-trigger:
 			mu.Lock()
 			debounceTimer = nil
 			mu.Unlock()
 			processPollEvents(cfg, lastStates, lastDepsSatisfied)
-			if err := refresh.settle(); err != nil {
-				fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
-				continue
-			}
 		case <-refreshTicker.C:
-			mu.Lock()
-			pending := debounceTimer != nil
-			mu.Unlock()
-			if pending {
-				continue
-			}
-		default:
-			continue
 		}
 		// A completed poll, not a filesystem event, is the safe hand-off
 		// boundary. An idle check cannot pre-empt pending or buffered debounce.
-		if len(trigger) != 0 {
+		mu.Lock()
+		pending := debounceTimer != nil || len(trigger) != 0 || len(watcher.Events) != 0
+		mu.Unlock()
+		if pending {
+			continue
+		}
+		if err := refresh.settle(); err != nil {
+			fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
 			continue
 		}
 		replace, err := refresh.armReady()
@@ -261,12 +258,6 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 			continue
 		}
 		if replace == nil {
-			continue
-		}
-		mu.Lock()
-		pending := debounceTimer != nil || len(trigger) != 0
-		mu.Unlock()
-		if pending {
 			continue
 		}
 		refreshTicker.Stop()

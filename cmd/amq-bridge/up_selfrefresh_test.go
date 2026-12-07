@@ -126,8 +126,8 @@ func TestUpUnhealthyCollectedReportStillSettles(t *testing.T) {
 	if err := settleStatusReport(report, statusErr, driver); err == nil || !strings.Contains(err.Error(), "record refused") {
 		t.Fatalf("unhealthy collected pass didn't attempt settlement: %v", err)
 	}
-	if err := settleStatusReport(report, statusErr, driver); !errors.Is(err, statusErr) {
-		t.Fatalf("retry preserved owed-mail health error = %v", err)
+	if err := settleStatusReport(report, statusErr, driver); err != nil {
+		t.Fatalf("business status changed watch-loop stderr behavior: %v", err)
 	}
 	if ctrl.settles != 2 {
 		t.Fatalf("settles = %d, want retry of failed clean-pass settle", ctrl.settles)
@@ -149,8 +149,8 @@ func TestUpSettlementDoesNotSkipUnhealthyCollectedStatus(t *testing.T) {
 	if err := settleStatusTick(root, driver); err == nil || !strings.Contains(err.Error(), "record refused") {
 		t.Fatalf("unhealthy collected report did not attempt settle: %v", err)
 	}
-	if err := settleStatusTick(root, driver); err == nil || !strings.Contains(err.Error(), "unhealthy") {
-		t.Fatalf("unhealthy collected report did not settle before its business error: %v", err)
+	if err := settleStatusTick(root, driver); err != nil {
+		t.Fatalf("unhealthy collected report changed the watch-loop error path: %v", err)
 	}
 	if ctrl.settles != 2 || !driver.settled {
 		t.Fatalf("settles=%d settled=%v, want one failure then one clean-pass retry", ctrl.settles, driver.settled)

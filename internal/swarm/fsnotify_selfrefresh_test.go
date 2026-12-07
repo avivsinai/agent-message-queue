@@ -18,7 +18,10 @@ type fsnotifyRefresher struct {
 	settles    int
 	arms       int
 	replaced   bool
+	armHeld    bool
+	leakedArms int
 	onFirstArm func()
+	onHeldArm  func()
 	onReplace  func()
 }
 
@@ -38,14 +41,29 @@ func (r *fsnotifyRefresher) armReady() (func(), error) {
 	}
 	r.arms++
 	first := r.arms == 1 && r.onFirstArm != nil
+	held := !first && r.armHeld
+	r.armHeld = !first
 	r.mu.Unlock()
 	if first {
+		r.mu.Lock()
+		r.armHeld = false
+		r.mu.Unlock()
 		r.onFirstArm()
+		return nil, nil
+	}
+	if held {
+		r.mu.Lock()
+		r.leakedArms++
+		r.mu.Unlock()
+		if r.onHeldArm != nil {
+			r.onHeldArm()
+		}
 		return nil, nil
 	}
 	return func() {
 		r.mu.Lock()
 		r.replaced = true
+		r.armHeld = false
 		r.mu.Unlock()
 		if r.onReplace != nil {
 			r.onReplace()
@@ -107,6 +125,7 @@ func TestFsnotifyDeliversDebouncedTransitionBeforeReplace(t *testing.T) {
 	refresh := &fsnotifyRefresher{}
 	changed := make(chan struct{})
 	refresh.onFirstArm = func() { close(changed) }
+	refresh.onHeldArm = cancel
 	refresh.onReplace = func() {
 		entries, err := os.ReadDir(filepath.Join(root, "agents", "codex", "inbox", "new"))
 		if err != nil {
@@ -134,6 +153,12 @@ func TestFsnotifyDeliversDebouncedTransitionBeforeReplace(t *testing.T) {
 	replaced, err := bridgeWithFsnotify(ctx, cfg, states, map[string]bool{"one": true}, refresh, 20*time.Millisecond)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	refresh.mu.Lock()
+	leakedArms := refresh.leakedArms
+	refresh.mu.Unlock()
+	if leakedArms != 0 {
+		t.Fatalf("watcher event discarded %d armed replacement attempt(s) before delivery", leakedArms)
 	}
 	if !replaced {
 		t.Fatalf("ready replacement did not occur: %v", err)

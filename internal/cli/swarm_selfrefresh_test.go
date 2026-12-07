@@ -37,7 +37,7 @@ func TestSwarmBridgeMovesToStoreBeforeStartupReporting(t *testing.T) {
 	if err := executeSwarmBridge(ctx, swarm.BridgeConfig{TeamName: "release", AMQRoot: t.TempDir(), AgentHandle: "codex"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if len(order) < 1 || order[0] != "store" {
+	if len(order) != 2 || order[0] != "store" || order[1] != "report" {
 		t.Fatalf("entrance order = %v, want store before startup report", order)
 	}
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -77,6 +78,39 @@ func TestWatchUpReturnedReplaceReopensWatcherWithSameDriver(t *testing.T) {
 	want := []string{"settle", "settle", "arm", "replace", "settle", "settle"}
 	if !reflect.DeepEqual(events, want) {
 		t.Fatalf("lifecycle = %v, want initial and clean-pass settles with retained driver", events)
+	}
+}
+
+func TestUpIdleRefreshRetriesSettleWithoutAnotherStatusTick(t *testing.T) {
+	root := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	collects := 0
+	previousCollect := collectUpStatus
+	collectUpStatus = func(string) (xferv3.Report, error) {
+		collects++
+		return xferv3.Report{}, nil
+	}
+	t.Cleanup(func() { collectUpStatus = previousCollect })
+	ctrl := &fakeUpRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady}, settleErr: []error{errors.New("record refused")}}
+	driver := &upRefreshDriver{ctrl: ctrl, now: time.Now, logf: func(string, ...any) {}}
+	ctrl.onCheck = func() {
+		if !driver.settled {
+			t.Error("idle refresh checked before its failed initial settle was retried")
+		}
+		cancel()
+	}
+	previousWatcher := newUpWatcher
+	newUpWatcher = func() (*upWatcher, error) {
+		return &upWatcher{events: make(chan fsnotify.Event), errors: make(chan error), add: func(string) error { return nil }, close: func() error { return nil }}, nil
+	}
+	t.Cleanup(func() { newUpWatcher = previousWatcher })
+	_, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.settles != 2 || ctrl.checks != 1 || !driver.settled || collects != 1 {
+		t.Fatalf("settles/checks/settled/status collections = %d/%d/%v/%d, want one collected status and idle retry before Check", ctrl.settles, ctrl.checks, driver.settled, collects)
 	}
 }
 

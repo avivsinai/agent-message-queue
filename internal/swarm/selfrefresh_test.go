@@ -22,10 +22,14 @@ type bridgeTestController struct {
 	settleErr  []error
 	argv       []string
 	replaceErr error
+	onCheck    func()
 }
 
 func (f *bridgeTestController) Check(time.Time) selfupgrade.Decision {
 	f.checks++
+	if f.onCheck != nil {
+		f.onCheck()
+	}
 	return f.decision
 }
 func (f *bridgeTestController) Arm(selfupgrade.ImageEvidence, time.Time) error {
@@ -172,6 +176,27 @@ func TestSwarmReturnedReplacementRetainsStateAndDeliversChanges(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "task_completed") || !strings.Contains(string(data), "assigned task") {
 		t.Fatalf("message = %s, want the transition made during returned Replace", data)
+	}
+}
+
+func TestSwarmIdleRefreshRetriesFailedSettleBeforeCheck(t *testing.T) {
+	root, _ := newFsnotifyFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ctrl := &bridgeTestController{decision: selfupgrade.Decision{State: selfupgrade.StateReady}, settleErr: []error{errors.New("record refused")}}
+	driver := &bridgeRefreshDriver{ctrl: ctrl, now: time.Now, logf: func(string, ...any) {}}
+	ctrl.onCheck = func() {
+		if !driver.settled {
+			t.Error("idle refresh checked before its failed initial settle was retried")
+		}
+		cancel()
+	}
+	_, err := bridgeWithFsnotify(ctx, BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}, map[string]string{}, map[string]bool{}, driver, time.Millisecond)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if ctrl.settles != 2 || ctrl.checks != 1 || !driver.settled {
+		t.Fatalf("settles/checks/settled = %d/%d/%v, want idle settle retry before first Check", ctrl.settles, ctrl.checks, driver.settled)
 	}
 }
 

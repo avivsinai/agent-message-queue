@@ -225,6 +225,12 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 				return false, err
 			}
 		case <-refreshTicker.C:
+			if refresh != nil {
+				if err := refresh.settle(); err != nil {
+					fmt.Fprintf(os.Stderr, "amq-bridge: self-refresh settle: %v\n", err)
+					continue
+				}
+			}
 		case <-pass.Done():
 			return false, nil
 		}
@@ -266,7 +272,7 @@ func settleStatusReport(report xferv3.Report, reportErr error, refresh upRefresh
 			return fmt.Errorf("self-refresh settle: %w", err)
 		}
 	}
-	return reportErr
+	return nil
 }
 
 func watchTxTree(watcher *upWatcher, tx string) error {
