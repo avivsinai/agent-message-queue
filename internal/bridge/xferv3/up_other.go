@@ -2,6 +2,6 @@
 
 package xferv3
 
-func HoldPID(_ string, fn func() error) error {
+func HoldPID(_, _ string, fn func() error) error {
 	return fn()
 }

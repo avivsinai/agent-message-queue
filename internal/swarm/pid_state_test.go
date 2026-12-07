@@ -1,0 +1,102 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+)
+
+func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
+	_, tasks := setupTasksDir(t, t.Name())
+	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "keep bridge running", "status": TaskStatusInProgress, "assigned_to": "codex"})
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "meta"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	completed := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() {
+		completed <- CompleteTask(t.Name(), "one", "codex", "", nil)
+	})
+	err := RunBridge(ctx, BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: root, Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunBridge = %v, want task loop to continue despite self-refresh directory refusal", err)
+	}
+	if err := <-completed; err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "agents", "codex", "inbox", "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("delivered transitions with unavailable refresh state = %d, want one", len(entries))
+	}
+	body, err := os.ReadFile(filepath.Join(root, "agents", "codex", "inbox", "new", entries[0].Name()))
+	if err != nil || !strings.Contains(string(body), "task_completed") {
+		t.Fatalf("task message = %q, %v, want actual completion after startup", body, err)
+	}
+}
+
+func TestSwarmRunBridgeCleansOnlyItsOwnPIDState(t *testing.T) {
+	_, tasks := setupTasksDir(t, t.Name())
+	if err := os.WriteFile(filepath.Join(tasks, "one.json"), []byte(`{"id":"one","title":"test","status":"pending"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	root, stateDir := t.TempDir(), t.TempDir()
+	for _, dir := range []string{filepath.Join(root, "meta"), filepath.Join(stateDir, "meta")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: stateDir, Version: "1.2.3", UsePoll: true}
+	refresh := newBridgeRefresher(cfg)
+	driver := refresh.(*bridgeRefreshDriver)
+	wantKey := fmt.Sprintf("swarm-bridge.%d", os.Getpid())
+	if driver.key != wantKey {
+		t.Fatalf("process key = %q, want %q", driver.key, wantKey)
+	}
+	if key := newBridgeRefresher(BridgeConfig{}).processKey(); key != "" {
+		t.Fatal("dev no-op process key =", key)
+	}
+	if err := RunBridge(ctx, cfg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunBridge = %v", err)
+	}
+	base := filepath.Join(stateDir, "meta")
+	statePath, lockPath := selfupgrade.StatePaths(base, wantKey)
+	if err := os.WriteFile(statePath, []byte("kept for cleanup proof"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, []byte("kept for cleanup proof"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreignPath, _ := selfupgrade.StatePaths(base, "swarm-bridge.1")
+	if err := os.WriteFile(foreignPath, []byte("another owner"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath, lockPath = selfupgrade.StatePaths(filepath.Join(root, "meta"), wantKey)
+	cfg.StateDir = ""
+	ctx, cancel = context.WithCancel(t.Context())
+	cancel()
+	if err := RunBridge(ctx, cfg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("second RunBridge = %v", err)
+	}
+	for _, path := range []string{statePath, lockPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stopped driver retained %s: %v", path, err)
+		}
+	}
+	if data, err := os.ReadFile(foreignPath); err != nil || string(data) != "another owner" {
+		t.Fatalf("other process record was modified: %q, %v", data, err)
+	}
+}

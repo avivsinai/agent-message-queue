@@ -5,24 +5,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/fsnotify/fsnotify"
 )
 
 // BridgeConfig holds configuration for the swarm bridge process.
 type BridgeConfig struct {
-	TeamName     string
-	AgentHandle  string        // AMQ handle for the external agent (e.g., "codex")
-	AgentID      string        // Agent Teams agent_id
-	AMQRoot      string        // AMQ root directory
-	PollInterval time.Duration // How often to check for task changes (polling mode)
-	UsePoll      bool          // Force polling instead of fsnotify
+	TeamName      string
+	AgentHandle   string        // AMQ handle for the external agent (e.g., "codex")
+	AgentID       string        // Agent Teams agent_id
+	AMQRoot       string        // AMQ root directory
+	PollInterval  time.Duration // How often to check for task changes (polling mode)
+	UsePoll       bool          // Force polling instead of fsnotify
+	StateDir      string        // Per-process hand-off and bounded attempt record
+	Version       string        // Embedded running release supplied by the CLI
+	NoSelfUpgrade bool          // One-shot process opt-out; shared file remains live
 }
 
 // BridgeEvent represents a task change detected by the bridge.
@@ -61,24 +66,53 @@ func BridgeMode(cfg BridgeConfig) string {
 // and AMQ messages. Uses fsnotify by default, falling back to polling on error
 // or when cfg.UsePoll is set.
 func RunBridge(ctx context.Context, cfg BridgeConfig) error {
+	if cfg.StateDir == "" {
+		cfg.StateDir = cfg.AMQRoot
+	}
+	refresh := newBridgeRefresher(cfg)
+	if key := refresh.processKey(); key != "" {
+		stateDir := filepath.Join(cfg.StateDir, "meta")
+		statePath, lockPath := selfupgrade.StatePaths(stateDir, key)
+		defer func() {
+			for _, path := range []string{statePath, lockPath} {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					fmt.Fprintf(os.Stderr, "amq swarm bridge: remove stopped process upgrade record: %v\n", err)
+				}
+			}
+		}()
+	}
+	return runBridge(ctx, cfg, refresh)
+}
+
+func runBridge(ctx context.Context, cfg BridgeConfig, refresh bridgeRefresher) error {
+	if refresh == nil {
+		refresh = noopBridgeRefresh{}
+	}
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = 3 * time.Second
 	}
-
 	// Ensure agent inbox exists once at startup, not per-message.
 	if err := fsq.EnsureAgentDirs(cfg.AMQRoot, cfg.AgentHandle); err != nil {
 		return fmt.Errorf("ensure agent dirs: %w", err)
 	}
-
 	lastStates, lastDepsSatisfied, err := initialScan(cfg)
 	if err != nil {
 		return err
 	}
-
-	if cfg.UsePoll {
-		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied)
+	if err := refresh.settle(); err != nil {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
 	}
-	return bridgeWithFsnotify(ctx, cfg, lastStates, lastDepsSatisfied)
+	for {
+		var replaced bool
+		if cfg.UsePoll {
+			replaced, err = bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
+		} else {
+			replaced, err = bridgeWithFsnotify(ctx, cfg, lastStates, lastDepsSatisfied, refresh, 30*time.Second)
+		}
+		if !replaced || ctx.Err() != nil {
+			return err
+		}
+	}
 }
 
 func initialScan(cfg BridgeConfig) (map[string]string, map[string]bool, error) {
@@ -100,33 +134,48 @@ func initialScan(cfg BridgeConfig) (map[string]string, map[string]bool, error) {
 	return lastStates, lastDepsSatisfied, nil
 }
 
-func bridgeWithPolling(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
+func bridgeWithPolling(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher) (bool, error) {
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-ticker.C:
 			processPollEvents(cfg, lastStates, lastDepsSatisfied)
+			if err := refresh.settle(); err != nil {
+				fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
+				continue
+			}
+			replace, err := refresh.armReady()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "amq swarm bridge: %v\n", err)
+				continue
+			}
+			if replace == nil {
+				continue
+			}
+			ticker.Stop()
+			replace()
+			return true, nil
 		}
 	}
 }
 
-func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
+func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher, refreshInterval time.Duration) (bool, error) {
 	tasksDir := TeamTasksDir(cfg.TeamName)
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: fsnotify unavailable (%v), falling back to polling\n", err)
-		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied)
+		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
 	}
 	defer func() { _ = watcher.Close() }()
 
 	if err := watcher.Add(tasksDir); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: cannot watch %s (%v), falling back to polling\n", tasksDir, err)
-		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied)
+		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
 	}
 
 	// Catch-up poll: events between initialScan and watcher.Add would be missed.
@@ -137,6 +186,9 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 	// involve multiple steps (write tmp + rename).
 	const debounceInterval = 50 * time.Millisecond
 	trigger := make(chan struct{}, 1)
+
+	refreshTicker := time.NewTicker(refreshInterval)
+	defer refreshTicker.Stop()
 
 	var mu sync.Mutex
 	var debounceTimer *time.Timer
@@ -163,25 +215,55 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 				debounceTimer.Stop()
 			}
 			mu.Unlock()
-			return ctx.Err()
+			return false, ctx.Err()
 
 		case event, ok := <-watcher.Events:
 			if !ok {
-				return fmt.Errorf("bridge: watcher closed")
+				return false, fmt.Errorf("bridge: watcher closed")
 			}
 			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) != 0 {
 				resetDebounce()
 			}
+			continue
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
-				return fmt.Errorf("bridge: watcher closed")
+				return false, fmt.Errorf("bridge: watcher closed")
 			}
 			_, _ = fmt.Fprintf(os.Stderr, "bridge: watcher error: %v\n", err)
+			continue
 
 		case <-trigger:
+			mu.Lock()
+			debounceTimer = nil
+			mu.Unlock()
 			processPollEvents(cfg, lastStates, lastDepsSatisfied)
+		case <-refreshTicker.C:
 		}
+		// A completed poll, not a filesystem event, is the safe hand-off
+		// boundary. An idle check cannot pre-empt pending or buffered debounce.
+		mu.Lock()
+		pending := debounceTimer != nil || len(trigger) != 0 || len(watcher.Events) != 0
+		mu.Unlock()
+		if pending {
+			continue
+		}
+		if err := refresh.settle(); err != nil {
+			fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
+			continue
+		}
+		replace, err := refresh.armReady()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "amq swarm bridge: %v\n", err)
+			continue
+		}
+		if replace == nil {
+			continue
+		}
+		refreshTicker.Stop()
+		_ = watcher.Close()
+		replace()
+		return true, nil
 	}
 }
 
