@@ -274,6 +274,7 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 		runs = "an amq-remote that does not report its version"
 	}
 	remedy := "stop `amq-remote up` for this root and start it again"
+	action := remedy
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
 		if path, err := legacyloginservice.Path(); err == nil {
 			if canonical, err := karegistry.CanonicalRoot(root); err == nil {
@@ -281,6 +282,7 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 			}
 			if st, err := inspectService(root, path); err == nil && st.State != "missing" && st.State != "other_root" {
 				remedy = "run `amq-remote service install --root " + shQuote(root) + "` again; it restarts the endpoint"
+				action = "run `amq-remote service install --root " + shQuote(root) + "`"
 			}
 		}
 	}
@@ -289,18 +291,18 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 		return
 	}
 	if self := f.SelfUpgrade; self == nil {
-		note("service", "", "the endpoint runs "+runs+" (predates automatic self-refresh); "+remedy+" once to move onto "+version+" — later upgrades apply automatically.", remedy)
+		note("service", "", "the endpoint runs "+runs+" (predates automatic self-refresh); "+action+" once to move onto "+version+" — later upgrades apply automatically.", remedy)
 		return
 	} else if !self.Enabled {
-		text := "the endpoint runs " + runs + " with self-upgrade disabled (" + self.DisabledReason + "); " + remedy + " to restart onto " + version + "."
+		text := "the endpoint runs " + runs + " with self-upgrade disabled (" + self.DisabledReason + "); " + action + " to restart onto " + version + "."
 		note("service", "", text, remedy)
 		return
 	} else if self.State == selfupgrade.StateReady && self.CandidateVersion == version {
 		text := "the endpoint runs " + runs + " and will refresh to " + version + " when idle"
 		if self.WaitingOn != "" {
-			text += " (waits for " + self.WaitingOn + "; or " + remedy + " now)."
+			text += " (waits for " + self.WaitingOn + "; or " + action + " now)."
 		} else {
-			text += " (or " + remedy + " now)."
+			text += " (or " + action + " now)."
 		}
 		note("service", "", text, remedy)
 		return
@@ -309,7 +311,7 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 		if reason == "" {
 			reason = "it sees no newer release at its install path"
 		}
-		note("service", "", "the endpoint runs "+runs+" and reports no refresh to "+version+" ("+reason+"); "+remedy+" to restart onto "+version+".", remedy)
+		note("service", "", "the endpoint runs "+runs+" and reports no refresh to "+version+" ("+reason+"); "+action+" to restart onto "+version+".", remedy)
 		return
 	}
 }

@@ -19,31 +19,6 @@ import (
 
 const doctorTestRelease = "0.900.2"
 
-func versionProbeRoot(t *testing.T) string {
-	t.Helper()
-	parent := filepath.Join("..", "..", "..", "d")
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.MkdirTemp(parent, "r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err = filepath.Abs(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.RemoveAll(root)
-		_ = os.Remove(parent)
-	})
-	return root
-}
-
 func installVersionProbeService(t *testing.T, root string) string {
 	t.Helper()
 	serviceSandbox(t)
@@ -69,9 +44,13 @@ func TestDoctorNotesAnEndpointOfAnotherVersion(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", shortHome(t))
-			root := versionProbeRoot(t)
+			root := shortHome(t)
 			if withService {
 				remedy = installVersionProbeService(t, root)
+			}
+			action := remedy
+			if withService {
+				action = "run `amq-remote service install --root " + shQuote(root) + "`"
 			}
 			state := filepath.Join(root, stateDirName)
 			if err := os.MkdirAll(state, 0o700); err != nil {
@@ -94,19 +73,19 @@ func TestDoctorNotesAnEndpointOfAnotherVersion(t *testing.T) {
 				{name: "newer endpoint", version: "99.0.0", status: &selfupgrade.Status{Enabled: true, State: selfupgrade.StateReady, CandidateVersion: doctorTestRelease},
 					detail: "the endpoint for this root runs amq-remote 99.0.0; this amq-remote is " + version},
 				{name: "predates", version: "0.0.1",
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 (predates automatic self-refresh); %s once to move onto %s — later upgrades apply automatically.", remedy, version)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 (predates automatic self-refresh); %s once to move onto %s — later upgrades apply automatically.", action, version)},
 				{name: "disabled", version: "0.0.1", status: &selfupgrade.Status{DisabledReason: "--no-self-upgrade"},
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 with self-upgrade disabled (--no-self-upgrade); %s to restart onto %s.", remedy, version)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 with self-upgrade disabled (--no-self-upgrade); %s to restart onto %s.", action, version)},
 				{name: "none", version: "0.0.1", status: &selfupgrade.Status{Enabled: true, State: selfupgrade.StateNone},
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and reports no refresh to %s (it sees no newer release at its install path); %s to restart onto %s.", version, remedy, version)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and reports no refresh to %s (it sees no newer release at its install path); %s to restart onto %s.", version, action, version)},
 				{name: "refused", version: "0.0.1", status: &selfupgrade.Status{Enabled: true, State: selfupgrade.StateHeld, CandidateVersion: doctorTestRelease, Reason: "candidate was already refused"},
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and reports no refresh to %s (candidate was already refused); %s to restart onto %s.", version, remedy, version)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and reports no refresh to %s (candidate was already refused); %s to restart onto %s.", version, action, version)},
 				{name: "unavailable", version: "0.0.1", status: &selfupgrade.Status{Enabled: true, State: selfupgrade.StateUnavailable, Reason: "installed locator is unreadable"},
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and reports no refresh to %s (installed locator is unreadable); %s to restart onto %s.", version, remedy, version)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and reports no refresh to %s (installed locator is unreadable); %s to restart onto %s.", version, action, version)},
 				{name: "ready", version: "0.0.1", status: &selfupgrade.Status{Enabled: true, State: selfupgrade.StateReady, CandidateVersion: doctorTestRelease},
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and will refresh to %s when idle (or %s now).", version, remedy)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and will refresh to %s when idle (or %s now).", version, action)},
 				{name: "ready with a live page", version: "0.0.1", status: &selfupgrade.Status{Enabled: true, State: selfupgrade.StateReady, CandidateVersion: doctorTestRelease, WaitingOn: "unread local confirmation page outcome"},
-					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and will refresh to %s when idle (waits for unread local confirmation page outcome; or %s now).", version, remedy)},
+					detail: fmt.Sprintf("the endpoint runs amq-remote 0.0.1 and will refresh to %s when idle (waits for unread local confirmation page outcome; or %s now).", version, action)},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					server.SetVersion(tc.version)

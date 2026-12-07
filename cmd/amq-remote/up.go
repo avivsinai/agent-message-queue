@@ -312,9 +312,6 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 			configured.env = supervisedRemoteEnv(nil, locator)
 		}
 	}
-	if explicitSelf {
-		cfg.refresh = nil
-	}
 	return runUpLoop(ctx, cfg, sp, stderr)
 }
 
