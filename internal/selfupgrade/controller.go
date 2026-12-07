@@ -588,7 +588,7 @@ func (c *Controller) Settle(now time.Time) error {
 	}
 	for index := range state.Attempts {
 		attempt := &state.Attempts[index]
-		if attempt.Status != AttemptStatusAttempt || attempt.Candidate.SHA256 != c.incumbent.SHA256 || attempt.Candidate.EmbeddedVersion != c.incumbent.EmbeddedVersion {
+		if attempt.Status != AttemptStatusAttempt || !attempt.SameImage(c.incumbent) {
 			continue
 		}
 		attempt.Status = AttemptStatusSettled

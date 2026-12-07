@@ -306,7 +306,7 @@ func settleWakeSelfUpgradeAttemptAtBoundary(
 		attempts = selfupgrade.PruneExpiredAttempts(attempts, now)
 		for index := range attempts {
 			if attempts[index].Status == selfupgrade.AttemptStatusAttempt &&
-				attempts[index].Matches(running) {
+				attempts[index].SameImage(running) {
 				attempts[index].Status = selfupgrade.AttemptStatusSettled
 			}
 		}
