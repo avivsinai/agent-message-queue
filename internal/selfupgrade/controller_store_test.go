@@ -61,3 +61,47 @@ func TestControllerExplicitLocatorUsesAmbientImageWhenStoreCopySurvivesLocator(t
 		t.Fatalf("stored running image with removed installed locator: %v\n%s", err, output)
 	}
 }
+
+func TestControllerExplicitLocatorAcceptsStoredCopyWithoutRecordedInstalledImage(t *testing.T) {
+	dir := t.TempDir()
+	contents := []byte("same running and installed content")
+	digest := sha256.Sum256(contents)
+	runningDir := filepath.Join(dir, "home", ".amq", "state", "versions", hex.EncodeToString(digest[:]))
+	if err := os.MkdirAll(runningDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runningPath := filepath.Join(runningDir, "amq-keepalive")
+	locator := filepath.Join(dir, "installed", "amq-keepalive")
+	if err := os.MkdirAll(filepath.Dir(locator), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{runningPath, locator} {
+		if err := os.WriteFile(path, contents, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	running, err := CaptureImageEvidence(runningPath, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv(EnvNoSelfUpgrade, "")
+	t.Setenv(EnvInstalledImage, "")
+	oldExecutable, oldCapture := controllerExecutable, controllerCaptureImage
+	t.Cleanup(func() { controllerExecutable, controllerCaptureImage = oldExecutable, oldCapture })
+	controllerExecutable = func() (string, error) { return runningPath, nil }
+	controllerCaptureImage = func(path, version string) (string, ImageEvidence, error) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", ImageEvidence{}, err
+		}
+		return resolved, running, nil
+	}
+	c := NewController(Config{ProcessKey: "keepalive", BinaryName: "amq-keepalive", Locator: locator, RunningVersion: "1.0.0", StateDir: filepath.Join(dir, "state")})
+	if status := c.Status(); !status.Eligible || status.State == StateUnavailable {
+		t.Fatalf("stored-copy explicit locator Status = %#v, want eligible with no recorded installed image", status)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "state")); !os.IsNotExist(err) {
+		t.Fatalf("accepted explicit locator created state before Arm: %v", err)
+	}
+}
