@@ -341,23 +341,19 @@ func runServiceStatus(asJSON bool) int {
 	return 0
 }
 
-// servicePublisherNotice reads the same store installed for this unit and
+// servicePublisherNotice reads the store that the unit's marker names and
 // never substitutes the installed executable for the publisher's evidence.
-func servicePublisherNotice(st serviceState) string {
-	baseRoot, ok := strings.CutSuffix(st.LogPath, "/extensions/board/watch.log")
-	if !ok || baseRoot == "" {
-		return ""
-	}
+func servicePublisherNotice(st serviceState, marker string) string {
 	env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe))
 	if err != nil {
 		return "publisher version unavailable"
 	}
 	store, _, err := resolveBoardSession(context.Background(), env, st.Session)
-	if err != nil {
+	if err != nil || marker != boardUnitMarker+storeDigest(store.Dir) {
 		return "publisher version unavailable"
 	}
 	state, err := store.ReadView(context.Background())
-	if err != nil || store.Dir != filepath.Join(filepath.Clean(baseRoot), "extensions", "board") {
+	if err != nil {
 		return "publisher version unavailable"
 	}
 	return OlderPublisherNoticeWithCapability(state.Input.Version, version, state.Input.SelfRefresh)
@@ -521,7 +517,7 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	} else {
 		st.State = "stale"
 	}
-	if notice := servicePublisherNotice(st); notice != "" {
+	if notice := servicePublisherNotice(st, u.Marker); notice != "" {
 		st.Notice = notice
 	}
 	return st, nil
