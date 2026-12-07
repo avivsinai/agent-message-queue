@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.228.0](https://github.com/avivsinai/agent-message-queue/compare/v0.227.0...v0.228.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **remote:** remove the double punctuation in the doctor version note ([#1948](https://github.com/avivsinai/agent-message-queue/issues/1948)) ([3449c3c](https://github.com/avivsinai/agent-message-queue/commit/3449c3ce7b9b76ca6920550f6f8deb554e7e14eb))
+
 ## [0.227.0](https://github.com/avivsinai/agent-message-queue/compare/v0.226.0...v0.227.0) (2026-12-07)
 
 
