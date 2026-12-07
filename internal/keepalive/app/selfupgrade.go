@@ -40,6 +40,9 @@ type selfUpgradeDriver struct {
 }
 
 func newSelfUpgradeDriver(registryPath, locator, version string, noSelfUpgrade bool, stderr io.Writer) *selfUpgradeDriver {
+	if locator == "" {
+		locator = selfupgrade.DefaultLocator()
+	}
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -96,6 +99,7 @@ func (d *selfUpgradeDriver) maintain(ctx context.Context) error {
 		return nil
 	}
 	if d.ctrl != nil && !d.ctrl.Status().Enabled {
+		d.lastNote = ""
 		return nil
 	}
 	if d.ctrl == nil || d.disabledBySettings || ctxDone(ctx) {

@@ -127,6 +127,32 @@ func TestSelfUpgradeSettingAppliesLive(t *testing.T) {
 	}
 }
 
+// Review finding: an absent local settings file must not be mistaken for an
+// explicit self_upgrade=true request requiring a startup-state notice.
+func TestSelfUpgradeDriverAbsentSettingsDoesNotRequestStartupEnable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	t.Run("no-self-upgrade", func(t *testing.T) {
+		driver := testSelfUpgradeDriver(newRecordingRefreshController())
+		driver.noSelfUpgrade = true
+		driver.settingsPath = path
+		if notice := driver.reloadSettings(); notice != "" {
+			t.Fatalf("absent settings notice = %q, want none", notice)
+		}
+	})
+	t.Run("shared off after local false was deleted", func(t *testing.T) {
+		ctrl := newRecordingRefreshController()
+		ctrl.status = selfupgrade.Status{Eligible: false, DisabledReason: "~/.amq/self-upgrade.json"}
+		driver := testSelfUpgradeDriver(ctrl)
+		driver.settingsPath = path
+		driver.sharedNotice = true
+		driver.disabledBySettings = true
+		notice := driver.reloadSettings()
+		if !strings.Contains(notice, "is no longer disabled by") || strings.Contains(notice, "needs a restart to enable") {
+			t.Fatalf("shared switch off with deleted local false notice = %q, want local recovery only", notice)
+		}
+	})
+}
+
 func TestSelfUpgradeDriverSettlesOnce(t *testing.T) {
 	ctrl := newRecordingRefreshController()
 	ctrl.settle = []error{errors.New("state write deferred"), nil, nil}

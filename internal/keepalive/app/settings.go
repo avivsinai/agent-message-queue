@@ -165,7 +165,7 @@ func (controller *selfUpgradeDriver) reloadSettings() string {
 	switch {
 	case !read.selfUpgrade && !wasDisabled:
 		return fmt.Sprintf("amq-keepalive self-upgrade disabled by self_upgrade=false in %s", controller.settingsPath)
-	case read.selfUpgrade && (controller.noSelfUpgrade || controller.ctrl == nil || !status.Eligible):
+	case read.selfUpgrade && read.selfUpgradeSet && (controller.noSelfUpgrade || controller.ctrl == nil):
 		reason := status.DisabledReason
 		if controller.noSelfUpgrade {
 			reason = "disabled by --no-self-upgrade"
