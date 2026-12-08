@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.233.0](https://github.com/avivsinai/agent-message-queue/compare/v0.232.0...v0.233.0) (2026-12-08)
+
+
+### Features
+
+* **board:** detect silent seats on open work and expired bead leases ([#1987](https://github.com/avivsinai/agent-message-queue/issues/1987)) ([3f362bc](https://github.com/avivsinai/agent-message-queue/commit/3f362bc84fedaa716c2e04aa2ce2850772fe9148))
+* **board:** let the owner add and withdraw standing orders ([#1992](https://github.com/avivsinai/agent-message-queue/issues/1992)) ([faf2de8](https://github.com/avivsinai/agent-message-queue/commit/faf2de8391ebc096e369ac8cec441255505cda2c))
+* **launch:** reopen eligible sessions after a host reboot ([#1993](https://github.com/avivsinai/agent-message-queue/issues/1993)) ([deb7f82](https://github.com/avivsinai/agent-message-queue/commit/deb7f82239155fd3bd9ddb42f671bf9a15c7a1c5))
+* **thread:** supersede review requests by task ref ([#1985](https://github.com/avivsinai/agent-message-queue/issues/1985)) ([38fb1a0](https://github.com/avivsinai/agent-message-queue/commit/38fb1a0a37a44430fb377219fbb97b6229e58eac))
+
+
+### Bug Fixes
+
+* **board:** clear overdue alerts for dismissed requests ([#1989](https://github.com/avivsinai/agent-message-queue/issues/1989)) ([f5472e4](https://github.com/avivsinai/agent-message-queue/commit/f5472e4e215cd985b9a229f07900cd4938a5470e))
+* **swarm:** preserve task writes during self-refresh ([#1991](https://github.com/avivsinai/agent-message-queue/issues/1991)) ([973bcce](https://github.com/avivsinai/agent-message-queue/commit/973bcce41fdc1c31db03a837aeaf1440a6703fbb))
+
 ## [0.232.0](https://github.com/avivsinai/agent-message-queue/compare/v0.231.0...v0.232.0) (2026-12-08)
 
 
