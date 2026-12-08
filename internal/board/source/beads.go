@@ -119,21 +119,22 @@ func (Beads) ResolveBeads(ctx context.Context, env board.Env, ids []string) (map
 var beadsFeeds = []board.Column{board.ColumnWaiting, board.ColumnInFlight, board.ColumnBlocked, board.ColumnUnclaimed}
 
 type beadRow struct {
-	ID           string   `json:"id"`
-	Title        string   `json:"title"`
-	Status       string   `json:"status"`
-	IssueType    string   `json:"issue_type"`
-	Priority     *int     `json:"priority"`
-	Assignee     string   `json:"assignee"`
-	UpdatedAt    string   `json:"updated_at"`
-	StartedAt    string   `json:"started_at"`
-	ClosedAt     string   `json:"closed_at"`
-	ExternalRef  string   `json:"external_ref"`
-	Parent       string   `json:"parent"`
-	Description  string   `json:"description"`
-	Notes        string   `json:"notes"`
-	Labels       []string `json:"labels"`
-	Dependencies []struct {
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Status         string   `json:"status"`
+	IssueType      string   `json:"issue_type"`
+	Priority       *int     `json:"priority"`
+	Assignee       string   `json:"assignee"`
+	UpdatedAt      string   `json:"updated_at"`
+	StartedAt      string   `json:"started_at"`
+	ClosedAt       string   `json:"closed_at"`
+	LeaseExpiresAt string   `json:"lease_expires_at"`
+	ExternalRef    string   `json:"external_ref"`
+	Parent         string   `json:"parent"`
+	Description    string   `json:"description"`
+	Notes          string   `json:"notes"`
+	Labels         []string `json:"labels"`
+	Dependencies   []struct {
 		IssueID     string `json:"issue_id"`
 		DependsOnID string `json:"depends_on_id"`
 		Type        string `json:"type"`
@@ -305,6 +306,9 @@ func (b Beads) item(r beadRow, byID map[string]beadRow, humans map[string]bool) 
 		it.State = board.StateActive
 		if !started.IsZero() {
 			since = started
+		}
+		if leaseExp, err := time.Parse(time.RFC3339Nano, r.LeaseExpiresAt); err == nil {
+			it.Evidence = append(it.Evidence, board.Evidence{Field: board.FieldLeaseExpiresAt, Value: r.LeaseExpiresAt, At: leaseExp.UTC()})
 		}
 		it.Reason = board.Reason{Field: "status", Text: "bead in progress", Since: since}
 	case r.Status == "open" && owner.Kind != board.OwnerNone:

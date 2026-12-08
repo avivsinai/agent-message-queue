@@ -167,7 +167,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			recipients, seatTargeted := plan.Recipients, false
 			switch problem.Kind {
-			case ProblemReadyNotBegun:
+			case ProblemReadyNotBegun, ProblemSeatSilentOnWork:
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
 			case ProblemIdleSeatReadyWork:
 				if slices.Contains(plan.Recipients, problem.Handle) {
@@ -269,9 +269,14 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	text := problem.Text
 	if seatTargeted {
-		if problem.Kind == ProblemIdleSeatReadyWork {
+		switch problem.Kind {
+		case ProblemIdleSeatReadyWork:
 			text = fmt.Sprintf("You are idle and ready work is waiting: %s. Claim it with `%s`, or tell the lead in one line why not.", cleanTitle(problem.readyTitle), problem.claimCommand)
-		} else {
+		case ProblemSeatSilentOnWork:
+			if problem.seatNudge != "" {
+				text = problem.seatNudge
+			}
+		default:
 			text = fmt.Sprintf("You have ready work that you did not start for %s: %s. Start it now, or tell the lead in one line why not.", age(problem.readyWait), cleanTitle(problem.readyTitle))
 		}
 	}
