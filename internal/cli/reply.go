@@ -360,6 +360,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	notify := *notifyFlag
 	if format.IsDecisionRecord(context) {
 		notify = format.NotifyPassive
+	} else if notify == "" && priority != format.PriorityUrgent && slices.Contains(labels, "done") {
+		notify = format.NotifyPassive
 	}
 	if err := validateDecisionEnvelope(context, kind, labels, priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
@@ -382,7 +384,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		thread:               originalMsg.Header.Thread,
 		subject:              subject,
 		refs:                 append(originalMsg.Header.Refs, originalMsg.Header.ID),
-		notify:               *notifyFlag,
+		notify:               notify,
 		priority:             priority,
 		kind:                 kind,
 		labels:               labels,

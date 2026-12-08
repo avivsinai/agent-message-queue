@@ -92,6 +92,9 @@ func assertSettleDeliveryProves(t *testing.T, root string, openers []testOpener,
 		}
 		header = parsed
 		if header.Header.Kind == format.KindDecision && strings.Contains(string(raw), "settled-through") {
+			if header.Header.Notify != format.NotifyPassive {
+				t.Fatalf("settlement wakes the owner: %q", header.Header.Notify)
+			}
 			return
 		}
 		_ = header

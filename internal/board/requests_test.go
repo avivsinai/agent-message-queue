@@ -216,3 +216,61 @@ func TestExpiredOwnerQuestionLeavesNeedsYouAndHeadline(t *testing.T) {
 		t.Errorf("headline: %s", headline)
 	}
 }
+
+// 9x8o round 1: handoff --bead carried only context.task_ref; without a
+// manual owner attachment the closed work never reached its projected row.
+func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
+	review := requestMessage("review", "review_request", "work", "alice", []string{"bob", "carol"}, "s1", requestNow.Add(-time.Hour))
+	review.Context = map[string]any{"task_ref": "demo-x1"}
+	s := requestSnapshot(review)
+	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Fact: Item{State: StateDone}}
+	r := s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || len(r.SettleBy) != 2 || r.SettleCommand != "" {
+		t.Fatalf("literal task_ref or multi-owner scope lost: %+v", r)
+	}
+	review.To = []string{"bob"}
+	r = requestSnapshot(review).RequestView(requestNow).Recent[0]
+	if r.StaleResolved || len(r.SettleBy) != 0 || r.SettleCommand != "" {
+		t.Fatalf("request without known done work offered settlement: %+v", r)
+	}
+	s = requestSnapshot(review)
+	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Fact: Item{State: StateDone}}
+	r = s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id 'review'") || !strings.Contains(r.SettleCommand, "--me 'bob'") || strings.Contains(r.SettleCommand, "thread settle") {
+		t.Fatalf("self-claimed bead's precise settle command = %+v", r)
+	}
+
+	// A merged PR is sufficient even if the bead is still open. Direct
+	// context.task_ref bindings must share the attachment alias evidence.
+	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Aliases: []string{"github:repo/pull/99"}, Fact: Item{State: StateActive}}
+	s.Facts["github:repo/pull/99"] = AliasFact{Fact: Item{State: StateDone}}
+	r = s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || r.SettleCommand == "" {
+		t.Fatalf("merged PR behind direct bead ref not resolved: %+v", r)
+	}
+}
+
+// The reduced obligation, not "no reply observed", selects the exact command.
+// Field: obligations for a closed bead or merged PR were triaged by hand.
+// The reduced obligation and evidence, not prose, produce a one-request command.
+func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
+	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-time.Hour))
+	s := requestSnapshot(routed)
+	s.Tasks["bead-x"] = Task{ID: "bead-x", Title: "closed bead", Attachments: []string{routed.Key}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateDone}}
+	r := s.RequestView(requestNow).Recent[0]
+	want := "amq reply --id 'review' --root '/base/s1' --me 'reviewer' --kind status --labels done --notify passive --ignore-session-pin --body 'This request needs nothing more; this done marker closes only its own request.'"
+	if !r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.SettleCommand != want {
+		t.Fatalf("resolved request = %+v", r)
+	}
+	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Authority: "beads:x", Aliases: []string{"github:repo/pull/12"}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateActive}}
+	s.Facts["github:repo/pull/12"] = AliasFact{Fact: Item{Ref: Ref{Kind: "github", ID: "12"}, State: StateDone}}
+	r = s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || r.SettleCommand == "" {
+		t.Fatalf("same-work PR's merged state did not resolve the row: %+v", r)
+	}
+	s.Facts["github:repo/pull/12"] = AliasFact{Fact: Item{State: StateActive}}
+	r = s.RequestView(requestNow).Recent[0]
+	if r.StaleResolved || r.SettleCommand != "" {
+		t.Fatalf("unresolved task was presented for settlement: %+v", r)
+	}
+}

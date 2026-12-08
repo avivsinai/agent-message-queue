@@ -177,6 +177,10 @@ func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
 }
 
 func (l *Lease) LockHandles(handles ...string) error {
+	return l.lockHandles(lockExclusive, handles...)
+}
+
+func (l *Lease) lockHandles(acquire func(*os.File) error, handles ...string) error {
 	if err := l.authorizeLive(); err != nil {
 		return err
 	}
@@ -196,7 +200,7 @@ func (l *Lease) LockHandles(handles ...string) error {
 			l.unlockHandles()
 			return err
 		}
-		if err := lockExclusive(file); err != nil {
+		if err := acquire(file); err != nil {
 			_ = file.Close()
 			l.unlockHandles()
 			return err

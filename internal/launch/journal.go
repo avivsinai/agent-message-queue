@@ -40,6 +40,7 @@ const (
 // recorded here is never owned or adoptable until a backend proves its live
 // identity or a matching authoritative binding already exists.
 type LaunchJournal struct {
+	BootID           string                 `json:"boot_id,omitempty"`
 	Version          int                    `json:"version"`
 	Phase            JournalPhase           `json:"phase"`
 	ProjectIdentity  string                 `json:"project_identity"`

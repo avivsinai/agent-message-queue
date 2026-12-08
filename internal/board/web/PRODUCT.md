@@ -116,7 +116,7 @@ structured identity controls how source records are grouped.
 - Home, Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Requests, History, and Sources sit under More; Agents and
+  limits. Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

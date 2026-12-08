@@ -858,9 +858,8 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 	}
 }
 
-// PR #1664 review: a tab can gain a user's own pane, so Close must close only
-// the exact owned panes and never the tab.
-func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
+// PR #1664 review: a tab can gain a user's own pane, so the changed inventory must refuse close.
+func TestRexCloseRefusesChangedTab(t *testing.T) {
 	b, f := newFakeRexBackend(t)
 	req := rexCreateRequest(t)
 	created, err := b.Create(req)
@@ -870,11 +869,12 @@ func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
 	tab := f.launched()
 	user := fakeRexPane{ID: f.nextID("block"), Label: "mine", Creator: rexTerminalCreator}
 	tab.Panes = append(tab.Panes, user)
+	before := slices.Clone(tab.Panes)
 	closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
-	if err != nil || closed.Outcome != OutcomeClosed {
+	if err != nil || closed.Outcome != OutcomeActionRequired {
 		t.Fatalf("Close = %#v, %v", closed, err)
 	}
-	if !reflect.DeepEqual(tab.Panes, []fakeRexPane{user}) || f.launched() != tab {
+	if !reflect.DeepEqual(tab.Panes, before) || f.launched() != tab {
 		t.Fatalf("tab after close = %#v", tab)
 	}
 }
@@ -1193,5 +1193,52 @@ func TestReconcileAutoSelectsRexWhenInsideRex(t *testing.T) {
 	}
 	if result.Backend != LauncherRex || rex.creates != 1 || tmux.creates != 0 {
 		t.Fatalf("result=%#v rex creates=%d tmux creates=%d", result, rex.creates, tmux.creates)
+	}
+}
+
+func TestCloseVacantLayout(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := b.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	req := LayoutCloseRequest{Root: create.Root, Session: create.Session, Backends: map[string]Backend{LauncherRex: b}, CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }}
+	req.Generation = "previous"
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "generation_mismatch" {
+		t.Fatalf("generation mismatch: %+v", got)
+	}
+	req.Generation = created.Binding.LaunchNonce
+	tab := f.launched()
+	if got := CloseLayout(req); got.ExitCode != 6 || len(tab.Panes) != 2 {
+		t.Fatalf("live seats: %+v", got)
+	}
+	for i := range tab.Panes {
+		f.exitShell(&tab.Panes[i])
+	}
+	req.DryRun = true
+	if got := CloseLayout(req); got.Outcome != "would_close" || got.Targets[0].Outcome != "planned" || len(tab.Panes) != 2 {
+		t.Fatalf("preview: %+v", got)
+	}
+	req.DryRun = false
+	// A lost reply after the first native close leaves the binding available
+	// for a retry against the same generation.
+	f.lostReply = "block.close"
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Binding != "retained" || got.Targets[0].Outcome != "unknown" || len(tab.Panes) != 1 {
+		t.Fatalf("interrupted: %+v", got)
+	}
+	f.lostReply = ""
+	if got := CloseLayout(req); got.Outcome != "closed" || got.Binding != "removed" || got.Targets[0].Outcome != "absent" || got.Targets[1].Outcome != "closed" {
+		t.Fatalf("retry: %+v", got)
+	}
+	if _, err := LoadBinding(create.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("binding after retry: %v", err)
 	}
 }

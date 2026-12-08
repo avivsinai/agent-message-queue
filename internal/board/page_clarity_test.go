@@ -200,7 +200,7 @@ func TestPageClaritySurface(t *testing.T) {
 	model.Flow = []StageView{{ID: child.Stage, Title: "Card", CardIDs: []string{child.ID}}}
 	html := renderClarityPage(t, model)
 	flow := html[before(html, `<section class="view view-flow"`):before(html, `<section class="view view-floor"`)]
-	if strings.Count(flow, `data-command="bd show demo-a1b"`) != 1 || strings.Count(flow, `data-command="bd update demo-a1b --assignee`) != 0 {
+	if strings.Count(flow, `data-command="bd show demo-a1b"`) != 1 || strings.Count(flow, `update demo-a1b --claim`) != 0 {
 		t.Fatal("the real show command keeps one copy control in the sheet; no claim when already assigned")
 	}
 	if strings.Count(flow, "one real reason") != 1 || strings.Count(flow, "a long parent title that is one line on the face") != 2 {

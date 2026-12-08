@@ -38,6 +38,8 @@ options not repeated here.
 - [amq doctor](#amq-doctor)
 - [amq shell-setup](#amq-shell-setup)
 - [amq completion](#amq-completion)
+- [amq launch close](#amq-launch-close)
+- [amq launch resume](#amq-launch-resume)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -249,6 +251,10 @@ Options:
         Named session to launch or resume
   -strict
         Error on unknown handles (default: send and reply warn)
+
+Subcommands:
+  close  Close a vacant managed layout and release its binding.
+  resume  Reopen eligible layouts after a reboot.
 ```
 
 ## amq send
@@ -725,21 +731,26 @@ Options:
 ```text
 $ amq handoff --help
 Usage:
-  amq handoff --me <agent> --id <request> --to <reviewer> --commit <sha> --body <text|@file> [options]
+  amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]
 
 Hand a candidate to a reviewer and tell the requester, in one command.
 The reviewer gets a review_request for the commit. The requester of --id gets a
 status labelled handed-off that names the reviewer, the commit and the review request.
 The request stays open: close it yourself when the reviewed candidate is ready.
 
---id must be an open request that you owe. Both messages are routed and authorized
-before either is written. A message already in your outbox is not sent again, so
-running the same command again completes a hand-off that stopped part way.
+--id must be an open request that you owe. --bead records the task in
+context.task_ref without requiring a root requester. Every leg is routed
+and authorized before any writes; without a root todo there is no notice.
+A message already in your
+outbox is not sent again: rerunning completes a partial hand-off.
 
-Example:
+Examples:
   amq handoff --id <request> --to reviewer --commit <sha> --body "ready for review" --follow-up 1h
+  amq handoff --bead <bead> --to reviewer --commit <sha> --body @review.txt
 
 Options:
+  -bead string
+        Self-claimed bead id, without a root AMQ request
   -body string
         Body string, @file, or - / empty to read stdin
   -commit string
@@ -747,7 +758,7 @@ Options:
   -follow-up duration
         Notify me if the reviewer has not closed the review request after this duration (e.g. 30m)
   -id string
-        Id of the open request you owe
+        Id of the open request you owe (or use --bead)
   -json
         Emit JSON output
   -me string
@@ -1302,6 +1313,53 @@ Examples:
   amq completion fish > ~/.config/fish/completions/amq.fish
 ```
 
+## amq launch close
+
+```text
+$ amq launch close --help
+Usage:
+  amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]
+
+Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
+A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
+With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.
+
+Options:
+  -dry-run
+        Inspect without locking or closing terminals
+  -if-generation string
+        Require this exact binding generation
+  -json
+        Emit amq/launch-close/v1
+  -root string
+        Existing named session root under the current project
+  -session string
+        Existing session under the current project
+  -stop
+        Retire or recover leftover wakes of exited seats before closing; live seats stay refused
+  -wait duration
+        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
+```
+
+## amq launch resume
+
+```text
+$ amq launch resume --help
+Usage:
+  amq launch resume --all [--dry-run] [--json]
+
+Reopen sessions whose saved terminals are all absent after a proven host reboot.
+Unindexed pre-upgrade roots outside the current project are undiscoverable.
+
+Options:
+  -all
+        Inspect all registered launch roots and current-project sessions
+  -dry-run
+        Report eligibility without launching sessions
+  -json
+        Emit per-session results
+```
+
 ## amq thread open
 
 ```text
@@ -1379,7 +1437,7 @@ $ amq thread settle --help
 Usage:
   amq thread settle --older-than <dur> [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me <h>] [--root <path>]
 
-Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Only the requester of those obligations can settle them. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; a timer on an older settled request may still fire one true notice.
+Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Only the requester of those obligations can settle them. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 
 Options:
   -dry-run
@@ -2474,6 +2532,7 @@ Usage:
 
 List named sessions under the base root.
 Canonical sessions are listed normally. Safe legacy roots are marked legacy_name with an exact --root hint.
+--json includes reboot.status and reboot.reason for each canonical session.
 --json adds conversations[] per session: {handle, provider, id, state, source}, the harness sessions that exact AMQ records tie to an agent. source is launch (managed launch record), codex-thread (the Codex thread coop exec created), exec-pid (the Claude Code process coop exec became, joined with Claude's sessions/<pid>.json), or remote (an amq-remote binding of that process). state is ready, revoked (a later coop exec replaced it; listed for 7 days), or uncertain. Nothing is inferred from a cwd.
 
 Options:
