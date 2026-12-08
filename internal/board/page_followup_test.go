@@ -48,7 +48,7 @@ func TestFloorStaleSwitchIsServerDrawn(t *testing.T) {
 		`<html lang="en" class="is-stale-snapshot">`,
 		`<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`,
 		`<p class="view-description stale-facts">Last-known seats, by session.</p>`,
-		`<label class="search">Search Floor`,
+		`<label class="search">Search Status`,
 		`<p class="floor-problems-note">Problems are not known. See the staleness notice above.</p>`,
 	} {
 		if !strings.Contains(html, want) {

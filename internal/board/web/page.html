@@ -15,7 +15,7 @@
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <header class="mast-band"><div class="mast">
-  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
+  <div class="mast-id"><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}>{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
@@ -23,7 +23,8 @@
   {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
 </div></header>
 <div class="shell">
-<div class="workspace">
+<div class="sidebar">
+<a class="brand" href="#view-flow"><svg width="30" height="30" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a>
 <nav class="navigation" aria-label="Board views">
   {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}
   <details class="secondary-nav"><summary>More</summary><div>
@@ -31,6 +32,8 @@
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </div></details>
 </nav>
+</div>
+<div class="workspace">
 <main id="content">
 {{end}}
 {{define "page-end"}}</main>

@@ -19,7 +19,10 @@ const (
 // ViewSpec binds a board selection to its three faces. Web views use the
 // partial named after their ID. The first primary view is the landing page.
 type ViewSpec struct {
-	ID, Title       string
+	ID, Title string
+	// displayTitle labels only the HTML sidebar and heading. Title remains
+	// the view's text identity; ID remains its hash, CLI, and JSON identity.
+	displayTitle    string
 	nav             navPlacement
 	badge           func(*pageData) int
 	page            func(*pageData, Model) any
@@ -47,14 +50,14 @@ var boardViews = viewRegistry{
 		fields: flowViewFields,
 	},
 	{
-		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		ID: "floor", Title: "Floor", displayTitle: "Status", nav: primaryNav, page: floorViewPage,
 		text: func(b *strings.Builder, m Model) { writeFloor(b, m, m.GeneratedAt, false) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
 		},
 	},
 	{
-		ID: "cost", Title: "Cost", nav: primaryNav, page: costViewPage, text: writeUsage,
+		ID: "cost", Title: "Cost", displayTitle: "Usage", nav: primaryNav, page: costViewPage, text: writeUsage,
 		fields: func(m Model) map[string]any {
 			out := map[string]any{}
 			if m.Usage != nil {
@@ -135,7 +138,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		if v.nav == cliOnly {
 			continue
 		}
-		link := viewLink{ID: v.ID, Title: v.Title}
+		link := viewLink{ID: v.ID, Title: v.htmlTitle()}
 		if v.badge != nil {
 			link.Count = v.badge(&p)
 		}
@@ -155,12 +158,19 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		if v.nav == cliOnly {
 			continue
 		}
-		section := viewSection{pageData: &p, ID: v.ID, Title: v.Title, Data: v.page(&p, m)}
+		section := viewSection{pageData: &p, ID: v.ID, Title: v.htmlTitle(), Data: v.page(&p, m)}
 		if err := t.ExecuteTemplate(w, v.ID+".html", section); err != nil {
 			return err
 		}
 	}
 	return t.ExecuteTemplate(w, "page-end", p)
+}
+
+func (v ViewSpec) htmlTitle() string {
+	if v.displayTitle != "" {
+		return v.displayTitle
+	}
+	return v.Title
 }
 
 func floorViewPage(p *pageData, m Model) any {

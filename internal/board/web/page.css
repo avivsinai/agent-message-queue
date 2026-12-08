@@ -91,7 +91,7 @@ main, .mast-gen, footer { font-variant-numeric: tabular-nums; }
 .brand svg { flex: none; border-radius: .5rem; }
 .brand rect { fill: var(--accent); }
 .brand path { fill: var(--page); }
-.project { padding-inline-start: 1rem; border-inline-start: 1px solid var(--line); color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
+.project { color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
 .snapshot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .5rem 1rem; }
 .mast-gen { color: var(--muted); font-size: .875rem; text-align: right; }
 .mast :focus-visible { outline-color: var(--accent); }
@@ -105,8 +105,19 @@ main, .mast-gen, footer { font-variant-numeric: tabular-nums; }
 select { color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .625rem; padding: .5rem 1.75rem .5rem .625rem; }
 .live-state.is-error { color: var(--error); }
 .workspace { padding-bottom: 3rem; }
-/* One bar under the header on every view: the four main destinations and
-   the closed More menu; there is no rail. */
+/* One navigation tree is a sidebar at desktop width and a top bar below it.
+   More expands in the sidebar and stays a disclosure in the top bar. */
+.sidebar > .brand { margin: .75rem 0 .25rem; }
+@media (min-width: 900px) {
+  .shell { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 2.5rem; padding-top: 1.5rem; }
+  .sidebar { position: sticky; top: 1.5rem; align-self: start; min-width: 0; }
+  .sidebar > .brand { display: flex; margin: 0 0 1.25rem; padding-bottom: 1.25rem; border-bottom: 1px solid var(--line); }
+  .sidebar .navigation { flex-direction: column; align-items: stretch; gap: .25rem; margin: 0; border-bottom: 0; }
+  .sidebar .navigation a, .sidebar .secondary-nav > summary { width: 100%; }
+  .sidebar .secondary-nav > div { position: static; min-width: 0; padding: .25rem 0; background: none; border: 0; }
+  .sidebar .secondary-nav .appearance { margin-inline: .875rem; }
+  footer { grid-column: 2; }
+}
 .navigation { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .125rem; min-width: 0; margin-top: .75rem; margin-bottom: 2.25rem; border-bottom: 1px solid var(--line); }
 .navigation a { display: block; min-height: 2.75rem; padding: .6875rem .875rem; color: var(--ink); font-size: .9375rem; line-height: 1.4667; font-weight: 600; text-decoration: none; border-radius: .625rem; }
 .nav-icon { display: inline-block; width: 1rem; height: 1rem; margin-right: .375rem; vertical-align: -.1875rem; }
@@ -197,7 +208,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 :is(.view-inbox, .view-flow, .view-floor, .view-cost) .view-heading h1 { color: var(--ink); font: 500 2rem/1.15 var(--font-display); letter-spacing: 0; }
 .inbox-layout { display: grid; gap: clamp(1.5rem, 3vw, 3rem); }
 .inbox-decisions, .inbox-mail { min-width: 0; }
-@media (min-width: 960px) {
+@media (min-width: 1200px) {
   .inbox-layout:has(.inbox-mail) { grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr); }
 }
 

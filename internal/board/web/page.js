@@ -10,6 +10,7 @@
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
+  var wide = window.matchMedia("(min-width: 900px)");
   var snapshot = {};
   try { snapshot = JSON.parse(document.getElementById("model").textContent); } catch (e) { /* the server still renders every record */ }
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
@@ -177,10 +178,12 @@
       save();
     });
   }
-  // More is one closed menu under the bar on every view and width.
-  function placeSecondary() { if (secondary) { secondary.open = false; } }
+  // Desktop More is sidebar content. Outside clicks and Escape affect only
+  // the narrow disclosure, not its content or an open station sheet.
+  function placeSecondary() { if (secondary) { secondary.open = wide.matches; } }
+  wide.addEventListener("change", placeSecondary);
   function closeMenu(focus) {
-    if (!secondary || !secondary.open) { return false; }
+    if (wide.matches || !secondary || !secondary.open) { return false; }
     secondary.open = false;
     if (focus) { secondary.querySelector("summary").focus({preventScroll:true}); }
     return true;
