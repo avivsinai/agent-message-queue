@@ -61,9 +61,10 @@ type linkSet struct {
 }
 
 type linkRun struct {
-	carrier *linkio.Carrier
-	cancel  context.CancelFunc
-	link    manifest.Link
+	carrier   *linkio.Carrier
+	cancel    context.CancelFunc
+	link      manifest.Link
+	eventsSig string
 }
 
 // newLinkSet loads the retired sinks, so records of a retired sink settle
@@ -179,11 +180,20 @@ func (ls *linkSet) sync(mf manifest.File) {
 	}
 	var missing []manifest.Link
 	for name, r := range ls.running {
-		if l, ok := want[name]; !ok || ls.retired[r.carrier.Host()] {
+		l, ok := want[name]
+		switch {
+		case !ok || ls.retired[r.carrier.Host()]:
+			// Manifest link removed or the host retired: tear down.
 			r.cancel()
 			delete(ls.byHost, r.carrier.Host())
 			delete(ls.running, name)
-		} else {
+		case r.eventsSig != eventsSignature(l):
+			// Events block changed: tear down the carrier; the missing-set
+			// loop below re-creates the link with the new sink.
+			r.cancel()
+			delete(ls.byHost, r.carrier.Host())
+			delete(ls.running, name)
+		default:
 			r.link = l // shares changed: Bindings reads r.link
 		}
 	}
@@ -249,10 +259,11 @@ func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error
 	if err != nil {
 		return nil, err
 	}
-	run := &linkRun{link: l}
+	run := &linkRun{link: l, eventsSig: eventsSignature(l)}
 	name := l.Name
 	cfg := linkio.Config{
 		Name: name, Pin: pin, StoreID: storeID, Key: key, Version: ls.version,
+		Events:    ls.buildEventsSink(name, l),
 		Connected: func() { go ls.refreshToolProfiles(ctx, name) },
 		Bindings:  func() []linkio.Binding { return ls.bindings(run, pin) },
 		ConsentKeyRevoked: func(id string) error {
@@ -550,6 +561,8 @@ func link(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe) (a
 		return linkTools(args[1:], probe)
 	case "call":
 		return linkCall(args[1:], os.Stderr, probe)
+	case "events":
+		return linkEvents(args[1:], stdout, os.Stderr, probe)
 	}
 	return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "unknown link subcommand %q", args[0])
 }

@@ -1,0 +1,22 @@
+{
+  "body_def": "events_subscribe",
+  "description": "Endpoint asks the server to stream thin timeline events. Omitting cursor (or 0) starts at head; cursor > 0 resumes; max_age_s > 0 opens a bounded replay window.",
+  "direction": "endpoint_to_server",
+  "frame": {
+    "body": {
+      "actors": [],
+      "cursor": 0,
+      "kinds": [],
+      "max_age_s": 0,
+      "max_batch": 20,
+      "schema": "amq.remote.link.events_subscribe/1",
+      "sources": [
+        "slack",
+        "gmail"
+      ]
+    },
+    "gen": 12,
+    "id": "m_ev1",
+    "schema": "amq.remote.link/1"
+  }
+}

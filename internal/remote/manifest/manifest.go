@@ -69,12 +69,52 @@ type File struct {
 }
 
 // Link is one server this endpoint dials, and the bindings shared with it.
+// LinkEventsConfigVersion is the schema_version that may carry a link.events
+// block. Older binaries refuse the file with a clear error instead of
+// silently ignoring the block.
+const LinkEventsConfigVersion = 3
+
+// EventNotifyWake / EventNotifyPassive are the AMQ wake policies a
+// subscription may carry.
+const (
+	EventNotifyWake    = "wake"
+	EventNotifyPassive = "passive"
+)
+
+// LinkEvents configures an event feed from the linked service: which AMQ
+// addresses get untrusted-data mail and on what cadence. The service batches;
+// one events_batch frame = one mail per matching seat.
+type LinkEvents struct {
+	Enabled       bool                `json:"enabled"`
+	Subscriptions []EventSubscription `json:"subscriptions"`
+}
+
+// EventSubscription is one seat allow-list entry. Source/kind/actor filters
+// are local (the buyer receives a superset of every chooser because the
+// union is sent to the server); empty filters match everything.
+type EventSubscription struct {
+	// To are full AMQ delivery addresses: handle, handle@session, or
+	// handle@project@session (whatever internal/route accepts).
+	To []string `json:"to"`
+	// Sources, Kinds, Actors narrow the subscription. Empty = no filter.
+	Sources []string `json:"sources,omitempty"`
+	Kinds   []string `json:"kinds,omitempty"`
+	Actors  []string `json:"actors,omitempty"`
+	// Notify is "wake" (default) or "passive".
+	Notify string `json:"notify,omitempty"`
+}
+
+// Link is one server this endpoint dials, and the bindings shared with it.
 type Link struct {
 	// Name names the link's state dir and CLI handle.
 	Name string `json:"name"`
 	// URL is the server's link socket: wss://, or ws:// to a loopback host.
 	URL    string      `json:"url"`
 	Shares []LinkShare `json:"shares"`
+	// Events, when set, opts this link into the event feed. Requires
+	// schema_version 3 so an older binary refuses the file rather than
+	// silently ignoring the block. Absent means no event feed on this link.
+	Events *LinkEvents `json:"events,omitempty"`
 }
 
 // LinkShare shares one named binding with a link.
@@ -188,8 +228,8 @@ func Load(path string) (File, error) {
 	if f.SchemaVersion == 0 {
 		f.SchemaVersion = SchemaVersion
 	}
-	if f.SchemaVersion != SchemaVersion && f.SchemaVersion != RelaySchemaVersion {
-		return File{}, fmt.Errorf("manifest schema_version %d, want %d or %d", f.SchemaVersion, SchemaVersion, RelaySchemaVersion)
+	if f.SchemaVersion != SchemaVersion && f.SchemaVersion != RelaySchemaVersion && f.SchemaVersion != LinkEventsConfigVersion {
+		return File{}, fmt.Errorf("manifest schema_version %d, want %d, %d or %d", f.SchemaVersion, SchemaVersion, RelaySchemaVersion, LinkEventsConfigVersion)
 	}
 	// Layer defaults to "remote" in memory when absent. A non-empty layer
 	// other than "remote" is a validation error (caught by Validate).
@@ -407,8 +447,8 @@ func validateLinks(f File) error {
 	if len(f.Links) == 0 {
 		return nil
 	}
-	if f.SchemaVersion != RelaySchemaVersion {
-		return &ErrInvalidLink{Reason: fmt.Sprintf("links need schema_version %d", RelaySchemaVersion)}
+	if f.SchemaVersion != RelaySchemaVersion && f.SchemaVersion != LinkEventsConfigVersion {
+		return &ErrInvalidLink{Reason: fmt.Sprintf("links need schema_version %d or %d", RelaySchemaVersion, LinkEventsConfigVersion)}
 	}
 	names := map[string]bool{}
 	for _, l := range f.Links {
@@ -432,9 +472,55 @@ func validateLinks(f File) error {
 			}
 			bound[sh.Binding] = true
 		}
+		if err := ValidLinkEvents(l, f.SchemaVersion); err != nil {
+			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q: %v", l.Name, err)}
+		}
 	}
 	return nil
 }
+
+// ValidLinkEvents validates a link's events block. When an events block is
+// present the file's schema_version must be 3 so an older binary refuses
+// loudly; enabled-with-no-subscriptions is a configuration error.
+func ValidLinkEvents(l Link, schemaVersion int) error {
+	e := l.Events
+	if e == nil {
+		return nil
+	}
+	if schemaVersion != LinkEventsConfigVersion {
+		return fmt.Errorf("events need schema_version %d", LinkEventsConfigVersion)
+	}
+	if e.Enabled && len(e.Subscriptions) == 0 {
+		return fmt.Errorf("events is enabled but declares no subscriptions")
+	}
+	for i, s := range e.Subscriptions {
+		if len(s.To) == 0 {
+			return fmt.Errorf("events subscription %d declares no recipients", i)
+		}
+		for _, h := range s.To {
+			if !ValidEventRecipient(h) {
+				return fmt.Errorf("events subscription %d: invalid recipient %q (want handle[@session[@project]])", i, h)
+			}
+		}
+		switch s.Notify {
+		case "", EventNotifyWake, EventNotifyPassive:
+		default:
+			return fmt.Errorf("events subscription %d: notify %q must be wake or passive", i, s.Notify)
+		}
+	}
+	return nil
+}
+
+// eventRecipientRe accepts the same address shapes internal/cli's
+// parseInlineRecipient accepts: handle, handle@project, handle@project:session.
+// handle is the only required segment; @project is optional; :session is
+// optional and only meaningful with a project. Session-only unrouted
+// addresses (handle@session) are not valid delivery addresses, since the
+// route would treat them as a project name.
+var eventRecipientRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}(@[a-z0-9][a-z0-9_-]{0,62}(:[a-z0-9][a-z0-9_-]{0,62})?)?$`)
+
+// ValidEventRecipient reports whether an address is deliverable by route.
+func ValidEventRecipient(addr string) bool { return eventRecipientRe.MatchString(addr) }
 
 // ErrInvalidRelay is a relay object that cannot be used as written.
 type ErrInvalidRelay struct{ Reason string }

@@ -80,8 +80,13 @@ type Config struct {
 	// Connected runs once after each connection reaches welcome, outside the
 	// carrier's lock. It must not block the connection.
 	Connected func()
-	// Revoked retires the sink after a permanent revoke (close 4010).
+	// Revoked retires the sink after a permanent revoke (close 4010). The
+	// carrier also marks c.cfg.Events stopped.
 	Revoked func()
+	// Events, when set, opts this connection into the event feed. A worker
+	// goroutine reads events_batch frames off the readLoop channel so the
+	// readLoop never stalls on fsync/delivery.
+	Events *EventsSink
 	// Handle runs an admitted command (core.Endpoint.Handle).
 	Handle Handler
 	// Answers admits verified choices and reports per-share capability. A nil endpoint takes no answers.
@@ -587,6 +592,10 @@ func (c *Carrier) Run(ctx context.Context) error {
 		code := websocket.CloseStatus(err)
 		if code == CloseRevoked {
 			c.setState("revoked", err)
+			if c.cfg.Events != nil {
+				// Mark the sink stopped so a later restart picks up cleanly.
+				c.cfg.Events.OnStopped(nil)
+			}
 			if c.cfg.Revoked != nil {
 				c.cfg.Revoked()
 			}
@@ -711,6 +720,15 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	c.maxCalls = welcome.Limits.ToolCallsInFlight
 	c.status = Status{State: "online", Gen: gen}
 	c.mu.Unlock()
+	if c.cfg.Events != nil {
+		enqueue, done := startEventsWorker(connCtx, c.cfg.Events, c.cfg.Logf)
+		sess.eventsWorker = enqueue
+		defer done()
+		// Stop-flag hygiene: a successful subscribe resets the flag, so a
+		// previous events_stopped on a prior connection does not bar this one.
+		c.cfg.Events.ResetStopped()
+		go c.eventsSubscribe(connCtx)
+	}
 	if c.cfg.Connected != nil {
 		c.cfg.Connected()
 	}
@@ -1058,6 +1076,30 @@ func (c *Carrier) runConsentRemoval(id string) error {
 // (undecodable, busy) are answered inline.
 func (c *Carrier) handleRequest(sess *session, f Frame) {
 	switch bodySchema(f.Body) {
+	case SchemaEventsBatch:
+		if c.cfg.Events == nil {
+			c.refuse(sess, f.ID, ErrorBody{Code: "unsupported", Message: "event feed not configured"})
+			return
+		}
+		if sess.eventsWorker == nil {
+			c.refuse(sess, f.ID, ErrorBody{Code: "busy", Message: "event worker not ready", RetryAfterMS: 500})
+			return
+		}
+		sess.eventsWorker(sess, f)
+		return
+	case SchemaEventsStopped:
+		// Notification: cheap to handle inline (no fsync).
+		if c.cfg.Events != nil {
+			c.cfg.Events.OnStopped(f.Body)
+		}
+		if f.ID != "" {
+			body, _ := json.Marshal(map[string]any{"ok": true})
+			frame, err := json.Marshal(Frame{Schema: SchemaFrame, Re: f.ID, Gen: sess.gen, Body: body})
+			if err == nil {
+				sess.send(sess.control, frame)
+			}
+		}
+		return
 	case SchemaKeyRevoked:
 		var b keyRevokedBody
 		if err := decodeStrict(f.Body, SchemaKeyRevoked, &b); err == nil && c.cfg.ConsentKeyRevoked != nil {
@@ -1370,6 +1412,9 @@ type session struct {
 	ws     *websocket.Conn
 	gen    int64
 	prefix string
+	// eventsWorker enqueues events_batch frames to a single serialized
+	// goroutine to keep the readLoop non-blocking.
+	eventsWorker func(*session, Frame)
 	// frameLimit is the smaller of MaxFrameBytes and the server's limit.
 	frameLimit int
 	seq        atomic.Int64

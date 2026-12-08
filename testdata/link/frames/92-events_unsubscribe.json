@@ -1,0 +1,13 @@
+{
+  "body_def": "events_unsubscribe",
+  "description": "Endpoint stops the server's event pushes on this connection. The server responds with events_unsubscribed_reply {ok: true}.",
+  "direction": "endpoint_to_server",
+  "frame": {
+    "body": {
+      "schema": "amq.remote.link.events_unsubscribe/1"
+    },
+    "gen": 12,
+    "id": "m_ev3",
+    "schema": "amq.remote.link/1"
+  }
+}

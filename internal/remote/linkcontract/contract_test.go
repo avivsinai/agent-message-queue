@@ -89,7 +89,9 @@ func TestFramesMatchSchema(t *testing.T) {
 	}
 	mustUnmarshal(t, readSchema(t), &schemaDoc)
 	shapes := map[string]bool{"frame_id": true, "b64url": true, "digest": true, "opaque": true, "code": true,
-		"answer_document": true, "labels": true, "binding": true, "error": true, "outcome": true}
+		"answer_document": true, "labels": true, "binding": true, "error": true, "outcome": true,
+		// event_item is one element of events_batch's events, not a frame body.
+		"event_item": true}
 	named := map[string]bool{}
 	for _, ff := range frames {
 		named[ff.BodyDef] = true

@@ -1,0 +1,15 @@
+{
+  "body_def": "events_ack_reply",
+  "description": "Endpoint acks one batch after spooling; cursor must equal next_cursor.",
+  "direction": "endpoint_to_server",
+  "frame": {
+    "body": {
+      "acked": {
+        "cursor": 4822
+      }
+    },
+    "gen": 12,
+    "re": "m_ev2",
+    "schema": "amq.remote.link/1"
+  }
+}

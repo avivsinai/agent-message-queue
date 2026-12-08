@@ -1,0 +1,32 @@
+{
+  "body_def": "events_batch",
+  "description": "One batch of events. At most one unacked at a time; the next goes out only after events_ack_reply. actor and subject are UNTRUSTED TEXT.",
+  "direction": "server_to_endpoint",
+  "frame": {
+    "body": {
+      "events": [
+        {
+          "actor": "Alice Example",
+          "event_id": "1733660123.004200",
+          "kind": "slack.dm.received",
+          "link": "https://chat.example.com/archives/D0ABCDEF/p1733660123004200",
+          "name": "slack.dm.received",
+          "occurred_at": "2026-12-08T12:14:00Z",
+          "received_at": "2026-12-08T12:15:10Z",
+          "row_id": "a9f3c1e0-2b7d-4c80-bc2a-f001e2c3d4e5",
+          "sensitivity": "normal",
+          "seq": 4822,
+          "source": "slack",
+          "subject": "Check the release plan"
+        }
+      ],
+      "has_more": false,
+      "next_cursor": 4822,
+      "schema": "amq.remote.link.events_batch/1",
+      "truncated": false
+    },
+    "gen": 12,
+    "id": "m_ev2",
+    "schema": "amq.remote.link/1"
+  }
+}
