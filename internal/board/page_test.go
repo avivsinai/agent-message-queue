@@ -65,8 +65,8 @@ func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
 		t.Fatalf("view order is not Inbox, Home, Flow: %d, %d, %d", inboxAt, homeAt, flowAt)
 	}
 	home := html[homeAt:flowAt]
-	// P5 review: the intro and Needs-you section use the same group spacing
-	// as the later Home sections.
+	// The intro and Needs-you section use the same group spacing as the
+	// later Home sections.
 	if !strings.Contains(home, `<p class="view-description request-group">`) {
 		t.Error("Home intro does not give Needs you the standard section spacing")
 	}
