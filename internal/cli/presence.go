@@ -79,7 +79,9 @@ func runPresenceSet(args []string) error {
 		return UsageError("--from-hook requires --status running or idle")
 	}
 	var p presence.Presence
-	if *fromHook {
+	if *fromHook && status == "running" {
+		p, err = presence.SetAutomaticRunStart(root, common.Me)
+	} else if *fromHook {
 		p, err = presence.SetAutomaticStatus(root, common.Me, status)
 	} else {
 		p, err = presence.SetStatus(root, common.Me, status, note)

@@ -50,18 +50,6 @@ var claudeEventFloor = map[string]ClaudeVersion{
 	"SubagentStop":       {2, 0, 42},
 }
 
-// ClaudeVersion is a Claude Code major.minor.patch.
-type ClaudeVersion [3]int
-
-func (v ClaudeVersion) less(floor ClaudeVersion) bool {
-	for i := range v {
-		if v[i] != floor[i] {
-			return v[i] < floor[i]
-		}
-	}
-	return false
-}
-
 var claudeVersionRe = regexp.MustCompile(`^\s*(\d+)\.(\d+)\.(\d+)`)
 
 // InstalledClaudeVersion reads `claude --version` from the claude on PATH,
@@ -99,7 +87,7 @@ func InstalledClaudeVersion() (ClaudeVersion, bool) {
 func ClaudeEventsFor(version ClaudeVersion, known bool) []string {
 	events := make([]string, 0, len(ClaudeEvents))
 	for _, event := range ClaudeEvents {
-		if floor, gated := claudeEventFloor[event]; gated && (!known || version.less(floor)) {
+		if floor, gated := claudeEventFloor[event]; gated && (!known || !version.AtLeast(floor)) {
 			continue
 		}
 		events = append(events, event)

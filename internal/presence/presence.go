@@ -182,9 +182,9 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 	return Update(root, handle, statusChange(status, note))
 }
 
-// SetAutomaticStatus records a harness-reported seat state without changing
-// the agent's note. An idle report does not erase the agent's explicit
-// finished report; new running evidence replaces it.
+// SetAutomaticStatus records harness activity without changing the agent's
+// note or explicit finished report. Only SetAutomaticRunStart starts new
+// work after that report.
 func SetAutomaticStatus(root, handle, status string) (Presence, error) {
 	switch status {
 	case "running", "idle":
@@ -192,11 +192,16 @@ func SetAutomaticStatus(root, handle, status string) (Presence, error) {
 		return Presence{}, errors.New("automatic presence status must be running or idle")
 	}
 	return Update(root, handle, func(p *Presence) {
-		if status == "idle" && p.Status == "finished" {
+		if p.Status == "finished" {
 			return
 		}
 		p.Status = status
 	})
+}
+
+// SetAutomaticRunStart records a new prompt's explicit start of work.
+func SetAutomaticRunStart(root, handle string) (Presence, error) {
+	return Update(root, handle, func(p *Presence) { p.Status = "running" })
 }
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.

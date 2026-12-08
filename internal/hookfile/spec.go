@@ -15,6 +15,9 @@ import (
 // here.
 type Spec struct {
 	Event, Marker string
+	// RemoveEmptyChain removes this event's array when uninstall empties it.
+	// The default preserves containers and their original formatting.
+	RemoveEmptyChain bool
 	// Flat: each element of the event array is one hook script, as in
 	// Cursor's hooks.json, not a matcher group that holds a "hooks" array.
 	Flat bool
@@ -356,18 +359,24 @@ var (
 // UninstallCommandHooksAt removes the entries marked with marker from each
 // event chain of the hooks file at path.
 func UninstallCommandHooksAt(path, marker string, events []string) error {
-	return uninstallCommandHooksAt(path, marker, false, events)
+	return uninstallCommandHooksAt(path, marker, false, false, events)
+}
+
+// UninstallCommandHooksAtPrune removes marked entries and each event array
+// those entries leave empty. Foreign groups keep the array in place.
+func UninstallCommandHooksAtPrune(path, marker string, events []string) error {
+	return uninstallCommandHooksAt(path, marker, false, true, events)
 }
 
 // UninstallCursorCommandHooksAt is UninstallCommandHooksAt for a Cursor
 // hooks file.
 func UninstallCursorCommandHooksAt(path, marker string, events []string) error {
-	return uninstallCommandHooksAt(path, marker, true, events)
+	return uninstallCommandHooksAt(path, marker, true, false, events)
 }
 
-func uninstallCommandHooksAt(path, marker string, flat bool, events []string) error {
+func uninstallCommandHooksAt(path, marker string, flat, prune bool, events []string) error {
 	for _, event := range events {
-		if _, err := Edit(path, nil, RemoveEdit(Spec{Event: event, Marker: marker, Flat: flat})); err != nil {
+		if _, err := Edit(path, nil, RemoveEdit(Spec{Event: event, Marker: marker, Flat: flat, RemoveEmptyChain: prune})); err != nil {
 			return err
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -21,9 +22,13 @@ const coopSeatStatusHookMarker = "AMQ_SEAT_STATUS_HOOK=1 "
 
 var coopSeatStatusHookEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "Notification", "StopFailure"}
 
+// Optional lifecycle events require a known Claude Code version. Claude
+// 2.1.101 and earlier can ignore the whole settings file on an unknown event.
+var seatStatusOptionalEventFloor = dialogguard.ClaudeVersion{2, 1, 78}
+
 // coopSeatStatusHooks adds a separate owned chain, leaving the default co-op
 // hooks and their commands byte-for-byte unchanged until explicitly requested.
-func coopSeatStatusHooks(bin, store string) []hookfile.CommandHook {
+func coopSeatStatusHooks(bin, store string, version dialogguard.ClaudeVersion, versionKnown bool) []hookfile.CommandHook {
 	bound := func(env string) string { return `[ -e ` + shellQuote(store+"/") + `"${` + env + `-}".json ]` }
 	gate := coopSeatStatusHookMarker + `[ -n "${AM_ME-}" ] || ` + bound(envClaudeSession) + ` || ` + bound(envClaudeHostSession) + ` || exit 0; `
 	command := gate + hookfile.GuardAbsentBinary(bin, "", "--no-update-check coop hook seat-status") + " || true"
@@ -31,13 +36,15 @@ func coopSeatStatusHooks(bin, store string) []hookfile.CommandHook {
 	hook := func(event, matcher string) hookfile.CommandHook {
 		return hookfile.CommandHook{Event: event, Matcher: matcher, Marker: coopSeatStatusHookMarker, Command: command, Timeout: 2, Owns: owns}
 	}
-	return []hookfile.CommandHook{
+	hooks := []hookfile.CommandHook{
 		hook("SessionStart", "startup|resume|clear"),
 		hook("UserPromptSubmit", ""),
 		hook("Stop", ""),
-		hook("Notification", "idle_prompt"),
-		hook("StopFailure", ""),
 	}
+	if versionKnown && version.AtLeast(seatStatusOptionalEventFloor) {
+		hooks = append(hooks, hook("Notification", "idle_prompt"), hook("StopFailure", ""))
+	}
+	return hooks
 }
 
 type claudeSeatStatusInput struct {
@@ -57,6 +64,9 @@ func writeClaudeSeatStatus(stdin io.Reader) error {
 	if err != nil || root == "" || me == "" {
 		return err
 	}
+	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
+		return nil
+	}
 	switch in.Event {
 	case "SessionStart", "UserPromptSubmit":
 		if err := clearSeatBackground(root, me); err != nil {
@@ -65,7 +75,7 @@ func writeClaudeSeatStatus(stdin io.Reader) error {
 		if in.Event == "SessionStart" {
 			_, err = presence.SetAutomaticStatus(root, me, "idle")
 		} else {
-			_, err = presence.SetAutomaticStatus(root, me, "running")
+			_, err = presence.SetAutomaticRunStart(root, me)
 		}
 		return err
 	case "Notification":

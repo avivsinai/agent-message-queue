@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -287,8 +288,15 @@ func runCoopInstallHooks(args []string) error {
 		return installCodexCoopHooks(codexCoopHooks(bin, codexidentity.ThreadsDir(home)), *dryRun)
 	}
 	hooks := coopHooks(bin, claudeidentity.SessionsDir(home))
-	if *seatStatus {
-		hooks = append(hooks, coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home))...)
+	seatStatusInstalled, err := seatStatusHooksInstalled(home)
+	if err != nil {
+		return err
+	}
+	var statusHooks []hookfile.CommandHook
+	if *seatStatus || seatStatusInstalled {
+		version, versionKnown := dialogguard.InstalledClaudeVersion()
+		statusHooks = coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, versionKnown)
+		hooks = append(hooks, statusHooks...)
 	}
 	if *dryRun {
 		for _, hook := range hooks {
@@ -302,6 +310,11 @@ func runCoopInstallHooks(args []string) error {
 		}
 		return writeLegacyCoopHookEntries()
 	}
+	if *seatStatus || seatStatusInstalled {
+		if err := pruneUnsupportedSeatStatusHooks(home, statusHooks); err != nil {
+			return err
+		}
+	}
 	if err := claude.InstallCommandHooks(home, hooks); err != nil {
 		return err
 	}
@@ -309,6 +322,36 @@ func runCoopInstallHooks(args []string) error {
 		return err
 	}
 	return writeLegacyCoopHookEntries()
+}
+
+// seatStatusHooksInstalled reports whether an earlier opt-in left status
+// entries whose binary a plain reinstall must refresh.
+func seatStatusHooksInstalled(home string) (bool, error) {
+	for _, event := range coopSeatStatusHookEvents {
+		commands, err := claude.MarkedHookCommands(home, event, coopSeatStatusHookMarker)
+		if err != nil {
+			return false, err
+		}
+		if len(commands) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func pruneUnsupportedSeatStatusHooks(home string, hooks []hookfile.CommandHook) error {
+	enabled := map[string]bool{}
+	for _, hook := range hooks {
+		enabled[hook.Event] = true
+	}
+	for _, event := range []string{"Notification", "StopFailure"} {
+		if !enabled[event] {
+			if err := claude.UninstallCommandHooksPruneEmpty(home, coopSeatStatusHookMarker, []string{event}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // installCodexCoopHooks writes the Codex co-op entries after the
@@ -373,7 +416,7 @@ func runCoopUninstallHooks(args []string) error {
 	if err := claude.UninstallCommandHooks(home, coopHookMarker, coopHookEvents); err != nil {
 		return err
 	}
-	if err := claude.UninstallCommandHooks(home, coopSeatStatusHookMarker, coopSeatStatusHookEvents); err != nil {
+	if err := claude.UninstallCommandHooksPruneEmpty(home, coopSeatStatusHookMarker, coopSeatStatusHookEvents); err != nil {
 		return err
 	}
 	return writeStdout("co-op hooks removed from %s\n", claude.SettingsPath(home))

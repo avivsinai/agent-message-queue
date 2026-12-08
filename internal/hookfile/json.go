@@ -22,16 +22,17 @@ import (
 // trust by that position). A missing event array or hooks object is
 // inserted first in its parent object. Uninstall removes exactly our group
 // plus its comma. Uninstall never removes a
-// container: formatting cannot prove who created an empty event array or
-// "hooks" object, so an operator's containers are preserved and ours may be
-// left behind empty, which a harness treats as no hooks. A file that
-// already had the event array round-trips byte for byte.
+// container by default: formatting cannot prove who created an empty event
+// array or "hooks" object, so an operator's containers are preserved. An
+// explicit RemoveEmptyChain spec removes only its own empty event array.
+// A file that already had the event array round-trips byte for byte.
 
 // jsonSpan is one container value in the raw bytes: open is the index of
 // its '{' or '[', close the index of the matching '}' or ']'.
 type jsonSpan struct {
 	open, close int
 	empty       bool
+	memberStart int // key start for an event member, used only by opt-in pruning
 }
 
 // settingsLoc is where the root object, hooks object and the event's array
@@ -44,10 +45,11 @@ type settingsLoc struct {
 
 // locFrame is one open container during the locator walk.
 type locFrame struct {
-	isObj, wantKey bool
-	path, key      string
-	open           int // index of this container's '{' or '['
-	members        int
+	isObj, wantKey        bool
+	path, key             string
+	open                  int // index of this container's '{' or '['
+	members               int
+	keyStart, memberStart int
 }
 
 // locateSettings walks the decoder token stream, tracking object keys vs
@@ -100,6 +102,7 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		return nil
 	}
 	for {
+		tokenStart := int(dec.InputOffset())
 		tok, err := dec.Token()
 		if err == io.EOF {
 			break
@@ -111,7 +114,7 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
 			f := top()
 			stack = stack[:len(stack)-1]
-			sp := jsonSpan{open: f.open, close: off - 1, empty: f.members == 0}
+			sp := jsonSpan{open: f.open, close: off - 1, empty: f.members == 0, memberStart: f.memberStart}
 			switch f.path {
 			case "$":
 				loc.root = sp
@@ -125,7 +128,7 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		}
 		if s, ok := tok.(string); ok {
 			if f := top(); f != nil && f.isObj && f.wantKey {
-				f.key, f.wantKey = s, false
+				f.key, f.keyStart, f.wantKey = s, valueTokenStart(raw, tokenStart), false
 				continue
 			}
 		}
@@ -144,7 +147,11 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		if (path == hooksPath && loc.hooks != nil) || (path == stopPath && loc.stop != nil) {
 			return loc, fmt.Errorf("settings has a duplicate %s key; refusing to edit", strings.TrimPrefix(path, "$/"))
 		}
-		stack = append(stack, &locFrame{isObj: d == '{', wantKey: d == '{', path: path, open: off - 1})
+		memberStart := valueTokenStart(raw, tokenStart)
+		if f := top(); f != nil && f.isObj {
+			memberStart = f.keyStart
+		}
+		stack = append(stack, &locFrame{isObj: d == '{', wantKey: d == '{', path: path, open: off - 1, memberStart: memberStart})
 	}
 	if len(stack) != 0 || loc.root.close == 0 {
 		return loc, errors.New("settings is not a complete JSON object; refusing")
@@ -212,6 +219,21 @@ func groupHooksArray(raw []byte, obj [2]int) (jsonSpan, bool) {
 }
 
 func isJSONSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+// valueTokenStart moves past whitespace and an optional separator before
+// the next decoder token. It never searches inside strings or containers.
+func valueTokenStart(raw []byte, at int) int {
+	for at < len(raw) && isJSONSpace(raw[at]) {
+		at++
+	}
+	if at < len(raw) && raw[at] == ',' {
+		at++
+		for at < len(raw) && isJSONSpace(raw[at]) {
+			at++
+		}
+	}
+	return at
+}
 
 // insertLast inserts item right after the array's last element, with a
 // tight leading comma, or as its only element when it is empty.
@@ -305,8 +327,8 @@ func InsertEntry(raw []byte, spec Spec, entry []byte) ([]byte, error) {
 // surgery, one cut per pass: a matcher group whose hooks are all ours is
 // cut whole; in a group that also holds foreign hooks only our inner hook
 // is cut and the foreign hooks stay (a mixed group is never skipped, which
-// would report success with our hook still installed). Containers are never
-// removed (see the header). No marked hook -> nil,nil (no write).
+// would report success with our hook still installed). Containers are
+// removed only under RemoveEmptyChain. No marked hook -> nil,nil (no write).
 func rawRemoveEntries(raw []byte, spec Spec) ([]byte, error) {
 	removed := false
 	for {
@@ -328,6 +350,15 @@ func rawRemoveEntries(raw []byte, spec Spec) ([]byte, error) {
 	}
 	if !removed {
 		return nil, nil
+	}
+	if spec.RemoveEmptyChain {
+		loc, err := locateSettings(raw, spec.Event)
+		if err != nil {
+			return nil, err
+		}
+		if loc.stop != nil && loc.stop.empty {
+			raw = cutItem(raw, loc.stop.memberStart, loc.stop.close+1)
+		}
 	}
 	return raw, nil
 }

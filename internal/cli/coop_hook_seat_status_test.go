@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -48,8 +49,19 @@ func TestClaudeSeatStatusTracksBackgroundWork(t *testing.T) {
 	}
 }
 
+func fakeClaudeSeatStatusVersion(t *testing.T, version string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho '" + version + " (Claude Code)'\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+}
+
 func TestCoopSeatStatusInstallIsOptIn(t *testing.T) {
 	home := t.TempDir()
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
 	t.Setenv("HOME", home)
 	project := t.TempDir()
 	t.Chdir(project)
@@ -95,5 +107,124 @@ func TestCoopSeatStatusInstallIsOptIn(t *testing.T) {
 	again, err := os.ReadFile(settings)
 	if err != nil || !bytes.Equal(again, after) {
 		t.Fatalf("second seat-status install changed settings (%v)", err)
+	}
+}
+
+func TestClaudeSeatStatusFinishedSurvivesBackgroundStop(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := filepath.Join(t.TempDir(), "queue")
+	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "alpha")
+	t.Setenv(envRoot, root)
+	if _, err := presence.SetStatus(root, "alpha", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudeSeatStatus(strings.NewReader(`{"hook_event_name":"Stop","background_tasks":[{"id":"task-1"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "alpha")
+	if err != nil || got.Status != "finished" || got.Note != "handed off" {
+		t.Fatalf("background stop changed finished state: %+v, err=%v", got, err)
+	}
+	if _, err := os.Stat(seatBackgroundPath(root, "alpha")); err != nil {
+		t.Fatalf("background marker: %v", err)
+	}
+	if err := writeClaudeSeatStatus(strings.NewReader(`{"hook_event_name":"UserPromptSubmit"}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = presence.Read(root, "alpha")
+	if got.Status != "running" {
+		t.Fatalf("new prompt status = %q", got.Status)
+	}
+	if _, err := os.Stat(seatBackgroundPath(root, "alpha")); !os.IsNotExist(err) {
+		t.Fatalf("new prompt retained background marker: %v", err)
+	}
+}
+
+func TestClaudeSeatStatusDoesNotRecreateDeletedAgent(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := filepath.Join(t.TempDir(), "queue")
+	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "alpha")
+	t.Setenv(envRoot, root)
+	agentDir := filepath.Join(root, "agents", "alpha")
+	if err := os.RemoveAll(agentDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudeSeatStatus(strings.NewReader(`{"hook_event_name":"Notification","notification_type":"idle_prompt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(agentDir); !os.IsNotExist(err) {
+		t.Fatalf("deleted agent directory was recreated: %v", err)
+	}
+}
+
+func TestCoopSeatStatusHooksNeedSupportedClaudeVersion(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "sessions")
+	for _, tc := range []struct {
+		name        string
+		version     dialogguard.ClaudeVersion
+		known, want bool
+	}{
+		{name: "supported", version: dialogguard.ClaudeVersion{2, 1, 78}, known: true, want: true},
+		{name: "older", version: dialogguard.ClaudeVersion{2, 1, 77}, known: true},
+		{name: "unknown", known: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hooks := coopSeatStatusHooks("/bin/amq", store, tc.version, tc.known)
+			events := map[string]bool{}
+			for _, hook := range hooks {
+				events[hook.Event] = true
+			}
+			if events["Notification"] != tc.want || events["StopFailure"] != tc.want {
+				t.Fatalf("optional events = %v, want %v", events, tc.want)
+			}
+			for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+				if !events[event] {
+					t.Errorf("base event %s missing", event)
+				}
+			}
+		})
+	}
+}
+
+func TestCoopSeatStatusPlainInstallRefreshesExistingEntries(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(home, "old", "amq")
+	raw = []byte(strings.ReplaceAll(string(raw), current, old))
+	if err := os.WriteFile(settings, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks(nil) }); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(old)) {
+		t.Fatalf("plain reinstall kept old binary:\n%s", raw)
+	}
+	if got := bytes.Count(raw, []byte(coopSeatStatusHookMarker)); got != 5 {
+		t.Fatalf("refreshed seat-status entries = %d, want 5", got)
 	}
 }

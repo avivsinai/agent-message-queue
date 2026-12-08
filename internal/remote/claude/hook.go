@@ -74,6 +74,11 @@ func UninstallCommandHooks(home, marker string, events []string) error {
 	return hookfile.UninstallCommandHooksAt(SettingsPath(home), marker, events)
 }
 
+// UninstallCommandHooksPruneEmpty also removes event arrays left empty.
+func UninstallCommandHooksPruneEmpty(home, marker string, events []string) error {
+	return hookfile.UninstallCommandHooksAtPrune(SettingsPath(home), marker, events)
+}
+
 // MarkedHookCommands lists the commands marked with marker in the event
 // chain of the user settings file. A missing file lists none.
 func MarkedHookCommands(home, event, marker string) ([]string, error) {
