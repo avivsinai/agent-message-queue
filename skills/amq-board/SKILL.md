@@ -63,7 +63,7 @@ Each line is one problem for the lead to act on: dispatch what is
 ready, ask the seat once, then replace it. It is not proof that a
 process stopped.
 
-The floor kinds are `seat_stalled`, `seat_at_limit`, `account_near_cap`,
+The floor kinds are `seat_stalled`, `seat_silent_on_work`, `seat_at_limit`, `account_near_cap`,
 `ready_not_started`, `idle_seat_ready_work`, `ready_queue_low`,
 `in_progress_not_worked`, `seat_waits_on_dialog`,
 `reply_overdue`, `news_overdue`, `decision_without_options`,

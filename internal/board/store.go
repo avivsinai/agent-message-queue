@@ -1789,9 +1789,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks, openTodos := s.projectAsks(cfg.obligationCutoff(now))
+	open, asks, openWork := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
-	m.openTodos = openTodos
+	m.openWork = openWork
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
 	if !checkOnly {
