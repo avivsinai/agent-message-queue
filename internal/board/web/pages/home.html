@@ -1,0 +1,40 @@
+<p class="view-description">What needs you, where work stands, and the latest seat evidence in this snapshot.</p>
+<section class="request-group" aria-labelledby="home-needs">
+  <div class="request-group-head"><h2 id="home-needs">Needs you</h2></div>
+  {{if or .Needs .Decided}}
+  {{if .Needs}}<div class="work-list request-group">{{range .Needs}}
+  <article class="strip">
+    <div class="item-main">
+      <h3 class="title">{{.Title}}</h3>
+      {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
+      <div class="item-meta"><span>{{.Kind}}</span>{{if .From}}<span>from {{.From}}</span>{{end}}{{if .Age}}<span>{{.Age}}</span>{{end}}{{if .Blocking}}<span class="flag flag-you">Blocks work</span>{{end}}</div>
+    </div>
+    <div class="item-action"><a href="#{{.Target}}">Open in Inbox</a></div>
+  </article>{{end}}</div>{{end}}
+  {{if .NeedsMore}}<p class="request-note"><a href="#view-inbox" data-view-link="inbox">{{.NeedsMore}}</a></p>{{end}}
+  {{if .Decided}}<section class="request-group" aria-labelledby="home-decided">
+    <div class="request-group-head"><h2 id="home-decided">Decided without you</h2></div>
+    <div class="work-list">{{range .Decided}}
+    <article class="strip">
+      <div class="item-main">
+        <h3 class="title">{{.Title}}</h3>
+        {{if .Summary}}<p class="item-summary">Chose “{{.Summary}}”.</p>{{end}}
+        <div class="item-meta">{{if .From}}<span>from {{.From}}</span>{{end}}{{if .Age}}<span>{{.Age}}</span>{{end}}</div>
+      </div>
+      <div class="item-action"><a href="#{{.Target}}">Open in Inbox</a></div>
+    </article>{{end}}</div>
+  </section>{{end}}
+  {{if .DecidedMore}}<p class="request-note"><a href="#view-inbox" data-view-link="inbox">{{.DecidedMore}}</a></p>{{end}}
+  {{else}}<div class="work-list"><div class="empty"><h2>Nothing waits on you.</h2><p>Owner questions and decisions appear here when a snapshot records them.</p></div></div>{{end}}
+</section>
+<section class="request-group" aria-labelledby="home-flow">
+  <div class="request-group-head"><h2 id="home-flow">Work</h2><a href="#view-flow" data-view-link="flow">Open Flow</a></div>
+  {{if .Flow}}<div class="item-meta">{{range .Flow}}<span><strong>{{.Count}}</strong> {{.Title}}</span>{{end}}</div>
+  {{else}}<p class="view-description">No work stages are recorded in this snapshot.</p>{{end}}
+</section>
+<section class="request-group" aria-labelledby="home-floor">
+  <div class="request-group-head"><h2 id="home-floor">Fleet</h2><a href="#view-floor" data-view-link="floor">Open Floor</a></div>
+  {{if .Floor}}<div class="item-meta current-only">{{range .Floor}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</div>
+  {{else}}<p class="view-description current-only">No seat has recent evidence in this snapshot.</p>{{end}}
+  <p class="view-description stale-facts">Last-known seat evidence is on Floor.</p>
+</section>

@@ -97,11 +97,13 @@ check-skills:
 	@bash scripts/test_check_skills.sh
 	@bash scripts/check-skills.sh
 
-# The board page script builds no markup from strings and no event handler
-# from a string: escaping stays in html/template, the release gate of the page.
+# Board scripts build no markup or event handler from a string. Registered
+# partials carry no inline code: escaping stays in html/template.
 check-board-page:
-	@! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|setAttribute\(.on[a-z]|\.on[a-z]+[[:space:]]*=[^=]' internal/board/web/page.js || \
-		{ echo "internal/board/web/page.js uses a DOM API that parses strings as markup or code" >&2; exit 1; }
+	@! grep -RnE --include='*.js' 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|setAttribute\(.on[a-z]|\.on[a-z]+[[:space:]]*=[^=]' internal/board/web || \
+		{ echo "board page script uses a DOM API that parses strings as markup or code" >&2; exit 1; }
+	@! grep -RnE --include='*.html' '<script|javascript:|[[:space:]]on[a-z]+[[:space:]]*=' internal/board/web/pages || \
+		{ echo "registered board page partial contains inline code" >&2; exit 1; }
 
 # Generate the human-facing command reference from the real CLI help output.
 docs-cli:

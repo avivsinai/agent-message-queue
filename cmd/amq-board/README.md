@@ -548,8 +548,10 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
-History and Sources under More. Every figure comes from
+Inbox; primary views are Home, Inbox, Flow, Floor, Cost, with Requests,
+History and Sources under More. Home summarizes the first owner items,
+decisions made without the owner, Flow stages and Floor states, with links
+to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
@@ -557,6 +559,13 @@ selectable command field. The live page polls `pane.json` every
 confirmed read-clock projection exists, and reloads only when Update is
 clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
+
+A registered page is one Go `PageReader` and one `web/pages/<id>.html`
+template partial. The reader projects the same published model as the
+original views; it acquires no source and has no separate poll. Its partial
+renders on the server into the page, so Update replaces it with every other
+section. A reader failure is shown in that page's section without blocking
+the rest of the board.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 4 KiB as `user` through a per-start token. The

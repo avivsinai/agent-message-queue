@@ -25,6 +25,7 @@
 <div class="shell">
 <div class="workspace">
 <nav class="navigation" aria-label="Board views">
+  {{range .Pages}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}">{{.Title}}</a>{{end}}
   <a href="#view-inbox" data-view-link="inbox"{{if .Inbox.Count}} aria-label="Inbox, {{.Inbox.Count}} waiting"{{end}}>Inbox{{if .Inbox.Count}} <span class="nav-count">{{.Inbox.Count}}</span>{{end}}</a>
   <a href="#view-flow" data-view-link="flow">Flow</a>
   <a href="#view-floor" data-view-link="floor">Floor</a>
@@ -124,6 +125,12 @@
     </div>
   </section>{{end}}
   </div>
+</section>
+{{end}}
+{{range .Pages}}
+<section class="view view-{{.ID}}" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
+  <div class="view-heading"><div><h1 id="heading-{{.ID}}">{{.Title}}</h1></div></div>
+  {{if .Error}}<div class="work-list"><div class="empty" role="alert"><h2>{{.Title}} could not be read.</h2><p>{{.Error}}</p><p>{{if $.Live}}Try Update to read the latest snapshot.{{else}}Regenerate this page from a readable snapshot.{{end}}</p></div></div>{{else}}{{.Body}}{{end}}
 </section>
 {{end}}
 {{with .Flow}}

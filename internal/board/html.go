@@ -24,7 +24,7 @@ var (
 	pageJS string
 )
 
-var pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{"stripArgs": stripArgs}).Parse(pageHTML))
+var pageTemplate = parsePagePartials(template.Must(template.New("page").Funcs(template.FuncMap{"stripArgs": stripArgs}).Parse(pageHTML)))
 
 // stripCall is one strip's template input: its unique heading id and where
 // its commands sit.
@@ -66,7 +66,11 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
-	return pageTemplate.Execute(w, buildPage(m, regenerate))
+	p, err := buildPage(m, regenerate)
+	if err != nil {
+		return err
+	}
+	return pageTemplate.Execute(w, p)
 }
 
 // WriteLiveHTML renders the page `amq-board serve` serves: the same page,
@@ -79,7 +83,10 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 }
 
 func writeLiveHTML(w io.Writer, m Model, token string) error {
-	p := buildPage(m, "")
+	p, err := buildPage(m, "")
+	if err != nil {
+		return err
+	}
 	p.WriteToken = token
 	p.Live, p.CSP = true, liveCSP
 	return pageTemplate.Execute(w, p)
@@ -118,6 +125,7 @@ type pageData struct {
 	Floor           pageFloor
 	Cost            pageCost
 	Requests        pageRequests
+	Pages           []registeredPageView
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under
@@ -345,7 +353,7 @@ type pageAgent struct {
 	Split                                    []string
 }
 
-func buildPage(m Model, regenerate string) pageData {
+func buildPage(m Model, regenerate string) (pageData, error) {
 	// The initial page and the client timer read the same publication-age rule.
 	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
@@ -519,7 +527,12 @@ func buildPage(m Model, regenerate string) pageData {
 		}
 		return p.TaskChoices[i].ID < p.TaskChoices[j].ID
 	})
-	return p
+	var err error
+	p.Pages, err = renderRegisteredPages(pageTemplate, m)
+	if err != nil {
+		return pageData{}, err
+	}
+	return p, nil
 }
 
 func buildStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
