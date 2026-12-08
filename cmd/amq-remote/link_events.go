@@ -90,7 +90,7 @@ func newLinkEventsFlags(fs *flag.FlagSet, f *linkEventsFlags) {
 	fs.Var(&f.sources, "sources", "add: comma-separated sources filter (repeatable)")
 	fs.Var(&f.kinds, "kinds", "add: comma-separated event-kind filter (repeatable)")
 	fs.Var(&f.actors, "actors", "add: comma-separated actor allow-list (repeatable)")
-	fs.StringVar(&f.notify, "notify", manifest.EventNotifyPassive, "add: wake or passive")
+	fs.StringVar(&f.notify, "notify", manifest.EventNotifyWake, "add: wake or passive")
 	fs.IntVar(&f.window, "batch-window-seconds", 60, "add: batch flusher window (seconds)")
 	fs.IntVar(&f.maxPer, "max-events-per-mail", 20, "add: per-mail cap before an early flush")
 }
