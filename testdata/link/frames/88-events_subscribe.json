@@ -1,0 +1,22 @@
+{
+  "body_def": "events_subscribe",
+  "description": "Endpoint asks the server to stream thin timeline events. cursor: null (or absent) starts at head or a bounded max_age_s window when max_age_s > 0; cursor: 0 replays from the very beginning; cursor > 0 resumes. amq-remote never sends cursor: 0 on its own.",
+  "direction": "endpoint_to_server",
+  "frame": {
+    "body": {
+      "actors": [],
+      "cursor": null,
+      "kinds": [],
+      "max_age_s": 0,
+      "max_batch": 20,
+      "schema": "amq.remote.link.events_subscribe/1",
+      "sources": [
+        "slack",
+        "gmail"
+      ]
+    },
+    "gen": 12,
+    "id": "m_ev1",
+    "schema": "amq.remote.link/1"
+  }
+}

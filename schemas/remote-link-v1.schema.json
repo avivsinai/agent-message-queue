@@ -466,6 +466,111 @@
           }
         }
       }
+
+    },
+    "event_item": {
+      "type": "object",
+      "description": "One thin timeline event (never a body/summary/payload/facts). seq is the server's durable sequence number.",
+      "required": ["seq", "event_id", "row_id", "name", "source", "kind", "occurred_at", "received_at", "actor", "subject", "link", "sensitivity"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1, "description": "A durable sequence number owned by the server; larger is newer." },
+        "event_id": { "type": "string", "maxLength": 200, "description": "The server's stable external identifier for the event (dedupe key)." },
+        "row_id": { "type": "string", "maxLength": 64, "description": "Opaque server row identifier for follow-up." },
+        "name": { "type": "string", "maxLength": 64, "description": "A short <source>.<what> label. Never a free-form message." },
+        "source": { "type": "string", "maxLength": 32, "description": "The upstream channel class (e.g. slack, gmail, calendar)." },
+        "kind": { "type": "string", "maxLength": 64 },
+        "occurred_at": { "type": "string", "format": "date-time", "description": "When the event happened at its source." },
+        "received_at": { "type": "string", "format": "date-time", "description": "When the server ingested it." },
+        "actor": { "type": "string", "maxLength": 120, "description": "Sender/actor display name, control chars stripped. UNTRUSTED TEXT." },
+        "subject": { "type": "string", "maxLength": 120, "description": "Event subject, control chars stripped. UNTRUSTED TEXT." },
+        "link": { "type": "string", "maxLength": 500, "description": "Source URL." },
+        "sensitivity": { "enum": ["normal", "personal"] }
+      }
+    },
+    "events_subscribe": {
+      "type": "object",
+      "description": "Endpoint asks the server to stream thin timeline events. One active subscription per connection: a second subscribe on the same gen replaces filters/cursor idempotently.",
+      "required": ["schema"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "amq.remote.link.events_subscribe/1" },
+        "cursor": { "type": ["integer", "null"], "minimum": 0, "description": "null (or absent) = start at head (or a bounded max_age_s window when max_age_s > 0). 0 = replay from the very beginning (seq > 0). Positive integer = resume after that seq. amq-remote always sends null or a positive cursor; it never asks for 0." },
+        "max_batch": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
+        "sources": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 16, "description": "Optional source filter." },
+        "kinds": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 32 },
+        "actors": { "type": "array", "items": { "type": "string", "maxLength": 120 }, "maxItems": 32, "description": "Case-insensitive actor allow-list." },
+        "max_age_s": { "type": "integer", "minimum": 0, "maximum": 2592000, "default": 0, "description": "Replay window in seconds, applied only when cursor is absent or 0. 0 = never flood the past." }
+      }
+    },
+    "events_subscribed_reply": {
+      "type": "object",
+      "description": "Server accepts events_subscribe/1. An ErrorReply carries not_allowed (no per-device gate open), invalid (frame invalid), busy (try later) or unsupported (older server with no event feed).",
+      "required": ["subscribed"],
+      "additionalProperties": false,
+      "properties": {
+        "subscribed": {
+          "type": "object",
+          "required": ["cursor", "head_seq", "truncated"],
+          "additionalProperties": false,
+          "properties": {
+            "cursor": { "type": "integer", "minimum": 0, "description": "Server-effective start cursor; batches carry events with seq > this." },
+            "head_seq": { "type": "integer", "minimum": 0 },
+            "truncated": { "type": "boolean", "description": "True if the requested cursor was older than retention or ahead of head; the server reset it." }
+          }
+        }
+      }
+    },
+    "events_unsubscribe": {
+      "type": "object",
+      "description": "Endpoint stops the server's event pushes on this connection.",
+      "required": ["schema"],
+      "additionalProperties": false,
+      "properties": { "schema": { "const": "amq.remote.link.events_unsubscribe/1" } }
+    },
+    "events_unsubscribed_reply": {
+      "type": "object",
+      "description": "Server answers events_unsubscribe/1: the stream is closed on this connection. A wide-purpose generic ok reply reused by other control subprotocols.",
+      "required": ["ok"],
+      "additionalProperties": false,
+      "properties": { "ok": { "const": true } }
+    },
+    "events_batch": {
+      "type": "object",
+      "description": "Server pushes one batch of thin events. At most one unacked batch in flight per connection; the next batch goes out only after events_ack_reply.",
+      "required": ["schema", "events", "next_cursor", "truncated", "has_more"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "amq.remote.link.events_batch/1" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/event_item" }, "minItems": 1, "maxItems": 50 },
+        "next_cursor": { "type": "integer", "minimum": 1, "description": "Cursor the endpoint should ack and persist after the batch is spooled." },
+        "truncated": { "type": "boolean", "description": "True only on the first batch after a cursor reset (events aged out or the cursor was ahead of head)." },
+        "has_more": { "type": "boolean", "description": "True while the server is catching up from a replay window." }
+      }
+    },
+    "events_ack_reply": {
+      "type": "object",
+      "description": "Endpoint acks one events_batch/1 after spooling. An ErrorReply (busy) means re-send after retry_after_ms.",
+      "required": ["acked"],
+      "additionalProperties": false,
+      "properties": {
+        "acked": {
+          "type": "object",
+          "required": ["cursor"],
+          "additionalProperties": false,
+          "properties": { "cursor": { "type": "integer", "minimum": 1, "description": "Must equal the batch's next_cursor." } }
+        }
+      }
+    },
+    "events_stopped": {
+      "type": "object",
+      "description": "Server tells the endpoint the feed was turned off (by the user or the link cohort). Notification: no reply is required; the endpoint stops retrying subscribe on this socket. Subsequent successful subscribe frames lift the stop flag.",
+      "required": ["schema", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "amq.remote.link.events_stopped/1" },
+        "reason": { "enum": ["disabled", "cohort_removed"] }
+      }
     }
   }
 }

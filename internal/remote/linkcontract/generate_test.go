@@ -382,6 +382,43 @@ func TestGenerateFixtures(t *testing.T) {
 		{"call_owner_edited", "server_to_endpoint", "call_reply", "A write the owner edited before approving: the final reply names the arguments that ran and who changed them.",
 			env(map[string]any{"call_id": "c_k_82", "status": "ok", "result": map[string]any{"pushed": "origin/fix/ingest"},
 				"arguments": map[string]any{"branch": "main", "remote": "origin"}, "changed_by": "example.user"}, "re", "m_c5", "gen", gen)},
+
+		// Timeline event feed (amq.remote.link.events_*). A linked server
+		// pushes thin events; no body/summary/payload ever crosses.
+		{"events_subscribe", "endpoint_to_server", "events_subscribe", "Endpoint asks the server to stream thin timeline events. cursor: null (or absent) starts at head or a bounded max_age_s window when max_age_s > 0; cursor: 0 replays from the very beginning; cursor > 0 resumes. amq-remote never sends cursor: 0 on its own.",
+			env(map[string]any{"schema": "amq.remote.link.events_subscribe/1", "cursor": nil, "max_batch": 20, "max_age_s": 0,
+				"sources": []string{"slack", "gmail"}, "kinds": []string{}, "actors": []string{}}, "id", "m_ev1", "gen", gen)},
+		{"events_subscribed_reply", "server_to_endpoint", "events_subscribed_reply", "Server accepts: stream starts at cursor = head_seq (no backlog).",
+			env(map[string]any{"subscribed": map[string]any{"cursor": 4821, "head_seq": 4821, "truncated": false}}, "re", "m_ev1", "gen", gen)},
+		{"events_batch", "server_to_endpoint", "events_batch", "One batch of events. At most one unacked at a time; the next goes out only after events_ack_reply. actor and subject are UNTRUSTED TEXT.",
+			env(map[string]any{
+				"schema":      "amq.remote.link.events_batch/1",
+				"next_cursor": 4822,
+				"truncated":   false,
+				"has_more":    false,
+				"events": []any{map[string]any{
+					"seq":         4822,
+					"event_id":    "1733660123.004200",
+					"row_id":      "a9f3c1e0-2b7d-4c80-bc2a-f001e2c3d4e5",
+					"name":        "slack.dm.received",
+					"source":      "slack",
+					"kind":        "slack.dm.received",
+					"occurred_at": "2026-12-08T12:14:00Z",
+					"received_at": "2026-12-08T12:15:10Z",
+					"actor":       "Alice Example",
+					"subject":     "Check the release plan",
+					"link":        "https://chat.example.com/archives/D0ABCDEF/p1733660123004200",
+					"sensitivity": "normal",
+				}},
+			}, "id", "m_ev2", "gen", gen)},
+		{"events_ack_reply", "endpoint_to_server", "events_ack_reply", "Endpoint acks one batch after spooling; cursor must equal next_cursor.",
+			env(map[string]any{"acked": map[string]any{"cursor": 4822}}, "re", "m_ev2", "gen", gen)},
+		{"events_unsubscribe", "endpoint_to_server", "events_unsubscribe", "Endpoint stops the server's event pushes on this connection. The server responds with events_unsubscribed_reply {ok: true}.",
+			env(map[string]any{"schema": "amq.remote.link.events_unsubscribe/1"}, "id", "m_ev3", "gen", gen)},
+		{"events_unsubscribed_reply", "server_to_endpoint", "events_unsubscribed_reply", "The server closed the event stream on this connection.",
+			env(map[string]any{"ok": true}, "re", "m_ev3", "gen", gen)},
+		{"events_stopped", "server_to_endpoint", "events_stopped", "Server tells the endpoint the feed was turned off. Notification: no reply required; the endpoint stops retrying subscribe on this socket.",
+			env(map[string]any{"schema": "amq.remote.link.events_stopped/1", "reason": "disabled"}, "id", "m_ev4", "gen", gen)},
 	}...)
 	// Write the frames beside the old ones, then swap, so an aborted rewrite
 	// never leaves an empty folder.

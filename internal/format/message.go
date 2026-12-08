@@ -66,6 +66,13 @@ const (
 	KindDecision       = "decision"
 	KindStatus         = "status"
 	KindTodo           = "todo"
+	// KindEvent is an untrusted external timeline event, forwarded by a local
+	// remote-runtime subscriber from a linked service. Default priority is low
+	// (never outranks peer work), and it is excluded from thread.OpenerKinds
+	// (so a batch never opens a reply obligation or appears in "Needs you").
+	// Seat tooling reads the untrusted-data label to separate event mail from
+	// peer requests.
+	KindEvent = "event"
 )
 
 // Header is the JSON frontmatter stored at the top of each message file.
@@ -129,7 +136,7 @@ func ValidPriorities() []string {
 
 // ValidKinds returns the list of valid kind values.
 func ValidKinds() []string {
-	return []string{KindBrainstorm, KindReviewRequest, KindReviewResponse, KindQuestion, KindAnswer, KindDecision, KindStatus, KindTodo}
+	return []string{KindBrainstorm, KindReviewRequest, KindReviewResponse, KindQuestion, KindAnswer, KindDecision, KindStatus, KindTodo, KindEvent}
 }
 
 // ValidKindsList returns a comma-joined string of valid kind values for usage messages.
@@ -145,7 +152,7 @@ func DefaultPriority(kind string) string {
 	switch kind {
 	case "":
 		return ""
-	case KindStatus:
+	case KindStatus, KindEvent:
 		return PriorityLow
 	default:
 		return PriorityNormal

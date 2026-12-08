@@ -152,3 +152,72 @@ func TestValidLinkShareApprovalsPolicy(t *testing.T) {
 		t.Fatal("an unknown approvals policy was accepted")
 	}
 }
+
+// TestLinkEventsNeedsSchemaVersion3 pins the schema 2 → 3 gate: an older
+// file with an events block is refused unless the schema version says 3.
+func TestLinkEventsNeedsSchemaVersion3(t *testing.T) {
+	base := File{
+		Layer: Layer,
+		Links: []Link{{
+			Name: "example", URL: "wss://example.test/link",
+			Shares: []LinkShare{{Binding: "pi", Consent: "local"}},
+			Events: &LinkEvents{
+				Enabled:       true,
+				Subscriptions: []EventSubscription{{To: []string{"claude"}, Sources: []string{"slack"}}},
+			},
+		}},
+	}
+	f2 := base
+	f2.SchemaVersion = RelaySchemaVersion
+	if err := Validate(f2); err == nil {
+		t.Fatalf("schema_version 2 must reject a link with events")
+	}
+	f3 := base
+	f3.SchemaVersion = LinkEventsConfigVersion
+	if err := Validate(f3); err != nil {
+		t.Fatalf("schema_version 3: %v", err)
+	}
+	// Enabled with no subscriptions refuses.
+	f4 := base
+	f4.SchemaVersion = LinkEventsConfigVersion
+	f4.Links[0].Events = &LinkEvents{Enabled: true}
+	if err := Validate(f4); err == nil {
+		t.Fatalf("enabled with no subscriptions must refuse")
+	}
+	// Invalid recipient refuses.
+	f5 := base
+	f5.SchemaVersion = LinkEventsConfigVersion
+	f5.Links[0].Events = &LinkEvents{
+		Enabled:       true,
+		Subscriptions: []EventSubscription{{To: []string{"Not A Handle!!"}}},
+	}
+	if err := Validate(f5); err == nil {
+		t.Fatalf("invalid recipient handle must refuse")
+	}
+	// Notify must be wake or passive.
+	f6 := base
+	f6.SchemaVersion = LinkEventsConfigVersion
+	f6.Links[0].Events = &LinkEvents{
+		Enabled:       true,
+		Subscriptions: []EventSubscription{{To: []string{"claude"}, Notify: "urgent"}},
+	}
+	if err := Validate(f6); err == nil {
+		t.Fatalf("notify=urgent must refuse")
+	}
+}
+
+// TestValidEventRecipient covers full AMQ address shapes.
+func TestValidEventRecipient(t *testing.T) {
+	ok := []string{"claude", "claude@web", "claude@myproject:web", "a-b_c"}
+	bad := []string{"", "UPPER", "has space", "-start", "trail@", "with.dot", "@leading"}
+	for _, h := range ok {
+		if !ValidEventRecipient(h) {
+			t.Errorf("expected %q to be valid", h)
+		}
+	}
+	for _, h := range bad {
+		if ValidEventRecipient(h) {
+			t.Errorf("expected %q to be refused", h)
+		}
+	}
+}

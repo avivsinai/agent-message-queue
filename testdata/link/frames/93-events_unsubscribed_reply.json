@@ -1,0 +1,13 @@
+{
+  "body_def": "events_unsubscribed_reply",
+  "description": "The server closed the event stream on this connection.",
+  "direction": "server_to_endpoint",
+  "frame": {
+    "body": {
+      "ok": true
+    },
+    "gen": 12,
+    "re": "m_ev3",
+    "schema": "amq.remote.link/1"
+  }
+}
