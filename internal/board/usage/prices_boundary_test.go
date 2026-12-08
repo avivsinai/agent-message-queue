@@ -50,12 +50,12 @@ func TestShippedPriceRowsPriceAddedModels(t *testing.T) {
 		})
 	}
 	price, ok := shipped.lookup("gpt-5.5-pro")
-	if !ok || price.CacheRead != 30 || price.CacheWrite != 30 || price.Over == nil || price.Over.Input != 60 || price.Over.Output != 270 {
-		t.Errorf("gpt-5.5-pro tiers = %+v, %v", price, ok)
+	if !ok || price.CacheRead != 30 || price.CacheWrite != 30 || price.OverPromptTokens != 0 || price.Over != nil {
+		t.Errorf("gpt-5.5-pro rates = %+v, %v", price, ok)
 	}
 	counts, _ := shipped.price(event{model: "gpt-5.5-pro", prompt: 300_000, Counts: Counts{In: 1_000}})
-	if counts.Cost == nil || *counts.Cost != .06 {
-		t.Errorf("gpt-5.5-pro over-tier input cost = %v; want .06", counts.Cost)
+	if counts.Cost == nil || *counts.Cost != .03 {
+		t.Errorf("gpt-5.5-pro input cost = %v; want .03 at any prompt size", counts.Cost)
 	}
 	open, ok := shipped.lookup("glm-5.3-flash")
 	if !ok || open.Kind != "public API equivalent" || open.Note == "" {
