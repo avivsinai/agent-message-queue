@@ -1,0 +1,208 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+func runLaunchClose(args []string) error {
+	fs := flag.NewFlagSet("launch close", flag.ContinueOnError)
+	session := fs.String("session", "", "Existing session under the current project")
+	root := fs.String("root", "", "Existing named session root under the current project")
+	dry := fs.Bool("dry-run", false, "Inspect without locking or closing terminals")
+	stop := fs.Bool("stop", false, "Retire or recover leftover wakes of exited seats before closing; live seats stay refused")
+	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
+	nonce := fs.String("if-generation", "", "Require this exact binding generation")
+	jsonOut := fs.Bool("json", false, "Emit amq/launch-close/v1")
+	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]",
+		"Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.",
+		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).",
+		"With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.")
+	// FlagSet also calls Usage on parse errors. Only an explicit help request
+	// prints usage to stdout; JSON errors must remain a single document.
+	handled, err := parseFlags(fs, args, func() {})
+	if handled {
+		usage()
+		return err
+	}
+	if err == nil && (flagWasVisited(fs, "root") == flagWasVisited(fs, "session") || flagWasVisited(fs, "if-generation") && strings.TrimSpace(*nonce) == "") {
+		err = UsageError("select exactly one of --session or --root and supply a nonblank value for --if-generation when used")
+	}
+	if err == nil && flagWasVisited(fs, "wait") && !*stop {
+		err = UsageError("--wait requires --stop")
+	}
+	if err == nil && *stop && (*wait < launch.MinCloseStopWait || *wait > launch.MaxCloseStopWait) {
+		err = UsageError("--wait must be between 1s and 120s")
+	}
+	if *root != "" {
+		*session = filepath.Base(filepath.Clean(*root))
+	}
+	if err == nil {
+		if nameErr := validateSessionName(*session); nameErr != nil {
+			err = UsageError("invalid session: %v", nameErr)
+		}
+	}
+	result := launch.NewLayoutCloseResult(*session, *dry)
+	if err == nil {
+		var pinned *fsq.DeliveryRoot
+		pinned, err = openLaunchCloseSession(*session, *root)
+		if err == nil {
+			defer func() { _ = pinned.Close() }()
+			caller := ""
+			if os.Getenv(envSession) == *session {
+				caller = os.Getenv(envMe)
+			}
+			result = launch.CloseLayout(launch.LayoutCloseRequest{
+				Root: pinned, Session: *session, Generation: *nonce, DryRun: *dry,
+				Stop: *stop, Wait: *wait,
+				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
+			})
+		}
+	}
+	if err != nil {
+		code := GetExitCode(err)
+		result.ExitCode, result.Outcome = code, "error"
+		result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitError: "local_error"}[code]
+		why := err.Error()
+		result.Remedy = &why
+	}
+	if *jsonOut || err != nil && !flagWasVisited(fs, "json") && (slices.Contains(args, "--json") || slices.Contains(args, "--json=true")) {
+		if err := writeJSON(os.Stdout, result); err != nil {
+			return err
+		}
+	} else if result.ExitCode == ExitSuccess {
+		return writeStdoutLine(result.Outcome)
+	}
+	if result.ExitCode != ExitSuccess {
+		why := result.Reason
+		if result.Remedy != nil {
+			why += ": " + *result.Remedy
+		}
+		return WithExitCode(result.ExitCode, errors.New(why))
+	}
+	return nil
+}
+
+func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, error) {
+	base := detectAgentMailDir()
+	rc, err := findAndLoadAmqrc()
+	switch {
+	case err == nil && rc.Config.Root != "":
+		base = rc.Config.Root
+		if !filepath.IsAbs(base) {
+			base = filepath.Join(rc.Dir, base)
+		}
+	case err != nil && !errors.Is(err, errAmqrcNotFound):
+		return nil, err
+	}
+	if base == "" {
+		return nil, NotFoundError("the current project has no queue root")
+	}
+	base = absPath(resolveRoot(base))
+	target := filepath.Join(base, session)
+	if explicitRoot != "" {
+		actual := absPath(resolveRoot(explicitRoot))
+		if actual == base {
+			return nil, UsageError("--root must select a named session")
+		}
+		if actual != target {
+			return nil, ContextMismatchError("session root %s is outside project base %s", actual, base)
+		}
+	}
+	pin, err := loadSessionPin()
+	if err != nil {
+		return nil, err
+	}
+	mismatch, err := sessionPinMismatchWithPin(target, pin)
+	if err != nil {
+		return nil, err
+	}
+	if mismatch != nil {
+		return nil, ContextMismatchError("refusing launch close: %s", mismatch.Error())
+	}
+	if pin.Present && (pin.Session != session || pin.BaseRoot != base) {
+		return nil, ContextMismatchError("selected session differs from the managed pin")
+	}
+	if ambient := strings.TrimSpace(os.Getenv(envRoot)); ambient != "" {
+		source := absPath(resolveRoot(ambient))
+		if source != base && source != target || pin.Present && source != pin.ExpectedRoot {
+			return nil, ContextMismatchError("AM_ROOT differs from the selected project or session")
+		}
+	}
+	if _, err := resolveSessionRoot(base, session); err != nil {
+		return nil, err
+	}
+	baseID, err := fsq.SnapshotDeliveryRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	if pin.IdentityPin && verifyTreeIdentityInfo(baseID.FileInfo(), pin.BaseRootID) != TreeRelationSame {
+		return nil, ContextMismatchError("project base identity changed")
+	}
+	parent, err := fsq.OpenDeliveryRoot(base, baseID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	child, err := parent.OpenDirectChild(session)
+	if err != nil {
+		return nil, err
+	}
+	if pin.IdentityPin && verifyTreeIdentityInfo(child.FileInfo(), pin.RootID) != TreeRelationSame {
+		_ = child.Close()
+		return nil, ContextMismatchError("session root identity changed")
+	}
+	state, err := child.ClassifyLayout()
+	if err != nil || state != fsq.LayoutInitialized {
+		_ = child.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, NotFoundError("%s is not an initialized session", session)
+	}
+	return child, nil
+}
+
+func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarget) (string, string, error) {
+	handles := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		handles[t.Handle] = true
+		wake := inspectWakeLock(root.Base(), t.Handle)
+		if !wake.Exists && wake.Status == wakeLockMissing || wakeLockStaleFromProcessExamination(wake) {
+			continue
+		}
+		return t.Handle, "wake_active_or_unverified", fmt.Errorf("inspect amq wake check --me %s: wake is %s", t.Handle, wake.Status)
+	}
+	// A managed exec can outlive its terminal. Match records by the pinned
+	// queue identity so another session with the same handle cannot interfere.
+	entries, err := execidentity.List()
+	if err != nil {
+		return "", "runtime_unverified", err
+	}
+	rootID := deliveryRootIdentityToken(root)
+	if rootID == "" {
+		return "", "runtime_unverified", errors.New("session identity is unavailable")
+	}
+	for _, entry := range entries {
+		record := entry.Record
+		if !handles[record.Me] || !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+			continue
+		}
+		if launch.RunsUnderProcess(record.Holder) {
+			return record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
+		}
+		if state, why := launch.InspectHolder(record.Holder); state != launch.LeaseStale {
+			return record.Me, "seat_live_or_unverified", fmt.Errorf("exit the harness for %s: %s", record.Me, why)
+		}
+	}
+	return "", "", nil
+}

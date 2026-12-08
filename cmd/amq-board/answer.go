@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,25 +78,16 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return refuse("update first: the published view is stale")
 	}
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
-	// Resolve against the message, not the page: a stale page cannot
-	// answer a message whose decision block is not valid. The item key
-	// names the message directly, so the check runs before the question
-	// is resolved and names the real reason.
-	if why := board.CheckDecisionUsable(state.Messages[q.Item]); why != "" {
-		return refuse("its decision block is not valid: " + why)
-	}
-	plan, body, err := q.Select(model.Inbox)
+	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
 		return refuse(err.Error())
 	}
-	o := plan.Obligation
 	// An empty session names the authenticated base, even in a serving shell
 	// pinned to a child. Select only the root derived from that base.
-	root := filepath.Join(store.BaseRoot, o.OwnerSession)
-	if root != plan.Root {
+	if delivery.root != filepath.Join(store.BaseRoot, delivery.session) {
 		return refuse("owner mailbox route changed")
 	}
-	selection := boardSelection{session: o.OwnerSession, me: thread.HumanHandle}
+	selection := boardSelection{session: delivery.session, me: thread.HumanHandle}
 	if selection.session == "" {
 		selection.root = store.BaseRoot
 	}
@@ -103,21 +96,20 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return refuse("owner mailbox identity changed")
 	}
 	route, err := readBoardContext(ctx, pinned)
-	if err != nil || route.Root != root || route.Session != o.OwnerSession || route.Me != thread.HumanHandle {
+	if err != nil || route.Root != delivery.root || route.Session != delivery.session || route.Me != thread.HumanHandle {
 		return refuse("owner mailbox route changed")
 	}
-	if q.Action != "overrule" {
-		if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, plan); err != nil {
+	switch q.Action {
+	case "answer":
+		if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, delivery.question); err != nil {
 			return refuse(err.Error())
 		}
-	} else if err := source.CheckDecisionNotAnswered(ctx, env, plan, state.Messages[q.Item]); err != nil {
-		return refuse(err.Error())
+	case "overrule":
+		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, state.Messages[q.Item]); err != nil {
+			return refuse(err.Error())
+		}
 	}
 	runner := pinned.Run.(execRunner)
-	argv := plan.AnswerArgv()
-	if q.Action == "overrule" {
-		argv = plan.OverruleArgv()
-	}
 	if err := runner.amqValidate(ctx); err != nil {
 		return refuse("owner mailbox identity changed")
 	}
@@ -131,16 +123,55 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	// under the same lock even if the browser disconnects.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
-	raw, err := runner.WithInput(strings.NewReader(body)).Run(sendCtx, env.Dir, argv)
+	raw, err := runner.WithInput(strings.NewReader(delivery.body)).Run(sendCtx, env.Dir, delivery.argv)
 	var report struct {
 		ID, Thread string
 		To         []string
 		InReplyTo  string `json:"in_reply_to"`
 		Outbox     struct{ Written bool }
 	}
-	if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != o.OpenerID || report.Thread != o.Thread || !slices.Equal(report.To, []string{o.Destination.Handle}) {
-		read, _ := board.ShowThread(root, o.Thread)
+	if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != delivery.opener || report.Thread != delivery.thread || !slices.Equal(report.To, []string{delivery.recipient}) {
+		read, _ := board.ShowThread(delivery.root, delivery.thread)
 		return board.AnswerResult{CheckThread: read.Command}
 	}
-	return board.AnswerResult{ID: report.ID, Recipient: o.Destination.Handle}
+	return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
+}
+
+// The browser selects an action and, for withdrawal, a published item. The
+// board derives the sender, recipient, route, labels and refs from that selection.
+type ownerMessage struct {
+	root, session, thread, recipient, opener, body string
+	argv                                           []string
+	question                                       board.QuestionPlan
+}
+
+func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
+	if q.Action == "add-order" || q.Action == "withdraw-order" {
+		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
+		label := board.StandingOrderLabel
+		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", thread.HumanHandle, "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", m.thread}
+		if q.Action == "withdraw-order" {
+			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool { return order.Key == q.Item })
+			if i < 0 {
+				return ownerMessage{}, errors.New("standing order is no longer active")
+			}
+			m.argv = append(m.argv, "--refs", model.Orders[i].ID)
+			label, m.body = board.WithdrawOrderLabel, "Standing order withdrawn."
+		}
+		m.argv = append(m.argv, "--labels", label, "--json")
+		return m, nil
+	}
+	if why := board.CheckDecisionUsable(state.Messages[q.Item]); why != "" {
+		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)
+	}
+	plan, body, err := q.Select(model.Inbox)
+	if err != nil {
+		return ownerMessage{}, err
+	}
+	o := plan.Obligation
+	m := ownerMessage{question: plan, root: plan.Root, session: o.OwnerSession, thread: o.Thread, recipient: o.Destination.Handle, opener: o.OpenerID, body: body, argv: plan.AnswerArgv()}
+	if q.Action == "overrule" {
+		m.argv = plan.OverruleArgv()
+	}
+	return m, nil
 }

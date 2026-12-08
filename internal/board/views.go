@@ -70,6 +70,13 @@ var boardViews = viewRegistry{
 		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
 	},
 	{
+		ID: "orders", Title: "Standing orders", nav: secondaryNav,
+		page:    func(_ *pageData, m Model) any { return m.Orders },
+		text:    writeOrders,
+		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
+		prepare: func(s Snapshot, m *Model, _ bool) error { return s.fillOrders(m) },
+	},
+	{
 		ID: "history", Title: "History", nav: secondaryNav, page: historyPage, text: writeHistory,
 		fields: func(m Model) map[string]any { return map[string]any{"historical": m.Historical} },
 	},

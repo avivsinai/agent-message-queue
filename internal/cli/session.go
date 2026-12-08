@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func runSession(args []string) error {
@@ -116,6 +117,7 @@ func runSessionCreate(args []string) error {
 }
 
 type sessionListEntry struct {
+	Reboot        *launch.RebootState   `json:"reboot,omitempty"`
 	Name          string                `json:"name"`
 	Path          string                `json:"path"`
 	Kind          string                `json:"kind"`
@@ -160,6 +162,7 @@ func runSessionList(args []string) error {
 	usage := usageWithFlags(fs, "amq session list [options]",
 		"List named sessions under the base root.",
 		"Canonical sessions are listed normally. Safe legacy roots are marked legacy_name with an exact --root hint.",
+		"--json includes reboot.status and reboot.reason for each canonical session.",
 		"--json adds conversations[] per session: {handle, provider, id, state, source}, the harness sessions that exact AMQ records tie to an agent. source is launch (managed launch record), codex-thread (the Codex thread coop exec created), exec-pid (the Claude Code process coop exec became, joined with Claude's sessions/<pid>.json), or remote (an amq-remote binding of that process). state is ready, revoked (a later coop exec replaced it; listed for 7 days), or uncertain. Nothing is inferred from a cwd.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -178,11 +181,17 @@ func runSessionList(args []string) error {
 
 	result := sessionListResult{Sessions: []sessionListEntry{}}
 	sources := loadConversationSources(time.Now())
+	host, _ := launchHostname()
+	backends := launchBackends()
 	for _, entry := range entries {
 		item, skipped, skip := classifySessionChild(base, entry.Name())
 		if skip {
 			result.Skipped = append(result.Skipped, skipped)
 			continue
+		}
+		if common.JSON && item.Kind == sessionKindCanonical {
+			state := sessionRebootStatus(item.Path, host, backends)
+			item.Reboot = &state
 		}
 		item.AgentDetails = sessionAgentDetails(inventoryDeliveryRoot(item.Path, base))
 		item.Conversations = sources.forSession(item.Path, item.Agents)

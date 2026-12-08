@@ -164,8 +164,6 @@ func bridgeWithPolling(ctx context.Context, cfg BridgeConfig, lastStates map[str
 }
 
 func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher, refreshInterval time.Duration) (bool, error) {
-	tasksDir := TeamTasksDir(cfg.TeamName)
-
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: fsnotify unavailable (%v), falling back to polling\n", err)
@@ -173,10 +171,36 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 	}
 	defer func() { _ = watcher.Close() }()
 
-	if err := watcher.Add(tasksDir); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "bridge: cannot watch %s (%v), falling back to polling\n", tasksDir, err)
+	if err := watcher.Add(TeamTasksDir(cfg.TeamName)); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "bridge: cannot watch %s (%v), falling back to polling\n", TeamTasksDir(cfg.TeamName), err)
 		return bridgeWithPolling(ctx, cfg, lastStates, lastDepsSatisfied, refresh)
 	}
+	return bridgeWithTaskWatcher(ctx, cfg, lastStates, lastDepsSatisfied, refresh, &wallRefreshTicker{time.NewTicker(refreshInterval)}, taskWatcher{watcher})
+}
+
+type refreshTicker interface {
+	Stop()
+	C() <-chan time.Time
+}
+
+type watcherChannels interface {
+	Events() <-chan fsnotify.Event
+	Errors() <-chan error
+	Close() error
+}
+
+type taskWatcher struct{ watcher *fsnotify.Watcher }
+
+func (w taskWatcher) Events() <-chan fsnotify.Event { return w.watcher.Events }
+func (w taskWatcher) Errors() <-chan error          { return w.watcher.Errors }
+func (w taskWatcher) Close() error                  { return w.watcher.Close() }
+
+type wallRefreshTicker struct{ *time.Ticker }
+
+func (t *wallRefreshTicker) C() <-chan time.Time { return t.Ticker.C }
+
+func bridgeWithTaskWatcher(ctx context.Context, cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher, refreshTicker refreshTicker, watcher watcherChannels) (bool, error) {
+	defer refreshTicker.Stop()
 
 	// Catch-up poll: events between initialScan and watcher.Add would be missed.
 	processPollEvents(cfg, lastStates, lastDepsSatisfied)
@@ -186,9 +210,6 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 	// involve multiple steps (write tmp + rename).
 	const debounceInterval = 50 * time.Millisecond
 	trigger := make(chan struct{}, 1)
-
-	refreshTicker := time.NewTicker(refreshInterval)
-	defer refreshTicker.Stop()
 
 	var mu sync.Mutex
 	var debounceTimer *time.Timer
@@ -217,7 +238,7 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 			mu.Unlock()
 			return false, ctx.Err()
 
-		case event, ok := <-watcher.Events:
+		case event, ok := <-watcher.Events():
 			if !ok {
 				return false, fmt.Errorf("bridge: watcher closed")
 			}
@@ -226,7 +247,7 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 			}
 			continue
 
-		case err, ok := <-watcher.Errors:
+		case err, ok := <-watcher.Errors():
 			if !ok {
 				return false, fmt.Errorf("bridge: watcher closed")
 			}
@@ -238,33 +259,71 @@ func bridgeWithFsnotify(ctx context.Context, cfg BridgeConfig, lastStates map[st
 			debounceTimer = nil
 			mu.Unlock()
 			processPollEvents(cfg, lastStates, lastDepsSatisfied)
-		case <-refreshTicker.C:
+		case <-refreshTicker.C():
+			// An unbuffered sender has already committed a filesystem event
+			// even while len(Events) is zero. Receive it before considering
+			// a replacement; its debounce must expire and poll first.
+			select {
+			case event, ok := <-watcher.Events():
+				if !ok {
+					return false, fmt.Errorf("bridge: watcher closed")
+				}
+				if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) != 0 {
+					resetDebounce()
+				}
+			default:
+				processPollEvents(cfg, lastStates, lastDepsSatisfied)
+			}
 		}
-		// A completed poll, not a filesystem event, is the safe hand-off
-		// boundary. An idle check cannot pre-empt pending or buffered debounce.
+		// A completed poll is the safe hand-off boundary. An idle check
+		// cannot pre-empt a pending or buffered debounce.
 		mu.Lock()
-		pending := debounceTimer != nil || len(trigger) != 0 || len(watcher.Events) != 0
+		pending := debounceTimer != nil || len(trigger) != 0
 		mu.Unlock()
 		if pending {
 			continue
 		}
-		if err := refresh.settle(); err != nil {
-			fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
-			continue
-		}
-		replace, err := refresh.armReady()
+		replace, err := refreshTaskHandoff(cfg, lastStates, lastDepsSatisfied, refresh, watcher, func() {
+			mu.Lock()
+			if debounceTimer != nil {
+				debounceTimer.Stop()
+				debounceTimer = nil
+			}
+			mu.Unlock()
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "amq swarm bridge: %v\n", err)
 			continue
 		}
-		if replace == nil {
-			continue
+		if replace {
+			return true, nil
 		}
-		refreshTicker.Stop()
+	}
+}
+
+// refreshTaskHandoff keeps the task snapshot and its delivery stable while
+// refreshing claims the current process. Writes between a reminder and an
+// event do not expose a watcher indication or a snapshot delta on their own.
+func refreshTaskHandoff(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher, watcher watcherChannels, stopDebounce func()) (bool, error) {
+	if err := refresh.settle(); err != nil {
+		return false, fmt.Errorf("settle self-refresh: %w", err)
+	}
+	replace, err := refresh.armReady()
+	if err != nil || replace == nil {
+		return false, err
+	}
+	stopDebounce()
+	err = withTasksLock(cfg.TeamName, func() error {
+		processPollEvents(cfg, lastStates, lastDepsSatisfied)
+
 		_ = watcher.Close()
 		replace()
-		return true, nil
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
+	return true, nil
 }
 
 func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) {
