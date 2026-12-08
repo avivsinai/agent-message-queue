@@ -323,7 +323,8 @@ func serveRecordPath() string {
 //
 // ProcessStart and WriteToken are present ONLY in serve.<pid>.json — they
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
-// them from serve.json. StoreDigest scopes a URL to its board store.
+// them from serve.json. StoreDigest scopes a status URL to one board store;
+// older records without it remain readable but never supply a status URL.
 type serveRecord struct {
 	URL          string    `json:"url"`
 	Token        string    `json:"token"`
@@ -356,7 +357,7 @@ func withServeLock(fn func(dir string) error) error {
 func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
 // publicServeRecord is the discovery-only view of a serveRecord: it
-// carries URL, Token (the URL secret), PID and StartedAt, but never the
+// carries URL, Token (the URL secret), PID, StartedAt and StoreDigest, but never the
 // sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
 // writers of serve.json — writeServeFile on initial publication and
 // removeServeFile when the pointer has to move to a younger live serve
@@ -406,6 +407,30 @@ func readServeRecord(path string) (serveRecord, bool) {
 	data, err := os.ReadFile(path)
 	var r serveRecord
 	return r, err == nil && json.Unmarshal(data, &r) == nil
+}
+
+// serveRecordForStore finds the newest live record for one store. Older
+// records without a store digest never qualify; status neither deletes them
+// nor guesses from the global discovery pointer, which may name another store.
+func serveRecordForStore(digest string) (serveRecord, string, bool) {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return serveRecord{}, "", false
+	}
+	dir := filepath.Join(home, "board")
+	matches, _ := filepath.Glob(filepath.Join(dir, "serve.*.json"))
+	var newest serveRecord
+	found := false
+	for _, path := range matches {
+		r, ok := readServeRecord(path)
+		if !ok || r.StoreDigest != digest || !pidAlive(r.PID) || path != filepath.Join(dir, ownServeFile(r.PID)) {
+			continue
+		}
+		if !found || r.StartedAt.After(newest.StartedAt) {
+			newest, found = r, true
+		}
+	}
+	return newest, filepath.Join(dir, serveFile), found
 }
 
 // removeServeFile removes this serve's own record. serve.json is removed only

@@ -436,7 +436,7 @@ type serviceState struct {
 
 type serveServiceState struct {
 	State, Reason, Fix, Dir, Path, Exe, Version string
-	Session, LogPath, Record, StoreDigest       string
+	Session, LogPath, Record, StoreDigest, URL  string
 	Running                                     bool
 }
 
@@ -513,7 +513,11 @@ func printBoardServeStatus(st serveServiceState) {
 	if st.Fix != "" {
 		fmt.Printf("Run %s.\n", st.Fix)
 	}
-	fmt.Printf("Board discovery record: %s\n", st.Record)
+	if st.URL != "" {
+		fmt.Printf("Board URL: %s\n", st.URL)
+	} else {
+		fmt.Printf("Board discovery record: %s\n", st.Record)
+	}
 }
 
 // servicePublisherNotice reads the store that the unit's marker names and
@@ -771,6 +775,13 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		}
 	}
 	st.StoreDigest = strings.TrimPrefix(u.Marker, boardServeUnitMarker)
+	record, recordPath, ok := serveRecordForStore(st.StoreDigest)
+	if recordPath != "" {
+		st.Record = recordPath
+	}
+	if ok && st.Running && strings.HasPrefix(record.URL, "http://127.0.0.1:") && isHex32(record.Token) && !loginservice.HasControl(record.URL) {
+		st.URL = record.URL + "/" + record.Token + "/"
+	}
 	if installation.otherStore {
 		st.State, st.Reason, st.Fix = "stale", "installed for another board store", "amq-board service install --serve=true"
 		return st, nil

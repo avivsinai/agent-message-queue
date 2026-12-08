@@ -361,6 +361,132 @@ func TestServiceStatusDoesNotCreateAMQHome(t *testing.T) {
 	}
 }
 
+func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	project := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(project)
+	t.Setenv("HOME", project)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(project, "tmp"))
+	run, _ := watchFixture(t)
+	route := boardContext{Root: run.store.BaseRoot, RootID: run.store.BaseRootID, BaseRoot: run.store.BaseRoot, BaseRootID: run.store.BaseRootID, Session: "sample", Project: project, Me: "owner"}
+	rawRoute, err := json.Marshal(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(project, "amq-board")
+	for path, body := range map[string]string{
+		exe:                           "",
+		filepath.Join(project, "amq"): "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", project)
+	previousExe, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() {
+		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
+	})
+	serviceExecutable = func() (string, error) { return exe, nil }
+	loginservice.Run = func(string, ...string) error { return nil }
+	loginservice.RunOutput = func(string, ...string) (string, error) { return "\tstate = running\n\tpid = 73\n", nil }
+	u := boardServeUnit(storeDigest(run.store.Dir))
+	configureServe(&u, project, exe, "sample", filepath.Join(run.store.Dir, "serve.log"))
+	content, err := u.Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := u.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := storeDigest(run.store.Dir)
+	record := serveRecord{URL: "http://127.0.0.1:4242", Token: strings.Repeat("a", 32), PID: os.Getpid(), StoreDigest: digest}
+	write := func() {
+		t.Helper()
+		if err := writeServeFile(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspect := func() serveServiceState {
+		t.Helper()
+		st, err := inspectBoardServe(versionRunner{exe: exe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if err := os.RemoveAll(filepath.Join(project, ".amq")); err != nil {
+		t.Fatal(err)
+	}
+	if st := inspect(); st.URL != "" {
+		t.Fatalf("URL without a discovery record = %q", st.URL)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".amq")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("serve status created AMQ home: %v", err)
+	}
+	write()
+	st := inspect()
+	wantURL := record.URL + "/" + record.Token + "/"
+	if st.State != "current" || !st.Running || st.URL != wantURL {
+		t.Fatalf("serve status = %+v, want current URL %q", st, wantURL)
+	}
+	if err := os.WriteFile(path, append(content, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st = inspect(); st.State != "stale" || st.URL != wantURL {
+		t.Fatalf("stale serve status = %+v", st)
+	}
+
+	record.StoreDigest = strings.Repeat("b", 64)
+	write()
+	if st = inspect(); st.URL != "" {
+		t.Fatalf("wrong-store URL = %q", st.URL)
+	}
+	record.StoreDigest, record.PID = digest, 99999999
+	write()
+	if st = inspect(); st.URL != "" {
+		t.Fatalf("dead-process URL = %q", st.URL)
+	}
+
+	record.PID = os.Getpid()
+	write()
+	status := func(asJSON bool) string {
+		t.Helper()
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout := os.Stdout
+		os.Stdout = write
+		code := runServiceStatus(asJSON)
+		os.Stdout = stdout
+		_ = write.Close()
+		output, err := io.ReadAll(read)
+		_ = read.Close()
+		if err != nil || code != 0 {
+			t.Fatalf("status code=%d, error=%v", code, err)
+		}
+		return string(output)
+	}
+	if text := status(false); !strings.Contains(text, wantURL) {
+		t.Fatalf("text status lacks URL: %s", text)
+	}
+	jsonText := status(true)
+	if strings.Contains(jsonText, record.Token) || !strings.Contains(jsonText, `"store_digest":"`+digest+`"`) {
+		t.Fatalf("JSON status exposes a token or lacks its store digest: %s", jsonText)
+	}
+}
+
 // Service preflight uses its own PATH and preserves session resolution errors.
 func TestInstallResolvesSessionWithServiceExecutable(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
