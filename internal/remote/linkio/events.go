@@ -28,11 +28,10 @@ import (
 
 // Event-feed body schemas (amq.remote.link/1).
 const (
-	SchemaEventsSubscribe         = "amq.remote.link.events_subscribe/1"
-	SchemaEventsUnsubscribe       = "amq.remote.link.events_unsubscribe/1"
-	SchemaEventsUnsubscribedReply = "amq.remote.link.events_ok/1"
-	SchemaEventsBatch             = "amq.remote.link.events_batch/1"
-	SchemaEventsStopped           = "amq.remote.link.events_stopped/1"
+	SchemaEventsSubscribe   = "amq.remote.link.events_subscribe/1"
+	SchemaEventsUnsubscribe = "amq.remote.link.events_unsubscribe/1"
+	SchemaEventsBatch       = "amq.remote.link.events_batch/1"
+	SchemaEventsStopped     = "amq.remote.link.events_stopped/1"
 )
 
 // EventItem is one thin timeline event. A compatible server never sends a
@@ -59,7 +58,7 @@ type EventsSubscribeBody struct {
 	// Cursor, when not omitted, is an integer >= 0. 0 means "start at head";
 	// > 0 means resume after that upstream sequence. Omitted with
 	// max_age_s > 0 opens a bounded replay window.
-	Cursor    *int64   `json:"cursor,omitempty"`
+	Cursor    *int64   `json:"cursor"`
 	MaxBatch  int      `json:"max_batch,omitempty"`
 	Sources   []string `json:"sources,omitempty"`
 	Kinds     []string `json:"kinds,omitempty"`
@@ -440,9 +439,8 @@ func eventsAsyncRefuseRouter(sess *session, inReplyTo string, e ErrorBody) {
 
 // eventsWork is one queued events_batch to process.
 type eventsWork struct {
-	sess     *session
-	frame    Frame
-	resultCh chan struct{}
+	sess  *session
+	frame Frame
 }
 
 // startEventsWorker launches one worker goroutine per connection that
@@ -452,34 +450,39 @@ type eventsWork struct {
 //
 // Returns (enqueue, cancel). cancel terminates the worker at connection end.
 func startEventsWorker(ctx context.Context, sink *EventsSink, logf func(string, ...any)) (enqueue func(*session, Frame), done func()) {
-	ch := make(chan eventsWork)
+	// Buffered channel of size 1: the single in-flight batch the server
+	// ever owes us. Saturation drops with busy (server retries with the
+	// same cursor), and a fresh enqueue after cancellation is a no-op
+	// rather than a panic.
+	ch := make(chan eventsWork, 1)
+	wctx, cancel := context.WithCancel(ctx)
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-wctx.Done():
 				return
-			case w := <-ch:
-				ack, err := sink.OnBatch(ctx, w.frame.Body)
+			case w, ok := <-ch:
+				if !ok {
+					return
+				}
+				ack, err := sink.OnBatch(wctx, w.frame.Body)
 				if err != nil {
 					logf("events: batch: %v", err)
 					eventsAsyncRefuseRouter(w.sess, w.frame.ID, ErrorBody{Code: "busy", Message: err.Error(), RetryAfterMS: 2000})
 				} else {
 					_ = eventsAsyncAckRouter(w.sess, w.frame.ID, ack)
 				}
-				close(w.resultCh)
 			}
 		}
 	}()
 	var once sync.Once
-	done = func() { once.Do(func() { close(ch) }) }
+	done = func() { once.Do(cancel) }
 	enqueue = func(sess *session, f Frame) {
-		// Best-effort drop when the channel is already backed up: the server
-		// only ever has one unacked in flight, so saturation here can only
-		// happen across reconnect races. Rejecting triggers a retry from
-		// the server on the next subscribe.
-		item := eventsWork{sess: sess, frame: f, resultCh: make(chan struct{})}
+		item := eventsWork{sess: sess, frame: f}
 		select {
 		case ch <- item:
+		case <-wctx.Done():
+			// No worker anymore; drop silently.
 		default:
 			eventsAsyncRefuseRouter(sess, f.ID, ErrorBody{Code: "busy", Message: "event worker busy", RetryAfterMS: 500})
 		}

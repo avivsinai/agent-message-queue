@@ -495,7 +495,7 @@
       "additionalProperties": false,
       "properties": {
         "schema": { "const": "amq.remote.link.events_subscribe/1" },
-        "cursor": { "type": "integer", "minimum": 0, "description": "When present, the durable sequence number to resume after. Omit or 0 = start at head (when max_age_s is 0) or the bounded max_age_s window (when max_age_s > 0)." },
+        "cursor": { "type": ["integer", "null"], "minimum": 0, "description": "null (or absent) = start at head (or a bounded max_age_s window when max_age_s > 0). 0 = replay from the very beginning (seq > 0). Positive integer = resume after that seq. amq-remote always sends null or a positive cursor; it never asks for 0." },
         "max_batch": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
         "sources": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 16, "description": "Optional source filter." },
         "kinds": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 32 },

@@ -30,6 +30,9 @@ import (
 // EventLabel is the dedicated mark every event mail carries. Seats
 // dispatch on it; boards hide event mail from "Needs you" via OpenerKinds,
 // which excludes KindEvent.
+// backtickThreeEscape is the JSON-escape form of three backticks (\u0060 each).
+const backtickThreeEscape = `\u0060\u0060\u0060`
+
 const EventLabel = "untrusted-data"
 
 // EventMailPreamble is the fixed injection-warning string the mail body
@@ -46,7 +49,7 @@ const eventNotifyDefault = "wake"
 
 // eventThreadPrefix is the thread namespace every event mail lives under;
 // one thread per (subscription, link).
-const eventThreadPrefix = "link-events/"
+const eventThreadPrefix = "events/"
 
 // EventsMailSink builds delivery closures for the carrier. Its Root is the
 // endpoint's machine root; PlanDelivery resolves a (project[, session])
@@ -54,7 +57,7 @@ const eventThreadPrefix = "link-events/"
 type EventsMailSink struct {
 	// Root is the machine root linkSet runs against.
 	Root string
-	// From is the sender handle on every emitted mail. "link-events".
+	// From is the sender handle on every emitted mail. "events".
 	From string
 	// Now is a clock override for tests.
 	Now func() time.Time
@@ -295,7 +298,11 @@ func buildEventMail(linkName string, events []linkio.EventItem, truncated bool) 
 		buf.WriteString("Note: an upstream gap was reported (truncated=true); some events between the prior cursor and this batch may be missing.\n\n")
 	}
 	buf.WriteString("```json\n")
-	buf.Write(data)
+	// Markdown's json fence cannot carry a literal backtick-3 sequence in
+	// it; an untrusted actor/subject/name containing ``` would close the
+	// fence early and inject prose. Escape each ``` to its \u0060 JSON
+	// string escape (semantically a backtick, never a fence in raw bytes).
+	buf.Write(bytes.ReplaceAll(data, []byte("```"), []byte(backtickThreeEscape)))
 	buf.WriteString("\n```\n")
 	return subject, buf.String()
 }

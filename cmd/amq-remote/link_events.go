@@ -45,7 +45,7 @@ func (ls *linkSet) buildEventsSink(name string, l manifest.Link) *linkio.EventsS
 	}
 	mailSink := &EventsMailSink{
 		Root: ls.root,
-		From: "link-events",
+		From: "events",
 	}
 	sink, err := linkio.NewEventsSink(ls.stateDir, linkio.EventsSinkConfig{
 		LinkName: name,
@@ -112,14 +112,13 @@ func linkEvents(args []string, stdout, stderr io.Writer, probe *jsonProbe) (any,
 // linkEventsOptions holds the per-subscription filter values CLI flags bind
 // into, plus the link selector.
 type linkEventsOptions struct {
-	c        *common
-	link     string
-	to       multiStringFlag
-	sources  multiStringFlag
-	kinds    multiStringFlag
-	actors   multiStringFlag
-	notify   string
-	seatList bool
+	c       *common
+	link    string
+	to      multiStringFlag
+	sources multiStringFlag
+	kinds   multiStringFlag
+	actors  multiStringFlag
+	notify  string
 }
 
 // commonLinkEventsFlags registers the flags every events subcommand shares.
@@ -179,7 +178,9 @@ func linkEventsAdd(args []string, stdout, stderr io.Writer, probe *jsonProbe) (a
 	// Write an operator-readable note unless --json was requested; the
 	// dispatch's finish() emits the JSON when needed.
 	if !probe.wantJSON(args) && stdout != nil {
-		_, _ = fmt.Fprintf(stdout, "events: added recipients %v on link %s (schema_version=%d)\n", o.to, o.link, manifest.LinkEventsConfigVersion)
+		if !o.c.json {
+			_, _ = fmt.Fprintf(stdout, "events: added recipients %v on link %s (schema_version=%d)\n", o.to, o.link, manifest.LinkEventsConfigVersion)
+		}
 	}
 	return result, protocol.ExitSuccess, nil
 }
@@ -189,7 +190,6 @@ func linkEventsList(args []string, stdout io.Writer, probe *jsonProbe) (any, int
 	fs.SetOutput(io.Discard)
 	var o linkEventsOptions
 	commonLinkEventsFlags(fs, &o, probe)
-	fs.BoolVar(&o.seatList, "json", false, "JSON output")
 	if err := fs.Parse(args); err != nil {
 		return nil, protocol.ExitUsage, err
 	}
@@ -208,32 +208,30 @@ func linkEventsList(args []string, stdout io.Writer, probe *jsonProbe) (any, int
 	if !ok {
 		return nil, protocol.ExitError, protocol.Refuse(protocol.CodeInvalid, "unknown link %q", o.link)
 	}
-	if o.seatList {
-		return map[string]any{"link": o.link, "events": l.Events}, protocol.ExitSuccess, nil
-	}
-	if probe.wantJSON(args) {
-		return l.Events, protocol.ExitSuccess, nil
-	}
 	if l.Events == nil || !l.Events.Enabled {
-		_, _ = fmt.Fprintln(stdout, "events: disabled")
+		if !o.c.json {
+			_, _ = fmt.Fprintln(stdout, "events: disabled")
+		}
 		return map[string]any{"link": o.link, "enabled": false}, protocol.ExitSuccess, nil
 	}
-	_, _ = fmt.Fprintln(stdout, "events: enabled")
-	for i, s := range l.Events.Subscriptions {
-		line := fmt.Sprintf("[%d] to=%s", i, strings.Join(s.To, ","))
-		if len(s.Sources) > 0 {
-			line += " sources=" + strings.Join(s.Sources, ",")
+	if !o.c.json {
+		_, _ = fmt.Fprintln(stdout, "events: enabled")
+		for i, s := range l.Events.Subscriptions {
+			line := fmt.Sprintf("[%d] to=%s", i, strings.Join(s.To, ","))
+			if len(s.Sources) > 0 {
+				line += " sources=" + strings.Join(s.Sources, ",")
+			}
+			if len(s.Kinds) > 0 {
+				line += " kinds=" + strings.Join(s.Kinds, ",")
+			}
+			if len(s.Actors) > 0 {
+				line += " actors=" + strings.Join(s.Actors, ",")
+			}
+			if s.Notify != "" {
+				line += " notify=" + s.Notify
+			}
+			_, _ = fmt.Fprintln(stdout, line)
 		}
-		if len(s.Kinds) > 0 {
-			line += " kinds=" + strings.Join(s.Kinds, ",")
-		}
-		if len(s.Actors) > 0 {
-			line += " actors=" + strings.Join(s.Actors, ",")
-		}
-		if s.Notify != "" {
-			line += " notify=" + s.Notify
-		}
-		_, _ = fmt.Fprintln(stdout, line)
 	}
 	return l.Events, protocol.ExitSuccess, nil
 }
@@ -285,7 +283,9 @@ func linkEventsRemove(args []string, stdout, stderr io.Writer, probe *jsonProbe)
 	if err := mutateLinkManifest(stateDir, o.link, edit); err != nil {
 		return nil, protocol.ExitError, err
 	}
-	_, _ = fmt.Fprintf(stdout, "events: removed %s from link %s (zero recipients disables the block)\n", seat, o.link)
+	if !o.c.json {
+		_, _ = fmt.Fprintf(stdout, "events: removed %s from link %s (zero recipients disables the block)\n", seat, o.link)
+	}
 	return map[string]any{"link": o.link, "removed": seat}, protocol.ExitSuccess, nil
 }
 
@@ -314,7 +314,9 @@ func linkEventsOff(args []string, stdout, stderr io.Writer, probe *jsonProbe) (a
 	if err := mutateLinkManifest(stateDir, o.link, edit); err != nil {
 		return nil, protocol.ExitError, err
 	}
-	_, _ = fmt.Fprintf(stdout, "events: link %s disabled; the running endpoint drops the sink on the next tick\n", o.link)
+	if !o.c.json {
+		_, _ = fmt.Fprintf(stdout, "events: link %s disabled; the running endpoint drops the sink on the next tick\n", o.link)
+	}
 	return map[string]any{"link": o.link, "enabled": false}, protocol.ExitSuccess, nil
 }
 

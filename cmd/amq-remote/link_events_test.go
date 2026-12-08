@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
@@ -63,4 +66,30 @@ func TestSync_OnlineLinkWithEventsIsNotRestartedAcrossTicks(t *testing.T) {
 	if eventsSignature(edited) == r.eventsSig {
 		t.Errorf("removing events must change the signature")
 	}
+}
+
+// TestLinkEventsList_JSONFlagIsNotRedefined is the regression test for agy's
+// "flag redefined: json" panic on `amq-remote link events list --json`.
+// addCommon already registers --json via the probe; the handler must not
+// register it a second time.
+func TestLinkEventsList_JSONFlagIsNotRedefined(t *testing.T) {
+	root := t.TempDir()
+	// Write an empty manifest so the loader finds a file.
+	if err := os.MkdirAll(filepath.Join(root, "remote"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mfYAML := "schema_version: 0.1\nlinks: []\n"
+	if err := os.WriteFile(filepath.Join(root, "remote", "manifest.yaml"), []byte(mfYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		stdout bytes.Buffer
+		probe  jsonProbe
+	)
+	// The duplicate "json" registration used to panic the flag package; the
+	// call below exercises the parse directly under --json.
+	out, code, err := linkEventsList([]string{"--root", root, "--json"}, &stdout, &probe)
+	_ = out
+	_ = code
+	_ = err
 }

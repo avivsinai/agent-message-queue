@@ -205,7 +205,8 @@ func batchJSON(t *testing.T, events []EventItem, next int64) json.RawMessage {
 }
 
 // TestEventsSubscribeCursorZeroMeansStartAtHead pins the wire contract:
-// cursor omitted or 0 = start at head; cursor present > 0 = resume after.
+// cursor null or absent = start at head; cursor 0 = replay from seq 0;
+// positive cursor = resume. amq-remote never asks for 0.
 func TestEventsSubscribeCursorZeroMeansStartAtHead(t *testing.T) {
 	stateDir := t.TempDir()
 	sink, err := NewEventsSink(stateDir, EventsSinkConfig{
@@ -216,19 +217,18 @@ func TestEventsSubscribeCursorZeroMeansStartAtHead(t *testing.T) {
 		t.Fatalf("NewEventsSink: %v", err)
 	}
 	body := sink.SubscribeBody()
-	if body.Cursor != nil && *body.Cursor != 0 {
-		t.Errorf("fresh sink must omit cursor or send 0; got %v", body.Cursor)
+	// Fresh sink: cursor must be nil (wire: null ⇒ start at head).
+	if body.Cursor != nil {
+		t.Errorf("fresh sink must send cursor null; got %v", *body.Cursor)
 	}
-	// Head_seq == 0 (no events persisted) is a valid subscribe reply and must
-	// not be ignored.
+	// Head_seq == 0 (no persisted events) is a valid subscribe reply.
 	reply := []byte(`{"subscribed":{"cursor":0,"head_seq":0,"truncated":false}}`)
 	sink.OnSubscribeReply(reply)
-	// After a first successful subscribe, a new subscribe reuses cursor=0
-	// (still at head, since the server has no events) regardless of the
-	// "started" gate.
+	// After head_seq == 0, the persisted cursor is 0 — the next subscribe
+	// must still send cursor null (treat the 0 case as "no spooled seq yet").
 	sb := sink.SubscribeBody()
-	if sb.Cursor != nil && *sb.Cursor != 0 {
-		t.Errorf("after head_seq=0 reply, cursor should still read 0/omit; got %v", sb.Cursor)
+	if sb.Cursor != nil {
+		t.Errorf("after head_seq=0 reply, cursor should still read null; got %v", *sb.Cursor)
 	}
 }
 

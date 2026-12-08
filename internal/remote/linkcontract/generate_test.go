@@ -385,8 +385,8 @@ func TestGenerateFixtures(t *testing.T) {
 
 		// Timeline event feed (amq.remote.link.events_*). A linked server
 		// pushes thin events; no body/summary/payload ever crosses.
-		{"events_subscribe", "endpoint_to_server", "events_subscribe", "Endpoint asks the server to stream thin timeline events. Omitting cursor (or 0) starts at head; cursor > 0 resumes; max_age_s > 0 opens a bounded replay window.",
-			env(map[string]any{"schema": "amq.remote.link.events_subscribe/1", "cursor": 0, "max_batch": 20, "max_age_s": 0,
+		{"events_subscribe", "endpoint_to_server", "events_subscribe", "Endpoint asks the server to stream thin timeline events. cursor: null (or absent) starts at head or a bounded max_age_s window when max_age_s > 0; cursor: 0 replays from the very beginning; cursor > 0 resumes. amq-remote never sends cursor: 0 on its own.",
+			env(map[string]any{"schema": "amq.remote.link.events_subscribe/1", "cursor": nil, "max_batch": 20, "max_age_s": 0,
 				"sources": []string{"slack", "gmail"}, "kinds": []string{}, "actors": []string{}}, "id", "m_ev1", "gen", gen)},
 		{"events_subscribed_reply", "server_to_endpoint", "events_subscribed_reply", "Server accepts: stream starts at cursor = head_seq (no backlog).",
 			env(map[string]any{"subscribed": map[string]any{"cursor": 4821, "head_seq": 4821, "truncated": false}}, "re", "m_ev1", "gen", gen)},
