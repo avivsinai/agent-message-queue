@@ -149,6 +149,46 @@ func TestHookDoorbellYieldsOnlyToCurrentDeliveryEvidence(t *testing.T) {
 	}
 }
 
+func TestHookDoorbellYieldsToFreshCompaction(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.applyPublishedChannel(wakeChannelHook)
+	agent := fsq.AgentBase(h.root, "codex")
+	// Field order: ring 07:33:16; next mail 07:34:08; typing 07:35:16,
+	// thirteen seconds before the harness finished compacting at 07:35:29.
+	// PreCompact at 07:35:04 is four seconds of the mail-to-typing offset,
+	// leaving 56 seconds after the wake deadline (120 - (68 - 4)).
+	h.advance(-3 * time.Minute)
+	path := filepath.Join(agent, coopWaitStateFile)
+	if err := writeCoopHookState(path, coopWaitState{Schema: 1, RangIDs: []string{"first-mail"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(52 * time.Second)
+	h.send("new-mail", format.PriorityNormal)
+	compaction := filepath.Join(agent, coopCompactionStateFile)
+	if err := writeCoopHookState(compaction, coopCompactionState{Schema: 1, Session: "session-1", Source: "pre-compact"}); err != nil {
+		t.Fatal(err)
+	}
+	preCompact := h.now.Add(4 * time.Second)
+	if err := os.Chtimes(compaction, preCompact, preCompact); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(time.Minute + 8*time.Second)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("typed doorbells during compaction = %d, want 0", got)
+	}
+	wait, held := h.cfg.hookYield(h.now, []string{"new-mail"})
+	if !held || wait != 56*time.Second {
+		t.Fatalf("hold = %v (held %t), want the compaction's remaining 56s grace", wait, held)
+	}
+	if reason := h.cfg.hookYieldReason; reason != "the harness compacts its context; its compact hook announces the mail" {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
 func TestHookDoorbellResumesTypingWhenTheWaiterEnds(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.cfg.settings.hookDoorbell = true

@@ -93,6 +93,26 @@ func (cfg *wakeConfig) hookYield(now time.Time, ids []string) (time.Duration, bo
 		}
 		return 0
 	}
+	var compact coopCompactionState
+	compactedAt, compacted := readCoopHookRecord(filepath.Join(fsq.AgentBase(cfg.root, cfg.me), coopCompactionStateFile), &compact)
+	compactGrace := time.Duration(0)
+	if compacted && compact.Schema == 1 && compact.Session != "" && compact.Source == "pre-compact" {
+		compactGrace = grace(compactedAt)
+	}
+	if compactGrace > 0 && len(ids) > 0 && !cfg.cohortUnreadable {
+		wait, reason := compactGrace, "the harness compacts its context; its compact hook announces the mail"
+		for _, id := range ids {
+			if _, announced := seen.ids[id]; announced {
+				wait = wakeDoorbellRetryBase
+				break
+			}
+		}
+		if cfg.hookYieldReason != reason {
+			cfg.hookYieldReason = reason
+			_ = writeWakeDiagnostic(cfg, "amq wake: hook doorbell: %s\n", reason)
+		}
+		return wait, true
+	}
 	wait, reason := wakeDoorbellRetryBase, "a waiter holds the doorbell"
 	switch {
 	case cfg.cohortUnreadable:

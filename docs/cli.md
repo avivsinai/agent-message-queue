@@ -2104,6 +2104,9 @@ SessionStart (startup, resume, clear, compact) gives the agent its co-op
 preamble: handle, session, peers, unread count, the command that lists
 requests still owed an answer, and what announces new mail.
 Stop blocks a stop once for unread mail that no wake doorbell will announce.
+PreCompact records when compaction starts; the wake bounds its grace so
+it does not type into the compacting editor. The existing SessionStart
+compact hook ends the bounded grace and resumes delivery.
 UserPromptSubmit adds context with the unread count to the person's prompt.
 A seat with an earlier hook installation adds this entry at the next install.
 The wait hook, on SessionStart and Stop, is the doorbell of a session that no
@@ -2160,7 +2163,7 @@ Options:
 ```text
 $ amq coop hook --help
 Usage:
-  amq coop hook session-start|stop|prompt|wait|codex-wait|codex-prompt|codex-stop
+  amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop
 
 Hook receivers for the co-op hooks; amq coop install-hooks installs them.
 They read AM_ME, AM_ROOT and the session pin from the environment, or the
@@ -2175,6 +2178,10 @@ and whether a wake
 rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
+
+pre-compact records the harness's compaction, for a bounded wake grace.
+A SessionStart from compact records the harness's completion. A missing or
+stale record leaves the wake's behavior as it is with an older hook set.
 
 stop blocks the stop once for unread mail it has not reported yet. Under a
 live wake it counts only mail created at or before the wake's startup
