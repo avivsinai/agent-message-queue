@@ -26,7 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-const serveUsage = `Usage: amq-board serve [--no-self-upgrade]
+const serveUsage = `Usage: amq-board serve [--session <name>] [--no-self-upgrade]
 
 Serve the published board on 127.0.0.1. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
@@ -37,9 +37,11 @@ The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
+	log := boardServeLog(os.Stderr)
+	flags.SetOutput(log)
+	session := sessionFlag(flags, "resolve the board in this AMQ session")
 	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
-	flags.Usage = func() { fmt.Fprint(os.Stderr, serveUsage) }
+	flags.Usage = func() { _, _ = fmt.Fprint(log, serveUsage) }
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -47,11 +49,11 @@ func runServe(args []string) int {
 		return exitUsage
 	}
 	if flags.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		_, _ = fmt.Fprintf(log, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return exitUsage
 	}
 	if err := boardRunFromStore(version); err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: keeps running from the installed image:", err)
+		_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 	}
 	// The inherited descriptor is consumed here regardless of later routing,
 	// ownership or adoption failures. It must never leak to answer actions.
@@ -68,30 +70,30 @@ func runServe(args []string) int {
 	}()
 	dir, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logf := func(format string, a ...any) {
-		fmt.Fprintf(os.Stderr, "amq-board: "+format+"\n", a...)
+		_, _ = fmt.Fprintf(log, "amq-board: "+format+"\n", a...)
 	}
 
 	env := newEnv(dir, execRunner{})
 	amq, err := env.LookPath("amq")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: installed amq unavailable")
+		_, _ = fmt.Fprintln(log, "amq-board: installed amq unavailable")
 		return exitGeneral
 	}
 	env.Run = execRunner{amqExe: amq}
-	store, pinned, err := resolveBoardContext(ctx, env)
+	store, pinned, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	initial, err := store.ReadView(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
@@ -103,7 +105,7 @@ func runServe(args []string) int {
 	}
 	live.WriteToken, err = randomToken()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: could not initialize action authority")
+		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
@@ -115,7 +117,7 @@ func runServe(args []string) int {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	// Self-refresh adoption (R6): when the previous image left a descriptor
@@ -164,7 +166,7 @@ func runServe(args []string) int {
 		secret, err = randomToken()
 		if err != nil {
 			_ = ln.Close()
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			_, _ = fmt.Fprintln(log, "amq-board:", err)
 			return exitGeneral
 		}
 	}
@@ -176,7 +178,13 @@ func runServe(args []string) int {
 		ReadTimeout:       20 * time.Second,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	fmt.Printf("amq-board: serving http://%s/%s/\n", host, secret)
+	output := log
+	if log == os.Stderr {
+		// Direct runs print the discovery URL on stdout; the login unit sends
+		// it through the same bounded log as every other serve message.
+		output = os.Stdout
+	}
+	_, _ = fmt.Fprintf(output, "amq-board: serving http://%s/%s/\n", host, secret)
 	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
@@ -219,13 +227,13 @@ loop:
 		case <-ctx.Done():
 			break loop
 		case err := <-served:
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			_, _ = fmt.Fprintln(log, "amq-board:", err)
 			code = exitGeneral
 			break loop
 		case <-firstCleanTick.C:
 			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
 			if stopServing {
-				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				_, _ = fmt.Fprintln(log, "amq-board:", err)
 				code = exitGeneral
 				break loop
 			}
@@ -239,7 +247,7 @@ loop:
 		case <-ticker.C:
 			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
 			if stopServing {
-				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				_, _ = fmt.Fprintln(log, "amq-board:", err)
 				code = exitGeneral
 				break loop
 			}

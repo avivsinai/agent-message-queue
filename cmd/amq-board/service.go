@@ -23,7 +23,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
-const boardUnitMarker = "written by amq-board service install for store "
+const (
+	boardUnitMarker      = "written by amq-board service install for store "
+	boardServeUnitMarker = "written by amq-board service install for serve store "
+)
 
 func storeDigest(storeDir string) string {
 	sum := sha256.Sum256([]byte(storeDir))
@@ -47,6 +50,21 @@ func boardUnitName(suffix string) loginservice.Unit {
 	}
 }
 
+func boardServeUnit(digest string) loginservice.Unit {
+	u := boardServeUnitName(digest[:8])
+	u.Marker += digest
+	return u
+}
+
+func boardServeUnitName(suffix string) loginservice.Unit {
+	return loginservice.Unit{
+		Program: "amq-board",
+		Label:   "io.github.avivsinai.amq-board." + suffix + ".serve",
+		Name:    "amq-board-" + suffix + "-serve.service",
+		Marker:  boardServeUnitMarker,
+	}
+}
+
 func configureWatch(u *loginservice.Unit, dir, exe, session, notify, as, logPath string) {
 	u.Dir, u.Exe, u.LogPath = dir, exe, logPath
 	u.Description = "AMQ board for " + dir
@@ -56,6 +74,15 @@ func configureWatch(u *loginservice.Unit, dir, exe, session, notify, as, logPath
 	}
 	if notify != "" {
 		u.Args = append(u.Args, "--notify", notify, "--as", as)
+	}
+}
+
+func configureServe(u *loginservice.Unit, dir, exe, session, logPath string) {
+	u.Dir, u.Exe, u.LogPath = dir, exe, logPath
+	u.Description = "AMQ board page for " + dir
+	u.Args = []string{"serve"}
+	if session != "" {
+		u.Args = append(u.Args, "--session", session)
 	}
 }
 
@@ -101,10 +128,12 @@ func service(args []string) int {
 	asJSON := flags.Bool("json", false, "print the result as JSON")
 	var session *string
 	var notify, observer string
+	var serve bool
 	if args[0] == "install" {
 		session = sessionFlag(flags, "AMQ session for the service and its notices")
 		flags.StringVar(&notify, "notify", "", "send new floor problems to these comma-separated handles")
 		flags.StringVar(&observer, "as", "", "dedicated observer handle for floor notices")
+		flags.BoolVar(&serve, "serve", false, "also run the board page at each login")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -123,7 +152,7 @@ func service(args []string) int {
 			fmt.Fprintln(os.Stderr, flags.Name()+":", err)
 			return exitUsage
 		}
-		return runServiceInstall(*session, recipients, observer, *asJSON)
+		return runServiceInstall(*session, recipients, observer, serve, *asJSON)
 	case "status":
 		return runServiceStatus(*asJSON)
 	default:
@@ -131,7 +160,7 @@ func service(args []string) int {
 	}
 }
 
-const boardServiceUsage = `usage: amq-board service install [--session <name>] [--notify <handles> --as <observer>] [--json]
+const boardServiceUsage = `usage: amq-board service install [--session <name>] [--notify <handles> --as <observer>] [--serve] [--json]
        amq-board service status [--json]
        amq-board service uninstall [--json]
 `
@@ -172,7 +201,7 @@ func servicePreflightEnv(dir, path string) (board.Env, error) {
 	return board.Env{}, fmt.Errorf("amq is missing from the service PATH %s; install amq in a directory on that PATH", path)
 }
 
-func runServiceInstall(session string, recipients []string, observer string, asJSON bool) int {
+func runServiceInstall(session string, recipients []string, observer string, withServe, asJSON bool) int {
 	notify := strings.Join(recipients, ",")
 	dir, err := serviceProject()
 	if err != nil {
@@ -249,8 +278,61 @@ func runServiceInstall(session string, recipients []string, observer string, asJ
 		fmt.Fprintf(os.Stderr, "amq-board: wrote %s but could not start it: %v; retry amq-board service install\n", path, err)
 		return exitActionRequired
 	}
+	serveStarted := false
+	servePath := ""
+	if withServe {
+		serveUnit := boardServeUnit(storeDigest(store.Dir))
+		previousServe, err := readBoardInstallation(serveUnit)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitActionRequired
+		}
+		servePath = previousServe.path
+		priorServe, err := installedServeInDirectory(dir, servePath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitActionRequired
+		}
+		configureServe(&serveUnit, dir, exe, session, filepath.Join(store.Dir, "serve.log"))
+		content, err := serveUnit.Content()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitActionRequired
+		}
+		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(servePath), filepath.Base(servePath), content, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitActionRequired
+		}
+		if priorServe.file.Owned {
+			if err := priorServe.remove(); err != nil {
+				fmt.Fprintf(os.Stderr, "amq-board: could not retire %s: %v; retry amq-board service install\n", priorServe.path, err)
+				return exitActionRequired
+			}
+		}
+		serveStarted, err = serveUnit.Load(servePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "amq-board: wrote %s but could not start it: %v; retry amq-board service install\n", servePath, err)
+			return exitActionRequired
+		}
+	} else {
+		installation, err := locateBoardServe(dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitActionRequired
+		}
+		if installation.file.Owned {
+			if err := installation.remove(); err != nil {
+				fmt.Fprintf(os.Stderr, "amq-board: could not remove the board page service: %v\n", err)
+				return exitActionRequired
+			}
+		}
+	}
 	if asJSON {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"installed": true, "replaced": before.Owned || prior.file.Owned, "project": route.Project, "session": route.Session, "store": store.Dir, "started": started, "path": path, "dir": dir, "executable": exe, "notify": notify, "as": observer, "warning": warning})
+		result := map[string]any{"installed": true, "replaced": before.Owned || prior.file.Owned, "project": route.Project, "session": route.Session, "store": store.Dir, "started": started, "path": path, "dir": dir, "executable": exe, "notify": notify, "as": observer, "warning": warning}
+		if withServe {
+			result["serve_started"], result["serve_path"], result["serve_record"] = serveStarted, servePath, "~/.amq/board/serve.json"
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
 	if prior.file.Owned {
@@ -274,6 +356,14 @@ func runServiceInstall(session string, recipients []string, observer string, asJ
 		fmt.Printf("Floor notices go to %s of %s.\n", board.SessionDescription(route.Session), project)
 	} else {
 		fmt.Printf("Board route is %s of %s. Floor notices are disabled.\n", board.SessionDescription(route.Session), project)
+	}
+	if withServe {
+		if serveStarted {
+			fmt.Printf("Installed and started %s: amq-board serve also starts at each login.\n", servePath)
+		} else {
+			fmt.Printf("Wrote %s: amq-board serve starts at the next login.\n", servePath)
+		}
+		fmt.Println("The current board URL is in ~/.amq/board/serve.json.")
 	}
 	if warning != "" {
 		fmt.Printf("Warning: %s.\n", warning)
@@ -394,15 +484,28 @@ func readBoardInstallation(u loginservice.Unit) (boardInstallation, error) {
 // locateBoardService uses the canonical store when available. If the route
 // or store is gone, only an installed unit naming this exact cwd qualifies.
 func locateBoardService(dir string) (boardInstallation, error) {
+	return locateBoardUnit(dir, false)
+}
+
+func locateBoardServe(dir string) (boardInstallation, error) {
+	return locateBoardUnit(dir, true)
+}
+
+func locateBoardUnit(dir string, serve bool) (boardInstallation, error) {
+	unitForDigest := boardServiceUnit
+	scan := installedBoardInDirectory
+	if serve {
+		unitForDigest, scan = boardServeUnit, installedServeInDirectory
+	}
 	store, err := resolveStore(context.Background(), loginBoardEnv(dir))
 	if err == nil {
 		info, err := os.Lstat(store.Dir)
 		if err == nil && info.IsDir() {
-			current, err := readBoardInstallation(boardServiceUnit(storeDigest(store.Dir)))
+			current, err := readBoardInstallation(unitForDigest(storeDigest(store.Dir)))
 			if err != nil {
 				return boardInstallation{}, err
 			}
-			prior, err := installedBoardInDirectory(dir, current.path)
+			prior, err := scan(dir, current.path)
 			if err != nil {
 				return boardInstallation{}, err
 			}
@@ -416,14 +519,27 @@ func locateBoardService(dir string) (boardInstallation, error) {
 			return boardInstallation{}, err
 		}
 	}
-	return installedBoardInDirectory(dir, "")
+	return scan(dir, "")
 }
 
 var boardStoreMarker = regexp.MustCompile(`(?m)^(?:# |<!-- )` + boardUnitMarker + `([0-9a-f]{64})(?: -->)?$`)
+var boardServeStoreMarker = regexp.MustCompile(`(?m)^(?:# |<!-- )` + boardServeUnitMarker + `([0-9a-f]{64})(?: -->)?$`)
 
 func installedBoardInDirectory(dir, exclude string) (boardInstallation, error) {
+	return installedBoardUnitInDirectory(dir, exclude, false)
+}
+
+func installedServeInDirectory(dir, exclude string) (boardInstallation, error) {
+	return installedBoardUnitInDirectory(dir, exclude, true)
+}
+
+func installedBoardUnitInDirectory(dir, exclude string, serve bool) (boardInstallation, error) {
+	unitForDigest, unitName, marker := boardServiceUnit, boardUnitName, boardStoreMarker
+	if serve {
+		unitForDigest, unitName, marker = boardServeUnit, boardServeUnitName, boardServeStoreMarker
+	}
 	// Limit the scan to board unit names, even when HOME contains glob characters.
-	probe := boardUnitName(strings.Repeat("[0-9a-f]", 8))
+	probe := unitName(strings.Repeat("[0-9a-f]", 8))
 	pattern, err := probe.Path()
 	if err != nil {
 		return boardInstallation{}, err
@@ -449,11 +565,11 @@ func installedBoardInDirectory(dir, exclude string) (boardInstallation, error) {
 		if !inst.Owned || inst.Dir != dir {
 			continue
 		}
-		match := boardStoreMarker.FindSubmatch(inst.Raw)
+		match := marker.FindSubmatch(inst.Raw)
 		if match == nil {
 			return boardInstallation{}, fmt.Errorf("invalid store identity in %s", path)
 		}
-		u := boardServiceUnit(string(match[1]))
+		u := unitForDigest(string(match[1]))
 		expected, err := u.Path()
 		if err != nil || path != expected {
 			return boardInstallation{}, fmt.Errorf("store identity does not match unit name %s", path)
@@ -530,28 +646,49 @@ func runServiceUninstall(asJSON bool) int {
 		return exitGeneral
 	}
 	installation, err := locateBoardService(dir)
-	path, inst := installation.path, installation.file
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
-	if !inst.Owned {
+	serveInstallation, err := locateBoardServe(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitActionRequired
+	}
+	if !installation.file.Owned && !serveInstallation.file.Owned {
 		if asJSON {
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"removed": false, "path": path})
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"removed": false, "path": installation.path})
 			return 0
 		}
 		fmt.Println("No login service for this project.")
 		return 0
 	}
-	if err := installation.remove(); err != nil {
-		fmt.Fprintf(os.Stderr, "amq-board: %v; retry amq-board service uninstall\n", err)
-		return exitActionRequired
+	if installation.file.Owned {
+		if err := installation.remove(); err != nil {
+			fmt.Fprintf(os.Stderr, "amq-board: %v; retry amq-board service uninstall\n", err)
+			return exitActionRequired
+		}
+	}
+	if serveInstallation.file.Owned {
+		if err := serveInstallation.remove(); err != nil {
+			fmt.Fprintf(os.Stderr, "amq-board: %v; retry amq-board service uninstall\n", err)
+			return exitActionRequired
+		}
 	}
 	if asJSON {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"removed": true, "path": path})
+		result := map[string]any{"removed": true, "path": installation.path}
+		if serveInstallation.file.Owned {
+			result["serve_path"] = serveInstallation.path
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
-	fmt.Printf("Stopped and removed %s.\n", path)
+	if installation.file.Owned {
+		fmt.Printf("Stopped and removed %s.\n", installation.path)
+	}
+	if serveInstallation.file.Owned {
+		fmt.Printf("Stopped and removed %s.\n", serveInstallation.path)
+	}
 	return 0
 }
 
@@ -560,10 +697,16 @@ func (i boardInstallation) remove() error {
 		return fmt.Errorf("could not stop service: %w", err)
 	}
 	if logPath := i.file.LogPath; logPath != "" {
-		// Only remove the output files in this unit's own board store.
-		if !filepath.IsAbs(logPath) || filepath.Clean(logPath) != logPath || !strings.HasSuffix(logPath, "/extensions/board/watch.log") ||
-			i.unit.Marker != boardUnitMarker+storeDigest(filepath.Dir(logPath)) {
-			return fmt.Errorf("unexpected watch log path %q; inspect %s", logPath, i.path)
+		// Only remove this role's output files in its own board store.
+		storeDir := filepath.Dir(logPath)
+		logName := "watch.log"
+		marker := boardUnitMarker
+		if i.unit.Marker == boardServeUnitMarker+storeDigest(storeDir) {
+			logName, marker = "serve.log", boardServeUnitMarker
+		}
+		if !filepath.IsAbs(logPath) || filepath.Clean(logPath) != logPath || !strings.HasSuffix(logPath, "/extensions/board/"+logName) ||
+			i.unit.Marker != marker+storeDigest(storeDir) {
+			return fmt.Errorf("unexpected board log path %q; inspect %s", logPath, i.path)
 		}
 		for _, suffix := range []string{"", ".1", ".lock"} {
 			if err := os.Remove(logPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {

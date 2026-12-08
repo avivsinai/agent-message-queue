@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
@@ -32,6 +34,19 @@ func TestBoardServiceUnit(t *testing.T) {
 			}
 			if string(got) != string(want) {
 				t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+			}
+			serve := boardServeUnit(storeDigest(filepath.Join(dir, "extensions", "board")))
+			configureServe(&serve, dir, "/opt/homebrew/bin/amq-board", "review", filepath.Join(dir, "extensions", "board", "serve.log"))
+			got, err = loginservice.Render(platform, serve)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err = os.ReadFile(filepath.Join("testdata", "board-service", platform+"-serve.golden"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("serve got:\n%s\nwant:\n%s", got, want)
 			}
 		})
 	}
@@ -129,6 +144,111 @@ func TestBoardServiceStatus(t *testing.T) {
 // Service review found preflight used the shell's amq and lost both session
 // error codes. The fixture is the CLI boundary, including its successful
 // env JSON for a named session whose directory does not exist.
+func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	project := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(project)
+	t.Setenv("HOME", project)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(project, "tmp"))
+	run, _ := watchFixture(t)
+	route := boardContext{Root: run.store.BaseRoot, RootID: run.store.BaseRootID, BaseRoot: run.store.BaseRoot, BaseRootID: run.store.BaseRootID, Session: "sample", Project: project, Me: "owner"}
+	rawRoute, err := json.Marshal(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(project, "amq-board")
+	amq := filepath.Join(project, "amq")
+	for path, body := range map[string]string{
+		exe: "",
+		amq: "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", project)
+	previousExe, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() {
+		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
+	})
+	serviceExecutable = func() (string, error) { return exe, nil }
+	allowStop, loaded := false, false
+	loginservice.Run = func(name string, args ...string) error {
+		if name == "launchctl" && len(args) > 1 && args[0] == "print" && strings.Contains(args[1], ".amq-board.") && !loaded {
+			return errors.New("not loaded")
+		}
+		if name == "launchctl" && len(args) > 0 {
+			switch args[0] {
+			case "bootout":
+				if !allowStop {
+					return errors.New("not loaded")
+				}
+				loaded = false
+			case "bootstrap":
+				loaded = true
+			}
+		}
+		return nil
+	}
+	loginservice.RunOutput = func(name string, _ ...string) (string, error) {
+		if name == "launchctl" && !loaded {
+			return "", errors.New("not running")
+		}
+		return "\tstate = running\n\tpid = 73\n", nil
+	}
+	serveUnit := boardServeUnit(storeDigest(run.store.Dir))
+	servePath, err := serveUnit.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertServe := func(want bool) {
+		t.Helper()
+		installed, err := serveUnit.Installed(servePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if installed.Owned != want {
+			t.Fatalf("serve installed = %v, want %v", installed.Owned, want)
+		}
+		if want && !slices.Equal(installed.Args, []string{exe, "serve", "--session", "sample"}) {
+			t.Fatalf("serve args = %q", installed.Args)
+		}
+	}
+	install := func(serve bool) {
+		t.Helper()
+		if code := runServiceInstall("sample", nil, "", serve, false); code != 0 {
+			t.Fatalf("install --serve=%v exited %d", serve, code)
+		}
+	}
+	install(true)
+	assertServe(true)
+	allowStop = true
+	install(false)
+	assertServe(false)
+	install(true)
+	assertServe(true)
+
+	// Unit discovery must survive loss of the route and publication store.
+	if err := os.RemoveAll(run.store.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if code := runServiceUninstall(false); code != 0 {
+		t.Fatalf("uninstall exited %d", code)
+	}
+	assertServe(false)
+	watchUnit := boardServiceUnit(storeDigest(run.store.Dir))
+	watchPath, err := watchUnit.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(watchPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("watch unit remains after uninstall: %v", err)
+	}
+}
+
 func TestInstallResolvesSessionWithServiceExecutable(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
