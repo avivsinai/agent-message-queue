@@ -137,6 +137,43 @@ func TestSendFromSessionRetargetedStrongBasePinRefused(t *testing.T) {
 	}
 }
 
+func TestSendCrossSessionDrainReplyRoundTrip(t *testing.T) {
+	// A launch-backed team depends on this base-root/session addressing
+	// contract for lead-to-seat messages and the return reply.
+	parent := t.TempDir()
+	base := filepath.Join(parent, ".agent-mail")
+	a := sessionRoot(t, parent, "team-a", "alice")
+	b := sessionRoot(t, parent, "team-b", "bob")
+	t.Setenv("AM_ROOT", a)
+	t.Setenv("AM_BASE_ROOT", base)
+	t.Setenv("AM_SESSION", "team-a")
+	if err := runSend([]string{"--me", "alice", "--to", "bob", "--session", "team-b", "--body", "question"}); err != nil {
+		t.Fatal(err)
+	}
+	original := soleDeliveredHeader(t, b, "bob")
+	if original.ReplyTo != "alice@team-a" {
+		t.Fatalf("reply_to = %q", original.ReplyTo)
+	}
+
+	t.Setenv("AM_ROOT", b)
+	t.Setenv("AM_SESSION", "team-b")
+	if got := runDrainJSON(t, b, "bob", 0, false); got.Count != 1 {
+		t.Fatalf("target drained %d messages", got.Count)
+	}
+	if err := runReply([]string{"--root", b, "--me", "bob", "--id", original.ID, "--body", "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := soleDeliveredHeader(t, a, "alice"); got.From != "bob" || got.ReplyTo != "bob@team-b" {
+		t.Fatalf("reply header = %#v", got)
+	}
+
+	t.Setenv("AM_ROOT", a)
+	t.Setenv("AM_SESSION", "team-a")
+	if got := runDrainJSON(t, a, "alice", 0, false); got.Count != 1 {
+		t.Fatalf("source drained %d replies", got.Count)
+	}
+}
+
 func TestSendCrossSessionWaitForUsesDeliveryRoot(t *testing.T) {
 	staleBase := filepath.Join(t.TempDir(), "stale-base")
 	t.Setenv("AM_ROOT", filepath.Join(staleBase, "session1"))
