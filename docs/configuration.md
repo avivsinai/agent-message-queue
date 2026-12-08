@@ -141,6 +141,30 @@ read and write:
 - A missing `~/.amq/wake.settings` always means no machine layer, even when
   `~/.amq` fails the checks.
 
+## Usage state
+
+`~/.amq/usage` contains local plan facts, collection coordination, and the
+derived transcript history cache. They never enter a project queue root or a
+remote snapshot. Transcript history lives under `history-v1/`:
+
+- `collector.lock` and `journal.json` belong only to history collection.
+  They are separate from the plan-facts lock and journal. Completed attempts
+  are pruned on the same rules as the plan-facts journal.
+- `index.json` holds per-transcript cursors and is capped at 32 MiB.
+- Named per-transcript records hold compact response keys, attribution, and
+  counts, not message text. Each record is capped at 128 MiB. Invalid files
+  move aside under one `.unreadable` name.
+- A history pass has its own deadline and byte budget (512 MiB by default).
+  Record reads count against it. If required record/header reads exhaust it,
+  one complete source row can still advance the cursor; this avoids a stalled
+  tiny append budget. One transcript line is capped at 16 MiB; a larger line
+  is skipped through its next newline so later rows remain readable.
+  Unverified row and file format versions stay in the records with an explicit count.
+- A one-shot sync does not collect history. Watch passes use the caller's
+  history deadline and retain partially completed work before the next pass.
+- To clear derived history, stop usage collectors and remove `history-v1/`.
+  The next watch pass rebuilds it, capped as above.
+
 ## Machine agent credential
 
 The AMQ Remote machine agent that runs inside `amq-remote serve` (see

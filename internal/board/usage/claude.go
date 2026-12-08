@@ -288,14 +288,15 @@ func identifySessions(home string, originals []Session, identities sessionAttrib
 }
 
 type claudeFact struct {
-	id, message, unknown string
-	request              string
-	remote, org          string
-	identity             sessionIdentity
-	at                   time.Time
-	class                promptClass
-	spend                event
-	reached              *Limit
+	id, message, response, unknown string
+	request                        string
+	remote, org                    string
+	identity                       sessionIdentity
+	at                             time.Time
+	class                          promptClass
+	spend                          event
+	reached                        *Limit
+	unsupportedUsage               bool
 }
 
 type claudeFile struct {
@@ -618,19 +619,27 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 		return claudeFact{}, false
 	}
 	fact := claudeFact{id: l.SessionID, at: l.Timestamp}
-	// A line of an unverified version contributes neither usage nor limits.
+	hasUsage := l.Message.Usage != nil && l.Message.ID != "" && !l.IsAPIErrorMessage && l.Message.Model != "<synthetic>"
+	hasResponse := l.Message.Usage != nil && l.Message.ID != ""
+	if hasResponse {
+		u := l.Message.Usage
+		fact.response = l.Message.ID
+		fact.request = l.RequestID
+		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
+	}
+	// An unverified version contributes neither usage nor limits to the live
+	// Cost view. History retains its response and marks the version unknown.
 	if !claudeVersions.has(l.Version) {
 		fact.unknown = unsupported("Claude Code", l.Version)
+		fact.unsupportedUsage = hasResponse
 		return fact, true
 	}
 	if q := l.QuotaLimits; q != nil && q.Status == "rejected" && q.ResetsAt > 0 {
 		at := time.Unix(q.ResetsAt, 0)
 		fact.reached = &Limit{Kind: "reached", Name: q.RateLimitType, ResetsAt: &at, AsOf: l.Timestamp, Source: "transcript-rejection"}
 	}
-	if u := l.Message.Usage; u != nil && l.Message.ID != "" && !l.IsAPIErrorMessage && l.Message.Model != "<synthetic>" {
+	if hasUsage {
 		fact.message = l.Message.ID
-		fact.request = l.RequestID
-		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
 	}
 	return fact, fact.message != "" || fact.reached != nil
 }

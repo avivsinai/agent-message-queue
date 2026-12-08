@@ -1,0 +1,125 @@
+package edge
+
+import (
+	"os"
+	"time"
+)
+
+// HistoryCursor resumes after a complete newline-terminated transcript row.
+type HistoryCursor struct {
+	Size       int64  `json:"size"`
+	MtimeNS    int64  `json:"mtime_ns"`
+	Offset     int64  `json:"offset"`
+	LastLine   int64  `json:"last_line"`
+	Boundary   string `json:"boundary"`
+	HeaderHash string `json:"header_hash"`
+}
+
+func (c HistoryCursor) Invalid() bool { return c.Size < 0 || c.Offset < 0 || c.Offset > c.Size }
+
+// HistoryFile is a transcript's attribution and durable scan position.
+type HistoryFile struct {
+	Harness       string `json:"harness"`
+	Session       string `json:"session,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	Parent        string `json:"parent,omitempty"`
+	Fingerprint   string `json:"fingerprint"`
+	Missing       bool   `json:"missing,omitempty"`
+	RecordSize    int64  `json:"record_size,omitempty"`
+	RecordMtimeNS int64  `json:"record_mtime_ns,omitempty"`
+	Verified      bool   `json:"verified,omitempty"`
+	// AtEOF distinguishes a retained partial line from a paused append.
+	AtEOF  bool          `json:"at_eof,omitempty"`
+	Cursor HistoryCursor `json:"cursor"`
+}
+
+// HistoryIndex is the durable file set and revision. Pending means records
+// may be newer than their index entries and recovery must reconcile them.
+type HistoryIndex struct {
+	Schema   int                    `json:"schema"`
+	Revision uint64                 `json:"revision"`
+	More     bool                   `json:"more,omitempty"`
+	Pending  bool                   `json:"pending,omitempty"`
+	Files    map[string]HistoryFile `json:"files"`
+}
+
+// HistoryRow is one deduped response. Counts are input, output, cache read,
+// the rest of cache writes, and one-hour cache writes.
+type HistoryRow struct {
+	Hash           uint64    `json:"h"`
+	At             int64     `json:"a"`
+	Line           int64     `json:"l"`
+	Refs           [3]uint32 `json:"r"`
+	Subagent       bool      `json:"s,omitempty"`
+	Prompt         int64     `json:"p,omitempty"`
+	Counts         [5]int64  `json:"c,omitempty"`
+	Cost           *float64  `json:"cost,omitempty"`
+	CostKind       uint8     `json:"cost_kind,omitempty"`
+	UnknownVersion bool      `json:"unknown_version,omitempty"`
+}
+
+// HistoryRecord contains compact response keys, never transcript content.
+type HistoryRecord struct {
+	Schema         int          `json:"schema"`
+	Path           string       `json:"path"`
+	Fingerprint    string       `json:"fingerprint"`
+	File           HistoryFile  `json:"file"`
+	UnknownVersion int64        `json:"unknown_version,omitempty"`
+	Strings        []string     `json:"strings,omitempty"`
+	Rows           []HistoryRow `json:"rows,omitempty"`
+}
+
+// HistoryPersistence is the durable local transcript history state.
+type HistoryPersistence interface {
+	TryLock() (release func(), ok bool, err error)
+	LoadJournal() (Journal, error)
+	SaveJournal(Journal) error
+	SetAsideJournal() error
+	LoadIndex() (HistoryIndex, error)
+	SaveIndex(HistoryIndex) error
+	SetAsideIndex() error
+	LoadRecord(path string) (HistoryRecord, bool, error)
+	SaveRecord(HistoryRecord) error
+	StatRecord(path string) (size, mtimeNS int64, err error)
+	SetAsideRecord(path string) error
+	RecoverRecords() (map[string]HistoryFile, error)
+}
+
+// HistoryProvider supplies history state separate from plan facts.
+type HistoryProvider interface {
+	History() (HistoryPersistence, error)
+}
+
+// HistoryCounts is the existing reader's normalized token accounting.
+type HistoryCounts struct {
+	In, Out, CacheRead, CacheWrite, CacheWrite1h int64
+	Cost                                         *float64
+	CostKind                                     string
+}
+
+// HistoryLine is one usage response and its format support state.
+type HistoryLine struct {
+	ID, Request, Session string
+	At                   time.Time
+	Model                string
+	Counts               HistoryCounts
+	UnknownVersion       bool
+}
+
+// HistorySession is the session header used by history collection.
+type HistorySession struct {
+	ID, Cwd, Parent string
+	Verified        bool
+}
+
+// HistoryDecoder binds the existing harness readers to collection without
+// exposing board types or duplicating their parsers.
+type HistoryDecoder interface {
+	Fingerprint(harness string) string
+	Paths(harness, home string, budget time.Duration) ([]string, bool)
+	Open(path string) (*os.File, os.FileInfo, string)
+	ClaudeCwd(raw []byte) (string, bool)
+	DecodeClaude(raw []byte) (HistoryLine, bool)
+	DecodePi(raw []byte, provider string) (HistoryLine, string, bool)
+	DecodePiSession(raw []byte) (HistorySession, bool)
+}

@@ -239,6 +239,7 @@ func (t watchTiming) next() time.Time {
 type eventScheduler struct {
 	run          *syncRun
 	acquire      func(context.Context) (board.Snapshot, error)
+	history      func(context.Context)
 	floor        *floorNotifier
 	log          func(string, ...any)
 	open         directoryWatchOpener
@@ -502,6 +503,12 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				// compares to the old state and requests the next acquisition.
 				s.mailboxFacts = beforePass
 			}
+			if s.history != nil && ctx.Err() == nil {
+				// Publish facts first. History runs once, bounded, before the wait.
+				// This synchronous history-only call can delay the next rebuild
+				// by its 15-second deadline. Facts are already published.
+				s.history(ctx)
+			}
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
@@ -549,5 +556,13 @@ func (s *eventScheduler) await(ctx context.Context) int {
 }
 
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
-	return &eventScheduler{run: run, floor: floor, log: log, now: now}
+	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
+	if run != nil && run.limits != nil && run.loader != nil {
+		scheduler.history = func(ctx context.Context) {
+			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
+				run.limits.collectHistory(ctx, settings.Config)
+			}
+		}
+	}
+	return scheduler
 }
