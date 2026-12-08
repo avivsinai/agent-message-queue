@@ -182,6 +182,23 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 	return Update(root, handle, statusChange(status, note))
 }
 
+// SetAutomaticStatus records a harness-reported seat state without changing
+// the agent's note. An idle report does not erase the agent's explicit
+// finished report; new running evidence replaces it.
+func SetAutomaticStatus(root, handle, status string) (Presence, error) {
+	switch status {
+	case "running", "idle":
+	default:
+		return Presence{}, errors.New("automatic presence status must be running or idle")
+	}
+	return Update(root, handle, func(p *Presence) {
+		if status == "idle" && p.Status == "finished" {
+			return
+		}
+		p.Status = status
+	})
+}
+
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.
 func SetStatusDeliveryRoot(root *fsq.DeliveryRoot, handle, status, note string) (Presence, error) {
 	return UpdateDeliveryRoot(root, handle, statusChange(status, note))

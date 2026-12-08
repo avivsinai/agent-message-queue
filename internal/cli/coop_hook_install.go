@@ -224,7 +224,8 @@ func runCoopInstallHooks(args []string) error {
 	fs := flag.NewFlagSet("coop install-hooks", flag.ContinueOnError)
 	dryRun := fs.Bool("dry-run", false, "Print the hooks without changing the settings file")
 	harnessName := fs.String("harness", "claude", "claude, or codex for the hooks of a joined Codex chat")
-	usage := usageWithFlags(fs, "amq coop install-hooks [--dry-run] [--harness claude|codex]",
+	seatStatus := fs.Bool("seat-status", false, "Also report Claude seat status through AMQ presence")
+	usage := usageWithFlags(fs, "amq coop install-hooks [--dry-run] [--harness claude|codex] [--seat-status]",
 		"Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default",
 		"~/.claude/settings.json), or with --harness codex the wait, attended-stop",
 		"notice and prompt hooks in $CODEX_HOME/hooks.json.",
@@ -243,6 +244,9 @@ func runCoopInstallHooks(args []string) error {
 		"The hooks run only in sessions that take part: sessions with AM_ME set, which",
 		"amq coop exec and amq launch set, and sessions bound with amq coop join.",
 		"Other Claude Code sessions start no amq.",
+		"With --seat-status, separate Claude hooks report running and idle",
+		"through AMQ presence. Automatic idle preserves an explicit finished status.",
+		"Without --seat-status the installed entries are unchanged.",
 		"",
 		"With --harness codex, the wait hook runs on SessionStart and Stop as an async",
 		"Codex hook and is the doorbell of a chat bound with amq coop join: it queues",
@@ -268,6 +272,9 @@ func runCoopInstallHooks(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *seatStatus && codex {
+		return UsageError("--seat-status is supported only with --harness claude")
+	}
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve the amq binary for the co-op hooks: %w", err)
@@ -280,6 +287,9 @@ func runCoopInstallHooks(args []string) error {
 		return installCodexCoopHooks(codexCoopHooks(bin, codexidentity.ThreadsDir(home)), *dryRun)
 	}
 	hooks := coopHooks(bin, claudeidentity.SessionsDir(home))
+	if *seatStatus {
+		hooks = append(hooks, coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home))...)
+	}
 	if *dryRun {
 		for _, hook := range hooks {
 			matcher := hook.Matcher
@@ -330,7 +340,7 @@ func runCoopUninstallHooks(args []string) error {
 	fs := flag.NewFlagSet("coop uninstall-hooks", flag.ContinueOnError)
 	harnessName := fs.String("harness", "claude", "claude, or codex")
 	usage := usageWithFlags(fs, "amq coop uninstall-hooks [--harness claude|codex]",
-		"Remove the co-op hooks (AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries) from",
+		"Remove the co-op hooks (AMQ_COOP_HOOK, AMQ_COOP_STOP_HOOK and AMQ_SEAT_STATUS_HOOK entries) from",
 		"$CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json), or with",
 		"--harness codex from $CODEX_HOME/hooks.json.",
 		"Other settings and hooks are not changed.")
@@ -361,6 +371,9 @@ func runCoopUninstallHooks(args []string) error {
 		return fmt.Errorf("resolve home for the co-op hooks: %w", err)
 	}
 	if err := claude.UninstallCommandHooks(home, coopHookMarker, coopHookEvents); err != nil {
+		return err
+	}
+	if err := claude.UninstallCommandHooks(home, coopSeatStatusHookMarker, coopSeatStatusHookEvents); err != nil {
 		return err
 	}
 	return writeStdout("co-op hooks removed from %s\n", claude.SettingsPath(home))

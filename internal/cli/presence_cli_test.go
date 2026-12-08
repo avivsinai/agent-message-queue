@@ -61,6 +61,22 @@ func TestRunPresenceSetUserListsAsHuman(t *testing.T) {
 	}
 }
 
+func TestRunPresenceSetFromHookPreservesFinished(t *testing.T) {
+	root := t.TempDir()
+	if _, err := presence.SetStatus(root, "worker", "finished", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureEnvStdout(t, func() error {
+		return runPresenceSet([]string{"--root", root, "--me", "worker", "--from-hook", "--status", "idle"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "worker")
+	if err != nil || got.Status != "finished" || got.Note != "done" {
+		t.Fatalf("presence after hook idle = %+v, err=%v", got, err)
+	}
+}
+
 // presence set rewrote presence.json from scratch and dropped the wake's
 // notifier and doorbell fields, so doctor --ops lost the wake state and wake
 // check stopped reporting doorbell_ready (found during PR #1152).

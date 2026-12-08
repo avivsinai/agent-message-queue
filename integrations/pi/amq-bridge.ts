@@ -127,6 +127,9 @@ export type AmqBridgeOptions = {
 	// upgrade is the host's own remedy for an owner whose bridge is too
 	// old, published in liveness. Default: none.
 	upgrade?: string;
+	// seatStatus reports running and idle through AMQ presence. Default:
+	// false, so hooks never overwrite a manually managed status.
+	seatStatus?: boolean;
 };
 
 // AmqDialog is a prompt an extension shows in its own terminal UI and also
@@ -468,7 +471,7 @@ async function gate(pi: ExtensionAPI, event: ToolCall, ctx: ExtensionContext): P
 }
 
 export default function amqPiBridge(pi: ExtensionAPI): void {
-	registerAmqBridge(pi);
+	registerAmqBridge(pi, { seatStatus: process.env.AMQ_SEAT_STATUS === "1" });
 }
 
 // registerAmqBridge registers the bridge on pi. A host application passes
@@ -560,6 +563,23 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// session's once it started, else what the identity source gives
 	// without a session.
 	const who = (): AmqIdentity | undefined => (session ? session.identity : resolveIdentity(options, undefined));
+	// Opt-in status writes retain event order and report failures in the UI.
+	// The CLI preserves an explicit finished report when a run settles idle.
+	let seatStatusWrites = Promise.resolve();
+	const reportSeatStatus = (status: "running" | "idle", ctx: ExtensionContext): Promise<void> => {
+		if (!options.seatStatus) return seatStatusWrites;
+		const identity = who();
+		if (!identity) return seatStatusWrites;
+		seatStatusWrites = seatStatusWrites.then(async () => {
+			try {
+				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
+				if (r.code !== 0) throw new Error(`amq exited ${r.code}: ${r.stderr.trim()}`);
+			} catch (err) {
+				ctx.ui.notify(`AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");
+			}
+		});
+		return seatStatusWrites;
+	};
 	// serving reports whether this pi may hold the wake doorbell and show Buzz
 	// dialogs for its mailbox: only the owning bridge may, never a pi that
 	// another live bridge holds off. Before the session starts, a pi serves
@@ -633,6 +653,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 	});
 
+	pi.on("agent_start", (_event, ctx) => reportSeatStatus("running", ctx));
+	pi.on("agent_settled", (_event, ctx) => reportSeatStatus("idle", ctx));
+
 	pi.on("session_start", (_event, ctx) => {
 		openPrompts = 0;
 		outerPrompt = null;
@@ -656,6 +679,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			const cause = root && !path.isAbsolute(root) ? `AM_ROOT (${root}) is not an absolute path` : "AM_ROOT and AM_ME are not set to a valid AMQ identity";
 			notify(ctx, `amq-bridge inactive: ${cause}. Run pi under \`amq coop exec\` to make it reachable by amq-remote.`);
 		}
+		return reportSeatStatus("idle", ctx);
 	});
 
 	pi.on("session_shutdown", (event) => {

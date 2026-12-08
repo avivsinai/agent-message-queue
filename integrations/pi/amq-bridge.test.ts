@@ -90,6 +90,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	// customSent records pi.sendMessage calls: the wake doorbell's visible
 	// custom messages, which never touch sendUserMessage.
 	const customSent: { content: unknown; options: unknown }[] = [];
+	const execCalls: { command: string; args: string[]; options: unknown }[] = [];
 	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false };
 	const notices: string[] = [];
 	// armedAtSend records, for each sendUserMessage, whether a guard file of
@@ -117,6 +118,10 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		sendMessage(content: unknown, options: unknown) {
 			if (state.throwSend) throw new Error("not delivered");
 			customSent.push({ content, options });
+		},
+		async exec(command: string, args: string[], options: unknown) {
+			execCalls.push({ command, args, options });
+			return { code: 0, stdout: "", stderr: "" };
 		},
 		getAllTools() {
 			state.lookups++;
@@ -164,6 +169,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		bridge,
 		sent,
 		customSent,
+		execCalls,
 		state,
 		notices,
 		emit,
@@ -2344,5 +2350,37 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 		assert.equal("session_file" in undef, false);
 	} finally {
 		await h.done();
+	}
+});
+
+test("seat status is opt-in and reports only running and idle", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	delete process.env.AMQ_SEAT_STATUS;
+	const off = harness();
+	await off.start();
+	await off.emit("agent_start");
+	await off.emit("agent_settled");
+	await off.done();
+	assert.equal(off.execCalls.length, 0);
+
+	process.env.AMQ_SEAT_STATUS = "1";
+	const h = harness();
+	delete process.env.AMQ_SEAT_STATUS;
+	try {
+		await h.start();
+		await h.emit("agent_start");
+		await h.emit("ui_prompt_start", { kind: "confirm" });
+		await h.emit("ui_prompt_end");
+		await h.emit("agent_settled");
+		assert.deepEqual(h.execCalls.map((c) => c.args.at(-1)), ["idle", "running", "idle"]);
+		for (const call of h.execCalls) {
+			assert.equal(call.command, "amq");
+			assert.equal(call.args.includes("--from-hook"), true);
+			assert.deepEqual(call.options, { timeout: 3000 });
+		}
+	} finally {
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
 	}
 });

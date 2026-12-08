@@ -44,6 +44,19 @@ it is active it creates
 `<AM_ROOT>/agents/<handle>/extensions/pi-bridge/` and keeps
 `bridge.liveness` fresh while the session runs.
 
+## Report seat status
+
+Seat status is opt-in so the bridge never overwrites a manually managed
+presence status by default. Enable it in the environment that starts pi:
+
+```bash
+AMQ_SEAT_STATUS=1 amq coop exec --me pi-main pi
+```
+
+The extension reports `running` at `agent_start` and `idle` at `agent_settled`
+and session start. Automatic idle preserves an explicit `finished` status and
+the presence note. Waiting on a prompt remains the dialog guard's job.
+
 ## Embed in a host application
 
 A host application that runs pi with its own identity or prompt queue loads
@@ -55,6 +68,8 @@ the default export:
   `sendUserMessage`. The host reports `started` and then exactly one terminal
   outcome for each request it is handed.
 - `upgrade` is the remedy `amq-remote` shows when the bridge is too old.
+- `seatStatus: true` enables the same running and idle presence reports as
+  `AMQ_SEAT_STATUS=1` for the plain extension.
 
 The contract is [the protocol's Embedding section](../../docs/pi-bridge-protocol.md#embedding).
 

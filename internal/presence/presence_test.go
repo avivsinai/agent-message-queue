@@ -72,6 +72,27 @@ func TestPresenceWriteRead(t *testing.T) {
 	}
 }
 
+func TestAutomaticStatusPreservesFinishedOnlyAtIdle(t *testing.T) {
+	root := t.TempDir()
+	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetAutomaticStatus(root, "worker", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(root, "worker")
+	if err != nil || got.Status != "finished" || got.Note != "handed off" {
+		t.Fatalf("after idle: p=%+v err=%v", got, err)
+	}
+	if _, err := SetAutomaticStatus(root, "worker", "running"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Read(root, "worker")
+	if err != nil || got.Status != "running" || got.Note != "handed off" {
+		t.Fatalf("after running: p=%+v err=%v", got, err)
+	}
+}
+
 func TestTouchCreatesPresence(t *testing.T) {
 	root := t.TempDir()
 	if err := Touch(root, "alice"); err != nil {

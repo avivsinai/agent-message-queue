@@ -45,6 +45,7 @@ func runPresenceSet(args []string) error {
 	common := addCommonFlags(fs)
 	statusFlag := fs.String("status", "", "Status string")
 	noteFlag := fs.String("note", "", "Optional note")
+	fromHook := fs.Bool("from-hook", false, "Report harness activity (idle preserves finished and the note)")
 	usage := usageWithFlags(fs, "amq presence set --me <agent> --status <status> [options]")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -70,7 +71,19 @@ func runPresenceSet(args []string) error {
 	if status == "" {
 		return UsageError("--status is required")
 	}
-	p, err := presence.SetStatus(root, common.Me, status, strings.TrimSpace(*noteFlag))
+	note := strings.TrimSpace(*noteFlag)
+	if *fromHook && note != "" {
+		return UsageError("--note cannot be used with --from-hook")
+	}
+	if *fromHook && status != "running" && status != "idle" {
+		return UsageError("--from-hook requires --status running or idle")
+	}
+	var p presence.Presence
+	if *fromHook {
+		p, err = presence.SetAutomaticStatus(root, common.Me, status)
+	} else {
+		p, err = presence.SetStatus(root, common.Me, status, note)
+	}
 	if err != nil {
 		return err
 	}
