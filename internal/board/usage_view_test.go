@@ -271,6 +271,29 @@ func twoModelUsageReport(t *testing.T, extra ...usage.Account) (Model, usage.Rep
 	return WithUsage(m, rep, mapping), rep
 }
 
+func TestCostViewKeepsShippedModelPrice(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	const sid = "aaaaaaaa-0000-4000-8000-000000000001"
+	home := t.TempDir()
+	path := filepath.Join(home, "projects", "-work-demo", sid+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row := `{"type":"assistant","timestamp":"2026-12-08T11:00:00.000Z","sessionId":"` + sid + `","cwd":"/work/demo","version":"2.1.300","message":{"id":"msg_a","model":"claude-opus-5-5","usage":{"input_tokens":1000,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_1h_input_tokens":1000},"cache_read_input_tokens":2000,"output_tokens":4000}}}` + "\n"
+	if err := os.WriteFile(path, []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := usage.DefaultConfig(home)
+	cfg.Homes = map[string][]string{usage.Claude: {home}}
+	rep := usage.Read(cfg, now, []string{"/work/demo"}, nil)
+	got := WithUsage(Model{}, rep, nil).Usage.Fleet[1]
+	// 1K input, 2K cached, 2K five-minute writes, 1K one-hour writes, 4K output.
+	const want = 0.004 + 0.0004 + 0.01 + 0.008 + 0.08
+	if got.CostUSD == nil || *got.CostUSD != want || got.CostKind != usage.ListPrice || got.Unpriced != 0 {
+		t.Fatalf("Cost row = %+v; want unchanged shipped price %v", got, want)
+	}
+}
+
 // A row's cost is its priced tokens at list prices, the whole request at
 // the tier of its prompt size and each cache write at its recorded
 // lifetime; the tokens of a model with no price are counted beside it,

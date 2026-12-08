@@ -63,6 +63,7 @@ is true for this pass; the source's name is the incident identity.
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
+| `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
@@ -231,9 +232,21 @@ times that model's list price per million tokens. A subscription is
 not billed this way. Fast-mode, batch and regional multipliers are not
 applied. Prompt-length tiers and the recorded cache-write split are
 applied. The shipped price table is `internal/board/usage/prices.json`;
-each entry is a model id or prefix, longest match wins. Override or
-extend it under `{"usage":{"prices":{"models":[...]}}}` in
-`~/.amq/board.json`.
+the longest accepted match wins. List-price rows keep model-prefix matching.
+Only `public API equivalent` rows accept an organization prefix or an
+optional `suffixes` entry around the public name at model-name delimiters;
+an unlisted suffix stays unpriced. A `dated` row accepts only its exact id
+or that id plus `-YYYYMMDD` or `@YYYYMMDD`. Override or extend it under
+`{"usage":{"prices":{"models":[...]}}}` in `~/.amq/board.json`.
+The `families` object beside `models` maps a bare model name to its fallback
+full id; `{"usage":{"prices":{"families":{"sonnet":"claude-sonnet-5-5"}}}}`
+replaces one. A bare response uses the most frequent full id of that family
+in its root session first. Context suffixes such as `[1m]` and pi provider
+paths are removed before grouping and pricing. Price entries can carry
+`kind`, `note`, `source`, `checked`, `dated` and `suffixes` metadata.
+For example, a user override can set `"suffixes":["-x1"]` on a
+`public API equivalent` row to accept `acme-host/orgname-glm-5.3-flash-x1`;
+shipped rows deliberately carry no deployment suffixes.
 
 Claude and pi record each response's model in `message.model`. Codex reads
 active rollouts under `sessions/` and flat `archived_sessions/rollout-*.jsonl`
@@ -255,8 +268,8 @@ as 1-hour writes are priced at `cache_write_1h`; the rest at
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
-entry, or a later entry with a match already listed, logs a warning
-and is ignored.
+entry, a later entry with a match already listed, or a family without a
+name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. On a seat with two account kinds, money, shares and medians stay
@@ -548,7 +561,7 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Home, Inbox, Flow, Floor, Cost, with Requests,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Requests,
 History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
@@ -560,12 +573,12 @@ confirmed read-clock projection exists, and reloads only when Update is
 clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
 
-A registered page is one Go `pageView` with a `PageReader` and one
-`web/pages/<id>.html` template partial. The reader projects the same published
-model as the original views; it acquires no source and has no separate poll. Its partial
-renders on the server into the page, so Update replaces it with every other
-section. A reader failure is shown in that page's section without blocking
-the rest of the board.
+Every page is one `ViewSpec`: a model projection, a named
+`web/views/<id>.html` template, a text writer, and JSON fields. Home shares
+that list for HTML, text and `--view home [--json]`. Its projection reads the
+same published model as the other views; it acquires no source and has no
+separate poll. The server renders every partial into the page, so Update
+replaces Home with every other section.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 4 KiB as `user` through a per-start token. The
