@@ -10,6 +10,10 @@ import (
 
 const coopCompactionStateFile = ".wake.compact.json"
 
+// ExitPlanMode carries the whole plan in its hook input. PreCompact and
+// other shared co-op receivers use the same platform-neutral bound.
+const maxWakeDialogHookInputBytes = 8 << 20
+
 // Source is delivery evidence, not running state. The record's original
 // write time bounds a started grace; a compact source ends that grace and
 // never changes the time. A newer PreCompact supersedes it normally.
