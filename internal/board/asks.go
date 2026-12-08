@@ -118,6 +118,9 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
 	for key, ob := range s.openObligations(cutoff) {
+		if s.Dismissed[key] {
+			continue
+		}
 		open[key] = true
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
