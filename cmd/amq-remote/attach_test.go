@@ -1443,6 +1443,36 @@ func TestMailboxAttachRecordsTheHarness(t *testing.T) {
 	}
 }
 
+func TestAttachIdentityPreservesMatchingLaunchFacts(t *testing.T) {
+	root := filepath.Join(canonicalTempDir(t), "session1")
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	pinMailboxSession(t, root)
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := agentidentity.New("claude", "pi", "", time.Now())
+	record.Launch = &agentidentity.LaunchFacts{Role: "lead", Cwd: "/work/team", Model: "provider/model:high"}
+	if err := agentidentity.Publish(deliveryRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := deliveryRoot.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	recordAttachIdentity(io.Discard, root, "claude", "pi")
+	got, err := agentidentity.Read(root, "claude")
+	if err != nil || got.Harness != "pi" || got.Launch == nil || *got.Launch != *record.Launch {
+		t.Fatalf("attach lost matching launch facts: %+v, err=%v", got, err)
+	}
+}
+
 // PR #1201 review (Codex P2): the attach writer opened the current root path
 // and wrote identity.json without authenticating that directory against the
 // session pin, so a root replaced after the pin check received the record.

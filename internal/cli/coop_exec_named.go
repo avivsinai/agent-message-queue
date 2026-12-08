@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -32,7 +33,12 @@ func coopWakeHarness(terminal harness.Facts, managedProvider string) string {
 // comes from the provider's built-in adapter, else from the provider's
 // unresolved path in the target argv, after the wrapper prefix.
 func managedInvocation(ticket launch.ExecutionTicket) harness.Invocation {
-	inv := harness.Invocation{Harness: launch.HarnessForProvider(ticket.Provider)}
+	facts := agentidentity.LaunchFacts{Cwd: ticket.Cwd}
+	if ticket.Launch != nil {
+		facts.Role = ticket.Launch.Role
+		facts.Model = ticket.Launch.Model
+	}
+	inv := harness.Invocation{Harness: launch.HarnessForProvider(ticket.Provider), Launch: &facts}
 	providerIndex := 0
 	if ticket.Wrapper != nil {
 		inv.Wrapper = harness.WrapperName(ticket.Wrapper.Executable)

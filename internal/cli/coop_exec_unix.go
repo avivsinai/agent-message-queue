@@ -1897,6 +1897,7 @@ func publishAgentIdentity(root, rootID, handle string, invocation harness.Invoca
 		}
 		rec := agentidentity.New(handle, invocation.Harness, invocation.Wrapper, time.Now())
 		rec.UserAlias = invocation.UserAlias
+		rec.Launch = invocation.Launch
 		return agentidentity.Publish(deliveryRoot, rec)
 	}()
 	if err != nil {

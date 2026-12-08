@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -157,6 +158,7 @@ type RecoveryReport struct {
 
 type plannedAgent struct {
 	plan            AgentPlan
+	launch          *agentidentity.LaunchFacts
 	record          ConversationRecord
 	write           bool
 	index           int
@@ -863,7 +865,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		write := journal.Agents[resultIndex].ConversationDisposition != DispositionResumed &&
 			!slices.Contains(journal.JoinKept, plan.Handle)
 		planned[i] = plannedAgent{
-			plan: plan, record: journal.Conversations[i], write: write, index: resultIndex,
+			plan: plan, launch: launchFactsForDeclaration(cfg), record: journal.Conversations[i], write: write, index: resultIndex,
 			adapter: adapter, providerVersion: journal.Conversations[i].ProviderVersion,
 		}
 	}
@@ -1099,7 +1101,7 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ProviderExecutable: provider, AMQExecutable: amqPath,
 		TargetArgv: agent.plan.Argv, DynamicArgv: agent.plan.DynamicArgv, TargetEnv: agent.plan.EnvOverlay,
 		InitialInput: agent.plan.InitialInput, Execution: agent.plan.Execution,
-		CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper),
+		CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper), Launch: agent.launch,
 	}
 	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
 		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
@@ -1451,6 +1453,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		item.ConversationDisposition, item.Reason = disposition, planReason
 		item.TerminalOnlyReason, item.ApprovalReviewer = agentPlan.TerminalOnlyReason, agentPlan.ApprovalReviewer
 		result.Agents = append(result.Agents, item)
+		launch := launchFactsForDeclaration(cfg)
 		record := ConversationRecord{
 			Version: ConversationVersion, Handle: cfg.Handle, State: CapturePending,
 			ProviderVersion: capabilities.ProviderVersion, LaunchNonce: nonce,
@@ -1459,7 +1462,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			record = conversation
 		}
 		planned = append(planned, plannedAgent{
-			plan: agentPlan, record: record, write: disposition != DispositionResumed,
+			plan: agentPlan, launch: launch, record: record, write: disposition != DispositionResumed,
 			index: len(result.Agents) - 1, adapter: adapter, providerVersion: capabilities.ProviderVersion,
 		})
 	}

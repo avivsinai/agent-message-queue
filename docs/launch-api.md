@@ -419,8 +419,13 @@ sentence in its first AMQ message. AMQ ships no role file, because a role's
 `command` is your own harness and flags.
 
 Roles exist only in `.amq/launch.json`; a public launch intent names no role.
-A role carries no meaning beyond its fields: messaging, routing, and receipts
-do not see it.
+A role carries no authority: messaging, routing, and receipts do not change
+because of it. A managed start records the seat's `role`, resolved `cwd`, and
+last declared `--model` value under `launch` in its next identity observation.
+These are declaration metadata, not provider-effective configuration. The
+board joins them to its roster by exact `(session, handle)`. Legacy or manual
+identity records, and declarations without a role or model, leave those fields
+empty; a later start or attach refreshes the observation.
 
 ### Saved fleets
 
