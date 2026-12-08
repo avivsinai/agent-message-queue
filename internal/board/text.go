@@ -1153,6 +1153,15 @@ func windowForPeople(d time.Duration) string {
 
 // WriteViewText uses the same section and coverage lines as the full board.
 func WriteViewText(w io.Writer, m Model, view string) error {
+	spec, err := boardViews.lookup(view)
+	if err != nil {
+		return err
+	}
+	return spec.WriteText(w, m)
+}
+
+// WriteText renders a selected view with its publication header.
+func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
 	var b strings.Builder
 	counts := make([]string, 0, len(m.Columns))
 	for _, c := range m.Columns {
@@ -1163,30 +1172,13 @@ func WriteViewText(w io.Writer, m Model, view string) error {
 		counts = append(counts, fmt.Sprintf("%s %d", strings.ToLower(c.Title), count))
 	}
 	writeHeader(&b, m, counts, false, "")
-	if view != "sources" && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
+	if !spec.includesSources && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
 		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
 		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
 	}) {
 		writeSourceLine(&b, m)
 	}
-	switch view {
-	case "inbox":
-		writeInbox(&b, m.Inbox, m.GeneratedAt, true)
-	case "flow":
-		writeFlow(&b, m, m.GeneratedAt)
-	case "floor":
-		writeFloor(&b, m, m.GeneratedAt, false)
-	case "cost":
-		writeUsage(&b, m)
-	case "requests":
-		writeRequests(&b, m, m.GeneratedAt)
-	case "sources":
-		writeSources(&b, m)
-	case "next":
-		writeNext(&b, m)
-	default:
-		return fmt.Errorf("unknown board view %q", view)
-	}
+	spec.text(&b, m)
 	_, err := io.WriteString(w, b.String())
 	return err
 }

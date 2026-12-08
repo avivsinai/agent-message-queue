@@ -2,7 +2,7 @@ package board
 
 import (
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"encoding/base64"
 	"html/template"
 	"io"
@@ -18,13 +18,20 @@ import (
 var (
 	//go:embed web/page.html
 	pageHTML string
+	//go:embed web/views/*.html
+	viewTemplates embed.FS
 	//go:embed web/page.css
 	pageCSS string
 	//go:embed web/page.js
 	pageJS string
 )
 
-var pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{"stripArgs": stripArgs}).Parse(pageHTML))
+var pageTemplate = loadPageTemplate()
+
+func loadPageTemplate() *template.Template {
+	t := template.Must(template.New("page").Funcs(template.FuncMap{"stripArgs": stripArgs}).Parse(pageHTML))
+	return template.Must(t.ParseFS(viewTemplates, "web/views/*.html"))
+}
 
 // stripCall is one strip's template input: its unique heading id and where
 // its commands sit.
@@ -66,7 +73,7 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
-	return pageTemplate.Execute(w, buildPage(m, regenerate))
+	return writePage(w, m, buildPage(m, regenerate), boardViews, pageTemplate)
 }
 
 // WriteLiveHTML renders the page `amq-board serve` serves: the same page,
@@ -82,42 +89,40 @@ func writeLiveHTML(w io.Writer, m Model, token string) error {
 	p := buildPage(m, "")
 	p.WriteToken = token
 	p.Live, p.CSP = true, liveCSP
-	return pageTemplate.Execute(w, p)
+	return writePage(w, m, p, boardViews, pageTemplate)
 }
 
 type pageData struct {
-	WriteToken      string
-	Model           pageModel
-	Stale           bool
-	StaleText       string
-	FreshnessWindow int64
-	CSS             template.CSS
-	JS              template.JS
-	CSP             string
-	Project         string
-	Health          string
-	Generated       string
-	Confirmed       string
-	Clock           string
-	Sessions        string
-	Fleet           string
-	Sources         []pageSource
-	Limits          []pageLimit
-	Waiting         pageBay
-	Bays            []pageBay
-	Roster          []pageSession
-	RosterNote      string
-	Regenerate      string
-	Version         string
-	Dir             string
-	Live            bool
-	TaskChoices     []pageTaskChoice
-	Views           []pageView
-	Inbox           pageInbox
-	Flow            pageFlow
-	Floor           pageFloor
-	Cost            pageCost
-	Requests        pageRequests
+	WriteToken               string
+	Model                    pageModel
+	Stale                    bool
+	StaleText                string
+	FreshnessWindow          int64
+	CSS                      template.CSS
+	JS                       template.JS
+	CSP                      string
+	Project                  string
+	Health                   string
+	Generated                string
+	Confirmed                string
+	Clock                    string
+	Sessions                 string
+	Fleet                    string
+	Sources                  []pageSource
+	Limits                   []pageLimit
+	Waiting                  pageBay
+	Bays                     []pageBay
+	Roster                   []pageSession
+	RosterNote               string
+	Regenerate               string
+	Version                  string
+	Dir                      string
+	Live                     bool
+	TaskChoices              []pageTaskChoice
+	DefaultView              string
+	PrimaryNav, SecondaryNav []viewLink
+	Inbox                    pageInbox
+	live                     map[[2]string]string
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under
@@ -181,12 +186,6 @@ func buildPageModel(m Model) pageModel {
 		}
 	}
 	return pm
-}
-
-type pageView struct {
-	ID, Title, Description, Empty string
-	Coverage                      pageGaps
-	Strips                        []pageStrip
 }
 
 // pageGap is one source the view rests on that is not fully read: its name,
@@ -465,34 +464,8 @@ func buildPage(m Model, regenerate string) pageData {
 	if len(p.QuietRoster) > 0 {
 		p.QuietTitle = pluralize(len(p.QuietRoster), "session") + " without recent presence"
 	}
-	p.Views = buildViews(m, now, live)
+	p.live = live
 	p.Inbox = buildInboxPage(m.Inbox, now)
-	p.Flow = buildFlowPage(m, now, live, p.Inbox.link)
-	p.Floor = buildFloorPage(m, now)
-	// The Agents view folds into Floor: wake and presence observations sit
-	// under a disclosure on the Floor view instead of their own view.
-	p.Floor.Roster, p.Floor.QuietRoster = p.Roster, p.QuietRoster
-	p.Floor.QuietTitle, p.Floor.RosterNote = p.QuietTitle, p.RosterNote
-	p.Cost = buildCostPage(m.Usage, now)
-	// Limit and fleet disclosures belong under their Cost table, not Floor.
-	p.Cost.Fleet = p.Fleet
-	// The Limits table holds each account limit once. This disclosure keeps
-	// fleet totals and other-session coverage that the table does not carry.
-	if m.Usage != nil && len(m.Usage.Fleet) > 0 {
-		for _, a := range m.Usage.Accounts {
-			if a.OtherSessions == 0 {
-				continue
-			}
-			text := accountName(a.Key) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, now, false)
-			if a.Detail != "" {
-				text += " · " + a.Detail
-			}
-			p.Cost.OtherSessions = append(p.Cost.OtherSessions, clean(text))
-		}
-	}
-	p.Fleet = ""
-	p.Limits = nil
-	p.Requests = buildRequestsPage(m, now)
 	seen := map[string]bool{}
 	addTask := func(id, title string) {
 		if id == "" || seen[id] || hasControl(id) {
