@@ -645,8 +645,9 @@ roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
 
 `--serve` installs a second unit running `amq-board serve` with the same
-working directory and session. A plain reinstall keeps that second unit;
-only `--serve=false` removes it. Uninstall removes both units. Each process
+working directory and session. A plain reinstall refreshes an existing
+second unit without enabling a missing one; only `--serve=false` removes it.
+Uninstall removes both units. Each process
 start chooses a new loopback port and token. Run `amq-board service status`
 for the current URL. Install JSON carries `store_digest`; direct serve prints
 the token URL only on a terminal. Service and piped output name the mode-0600

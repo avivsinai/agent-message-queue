@@ -319,7 +319,13 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	serveStarted := false
 	servePath := ""
-	if withServe {
+	installedServe, err := locateBoardServe(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitActionRequired
+	}
+	serveManaged := withServe || serveChoice == nil && installedServe.file.Owned
+	if serveManaged {
 		serveUnit := boardServeUnit(storeDigest(store.Dir))
 		previousServe, err := readBoardInstallation(serveUnit)
 		if err != nil {
@@ -358,13 +364,8 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 			return exitActionRequired
 		}
 	} else if serveChoice != nil {
-		installation, err := locateBoardServe(dir)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
-			return exitActionRequired
-		}
-		if installation.file.Owned {
-			if err := installation.remove(); err != nil {
+		if installedServe.file.Owned {
+			if err := installedServe.remove(); err != nil {
 				fmt.Fprintf(os.Stderr, "amq-board: could not remove the board page service: %v\n", err)
 				return exitActionRequired
 			}
@@ -372,7 +373,7 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	if asJSON {
 		result := map[string]any{"installed": true, "replaced": before.Owned || prior.file.Owned, "project": route.Project, "session": route.Session, "store": store.Dir, "started": started, "path": path, "dir": dir, "executable": exe, "notify": notify, "as": observer, "warning": warning}
-		if withServe {
+		if serveManaged {
 			result["serve_started"], result["serve_path"], result["store_digest"] = serveStarted, servePath, storeDigest(store.Dir)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(result)
@@ -400,7 +401,7 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	} else {
 		fmt.Printf("Board route is %s of %s. Floor notices are disabled.\n", board.SessionDescription(route.Session), project)
 	}
-	if withServe {
+	if serveManaged {
 		if serveStarted {
 			fmt.Printf("Installed and started %s: amq-board serve also starts at each login.\n", servePath)
 		} else {
@@ -741,7 +742,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		}
 		installation = current
 		if !current.file.Owned {
-			prior, priorErr := installedServeInDirectory(dir, digest)
+			prior, priorErr := installedServeInDirectory(dir, current.path)
 			if prior.path != "" {
 				installation, installation.otherStore = prior, true
 			}

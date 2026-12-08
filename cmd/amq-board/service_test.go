@@ -237,6 +237,15 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 		t.Fatalf("plain reinstall exited %d", code)
 	}
 	assertServe(true)
+	movedExe := filepath.Join(project, "amq-board-next")
+	if err := os.Rename(exe, movedExe); err != nil {
+		t.Fatal(err)
+	}
+	exe = movedExe
+	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
+		t.Fatalf("plain reinstall after executable move exited %d", code)
+	}
+	assertServe(true)
 	st, err := inspectBoardServe(versionRunner{exe: exe})
 	if err != nil || st.State != "current" || !filepath.IsAbs(st.Record) || st.StoreDigest != storeDigest(run.store.Dir) {
 		t.Fatalf("serve status = %+v, %v", st, err)
@@ -254,6 +263,10 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	}
 	allowStop = true
 	install(false)
+	assertServe(false)
+	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
+		t.Fatalf("plain reinstall without a page unit exited %d", code)
+	}
 	assertServe(false)
 	install(true)
 	assertServe(true)
