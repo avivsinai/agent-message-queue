@@ -64,13 +64,14 @@ func TestReplyStrictCompletesMailboxRequest(t *testing.T) {
 
 func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 	for _, tc := range []struct {
-		name, actor string
-		ignorePin   bool
-		wantRefusal bool
+		name, actor, wantText string
+		ignorePin             bool
+		wantRefusal           bool
 	}{
 		{name: "plain terminal"},
 		{name: "owner terminal", actor: reservedHumanHandle},
 		{name: "seat terminal", actor: "alpha", wantRefusal: true},
+		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
 		{name: "session pin override does not bypass", actor: "alpha", ignorePin: true, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,8 +89,12 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			}
 			err := runReply(args)
 			if tc.wantRefusal {
-				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "unpinned owner terminal") {
-					t.Fatalf("reply error = %v (exit %d), want owner-seat context mismatch", err, GetExitCode(err))
+				wantText := tc.wantText
+				if wantText == "" {
+					wantText = "unpinned owner terminal"
+				}
+				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), wantText) {
+					t.Fatalf("reply error = %v (exit %d), want owner-seat context mismatch containing %q", err, GetExitCode(err), wantText)
 				}
 				assertNoOwnerOutboxMessages(t, root)
 				return

@@ -177,7 +177,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 	f.key = store.BaseRoot + "#" + sent.ID
-	live := board.Live{WriteToken: "fixture-write-authority", Submit: ownerAnswer(ctx, store, pinned), Now: time.Now,
+	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(ctx, store, pinned), Now: time.Now,
 		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model },
 		Logf:  func(format string, args ...any) { fmt.Fprintf(&f.log, format, args...) }}
@@ -251,11 +251,17 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	if len(match) != 2 {
 		t.Fatalf("page has no write credential: status=%d", page.Code)
 	}
+	if !strings.Contains(page.Body.String(), "board pinned to seat asker") {
+		t.Fatal("page does not warn that a seat-pinned board disables answers")
+	}
 	req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)
 	req.Header.Set("X-AMQ-Write-Token", string(match[1]))
 	w := f.serve(req)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("seat actor answer status = %d, want %d: %s", w.Code, http.StatusConflict, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "pinned to seat") {
+		t.Fatalf("seat actor refusal does not name its cause: %s", w.Body.String())
 	}
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("seat actor delivered %d owner answers", got)
