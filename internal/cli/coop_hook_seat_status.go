@@ -1,10 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -12,11 +12,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
-
-// seatBackgroundFile records the latest Stop evidence that work remains in
-// flight. A new session or prompt clears it; an idle-only event cannot erase
-// that evidence without a fresh task list.
-const seatBackgroundFile = ".seat-status-background"
 
 const coopSeatStatusHookMarker = "AMQ_SEAT_STATUS_HOOK=1 "
 
@@ -48,13 +43,29 @@ func coopSeatStatusHooks(bin, store string, version dialogguard.ClaudeVersion, v
 }
 
 type claudeSeatStatusInput struct {
-	Event            string            `json:"hook_event_name"`
-	NotificationType string            `json:"notification_type"`
-	BackgroundTasks  []json.RawMessage `json:"background_tasks"`
+	Event            string          `json:"hook_event_name"`
+	SessionID        string          `json:"session_id"`
+	AgentID          string          `json:"agent_id"`
+	NotificationType string          `json:"notification_type"`
+	BackgroundTasks  json.RawMessage `json:"background_tasks"`
 }
 
-// writeClaudeSeatStatus applies one Claude hook payload to presence. The
-// receiver is installed only by coop install-hooks --seat-status.
+// stopBackground distinguishes an explicit task list from absent, null or
+// malformed optional evidence. Only an explicit list may replace known work.
+func stopBackground(raw json.RawMessage) *bool {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	var tasks []json.RawMessage
+	if err := json.Unmarshal(raw, &tasks); err != nil {
+		return nil
+	}
+	background := len(tasks) > 0
+	return &background
+}
+
+// writeClaudeSeatStatus applies one Claude hook payload to activity. It never
+// changes the manually managed presence status or note.
 func writeClaudeSeatStatus(stdin io.Reader) error {
 	var in claudeSeatStatusInput
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&in); err != nil {
@@ -67,68 +78,29 @@ func writeClaudeSeatStatus(stdin io.Reader) error {
 	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
 		return nil
 	}
+	if in.Event == "Stop" && in.AgentID != "" {
+		return nil
+	}
 	switch in.Event {
-	case "SessionStart", "UserPromptSubmit":
-		if err := clearSeatBackground(root, me); err != nil {
-			return err
-		}
-		if in.Event == "SessionStart" {
-			_, err = presence.SetAutomaticStatus(root, me, "idle")
-		} else {
-			_, err = presence.SetAutomaticRunStart(root, me)
-		}
-		return err
+	case "SessionStart":
+		_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, new(bool))
+	case "UserPromptSubmit":
+		_, err = presence.SetHookActivity(root, me, "running", in.SessionID, new(bool))
 	case "Notification":
 		if in.NotificationType == "idle_prompt" {
-			return writeClaudeSeatIdleUnlessBackground(root, me)
+			_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, nil)
 		}
 	case "Stop":
-		// Claude's Stop snapshot contains work still in flight. Keep its
-		// generic shape: subagents and shell tasks use the same list.
-		background := len(in.BackgroundTasks) > 0
-		if err := writeSeatBackground(root, me, background); err != nil {
-			return err
+		background := stopBackground(in.BackgroundTasks)
+		state := ""
+		if background != nil && *background {
+			state = "running"
+		} else if background != nil {
+			state = "idle"
 		}
-		status := "idle"
-		if background {
-			status = "running"
-		}
-		_, err = presence.SetAutomaticStatus(root, me, status)
-		return err
+		_, err = presence.SetHookActivity(root, me, state, in.SessionID, background)
 	case "StopFailure":
-		return writeClaudeSeatIdleUnlessBackground(root, me)
+		_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, nil)
 	}
-	return nil
-}
-
-func writeClaudeSeatIdleUnlessBackground(root, me string) error {
-	_, err := os.Stat(seatBackgroundPath(root, me))
-	switch {
-	case err == nil:
-		return nil
-	case !os.IsNotExist(err):
-		return err
-	}
-	_, err = presence.SetAutomaticStatus(root, me, "idle")
-	return err
-}
-
-func seatBackgroundPath(root, me string) string {
-	return filepath.Join(fsq.AgentBase(root, me), seatBackgroundFile)
-}
-
-func clearSeatBackground(root, me string) error {
-	err := os.Remove(seatBackgroundPath(root, me))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
-
-func writeSeatBackground(root, me string, background bool) error {
-	if !background {
-		return clearSeatBackground(root, me)
-	}
-	_, err := fsq.WriteStateFile(root, filepath.Join("agents", me, seatBackgroundFile), []byte("{}\n"), 0o600)
 	return err
 }

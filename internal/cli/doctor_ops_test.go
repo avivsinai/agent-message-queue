@@ -58,6 +58,7 @@ func TestRunOpsChecks_BasicAgentStats(t *testing.T) {
 
 	// Write presence for alice
 	p := presence.New("alice", "busy", "working", time.Now())
+	p.HookActivity = &presence.HookActivity{State: "running", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), BackgroundActive: true, SessionID: "session-1"}
 	if err := presence.Write(root, p); err != nil {
 		t.Fatalf("write presence: %v", err)
 	}
@@ -99,6 +100,9 @@ func TestRunOpsChecks_BasicAgentStats(t *testing.T) {
 	// Alice should have presence
 	if alice.PresenceStatus != "busy" {
 		t.Errorf("alice presence = %q, want %q", alice.PresenceStatus, "busy")
+	}
+	if alice.HookActivity == nil || alice.HookActivity.State != "running" || !alice.HookActivity.BackgroundActive || alice.HookActivity.SessionID != "session-1" {
+		t.Errorf("alice hook activity = %+v", alice.HookActivity)
 	}
 
 	// Bob should have 1 DLQ

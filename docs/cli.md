@@ -1411,7 +1411,7 @@ Usage:
 
 Options:
   -from-hook
-        Report harness activity (idle preserves finished and the note)
+        Report harness activity separately from status and note
   -json
         Emit JSON output
   -me string
@@ -2092,16 +2092,18 @@ Options:
 ```text
 $ amq coop uninstall-hooks --help
 Usage:
-  amq coop uninstall-hooks [--harness claude|codex]
+  amq coop uninstall-hooks [--harness claude|codex] [--seat-status]
 
 Remove the co-op hooks (AMQ_COOP_HOOK, AMQ_COOP_STOP_HOOK and AMQ_SEAT_STATUS_HOOK entries) from
 $CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json), or with
 --harness codex from $CODEX_HOME/hooks.json.
-Other settings and hooks are not changed.
+Other settings and hooks are not changed. With --seat-status only the status chain is removed;
 
 Options:
   -harness string
         claude, or codex (default "claude")
+  -seat-status
+        Remove only Claude seat-status hooks
 ```
 
 ## amq coop hook

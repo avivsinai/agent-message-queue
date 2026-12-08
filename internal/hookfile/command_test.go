@@ -4,7 +4,6 @@ package hookfile
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,34 +61,24 @@ func TestAbsentBinaryHookCommandIsSilent(t *testing.T) {
 
 }
 
-// Regression: seat-status uninstall left empty event chains behind.
-// Pruning them must preserve foreign hooks.
-func TestUninstallCommandHooksAtPruneRemovesOnlyEmptyChains(t *testing.T) {
+func TestUninstallPreservesPreexistingEmptyChain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	ours := `{"matcher":"","hooks":[{"type":"command","command":"AMQ_SEAT_STATUS_HOOK=1 true","timeout":2}]}`
-	foreign := `{"matcher":"","hooks":[{"type":"command","command":"operator-hook","timeout":2}]}`
-	raw := []byte("{\n  \"ordered\": 9007199254740993,\n  \"hooks\": {\n    \"Notification\": [" + ours + "],\n    \"StopFailure\": [" + ours + "],\n    \"Stop\": [" + foreign + "],\n    \"Untouched\": []\n  }\n}\n")
+	raw := []byte("{\n  \"ordered\": 9007199254740993,\n  \"hooks\": {\n    \"Notification\": [],\n    \"Stop\": []\n  }\n}\n")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := UninstallCommandHooksAtPrune(path, "AMQ_SEAT_STATUS_HOOK=1", []string{"Notification", "StopFailure"}); err != nil {
+	const marker = "AMQ_SEAT_STATUS_HOOK=1"
+	if _, err := InstallCommandHooksAt(path, []CommandHook{{Event: "Notification", Marker: marker, Command: marker + " true", Timeout: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallCommandHooksAt(path, marker, []string{"Notification"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !json.Valid(got) {
-		t.Fatalf("pruned settings are invalid:\n%s", got)
-	}
-	for _, removed := range []string{`"Notification"`, `"StopFailure"`} {
-		if bytes.Contains(got, []byte(removed)) {
-			t.Errorf("empty chain %s remains:\n%s", removed, got)
-		}
-	}
-	for _, kept := range []string{"9007199254740993", `"Stop"`, "operator-hook", `"Untouched": []`} {
-		if !bytes.Contains(got, []byte(kept)) {
-			t.Errorf("unrelated setting %q was removed:\n%s", kept, got)
-		}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("pre-existing empty chain changed on uninstall:\nbefore: %s\nafter:  %s", raw, got)
 	}
 }

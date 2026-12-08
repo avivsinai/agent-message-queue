@@ -53,9 +53,12 @@ presence status by default. Enable it in the environment that starts pi:
 AMQ_SEAT_STATUS=1 amq coop exec --me pi-main pi
 ```
 
-The extension reports `running` at `agent_start` and `idle` at `agent_settled`
-and session start. Automatic idle preserves an explicit `finished` status and
-the presence note. Waiting on a prompt remains the dialog guard's job.
+The extension reports hook activity `running` at `agent_start` and `idle` at
+`agent_settled` and session start. Activity is separate from the manual presence
+status and note, with its own observation time. Only the serving bridge
+generation reports it; a waiting pi writes nothing. On the board, fresh activity
+has its own freshness-bounded line and never makes a seat Working. Waiting on a
+prompt remains the dialog guard's job.
 
 ## Embed in a host application
 

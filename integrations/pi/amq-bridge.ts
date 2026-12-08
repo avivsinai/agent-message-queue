@@ -563,14 +563,16 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// session's once it started, else what the identity source gives
 	// without a session.
 	const who = (): AmqIdentity | undefined => (session ? session.identity : resolveIdentity(options, undefined));
-	// Opt-in status writes retain event order and report failures in the UI.
-	// The CLI preserves an explicit finished report when a run settles idle.
+	// Opt-in activity writes retain event order and belong to the serving
+	// bridge generation. A waiting or displaced pi never writes owner activity.
 	let seatStatusWrites = Promise.resolve();
 	const reportSeatStatus = (status: "running" | "idle", ctx: ExtensionContext): Promise<void> => {
-		if (!options.seatStatus) return seatStatusWrites;
+		if (!options.seatStatus || !serving()) return seatStatusWrites;
 		const identity = who();
 		if (!identity) return seatStatusWrites;
+		const owner = bridge;
 		seatStatusWrites = seatStatusWrites.then(async () => {
+			if (!serving() || bridge !== owner) return;
 			try {
 				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
 				if (r.code !== 0) throw new Error(`amq exited ${r.code}: ${r.stderr.trim()}`);

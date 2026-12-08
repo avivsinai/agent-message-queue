@@ -11,7 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
-func TestClaudeSeatStatusTracksBackgroundWork(t *testing.T) {
+func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	root := filepath.Join(t.TempDir(), "queue")
 	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
@@ -19,31 +19,35 @@ func TestClaudeSeatStatusTracksBackgroundWork(t *testing.T) {
 	}
 	t.Setenv(envMe, "alpha")
 	t.Setenv(envRoot, root)
+	if _, err := presence.SetStatus(root, "alpha", "busy", "manual note"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Captured Claude Stop input contains these common fields and task
-	// entries. Values are generic; background_tasks holds work in flight.
-	stopWithWork := `{"session_id":"session-1","transcript_path":"/workspace/session.jsonl","cwd":"/workspace","permission_mode":"default","prompt_id":"prompt-1","effort":"medium","hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"Working","background_tasks":[{"id":"task-1","type":"subagent","status":"running","description":"Review the change","agent_type":"general-purpose"},{"id":"task-2","type":"shell","status":"running","description":"Run tests","command":"make test"}],"session_crons":[]}`
+	stopWithWork := `{"session_id":"session-1","hook_event_name":"Stop","background_tasks":[{"id":"task-1","type":"subagent"},{"id":"task-2","type":"shell"}]}`
 	for _, step := range []struct {
 		name, payload, want string
+		background          bool
 	}{
-		{"background stop", stopWithWork, "running"},
-		{"idle notification keeps background evidence", `{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"Idle"}`, "running"},
-		{"failure keeps background evidence", `{"hook_event_name":"StopFailure","error":"API unavailable"}`, "running"},
-		{"new prompt", `{"hook_event_name":"UserPromptSubmit","prompt":"Continue"}`, "running"},
-		{"empty stop", `{"hook_event_name":"Stop","stop_hook_active":false,"background_tasks":[],"session_crons":[]}`, "idle"},
+		{"background stop", stopWithWork, "running", true},
+		{"idle notification keeps background evidence", `{"hook_event_name":"Notification","notification_type":"idle_prompt"}`, "running", true},
+		{"failure keeps background evidence", `{"hook_event_name":"StopFailure","error":"API unavailable"}`, "running", true},
+		{"subagent stop ignored", `{"hook_event_name":"Stop","agent_id":"task-1","background_tasks":[]}`, "running", true},
+		{"absent tasks preserve work", `{"hook_event_name":"Stop"}`, "running", true},
+		{"null tasks preserve work", `{"hook_event_name":"Stop","background_tasks":null}`, "running", true},
+		{"new prompt clears work", `{"hook_event_name":"UserPromptSubmit","prompt":"Continue"}`, "running", false},
+		{"empty stop", `{"hook_event_name":"Stop","background_tasks":[]}`, "idle", false},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			if err := writeClaudeSeatStatus(strings.NewReader(step.payload)); err != nil {
 				t.Fatal(err)
 			}
 			got, err := presence.Read(root, "alpha")
-			if err != nil || got.Status != step.want {
-				t.Fatalf("presence = %+v, err=%v; want %s", got, err, step.want)
+			activity := got.HookActivity
+			if err != nil || activity == nil || activity.State != step.want || activity.BackgroundActive != step.background {
+				t.Fatalf("activity = %+v, err=%v; want state=%s background=%v", activity, err, step.want, step.background)
 			}
-			_, markerErr := os.Stat(seatBackgroundPath(root, "alpha"))
-			wantMarker := step.name != "new prompt" && step.name != "empty stop"
-			if (markerErr == nil) != wantMarker {
-				t.Fatalf("background marker err=%v, want present=%v", markerErr, wantMarker)
+			if got.Status != "busy" || got.Note != "manual note" {
+				t.Fatalf("hook changed manual presence: %+v", got)
 			}
 		})
 	}
@@ -110,7 +114,7 @@ func TestCoopSeatStatusInstallIsOptIn(t *testing.T) {
 	}
 }
 
-func TestClaudeSeatStatusFinishedSurvivesBackgroundStop(t *testing.T) {
+func TestClaudeHookActivityDoesNotChangeFinished(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	root := filepath.Join(t.TempDir(), "queue")
 	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
@@ -125,21 +129,8 @@ func TestClaudeSeatStatusFinishedSurvivesBackgroundStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := presence.Read(root, "alpha")
-	if err != nil || got.Status != "finished" || got.Note != "handed off" {
-		t.Fatalf("background stop changed finished state: %+v, err=%v", got, err)
-	}
-	if _, err := os.Stat(seatBackgroundPath(root, "alpha")); err != nil {
-		t.Fatalf("background marker: %v", err)
-	}
-	if err := writeClaudeSeatStatus(strings.NewReader(`{"hook_event_name":"UserPromptSubmit"}`)); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = presence.Read(root, "alpha")
-	if got.Status != "running" {
-		t.Fatalf("new prompt status = %q", got.Status)
-	}
-	if _, err := os.Stat(seatBackgroundPath(root, "alpha")); !os.IsNotExist(err) {
-		t.Fatalf("new prompt retained background marker: %v", err)
+	if err != nil || got.Status != "finished" || got.Note != "handed off" || got.HookActivity == nil || !got.HookActivity.BackgroundActive {
+		t.Fatalf("background stop changed manual state: %+v, err=%v", got, err)
 	}
 }
 
@@ -226,5 +217,43 @@ func TestCoopSeatStatusPlainInstallRefreshesExistingEntries(t *testing.T) {
 	}
 	if got := bytes.Count(raw, []byte(coopSeatStatusHookMarker)); got != 5 {
 		t.Fatalf("refreshed seat-status entries = %d, want 5", got)
+	}
+}
+
+func TestCoopSeatStatusUninstallLeavesCoopHooks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	before, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runCoopUninstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(after, []byte(coopSeatStatusHookMarker)) {
+		t.Fatalf("status-only uninstall kept its chain:\n%s", after)
+	}
+	for _, verb := range []string{"session-start", "stop", "prompt", "wait"} {
+		needle := []byte("--no-update-check coop hook " + verb)
+		if bytes.Count(before, needle) != bytes.Count(after, needle) {
+			t.Errorf("status-only uninstall changed %s", verb)
+		}
+	}
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks(nil) }); err != nil {
+		t.Fatal(err)
+	}
+	after, err = os.ReadFile(settings)
+	if err != nil || bytes.Contains(after, []byte(coopSeatStatusHookMarker)) {
+		t.Fatalf("plain reinstall restored opted-out status hooks (%v):\n%s", err, after)
 	}
 }

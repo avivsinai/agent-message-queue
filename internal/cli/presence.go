@@ -12,14 +12,15 @@ import (
 )
 
 type presenceListItem struct {
-	Schema             int    `json:"schema,omitempty"`
-	Handle             string `json:"handle"`
-	Status             string `json:"status"`
-	LastSeen           string `json:"last_seen,omitempty"`
-	Note               string `json:"note,omitempty"`
-	NoteAt             string `json:"note_at,omitempty"`
-	Kind               string `json:"kind"`
-	PresenceApplicable bool   `json:"presence_applicable"`
+	Schema             int                    `json:"schema,omitempty"`
+	Handle             string                 `json:"handle"`
+	Status             string                 `json:"status"`
+	LastSeen           string                 `json:"last_seen,omitempty"`
+	Note               string                 `json:"note,omitempty"`
+	NoteAt             string                 `json:"note_at,omitempty"`
+	HookActivity       *presence.HookActivity `json:"hook_activity,omitempty"`
+	Kind               string                 `json:"kind"`
+	PresenceApplicable bool                   `json:"presence_applicable"`
 	// PresenceError is set when presence.json exists but cannot be read;
 	// Status is then "unknown".
 	PresenceError string `json:"presence_error,omitempty"`
@@ -45,7 +46,7 @@ func runPresenceSet(args []string) error {
 	common := addCommonFlags(fs)
 	statusFlag := fs.String("status", "", "Status string")
 	noteFlag := fs.String("note", "", "Optional note")
-	fromHook := fs.Bool("from-hook", false, "Report harness activity (idle preserves finished and the note)")
+	fromHook := fs.Bool("from-hook", false, "Report harness activity separately from status and note")
 	usage := usageWithFlags(fs, "amq presence set --me <agent> --status <status> [options]")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -79,10 +80,8 @@ func runPresenceSet(args []string) error {
 		return UsageError("--from-hook requires --status running or idle")
 	}
 	var p presence.Presence
-	if *fromHook && status == "running" {
-		p, err = presence.SetAutomaticRunStart(root, common.Me)
-	} else if *fromHook {
-		p, err = presence.SetAutomaticStatus(root, common.Me, status)
+	if *fromHook {
+		p, err = presence.SetHookActivity(root, common.Me, status, "", new(bool))
 	} else {
 		p, err = presence.SetStatus(root, common.Me, status, note)
 	}
@@ -159,6 +158,19 @@ func runPresenceList(args []string) error {
 		return nil
 	}
 	for _, item := range items {
+		if item.HookActivity != nil {
+			activity := item.HookActivity
+			line := "  hook " + activity.State
+			if observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt); err == nil {
+				line += fmt.Sprintf(" (observed %s ago)", time.Since(observed).Round(time.Minute))
+			}
+			if activity.BackgroundActive {
+				line += "; background active"
+			}
+			if err := writeStdout("%s\n", line); err != nil {
+				return err
+			}
+		}
 		if !item.PresenceApplicable {
 			if err := writeStdout("%s  human\n", item.Handle); err != nil {
 				return err
@@ -208,6 +220,7 @@ func presenceListItemFromPresence(p presence.Presence, kind string, presenceAppl
 		LastSeen:           p.LastSeen,
 		Note:               p.Note,
 		NoteAt:             p.NoteAt,
+		HookActivity:       p.HookActivity,
 		Kind:               kind,
 		PresenceApplicable: presenceApplicable,
 	}

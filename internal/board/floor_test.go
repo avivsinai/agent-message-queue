@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
 // Each seat gets the first state its evidence supports; an abandoned
@@ -494,6 +495,33 @@ func TestStationMayWaitLosesToWorking(t *testing.T) {
 	// The may state is ordered after Working in the Floor's rule order.
 	if slices.Index(StationStates, StationDialogMay) < slices.Index(StationStates, StationWorking) {
 		t.Error("may_wait_on_prompt must read after working in the state table")
+	}
+}
+
+func TestHookActivityExpiresAndNeverCountsAsWorking(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	a := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceStatus: "finished",
+		HookActivity: &presence.HookActivity{State: "running", ObservedAt: now.Add(-time.Minute).Format(time.RFC3339Nano), BackgroundActive: true, SessionID: "session-1"},
+	}}
+	st := newStation(&Model{}, a, false, now, cfg, now)
+	if st.State == StationWorking || st.Status != "finished" || st.HookActivity == nil {
+		t.Fatalf("station = %+v", st)
+	}
+	summary := summarizeStation(st, nil, cfg, now)
+	if !strings.Contains(summary.Status, "hook running") || !strings.Contains(summary.Status, "background active") || !strings.Contains(summary.Older, "finished") {
+		t.Fatalf("fresh activity display = %+v", summary)
+	}
+	a.HookActivity.ObservedAt = now.Add(-cfg.LivenessWindow - time.Minute).Format(time.RFC3339Nano)
+	st = newStation(&Model{}, a, false, now, cfg, now)
+	summary = summarizeStation(st, nil, cfg, now)
+	if summary.Status != "" || !strings.Contains(summary.Older, "hook running last observed") {
+		t.Fatalf("stale activity display = %+v", summary)
+	}
+	a.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-time.Minute)}}
+	if st := newStation(&Model{}, a, false, now, cfg, now); st.State != StationWorking {
+		t.Fatalf("fresh usage with stale activity = %q, want Working", st.State)
 	}
 }
 

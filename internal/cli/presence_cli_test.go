@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestRunPresenceSetUserListsAsHuman(t *testing.T) {
 	}
 }
 
-func TestRunPresenceSetFromHookPreservesFinished(t *testing.T) {
+func TestRunPresenceSetFromHookSeparatesActivity(t *testing.T) {
 	root := t.TempDir()
 	if _, err := presence.SetStatus(root, "worker", "finished", "done"); err != nil {
 		t.Fatal(err)
@@ -72,8 +73,22 @@ func TestRunPresenceSetFromHookPreservesFinished(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := presence.Read(root, "worker")
-	if err != nil || got.Status != "finished" || got.Note != "done" {
+	if err != nil || got.Status != "finished" || got.Note != "done" || got.HookActivity == nil || got.HookActivity.State != "idle" {
 		t.Fatalf("presence after hook idle = %+v, err=%v", got, err)
+	}
+	output, err := captureEnvStdout(t, func() error {
+		return runPresenceList([]string{"--root", root, "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []presenceListItem
+	if err := json.Unmarshal([]byte(output), &items); err != nil || len(items) != 1 || items[0].HookActivity == nil || items[0].HookActivity.State != "idle" {
+		t.Fatalf("presence list = %+v, err=%v", items, err)
+	}
+	text, err := captureEnvStdout(t, func() error { return runPresenceList([]string{"--root", root}) })
+	if err != nil || !strings.Contains(text, "finished") || !strings.Contains(text, "hook idle") {
+		t.Fatalf("presence text = %q, err=%v", text, err)
 	}
 }
 

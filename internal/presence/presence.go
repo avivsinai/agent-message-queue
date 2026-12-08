@@ -11,6 +11,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
+// HookActivity is a harness-observed signal, separate from the agent's
+// manually managed status and note. ObservedAt, not LastSeen, dates it.
+type HookActivity struct {
+	State            string `json:"state"`
+	ObservedAt       string `json:"observed_at"`
+	BackgroundActive bool   `json:"background_active"`
+	SessionID        string `json:"session_id,omitempty"`
+}
+
 // Presence captures the current presence for an agent handle.
 type Presence struct {
 	Schema   int    `json:"schema"`
@@ -20,12 +29,13 @@ type Presence struct {
 	Note     string `json:"note,omitempty"`
 	// NoteAt is the note text's last change, not a wake's liveness Touch.
 	// Absence means its age is unknown, not recently written.
-	NoteAt           string `json:"note_at,omitempty"`
-	NotifierStatus   string `json:"notifier_status,omitempty"`
-	NotifierMode     string `json:"notifier_mode,omitempty"`
-	NotifierReason   string `json:"notifier_reason,omitempty"`
-	DoorbellParked   bool   `json:"doorbell_parked,omitempty"`
-	DoorbellAttempts uint   `json:"doorbell_attempts,omitempty"`
+	NoteAt           string        `json:"note_at,omitempty"`
+	HookActivity     *HookActivity `json:"hook_activity,omitempty"`
+	NotifierStatus   string        `json:"notifier_status,omitempty"`
+	NotifierMode     string        `json:"notifier_mode,omitempty"`
+	NotifierReason   string        `json:"notifier_reason,omitempty"`
+	DoorbellParked   bool          `json:"doorbell_parked,omitempty"`
+	DoorbellAttempts uint          `json:"doorbell_attempts,omitempty"`
 }
 
 func New(handle, status, note string, now time.Time) Presence {
@@ -182,26 +192,30 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 	return Update(root, handle, statusChange(status, note))
 }
 
-// SetAutomaticStatus records harness activity without changing the agent's
-// note or explicit finished report. Only SetAutomaticRunStart starts new
-// work after that report.
-func SetAutomaticStatus(root, handle, status string) (Presence, error) {
-	switch status {
-	case "running", "idle":
+// SetHookActivity replaces observed state under the same lock as manual
+// status, notes and wake state. Nil background preserves its prior value.
+func SetHookActivity(root, handle, state, sessionID string, background *bool) (Presence, error) {
+	switch state {
+	case "", "running", "idle":
 	default:
-		return Presence{}, errors.New("automatic presence status must be running or idle")
+		return Presence{}, errors.New("hook activity state must be empty, running or idle")
 	}
 	return Update(root, handle, func(p *Presence) {
-		if p.Status == "finished" {
-			return
+		activity := HookActivity{State: "idle"}
+		if p.HookActivity != nil {
+			activity = *p.HookActivity
 		}
-		p.Status = status
+		if background != nil {
+			activity.BackgroundActive = *background
+		}
+		if state == "" || state == "idle" && background == nil && activity.BackgroundActive {
+			state = activity.State
+		}
+		activity.State = state
+		activity.SessionID = sessionID
+		activity.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		p.HookActivity = &activity
 	})
-}
-
-// SetAutomaticRunStart records a new prompt's explicit start of work.
-func SetAutomaticRunStart(root, handle string) (Presence, error) {
-	return Update(root, handle, func(p *Presence) { p.Status = "running" })
 }
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.

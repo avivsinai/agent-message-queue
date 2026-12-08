@@ -72,26 +72,25 @@ func TestPresenceWriteRead(t *testing.T) {
 	}
 }
 
-func TestAutomaticStatusPreservesFinishedUntilRunStart(t *testing.T) {
+func TestHookActivityPreservesManualPresence(t *testing.T) {
 	root := t.TempDir()
-	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
+	before, err := SetStatus(root, "worker", "finished", "handed off")
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, status := range []string{"idle", "running"} {
-		if _, err := SetAutomaticStatus(root, "worker", status); err != nil {
+	for _, state := range []string{"idle", "running"} {
+		background := state == "running"
+		if _, err := SetHookActivity(root, "worker", state, "session-1", &background); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err := Read(root, "worker")
-	if err != nil || got.Status != "finished" || got.Note != "handed off" {
-		t.Fatalf("after automatic status: p=%+v err=%v", got, err)
+	if err != nil || got.Status != "finished" || got.Note != "handed off" || got.NoteAt != before.NoteAt {
+		t.Fatalf("after hook activity: p=%+v err=%v", got, err)
 	}
-	if _, err := SetAutomaticRunStart(root, "worker"); err != nil {
-		t.Fatal(err)
-	}
-	got, err = Read(root, "worker")
-	if err != nil || got.Status != "running" || got.Note != "handed off" {
-		t.Fatalf("after running: p=%+v err=%v", got, err)
+	activity := got.HookActivity
+	if activity == nil || activity.State != "running" || !activity.BackgroundActive || activity.SessionID != "session-1" || activity.ObservedAt == "" {
+		t.Fatalf("hook activity = %+v", activity)
 	}
 }
 

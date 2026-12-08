@@ -113,6 +113,7 @@ type opsAgent struct {
 	NextFollowUpDue  string `json:"next_follow_up_due,omitempty"`
 	agentRegistrationJSON
 	PresenceStatus       string                   `json:"presence_status"`
+	HookActivity         *presence.HookActivity   `json:"hook_activity,omitempty"`
 	PresenceAgeSeconds   float64                  `json:"presence_age_seconds"`
 	PresenceSource       string                   `json:"presence_source,omitempty"`
 	NotifierStatus       string                   `json:"notifier_status,omitempty"`
@@ -325,6 +326,7 @@ func runOpsChecksWithSchema(
 		p, err := presence.Read(root, handle)
 		if err == nil {
 			agent.PresenceStatus = p.Status
+			agent.HookActivity = p.HookActivity
 			agent.NotifierStatus = p.NotifierStatus
 			agent.NotifierMode = p.NotifierMode
 			agent.NotifierReason = p.NotifierReason

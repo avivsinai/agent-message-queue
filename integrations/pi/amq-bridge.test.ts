@@ -2384,3 +2384,24 @@ test("seat status is opt-in and reports only running and idle", async () => {
 		else process.env.AMQ_SEAT_STATUS = previous;
 	}
 });
+
+test("a waiting pi does not report seat activity", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	const owner = harness();
+	const waiting = harness(undefined, owner.root);
+	try {
+		await owner.start();
+		await owner.emit("agent_start");
+		await waiting.start();
+		await waiting.emit("agent_start");
+		await waiting.emit("agent_settled");
+		assert.deepEqual(waiting.execCalls, []);
+		assert.deepEqual(owner.execCalls.map((c) => c.args.at(-1)), ["idle", "running"]);
+	} finally {
+		await waiting.done();
+		await owner.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
