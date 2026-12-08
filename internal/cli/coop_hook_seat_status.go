@@ -88,7 +88,7 @@ func writeClaudeSeatStatus(stdin io.Reader) error {
 		_, err = presence.SetHookActivity(root, me, "running", in.SessionID, new(bool), true)
 	case "Notification":
 		if in.NotificationType == "idle_prompt" {
-			_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, nil, false)
+			_, err = presence.SetHookActivity(root, me, "", in.SessionID, nil, false)
 		}
 	case "Stop":
 		background := stopBackground(in.BackgroundTasks)

@@ -197,8 +197,9 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 
 // SetHookActivity replaces observed state under the same lock as manual
 // status, notes and wake state. It does not refresh LastSeen or create a
-// default status. Nil background preserves its prior value. Prompt and start
-// events replace the session; ending and notification events must match it.
+// default status. An empty state with nil background means idle unless known
+// active background work preserves the record without a write. Prompt and
+// start events replace the session; ending and notification events match it.
 func SetHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool) (Presence, error) {
 	switch state {
 	case "", "running", "idle":
@@ -231,8 +232,11 @@ func SetHookActivity(root, handle, state, sessionID string, background *bool, re
 		if background != nil {
 			activity.BackgroundActive = *background
 		}
+		if state == "" && background == nil && activity.BackgroundActive {
+			return nil
+		}
 		if state == "" {
-			state = activity.State
+			state = "idle"
 		}
 		activity.State = state
 		activity.SessionID = sessionID

@@ -94,6 +94,22 @@ func TestRunPresenceSetFromHookSeparatesActivity(t *testing.T) {
 	}
 }
 
+// A hook-only record has no manual status. Listing a blank status made that
+// seat's output unreadable instead of stating that manual presence is unknown.
+func TestPresenceListLabelsHookOnlyStatusUnknown(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := presence.SetHookActivity(root, "worker", "idle", "session-1", new(bool), true); err != nil {
+		t.Fatal(err)
+	}
+	text, err := captureEnvStdout(t, func() error { return runPresenceList([]string{"--root", root}) })
+	if err != nil || !strings.HasPrefix(text, "worker  unknown") {
+		t.Fatalf("hook-only presence text = %q, err=%v", text, err)
+	}
+}
+
 // presence set rewrote presence.json from scratch and dropped the wake's
 // notifier and doorbell fields, so doctor --ops lost the wake state and wake
 // check stopped reporting doorbell_ready (found during PR #1152).

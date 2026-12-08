@@ -29,7 +29,8 @@ func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 		background          bool
 	}{
 		{"background stop", stopWithWork, "running", true},
-		{"idle notification keeps background evidence", `{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"session-1"}`, "idle", true},
+		// An idle prompt with known background work adds no state transition.
+		{"idle notification skips known work", `{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"session-1"}`, "running", true},
 		{"failure keeps background evidence", `{"hook_event_name":"StopFailure","error":"API unavailable","session_id":"session-1"}`, "idle", true},
 		{"subagent stop ignored", `{"hook_event_name":"Stop","agent_id":"task-1","background_tasks":[],"session_id":"session-1"}`, "idle", true},
 		// Missing task evidence keeps known background work, not a busy foreground.
@@ -37,6 +38,8 @@ func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 		{"null tasks preserve only work", `{"hook_event_name":"Stop","background_tasks":null,"session_id":"session-1"}`, "idle", true},
 		{"new prompt clears work", `{"hook_event_name":"UserPromptSubmit","prompt":"Continue","session_id":"session-1"}`, "running", false},
 		{"empty stop", `{"hook_event_name":"Stop","background_tasks":[],"session_id":"session-1"}`, "idle", false},
+		{"prompt without later stop", `{"hook_event_name":"UserPromptSubmit","session_id":"session-1"}`, "running", false},
+		{"idle notification without background", `{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"session-1"}`, "idle", false},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			if err := writeClaudeSeatStatus(strings.NewReader(step.payload)); err != nil {

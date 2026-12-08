@@ -210,8 +210,11 @@ func runPresenceList(args []string) error {
 
 func presenceListItemFromPresence(p presence.Presence, kind string, presenceApplicable bool) presenceListItem {
 	status := p.Status
-	if status == "" && kind == "human" {
-		status = "human"
+	if status == "" {
+		status = "unknown"
+		if kind == "human" {
+			status = "human"
+		}
 	}
 	return presenceListItem{
 		Schema:             p.Schema,
