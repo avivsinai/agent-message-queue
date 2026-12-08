@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"golang.org/x/term"
 )
 
 const serveUsage = `Usage: amq-board serve [--session <name>] [--no-self-upgrade]
@@ -184,8 +185,8 @@ func runServe(args []string) int {
 		// it through the same bounded log as every other serve message.
 		output = os.Stdout
 	}
-	_, _ = fmt.Fprintf(output, "amq-board: serving http://%s/%s/\n", host, secret)
-	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken}
+	_, _ = fmt.Fprint(output, serveAnnouncement(host, secret, serveRecordPath(), term.IsTerminal(int(os.Stdout.Fd()))))
+	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
 	}
@@ -309,12 +310,20 @@ func cleanServeObservation(ctx context.Context, served <-chan error, admitted *s
 // serveFile is the discovery record of a running serve, below ~/.amq.
 const serveFile = "serve.json"
 
+func serveRecordPath() string {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "board", serveFile)
+}
+
 // serveRecord is what a local client needs to read a running serve:
 // URL/<token>/model.json. The record is stale when PID is not alive.
 //
 // ProcessStart and WriteToken are present ONLY in serve.<pid>.json — they
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
-// them from serve.json, which keeps its current discovery shape.
+// them from serve.json. StoreDigest scopes a URL to its board store.
 type serveRecord struct {
 	URL          string    `json:"url"`
 	Token        string    `json:"token"`
@@ -322,6 +331,7 @@ type serveRecord struct {
 	StartedAt    time.Time `json:"started_at"`
 	ProcessStart string    `json:"process_start,omitempty"`
 	WriteToken   string    `json:"write_token,omitempty"`
+	StoreDigest  string    `json:"store_digest,omitempty"`
 }
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
@@ -445,6 +455,13 @@ func removeServeUpgradeFiles(dir string, pid int) {
 	state, lock := boardServeStatePaths(dir, pid)
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
+}
+
+func serveAnnouncement(host, secret, recordPath string, terminal bool) string {
+	if terminal {
+		return fmt.Sprintf("amq-board: serving http://%s/%s/\n", host, secret)
+	}
+	return fmt.Sprintf("amq-board: serving http://%s; token URL in %s\n", host, recordPath)
 }
 
 // randomToken is 128 random bits, hex encoded.

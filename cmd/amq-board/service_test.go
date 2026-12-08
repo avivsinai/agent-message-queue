@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -141,9 +143,8 @@ func TestBoardServiceStatus(t *testing.T) {
 	}
 }
 
-// Service review found preflight used the shell's amq and lost both session
-// error codes. The fixture is the CLI boundary, including its successful
-// env JSON for a named session whose directory does not exist.
+// Serve installation is opt-in: plain reinstall keeps it, explicit false
+// removes it, and uninstall finds it without the publication store.
 func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
@@ -219,12 +220,38 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	}
 	install := func(serve bool) {
 		t.Helper()
-		if code := runServiceInstall("sample", nil, "", serve, false); code != 0 {
+		if code := runServiceInstall("sample", nil, "", &serve, false); code != 0 {
 			t.Fatalf("install --serve=%v exited %d", serve, code)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(run.store.Dir, "serve.log"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	install(true)
 	assertServe(true)
+	info, err := os.Stat(filepath.Join(run.store.Dir, "serve.log"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("serve.log mode = %v, error %v", info.Mode(), err)
+	}
+	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
+		t.Fatalf("plain reinstall exited %d", code)
+	}
+	assertServe(true)
+	st, err := inspectBoardServe(versionRunner{exe: exe})
+	if err != nil || st.State != "current" || !filepath.IsAbs(st.Record) || st.StoreDigest != storeDigest(run.store.Dir) {
+		t.Fatalf("serve status = %+v, %v", st, err)
+	}
+	raw, err := os.ReadFile(servePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(servePath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err = inspectBoardServe(versionRunner{exe: exe})
+	if err != nil || st.State != "stale" || !strings.Contains(st.Fix, "--serve=true") {
+		t.Fatalf("stale serve status = %+v, %v", st, err)
+	}
 	allowStop = true
 	install(false)
 	assertServe(false)
@@ -235,20 +262,93 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if err := os.RemoveAll(run.store.Dir); err != nil {
 		t.Fatal(err)
 	}
-	if code := runServiceUninstall(false); code != 0 {
-		t.Fatalf("uninstall exited %d", code)
-	}
-	assertServe(false)
 	watchUnit := boardServiceUnit(storeDigest(run.store.Dir))
 	watchPath, err := watchUnit.Path()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(watchPath); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = write
+	code := runServiceUninstall(true)
+	os.Stdout = stdout
+	_ = write.Close()
+	resultJSON, err := io.ReadAll(read)
+	_ = read.Close()
+	if err != nil || code != 0 {
+		t.Fatalf("uninstall exited %d: %v: %s", code, err, resultJSON)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(resultJSON, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["path"] != servePath {
+		t.Fatalf("serve-only uninstall path = %q, want %q: %s", result["path"], servePath, resultJSON)
+	}
+	assertServe(false)
 	if _, err := os.Stat(watchPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("watch unit remains after uninstall: %v", err)
 	}
 }
 
+func TestBoardServeOptionIsTriState(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		set   bool
+		value bool
+	}{
+		{set: false},
+		{args: []string{"--serve"}, set: true, value: true},
+		{args: []string{"--serve=false"}, set: true, value: false},
+	} {
+		var option boardServeOption
+		flags := flag.NewFlagSet("test", flag.ContinueOnError)
+		flags.Var(&option, "serve", "")
+		if err := flags.Parse(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		choice := option.choice()
+		if tc.set != (choice != nil) || tc.set && *choice != tc.value {
+			t.Fatalf("args %q: option %+v, choice %v", tc.args, option, choice)
+		}
+	}
+}
+
+func TestServiceStatusDoesNotCreateAMQHome(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	home := t.TempDir()
+	t.Chdir(home)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	countPath := filepath.Join(home, "route-count")
+	t.Setenv("AMQ_TEST_ROUTE_COUNT", countPath)
+	if err := os.WriteFile(filepath.Join(home, "amq"), []byte("#!/bin/sh\nprintf x >> \"$AMQ_TEST_ROUTE_COUNT\"\nexit 9\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home)
+	code := -1
+	_, stderr := captureTestOutput(t, func() { code = runServiceStatus(true) })
+	if code != 0 {
+		t.Fatalf("status exited %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".amq")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only status created AMQ home: %v", err)
+	}
+	count, err := os.ReadFile(countPath)
+	if err != nil || len(count) != 1 {
+		t.Fatalf("route lookups = %q, error %v; want one", count, err)
+	}
+}
+
+// Service preflight uses its own PATH and preserves session resolution errors.
 func TestInstallResolvesSessionWithServiceExecutable(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")

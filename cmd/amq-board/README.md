@@ -645,11 +645,13 @@ roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
 
 `--serve` installs a second unit running `amq-board serve` with the same
-working directory and session. Reinstalling without `--serve` removes that
-second unit; uninstall removes both units. Each process start chooses a new
-loopback port and token. The current token URL is in mode-0600
-`~/.amq/board/serve.json`, also named as `serve_record` in install's JSON.
-Self-upgrade keeps the existing URL through its listener handover.
+working directory and session. A plain reinstall keeps that second unit;
+only `--serve=false` removes it. Uninstall removes both units. Each process
+start chooses a new loopback port and token. Run `amq-board service status`
+for the current URL. Install JSON carries `store_digest`; direct serve prints
+the token URL only on a terminal. Service and piped output name the mode-0600
+serve discovery record instead. Self-upgrade keeps the existing URL through
+its listener handover.
 
 - On macOS the agents end in `amq-board.HASH.plist` and
   `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
@@ -661,9 +663,11 @@ Self-upgrade keeps the existing URL through its listener handover.
   The default configuration directory is `~/.config`. Read the logs with
   `journalctl --user -u amq-board-HASH.service -u amq-board-HASH-serve.service`.
 
-Status reports whether the installed unit is current, stale or missing,
+Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Status and uninstall work after the board store is removed.
+and observer. Text status names the discovery record; JSON never prints the
+token and carries `store_digest`. Status and uninstall work after the board
+store is removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
