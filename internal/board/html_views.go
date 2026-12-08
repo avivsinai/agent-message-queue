@@ -7,19 +7,21 @@ import (
 	"time"
 )
 
-// buildViews lists the secondary views the page keeps: History alone.
-// Next, Work and Backlog were slices of Flow and are gone; Requests has
-// its own section, and Sources renders outside this list.
-func buildViews(m Model, now time.Time, live map[[2]string]string) []pageView {
-	history := pageView{ID: "history", Title: "History", Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
+type pageHistory struct {
+	Description, Empty string
+	Strips             []pageStrip
+}
+
+func historyPage(p *pageData, m Model) any {
+	history := pageHistory{Description: "Completed, cancelled, and no longer reported tasks. Their evidence remains available; they are outside current work and next actions.", Empty: "No historical tasks recorded."}
 	historical := newestCards(m.Historical)
 	if omitted := len(m.Historical) - len(historical); omitted > 0 {
 		history.Description += " Showing the " + strconv.Itoa(len(historical)) + " most recently updated of " + pluralize(len(m.Historical), "task") + "; " + jsonPointer + "."
 	}
 	for _, card := range historical {
-		history.Strips = append(history.Strips, buildStrip(card, now, live))
+		history.Strips = append(history.Strips, buildStrip(card, m.GeneratedAt, p.live))
 	}
-	return []pageView{history}
+	return history
 }
 
 // coverageGaps lists the sources a view rests on that were not fully read.
@@ -404,4 +406,25 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	}
 	f.Coverage = coverageGaps(m.Sources, func(source SourceView) bool { return source.Name == "amq" })
 	return f
+}
+
+func costViewPage(p *pageData, m Model) any {
+	cost := buildCostPage(m.Usage, m.GeneratedAt)
+	// Limit and fleet disclosures belong under their Cost table, not Floor.
+	cost.Fleet = p.Fleet
+	// The Limits table holds each account limit once. This disclosure keeps
+	// fleet totals and other-session coverage that the table does not carry.
+	if m.Usage != nil && len(m.Usage.Fleet) > 0 {
+		for _, a := range m.Usage.Accounts {
+			if a.OtherSessions == 0 {
+				continue
+			}
+			text := accountName(a.Key) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt, false)
+			if a.Detail != "" {
+				text += " · " + a.Detail
+			}
+			cost.OtherSessions = append(cost.OtherSessions, clean(text))
+		}
+	}
+	return cost
 }

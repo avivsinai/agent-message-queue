@@ -103,6 +103,9 @@ check-board-page:
 	@! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|setAttribute\(.on[a-z]|\.on[a-z]+[[:space:]]*=[^=]' internal/board/web/page.js || \
 		{ echo "internal/board/web/page.js uses a DOM API that parses strings as markup or code" >&2; exit 1; }
 
+	@! grep -RniE '<[[:space:]]*(script|style)([[:space:]>]|$$)|javascript[[:space:]]*:|(^|[[:space:]])on[a-z]+[[:space:]]*=' internal/board/web/views || \
+		{ echo "board view templates contain inline script, style, or event handlers" >&2; exit 1; }
+
 # Generate the human-facing command reference from the real CLI help output.
 docs-cli:
 	@set -eu; \

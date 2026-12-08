@@ -63,6 +63,7 @@ is true for this pass; the source's name is the incident identity.
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
+| `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
@@ -231,9 +232,21 @@ times that model's list price per million tokens. A subscription is
 not billed this way. Fast-mode, batch and regional multipliers are not
 applied. Prompt-length tiers and the recorded cache-write split are
 applied. The shipped price table is `internal/board/usage/prices.json`;
-each entry is a model id or prefix, longest match wins. Override or
-extend it under `{"usage":{"prices":{"models":[...]}}}` in
-`~/.amq/board.json`.
+the longest accepted match wins. List-price rows keep model-prefix matching.
+Only `public API equivalent` rows accept an organization prefix or an
+optional `suffixes` entry around the public name at model-name delimiters;
+an unlisted suffix stays unpriced. A `dated` row accepts only its exact id
+or that id plus `-YYYYMMDD` or `@YYYYMMDD`. Override or extend it under
+`{"usage":{"prices":{"models":[...]}}}` in `~/.amq/board.json`.
+The `families` object beside `models` maps a bare model name to its fallback
+full id; `{"usage":{"prices":{"families":{"sonnet":"claude-sonnet-5-5"}}}}`
+replaces one. A bare response uses the most frequent full id of that family
+in its root session first. Context suffixes such as `[1m]` and pi provider
+paths are removed before grouping and pricing. Price entries can carry
+`kind`, `note`, `source`, `checked`, `dated` and `suffixes` metadata.
+For example, a user override can set `"suffixes":["-x1"]` on a
+`public API equivalent` row to accept `acme-host/orgname-glm-5.3-flash-x1`;
+shipped rows deliberately carry no deployment suffixes.
 
 Claude and pi record each response's model in `message.model`. Codex reads
 active rollouts under `sessions/` and flat `archived_sessions/rollout-*.jsonl`
@@ -255,8 +268,8 @@ as 1-hour writes are priced at `cache_write_1h`; the rest at
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
-entry, or a later entry with a match already listed, logs a warning
-and is ignored.
+entry, a later entry with a match already listed, or a family without a
+name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. On a seat with two account kinds, money, shares and medians stay
@@ -559,14 +572,16 @@ clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
 
 In the served Inbox, choosing an option or opening "Answer in your
-own words" sends up to 4 KiB as `user` through a per-start token. The
-server checks the obligation and runs `amq reply` in the owner
-mailbox. Concurrent board submissions serialize across tabs and
-servers on the same project; an ordinary CLI answer between the
-final check and send can produce a duplicate. Two concurrent legacy
-publications that interrupt one sync commit leave the failing command
-printing `another writer published during this commit; run the command
-again`; no publication is lost.
+own words" sends up to 64 KiB as `user` through a per-start token. When
+text exceeds that limit, the refusal reports the answer's byte size and
+the limit; the textarea keeps the unsubmitted text. The server checks
+the obligation and runs `amq reply` in the owner mailbox. Concurrent
+board submissions serialize across tabs and servers on the same project;
+an ordinary CLI answer between the final check and send can produce a
+duplicate. Two concurrent legacy publications that interrupt one sync
+commit leave the failing command printing
+`another writer published during this commit; run the command again`;
+no publication is lost.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.
