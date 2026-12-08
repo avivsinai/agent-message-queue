@@ -231,9 +231,21 @@ times that model's list price per million tokens. A subscription is
 not billed this way. Fast-mode, batch and regional multipliers are not
 applied. Prompt-length tiers and the recorded cache-write split are
 applied. The shipped price table is `internal/board/usage/prices.json`;
-each entry is a model id or prefix, longest match wins. Override or
-extend it under `{"usage":{"prices":{"models":[...]}}}` in
-`~/.amq/board.json`.
+the longest accepted match wins. List-price rows keep model-prefix matching.
+Only `public API equivalent` rows accept an organization prefix or an
+optional `suffixes` entry around the public name at model-name delimiters;
+an unlisted suffix stays unpriced. A `dated` row accepts only its exact id
+or that id plus `-YYYYMMDD` or `@YYYYMMDD`. Override or extend it under
+`{"usage":{"prices":{"models":[...]}}}` in `~/.amq/board.json`.
+The `families` object beside `models` maps a bare model name to its fallback
+full id; `{"usage":{"prices":{"families":{"sonnet":"claude-sonnet-5-5"}}}}`
+replaces one. A bare response uses the most frequent full id of that family
+in its root session first. Context suffixes such as `[1m]` and pi provider
+paths are removed before grouping and pricing. Price entries can carry
+`kind`, `note`, `source`, `checked`, `dated` and `suffixes` metadata.
+For example, a user override can set `"suffixes":["-x1"]` on a
+`public API equivalent` row to accept `acme-host/orgname-glm-5.3-flash-x1`;
+shipped rows deliberately carry no deployment suffixes.
 
 Claude and pi record each response's model in `message.model`. Codex reads
 active rollouts under `sessions/` and flat `archived_sessions/rollout-*.jsonl`
@@ -255,8 +267,8 @@ as 1-hour writes are priced at `cache_write_1h`; the rest at
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
-entry, or a later entry with a match already listed, logs a warning
-and is ignored.
+entry, a later entry with a match already listed, or a family without a
+name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. On a seat with two account kinds, money, shares and medians stay

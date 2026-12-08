@@ -30,8 +30,9 @@ type Settings struct {
 // once. A home is absolute or starts with "~/". The budget takes a
 // Go duration ("5s") and a byte size ("512MB"; KB, MB and GB are 1024-based,
 // so the default 512MB is 512 << 20 bytes). Entries under "prices"."models"
-// replace the shipped entry with the same match or add one; a refused entry
-// is a warning and is ignored, and never turns usage off.
+// replace the shipped entry with the same match or add one; "families"
+// replaces a bare-model fallback by name. A refused entry is a warning and
+// is ignored, and never turns usage off.
 func LoadSettings(path, home string) (Settings, error) {
 	st := Settings{Enabled: true, Config: DefaultConfig(home)}
 	data, err := os.ReadFile(path)
@@ -65,9 +66,9 @@ func LoadSettings(path, home string) (Settings, error) {
 		st.Enabled = *u.Enabled
 	}
 	if len(u.Prices) > 0 {
-		var user []Price
-		user, st.Warnings = userPrices(path, u.Prices)
-		st.Config.Prices = st.Config.Prices.with(user)
+		user, families, warnings := userPrices(path, u.Prices)
+		st.Warnings = warnings
+		st.Config.Prices = st.Config.Prices.with(user, families)
 	}
 	for _, key := range slices.Sorted(maps.Keys(u.Accounts)) {
 		raw := u.Accounts[key]
@@ -182,14 +183,15 @@ func accountDeclarationKey(key, home string) (string, string) {
 	return key, ""
 }
 
-// userPrices reads the user's price entries, each on its own: a refused
-// entry is named in a warning and left out.
-func userPrices(path string, raw json.RawMessage) ([]Price, []string) {
+// userPrices reads the user's price and family entries, each on its own: a
+// refused entry is named in a warning and left out.
+func userPrices(path string, raw json.RawMessage) ([]Price, map[string]string, []string) {
 	var p struct {
-		Models []json.RawMessage `json:"models"`
+		Models   []json.RawMessage `json:"models"`
+		Families map[string]string `json:"families"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, []string{fmt.Sprintf("%s: usage.prices: %v; ignored", path, err)}
+		return nil, nil, []string{fmt.Sprintf("%s: usage.prices: %v; ignored", path, err)}
 	}
 	var out []Price
 	var warnings []string
@@ -206,7 +208,16 @@ func userPrices(path string, raw json.RawMessage) ([]Price, []string) {
 		seen[e.Match] = true
 		out = append(out, e)
 	}
-	return out, warnings
+	families := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(p.Families)) {
+		bare, model := strings.TrimSpace(name), strings.TrimSpace(p.Families[name])
+		if bare == "" || model == "" {
+			warnings = append(warnings, fmt.Sprintf("%s: usage.prices.families[%q]: name and fallback are required; ignored", path, name))
+			continue
+		}
+		families[bare] = model
+	}
+	return out, families, warnings
 }
 
 func expandHome(p, home string) (string, error) {
