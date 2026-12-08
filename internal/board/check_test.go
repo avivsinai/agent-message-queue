@@ -667,3 +667,104 @@ func TestCheckRequesterUnreachableIsNeverOverdue(t *testing.T) {
 		t.Fatalf("gone sentence = %q", s)
 	}
 }
+
+// Regression (qg6r review): published snapshots must attach an atomic,
+// db-scoped, actor-bound claim action so Snapshot.Project -> nextViewFields
+// and Snapshot.ProjectCheck -> Check both see unassigned ready beads.
+func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
+	now := time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC)
+	dbPath := "/tmp/demo-beads/beads.db"
+	beadFact := Item{
+		Source:    "beads",
+		Namespace: dbPath,
+		Ref:       Ref{Kind: RefBead, ID: "demo-r1"},
+		Title:     "Pull ready work",
+		State:     StateOpenUnowned,
+		Owner:     Owner{Kind: OwnerNone},
+		UpdatedAt: now.Add(-time.Hour),
+		Reason:    Reason{Since: now.Add(-time.Hour)},
+		Evidence:  []Evidence{{Field: "priority", Value: "P1"}},
+	}
+	snap := Snapshot{
+		Schema:      SnapshotSchema,
+		Generation:  1,
+		PublishedAt: now,
+		Input: Input{
+			Known:  map[string]string{"demo-r1": "open"},
+			Config: DefaultConfig(),
+			Now:    now,
+			Results: []NamedResult{
+				{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: dbPath}},
+				{Name: "amq", Result: Result{
+					Status: StatusOK, ObservedAt: now,
+					AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}},
+					Roster: []RosterEntry{{
+						Session: "s1", Handle: "builder", ValidHandle: true,
+						Counted: true, PresenceSource: "notifier_live",
+						LastReadAt: now.Add(-2 * time.Hour),
+					}},
+				}},
+			},
+		},
+		Facts: map[string]AliasFact{
+			"beads:demo-r1": {Fact: beadFact, ObservedAt: now},
+		},
+		Tasks: map[string]Task{
+			"bead:demo-r1": {
+				ID:         "bead:demo-r1",
+				Title:      beadFact.Title,
+				Authority:  "beads:demo-r1",
+				Aliases:    []string{"beads:demo-r1"},
+				Fact:       beadFact,
+				ObservedAt: now,
+			},
+		},
+	}
+
+	projected := snap.Project(DefaultConfig(), now, "test")
+	fields := nextViewFields(projected)
+	cards, _ := fields["cards"].([]viewCard)
+	wantNextCmd := `bd --actor "${AM_ME:?set AM_ME}" --db ` + dbPath + ` update demo-r1 --claim`
+	if len(cards) != 1 || len(cards[0].Actions) < 2 || cards[0].Actions[1].Command != wantNextCmd {
+		t.Fatalf("published next view cards = %+v, want claim %q", cards, wantNextCmd)
+	}
+
+	checkModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	problems, err := Check(checkModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSeatCmd := "bd --actor builder --db " + dbPath + " update demo-r1 --claim"
+	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || problems[0].CardID != "bead:demo-r1" || !strings.Contains(problems[0].Text, wantSeatCmd) {
+		t.Fatalf("published idle seat ready work = %+v, want %q", problems, wantSeatCmd)
+	}
+
+	// An idle seat with an open todo is not free.
+	checkModel.openTodos = map[Participant]bool{{Session: "s1", Handle: "builder"}: true}
+	problems, err = Check(checkModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat with open todo raised %+v", problems)
+	}
+
+	// Zero unassigned ready beads while a live seat is idle raises ready_queue_low.
+	snap.Tasks = map[string]Task{}
+	emptyModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	problems, err = Check(emptyModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReadyQueueLow || problems[0].Incident() != `["ready_queue_low"]` {
+		t.Fatalf("ready queue low = %+v", problems)
+	}
+
+	// Regression (qg6r round-2 review): a non-empty db path with control
+	// characters or a leading dash must refuse rather than weaken to ambient db.
+	for _, badDB := range []string{"/tmp/bad\ndb", "-weird"} {
+		if a, ok := ClaimBeadDB("demo-r1", badDB, map[string]string{"demo-r1": "open"}); ok {
+			t.Fatalf("ClaimBeadDB(%q) = %+v, want refused", badDB, a)
+		}
+	}
+}

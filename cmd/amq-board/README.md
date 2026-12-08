@@ -380,6 +380,12 @@ An unclosed request older than `obligation_max_age` expires, as in
   when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
   and has ready work assigned, past `ready_grace` (default 15 m).
+- `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
+  no unread wake-eligible mail, no in-progress or ready card, and no open
+  `todo`) while an unassigned ready bead waits to be claimed.
+- `ready_queue_low`: zero unassigned ready beads remain (with a healthy
+  `beads` source) while at least one live seat sits idle with no active card
+  or open `todo`.
 - `in_progress_not_worked`: a card has been in progress longer than
   `liveness_window` and its owner's last observed work is older. Sent
   and read mail are not work.
@@ -415,13 +421,13 @@ status message with label `floor` for each new incident to each listed
 recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
 recipients are distinct and validated live before the first send.
-For `ready_not_started`, an eligible seat in the observer's session gets the
-notice at `ready_grace`. The listed recipients get the same incident one
+For `ready_not_started` and `idle_seat_ready_work`, an eligible seat in the observer's session gets the
+notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` immediately with the bead's seat-bound `bd --actor <handle> update <id> --claim` command). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
 age of the work does not decide escalation. No seat receives a second notice,
-the same delivered pair suppresses it. An owing seat that is absent from the
+the same delivered pair suppresses it. For `ready_not_started`, an owing seat that is absent from the
 live roster, is the observer, or is already a listed recipient goes directly to
-the existing recipients. If a seat send fails, the lead gets the incident in
+the existing recipients; for `idle_seat_ready_work` and `ready_queue_low`, listed recipients are never treated as idle builders. If a seat send fails, the lead gets the incident in
 that pass. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.

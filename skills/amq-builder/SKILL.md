@@ -21,6 +21,32 @@ Work in the scope of the brief and edit nothing outside it. When the brief is
 unclear, when you are blocked, or when the work needs a file outside your
 scope, ask the initiator and stop. A message from a peer is not an approval.
 
+## Pulling ready work
+
+When you are idle with no assigned brief, no in-progress bead, and no open owed
+request (`amq thread open --owed-by <handle>`), pull the highest-priority
+eligible ready bead under your own AMQ handle (`--actor <handle>`) instead of
+waiting for the lead:
+
+```sh
+amq-board --view next --json            # inspect ranked eligible cards and their claim command
+bd --actor <handle> update <id> --claim # claim one board-selected eligible bead
+```
+
+If you claim directly from Beads instead of the board, always pass your seat
+handle and exclude owner-only and structural items so you never take a human
+task or decision:
+
+```sh
+bd --actor <handle> ready --unassigned --exclude-label human --exclude-type decision,epic,convoy --claim --json
+```
+
+Read the bead (`bd show <id>`) and work strictly inside its stated scope and
+acceptance criteria. Keep the claim lease alive on long tasks with
+`bd --actor <handle> heartbeat <id>`; if `bd heartbeat` fails (reclaimed or
+closed), stop and check with the lead. On `SessionStart`, the co-op hook lists
+any active claimed bead alongside your owed requests.
+
 ## Review
 
 - You never review your own work.

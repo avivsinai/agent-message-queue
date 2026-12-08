@@ -379,7 +379,7 @@ func TestBoardSourceDefects(t *testing.T) {
 				if got := actionCommand(cards[refT5], "show thread"); !strings.Contains(got, `--id '"$USER"'`) {
 					t.Errorf("T5 complete = %q", got)
 				}
-				if got := actionCommand(cards["bead:demo-b5"], "claim"); !strings.HasSuffix(got, `--assignee "$USER"`) {
+				if got := actionCommand(cards["bead:demo-b5"], "claim"); got != `bd --actor "${AM_ME:?set AM_ME}" update demo-b5 --claim` {
 					t.Errorf("demo-b5 claim = %q", got)
 				}
 			},

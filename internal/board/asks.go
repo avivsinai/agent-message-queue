@@ -100,15 +100,20 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 	return now.Add(-maxAge)
 }
 
-// projectAsks records whether any recipient still owes on each opener.
-// Only human obligations and timed agent obligations go on the board.
-func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask) {
+// projectAsks records whether any recipient still owes on each opener,
+// which non-human seats currently owe an open todo (timed or untimed), and
+// the asks shown on the board (human obligations and timed agent obligations).
+func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, map[Participant]bool) {
 	open := map[string]bool{}
 	asks := []Ask{}
+	openTodos := map[Participant]bool{}
 	for key, ob := range s.openObligations(cutoff) {
 		open[key] = true
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
+		if !human && m.Kind == "todo" {
+			openTodos[Participant(ob.Owner)] = true
+		}
 		due, news := replyTime(m), deadlineTime(m.NewsBy)
 		if !human && due.IsZero() && news.IsZero() {
 			continue
@@ -147,7 +152,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask) {
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks
+	return open, asks, openTodos
 }
 
 func replyTime(m Message) time.Time {

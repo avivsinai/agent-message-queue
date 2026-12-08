@@ -174,8 +174,16 @@ amq-builder skill.
 ### Idle work, priority, and broadcasts
 
 An idle seat takes the next ready task the highest priority first,
-the oldest among equals, without waiting for the lead. Work is staged
-as tasks ahead of time so an idle seat always has one.
+the oldest among equals, without waiting for the lead — atomically claiming it
+under its own seat handle (`bd --actor <handle> update <id> --claim` from
+`amq-board --view next --json`, or filtered
+`bd --actor <handle> ready --unassigned --exclude-label human --exclude-type decision,epic,convoy --claim --json`)
+and renewing its lease with `bd --actor <handle> heartbeat <id>`.
+Work is staged as tasks ahead of time so an idle seat always has one.
+`amq-board check --notify` nudges an idle seat once (`idle_seat_ready_work`)
+when unassigned ready beads wait before escalating to the lead, and raises
+`ready_queue_low` when unassigned ready beads reach zero while an idle seat
+waits. Use `bd reclaim` to return expired leases to the ready pool.
 
 Keep the most expensive seat out of routine mail. Each doorbell can start a
 full turn.
