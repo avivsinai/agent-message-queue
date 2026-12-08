@@ -102,11 +102,13 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 
 // projectAsks records whether any recipient still owes on each opener.
 // Only human obligations and timed agent obligations go on the board.
-func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask) {
+func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, map[string]*thread.Obligation) {
 	open := map[string]bool{}
+	obligations := map[string]*thread.Obligation{}
 	asks := []Ask{}
 	for key, ob := range s.openObligations(cutoff) {
 		open[key] = true
+		obligations[key] = ob
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
 		due, news := replyTime(m), deadlineTime(m.NewsBy)
@@ -147,7 +149,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask) {
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks
+	return open, asks, obligations
 }
 
 func replyTime(m Message) time.Time {

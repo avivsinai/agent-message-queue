@@ -1784,12 +1784,12 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks := s.projectAsks(cfg.obligationCutoff(now))
+	open, asks, obligations := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
 	if !checkOnly {
-		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection)
+		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection, obligations)
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 			for _, r := range list {

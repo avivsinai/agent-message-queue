@@ -52,6 +52,7 @@ type handoffLeg struct {
 type handoffReport struct {
 	Schema  string     `json:"schema"`
 	Request string     `json:"request"`
+	Bead    string     `json:"bead,omitempty"`
 	Commit  string     `json:"commit"`
 	Review  handoffLeg `json:"review"`
 	Notice  handoffLeg `json:"notice"`
@@ -62,6 +63,7 @@ type handoffReport struct {
 type handoff struct {
 	me       string
 	request  string
+	bead     string
 	reviewer string // handle
 	commit   string
 	body     string
@@ -87,7 +89,8 @@ type handoff struct {
 func runHandoff(args []string) error {
 	fs := flag.NewFlagSet("handoff", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	idFlag := fs.String("id", "", "Id of the open request you owe")
+	idFlag := fs.String("id", "", "Id of the open request you owe (or use --bead)")
+	beadFlag := fs.String("bead", "", "Self-claimed bead id, without a root AMQ request")
 	toFlag := fs.String("to", "", "Reviewer handle (exactly one)")
 	commitFlag := fs.String("commit", "", "Full commit id of the candidate (40 or 64 lowercase hex characters)")
 	bodyFlag := fs.String("body", "", "Body string, @file, or - / empty to read stdin")
@@ -98,18 +101,20 @@ func runHandoff(args []string) error {
 	newsWithinFlag := fs.Duration("news-within", 0, "One notice if the reviewer sends no reply about the review request within this time (e.g. 20m)")
 	reminderNotifyFlag := fs.String("reminder-notify", "", "Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)")
 
-	usage := usageWithFlags(fs, "amq handoff --me <agent> --id <request> --to <reviewer> --commit <sha> --body <text|@file> [options]",
+	usage := usageWithFlags(fs, "amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]",
 		"Hand a candidate to a reviewer and tell the requester, in one command.",
 		"The reviewer gets a review_request for the commit. The requester of --id gets a",
 		"status labelled handed-off that names the reviewer, the commit and the review request.",
 		"The request stays open: close it yourself when the reviewed candidate is ready.",
 		"",
-		"--id must be an open request that you owe. Both messages are routed and authorized",
-		"before either is written. A message already in your outbox is not sent again, so",
-		"running the same command again completes a hand-off that stopped part way.",
+		"--id must be an open request that you owe. --bead records the task in",
+		"context.task_ref without requiring a root requester. Both messages are",
+		"routed and authorized before either is written. A message already in your",
+		"outbox is not sent again: rerunning completes a partial hand-off.",
 		"",
-		"Example:",
-		"  amq handoff --id <request> --to reviewer --commit <sha> --body \"ready for review\" --follow-up 1h")
+		"Examples:",
+		"  amq handoff --id <request> --to reviewer --commit <sha> --body \"ready for review\" --follow-up 1h",
+		"  amq handoff --bead <bead> --to reviewer --commit <sha> --body @review.txt")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -123,11 +128,20 @@ func runHandoff(args []string) error {
 		return UsageError("--me: %v", err)
 	}
 	request := strings.TrimSpace(*idFlag)
-	if request == "" {
-		return UsageError("--id is required")
+	bead := strings.TrimSpace(*beadFlag)
+	if request != "" && bead != "" {
+		return UsageError("--id and --bead are mutually exclusive")
 	}
-	if _, err := ensureFilename(request); err != nil {
-		return UsageError("--id: %v", err)
+	if request != "" {
+		if _, err := ensureFilename(request); err != nil {
+			return UsageError("--id: %v", err)
+		}
+	} else if bead != "" {
+		if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: bead}); err != nil {
+			return UsageError("--bead: %v", err)
+		}
+	} else {
+		return UsageError("one of --id or --bead is required")
 	}
 	reviewers, err := splitRecipients(strings.TrimSpace(*toFlag))
 	if err != nil {
@@ -173,6 +187,18 @@ func runHandoff(args []string) error {
 	if err != nil {
 		return err
 	}
+	if bead != "" {
+		// A self-claimed bead may also have a root request; notify its sender
+		// when that request is still owed, without making one mandatory.
+		for _, candidate := range red.Obligations {
+			if !candidate.Open() || candidate.Owner != mine || candidate.Opener.Kind != format.KindTodo {
+				continue
+			}
+			if ref, ok, parseErr := format.ParseTaskRef(candidate.Opener.Context); ok && parseErr == nil && ref == bead && (ob == nil || ob.Opener.RawTime.Before(candidate.Opener.RawTime)) {
+				ob = candidate
+			}
+		}
+	}
 	session := strings.TrimSpace(*sessionFlag)
 	project := strings.TrimSpace(*projectFlag)
 	reviewer := thread.Participant{Project: project, Session: session, Handle: reviewers[0]}
@@ -182,22 +208,26 @@ func runHandoff(args []string) error {
 	if reviewer == mine {
 		return UsageError("the reviewer is you; hand off to another agent")
 	}
-	if reviewer == ob.Requester {
+	if ob != nil && reviewer == ob.Requester {
 		return errors.New("the reviewer is the requester of this request; answer the request with amq reply")
 	}
 
 	h := &handoff{
-		me:             me,
-		request:        request,
-		reviewer:       reviewer.Handle,
-		commit:         commit,
-		body:           body,
-		reviewerLabel:  participantLabel(reviewer),
-		requesterLabel: participantLabel(ob.Requester),
+		me:            me,
+		request:       request,
+		bead:          bead,
+		reviewer:      reviewer.Handle,
+		commit:        commit,
+		body:          body,
+		reviewerLabel: participantLabel(reviewer),
+	}
+	if ob != nil {
+		h.requesterLabel = participantLabel(ob.Requester)
 	}
 	h.report = handoffReport{
 		Schema:  handoffSchema,
 		Request: request,
+		Bead:    bead,
 		Commit:  commit,
 		Review:  handoffLeg{To: h.reviewerLabel, State: handoffNotSent},
 		Notice:  handoffLeg{To: h.requesterLabel, State: handoffNotSent},
@@ -205,18 +235,31 @@ func runHandoff(args []string) error {
 
 	subject := strings.TrimSpace(*subjectFlag)
 	if subject == "" {
-		original := ob.Opener.Subject
+		original := "bead " + bead
+		if ob != nil {
+			original = ob.Opener.Subject
+		}
 		if original == "" {
 			original = "(no subject)"
 		}
 		subject = "Review: " + original
 	}
-	reviewContext, err := json.Marshal(map[string]any{"handoff": map[string]any{
-		"request":   request,
-		"requester": h.requesterLabel,
-		"reviewer":  h.reviewerLabel,
-		"commit":    commit,
-	}})
+	handoffData := map[string]any{
+		"reviewer": h.reviewerLabel,
+		"commit":   commit,
+	}
+	if request != "" {
+		handoffData["request"] = request
+		handoffData["requester"] = h.requesterLabel
+	}
+	reviewContextData := map[string]any{"handoff": handoffData}
+	if bead != "" {
+		handoffData["bead"] = bead
+		reviewContextData[format.TaskRefKey] = bead
+	} else if ref, ok, _ := format.ParseTaskRef(ob.Opener.Context); ok {
+		reviewContextData[format.TaskRefKey] = ref
+	}
+	reviewContext, err := json.Marshal(reviewContextData)
 	if err != nil {
 		return err
 	}
@@ -247,10 +290,23 @@ func runHandoff(args []string) error {
 	if *reminderNotifyFlag != "" {
 		leg1Args = append(leg1Args, "--reminder-notify", *reminderNotifyFlag)
 	}
-	leg2Args := append(slices.Clone(stepArgs), "--id", request, "--kind", format.KindStatus, "--notify", format.NotifyPassive, "--labels", handedOffLabel)
+	leg2Args := []string(nil)
+	if ob != nil {
+		leg2Args = append(slices.Clone(stepArgs), "--id", ob.Opener.ID, "--kind", format.KindStatus, "--notify", format.NotifyPassive, "--labels", handedOffLabel)
+	}
 
 	ran := false
 	err = runSendStep(leg1Args, nil, func(m1 outgoingMessage) error {
+		if len(leg2Args) == 0 {
+			release, err := lockHandoffs(m1.sourceFS, me)
+			if err != nil {
+				return err
+			}
+			defer release()
+			ran = true
+			h.handOff(m1, outgoingMessage{})
+			return nil
+		}
 		return runReplyStep(leg2Args, func(m2 outgoingMessage) error {
 			// The lock is taken once both steps passed their root and
 			// session guards, and it covers every outbox look-up and write.
@@ -291,8 +347,12 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 }
 
 // findOwedRequest returns the open obligation of the opener id that mine
-// owes, or the refusal that says why there is none.
+// owes, or the refusal that says why there is none. A bead hand-off has no
+// required root obligation.
 func findOwedRequest(entries []thread.Entry, obligations []*thread.Obligation, id string, mine thread.Participant) (*thread.Obligation, error) {
+	if id == "" {
+		return nil, nil
+	}
 	closed, requested := false, false
 	for _, ob := range obligations {
 		if ob.Opener.ID != id {
@@ -350,6 +410,9 @@ func (h *handoff) handOff(m1, m2 outgoingMessage) {
 		review.FollowUp, review.News = o.FollowUp, o.News
 	}
 
+	if h.requesterLabel == "" {
+		return
+	}
 	m2.body = fmt.Sprintf("%s\n\n%s", h.noticeLine(), h.body)
 	m2.context = map[string]any{"handoff": map[string]any{
 		"review":   review.ID,
@@ -423,9 +486,13 @@ func (h *handoff) fail(leg *handoffLeg, err error) {
 // isReview matches the review request of this hand-off.
 func (h *handoff) isReview(hdr format.Header) bool {
 	ctx := handoffContext(hdr)
-	return hdr.Kind == format.KindReviewRequest &&
-		slices.Equal(hdr.To, []string{h.reviewer}) &&
-		ctx["request"] == h.request && ctx["reviewer"] == h.reviewerLabel && ctx["commit"] == h.commit
+	if hdr.Kind != format.KindReviewRequest || !slices.Equal(hdr.To, []string{h.reviewer}) || ctx["reviewer"] != h.reviewerLabel || ctx["commit"] != h.commit {
+		return false
+	}
+	if h.bead != "" {
+		return ctx["bead"] == h.bead
+	}
+	return ctx["request"] == h.request
 }
 
 // isNotice matches the notice of this hand-off to the requester.

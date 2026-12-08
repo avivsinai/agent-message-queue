@@ -216,3 +216,26 @@ func TestExpiredOwnerQuestionLeavesNeedsYouAndHeadline(t *testing.T) {
 		t.Errorf("headline: %s", headline)
 	}
 }
+
+// Field: obligations for a closed bead or merged PR were triaged by hand.
+// The reduced obligation, not "no reply observed", selects the exact command.
+func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
+	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-time.Hour))
+	s := requestSnapshot(routed)
+	s.Tasks["bead-x"] = Task{ID: "bead-x", Title: "closed bead", Attachments: []string{routed.Key}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateDone}}
+	r := s.RequestView(requestNow).Recent[0]
+	if !r.Open || !r.StaleResolved || r.SettleCommand != "amq thread settle --root '/base/s1' --me 'builder' --older-than 0 --thread 'p2p/builder__reviewer' --owed-by 'reviewer'" {
+		t.Fatalf("resolved request = %+v", r)
+	}
+	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Authority: "beads:x", Aliases: []string{"github:repo/pull/12"}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateActive}}
+	s.Facts["github:repo/pull/12"] = AliasFact{Fact: Item{Ref: Ref{Kind: "github", ID: "12"}, State: StateDone}}
+	r = s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || r.SettleCommand == "" {
+		t.Fatalf("same-work PR's merged state did not resolve the row: %+v", r)
+	}
+	s.Facts["github:repo/pull/12"] = AliasFact{Fact: Item{State: StateActive}}
+	r = s.RequestView(requestNow).Recent[0]
+	if r.StaleResolved || r.SettleCommand != "" {
+		t.Fatalf("unresolved task was presented for settlement: %+v", r)
+	}
+}

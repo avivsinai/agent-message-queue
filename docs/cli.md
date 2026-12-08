@@ -725,21 +725,25 @@ Options:
 ```text
 $ amq handoff --help
 Usage:
-  amq handoff --me <agent> --id <request> --to <reviewer> --commit <sha> --body <text|@file> [options]
+  amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]
 
 Hand a candidate to a reviewer and tell the requester, in one command.
 The reviewer gets a review_request for the commit. The requester of --id gets a
 status labelled handed-off that names the reviewer, the commit and the review request.
 The request stays open: close it yourself when the reviewed candidate is ready.
 
---id must be an open request that you owe. Both messages are routed and authorized
-before either is written. A message already in your outbox is not sent again, so
-running the same command again completes a hand-off that stopped part way.
+--id must be an open request that you owe. --bead records the task in
+context.task_ref without requiring a root requester. Both messages are
+routed and authorized before either is written. A message already in your
+outbox is not sent again: rerunning completes a partial hand-off.
 
-Example:
+Examples:
   amq handoff --id <request> --to reviewer --commit <sha> --body "ready for review" --follow-up 1h
+  amq handoff --bead <bead> --to reviewer --commit <sha> --body @review.txt
 
 Options:
+  -bead string
+        Self-claimed bead id, without a root AMQ request
   -body string
         Body string, @file, or - / empty to read stdin
   -commit string
@@ -747,7 +751,7 @@ Options:
   -follow-up duration
         Notify me if the reviewer has not closed the review request after this duration (e.g. 30m)
   -id string
-        Id of the open request you owe
+        Id of the open request you owe (or use --bead)
   -json
         Emit JSON output
   -me string

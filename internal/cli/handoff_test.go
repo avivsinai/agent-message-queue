@@ -387,3 +387,78 @@ func TestHandoffLegOutcomeTellsCommittedFromFailed(t *testing.T) {
 		}
 	}
 }
+
+func handoffSendContext(t *testing.T, root, from, to, bead string) string {
+	t.Helper()
+	out, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", root, "--me", from, "--to", to, "--kind", "review_request", "--subject", "review bead", "--body", "candidate", "--context", `{"task_ref":"` + bead + `"}`, "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct{ ID string }
+	if err := json.Unmarshal([]byte(out), &sent); err != nil {
+		t.Fatal(err)
+	}
+	return sent.ID
+}
+
+func TestResolvedRequestSettleCommandUsesTheReducedScope(t *testing.T) {
+	root, request := handoffFixture(t)
+	review := handoffSendContext(t, root, "bob", "carol", request)
+	args := []string{"settle", "--root", root, "--me", "bob", "--older-than", "0", "--thread", "p2p/bob__carol", "--owed-by", "carol"}
+	if err := runThread(args); err != nil {
+		t.Fatalf("generated command equivalent: %v", err)
+	}
+	out, _ := captureOutput(t, func() error { return runThread([]string{"open", "--json", "--root", root}) })
+	var got threadOpenResult
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, ob := range got.Obligations {
+		if ob.Opener.ID == review {
+			t.Fatalf("review still open after settle command: %s", out)
+		}
+		if ob.Opener.ID != request {
+			t.Fatalf("unexpected settlement of %s: %s", ob.Opener.ID, out)
+		}
+	}
+}
+
+func TestHandoffBeadNeedsNoRootTodo(t *testing.T) {
+	root, _ := handoffFixture(t)
+	out, err := captureStdout(t, func() error {
+		return runHandoff([]string{"--root", root, "--me", "bob", "--bead", "demo-x1", "--to", "carol", "--commit", handoffTestCommit, "--body", "first", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first handoffReport
+	if err := json.Unmarshal([]byte(out), &first); err != nil || first.Notice.State != handoffNotSent || first.Notice.To != "" {
+		t.Fatalf("self-claimed bead reported a synthetic requester: %s, %v", out, err)
+	}
+	if msgs := inboxMessages(t, root, "carol"); len(msgs) != 1 || msgs[0].Header.Context["task_ref"] != "demo-x1" || handoffCtx(msgs[0])["bead"] != "demo-x1" {
+		t.Fatalf("review lacks bead identity: %+v", msgs)
+	}
+	out, err = captureStdout(t, func() error {
+		return runHandoff([]string{"--root", root, "--me", "bob", "--bead", "demo-x1", "--to", "carol", "--commit", "abcdef1234567890abcdef1234567890abcdef12", "--body", "recut"})
+	})
+	if err != nil || !strings.Contains(out, "Review request ") && !strings.Contains(out, " to carol: sent\n") {
+		t.Fatalf("recut report: %s; err %v", out, err)
+	}
+	var open threadOpenResult
+	stdout, _ := captureOutput(t, func() error { return runThread([]string{"open", "--json", "--root", root}) })
+	err = json.Unmarshal([]byte(stdout), &open)
+	var pending []string
+	for _, ob := range open.Obligations {
+		if ob.Opener.Kind == format.KindReviewRequest {
+			pending = append(pending, ob.Opener.ID)
+		}
+	}
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("recut left duplicate reviews: %s; err %v", stdout, err)
+	}
+	if got := pending[0]; got == first.Review.ID {
+		t.Fatalf("recut closed the new request rather than its predecessor: %s", stdout)
+	}
+}
