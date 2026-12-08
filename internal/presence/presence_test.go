@@ -113,6 +113,26 @@ func TestHookActivityDoesNotCreateManualPresence(t *testing.T) {
 	}
 }
 
+// A hook-only record has no manual status by design, but a subsequent
+// heartbeat must give it the normal active status instead of leaving it blank.
+func TestTouchActivatesHookOnlyPresence(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	background := false
+	if _, err := SetHookActivity(root, "worker", "idle", "session-1", &background, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := Touch(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(root, "worker")
+	if err != nil || got.Status != "active" || got.HookActivity == nil || got.HookActivity.State != "idle" {
+		t.Fatalf("presence after heartbeat = %+v, err=%v", got, err)
+	}
+}
+
 func TestTouchCreatesPresence(t *testing.T) {
 	root := t.TempDir()
 	if err := Touch(root, "alice"); err != nil {

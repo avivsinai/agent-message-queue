@@ -510,7 +510,7 @@ func TestHookActivityExpiresAndNeverCountsAsWorking(t *testing.T) {
 		t.Fatalf("station = %+v", st)
 	}
 	summary := summarizeStation(st, nil, cfg, now)
-	if !strings.Contains(summary.HookLine, "hook running") || !strings.Contains(summary.HookLine, "background active") || summary.Status != "" || !strings.Contains(summary.Older, "finished") {
+	if !strings.HasPrefix(summary.HookLine, "running,") || !strings.Contains(summary.HookLine, "background active") || summary.Status != "" || !strings.Contains(summary.Older, "finished") {
 		t.Fatalf("fresh activity display = %+v", summary)
 	}
 	a.HookActivity.ObservedAt = now.Add(-cfg.LivenessWindow - time.Minute).Format(time.RFC3339Nano)
@@ -561,13 +561,13 @@ func TestHookActivityRendersBesideSeparateManualNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if !strings.Contains(html, `manual note`) || !strings.Contains(html, `>Activity</span><span class="fact-value">hook running`) ||
-		!strings.Contains(html, "Observed by installed hooks, separately from the agent's manual status.") || strings.Contains(html, `<p>Status <q>hook running`) {
+	if !strings.Contains(html, `manual note`) || !strings.Contains(html, `>Activity</span><span class="fact-value">running,`) ||
+		!strings.Contains(html, "Observed by installed hooks, separately from the agent's manual status.") || strings.Contains(html, `<p>Status <q>running`) || strings.Contains(html, "Harness hook: hook") {
 		t.Fatal("hook activity is not rendered as a separate signal beside the note")
 	}
 	var text strings.Builder
 	writeFloor(&text, model, now, false)
-	if !strings.Contains(text.String(), "says “manual note” · hook running") || strings.Contains(text.String(), "status “hook running") {
+	if !strings.Contains(text.String(), "says “manual note” · hook: running,") || strings.Contains(text.String(), "status “hook running") {
 		t.Fatalf("text board mixed hook activity with manual status: %s", text.String())
 	}
 }

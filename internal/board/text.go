@@ -671,7 +671,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 			parts = append(parts, "says “"+f.Says+"”")
 		}
 		if f.HookLine != "" {
-			parts = append(parts, f.HookLine)
+			parts = append(parts, "hook: "+f.HookLine)
 		}
 		if f.Status != "" {
 			parts = append(parts, "status “"+f.Status+"”")

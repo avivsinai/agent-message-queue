@@ -956,11 +956,11 @@ func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFo
 	if err != nil || activity.State != "running" && activity.State != "idle" || observed.After(now.Add(time.Minute)) {
 		return "", ""
 	}
-	line := "hook " + activity.State
+	line := activity.State
 	if now.Sub(observed) >= freshFor {
-		return "", line + " last observed " + age(now.Sub(observed)) + " ago"
+		return "", "hook " + line + " last observed " + age(now.Sub(observed)) + " ago"
 	}
-	line += " · " + age(now.Sub(observed)) + " ago"
+	line += ", " + age(now.Sub(observed)) + " ago"
 	if activity.BackgroundActive {
 		line += "; background active"
 	}

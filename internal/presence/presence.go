@@ -170,6 +170,9 @@ func updated(handle string, data []byte, readErr error, change func(*Presence)) 
 	switch {
 	case readErr == nil:
 		if err := Decode(data, &p); err == nil {
+			if p.Status == "" {
+				p.Status = "active"
+			}
 			p.LastSeen = now.UTC().Format(time.RFC3339Nano)
 		} else if os.IsNotExist(err) {
 			// A cut advisory write is a lost heartbeat, not partially decoded
