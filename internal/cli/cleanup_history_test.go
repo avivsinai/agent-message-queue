@@ -17,6 +17,92 @@ import (
 // validHistoryMessage is a message whose header parses.
 const validHistoryMessage = "---json\n{\"schema\":1}\n---\nx\n"
 
+func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
+	for _, mode := range []string{"age", "size"} {
+		t.Run(mode, func(t *testing.T) {
+			root := newCleanupMailboxRoot(t, "claude")
+			base := fsq.AgentBase(root, "claude")
+			freshID, err := format.NewMessageID(time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := []struct {
+				id, labels, refs, body string
+			}{
+				{"2026-01-01T00-00-00.000Z_pid1_add", "pinned", "", "[image: note.png]\n"},
+				{"2026-02-01T00-00-00.000Z_pid1_withdraw", "pinned", "2026-01-01T00-00-00.000Z_pid1_add", "withdrawn\n"},
+				{"2026-03-01T00-00-00.000Z_pid1_ordinary", "pinned-old", "", "ordinary\n"},
+				{freshID, "decision", "", "fresh\n"},
+			}
+			for _, message := range messages {
+				labels := []string{}
+				if message.labels != "" {
+					labels = []string{message.labels}
+				}
+				refs := []string{}
+				if message.refs != "" {
+					refs = []string{message.refs}
+				}
+				data, err := (format.Message{Header: format.Header{Schema: 1, ID: message.id, From: "owner", To: []string{"claude"}, Created: "2026-03-01T00:00:00Z", Kind: format.KindDecision, Labels: labels, Refs: refs}, Body: message.body}).Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
+					if err := os.WriteFile(filepath.Join(dir, message.id+".md"), data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			image := filepath.Join(base, "remote-files", "note.png")
+			if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(image, []byte("image"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(image, old, old); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--history-older-than", "1h", "--yes"}
+			if mode == "size" {
+				var capBytes int64
+				for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
+					for _, id := range []string{messages[0].id, messages[1].id, freshID} {
+						info, err := os.Stat(filepath.Join(dir, id+".md"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						capBytes += info.Size()
+					}
+				}
+				imageInfo, err := os.Stat(image)
+				if err != nil {
+					t.Fatal(err)
+				}
+				capBytes += imageInfo.Size()
+				args = []string{"--history-max-size", fmt.Sprintf("%dB", capBytes), "--yes"}
+			}
+			if _, _, err := captureEnvOutput(t, func() error { return runCleanup(append(args, "--root", root)) }); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
+				for _, id := range []string{messages[0].id, messages[1].id, freshID} {
+					if _, err := os.Stat(filepath.Join(dir, id+".md")); err != nil {
+						t.Errorf("kept %s: %v", id, err)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(dir, messages[2].id+".md")); !os.IsNotExist(err) {
+					t.Errorf("ordinary decision remains in %s", dir)
+				}
+			}
+			if _, err := os.Stat(image); err != nil {
+				t.Errorf("pinned image: %v", err)
+			}
+		})
+	}
+}
+
 // cleanup with a size policy brings each mailbox's history under the size it
 // is given, oldest first, and leaves unread mail (unbounded mailboxes: 13.4k
 // read, 14.7k sent and 13.5k receipt files in one mailbox, bead

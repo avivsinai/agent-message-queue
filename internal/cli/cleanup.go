@@ -60,14 +60,16 @@ func runCleanup(args []string) error {
 		"mailbox under the root: read messages (inbox/cur), sent copies (outbox/sent),",
 		"receipts, and fetched remote files such as images (remote-files), oldest",
 		"first by the creation stamp in the message id, else the modification time. A size",
-		"(B, KB, MB or GB) bounds each mailbox's history by file size. Unread mail,",
-		"dead letters and their receipts, a message whose header does not parse,",
-		"extension data, every copy of a message that 'amq thread open --max-age 0'",
+		"(B, KB, MB or GB) bounds each mailbox's history by file size.",
+		"Unread mail, dead letters and their receipts, a message whose header does not parse,",
+		"messages labeled 'pinned' and their receipts, extension data,",
+		"every copy of a message that 'amq thread open --max-age 0'",
 		"lists as open, with the replies that ref it, the messages that closed an",
 		"obligation whose opener keeps a copy, and a remote file that",
 		"unread mail or such a message names as",
 		"[image: <path>] are never removed, and nothing is removed unless you run",
-		"this command. A size bound can remove an image an agent has not opened",
+		"this command. A pinned message stays until removed by hand.",
+		"A size bound can remove an image an agent has not opened",
 		"yet when no unread or open message names it. --history-older-than also",
 		"removes unparsable follow-up timers set aside as follow-ups/*.bad; an",
 		"armed follow-up timer is never removed.",
@@ -217,6 +219,15 @@ func runCleanup(args []string) error {
 		scan, open, closers, err := openObligationIDs(absPath(root))
 		if err != nil {
 			return err
+		}
+		for _, entry := range scan.Entries {
+			if !slices.Contains(entry.Labels, "pinned") {
+				continue
+			}
+			open[entry.ID] = true
+			for _, occurrence := range entry.Occurrences {
+				open[fsq.HistoryID(filepath.Base(occurrence.Path))] = true
+			}
 		}
 		images, err := referencedRemoteFiles(root, open)
 		if err != nil {
