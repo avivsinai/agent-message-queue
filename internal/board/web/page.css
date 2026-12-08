@@ -89,6 +89,8 @@ main, .mast-gen, footer { font-variant-numeric: tabular-nums; }
 .mast-id { display: flex; align-items: center; flex: 1 1 16rem; gap: 1rem; min-width: 0; }
 .brand { display: inline-flex; align-items: center; gap: .5rem; color: inherit; font: 600 1.3125rem var(--font-display); text-decoration: none; }
 .brand svg { flex: none; border-radius: .5rem; }
+.brand rect { fill: var(--accent); }
+.brand path { fill: var(--page); }
 .project { padding-inline-start: 1rem; border-inline-start: 1px solid var(--line); color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
 .snapshot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .5rem 1rem; }
 .mast-gen { color: var(--muted); font-size: .875rem; text-align: right; }
