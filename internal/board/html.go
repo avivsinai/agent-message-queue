@@ -97,6 +97,7 @@ type pageData struct {
 	WriteToken               string
 	AnswerLimit              string
 	AnswerNotice             string
+	OwnerSendMaxBytes        int
 	Model                    pageModel
 	Stale                    bool
 	StaleText                string
@@ -360,9 +361,10 @@ func buildPage(m Model, regenerate string) pageData {
 		project = m.Dir
 	}
 	p := pageData{
-		AnswerLimit: answerTextLimit(),
-		Model:       buildPageModel(m),
-		Stale:       m.Stale,
+		AnswerLimit:       answerTextLimit(),
+		OwnerSendMaxBytes: answerTextMaxBytes,
+		Model:             buildPageModel(m),
+		Stale:             m.Stale,
 		// The one header prints the model's verdict or the same age verdict
 		// the page timer derives.
 		StaleText:       staleText(m),

@@ -640,6 +640,7 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 			return err
 		}
 		if len(data) > snapshotLimit-snapshotReserve && state.pruneHistory(len(data)-pruneTarget, nil) {
+			s.pruneOwnerActions(state.PublishedAt)
 			if data, err = snapshotBytes(&state); err != nil {
 				return err
 			}
@@ -1206,13 +1207,15 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			// pending, its removal comes first and nothing more is pruned.
 			var over evidenceBoundError
 			if len(state.RetiredEvidence) == 0 && errors.As(err, &over) {
-				state.pruneHistory(int(over.excess), func(m Message) int {
+				if state.pruneHistory(int(over.excess), func(m Message) int {
 					info, err := os.Stat(filepath.Join(s.Dir, "evidence", m.EvidenceHash+".json"))
 					if err != nil {
 						return 0
 					}
 					return int(info.Size())
-				})
+				}) {
+					s.pruneOwnerActions(state.PublishedAt)
+				}
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
@@ -1630,6 +1633,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
+	m.BaseRoot = s.BaseRoot
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage

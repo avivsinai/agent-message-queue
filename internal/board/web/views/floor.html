@@ -36,6 +36,11 @@
           {{if or .Says .Status .OlderNotes}}<div class="self-report">{{if .Says}}<p>Says <q>{{.Says}}</q></p>{{end}}{{if .Status}}<p>Status <q>{{.Status}}</q></p>{{end}}{{if .OlderNotes}}<h3>Older notes</h3><p>{{.OlderNotes}}</p>{{end}}<p class="muted">The agent's own words; the board does not check them.</p></div>{{end}}
           <div><h3>Owned work</h3>{{if .Work}}<ul>{{range .Work}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="muted">No current card names this seat.</p>{{end}}{{if .Shared}}<p class="muted">The cards name the handle only; it has a mailbox in {{.SharedN}} sessions. The board does not guess which seat works on them.</p>{{end}}</div>
           {{with .Action}}{{template "cmd" .}}{{end}}
+          {{if and $.WriteToken .OwnerSend}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.OwnerSendSession}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
+            <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
+            <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
+            <button type="submit">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+          </form></details>{{end}}
         </div>
       </div>
     </details>

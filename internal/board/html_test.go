@@ -366,7 +366,7 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	liveHTML := live.String()
-	if !strings.Contains(liveHTML, "Answers you choose here are sent as you. Nothing else is run by this page.") {
+	if !strings.Contains(liveHTML, "Answers and messages you choose here are sent as you. Nothing else is run by this page.") {
 		t.Error("the live footer does not say what the served page sends")
 	}
 	if !strings.Contains(html, "Commands are copied, never run by this page.") {

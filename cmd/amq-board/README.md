@@ -173,9 +173,10 @@ one group labelled "base root" and follow the same Floor rules as named
 sessions. In a project that also has named sessions, base-root mailboxes
 appear as a group in the Quiet part of the Floor; remove a stale one with
 `amq cleanup --mailbox <handle> --root <base root>`. Reply,
-Drain, Wake-check and Message actions are not offered on these plates:
-they route through `--session`, which cannot name the base root, so the
-action builder fails closed.
+Drain and Wake-check actions are not offered on these plates: they route
+through `--session`, which cannot name the base root. Message is the sole
+exception for one base-roster handle: the owner form sends a `todo` or
+`question` with literal stdin text and an explicitly pinned `--root`.
 
 The state is the first that matches:
 
@@ -608,6 +609,31 @@ duplicate. Two concurrent legacy publications that interrupt one sync
 commit leave the failing command printing
 `another writer published during this commit; run the command again`;
 no publication is lost.
+
+A base-roster seat's Floor plate also has a Message form. Message sends
+`todo`; Request sends `question`, with text limited to 64 KiB. The server
+revalidates the recipient in the current roster and always dispatches
+`amq send` as `user` from the authenticated base root. It requires an
+owner-unpinned serve process, under the same guard as browser answers.
+Named-session plates keep
+their copy-only send commands; no session field can turn
+the form into a cross-session or fanout send.
+
+Each form attempt carries an `A-<8 hex UTC creation minute>-<12 hex random
+digits>` action id. Before dispatch, the
+board atomically reserves `<board>/owner-actions/<id>.json` (mode `0600`)
+under the owner action lock with a request fingerprint. An identical retry
+replays the saved message id and recipients without sending; a different
+request with the same id is refused. A reservation whose delivery is
+uncertain is indeterminate and refuses another send, including after a
+crash between reservation and dispatch. Unknown delivery never becomes
+an automatic retry. The file holds no message text. Completed attempt
+records expire with the history prune; pending and unreadable records
+remain so retention cannot hide an uncertain delivery. An action id carries
+its creation minute. Once retention could have removed its record, a missing
+record is refused with a thread-check command instead of allowing a second
+send; a still-present saved result can always replay. An id from a future
+minute is refused before dispatch.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.
