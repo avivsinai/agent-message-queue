@@ -62,8 +62,8 @@ func TestAbsentBinaryHookCommandIsSilent(t *testing.T) {
 
 }
 
-// Regression: S1b peer review B4. Seat-status uninstall must not leave
-// unsupported empty event chains behind, and must preserve foreign hooks.
+// Regression: seat-status uninstall left empty event chains behind.
+// Pruning them must preserve foreign hooks.
 func TestUninstallCommandHooksAtPruneRemovesOnlyEmptyChains(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	ours := `{"matcher":"","hooks":[{"type":"command","command":"AMQ_SEAT_STATUS_HOOK=1 true","timeout":2}]}`
