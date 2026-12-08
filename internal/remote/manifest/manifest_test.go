@@ -152,3 +152,84 @@ func TestValidLinkShareApprovalsPolicy(t *testing.T) {
 		t.Fatal("an unknown approvals policy was accepted")
 	}
 }
+
+// TestLinkEventsNeedsSchemaVersion3 pins that an events block on a link is
+// refused unless manifest schema_version is 3 (the version that admits it).
+func TestLinkEventsNeedsSchemaVersion3(t *testing.T) {
+	base := File{
+		Layer: Layer,
+		Links: []Link{{
+			Name: "ada", URL: "wss://example.test/link",
+			Shares: []LinkShare{{Binding: "pi", Consent: "local"}},
+			Events: &LinkEvents{
+				Enabled: true,
+				Subscriptions: []EventSubscription{
+					{To: []string{"claude"}, Sources: []string{"slack"}},
+				},
+			},
+		}},
+	}
+
+	// schema_version 2 rejects the events block.
+	f2 := base
+	f2.SchemaVersion = RelaySchemaVersion
+	if err := Validate(f2); err == nil {
+		t.Fatalf("schema_version 2 must reject a link with events")
+	}
+
+	// schema_version 3 accepts it.
+	f3 := base
+	f3.SchemaVersion = LinkEventsConfigVersion
+	if err := Validate(f3); err != nil {
+		t.Fatalf("schema_version 3 must accept a valid events block: %v", err)
+	}
+
+	// Enabled with no subscriptions refuses.
+	f4 := base
+	f4.SchemaVersion = LinkEventsConfigVersion
+	f4.Links[0].Events = &LinkEvents{Enabled: true}
+	if err := Validate(f4); err == nil {
+		t.Fatalf("enabled with no subscriptions must refuse")
+	}
+
+	// Invalid recipient handle refuses.
+	f5 := base
+	f5.SchemaVersion = LinkEventsConfigVersion
+	f5.Links[0].Events = &LinkEvents{
+		Enabled:       true,
+		Subscriptions: []EventSubscription{{To: []string{"Not A Handle!!"}}},
+	}
+	if err := Validate(f5); err == nil {
+		t.Fatalf("invalid recipient handle must refuse")
+	}
+
+	// Notify must be wake or passive.
+	f6 := base
+	f6.SchemaVersion = LinkEventsConfigVersion
+	f6.Links[0].Events = &LinkEvents{
+		Enabled:       true,
+		Subscriptions: []EventSubscription{{To: []string{"claude"}, Notify: "urgent"}},
+	}
+	if err := Validate(f6); err == nil {
+		t.Fatalf("notify=urgent must refuse")
+	}
+}
+
+// TestValidLinkEventsDefaults covers the effective default values.
+func TestValidLinkEventsDefaults(t *testing.T) {
+	e := &LinkEvents{}
+	if got := e.BatchWindowSecondsEffective(); got != 60 {
+		t.Errorf("default batch_window_s = %d, want 60", got)
+	}
+	if got := e.MaxEventsPerMailEffective(); got != 20 {
+		t.Errorf("default max_events_per_mail = %d, want 20", got)
+	}
+	e.BatchWindowSeconds = 5
+	e.MaxEventsPerMail = 7
+	if got := e.BatchWindowSecondsEffective(); got != 5 {
+		t.Errorf("explicit batch_window_s = %d, want 5", got)
+	}
+	if got := e.MaxEventsPerMailEffective(); got != 7 {
+		t.Errorf("explicit max_events_per_mail = %d, want 7", got)
+	}
+}

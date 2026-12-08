@@ -149,6 +149,7 @@ func TestValidKinds_ExactSet(t *testing.T) {
 		"decision":        true,
 		"status":          true,
 		"todo":            true,
+		"event":           true, // untrusted timeline event from a linked server
 	}
 
 	kinds := ValidKinds()

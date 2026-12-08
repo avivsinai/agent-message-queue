@@ -4,179 +4,498 @@
   "title": "AMQ Remote link frame v1",
   "description": "One frame of amq.remote.link/1, the WebSocket an amq-remote endpoint dials to a linked server. The envelope ignores unknown fields; every body is strict. A frame that expects a reply has id; a reply has re; hello has both. gen is absent on challenge and hello and present on every frame from welcome on. A frame is at most 4 MiB. Transport rules and golden frames: testdata/link/README.md.",
   "type": "object",
-  "required": ["schema", "body"],
+  "required": [
+    "schema",
+    "body"
+  ],
   "properties": {
-    "schema": { "const": "amq.remote.link/1" },
-    "id": { "$ref": "#/$defs/frame_id" },
-    "re": { "$ref": "#/$defs/frame_id" },
-    "gen": { "type": "integer", "minimum": 1 },
-    "body": { "type": "object" },
-    "grant_revoke_v2": { "const": true, "description": "Only on hello, only from a machine that accepts grant_revoke/2 on this connection. Transport metadata outside the signed hello. Absent means no advertised grant_revoke/2 support, not proof that the machine accepts grant_revoke/1." }
+    "schema": {
+      "const": "amq.remote.link/1"
+    },
+    "id": {
+      "$ref": "#/$defs/frame_id"
+    },
+    "re": {
+      "$ref": "#/$defs/frame_id"
+    },
+    "gen": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "body": {
+      "type": "object"
+    },
+    "grant_revoke_v2": {
+      "const": true,
+      "description": "Only on hello, only from a machine that accepts grant_revoke/2 on this connection. Transport metadata outside the signed hello. Absent means no advertised grant_revoke/2 support, not proof that the machine accepts grant_revoke/1."
+    }
   },
-  "anyOf": [{ "required": ["id"] }, { "required": ["re"] }],
-  "if": { "required": ["grant_revoke_v2"] },
-  "then": { "properties": { "body": { "required": ["schema"], "properties": { "schema": { "const": "amq.remote.link.hello/1" } } } } },
+  "anyOf": [
+    {
+      "required": [
+        "id"
+      ]
+    },
+    {
+      "required": [
+        "re"
+      ]
+    }
+  ],
+  "if": {
+    "required": [
+      "grant_revoke_v2"
+    ]
+  },
+  "then": {
+    "properties": {
+      "body": {
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "amq.remote.link.hello/1"
+          }
+        }
+      }
+    }
+  },
   "$defs": {
-    "frame_id": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
-    "b64url": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "base64url without padding (RFC 4648 section 5), never empty." },
-    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "sha256 of the RFC 8785 (JCS) bytes of the specified value." },
-    "opaque": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
-    "code": { "type": "string", "pattern": "^[a-z][a-z_]{0,63}$" },
+    "frame_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+    },
+    "b64url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "base64url without padding (RFC 4648 section 5), never empty."
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 of the RFC 8785 (JCS) bytes of the specified value."
+    },
+    "opaque": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z_]{0,63}$"
+    },
     "labels": {
       "type": "object",
-      "required": ["device", "session", "harness", "project"],
+      "required": [
+        "device",
+        "session",
+        "harness",
+        "project"
+      ],
       "additionalProperties": false,
       "properties": {
-        "device": { "type": "string", "maxLength": 128 },
-        "session": { "type": "string", "maxLength": 128 },
-        "harness": { "type": "string", "maxLength": 64 },
-        "project": { "type": "string", "maxLength": 128 }
+        "device": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "session": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "harness": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "project": {
+          "type": "string",
+          "maxLength": 128
+        }
       }
     },
     "binding": {
       "type": "object",
       "description": "One AMQ binding shared with this link, as the machine sees it now: its target, epoch, native session and labels are the values a consent document must equal. approve_tool and answer_question are false for the ordinary command interface. answer_info describes signed dialog answers.",
-      "required": ["binding", "target_id", "epoch", "native_session_id", "labels", "harness", "display_name", "attachment", "consent", "tools", "capabilities"],
+      "required": [
+        "binding",
+        "target_id",
+        "epoch",
+        "native_session_id",
+        "labels",
+        "harness",
+        "display_name",
+        "attachment",
+        "consent",
+        "tools",
+        "capabilities"
+      ],
       "additionalProperties": false,
       "properties": {
-        "binding": { "$ref": "#/$defs/opaque" },
-        "target_id": { "$ref": "#/$defs/opaque" },
-        "epoch": { "$ref": "#/$defs/opaque" },
-        "native_session_id": { "type": "string", "maxLength": 256 },
-        "labels": { "$ref": "#/$defs/labels" },
-        "harness": { "type": "string", "maxLength": 64 },
-        "display_name": { "type": "string", "maxLength": 128 },
-        "attachment": { "type": "string", "maxLength": 64 },
-        "consent": { "enum": ["passkey", "local"] },
-        "tools": { "type": "string", "maxLength": 64, "description": "The link's tool profile name; empty means no tools." },
-        "capabilities": { "$ref": "remote-session-v1.schema.json#/properties/capabilities" }
+        "binding": {
+          "$ref": "#/$defs/opaque"
+        },
+        "target_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "epoch": {
+          "$ref": "#/$defs/opaque"
+        },
+        "native_session_id": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "labels": {
+          "$ref": "#/$defs/labels"
+        },
+        "harness": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "display_name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "attachment": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "consent": {
+          "enum": [
+            "passkey",
+            "local"
+          ]
+        },
+        "tools": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "The link's tool profile name; empty means no tools."
+        },
+        "capabilities": {
+          "$ref": "remote-session-v1.schema.json#/properties/capabilities"
+        }
       }
     },
     "error": {
       "type": "object",
-      "required": ["code"],
+      "required": [
+        "code"
+      ],
       "additionalProperties": false,
       "properties": {
-        "code": { "$ref": "#/$defs/code" },
-        "message": { "type": "string", "maxLength": 1024 },
-        "retry_after_ms": { "type": "integer", "minimum": 0, "description": "Present with code busy." }
+        "code": {
+          "$ref": "#/$defs/code"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "retry_after_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Present with code busy."
+        }
       }
     },
     "challenge": {
       "type": "object",
-      "required": ["schema", "server_id", "nonce"],
+      "required": [
+        "schema",
+        "server_id",
+        "nonce"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.challenge/1" },
-        "server_id": { "$ref": "#/$defs/opaque" },
-        "nonce": { "$ref": "#/$defs/b64url", "minLength": 43 }
+        "schema": {
+          "const": "amq.remote.link.challenge/1"
+        },
+        "server_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "nonce": {
+          "$ref": "#/$defs/b64url",
+          "minLength": 43
+        }
       }
     },
     "hello": {
       "type": "object",
-      "required": ["schema", "device_key", "store_id", "amq_version", "signature", "bindings", "pending_local"],
+      "required": [
+        "schema",
+        "device_key",
+        "store_id",
+        "amq_version",
+        "signature",
+        "bindings",
+        "pending_local"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.hello/1" },
-        "device_key": { "$ref": "#/$defs/b64url", "description": "Ed25519 SPKI DER." },
-        "store_id": { "$ref": "#/$defs/opaque" },
-        "amq_version": { "type": "string", "maxLength": 64 },
-        "signature": { "$ref": "#/$defs/b64url", "description": "Ed25519 over \"amq.remote.link/1\\0hello\\0\" + server_id + \"\\0\" + nonce + \"\\0\" + store_id." },
-        "bindings": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/binding" } },
-        "pending_local": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/digest" }, "description": "Digests of consent documents waiting for a local confirmation." }
+        "schema": {
+          "const": "amq.remote.link.hello/1"
+        },
+        "device_key": {
+          "$ref": "#/$defs/b64url",
+          "description": "Ed25519 SPKI DER."
+        },
+        "store_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "amq_version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "signature": {
+          "$ref": "#/$defs/b64url",
+          "description": "Ed25519 over \"amq.remote.link/1\\0hello\\0\" + server_id + \"\\0\" + nonce + \"\\0\" + store_id."
+        },
+        "bindings": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/binding"
+          }
+        },
+        "pending_local": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/digest"
+          },
+          "description": "Digests of consent documents waiting for a local confirmation."
+        }
       }
     },
     "welcome": {
       "type": "object",
-      "required": ["schema", "user", "connection_generation", "limits"],
+      "required": [
+        "schema",
+        "user",
+        "connection_generation",
+        "limits"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.welcome/1" },
-        "user": { "type": "string", "maxLength": 256 },
-        "connection_generation": { "type": "integer", "minimum": 1 },
+        "schema": {
+          "const": "amq.remote.link.welcome/1"
+        },
+        "user": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "connection_generation": {
+          "type": "integer",
+          "minimum": 1
+        },
         "limits": {
           "type": "object",
-          "required": ["frame_bytes", "tasks_in_flight", "tool_calls_in_flight"],
+          "required": [
+            "frame_bytes",
+            "tasks_in_flight",
+            "tool_calls_in_flight"
+          ],
           "additionalProperties": false,
           "properties": {
-            "frame_bytes": { "type": "integer", "minimum": 1 },
-            "tasks_in_flight": { "type": "integer", "minimum": 1 },
-            "tool_calls_in_flight": { "type": "integer", "minimum": 0 }
+            "frame_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tasks_in_flight": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tool_calls_in_flight": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         }
       }
     },
     "signed_submit": {
       "type": "object",
-      "required": ["schema", "document_b64", "credential_id", "authenticator_data", "client_data_json", "signature"],
+      "required": [
+        "schema",
+        "document_b64",
+        "credential_id",
+        "authenticator_data",
+        "client_data_json",
+        "signature"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.signed_submit/1" },
-        "document_b64": { "$ref": "#/$defs/b64url", "description": "The exact amq.remote.consent/2 bytes that were signed (their JCS form)." },
-        "credential_id": { "$ref": "#/$defs/b64url" },
-        "authenticator_data": { "$ref": "#/$defs/b64url" },
-        "client_data_json": { "$ref": "#/$defs/b64url", "description": "The raw clientDataJSON bytes; never re-serialized." },
-        "signature": { "$ref": "#/$defs/b64url" }
+        "schema": {
+          "const": "amq.remote.link.signed_submit/1"
+        },
+        "document_b64": {
+          "$ref": "#/$defs/b64url",
+          "description": "The exact amq.remote.consent/2 bytes that were signed (their JCS form)."
+        },
+        "credential_id": {
+          "$ref": "#/$defs/b64url"
+        },
+        "authenticator_data": {
+          "$ref": "#/$defs/b64url"
+        },
+        "client_data_json": {
+          "$ref": "#/$defs/b64url",
+          "description": "The raw clientDataJSON bytes; never re-serialized."
+        },
+        "signature": {
+          "$ref": "#/$defs/b64url"
+        }
       }
     },
     "signed_answer": {
       "type": "object",
-      "required": ["schema", "document_b64", "credential_id", "authenticator_data", "client_data_json", "signature"],
+      "required": [
+        "schema",
+        "document_b64",
+        "credential_id",
+        "authenticator_data",
+        "client_data_json",
+        "signature"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.signed_answer/1" },
-        "document_b64": { "$ref": "#/$defs/b64url", "description": "The exact amq.remote.answer/1 bytes that were signed (their JCS form)." },
-        "credential_id": { "$ref": "#/$defs/b64url" },
-        "authenticator_data": { "$ref": "#/$defs/b64url" },
-        "client_data_json": { "$ref": "#/$defs/b64url", "description": "The raw clientDataJSON bytes; never re-serialized." },
-        "signature": { "$ref": "#/$defs/b64url" }
+        "schema": {
+          "const": "amq.remote.link.signed_answer/1"
+        },
+        "document_b64": {
+          "$ref": "#/$defs/b64url",
+          "description": "The exact amq.remote.answer/1 bytes that were signed (their JCS form)."
+        },
+        "credential_id": {
+          "$ref": "#/$defs/b64url"
+        },
+        "authenticator_data": {
+          "$ref": "#/$defs/b64url"
+        },
+        "client_data_json": {
+          "$ref": "#/$defs/b64url",
+          "description": "The raw clientDataJSON bytes; never re-serialized."
+        },
+        "signature": {
+          "$ref": "#/$defs/b64url"
+        }
       }
     },
     "answer_document": {
       "type": "object",
       "description": "The exact JCS document inside signed_answer. Each key and its schema string are signed.",
-      "required": ["schema", "server_id", "store_id", "binding", "target_id", "epoch", "native_session_id", "labels", "request_ref", "interaction_id", "interaction_digest", "option", "issued_at", "not_after"],
+      "required": [
+        "schema",
+        "server_id",
+        "store_id",
+        "binding",
+        "target_id",
+        "epoch",
+        "native_session_id",
+        "labels",
+        "request_ref",
+        "interaction_id",
+        "interaction_digest",
+        "option",
+        "issued_at",
+        "not_after"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.answer/1" },
-        "server_id": { "$ref": "#/$defs/opaque" },
-        "store_id": { "$ref": "#/$defs/opaque" },
-        "binding": { "$ref": "#/$defs/opaque" },
-        "target_id": { "$ref": "#/$defs/opaque" },
-        "epoch": { "$ref": "#/$defs/opaque" },
-        "native_session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "labels": { "$ref": "#/$defs/labels" },
-        "request_ref": { "$ref": "remote-request-v1.schema.json#/properties/request_ref" },
-        "interaction_id": { "$ref": "remote-request-v1.schema.json#/properties/interaction/properties/interaction_id" },
-        "interaction_digest": { "$ref": "#/$defs/digest" },
-        "option": { "$ref": "remote-request-v1.schema.json#/properties/interaction/properties/options/items" },
-        "issued_at": { "type": "string", "format": "date-time" },
-        "not_after": { "type": "string", "format": "date-time" }
+        "schema": {
+          "const": "amq.remote.answer/1"
+        },
+        "server_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "store_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque"
+        },
+        "target_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "epoch": {
+          "$ref": "#/$defs/opaque"
+        },
+        "native_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "labels": {
+          "$ref": "#/$defs/labels"
+        },
+        "request_ref": {
+          "$ref": "remote-request-v1.schema.json#/properties/request_ref"
+        },
+        "interaction_id": {
+          "$ref": "remote-request-v1.schema.json#/properties/interaction/properties/interaction_id"
+        },
+        "interaction_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "option": {
+          "$ref": "remote-request-v1.schema.json#/properties/interaction/properties/options/items"
+        },
+        "issued_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "not_after": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
     },
     "answer_info": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema", "binding"],
+      "required": [
+        "schema",
+        "binding"
+      ],
       "properties": {
-        "schema": { "const": "amq.remote.link.answer_info/1" },
-        "binding": { "$ref": "#/$defs/opaque" }
+        "schema": {
+          "const": "amq.remote.link.answer_info/1"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque"
+        }
       }
     },
     "answer_info_reply": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["answer_info"],
+      "required": [
+        "answer_info"
+      ],
       "properties": {
         "answer_info": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["binding", "available", "now"],
+          "required": [
+            "binding",
+            "available",
+            "now"
+          ],
           "properties": {
-            "binding": { "$ref": "#/$defs/opaque" },
-            "available": { "type": "boolean" },
-            "reason": { "enum": ["approvals_terminal", "consent_local", "harness_unsupported"] },
-            "now": { "type": "string", "format": "date-time" }
+            "binding": {
+              "$ref": "#/$defs/opaque"
+            },
+            "available": {
+              "type": "boolean"
+            },
+            "reason": {
+              "enum": [
+                "approvals_terminal",
+                "consent_local",
+                "harness_unsupported"
+              ]
+            },
+            "now": {
+              "type": "string",
+              "format": "date-time"
+            }
           }
         }
       }
@@ -185,109 +504,226 @@
       "description": "The machine has durably recorded the signed choice. The request revision reports which answer the harness adapter took.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["answer"],
+      "required": [
+        "answer"
+      ],
       "properties": {
         "answer": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["request_ref", "interaction_id", "state"],
+          "required": [
+            "request_ref",
+            "interaction_id",
+            "state"
+          ],
           "properties": {
-            "request_ref": { "$ref": "remote-request-v1.schema.json#/properties/request_ref" },
-            "interaction_id": { "$ref": "remote-request-v1.schema.json#/properties/interaction/properties/interaction_id" },
-            "state": { "const": "recorded" }
+            "request_ref": {
+              "$ref": "remote-request-v1.schema.json#/properties/request_ref"
+            },
+            "interaction_id": {
+              "$ref": "remote-request-v1.schema.json#/properties/interaction/properties/interaction_id"
+            },
+            "state": {
+              "const": "recorded"
+            }
           }
         }
       }
     },
-    "command": { "$ref": "remote-command-v1.schema.json" },
+    "command": {
+      "$ref": "remote-command-v1.schema.json"
+    },
     "outcome": {
       "type": "object",
-      "required": ["op"],
+      "required": [
+        "op"
+      ],
       "additionalProperties": false,
       "properties": {
-        "op": { "type": "string" },
-        "code": { "$ref": "#/$defs/code" },
-        "message": { "type": "string" },
-        "disposition": { "enum": ["cancel_requested", "cancelled", "noop_already_terminal", "unsupported"] },
-        "evidence": { "enum": ["submitted", "admitted"] }
+        "op": {
+          "type": "string"
+        },
+        "code": {
+          "$ref": "#/$defs/code"
+        },
+        "message": {
+          "type": "string"
+        },
+        "disposition": {
+          "enum": [
+            "cancel_requested",
+            "cancelled",
+            "noop_already_terminal",
+            "unsupported"
+          ]
+        },
+        "evidence": {
+          "enum": [
+            "submitted",
+            "admitted"
+          ]
+        }
       }
     },
     "outcome_reply": {
       "type": "object",
-      "required": ["outcome"],
+      "required": [
+        "outcome"
+      ],
       "additionalProperties": false,
-      "properties": { "outcome": { "$ref": "#/$defs/outcome" } }
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/outcome"
+        }
+      }
     },
     "command_reply": {
       "type": "object",
-      "required": ["snapshot", "outcome"],
+      "required": [
+        "snapshot",
+        "outcome"
+      ],
       "additionalProperties": false,
       "properties": {
-        "snapshot": { "$ref": "remote-request-v1.schema.json" },
-        "outcome": { "$ref": "#/$defs/outcome" }
+        "snapshot": {
+          "$ref": "remote-request-v1.schema.json"
+        },
+        "outcome": {
+          "$ref": "#/$defs/outcome"
+        }
       }
     },
     "error_reply": {
       "type": "object",
-      "required": ["error"],
+      "required": [
+        "error"
+      ],
       "additionalProperties": false,
-      "properties": { "error": { "$ref": "#/$defs/error" } }
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
     },
     "bindings_reply": {
       "type": "object",
-      "required": ["bindings"],
+      "required": [
+        "bindings"
+      ],
       "additionalProperties": false,
-      "properties": { "bindings": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/binding" } } }
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/binding"
+          }
+        }
+      }
     },
     "bindings": {
       "type": "object",
-      "required": ["schema", "bindings"],
+      "required": [
+        "schema",
+        "bindings"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.bindings/1" },
-        "bindings": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/binding" } }
+        "schema": {
+          "const": "amq.remote.link.bindings/1"
+        },
+        "bindings": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/binding"
+          }
+        }
       }
     },
     "revision": {
       "type": "object",
-      "required": ["schema", "store_id", "request_ref", "revision", "digest", "snapshot"],
+      "required": [
+        "schema",
+        "store_id",
+        "request_ref",
+        "revision",
+        "digest",
+        "snapshot"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.revision/1" },
-        "store_id": { "$ref": "#/$defs/opaque" },
-        "request_ref": { "type": "string", "pattern": "^amqr1_[a-z2-7]{16,512}$" },
-        "revision": { "type": "integer", "minimum": 1 },
-        "digest": { "$ref": "#/$defs/digest" },
-        "snapshot": { "$ref": "remote-request-v1.schema.json" }
+        "schema": {
+          "const": "amq.remote.link.revision/1"
+        },
+        "store_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "request_ref": {
+          "type": "string",
+          "pattern": "^amqr1_[a-z2-7]{16,512}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "snapshot": {
+          "$ref": "remote-request-v1.schema.json"
+        }
       }
     },
     "ack_reply": {
       "type": "object",
-      "required": ["ok"],
+      "required": [
+        "ok"
+      ],
       "additionalProperties": false,
-      "properties": { "ok": { "$ref": "#/$defs/digest" } }
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/digest"
+        }
+      }
     },
     "key_revoked": {
       "type": "object",
-      "required": ["schema", "credential_id"],
+      "required": [
+        "schema",
+        "credential_id"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.key_revoked/1" },
-        "credential_id": { "$ref": "#/$defs/b64url" }
+        "schema": {
+          "const": "amq.remote.link.key_revoked/1"
+        },
+        "credential_id": {
+          "$ref": "#/$defs/b64url"
+        }
       }
     },
     "tools": {
       "type": "object",
-      "required": ["schema"],
+      "required": [
+        "schema"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.tools/1" },
-        "binding": { "$ref": "#/$defs/opaque", "description": "The shared binding the calling session runs in, when known. Sent only to a server whose link info states default_tool_profile." }
+        "schema": {
+          "const": "amq.remote.link.tools/1"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque",
+          "description": "The shared binding the calling session runs in, when known. Sent only to a server whose link info states default_tool_profile."
+        }
       }
     },
     "tools_reply": {
       "type": "object",
-      "required": ["tools"],
+      "required": [
+        "tools"
+      ],
       "additionalProperties": false,
       "properties": {
         "tools": {
@@ -295,13 +731,27 @@
           "maxItems": 512,
           "items": {
             "type": "object",
-            "required": ["name", "description", "write", "input_schema"],
+            "required": [
+              "name",
+              "description",
+              "write",
+              "input_schema"
+            ],
             "additionalProperties": false,
             "properties": {
-              "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$" },
-              "description": { "type": "string" },
-              "write": { "type": "boolean" },
-              "input_schema": { "type": "object" }
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+              },
+              "description": {
+                "type": "string"
+              },
+              "write": {
+                "type": "boolean"
+              },
+              "input_schema": {
+                "type": "object"
+              }
             }
           }
         }
@@ -309,159 +759,610 @@
     },
     "call": {
       "type": "object",
-      "required": ["schema", "call_id", "tool", "arguments", "idempotency_key"],
+      "required": [
+        "schema",
+        "call_id",
+        "tool",
+        "arguments",
+        "idempotency_key"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.call/1" },
-        "call_id": { "$ref": "#/$defs/opaque" },
-        "tool": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$" },
-        "arguments": { "type": "object" },
-        "idempotency_key": { "$ref": "#/$defs/opaque" },
-        "binding": { "$ref": "#/$defs/opaque", "description": "The shared binding the calling session runs in, when known." }
+        "schema": {
+          "const": "amq.remote.link.call/1"
+        },
+        "call_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "tool": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/opaque"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque",
+          "description": "The shared binding the calling session runs in, when known."
+        }
       }
     },
     "call_get": {
       "type": "object",
-      "required": ["schema", "call_id"],
+      "required": [
+        "schema",
+        "call_id"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.call_get/1" },
-        "call_id": { "$ref": "#/$defs/opaque" },
-        "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000 }
+        "schema": {
+          "const": "amq.remote.link.call_get/1"
+        },
+        "call_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        }
       }
     },
     "call_reply": {
       "type": "object",
-      "required": ["call_id", "status"],
+      "required": [
+        "call_id",
+        "status"
+      ],
       "additionalProperties": false,
       "properties": {
-        "call_id": { "$ref": "#/$defs/opaque" },
-        "status": { "enum": ["ok", "pending", "pending_approval", "error"], "description": "A call that ended without a result is error, with error.code rejected, expired, unknown or refused." },
+        "call_id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "pending",
+            "pending_approval",
+            "error"
+          ],
+          "description": "A call that ended without a result is error, with error.code rejected, expired, unknown or refused."
+        },
         "result": {},
-        "review_url": { "type": "string", "pattern": "^https://" },
-        "error": { "$ref": "#/$defs/error" }
+        "review_url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
       }
     },
     "grant_info": {
       "type": "object",
-      "required": ["schema", "binding"],
+      "required": [
+        "schema",
+        "binding"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.grant_info/1" },
-        "binding": { "$ref": "#/$defs/opaque" }
+        "schema": {
+          "const": "amq.remote.link.grant_info/1"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque"
+        }
       }
     },
     "grant_info_reply": {
       "type": "object",
-      "required": ["grant_info"],
+      "required": [
+        "grant_info"
+      ],
       "additionalProperties": false,
       "properties": {
         "grant_info": {
           "type": "object",
-          "required": ["binding", "available", "now"],
+          "required": [
+            "binding",
+            "available",
+            "now"
+          ],
           "additionalProperties": false,
           "properties": {
-            "binding": { "$ref": "#/$defs/opaque" },
-            "available": { "type": "boolean" },
-            "reason": { "$ref": "#/$defs/code", "description": "Present when available is false: consent_local, mode_unreadable, harness_unsupported or state_in_workspace. A server shows any other value as not available." },
-            "grant_generation": { "$ref": "#/$defs/opaque", "description": "Present when available is true: the value a grant for this binding must carry." },
-            "max_lifetime_s": { "type": "integer", "minimum": 1, "description": "Present when available is true: the longest not_after - issued_at of a grant." },
-            "max_text_bytes": { "type": "integer", "minimum": 1, "description": "Present when available is true: the longest task text a grant carries on this binding." },
-            "now": { "type": "string", "format": "date-time", "description": "The machine's clock, for issued_at and a command's not_after." }
+            "binding": {
+              "$ref": "#/$defs/opaque"
+            },
+            "available": {
+              "type": "boolean"
+            },
+            "reason": {
+              "$ref": "#/$defs/code",
+              "description": "Present when available is false: consent_local, mode_unreadable, harness_unsupported or state_in_workspace. A server shows any other value as not available."
+            },
+            "grant_generation": {
+              "$ref": "#/$defs/opaque",
+              "description": "Present when available is true: the value a grant for this binding must carry."
+            },
+            "max_lifetime_s": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Present when available is true: the longest not_after - issued_at of a grant."
+            },
+            "max_text_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Present when available is true: the longest task text a grant carries on this binding."
+            },
+            "now": {
+              "type": "string",
+              "format": "date-time",
+              "description": "The machine's clock, for issued_at and a command's not_after."
+            }
           }
         }
       }
     },
     "signed_grant": {
       "type": "object",
-      "required": ["schema", "document_b64", "credential_id", "authenticator_data", "client_data_json", "signature"],
+      "required": [
+        "schema",
+        "document_b64",
+        "credential_id",
+        "authenticator_data",
+        "client_data_json",
+        "signature"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.signed_grant/1" },
-        "document_b64": { "$ref": "#/$defs/b64url", "description": "The exact amq.remote.grant/1 bytes that were signed (their JCS form)." },
-        "credential_id": { "$ref": "#/$defs/b64url" },
-        "authenticator_data": { "$ref": "#/$defs/b64url" },
-        "client_data_json": { "$ref": "#/$defs/b64url", "description": "The raw clientDataJSON bytes; never re-serialized." },
-        "signature": { "$ref": "#/$defs/b64url" }
+        "schema": {
+          "const": "amq.remote.link.signed_grant/1"
+        },
+        "document_b64": {
+          "$ref": "#/$defs/b64url",
+          "description": "The exact amq.remote.grant/1 bytes that were signed (their JCS form)."
+        },
+        "credential_id": {
+          "$ref": "#/$defs/b64url"
+        },
+        "authenticator_data": {
+          "$ref": "#/$defs/b64url"
+        },
+        "client_data_json": {
+          "$ref": "#/$defs/b64url",
+          "description": "The raw clientDataJSON bytes; never re-serialized."
+        },
+        "signature": {
+          "$ref": "#/$defs/b64url"
+        }
       }
     },
     "grant_reply": {
       "type": "object",
-      "required": ["grant"],
+      "required": [
+        "grant"
+      ],
       "additionalProperties": false,
       "properties": {
         "grant": {
           "type": "object",
-          "required": ["digest", "grant_id", "binding", "not_after"],
+          "required": [
+            "digest",
+            "grant_id",
+            "binding",
+            "not_after"
+          ],
           "additionalProperties": false,
           "properties": {
-            "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "sha256 of the signed grant document bytes." },
-            "grant_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
-            "binding": { "$ref": "#/$defs/opaque" },
-            "not_after": { "type": "string", "format": "date-time" }
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "description": "sha256 of the signed grant document bytes."
+            },
+            "grant_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "binding": {
+              "$ref": "#/$defs/opaque"
+            },
+            "not_after": {
+              "type": "string",
+              "format": "date-time"
+            }
           }
         }
       }
     },
     "granted_submit": {
       "type": "object",
-      "required": ["schema", "grant_digest", "command"],
+      "required": [
+        "schema",
+        "grant_digest",
+        "command"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.granted_submit/1" },
-        "grant_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "The digest grant_reply gave." },
-        "command": { "$ref": "#/$defs/command", "description": "A request.submit whose input writes out the grant's class." }
+        "schema": {
+          "const": "amq.remote.link.granted_submit/1"
+        },
+        "grant_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "The digest grant_reply gave."
+        },
+        "command": {
+          "$ref": "#/$defs/command",
+          "description": "A request.submit whose input writes out the grant's class."
+        }
       }
     },
     "grant_revoke": {
       "type": "object",
-      "required": ["schema", "binding"],
+      "required": [
+        "schema",
+        "binding"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.grant_revoke/1" },
-        "binding": { "$ref": "#/$defs/opaque" }
+        "schema": {
+          "const": "amq.remote.link.grant_revoke/1"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque"
+        }
       }
     },
     "revoked_reply": {
       "type": "object",
-      "required": ["revoked"],
+      "required": [
+        "revoked"
+      ],
       "additionalProperties": false,
       "properties": {
         "revoked": {
           "type": "object",
-          "required": ["binding", "grant_generation"],
+          "required": [
+            "binding",
+            "grant_generation"
+          ],
           "additionalProperties": false,
           "properties": {
-            "binding": { "$ref": "#/$defs/opaque" },
-            "grant_generation": { "$ref": "#/$defs/opaque" }
+            "binding": {
+              "$ref": "#/$defs/opaque"
+            },
+            "grant_generation": {
+              "$ref": "#/$defs/opaque"
+            }
           }
         }
       }
     },
     "grant_revoke_v2": {
       "type": "object",
-      "required": ["schema", "binding", "grant_digest"],
+      "required": [
+        "schema",
+        "binding",
+        "grant_digest"
+      ],
       "additionalProperties": false,
       "properties": {
-        "schema": { "const": "amq.remote.link.grant_revoke/2" },
-        "binding": { "$ref": "#/$defs/opaque" },
-        "grant_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "The digest grant_reply gave." }
+        "schema": {
+          "const": "amq.remote.link.grant_revoke/2"
+        },
+        "binding": {
+          "$ref": "#/$defs/opaque"
+        },
+        "grant_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "The digest grant_reply gave."
+        }
       }
     },
     "revoked_reply_v2": {
       "type": "object",
-      "required": ["revoked"],
+      "required": [
+        "revoked"
+      ],
       "additionalProperties": false,
       "properties": {
         "revoked": {
           "type": "object",
-          "required": ["binding", "grant_digest", "ended"],
+          "required": [
+            "binding",
+            "grant_digest",
+            "ended"
+          ],
           "additionalProperties": false,
           "properties": {
-            "binding": { "$ref": "#/$defs/opaque" },
-            "grant_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "The digest grant_reply gave." },
-            "ended": { "type": "boolean", "description": "true when this revoke removed the named grant; false when it had already ended or another grant is current. Either answer settles the server's row of the named grant." }
+            "binding": {
+              "$ref": "#/$defs/opaque"
+            },
+            "grant_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "description": "The digest grant_reply gave."
+            },
+            "ended": {
+              "type": "boolean",
+              "description": "true when this revoke removed the named grant; false when it had already ended or another grant is current. Either answer settles the server's row of the named grant."
+            }
           }
+        }
+      }
+    },
+    "event_item": {
+      "type": "object",
+      "description": "One thin timeline event (never body/summary/payload/facts). seq is Ada's durable user_events.seq.",
+      "required": [
+        "seq",
+        "event_id",
+        "row_id",
+        "name",
+        "source",
+        "kind",
+        "occurred_at",
+        "received_at",
+        "actor",
+        "subject",
+        "link",
+        "sensitivity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Postgres user_events.seq, the durable owner of arrival order."
+        },
+        "event_id": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "user_events.external_id, the stable dedupe key."
+        },
+        "row_id": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "user_events.uuid, for Ada follow-up."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "user_events.kind, already '<source>.<object>.<what>'; do not double-prefix."
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "One closed EventSourceName (e.g. slack, gmail, calendar, jira, salesforce)."
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the event happened at its source."
+        },
+        "received_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When Ada ingested it (drives the 5s commit-lag guard)."
+        },
+        "actor": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Sender/actor display name, control chars stripped. UNTRUSTED TEXT."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Event subject, control chars stripped. UNTRUSTED TEXT."
+        },
+        "link": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Source URL (Slack message, Gmail thread, Jira issue)."
+        },
+        "sensitivity": {
+          "enum": [
+            "normal",
+            "personal"
+          ]
+        }
+      }
+    },
+    "events_subscribe": {
+      "type": "object",
+      "description": "Machine asks Ada to stream thin timeline events. One active subscription per LinkConnection: a second subscribe on the same gen replaces filters/cursor idempotently.",
+      "required": [
+        "schema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "amq.remote.link.events_subscribe/1"
+        },
+        "cursor": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Durable user_events.seq to resume after. null = start at head (max_age_s==0) or the max_age_s window (max_age_s>0)."
+        },
+        "max_batch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "maxItems": 16,
+          "description": "Optional source filter (closed EventSourceName set)."
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "maxItems": 32
+        },
+        "actors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "maxItems": 32,
+          "description": "Optional case-insensitive actor allow-list."
+        },
+        "max_age_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2592000,
+          "default": 0,
+          "description": "Replay window in seconds, applied only when cursor is null. 0 = never flood the past."
+        }
+      }
+    },
+    "events_subscribed_reply": {
+      "type": "object",
+      "description": "Ada answers events_subscribe/1: where the stream starts. An ErrorReply carries not_allowed (no event_feed_enabled), invalid (frame invalid), busy (try later) or unsupported (older Ada with no event feed).",
+      "required": [
+        "subscribed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "subscribed": {
+          "type": "object",
+          "required": [
+            "cursor",
+            "head_seq",
+            "truncated"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "cursor": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Server-effective start cursor; batches carry events with seq > this."
+            },
+            "head_seq": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Ada's current head seq at subscribe time."
+            },
+            "truncated": {
+              "type": "boolean",
+              "description": "True if the requested cursor was older than retention or ahead of head; Ada reset it."
+            }
+          }
+        }
+      }
+    },
+    "events_unsubscribe": {
+      "type": "object",
+      "description": "Machine stops Ada's event pushes on this connection immediately.",
+      "required": [
+        "schema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "amq.remote.link.events_unsubscribe/1"
+        }
+      }
+    },
+    "events_batch": {
+      "type": "object",
+      "description": "Ada pushes one batch of thin events. At most one unacked batch in flight per connection; the next batch (replay or live) goes out only after events_ack_reply.",
+      "required": [
+        "schema",
+        "events",
+        "next_cursor",
+        "truncated",
+        "has_more"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "amq.remote.link.events_batch/1"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event_item"
+          },
+          "minItems": 1,
+          "maxItems": 50
+        },
+        "next_cursor": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Cursor the machine should ack and persist after the batch is spooled."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True only on the first batch after a cursor reset (events aged out or the cursor was ahead of head)."
+        },
+        "has_more": {
+          "type": "boolean",
+          "description": "True while the server is still catching up from a replay window."
+        }
+      }
+    },
+    "events_ack_reply": {
+      "type": "object",
+      "description": "Machine acks one events_batch/1 after spooling. busy means re-send after retry_after_ms.",
+      "required": [
+        "acked"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "acked": {
+          "type": "object",
+          "required": [
+            "cursor"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "cursor": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Must equal the batch's next_cursor."
+            }
+          }
+        }
+      }
+    },
+    "events_stopped": {
+      "type": "object",
+      "description": "Ada tells the machine the feed was turned off. Notification: no reply is required; the machine stops retrying subscribe on this socket.",
+      "required": [
+        "schema",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "amq.remote.link.events_stopped/1"
+        },
+        "reason": {
+          "enum": [
+            "disabled",
+            "cohort_removed"
+          ]
         }
       }
     }

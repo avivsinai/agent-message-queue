@@ -379,6 +379,41 @@ func TestGenerateFixtures(t *testing.T) {
 			env(map[string]any{"revoked": map[string]any{"binding": bindingName, "grant_digest": grantDigest, "ended": true}}, "re", "m_gr2", "gen", gen)},
 		{"revoked_reply_v2_not_ended", "endpoint_to_server", "revoked_reply_v2", "The named grant had already ended, or another grant is current; nothing changed. It settles the server's row of the named grant and says nothing of another grant.",
 			env(map[string]any{"revoked": map[string]any{"binding": bindingName, "grant_digest": grantDigest, "ended": false}}, "re", "m_gr2", "gen", gen)},
+
+		// Event feed (amq.remote.link.events_*, 6 frames). Ada pushes thin
+		// timeline events to the linked device; no body/facts ever cross.
+		{"events_subscribe", "endpoint_to_server", "events_subscribe", "Machine asks Ada to stream thin timeline events. Cursor 0 with max_age_s 0 starts at head (no flood); cursor > 0 resumes; max_age_s > 0 opens a bounded replay window. Sending twice on one gen replaces filters idempotently.",
+			env(map[string]any{"schema": "amq.remote.link.events_subscribe/1", "cursor": 0, "max_batch": 20, "max_age_s": 0,
+				"sources": []string{"slack", "gmail"}, "kinds": []string{}, "actors": []string{}}, "id", "m_ev1", "gen", gen)},
+		{"events_subscribed_reply", "server_to_endpoint", "events_subscribed_reply", "Ada accepts: stream starts at cursor = head_seq (no backlog). An ErrorReply would carry not_allowed / invalid / busy / unsupported.",
+			env(map[string]any{"subscribed": map[string]any{"cursor": 4821, "head_seq": 4821, "truncated": false}}, "re", "m_ev1", "gen", gen)},
+		{"events_batch", "server_to_endpoint", "events_batch", "One batch of events. At most one unacked at a time; the next goes out only after events_ack_reply. truncated=false here: this is a replay caught up to the head. actor and subject are UNTRUSTED TEXT from other people.",
+			env(map[string]any{
+				"schema":      "amq.remote.link.events_batch/1",
+				"next_cursor": 4822,
+				"truncated":   false,
+				"has_more":    false,
+				"events": []any{map[string]any{
+					"seq":         4822,
+					"event_id":    "1733660123.004200",
+					"row_id":      "a9f3c1e0-2b7d-4c80-bc2a-f001e2c3d4e5",
+					"name":        "slack.dm.received",
+					"source":      "slack",
+					"kind":        "slack.dm.received",
+					"occurred_at": "2026-12-08T12:14:00Z",
+					"received_at": "2026-12-08T12:15:10Z",
+					"actor":       "Avi L.",
+					"subject":     "Check the release plan",
+					"link":        "https://taboola.slack.com/archives/D0ABCDEF/p1733660123004200",
+					"sensitivity": "normal",
+				}},
+			}, "id", "m_ev2", "gen", gen)},
+		{"events_ack_reply", "endpoint_to_server", "events_ack_reply", "Machine acks one batch after spooling; cursor must equal next_cursor.",
+			env(map[string]any{"acked": map[string]any{"cursor": 4822}}, "re", "m_ev2", "gen", gen)},
+		{"events_unsubscribe", "endpoint_to_server", "events_unsubscribe", "Machine stops Ada's event pushes on this connection immediately. Server replies {ok: true} and the stream ends.",
+			env(map[string]any{"schema": "amq.remote.link.events_unsubscribe/1"}, "id", "m_ev3", "gen", gen)},
+		{"events_stopped", "server_to_endpoint", "events_stopped", "Ada tells the machine the feed was turned off (disabled by the user in Ada's UI, or cohort_removed). Notification: no reply required; the machine stops retrying subscribe on this socket.",
+			env(map[string]any{"schema": "amq.remote.link.events_stopped/1", "reason": "disabled"}, "id", "m_ev4", "gen", gen)},
 	}...)
 	// Write the frames beside the old ones, then swap, so an aborted rewrite
 	// never leaves an empty folder.

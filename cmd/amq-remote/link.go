@@ -61,9 +61,10 @@ type linkSet struct {
 }
 
 type linkRun struct {
-	carrier *linkio.Carrier
-	cancel  context.CancelFunc
-	link    manifest.Link
+	carrier   *linkio.Carrier
+	cancel    context.CancelFunc
+	link      manifest.Link
+	eventsSig string
 }
 
 // newLinkSet loads the retired sinks, so records of a retired sink settle
@@ -179,11 +180,20 @@ func (ls *linkSet) sync(mf manifest.File) {
 	}
 	var missing []manifest.Link
 	for name, r := range ls.running {
-		if l, ok := want[name]; !ok || ls.retired[r.carrier.Host()] {
+		l, ok := want[name]
+		switch {
+		case !ok || ls.retired[r.carrier.Host()]:
+			// Manifest link removed or the host retired: tear down.
 			r.cancel()
 			delete(ls.byHost, r.carrier.Host())
 			delete(ls.running, name)
-		} else {
+		case !eventsEqual(r.eventsSig, l):
+			// Events block changed: tear down the carrier; the missing-set
+			// loop below re-creates the link with the new sink.
+			r.cancel()
+			delete(ls.byHost, r.carrier.Host())
+			delete(ls.running, name)
+		default:
 			r.link = l // shares changed: Bindings reads r.link
 		}
 	}
@@ -253,6 +263,7 @@ func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error
 	name := l.Name
 	cfg := linkio.Config{
 		Name: name, Pin: pin, StoreID: storeID, Key: key, Version: ls.version,
+		Events:    ls.buildEventsSink(name, l),
 		Connected: func() { go ls.refreshToolProfiles(ctx, name) },
 		Bindings:  func() []linkio.Binding { return ls.bindings(run, pin) },
 		ConsentKeyRevoked: func(id string) error {
@@ -286,6 +297,54 @@ func (ls *linkSet) newRun(ctx context.Context, l manifest.Link) (*linkRun, error
 	}
 	run.carrier = c
 	return run, nil
+}
+
+// buildEventsSink constructs the linkio.EventsSink for a link with an
+// enabled events block, or returns nil. The sink's delivery closure fans
+// each batch out as one untrusted mail per matching seat, written via
+// fsq.DeliverToInboxes. Delivery failures keep the cursor, so a reconnect
+// re-delivers.
+func (ls *linkSet) buildEventsSink(name string, l manifest.Link) *linkio.EventsSink {
+	if l.Events == nil || !l.Events.Enabled {
+		return nil
+	}
+	mailSink := &EventsMailSink{
+		Root: ls.root,
+		From: "amq-remote",
+	}
+	sink, err := linkio.NewEventsSink(ls.stateDir, linkio.EventsSinkConfig{
+		LinkName: name,
+		Sources:  unionEventFields(l.Events, func(s manifest.EventSubscription) []string { return s.Sources }),
+		Kinds:    unionEventFields(l.Events, func(s manifest.EventSubscription) []string { return s.Kinds }),
+		Actors:   unionEventFields(l.Events, func(s manifest.EventSubscription) []string { return s.Actors }),
+		Delivery: mailSink.NewEventsDelivery(name, l.Events.Subscriptions),
+		Logf:     func(f string, a ...any) { say(ls.stderr, f, a...) },
+	})
+	if err != nil {
+		say(ls.stderr, "events sink %s: %v", name, err)
+		return nil
+	}
+	return sink
+}
+
+// unionEventFields dedupes a per-subscription field into the union sent on
+// events_subscribe. Per-subscription filters stay local (applied in
+// events_mail.go); the union widens Ada's push so no chosen event drops
+// before reaching us.
+func unionEventFields(e *manifest.LinkEvents, pick func(manifest.EventSubscription) []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range e.Subscriptions {
+		for _, v := range pick(s) {
+			k := strings.ToLower(v)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // grantInfoFor reports whether a shared binding's session takes a grant
@@ -550,6 +609,9 @@ func link(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe) (a
 		return linkTools(args[1:], probe)
 	case "call":
 		return linkCall(args[1:], os.Stderr, probe)
+	case "events":
+		cmdLinkEvents(context.Background(), args[1:])
+		return nil, protocol.ExitSuccess, nil
 	}
 	return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "unknown link subcommand %q", args[0])
 }

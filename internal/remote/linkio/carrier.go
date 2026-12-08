@@ -80,6 +80,12 @@ type Config struct {
 	// Connected runs once after each connection reaches welcome, outside the
 	// carrier's lock. It must not block the connection.
 	Connected func()
+	// Events, when set, opts this connection into the event feed. The carrier
+	// subscribes on welcome, dispatches events_batch / events_stopped to the
+	// sink, and closes it when the carrier stops. The link-set owns the
+	// sink's lifecycle relative to manifest changes. The carrier closes
+	// the sink from Revoked.
+	Events *EventsSink
 	// Revoked retires the sink after a permanent revoke (close 4010).
 	Revoked func()
 	// Handle runs an admitted command (core.Endpoint.Handle).
@@ -714,6 +720,9 @@ func (c *Carrier) serveOnce(ctx context.Context) error {
 	if c.cfg.Connected != nil {
 		c.cfg.Connected()
 	}
+	if c.cfg.Events != nil {
+		go c.eventsSubscribe(connCtx)
+	}
 	if c.logged != "online" {
 		c.logged = "online"
 		c.cfg.Logf("link %s: online", c.cfg.Name)
@@ -1058,6 +1067,12 @@ func (c *Carrier) runConsentRemoval(id string) error {
 // (undecodable, busy) are answered inline.
 func (c *Carrier) handleRequest(sess *session, f Frame) {
 	switch bodySchema(f.Body) {
+	case SchemaEventsBatch:
+		c.eventsHandleBatch(c.ctxOrBackground(), sess, f)
+		return
+	case SchemaEventsStopped:
+		c.eventsHandleStopped(c.ctxOrBackground(), sess, f)
+		return
 	case SchemaKeyRevoked:
 		var b keyRevokedBody
 		if err := decodeStrict(f.Body, SchemaKeyRevoked, &b); err == nil && c.cfg.ConsentKeyRevoked != nil {

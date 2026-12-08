@@ -75,6 +75,46 @@ type Link struct {
 	// URL is the server's link socket: wss://, or ws:// to a loopback host.
 	URL    string      `json:"url"`
 	Shares []LinkShare `json:"shares"`
+	// Events, when set, opts this link into streaming thin timeline events
+	// (amq.remote.link.events_*). Requires schema_version 3, so an older binary
+	// refuses the file instead of silently ignoring the block. Absent means
+	// no event traffic on this link.
+	Events *LinkEvents `json:"events,omitempty"`
+}
+
+// LinkEventsConfigVersion is the schema_version that may carry a link.events
+// block.
+const LinkEventsConfigVersion = 3
+
+// LinkEvents configures one link's event-feed sink: which seats get the
+// untrusted-data AMQ mail and on what cadence.
+type LinkEvents struct {
+	// Enabled controls the sink as a whole. With false, no subscription is
+	// sent on connect and any running one is unsubscribed.
+	Enabled bool `json:"enabled"`
+	// BatchWindowSeconds is how long events spool before the batch flusher
+	// writes one AMQ mail per matching seat. 0 means 60 (the design's default).
+	BatchWindowSeconds int `json:"batch_window_s,omitempty"`
+	// MaxEventsPerMail flushes a seat's queue early when it reaches this size.
+	// 0 means 20. Bounded [1, 50].
+	MaxEventsPerMail int `json:"max_events_per_mail,omitempty"`
+	// Subscriptions enumerate the seats that receive ada-events mail, with
+	// optional per-subscription filters. Union of filters across all
+	// subscriptions is sent to Ada in events_subscribe/1; routing is local.
+	Subscriptions []EventSubscription `json:"subscriptions"`
+}
+
+// EventSubscription is one seat allow-list entry for ada-events mail.
+type EventSubscription struct {
+	// To are the recipient seat handles (same-root, or handle@session).
+	To []string `json:"to"`
+	// Sources, Kinds, Actors narrow the subscription. Empty means no filter for
+	// that dimension. Actor matching is case-insensitive.
+	Sources []string `json:"sources,omitempty"`
+	Kinds   []string `json:"kinds,omitempty"`
+	Actors  []string `json:"actors,omitempty"`
+	// Notify is "wake" (default) or "passive" per AMQ IsValidNotify.
+	Notify string `json:"notify,omitempty"`
 }
 
 // LinkShare shares one named binding with a link.
@@ -188,8 +228,8 @@ func Load(path string) (File, error) {
 	if f.SchemaVersion == 0 {
 		f.SchemaVersion = SchemaVersion
 	}
-	if f.SchemaVersion != SchemaVersion && f.SchemaVersion != RelaySchemaVersion {
-		return File{}, fmt.Errorf("manifest schema_version %d, want %d or %d", f.SchemaVersion, SchemaVersion, RelaySchemaVersion)
+	if f.SchemaVersion != SchemaVersion && f.SchemaVersion != RelaySchemaVersion && f.SchemaVersion != LinkEventsConfigVersion {
+		return File{}, fmt.Errorf("manifest schema_version %d, want %d, %d or %d", f.SchemaVersion, SchemaVersion, RelaySchemaVersion, LinkEventsConfigVersion)
 	}
 	// Layer defaults to "remote" in memory when absent. A non-empty layer
 	// other than "remote" is a validation error (caught by Validate).
@@ -407,8 +447,8 @@ func validateLinks(f File) error {
 	if len(f.Links) == 0 {
 		return nil
 	}
-	if f.SchemaVersion != RelaySchemaVersion {
-		return &ErrInvalidLink{Reason: fmt.Sprintf("links need schema_version %d", RelaySchemaVersion)}
+	if f.SchemaVersion != RelaySchemaVersion && f.SchemaVersion != LinkEventsConfigVersion {
+		return &ErrInvalidLink{Reason: fmt.Sprintf("links need schema_version %d or %d", RelaySchemaVersion, LinkEventsConfigVersion)}
 	}
 	names := map[string]bool{}
 	for _, l := range f.Links {
@@ -432,8 +472,80 @@ func validateLinks(f File) error {
 			}
 			bound[sh.Binding] = true
 		}
+		if err := ValidLinkEvents(l, f.SchemaVersion); err != nil {
+			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q: %v", l.Name, err)}
+		}
 	}
 	return nil
+}
+
+// Notify values a subscription's notify field may carry.
+const (
+	EventNotifyWake    = "wake"
+	EventNotifyPassive = "passive"
+)
+
+// ValidLinkEvents validates one link's events block. It requires
+// schema_version 3 so an older binary refuses the file instead of silently
+// ignoring the block.
+func ValidLinkEvents(l Link, schemaVersion int) error {
+	e := l.Events
+	if e == nil {
+		return nil
+	}
+	if schemaVersion != LinkEventsConfigVersion {
+		return fmt.Errorf("events need schema_version %d", LinkEventsConfigVersion)
+	}
+	if e.BatchWindowSeconds < 0 || e.BatchWindowSeconds > 3600 {
+		return fmt.Errorf("events batch_window_s must be 0..3600")
+	}
+	if e.MaxEventsPerMail < 0 || e.MaxEventsPerMail > 50 {
+		return fmt.Errorf("events max_events_per_mail must be 0..50")
+	}
+	if len(e.Subscriptions) == 0 && e.Enabled {
+		return fmt.Errorf("events is enabled but declares no subscriptions")
+	}
+	for i, s := range e.Subscriptions {
+		if len(s.To) == 0 {
+			return fmt.Errorf("events subscription %d declares no recipients", i)
+		}
+		for _, h := range s.To {
+			if !ValidEventRecipient(h) {
+				return fmt.Errorf("events subscription %d: invalid recipient %q (want handle or handle@session)", i, h)
+			}
+		}
+		switch s.Notify {
+		case "", EventNotifyWake, EventNotifyPassive:
+		default:
+			return fmt.Errorf("events subscription %d: notify %q must be wake or passive", i, s.Notify)
+		}
+	}
+	return nil
+}
+
+// eventRecipientRe is a handle with optional @session suffix, same alphabet
+// as fsq.ValidateHandle plus an optional session segment.
+var eventRecipientRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}(@[a-z0-9][a-z0-9_-]{0,62})?$`)
+
+// ValidEventRecipient reports whether a seat handle looks valid (handle or
+// handle@session). AMQ cross-project routing (handle@session@project) is
+// resolved downstream by amqio.ReplyRouter.
+func ValidEventRecipient(s string) bool { return eventRecipientRe.MatchString(s) }
+
+// BatchWindowSecondsEffective is the configured window, defaulting to 60 s.
+func (e *LinkEvents) BatchWindowSecondsEffective() int {
+	if e.BatchWindowSeconds > 0 {
+		return e.BatchWindowSeconds
+	}
+	return 60
+}
+
+// MaxEventsPerMailEffective is the configured per-seat cap, defaulting to 20.
+func (e *LinkEvents) MaxEventsPerMailEffective() int {
+	if e.MaxEventsPerMail > 0 {
+		return e.MaxEventsPerMail
+	}
+	return 20
 }
 
 // ErrInvalidRelay is a relay object that cannot be used as written.

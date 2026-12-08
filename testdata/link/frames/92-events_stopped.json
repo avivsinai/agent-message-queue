@@ -1,0 +1,14 @@
+{
+  "body_def": "events_stopped",
+  "description": "Ada tells the machine the feed was turned off (disabled by the user in Ada's UI, or cohort_removed). Notification: no reply required; the machine stops retrying subscribe on this socket.",
+  "direction": "server_to_endpoint",
+  "frame": {
+    "body": {
+      "reason": "disabled",
+      "schema": "amq.remote.link.events_stopped/1"
+    },
+    "gen": 12,
+    "id": "m_ev4",
+    "schema": "amq.remote.link/1"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "body_def": "events_unsubscribe",
+  "description": "Machine stops Ada's event pushes on this connection immediately. Server replies {ok: true} and the stream ends.",
+  "direction": "endpoint_to_server",
+  "frame": {
+    "body": {
+      "schema": "amq.remote.link.events_unsubscribe/1"
+    },
+    "gen": 12,
+    "id": "m_ev3",
+    "schema": "amq.remote.link/1"
+  }
+}
