@@ -36,7 +36,7 @@ const (
 	exitUsage   = 2
 )
 
-const usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
+var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
        amq-board sync [--init] [--watch] [--session NAME]
        amq-board serve

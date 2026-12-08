@@ -1,0 +1,89 @@
+{{with .Data}}
+<section class="view view-inbox" id="view-{{$.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-headline">{{.Headline}}</p></div></div>
+  <div class="inbox-layout"><div class="inbox-decisions">
+  <div class="work-list">{{range .Items}}
+  <article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+    <div class="item-main">
+      <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
+      <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .Unconfirmed}}<span>not confirmed</span>{{end}}{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time> ({{.ReplyIn}})</span>{{end}}</div>
+      {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+      {{if .Link}}<p class="owner-link"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">Open pull request</a></p>{{end}}
+      {{$actionable := and $.WriteToken .QuestionKey}}{{if .Options}}<dl class="options">{{range .Options}}<dt>{{.Label}}{{if .Recommended}} <span class="recommended">Recommended</span>{{end}}</dt><dd>{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{if .Why}}<p class="why-recommended">Why recommended: {{.Why}}</p>{{end}}{{if .Pros}}<div class="tradeoff"><p class="tradeoff-head">For:</p><ul>{{range .Pros}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if .Cons}}<div class="tradeoff"><p class="tradeoff-head">Against:</p><ul>{{range .Cons}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if $actionable}}<button type="button" data-option="{{.Label}}"{{if .Recommended}} class="recommended-choice"{{end}} hidden>Choose {{.Label}}</button>{{end}}</dd>{{end}}</dl>{{end}}
+      {{if .IfLater}}<p class="if-later">If you answer later: {{.IfLater}}</p>{{end}}
+    </div>
+    {{if $actionable}}<div class="answer-controls" hidden>
+      <details class="own-words"><summary>Answer in your own words</summary><label>Your answer<textarea rows="3"></textarea></label><button type="button" data-answer>Send answer</button></details>
+      <p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div>
+    </div>{{end}}
+    {{if or .Buttons .NoAnswer .Link}}<div class="owner-actions">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if .NoAnswer}}<p class="command-unavailable">{{.NoAnswer}}</p>{{end}}{{if .Notes}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{range .Notes}}<p>{{.Command}}</p>{{end}}</div></details>{{end}}</div>{{end}}
+    {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+  </article>{{else}}
+  <div class="empty"><h2>Nothing waits on you.</h2><p>Agents ask here when a decision is yours.</p></div>{{end}}
+  </div>
+  {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
+  {{if .Answered}}<details class="inbox-answered item-details">
+    <summary>Answered (last 12h) <span class="stage-count">{{len .Answered}}</span></summary>
+    <div class="detail-content work-list">{{range .Answered}}
+    <article class="strip answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}</div>
+        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time>: {{.Answer}}</p>
+        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} <time datetime="{{.ReadAt}}">{{.ReadAge}}</time>{{end}}.</p>
+      </div>
+      {{with .Read}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
+    </article>{{end}}
+    </div>
+  </details>{{end}}
+  {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
+    <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
+    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
+    <div class="work-list">{{range .Decided}}
+    <article class="strip decided-row"{{if and $.WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}" data-check-thread="{{.CheckThread}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details overrule-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if and $.WriteToken .OverruleKey}}{{range .Options}}<button type="button" data-overrule-option="{{.}}" hidden>Overrule: choose {{.}}</button>{{end}}{{end}}</div></details>{{if and $.WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div>
+    {{if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content work-list">{{range .DecidedMore}}
+    <article class="strip decided-row"{{if and $.WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}" data-check-thread="{{.CheckThread}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
+        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
+        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
+        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
+        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
+      </div>
+      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
+      {{else if .Buttons}}<details class="item-details overrule-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if and $.WriteToken .OverruleKey}}{{range .Options}}<button type="button" data-overrule-option="{{.}}" hidden>Overrule: choose {{.}}</button>{{end}}{{end}}</div></details>{{if and $.WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}{{end}}
+      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
+      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
+    </article>{{end}}
+    </div></details>{{end}}
+  </section>{{end}}
+  </div>
+  {{if or .Mail .OldMail}}<section class="inbox-mail" aria-labelledby="inbox-mail">
+    <h2 class="request-group-head" id="inbox-mail">Mail for you</h2>
+    <p class="request-note">Unread mail is not counted as a decision. Mail older than the obligation age{{if .MaxAge}} ({{.MaxAge}}){{end}} folds into one line.</p>
+    <div class="work-list">{{range .Mail}}
+    <article class="strip mail-row" aria-labelledby="{{.ID}}">
+      <div class="item-main"><h3 class="title" id="{{.ID}}">{{.Session}}</h3><div class="item-meta"><span>{{.Counts}}</span></div></div>
+      {{with .Read}}<div class="item-action"><button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy read command</button></div>
+      <details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
+    </article>{{end}}
+    {{if .OldMail}}<details class="item-details old-mail"><summary>{{.OldMail.Unread}} older unread {{if eq .OldMail.Unread 1}}message{{else}}messages{{end}} in {{.OldMail.Sessions}} {{if eq .OldMail.Sessions 1}}session{{else}}sessions{{end}}, oldest {{.OldMail.Oldest}}</summary><div class="detail-content">{{range .OldMail.Rows}}
+      <article class="strip mail-row"><div class="item-main"><h3 class="title">{{.Session}}</h3><div class="item-meta"><span>{{.Unread}} unread, oldest {{.Oldest}}</span></div></div>{{with .Read}}<div class="item-action"><button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy read command</button></div>{{end}}</article>{{end}}
+      </div></details>{{end}}
+    </div>
+  </section>{{end}}
+  </div>
+</section>
+{{end}}

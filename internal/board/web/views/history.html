@@ -1,0 +1,12 @@
+{{with .Data}}
+<section class="view" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-description">{{.Description}}</p></div>
+  <label class="search">Search {{$.Title}}<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label></div>
+  <div class="work-list">
+    {{$view := $.ID}}{{range $i, $s := .Strips}}{{template "strip" (stripArgs $view $s)}}{{else}}
+    <div class="empty"><h2>{{.Empty}}</h2></div>
+    {{end}}
+  </div>
+  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
+</section>
+{{end}}

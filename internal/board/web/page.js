@@ -79,7 +79,7 @@
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
     var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested; });
-    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }) || views[0]; }
+    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === (saved.view || document.body.dataset.defaultView); }) || views[0]; }
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);

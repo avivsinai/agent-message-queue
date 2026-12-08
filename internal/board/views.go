@@ -1,0 +1,201 @@
+package board
+
+import (
+	"html/template"
+	"io"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+)
+
+type navPlacement uint8
+
+const (
+	primaryNav navPlacement = iota
+	secondaryNav
+	cliOnly
+)
+
+// ViewSpec binds a board selection to its three faces. Web views use the
+// partial named after their ID. The first primary view is the landing page.
+type ViewSpec struct {
+	ID, Title       string
+	nav             navPlacement
+	badge           func(*pageData) int
+	page            func(*pageData, Model) any
+	text            func(*strings.Builder, Model)
+	fields          func(Model) map[string]any
+	includesSources bool
+	prepare         func(Snapshot, *Model, bool) error
+}
+
+type viewRegistry []ViewSpec
+
+var boardViews = viewRegistry{
+	{
+		ID: "inbox", Title: "Inbox", nav: primaryNav,
+		prepare: func(s Snapshot, m *Model, bounded bool) error { return s.FillInbox(&m.Inbox, bounded) },
+		badge:   func(p *pageData) int { return p.Inbox.Count },
+		page:    func(p *pageData, _ Model) any { return p.Inbox },
+		text:    func(b *strings.Builder, m Model) { writeInbox(b, m.Inbox, m.GeneratedAt, true) },
+		fields:  func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
+	},
+	{
+		ID: "flow", Title: "Flow", nav: primaryNav,
+		page:   func(p *pageData, m Model) any { return buildFlowPage(m, m.GeneratedAt, p.live, p.Inbox.link) },
+		text:   func(b *strings.Builder, m Model) { writeFlow(b, m, m.GeneratedAt) },
+		fields: flowViewFields,
+	},
+	{
+		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		text: func(b *strings.Builder, m Model) { writeFloor(b, m, m.GeneratedAt, false) },
+		fields: func(m Model) map[string]any {
+			return map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
+		},
+	},
+	{
+		ID: "cost", Title: "Cost", nav: primaryNav, page: costViewPage, text: writeUsage,
+		fields: func(m Model) map[string]any {
+			out := map[string]any{}
+			if m.Usage != nil {
+				out["usage"] = m.Usage
+			}
+			return out
+		},
+	},
+	{
+		ID: "requests", Title: "Requests", nav: secondaryNav,
+		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
+		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
+		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
+	},
+	{
+		ID: "history", Title: "History", nav: secondaryNav, page: historyPage, text: writeHistory,
+		fields: func(m Model) map[string]any { return map[string]any{"historical": m.Historical} },
+	},
+	{
+		ID: "sources", Title: "Sources", nav: secondaryNav,
+		page: func(p *pageData, _ Model) any { return p }, text: writeSources, includesSources: true,
+		fields: func(m Model) map[string]any { return map[string]any{"sources": m.Sources} },
+	},
+	{
+		ID: "next", Title: "Next", nav: cliOnly, text: writeNext, fields: nextViewFields,
+	},
+}
+
+// ViewNames returns the selections accepted by the board CLI.
+func ViewNames() []string {
+	names := make([]string, 0, len(boardViews))
+	for _, v := range boardViews {
+		names = append(names, v.ID)
+	}
+	return names
+}
+
+func (views viewRegistry) lookup(id string) (ViewSpec, error) {
+	for _, v := range views {
+		if v.ID == id {
+			return v, nil
+		}
+	}
+	return ViewSpec{}, exitcode.UsageError("unknown board view %q", id)
+}
+
+// SelectView resolves a CLI selection and loads any evidence that view needs.
+func SelectView(id string, s Snapshot, m *Model, bounded bool) (ViewSpec, error) {
+	v, err := boardViews.lookup(id)
+	if err == nil && v.prepare != nil {
+		err = v.prepare(s, m, bounded)
+	}
+	return v, err
+}
+
+// JSONFields selects the view's fields before publication metadata is added.
+func (v ViewSpec) JSONFields(m Model) map[string]any {
+	out := v.fields(m)
+	out["view"] = v.ID
+	return out
+}
+
+type viewLink struct {
+	ID, Title string
+	Count     int
+}
+
+type viewSection struct {
+	*pageData
+	ID, Title string
+	Data      any
+}
+
+// Render each partial at an HTML text boundary. html/template owns escaping
+// from the original model through to the writer, including live write tokens.
+func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template.Template) error {
+	for _, v := range views {
+		if v.nav == cliOnly {
+			continue
+		}
+		link := viewLink{ID: v.ID, Title: v.Title}
+		if v.badge != nil {
+			link.Count = v.badge(&p)
+		}
+		if v.nav == primaryNav {
+			if len(p.PrimaryNav) == 0 {
+				p.DefaultView = v.ID
+			}
+			p.PrimaryNav = append(p.PrimaryNav, link)
+		} else {
+			p.SecondaryNav = append(p.SecondaryNav, link)
+		}
+	}
+	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {
+		return err
+	}
+	for _, v := range views {
+		if v.nav == cliOnly {
+			continue
+		}
+		section := viewSection{pageData: &p, ID: v.ID, Title: v.Title, Data: v.page(&p, m)}
+		if err := t.ExecuteTemplate(w, v.ID+".html", section); err != nil {
+			return err
+		}
+	}
+	return t.ExecuteTemplate(w, "page-end", p)
+}
+
+func floorViewPage(p *pageData, m Model) any {
+	floor := buildFloorPage(m, m.GeneratedAt)
+	floor.Roster, floor.QuietRoster = p.Roster, p.QuietRoster
+	floor.QuietTitle, floor.RosterNote = p.QuietTitle, p.RosterNote
+	return floor
+}
+
+func writeHistory(b *strings.Builder, m Model) {
+	b.WriteString("\n== History ==\n")
+	if len(m.Historical) == 0 {
+		b.WriteString("No historical tasks recorded.\n")
+		return
+	}
+	live := rosterLiveness(m)
+	shown := newestCards(m.Historical)
+	for _, card := range shown {
+		writeCard(b, card, m.GeneratedAt, live)
+	}
+	writeOmitted(b, len(m.Historical)-len(shown), "historical task")
+}
+
+func flowViewFields(m Model) map[string]any {
+	var ids []string
+	for _, stage := range m.Flow {
+		ids = append(ids, stage.CardIDs...)
+	}
+	return map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+}
+
+func nextViewFields(m Model) map[string]any {
+	var ids []string
+	for _, next := range m.Next {
+		ids = append(ids, next.CardID)
+	}
+	return map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+}
