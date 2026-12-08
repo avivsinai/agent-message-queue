@@ -15,7 +15,7 @@
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <header class="mast-band"><div class="mast">
-  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" aria-hidden="true" focusable="false"><image width="30" height="30" href="{{template "queue-mark"}}"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
+  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3" fill="var(--accent)"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z" fill="#fff"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}>{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
@@ -44,7 +44,13 @@
 </body>
 </html>
 {{end}}
-{{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}} waiting"{{end}}>{{.Title}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
+{{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}} waiting"{{end}}>{{template "nav-icon" .ID}}{{.Title}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
+{{define "nav-icon"}}
+{{if eq . "inbox"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h3.5l1 2h3l1-2H14M3.5 3h9L14 9v4H2V9z"/></svg>
+{{else if eq . "flow"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 4h7M2 8h12M2 12h9"/></svg>
+{{else if eq . "floor"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 13V9M6 13V5M10 13V7M14 13V3"/></svg>
+{{else if eq . "cost"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2a6 6 0 1 0 6 6H8z"/></svg>{{end}}
+{{end}}
 {{define "strip"}}
 <article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">
   <div class="item-main">
