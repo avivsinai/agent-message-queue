@@ -42,6 +42,8 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 		wantRefusal           bool
 	}{
 		{name: "plain terminal"},
+		// Whitespace-only AM_ME is unset everywhere, not malformed.
+		{name: "blank terminal pin", actor: "   "},
 		{name: "owner terminal", actor: reservedHumanHandle},
 		{name: "seat terminal", actor: "alpha", wantRefusal: true},
 		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},

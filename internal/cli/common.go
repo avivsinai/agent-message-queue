@@ -324,7 +324,7 @@ func defaultMe() string {
 // using a plain terminal bypasses it by design.
 func guardReservedOwnerHandle(me string) error {
 	raw := os.Getenv(envMe)
-	if raw == "" || me != reservedHumanHandle {
+	if strings.TrimSpace(raw) == "" || me != reservedHumanHandle {
 		return nil
 	}
 	pinned, err := normalizeHandle(raw)
