@@ -461,11 +461,12 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 		t.Fatalf("capabilities = %#v", capabilities)
 	}
 	request := planRequest(project, PiProvider)
+	request.CommittedArgs = []string{"--model", "provider/model:high"}
 	fresh, err := adapter.PlanFresh(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
+	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 	// #1188 review: two pi seats of one launch in one cwd got the same
@@ -493,7 +494,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(resume.Argv, []string{executable, "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
+	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
 	}
 	adapter.probe = fakeCommandProbe{path: executable, outputs: map[string]string{"--version": "1.1.9\n"}}
