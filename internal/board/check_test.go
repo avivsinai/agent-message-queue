@@ -570,6 +570,29 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	}
 }
 
+// Regression (ukaw): dismissing an overdue request left its alert on the board.
+func TestCheckSkipsDismissedOverdueRequest(t *testing.T) {
+	now := requestNow
+	overdue := func(id string) Message {
+		m := requestMessage(id, "todo", "work", "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+		m.ReplyBy = now.Add(-time.Minute).Format(time.RFC3339)
+		return m
+	}
+	dismissed, active := overdue("dismissed"), overdue("active")
+	s := requestSnapshot(dismissed, active)
+	s.PublishedAt = now
+	s.Dismissed[dismissed.Key] = true
+
+	cfg := DefaultConfig()
+	problems, err := Check(s.ProjectCheck(cfg, now, Freshness{}), cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReplyOverdue || problems[0].Request != active.Key {
+		t.Fatalf("problems = %+v, want only the active request overdue", problems)
+	}
+}
+
 // A request from a project this board cannot reach (not a peer, or a peer
 // whose queue root is gone) is nobody's overdue work: no check problem
 // names it, the fact shows once per project on the Requests view and the
