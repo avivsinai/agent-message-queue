@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"syscall"
@@ -66,8 +67,9 @@ func prepareAuthoritativeWakeStopPlatform(
 		return authoritativeWakeStopCapability{}, fmt.Errorf("authoritative wake identity is %s: %s", metadata.Status, metadata.Reason)
 	}
 
-	capability.stop = func(auth wakeOwnerReleaseAuthorization) error {
-		return terminateAuthoritativeWakePidfdWithAuthorization(
+	capability.stopCtx = func(ctx context.Context, auth wakeOwnerReleaseAuthorization) error {
+		return terminateAuthoritativeWakePidfdWithAuthorizationContext(
+			ctx,
 			agentDir,
 			metadata,
 			auth,
