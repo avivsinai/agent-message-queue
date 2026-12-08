@@ -3,9 +3,9 @@ package board
 import (
 	"bytes"
 	"embed"
-	"fmt"
 	"html/template"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -28,6 +28,9 @@ var registeredPages []PageDefinition
 func registerPage(p PageDefinition) {
 	if !validPageID(p.ID) || p.Title == "" || p.Read == nil {
 		panic("board: invalid page registration")
+	}
+	if pageTemplate.Lookup("page-"+p.ID) == nil {
+		panic("board: no template for page " + p.ID)
 	}
 	for _, existing := range registeredPages {
 		if existing.ID == p.ID {
@@ -66,10 +69,19 @@ func parsePagePartials(t *template.Template) *template.Template {
 		if err != nil {
 			panic(err)
 		}
-		id := strings.TrimSuffix(name, ".html")
-		template.Must(t.New("page-" + id).Parse(string(data)))
+		parsePagePartial(t, name, data)
 	}
 	return t
+}
+
+var pagePartialRedefinition = regexp.MustCompile(`\{\{-?\s*(?:define|block)\b`)
+
+func parsePagePartial(t *template.Template, name string, data []byte) {
+	if pagePartialRedefinition.Match(data) {
+		panic("board page partial " + name + " must not define or block a template")
+	}
+	id := strings.TrimSuffix(name, ".html")
+	template.Must(t.New("page-" + id).Parse(string(data)))
 }
 
 type registeredPageView struct {
@@ -79,30 +91,26 @@ type registeredPageView struct {
 	Error string
 }
 
-func renderRegisteredPages(t *template.Template, m Model) ([]registeredPageView, error) {
+func renderRegisteredPages(t *template.Template, m Model) []registeredPageView {
 	pages := make([]registeredPageView, 0, len(registeredPages))
 	for _, definition := range registeredPages {
-		page, err := renderRegisteredPage(t, definition, m)
-		if err != nil {
-			return nil, err
-		}
-		pages = append(pages, page)
+		pages = append(pages, renderRegisteredPage(t, definition, m))
 	}
-	return pages, nil
+	return pages
 }
 
-func renderRegisteredPage(t *template.Template, definition PageDefinition, m Model) (registeredPageView, error) {
+func renderRegisteredPage(t *template.Template, definition PageDefinition, m Model) registeredPageView {
 	page := registeredPageView{ID: definition.ID, Title: definition.Title}
 	data, err := definition.Read(m)
+	if err == nil {
+		var body bytes.Buffer
+		if err = t.ExecuteTemplate(&body, "page-"+definition.ID, data); err == nil {
+			// html/template escaped the projection when it rendered this partial.
+			page.Body = template.HTML(body.String())
+		}
+	}
 	if err != nil {
 		page.Error = err.Error()
-		return page, nil
 	}
-	var body bytes.Buffer
-	if err := t.ExecuteTemplate(&body, "page-"+definition.ID, data); err != nil {
-		return registeredPageView{}, fmt.Errorf("render board page %s: %w", definition.ID, err)
-	}
-	// html/template escaped the projection when it rendered this partial.
-	page.Body = template.HTML(body.String())
-	return page, nil
+	return page
 }

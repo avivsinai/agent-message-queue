@@ -31,11 +31,7 @@ func TestCurrentStampReachesEveryFreshnessCheck(t *testing.T) {
 	if err := WriteHTML(&page, model, "sync"); err != nil {
 		t.Fatal(err)
 	}
-	built, err := buildPage(model, "sync")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if built.Stale || !strings.Contains(page.String(), `class="snapshot-stale is-stale" role="alert" hidden`) {
+	if buildPage(model, "sync").Stale || !strings.Contains(page.String(), `class="snapshot-stale is-stale" role="alert" hidden`) {
 		t.Fatal("the page compared the publication again after confirmation")
 	}
 	oldNow := now

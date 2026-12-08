@@ -66,11 +66,7 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
-	p, err := buildPage(m, regenerate)
-	if err != nil {
-		return err
-	}
-	return pageTemplate.Execute(w, p)
+	return pageTemplate.Execute(w, buildPage(m, regenerate))
 }
 
 // WriteLiveHTML renders the page `amq-board serve` serves: the same page,
@@ -83,10 +79,7 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 }
 
 func writeLiveHTML(w io.Writer, m Model, token string) error {
-	p, err := buildPage(m, "")
-	if err != nil {
-		return err
-	}
+	p := buildPage(m, "")
 	p.WriteToken = token
 	p.Live, p.CSP = true, liveCSP
 	return pageTemplate.Execute(w, p)
@@ -353,7 +346,7 @@ type pageAgent struct {
 	Split                                    []string
 }
 
-func buildPage(m Model, regenerate string) (pageData, error) {
+func buildPage(m Model, regenerate string) pageData {
 	// The initial page and the client timer read the same publication-age rule.
 	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
@@ -527,12 +520,8 @@ func buildPage(m Model, regenerate string) (pageData, error) {
 		}
 		return p.TaskChoices[i].ID < p.TaskChoices[j].ID
 	})
-	var err error
-	p.Pages, err = renderRegisteredPages(pageTemplate, m)
-	if err != nil {
-		return pageData{}, err
-	}
-	return p, nil
+	p.Pages = renderRegisteredPages(pageTemplate, m)
+	return p
 }
 
 func buildStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {

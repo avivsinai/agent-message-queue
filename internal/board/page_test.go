@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,21 +81,56 @@ func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
 }
 
 func TestRegisteredPageReadErrorStaysLocal(t *testing.T) {
-	definition := PageDefinition{ID: "home", Title: "Home", Read: func(Model) (any, error) {
-		return nil, errors.New("projection failed")
-	}}
-	page, err := renderRegisteredPage(pageTemplate, definition, Model{})
-	if err != nil || page.Error != "projection failed" {
-		t.Fatalf("renderRegisteredPage = %+v, %v", page, err)
+	for _, tc := range []struct {
+		name string
+		read PageReader
+		want string
+	}{
+		{name: "reader", want: "projection failed", read: func(Model) (any, error) { return nil, errors.New("projection failed") }},
+		{name: "template", read: func(Model) (any, error) { return "wrong shape", nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			definition := PageDefinition{ID: "home", Title: "Home", Read: tc.read}
+			page := renderRegisteredPage(pageTemplate, definition, Model{})
+			if page.Error == "" || tc.want != "" && page.Error != tc.want {
+				t.Fatalf("renderRegisteredPage error = %q, want %q", page.Error, tc.want)
+			}
+			var out strings.Builder
+			if err := pageTemplate.Execute(&out, pageData{Live: true, Pages: []registeredPageView{page}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"Home could not be read.", "Try Update to read the latest snapshot."} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("page error lacks %q", want)
+				}
+			}
+		})
 	}
-	var out strings.Builder
-	if err := pageTemplate.Execute(&out, pageData{Live: true, Pages: []registeredPageView{page}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Home could not be read.", "projection failed", "Try Update to read the latest snapshot."} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("page error lacks %q", want)
-		}
+}
+
+func TestRegisteredPageRejectsTemplateShapeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		act  func()
+	}{
+		{name: "missing partial", act: func() {
+			registerPage(PageDefinition{ID: "missing", Title: "Missing", Read: readHomePage})
+		}},
+		{name: "define", act: func() {
+			parsePagePartial(template.New("define-test"), "define.html", []byte(`{{define "page-inbox"}}replacement{{end}}`))
+		}},
+		{name: "block", act: func() {
+			parsePagePartial(template.New("block-test"), "block.html", []byte(`{{ block "page-inbox" . }}replacement{{end}}`))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("invalid registered partial did not panic")
+				}
+			}()
+			tc.act()
+		})
 	}
 }
 

@@ -102,7 +102,7 @@ check-skills:
 check-board-page:
 	@! grep -RnE --include='*.js' 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|setAttribute\(.on[a-z]|\.on[a-z]+[[:space:]]*=[^=]' internal/board/web || \
 		{ echo "board page script uses a DOM API that parses strings as markup or code" >&2; exit 1; }
-	@! grep -RnE --include='*.html' '<script|javascript:|[[:space:]]on[a-z]+[[:space:]]*=' internal/board/web/pages || \
+	@! grep -RnE --include='*.html' '<script|<style|style=|javascript:|[[:space:]]on[a-z]+[[:space:]]*=' internal/board/web/pages || \
 		{ echo "registered board page partial contains inline code" >&2; exit 1; }
 
 # Generate the human-facing command reference from the real CLI help output.
