@@ -87,6 +87,7 @@ func writeLiveHTML(w io.Writer, m Model, token string) error {
 
 type pageData struct {
 	WriteToken      string
+	AnswerLimit     string
 	Model           pageModel
 	Stale           bool
 	StaleText       string
@@ -358,8 +359,9 @@ func buildPage(m Model, regenerate string) pageData {
 		project = m.Dir
 	}
 	p := pageData{
-		Model: buildPageModel(m),
-		Stale: m.Stale,
+		AnswerLimit: answerTextLimit(),
+		Model:       buildPageModel(m),
+		Stale:       m.Stale,
 		// The one header prints the model's verdict or the same age verdict
 		// the page timer derives.
 		StaleText:       staleText(m),

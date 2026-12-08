@@ -559,12 +559,14 @@ clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
 
 In the served Inbox, choosing an option or opening "Answer in your
-own words" sends up to 4 KiB as `user` through a per-start token. The
-server checks the obligation and runs `amq reply` in the owner
-mailbox. Concurrent board submissions serialize across tabs and
-servers on the same project; an ordinary CLI answer between the
-final check and send can produce a duplicate. Two concurrent legacy
-publications that interrupt one sync commit leave the failing command
+own words" sends up to 64 KiB as `user` through a per-start token. An
+over-limit refusal reports the answer's byte size and the limit; the
+textarea keeps the unsubmitted text. The server checks the obligation
+and runs `amq reply` in the owner mailbox. Concurrent board submissions
+serialize across tabs and servers on the same project; an ordinary CLI
+answer between the final check and send can produce a duplicate. Two
+concurrent legacy publications that interrupt one sync commit leave the
+failing command
 printing `another writer published during this commit; run the command
 again`; no publication is lost.
 

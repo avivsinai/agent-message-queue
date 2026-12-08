@@ -374,6 +374,26 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	}
 }
 
+func TestAnswerRefusalShowsReasonAndPreservesDraft(t *testing.T) {
+	start := strings.Index(pageJS, `response.status >= 400 && response.status < 500 && reply.reason`)
+	if start < 0 {
+		t.Fatal("the answer page has no specific-refusal branch")
+	}
+	end := strings.Index(pageJS[start:], `} else { uncertain(reply.check_thread); }`)
+	if end < 0 {
+		t.Fatal("the answer page's refusal branch is not bounded")
+	}
+	branch := pageJS[start : start+end]
+	for _, want := range []string{`disable(row, false);`, `"Not sent: " + reply.reason`} {
+		if !strings.Contains(branch, want) {
+			t.Errorf("refusal branch lost %q", want)
+		}
+	}
+	if strings.Contains(branch, `.value =`) {
+		t.Fatal("refusal branch clears the unsubmitted textarea")
+	}
+}
+
 // Builder rule for the prompt wait: one page render executes the template
 // with an open-prompt item, an unconfirmed item and a Floor seat in the
 // Waits-on-a-prompt state, so the row's markup and the state word are
