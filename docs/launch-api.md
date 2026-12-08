@@ -114,6 +114,7 @@ two `/`-separated parts, each matching `[a-z0-9_][a-z0-9_-]*`.
 | Grok Build | `--model`, `--sandbox` | safe value |
 | Grok Build | `--no-alt-screen`, `--no-auto-update` | none |
 | Cursor CLI | `--model` | safe value |
+| pi | `--model` | 1 to 128 characters from `[A-Za-z0-9_.@+:/-]`, not starting with `-` |
 | Google CLI (`agy`) | `--effort` | `low`, `medium`, `high`, `xhigh`, or `max` |
 | Google CLI (`agy`) | `--mode` | `accept-edits`, `auto`, or `plan` |
 | Google CLI (`agy`) | `--model` | safe value |
@@ -310,8 +311,8 @@ Each provider owns its conversation identity:
   fresh under the same ID; AMQ does not scan pi's session store. A pi below `piMinimumVersion` (`1.2.0`,
   `internal/launch/adapter_pi.go`) or a non-release version is refused with
   `provider_version_unsupported`, and a pi whose `--help` does not list
-  `--session-id` with `identity_flags_unsupported`. pi admits no provider
-  arguments, and initial input that begins with `@` is refused, because pi
+  `--session-id` with `identity_flags_unsupported`. Only `--model` is admitted;
+  initial input that begins with `@` is refused, because pi
   reads such an argument as a file to attach.
 - Codex CLI reports its thread ID after a completed turn through its `notify`
   hook. Capture accepts codex-cli `codexCaptureMinimumVersion` (`0.147.0`) and
