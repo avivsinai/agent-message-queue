@@ -23,6 +23,7 @@ const (
 // BindingRecord is disposable runtime state. It never identifies an AMQ
 // session and never grants authority to execute a plan.
 type BindingRecord struct {
+	BootID           string              `json:"boot_id,omitempty"`
 	Version          int                 `json:"version"`
 	Backend          string              `json:"backend"`
 	HostIdentity     string              `json:"host_identity"`

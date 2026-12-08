@@ -41,6 +41,9 @@ var (
 )
 
 func runLaunch(args []string) error {
+	if len(args) > 0 && args[0] == "resume" {
+		return runLaunchResumeAll(args[1:])
+	}
 	if len(args) > 0 && args[0] == "close" {
 		return runLaunchClose(args[1:])
 	}
@@ -77,7 +80,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		baseUsage := usage
 		usage = func() {
 			baseUsage()
-			_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n")
+			_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n")
 		}
 	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -169,33 +172,13 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	defer func() { _ = deliveryRoot.Close() }()
 
-	local := launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherCommands}}
-	localPath := filepath.Join(projectRoot, setupLocalConfigPath)
-	if parsed, _, exists, loadErr := loadOptionalLocalConfig(localPath); loadErr != nil {
-		return loadErr
-	} else if exists {
-		local = parsed
-	}
-	stateDir, err := launchStateDir()
+	request, err := sessionLaunchRequest(projectRoot, session, deliveryRoot, cfg)
 	if err != nil {
 		return err
 	}
-	trust, err := launch.OpenTrustStore(stateDir, projectRoot)
-	if err != nil {
-		return ActionRequiredError("open launch trust store: %v", err)
-	}
-	adapters, err := launchAdapters(cfg)
-	if err != nil {
-		return WithExitCode(ExitUsage, err)
-	}
-	host, _ := launchHostname()
-	request := launch.ReconcileRequest{
-		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
-		Config: cfg, Launcher: strings.TrimSpace(*launcherFlag), Preferences: local.LauncherPreference,
-		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
-		TrustStore: trust, Fresh: *freshFlag, AllowFreshFallback: *allowFreshFlag,
-		ResumeOnly: options.resumeOnly, Rebind: *rebindFlag, HostIdentity: host,
-	}
+	request.Launcher = strings.TrimSpace(*launcherFlag)
+	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
+	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
@@ -395,4 +378,35 @@ func launchCLIError(err error) error {
 		return ActionRequiredError("%s", err)
 	}
 	return err
+}
+
+func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.DeliveryRoot, cfg launch.ProjectConfig) (launch.ReconcileRequest, error) {
+	local := launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherCommands}}
+	localPath := filepath.Join(projectRoot, setupLocalConfigPath)
+	if parsed, _, exists, loadErr := loadOptionalLocalConfig(localPath); loadErr != nil {
+		return launch.ReconcileRequest{}, loadErr
+	} else if exists {
+		local = parsed
+	}
+	stateDir, err := launchStateDir()
+	if err != nil {
+		return launch.ReconcileRequest{}, err
+	}
+	trust, err := launch.OpenTrustStore(stateDir, projectRoot)
+	if err != nil {
+		return launch.ReconcileRequest{}, ActionRequiredError("open launch trust store: %v", err)
+	}
+	adapters, err := launchAdapters(cfg)
+	if err != nil {
+		return launch.ReconcileRequest{}, WithExitCode(ExitUsage, err)
+	}
+	host, _ := launchHostname()
+	request := launch.ReconcileRequest{
+		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
+		Config: cfg, Preferences: local.LauncherPreference,
+		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
+		TrustStore:   trust,
+		HostIdentity: host,
+	}
+	return request, nil
 }

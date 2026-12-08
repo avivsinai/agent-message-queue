@@ -195,6 +195,12 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		return
 	}
 	if !exists {
+		if !req.DryRun {
+			if err := forgetLaunchRoot(root.Base()); err != nil {
+				r.refuse("launch_index_cleanup_failed", err.Error())
+				return
+			}
+		}
 		r.Outcome, r.Reason = "already_closed", "already_closed"
 		return
 	}
@@ -252,6 +258,10 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 			return
 		}
 		r.Binding = "removed"
+		if err := forgetLaunchRoot(root.Base()); err != nil {
+			r.refuse("launch_index_cleanup_failed", err.Error())
+			return
+		}
 	}
 	r.Outcome, r.Reason = string(result.Outcome), string(result.Outcome)
 	return

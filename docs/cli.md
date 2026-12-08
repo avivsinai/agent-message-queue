@@ -39,6 +39,7 @@ options not repeated here.
 - [amq shell-setup](#amq-shell-setup)
 - [amq completion](#amq-completion)
 - [amq launch close](#amq-launch-close)
+- [amq launch resume](#amq-launch-resume)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -253,6 +254,7 @@ Options:
 
 Subcommands:
   close  Close a vacant managed layout and release its binding.
+  resume  Reopen eligible layouts after a reboot.
 ```
 
 ## amq send
@@ -1327,6 +1329,25 @@ Options:
         Existing named session root under the current project
   -session string
         Existing session under the current project
+```
+
+## amq launch resume
+
+```text
+$ amq launch resume --help
+Usage:
+  amq launch resume --all [--dry-run] [--json]
+
+Reopen sessions whose saved terminals are all absent after a proven host reboot.
+Unindexed pre-upgrade roots outside the current project are undiscoverable.
+
+Options:
+  -all
+        Inspect all registered launch roots and current-project sessions
+  -dry-run
+        Report eligibility without launching sessions
+  -json
+        Emit per-session results
 ```
 
 ## amq thread open
@@ -2501,6 +2522,7 @@ Usage:
 
 List named sessions under the base root.
 Canonical sessions are listed normally. Safe legacy roots are marked legacy_name with an exact --root hint.
+--json includes reboot.status and reboot.reason for each canonical session.
 --json adds conversations[] per session: {handle, provider, id, state, source}, the harness sessions that exact AMQ records tie to an agent. source is launch (managed launch record), codex-thread (the Codex thread coop exec created), exec-pid (the Claude Code process coop exec became, joined with Claude's sessions/<pid>.json), or remote (an amq-remote binding of that process). state is ready, revoked (a later coop exec replaced it; listed for 7 days), or uncertain. Nothing is inferred from a cwd.
 
 Options:
