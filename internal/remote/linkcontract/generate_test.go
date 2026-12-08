@@ -308,9 +308,6 @@ func TestGenerateFixtures(t *testing.T) {
 			env(map[string]any{"call_id": "c_k_81", "status": "pending"}, "re", "m_c4", "gen", gen)},
 		{"call_pending_approval", "server_to_endpoint", "call_reply", "A write waits for the owner's decision on the server.",
 			env(map[string]any{"call_id": "c_k_82", "status": "pending_approval", "review_url": "https://app.example.test/calls/9f1c2e4a-6b3d-4e8f-a1c5-2d7e9b0f4a61"}, "re", "m_c5", "gen", gen)},
-		{"call_owner_edited", "server_to_endpoint", "call_reply", "A write the owner edited before approving: the final reply names the arguments that ran and who changed them.",
-			env(map[string]any{"call_id": "c_k_82", "status": "ok", "result": map[string]any{"pushed": "origin/fix/ingest"},
-				"arguments": map[string]any{"branch": "main", "remote": "origin"}, "changed_by": "example.user"}, "re", "m_c5", "gen", gen)},
 		{"call_error", "server_to_endpoint", "call_reply", "The call failed or was refused.",
 			env(map[string]any{"call_id": "c_k_83", "status": "error", "error": map[string]any{"code": "not_allowed", "message": "get_salary is not in this link's tool profile"}}, "re", "m_c6", "gen", gen)},
 		{"call_get", "endpoint_to_server", "call_get", "Wait up to wait_ms for the call's final state.",
@@ -382,6 +379,9 @@ func TestGenerateFixtures(t *testing.T) {
 			env(map[string]any{"revoked": map[string]any{"binding": bindingName, "grant_digest": grantDigest, "ended": true}}, "re", "m_gr2", "gen", gen)},
 		{"revoked_reply_v2_not_ended", "endpoint_to_server", "revoked_reply_v2", "The named grant had already ended, or another grant is current; nothing changed. It settles the server's row of the named grant and says nothing of another grant.",
 			env(map[string]any{"revoked": map[string]any{"binding": bindingName, "grant_digest": grantDigest, "ended": false}}, "re", "m_gr2", "gen", gen)},
+		{"call_owner_edited", "server_to_endpoint", "call_reply", "A write the owner edited before approving: the final reply names the arguments that ran and who changed them.",
+			env(map[string]any{"call_id": "c_k_82", "status": "ok", "result": map[string]any{"pushed": "origin/fix/ingest"},
+				"arguments": map[string]any{"branch": "main", "remote": "origin"}, "changed_by": "example.user"}, "re", "m_c5", "gen", gen)},
 	}...)
 	// Write the frames beside the old ones, then swap, so an aborted rewrite
 	// never leaves an empty folder.
