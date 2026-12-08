@@ -258,6 +258,14 @@ regression test fails on pre-fix code before shipping.
   bodies to `gh` with `--body-file`, not `--body @file`. Test names describe
   behavior, not bead ids. Production comments state invariants, not
   provenance.
+- AMQ is public open source. Code, docs, skills, schemas, PR titles and
+  bodies, and commit messages name no employer, internal product, internal
+  host, private tracker id, or personal path; describe an internal defect in
+  words and target the upstream harness, never a private fork. Author and
+  co-author identities use a public or GitHub noreply email, never a work
+  address: the squash merge copies every branch commit author into a
+  `Co-authored-by` trailer. Before a push, check the diff and
+  `git log origin/main.. --format='%an <%ae>%n%b'`.
 - Docs: `README.md` (onboarding), `INSTALL.md` (install/companions/platforms),
   `COOP.md` (co-op/fleet operations), `CLAUDE.md` (agent contract/index),
   `docs/` (evergreen architecture, contracts, and operational references in
