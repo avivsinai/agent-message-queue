@@ -17,7 +17,8 @@ import (
 // TestEventsMail_HappyPathJob: the design's PR 1 acceptance — one batch
 // frame produces one ada-events mail in the configured seat's inbox, with
 // the fixed injection preamble, kind=event, label=untrusted-data, notify
-// default (passive). Cursor persisted (asserted via the linkio sink test).
+// default wake (passive is the opt-in alternative). Cursor persisted
+// (asserted via the linkio sink test).
 func TestEventsMail_HappyPathWritesUntrustedMail(t *testing.T) {
 	root := t.TempDir()
 	sink := &EventsMailSink{

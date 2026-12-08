@@ -92,12 +92,6 @@ type LinkEvents struct {
 	// Enabled controls the sink as a whole. With false, no subscription is
 	// sent on connect and any running one is unsubscribed.
 	Enabled bool `json:"enabled"`
-	// BatchWindowSeconds is how long events spool before the batch flusher
-	// writes one AMQ mail per matching seat. 0 means 60 (the design's default).
-	BatchWindowSeconds int `json:"batch_window_s,omitempty"`
-	// MaxEventsPerMail flushes a seat's queue early when it reaches this size.
-	// 0 means 20. Bounded [1, 50].
-	MaxEventsPerMail int `json:"max_events_per_mail,omitempty"`
 	// Subscriptions enumerate the seats that receive ada-events mail, with
 	// optional per-subscription filters. Union of filters across all
 	// subscriptions is sent to Ada in events_subscribe/1; routing is local.
@@ -496,12 +490,6 @@ func ValidLinkEvents(l Link, schemaVersion int) error {
 	if schemaVersion != LinkEventsConfigVersion {
 		return fmt.Errorf("events need schema_version %d", LinkEventsConfigVersion)
 	}
-	if e.BatchWindowSeconds < 0 || e.BatchWindowSeconds > 3600 {
-		return fmt.Errorf("events batch_window_s must be 0..3600")
-	}
-	if e.MaxEventsPerMail < 0 || e.MaxEventsPerMail > 50 {
-		return fmt.Errorf("events max_events_per_mail must be 0..50")
-	}
 	if len(e.Subscriptions) == 0 && e.Enabled {
 		return fmt.Errorf("events is enabled but declares no subscriptions")
 	}
@@ -531,22 +519,6 @@ var eventRecipientRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}(@[a-z0-9][a
 // handle@session). AMQ cross-project routing (handle@session@project) is
 // resolved downstream by amqio.ReplyRouter.
 func ValidEventRecipient(s string) bool { return eventRecipientRe.MatchString(s) }
-
-// BatchWindowSecondsEffective is the configured window, defaulting to 60 s.
-func (e *LinkEvents) BatchWindowSecondsEffective() int {
-	if e.BatchWindowSeconds > 0 {
-		return e.BatchWindowSeconds
-	}
-	return 60
-}
-
-// MaxEventsPerMailEffective is the configured per-seat cap, defaulting to 20.
-func (e *LinkEvents) MaxEventsPerMailEffective() int {
-	if e.MaxEventsPerMail > 0 {
-		return e.MaxEventsPerMail
-	}
-	return 20
-}
 
 // ErrInvalidRelay is a relay object that cannot be used as written.
 type ErrInvalidRelay struct{ Reason string }

@@ -78,8 +78,6 @@ type linkEventsFlags struct {
 	kinds   multiStringFlag
 	actors  multiStringFlag
 	notify  string
-	window  int
-	maxPer  int
 }
 
 func newLinkEventsFlags(fs *flag.FlagSet, f *linkEventsFlags) {
@@ -91,8 +89,6 @@ func newLinkEventsFlags(fs *flag.FlagSet, f *linkEventsFlags) {
 	fs.Var(&f.kinds, "kinds", "add: comma-separated event-kind filter (repeatable)")
 	fs.Var(&f.actors, "actors", "add: comma-separated actor allow-list (repeatable)")
 	fs.StringVar(&f.notify, "notify", manifest.EventNotifyWake, "add: wake or passive")
-	fs.IntVar(&f.window, "batch-window-seconds", 60, "add: batch flusher window (seconds)")
-	fs.IntVar(&f.maxPer, "max-events-per-mail", 20, "add: per-mail cap before an early flush")
 }
 
 func cmdLinkEventsAdd(_ctx context.Context, args []string) {
@@ -129,8 +125,6 @@ func cmdLinkEventsAdd(_ctx context.Context, args []string) {
 			l.Events = &manifest.LinkEvents{}
 		}
 		l.Events.Enabled = true
-		l.Events.BatchWindowSeconds = f.window
-		l.Events.MaxEventsPerMail = f.maxPer
 		l.Events.Subscriptions = append(l.Events.Subscriptions, sub)
 		return nil
 	}
@@ -168,8 +162,7 @@ func cmdLinkEventsList(_ctx context.Context, args []string) {
 		fmt.Println("events: disabled")
 		return
 	}
-	fmt.Printf("events: enabled, batch_window=%ds, max_per_mail=%d\n",
-		l.Events.BatchWindowSecondsEffective(), l.Events.MaxEventsPerMailEffective())
+	fmt.Println("events: enabled")
 	for i, s := range l.Events.Subscriptions {
 		line := fmt.Sprintf("[%d] to=%s", i, strings.Join(s.To, ","))
 		if len(s.Sources) > 0 {

@@ -214,22 +214,3 @@ func TestLinkEventsNeedsSchemaVersion3(t *testing.T) {
 		t.Fatalf("notify=urgent must refuse")
 	}
 }
-
-// TestValidLinkEventsDefaults covers the effective default values.
-func TestValidLinkEventsDefaults(t *testing.T) {
-	e := &LinkEvents{}
-	if got := e.BatchWindowSecondsEffective(); got != 60 {
-		t.Errorf("default batch_window_s = %d, want 60", got)
-	}
-	if got := e.MaxEventsPerMailEffective(); got != 20 {
-		t.Errorf("default max_events_per_mail = %d, want 20", got)
-	}
-	e.BatchWindowSeconds = 5
-	e.MaxEventsPerMail = 7
-	if got := e.BatchWindowSecondsEffective(); got != 5 {
-		t.Errorf("explicit batch_window_s = %d, want 5", got)
-	}
-	if got := e.MaxEventsPerMailEffective(); got != 7 {
-		t.Errorf("explicit max_events_per_mail = %d, want 7", got)
-	}
-}
