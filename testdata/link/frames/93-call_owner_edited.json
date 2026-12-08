@@ -1,0 +1,22 @@
+{
+  "body_def": "call_reply",
+  "description": "A write the owner edited before approving: the final reply names the arguments that ran and who changed them.",
+  "direction": "server_to_endpoint",
+  "frame": {
+    "body": {
+      "arguments": {
+        "branch": "main",
+        "remote": "origin"
+      },
+      "call_id": "c_k_82",
+      "changed_by": "example.user",
+      "result": {
+        "pushed": "origin/fix/ingest"
+      },
+      "status": "ok"
+    },
+    "gen": 12,
+    "re": "m_c5",
+    "schema": "amq.remote.link/1"
+  }
+}
