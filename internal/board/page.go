@@ -13,19 +13,13 @@ import (
 // no sources: a page changes only when the board's publication changes.
 type PageReader func(Model) (any, error)
 
-// PageDefinition is one server-rendered page. Its web/pages/<ID>.html partial
-// is parsed as page-<ID> and receives the value returned by Read.
-type PageDefinition struct {
-	ID    string
-	Title string
-	Read  PageReader
-}
-
-var registeredPages []PageDefinition
+// A registered pageView's web/pages/<ID>.html partial is parsed as page-<ID>
+// and receives the value returned by Read.
+var registeredPages []pageView
 
 // registerPage adds a page during package initialization. Registration order
 // is navigation order; registeredPages is read-only after initialization.
-func registerPage(p PageDefinition) {
+func registerPage(p pageView) {
 	if !validPageID(p.ID) || p.Title == "" || p.Read == nil {
 		panic("board: invalid page registration")
 	}
@@ -84,27 +78,20 @@ func parsePagePartial(t *template.Template, name string, data []byte) {
 	template.Must(t.New("page-" + id).Parse(string(data)))
 }
 
-type registeredPageView struct {
-	ID    string
-	Title string
-	Body  template.HTML
-	Error string
-}
-
-func renderRegisteredPages(t *template.Template, m Model) []registeredPageView {
-	pages := make([]registeredPageView, 0, len(registeredPages))
-	for _, definition := range registeredPages {
-		pages = append(pages, renderRegisteredPage(t, definition, m))
+func renderRegisteredPages(t *template.Template, m Model) []pageView {
+	pages := make([]pageView, 0, len(registeredPages))
+	for _, view := range registeredPages {
+		pages = append(pages, renderRegisteredPage(t, view, m))
 	}
 	return pages
 }
 
-func renderRegisteredPage(t *template.Template, definition PageDefinition, m Model) registeredPageView {
-	page := registeredPageView{ID: definition.ID, Title: definition.Title}
-	data, err := definition.Read(m)
+func renderRegisteredPage(t *template.Template, view pageView, m Model) pageView {
+	page := view
+	data, err := view.Read(m)
 	if err == nil {
 		var body bytes.Buffer
-		if err = t.ExecuteTemplate(&body, "page-"+definition.ID, data); err == nil {
+		if err = t.ExecuteTemplate(&body, "page-"+view.ID, data); err == nil {
 			// html/template escaped the projection when it rendered this partial.
 			page.Body = template.HTML(body.String())
 		}

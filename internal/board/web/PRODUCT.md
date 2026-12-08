@@ -11,7 +11,7 @@ web
 A static HTML page that `amq-board --html --out <file>` renders from Go
 `html/template`. The files are under `internal/board/web/`: one template, one
 hand-written stylesheet, and one script, plus one server-rendered template
-partial per registered page. The page embeds only its publication
+partial per page registered as a `pageView` with a Go reader. The page embeds only its publication
 identity and the attachable tasks; message bodies and complete evidence stay in
 `--json`. Every task, pull request, issue, and request carries a one-sentence
 summary cut from its own prose; the page never embeds a full body. Growing groups show their count and newest entries. No external

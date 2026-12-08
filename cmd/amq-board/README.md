@@ -560,9 +560,9 @@ confirmed read-clock projection exists, and reloads only when Update is
 clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
 
-A registered page is one Go `PageReader` and one `web/pages/<id>.html`
-template partial. The reader projects the same published model as the
-original views; it acquires no source and has no separate poll. Its partial
+A registered page is one Go `pageView` with a `PageReader` and one
+`web/pages/<id>.html` template partial. The reader projects the same published
+model as the original views; it acquires no source and has no separate poll. Its partial
 renders on the server into the page, so Update replaces it with every other
 section. A reader failure is shown in that page's section without blocking
 the rest of the board.

@@ -32,7 +32,7 @@ type homeStage struct {
 }
 
 func init() {
-	registerPage(PageDefinition{ID: "home", Title: "Home", Read: readHomePage})
+	registerPage(pageView{ID: "home", Title: "Home", Read: readHomePage})
 }
 
 func readHomePage(m Model) (any, error) {

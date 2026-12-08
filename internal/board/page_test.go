@@ -90,13 +90,13 @@ func TestRegisteredPageReadErrorStaysLocal(t *testing.T) {
 		{name: "template", read: func(Model) (any, error) { return "wrong shape", nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			definition := PageDefinition{ID: "home", Title: "Home", Read: tc.read}
-			page := renderRegisteredPage(pageTemplate, definition, Model{})
+			view := pageView{ID: "home", Title: "Home", Read: tc.read}
+			page := renderRegisteredPage(pageTemplate, view, Model{})
 			if page.Error == "" || tc.want != "" && page.Error != tc.want {
 				t.Fatalf("renderRegisteredPage error = %q, want %q", page.Error, tc.want)
 			}
 			var out strings.Builder
-			if err := pageTemplate.Execute(&out, pageData{Live: true, Pages: []registeredPageView{page}}); err != nil {
+			if err := pageTemplate.Execute(&out, pageData{Live: true, Pages: []pageView{page}}); err != nil {
 				t.Fatal(err)
 			}
 			for _, want := range []string{"Home could not be read.", "Try Update to read the latest snapshot."} {
@@ -114,7 +114,7 @@ func TestRegisteredPageRejectsTemplateShapeErrors(t *testing.T) {
 		act  func()
 	}{
 		{name: "missing partial", act: func() {
-			registerPage(PageDefinition{ID: "missing", Title: "Missing", Read: readHomePage})
+			registerPage(pageView{ID: "missing", Title: "Missing", Read: readHomePage})
 		}},
 		{name: "define", act: func() {
 			parsePagePartial(template.New("define-test"), "define.html", []byte(`{{define "page-inbox"}}replacement{{end}}`))

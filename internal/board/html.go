@@ -118,7 +118,7 @@ type pageData struct {
 	Floor           pageFloor
 	Cost            pageCost
 	Requests        pageRequests
-	Pages           []registeredPageView
+	Pages           []pageView
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under
@@ -184,10 +184,15 @@ func buildPageModel(m Model) pageModel {
 	return pm
 }
 
+// pageView is both a registered page definition and its rendered view.
+// Read is set only on registrations; Body carries the escaped partial output.
 type pageView struct {
 	ID, Title, Description, Empty string
 	Coverage                      pageGaps
 	Strips                        []pageStrip
+	Read                          PageReader
+	Body                          template.HTML
+	Error                         string
 }
 
 // pageGap is one source the view rests on that is not fully read: its name,
