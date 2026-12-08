@@ -105,6 +105,9 @@ func (ts *toolServer) serve(w http.ResponseWriter, r *http.Request) {
 			case "edited":
 				reply = map[string]any{"call_id": id, "status": "ok", "result": map[string]any{"text": "pushed"},
 					"arguments": map[string]any{"branch": "main"}, "changed_by": "example.user"}
+			case "edited_error":
+				reply = map[string]any{"call_id": id, "status": "error", "changed_by": "example.user",
+					"error": map[string]any{"code": "tool_error", "message": "the push failed"}}
 			case "denied":
 				reply = map[string]any{"call_id": id, "status": "error", "error": map[string]any{"code": "not_allowed", "message": "denied is not in this link's tool profile"}}
 			case "drop":
@@ -293,8 +296,19 @@ func TestLinkCallReportsOwnerEditedArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := m.Result.Content[0].Text
-	if !strings.Contains(text, "example.user") || !strings.Contains(text, `"branch":"main"`) || !strings.Contains(text, "pushed") {
-		t.Fatalf("tools/call text = %q; want the owner, the arguments that ran, then the result", text)
+	if !strings.Contains(text, "Arguments changed by example.user") || !strings.Contains(text, `"branch":"main"`) || !strings.Contains(text, "pushed") {
+		t.Fatalf("tools/call text = %q; want the changed-arguments line, then the result", text)
+	}
+	in = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edited_error","arguments":{}}}` + "\n"
+	buf.Reset()
+	if _, err := mcpServe([]string{"--root", root}, strings.NewReader(in), &buf, io.Discard, &jsonProbe{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(buf.String()), &m); err != nil {
+		t.Fatal(err)
+	}
+	if text = m.Result.Content[0].Text; !strings.Contains(text, "Arguments changed by example.user") || !strings.Contains(text, "tool_error") {
+		t.Fatalf("tools/call error text = %q; want the changed-arguments line on the error branch", text)
 	}
 }
 

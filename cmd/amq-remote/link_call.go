@@ -44,9 +44,9 @@ var idempotencyKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,126}$`)
 var mcpVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
 
 // toolCallReply is the server's answer about one call. The result is opaque.
-// arguments and changed_by arrive only when the owner edited the call before
-// approving it: arguments are the ones that ran, changed_by names who changed
-// them.
+// arguments and changed_by arrive only after the owner edited the call
+// before approving it: changed_by names who changed them, on ok, pending
+// and error alike; arguments are the ones that ran, once the call ran.
 type toolCallReply struct {
 	CallID    string            `json:"call_id"`
 	Status    string            `json:"status"`
@@ -499,6 +499,20 @@ func (m *mcpServer) toolsList(id json.RawMessage) {
 	m.reply(id, map[string]any{"tools": tools}, nil)
 }
 
+// changedLine is the notice that the call's arguments were changed before
+// it ran: one line naming who changed them and, when the reply carries
+// them, the arguments that ran.
+func changedLine(reply toolCallReply) string {
+	if reply.ChangedBy == "" {
+		return ""
+	}
+	line := fmt.Sprintf("Arguments changed by %s", reply.ChangedBy)
+	if len(reply.Arguments) > 0 {
+		line += ": " + string(reply.Arguments)
+	}
+	return line + "\n\n"
+}
+
 // toolsCall runs one call. A read is followed to its final state, up to
 // mcpCallLimit. A write that waits for the owner returns at once with where
 // to decide and how to resume: the owner decides, not the agent.
@@ -518,21 +532,18 @@ func (m *mcpServer) toolsCall(ctx context.Context, id json.RawMessage, params js
 		reply, err = m.cl.follow(ctx, reply, true)
 	}
 	resume := "amq-remote link call resume " + key + " --wait"
+	changed := changedLine(reply)
 	switch {
 	case err != nil:
 		m.reply(id, mcpText(fmt.Sprintf("%v. Resume with: %s", err, resume), true), nil)
 	case reply.Status == "ok":
-		text := string(reply.Result)
-		if reply.ChangedBy != "" || len(reply.Arguments) > 0 {
-			text = fmt.Sprintf("The owner (%s) changed the arguments. The call ran with %s.\n\n%s", reply.ChangedBy, reply.Arguments, text)
-		}
-		m.reply(id, mcpText(text, false), nil)
+		m.reply(id, mcpText(changed+string(reply.Result), false), nil)
 	case reply.Status == "pending_approval":
 		m.reply(id, mcpText(fmt.Sprintf("Waiting for the owner's decision at %s. Resume with: %s", reply.ReviewURL, resume), false), nil)
 	case !reply.final():
-		m.reply(id, mcpText(fmt.Sprintf("Still %s. Resume with: %s", reply.Status, resume), true), nil)
+		m.reply(id, mcpText(changed+fmt.Sprintf("Still %s. Resume with: %s", reply.Status, resume), true), nil)
 	case reply.Error != nil:
-		m.reply(id, mcpText(fmt.Sprintf("%s: %s", reply.Error.Code, reply.Error.Message), true), nil)
+		m.reply(id, mcpText(changed+fmt.Sprintf("%s: %s", reply.Error.Code, reply.Error.Message), true), nil)
 	default:
 		m.reply(id, mcpText("The call ended "+reply.Status, true), nil)
 	}
