@@ -99,20 +99,6 @@ func (cfg *wakeConfig) hookYield(now time.Time, ids []string) (time.Duration, bo
 	if compacted && compact.Schema == 1 && compact.Session != "" && compact.Source == "pre-compact" {
 		compactGrace = grace(compactedAt)
 	}
-	if compactGrace > 0 && len(ids) > 0 && !cfg.cohortUnreadable {
-		wait, reason := compactGrace, "the harness compacts its context; its compact hook announces the mail"
-		for _, id := range ids {
-			if _, announced := seen.ids[id]; announced {
-				wait = wakeDoorbellRetryBase
-				break
-			}
-		}
-		if cfg.hookYieldReason != reason {
-			cfg.hookYieldReason = reason
-			_ = writeWakeDiagnostic(cfg, "amq wake: hook doorbell: %s\n", reason)
-		}
-		return wait, true
-	}
 	wait, reason := wakeDoorbellRetryBase, "a waiter holds the doorbell"
 	switch {
 	case cfg.cohortUnreadable:
@@ -139,6 +125,9 @@ func (cfg *wakeConfig) hookYield(now time.Time, ids []string) (time.Duration, bo
 		case grace(seen.rangAt) > 0:
 			wait = min(wait, grace(seen.rangAt))
 			reason = "a turn that a ring started runs; its end starts the waiter"
+		case compactGrace > 0:
+			wait = min(wait, compactGrace)
+			reason = "the harness compacts its context; its compact hook announces the mail"
 		default:
 			wait, reason = 0, "no waiter for mail that no hook announced; typing"
 		}

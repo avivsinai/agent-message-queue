@@ -59,7 +59,7 @@ func completeCoopCompaction(stdin io.Reader, root, me string) {
 	}
 	path := filepath.Join(fsq.AgentBase(root, me), coopCompactionStateFile)
 	var old coopCompactionState
-	if _, ok := readCoopHookRecord(path, &old); !ok || old.Schema != 1 || old.Session != in.Session {
+	if _, ok := readCoopHookRecord(path, &old); !ok || old.Schema != 1 || old.Source != "pre-compact" || old.Session != in.Session {
 		return
 	}
 	_ = writeCoopHookState(path, coopCompactionState{Schema: 1, Session: in.Session, Source: "compact"})

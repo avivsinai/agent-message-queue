@@ -155,8 +155,9 @@ func TestHookDoorbellYieldsToFreshCompaction(t *testing.T) {
 	agent := fsq.AgentBase(h.root, "codex")
 	// Field order: ring 07:33:16; next mail 07:34:08; typing 07:35:16,
 	// thirteen seconds before the harness finished compacting at 07:35:29.
-	// PreCompact at 07:35:04 is four seconds of the mail-to-typing offset,
-	// leaving 56 seconds after the wake deadline (120 - (68 - 4)).
+	// PreCompact at 07:35:04 is 108 seconds before that record's grace ends.
+	// No live waiter at the deadline matches the field: only the fresh
+	// PreCompact record can then cover the newly arrived mail.
 	h.advance(-3 * time.Minute)
 	path := filepath.Join(agent, coopWaitStateFile)
 	if err := writeCoopHookState(path, coopWaitState{Schema: 1, RangIDs: []string{"first-mail"}}); err != nil {
@@ -171,7 +172,7 @@ func TestHookDoorbellYieldsToFreshCompaction(t *testing.T) {
 	if err := writeCoopHookState(compaction, coopCompactionState{Schema: 1, Session: "session-1", Source: "pre-compact"}); err != nil {
 		t.Fatal(err)
 	}
-	preCompact := h.now.Add(4 * time.Second)
+	preCompact := h.now.Add(56 * time.Second)
 	if err := os.Chtimes(compaction, preCompact, preCompact); err != nil {
 		t.Fatal(err)
 	}
@@ -181,11 +182,38 @@ func TestHookDoorbellYieldsToFreshCompaction(t *testing.T) {
 		t.Fatalf("typed doorbells during compaction = %d, want 0", got)
 	}
 	wait, held := h.cfg.hookYield(h.now, []string{"new-mail"})
-	if !held || wait != 56*time.Second {
-		t.Fatalf("hold = %v (held %t), want the compaction's remaining 56s grace", wait, held)
+	if !held || wait != wakeDoorbellRetryBase {
+		t.Fatalf("recheck = %v (held %t), want a %v recheck inside the 108s grace", wait, held, wakeDoorbellRetryBase)
 	}
 	if reason := h.cfg.hookYieldReason; reason != "the harness compacts its context; its compact hook announces the mail" {
 		t.Fatalf("reason = %q", reason)
+	}
+	h.advance(121 * time.Second) // Both compaction and old-ring grace ended.
+	if wait, held := h.cfg.hookYield(h.now, []string{"new-mail"}); held {
+		t.Fatalf("the wake still yields for %v after both graces ended", wait)
+	}
+
+	// Review regression: a fresh PreCompact cannot retain an already
+	// announced but never drained mail past that announcement's deadline.
+	h = newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.applyPublishedChannel(wakeChannelHook)
+	agent = fsq.AgentBase(h.root, "codex")
+	h.send("new-mail", format.PriorityNormal)
+	h.advance(-(hookRingGrace + time.Second))
+	stop := filepath.Join(agent, coopStopStateFile)
+	if err := writeCoopHookState(stop, coopStopState{Schema: 1, BlockedIDs: []string{"new-mail"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stop, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCoopHookState(filepath.Join(agent, coopCompactionStateFile), coopCompactionState{Schema: 1, Session: "session-1", Source: "pre-compact"}); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(hookRingGrace + time.Second)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("doorbells after an expired announced mail and fresh PreCompact = %d, want 1", got)
 	}
 }
 
