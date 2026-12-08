@@ -4,6 +4,34 @@ Managed launcher backends can create a terminal resource before AMQ commits its
 authoritative binding. AMQ records `meta/launch/journal.json` before `Create` so
 a crash cannot turn that gap into permission to spawn a duplicate layout.
 
+## Resume after a host reboot
+
+Run `amq launch resume --all --dry-run` to preview saved layouts. Run
+`amq launch resume --all` to start the eligible sessions. Both forms accept
+`--json`, and `amq session list --json` reports reboot eligibility for named
+sessions in the selected base. Each session uses its normal resume policy
+and requires a trusted launch plan.
+
+A session qualifies when its binding records a different boot UUID on this
+host and the backend confirms the layout and every bound terminal are absent.
+Rex can restore pane IDs across server restarts, so its layouts require manual
+inspection after a reboot. A tmux window or split placed inside an existing
+session needs an operator to select its parent. A tmux layout created in its
+own session can reopen automatically.
+A session closed with `amq launch close` has no binding. An unresolved
+journal, missing boot ID, uncertain inventory, or absent layout on the same
+boot requires operator action. The batch continues through other sessions
+and exits 6 if any session requires attention.
+
+AMQ discovers previously launched session roots through private per-user
+records and also inspects named sessions in the current project. Each record
+identifies the project and session directories. Preview and apply both check
+the declaration, mailboxes and existing trust before reporting a session ready. A managed session pin
+restricts the operation to its authorized root. An external pre-upgrade
+root without a discovery record must be resumed from its project.
+
+## Interrupted creation
+
 The journal is a private, mode-0600 recovery transaction. It binds the canonical
 project and session-root paths, session name, backend profile, host and backend
 instance identities, roster digest, semantic plan digest, launch nonce, and

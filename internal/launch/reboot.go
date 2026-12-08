@@ -1,0 +1,185 @@
+package launch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+type RebootState struct {
+	Status     string `json:"status"`
+	Reason     string `json:"reason"`
+	Generation string `json:"generation,omitempty"`
+	Remedy     string `json:"remedy,omitempty"`
+}
+
+func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
+	refuse := func(reason string) RebootState {
+		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq session resume " + filepath.Base(root.Base()) + " from its project."}
+	}
+	if _, present, err := loadOptionalJournal(root); err != nil || present {
+		return refuse("launch_journal_unresolved")
+	}
+	b, err := LoadBinding(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return RebootState{Status: "skipped", Reason: "no_binding"}
+	}
+	if err != nil {
+		return refuse("binding_unreadable")
+	}
+	if host == "" {
+		return refuse("host_unverified")
+	}
+	if b.HostIdentity != host {
+		return RebootState{Status: "skipped", Reason: "foreign_host"}
+	}
+	if b.BootID == "" {
+		return refuse("binding_boot_id_missing")
+	}
+	holder, err := currentHolder()
+	if err != nil || holder.BootID == "" {
+		return refuse("host_boot_id_unavailable")
+	}
+	boot := CompareBootID(b.BootID, holder.BootID)
+	if boot == BootIDUnknown {
+		return refuse("boot_identity_uncertain")
+	}
+	backend := backends[b.Backend]
+	if backend == nil {
+		return refuse("backend_unavailable")
+	}
+	if boot == BootIDMismatch {
+		switch backend.(type) {
+		case *RexBackend:
+			return refuse("rex_restored_panes_require_inspection")
+		case *TmuxBackend:
+			if _, _, err := parseTmuxSessionResource(b); err != nil {
+				return refuse("tmux_parent_placement_requires_operator")
+			}
+		}
+	}
+	// A present intact layout needs no new terminal. InspectAbsent alone can
+	// mean that a parent disappeared while a leaf survives in another window.
+	if ghostty, ok := backend.(*GhosttyBackend); ok {
+		// The app-generation probe addresses the process list without opening Ghostty.
+		ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+		defer cancel()
+		if _, err := ghostty.run(ctx, "app-generation"); err != nil {
+			return refuse("backend_unavailable")
+		}
+	}
+	inspected, err := backend.Inspect(InspectRequest{Root: root, Binding: b})
+	if err == nil && !inspected.ActionRequired && inspected.Status == InspectPresent {
+		return RebootState{Status: "skipped", Reason: "layout_present"}
+	}
+	if err != nil || inspected.ActionRequired || inspected.Status != InspectAbsent {
+		return refuse("layout_inspect_unknown")
+	}
+	inventory, ok := backend.(interface {
+		VerifyTerminalsAbsent(context.Context, BindingRecord) error
+	})
+	if !ok {
+		return refuse("inventory_unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+	defer cancel()
+	if err := inventory.VerifyTerminalsAbsent(ctx, b); err != nil {
+		state := refuse("terminal_absence_unverified")
+		state.Remedy = err.Error() + ". " + state.Remedy
+		return state
+	}
+	if boot != BootIDMismatch {
+		return refuse("layout_absent_same_boot")
+	}
+	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.LaunchNonce}
+}
+
+func (b *TmuxBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {
+	if err := b.validateBindingContext(binding); err != nil {
+		return err
+	}
+	ids := tmuxOwnedPaneIDs(binding)
+	if len(ids) == 0 || len(ids) != boundAgentCount(binding.Resources.Resources) {
+		return errOwnedPaneIdentityUnavailable
+	}
+	// Pane numbers restart at zero with each tmux server. Inspect the
+	// generation and pane ID together so that an earlier batch member
+	// starting a fresh server cannot make a reused number look live.
+	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
+	if !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
+		return errOwnedPaneIdentityUnavailable
+	}
+	raw, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
+	if err != nil {
+		if tmuxNoServer(raw, b.socketPath(), err) {
+			return nil
+		}
+		return err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		fields := strings.Split(line, tmuxFieldSeparator)
+		if len(fields) != 3 || !positiveTmuxNumber(fields[0]) || !positiveTmuxNumber(fields[1]) || !tmuxPaneID(fields[2]) {
+			return errOwnedPaneIdentityUnavailable
+		}
+		if fields[0] == epoch && fields[1] == started && slices.Contains(ids, fields[2]) {
+			return fmt.Errorf("bound pane %s exists", fields[2])
+		}
+	}
+	return nil
+}
+
+func (b *GhosttyBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {
+	if err := b.validateBindingContext(binding); err != nil {
+		return err
+	}
+	ids := ghosttyBoundTerminals(binding)
+	if len(ids) == 0 || len(ids) != boundAgentCount(binding.Resources.Resources) {
+		return errors.New("invalid bound Ghostty terminals")
+	}
+	n, err := b.countLiveTerminals(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if n != 0 {
+		return errors.New("bound Ghostty terminals remain")
+	}
+	return nil
+}
+
+func (b *CmuxBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {
+	if err := b.validateBindingContext(binding); err != nil {
+		return err
+	}
+	ids := cmuxOwnedSurfaceIDs(binding)
+	if len(ids) == 0 || len(ids) != boundAgentCount(binding.Resources.Resources) {
+		return errors.New("invalid bound cmux surfaces")
+	}
+	return b.verifySurfacesAbsent(ctx, ids)
+}
+
+func (b *RexBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {
+	ids, err := rexBoundBlocks(binding)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 || len(ids) != boundAgentCount(binding.Resources.Resources) || binding.Profile != RexProfile().Identity() {
+		return errors.New("invalid bound Rex panes")
+	}
+	inv, err := b.inventory(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkBindingContext(binding, LauncherRex, RexProfile(), b.hostname, func() string { return rexInstancePrefix + inv.Instance }, "rex server is unreachable"); err != nil {
+		return err
+	}
+	if inv.live(ids) != 0 {
+		return errors.New("bound Rex panes remain")
+	}
+	return nil
+}

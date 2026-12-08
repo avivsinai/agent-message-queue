@@ -71,6 +71,7 @@ type ReconcileRequest struct {
 	ConfirmRebind        ConfirmRebindFunc
 	Fresh                bool
 	AllowFreshFallback   bool
+	RebootGeneration     string // Revalidate this prior-boot layout under the session lease before creating.
 	ResumeOnly           bool
 	Rebind               bool
 	HostIdentity         string
@@ -166,7 +167,21 @@ type joinProgressCrashError struct{ err error }
 func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
-func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr error) {
+func Reconcile(request ReconcileRequest) (ReconcileResult, error) {
+	return reconcile(request, false)
+}
+
+// PreviewReboot checks the same resume plan and existing trust as an apply.
+// It returns before writing state, acquiring leases, or creating a layout.
+func PreviewReboot(request ReconcileRequest) (ReconcileResult, error) {
+	if request.RebootGeneration == "" || !request.ResumeOnly {
+		return ReconcileResult{}, errors.New("reboot preview requires a bound generation and a resume-only request")
+	}
+	request.ConfirmTrust = nil
+	return reconcile(request, true)
+}
+
+func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, returnErr error) {
 	var planned []plannedAgent
 	outcomeReported := false
 	// Once a step reports what happened to the seats, retain its outcome. Until
@@ -202,6 +217,10 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 	journal, hasJournal, err := loadOptionalJournal(request.Root)
 	if err != nil {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
+		return result, nil
+	}
+	if request.RebootGeneration != "" && hasJournal {
+		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_present"
 		return result, nil
 	}
 	var nonce string
@@ -309,6 +328,21 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		return result, nil
 	}
 
+	if preview {
+		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
+			return result, nil
+		}
+		result.AggregateCode = aggregateReconcileCode(result.Agents)
+		result.Outcome = OutcomeWouldCreate
+		if result.AggregateCode != 0 {
+			result.Outcome = OutcomeActionRequired
+			result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
+		}
+		return result, nil
+	}
+
 	lease := request.HeldLease
 	if lease == nil {
 		lease, err = AcquireLease(request.Root, nonce)
@@ -351,6 +385,19 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		markPlannedAgents(&result, planned, 6, "binding_unreadable")
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		return result, nil
+	}
+	if request.RebootGeneration != "" {
+		if !hasBinding || request.RebootGeneration != binding.LaunchNonce {
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
+			return result, nil
+		}
+		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
+		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, state.Reason
+			return result, nil
+		}
+		// Use the bound backend and the ordinary session resume path.
+		request.Launcher = binding.Backend
 	}
 	var backendName string
 	var backend Backend
@@ -508,6 +555,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 		tmuxJoinJournal = false
 	}
 	persistCandidate := func(candidate BindingRecord) error {
+		candidate.BootID = journal.BootID
 		candidate.CallerContext = cloneCallerContext(request.CallerContext)
 		if err := candidate.Validate(); err != nil {
 			return fmt.Errorf("backend returned invalid candidate binding: %w", err)
@@ -531,6 +579,7 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			if err != nil {
 				return result, err
 			}
+			journal.BootID = lease.holder.BootID
 			if tmuxJoinJournal {
 				copied := *joinBinding
 				journal.JoinBinding = &copied
@@ -634,6 +683,9 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 			if err != nil {
 				return result, err
 			}
+			if candidate != nil {
+				candidate.BootID = journal.BootID
+			}
 			if err := callCrashHook(request.CrashHook, "evidence_written"); err != nil {
 				return result, err
 			}
@@ -674,10 +726,16 @@ func Reconcile(request ReconcileRequest) (result ReconcileResult, returnErr erro
 				return result, nil
 			}
 		}
+		if !journalActive {
+			candidate.BootID = binding.BootID
+		}
 		if err := WriteBinding(request.Root, lease, *candidate); err != nil {
 			return result, err
 		}
 		if err := callCrashHook(request.CrashHook, "binding_written"); err != nil {
+			return result, err
+		}
+		if err := rememberLaunchRoot(request); err != nil {
 			return result, err
 		}
 	}
@@ -859,7 +917,9 @@ func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding Bin
 func callReclaim(parent context.Context, backend BackendReclaimer, journal LaunchJournal, root *fsq.DeliveryRoot) (ReclaimResult, error) {
 	ctx, cancel := context.WithTimeout(parent, reclaimTimeout)
 	defer cancel()
-	return backend.Reclaim(ReclaimRequest{Context: ctx, Journal: journal, Root: root})
+	result, err := backend.Reclaim(ReclaimRequest{Context: ctx, Journal: journal, Root: root})
+	result.Binding.BootID = journal.BootID
+	return result, err
 }
 
 func revalidateAdoption(request ReconcileRequest, backend Backend, journal LaunchJournal, candidate BindingRecord) error {
@@ -1090,6 +1150,9 @@ func commitRecoveredJournal(request ReconcileRequest, lease *Lease, journal Laun
 		if err := WriteConversation(request.Root, lease, record); err != nil {
 			return err
 		}
+	}
+	if err := rememberLaunchRoot(request); err != nil {
+		return err
 	}
 	return ClearJournal(request.Root, lease, journal)
 }
@@ -1484,6 +1547,10 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		currentHost = boundDetect.HostIdentity
 	}
 	foreign := currentHost != "" && binding.HostIdentity != currentHost
+	if request.RebootGeneration != "" && (foreign || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
+		result.Outcome, result.Reason = OutcomeActionRequired, "backend_identity_changed"
+		return selected, backend, detect, false, nil
+	}
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
 		if !foreign {
 			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
@@ -1529,6 +1596,10 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	inspection, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})
 	if err != nil {
 		return selected, backend, detect, false, err
+	}
+	if request.RebootGeneration != "" && (inspection.ActionRequired || inspection.Status != InspectAbsent) {
+		result.Outcome, result.Reason = OutcomeActionRequired, "layout_changed"
+		return selected, backend, detect, false, nil
 	}
 	switch inspection.Status {
 	case InspectUnknown:
