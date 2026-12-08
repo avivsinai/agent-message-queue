@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -126,6 +127,10 @@ func takeoverWakeTarget(root, me string, requested wakeTarget) wakeTarget {
 }
 
 func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration string) (wakeRetireResult, error) {
+	return retireWakeIfGenerationContext(context.Background(), root, me, requested, ifGeneration)
+}
+
+func retireWakeIfGenerationContext(ctx context.Context, root, me string, requested wakeTarget, ifGeneration string) (wakeRetireResult, error) {
 	result := wakeRetireResult{
 		Status: "refused",
 		Agent:  me,
@@ -133,11 +138,16 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 		Lock:   filepath.Join(fsq.AgentBase(root, me), wakeLockFileName),
 		Target: wakeTargetPath(root, me),
 	}
-	refuse := func(reason string) (wakeRetireResult, error) {
+	refuseErr := func(err error) (wakeRetireResult, error) {
 		result.Status = "refused"
-		err := withWakeDiagnostic(errors.New(reason), result.Root, result.Agent)
-		result.Reason = reason
-		return result, err
+		result.Reason = err.Error()
+		return result, withWakeDiagnostic(err, result.Root, result.Agent)
+	}
+	refuse := func(reason string) (wakeRetireResult, error) {
+		return refuseErr(errors.New(reason))
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return refuseErr(ctx.Err())
 	}
 	inspection := inspectWakeLock(root, me)
 	if !inspection.Exists {
@@ -152,7 +162,7 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 	}
 	agentDir, err := openExistingCoopWakeAgentDir(root, me)
 	if err != nil {
-		return refuse(err.Error())
+		return refuseErr(err)
 	}
 	if agentDir == nil {
 		return refuse("wake agent directory disappeared before retirement")
@@ -162,11 +172,15 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 		(inspection.Status == wakeLockValid && inspection.Lock.WakeMode == wakeTargetInjectVia) {
 		guardMissing, guardProbeErr := wakeRetireLifecycleGuardMissingAt(agentDir)
 		if guardProbeErr == nil && guardMissing {
-			if err := withWakeMutationScopeInDir(agentDir, wakeGuardNoWait, func(scope *wakeMutationScope) error {
+			guardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardNoWait)
+			if guardErr != nil {
+				return refuseErr(guardErr)
+			}
+			if err := withWakeMutationScopeInDir(agentDir, guardOpts, func(scope *wakeMutationScope) error {
 				_, err := snapshotWakeRetireArtifactsAt(scope, inspection, requested)
 				return err
 			}); err != nil {
-				return refuse(err.Error())
+				return refuseErr(err)
 			}
 		}
 	}
@@ -180,9 +194,13 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 			return refuse("live raw wake retirement is owned by its terminal or supervisor")
 		}
 
+		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+		if guardErr != nil {
+			return refuseErr(guardErr)
+		}
 		var confirmed wakeLockInspection
 		var artifacts wakeRetireArtifactSnapshot
-		if err := withWakeMutationScopeInDir(agentDir, wakeGuardExistingNoWait, func(scope *wakeMutationScope) error {
+		if err := withWakeMutationScopeInDir(agentDir, guardOpts, func(scope *wakeMutationScope) error {
 			dirfd, scopedAgentDir, err := scope.location()
 			if err != nil {
 				return err
@@ -199,11 +217,12 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 			artifacts, snapshotErr = snapshotWakeRetireArtifactsAt(scope, confirmed, requested)
 			return snapshotErr
 		}); err != nil {
-			return refuse(err.Error())
+			return refuseErr(err)
 		}
 
 		var commit wakeLockRemovalOutcome
-		commit.Committed, commit.Err = terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
+		commit.Committed, commit.Err = terminateAndRemoveOrphanedWakeLockInDirWithRawConsentContext(
+			ctx,
 			agentDir,
 			confirmed,
 			false,
@@ -211,14 +230,16 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 		)
 		if !commit.Committed {
 			if commit.Err != nil {
-				return refuse(commit.Err.Error())
+				return refuseErr(commit.Err)
 			}
 			return refuse("wake lock or process identity changed before retirement")
 		}
 		cleanup := preserveWakeRetireArtifacts(artifacts, nil)
 		if commit.Err == nil {
 			cleanup = wakeRetireCleanupOutcome{}
-			if err := withWakeMutationScopeInDir(agentDir, wakeGuardExistingNoWait, func(scope *wakeMutationScope) error {
+			if postGuardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait); err != nil {
+				cleanup = preserveWakeRetireArtifacts(artifacts, err)
+			} else if err := withWakeMutationScopeInDir(agentDir, postGuardOpts, func(scope *wakeMutationScope) error {
 				cleanup = removeWakeRetireArtifactsAt(scope, confirmed, artifacts)
 				return nil
 			}); err != nil {
@@ -233,10 +254,14 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 		)
 
 	case wakeLockStale:
+		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+		if guardErr != nil {
+			return refuseErr(guardErr)
+		}
 		var commit wakeLockRemovalOutcome
 		var cleanup wakeRetireCleanupOutcome
 		var artifacts wakeRetireArtifactSnapshot
-		err := withWakeMutationScopeInDir(agentDir, wakeGuardExistingNoWait, func(scope *wakeMutationScope) error {
+		err := withWakeMutationScopeInDir(agentDir, guardOpts, func(scope *wakeMutationScope) error {
 			dirfd, scopedAgentDir, err := scope.location()
 			if err != nil {
 				return err
@@ -274,7 +299,7 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 			if err == nil {
 				err = errors.New("wake lock disappeared before exact retirement commit")
 			}
-			return refuse(err.Error())
+			return refuseErr(err)
 		}
 		return finishWakeRetirement(
 			result,

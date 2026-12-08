@@ -1311,10 +1311,11 @@ Examples:
 ```text
 $ amq launch close --help
 Usage:
-  amq launch close (--session NAME | --root PATH) [--dry-run] [--if-generation NONCE] [--json]
+  amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
+With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.
 
 Options:
   -dry-run
@@ -1327,6 +1328,10 @@ Options:
         Existing named session root under the current project
   -session string
         Existing session under the current project
+  -stop
+        Retire or recover leftover wakes of exited seats before closing; live seats stay refused
+  -wait duration
+        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
 ```
 
 ## amq thread open

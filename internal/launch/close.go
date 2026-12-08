@@ -2,16 +2,41 @@ package launch
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
+
+const (
+	DefaultCloseStopWait = 15 * time.Second
+	MinCloseStopWait     = 1 * time.Second
+	MaxCloseStopWait     = 120 * time.Second
+)
+
+// StopSeatPlan executes the exact immutable wake plan captured during --stop
+// preflight, enforcing captured generation/owner expectations and ctx deadline.
+type StopSeatPlan interface {
+	Apply(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (handle, reason string, err error)
+}
+
+// StopSeatsRequest passes the verified binding and ordered targets to the
+// supervisor integration for read-only --stop preflight planning.
+type StopSeatsRequest struct {
+	Root    *fsq.DeliveryRoot
+	Binding BindingRecord
+	Targets []LayoutCloseTarget
+	DryRun  bool
+	Wait    time.Duration
+}
 
 // LayoutCloseRequest targets a pinned session. Wake inspection lives with the
 // supervisor integration; native process vacancy is verified by the backend.
@@ -19,15 +44,21 @@ type LayoutCloseRequest struct {
 	Root                *fsq.DeliveryRoot
 	Session, Generation string
 	DryRun              bool
+	Stop                bool
+	Wait                time.Duration
 	Backends            map[string]Backend
 	CheckRuntime        func(*fsq.DeliveryRoot, []LayoutCloseTarget) (handle, reason string, err error)
+	PlanStopSeats       func(StopSeatsRequest) (StopSeatPlan, string, string, error)
 	CallerHandle        string
 }
 
 type LayoutCloseTarget struct {
-	Handle   string `json:"handle"`
-	Resource string `json:"resource"`
-	Outcome  string `json:"outcome"`
+	Handle    string `json:"handle"`
+	Resource  string `json:"resource"`
+	Outcome   string `json:"outcome"`
+	StopSeam  string `json:"stop_seam,omitempty"`
+	StopState string `json:"stop_state,omitempty"`
+	WakeState string `json:"wake_state,omitempty"`
 }
 
 type LayoutCloseResult struct {
@@ -36,6 +67,8 @@ type LayoutCloseResult struct {
 	Backend        *string             `json:"backend"`
 	Generation     *string             `json:"generation"`
 	DryRun         bool                `json:"dry_run"`
+	Stop           bool                `json:"stop,omitempty"`
+	WaitSeconds    float64             `json:"wait_seconds,omitempty"`
 	Outcome        string              `json:"outcome"`
 	Reason         string              `json:"reason"`
 	ExitCode       int                 `json:"exit_code"`
@@ -126,6 +159,14 @@ func checkCloseState(root, dir *fsq.DeliveryRoot, lease *Lease, expected binding
 
 func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	r = NewLayoutCloseResult(req.Session, req.DryRun)
+	stopWait := req.Wait
+	if req.Stop {
+		if stopWait == 0 {
+			stopWait = DefaultCloseStopWait
+		}
+		r.Stop = true
+		r.WaitSeconds = stopWait.Seconds()
+	}
 	root := req.Root
 	dir, err := closeStateDir(root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -173,7 +214,7 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		r.Binding, r.Backend, r.Generation = "retained", &binding.Backend, &binding.LaunchNonce
 		for _, resource := range binding.Resources.Resources {
 			if resource.Agent != "" {
-				r.Targets = append(r.Targets, LayoutCloseTarget{resource.Agent, resource.OpaqueID, "not_attempted"})
+				r.Targets = append(r.Targets, LayoutCloseTarget{Handle: resource.Agent, Resource: resource.OpaqueID, Outcome: "not_attempted"})
 			}
 		}
 	} else {
@@ -220,7 +261,26 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		indices[key] = i
 	}
 	checkSeats := func() error { return req.checkSeats(binding, &r) }
+	var stopCtx context.Context
+	if req.Stop {
+		var cancel context.CancelFunc
+		var ok bool
+		stopCtx, cancel, ok = req.runStopPhases(binding, backend, indices, stopWait, checkState, &r)
+		if cancel != nil {
+			defer cancel()
+		}
+		if !ok {
+			return
+		}
+		if req.DryRun {
+			return
+		}
+	}
 	if err := checkSeats(); err != nil {
+		return
+	}
+	if stopCtx != nil && stopCtx.Err() != nil {
+		r.refuse("stop_timed_out", fmt.Sprintf("stop deadline (%s) expired before layout close", stopWait))
 		return
 	}
 	policy := &vacantClose{preview: req.DryRun, recheck: func() error {
@@ -302,10 +362,112 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget) (s
 			return "caller_in_target_session", errors.New("run close outside the targeted seat")
 		}
 		if state, why := InspectHolder(*holder); state != LeaseStale {
+			if req.Stop {
+				if state == LeaseValid {
+					return StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
+				}
+				return "seat_ownership_unverified", fmt.Errorf("seat process identity for %s is unverified (%s)", t.Handle, why)
+			}
 			return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s: %s", t.Handle, why)
 		}
 	}
 	return "", nil
+}
+
+// StopLiveSeatReason classifies a live seat refusal under --stop.
+func StopLiveSeatReason(provider string) string {
+	if provider == ACPProvider || HarnessForProvider(provider) == harness.Other {
+		return "stop_unsupported_provider"
+	}
+	return "stop_preconditions_unproven"
+}
+
+func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backend, indices map[string]int, wait time.Duration, checkState func() error, r *LayoutCloseResult) (context.Context, context.CancelFunc, bool) {
+	if req.PlanStopSeats == nil {
+		r.refuse("runtime_unverified", "seat stop integration is unavailable")
+		return nil, nil, false
+	}
+	// Leave uninspected targets honestly unknown so an early refusal never
+	// reports later targets as already exited or wake-free.
+	for i := range r.Targets {
+		r.Targets[i].StopState = "unknown"
+		r.Targets[i].WakeState = "unknown"
+	}
+	for i, t := range r.Targets {
+		reason, err := req.checkSeat(binding, t)
+		if err != nil {
+			r.Targets[i].StopSeam = "none"
+			if reason == "stop_preconditions_unproven" || reason == "stop_unsupported_provider" {
+				r.Targets[i].StopState = "still_running"
+			}
+			r.Targets[i].Outcome = "refused"
+			r.refuse(reason, err.Error())
+			return nil, nil, false
+		}
+		r.Targets[i].StopSeam = "none"
+	}
+	plan, handle, reason, err := req.PlanStopSeats(StopSeatsRequest{
+		Root: req.Root, Binding: binding, Targets: r.Targets, DryRun: req.DryRun, Wait: wait,
+	})
+	if err != nil {
+		r.refuse(reason, err.Error())
+		markTargetRefused(r.Targets, handle)
+		return nil, nil, false
+	}
+	for i := range r.Targets {
+		if r.Targets[i].StopState == "unknown" {
+			r.Targets[i].StopState = "already_exited"
+		}
+	}
+	// Verify backend generation and per-leaf ownership before mutating any wake.
+	previewPolicy := &vacantClose{preview: true, recheck: checkState}
+	previewResult, previewErr := backend.Close(CloseRequest{Root: req.Root, Binding: binding, vacant: previewPolicy})
+	if !recordStopPreview(r, previewResult, previewErr, indices) {
+		return nil, nil, false
+	}
+	if req.DryRun {
+		r.Outcome, r.Reason = string(OutcomeWouldClose), string(OutcomeWouldClose)
+		return nil, nil, true
+	}
+	if plan == nil {
+		r.refuse("runtime_unverified", "seat stop plan is unavailable")
+		return nil, nil, false
+	}
+	for i := range r.Targets {
+		if r.Targets[i].Outcome == "planned" {
+			r.Targets[i].Outcome = "not_attempted"
+		}
+	}
+	stopCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(wait))
+	handle, reason, err = plan.Apply(stopCtx, r.Targets, checkState)
+	if err != nil {
+		cancel()
+		r.refuse(reason, err.Error())
+		markTargetRefused(r.Targets, handle)
+		return nil, nil, false
+	}
+	if stopCtx.Err() != nil {
+		cancel()
+		r.refuse("stop_timed_out", fmt.Sprintf("stop deadline (%s) expired before layout close", wait))
+		return nil, nil, false
+	}
+	return stopCtx, cancel, true
+}
+
+func recordStopPreview(r *LayoutCloseResult, result CloseResult, err error, indices map[string]int) bool {
+	savedDry := r.DryRun
+	r.DryRun = true
+	ok := r.recordBackendResult(result, err, indices)
+	r.DryRun = savedDry
+	return ok
+}
+
+func markTargetRefused(targets []LayoutCloseTarget, handle string) {
+	for i, t := range targets {
+		if t.Handle == handle && (t.Outcome == "not_attempted" || t.Outcome == "planned") {
+			targets[i].Outcome = "refused"
+		}
+	}
 }
 
 func (r *LayoutCloseResult) recordBackendResult(result CloseResult, err error, indices map[string]int) bool {

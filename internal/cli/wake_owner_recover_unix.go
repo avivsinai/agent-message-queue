@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,12 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+type wakeOwnerRecoverExpect struct {
+	Owner        wakeOwner
+	Generation   string
+	TargetDigest string
+}
 
 type wakeOwnerRecoverResult struct {
 	Status       string `json:"status"`
@@ -95,10 +102,29 @@ func recoverOwnerWake(root, me string) (wakeOwnerRecoverResult, error) {
 	return recoverOwnerWakeWithStopPreparer(root, me, prepareAuthoritativeWakeStop)
 }
 
+func recoverOwnerWakeIfMatch(
+	ctx context.Context,
+	root string,
+	me string,
+	expected wakeOwnerRecoverExpect,
+) (wakeOwnerRecoverResult, error) {
+	return recoverOwnerWakeWithOptions(ctx, root, me, prepareAuthoritativeWakeStop, &expected)
+}
+
 func recoverOwnerWakeWithStopPreparer(
 	root string,
 	me string,
 	prepareStop authoritativeWakeStopPreparer,
+) (wakeOwnerRecoverResult, error) {
+	return recoverOwnerWakeWithOptions(context.Background(), root, me, prepareStop, nil)
+}
+
+func recoverOwnerWakeWithOptions(
+	ctx context.Context,
+	root string,
+	me string,
+	prepareStop authoritativeWakeStopPreparer,
+	expected *wakeOwnerRecoverExpect,
 ) (wakeOwnerRecoverResult, error) {
 	result := wakeOwnerRecoverResult{
 		Status: "unknown",
@@ -123,17 +149,37 @@ func recoverOwnerWakeWithStopPreparer(
 	}
 	defer func() { _ = agentDir.Close() }()
 
-	refuse := func(reason, next string) error {
+	refuseErr := func(err error, next string) error {
 		result.Status = "refused"
-		result.Reason = reason
+		result.Reason = err.Error()
 		result.NextAction = wakeOwnerRecoveryNextAction(next, result.Root, result.Agent)
-		return errors.New(reason)
+		return err
+	}
+	refuse := func(reason, next string) error {
+		return refuseErr(errors.New(reason), next)
 	}
 
+	stoppedOnce := false
 	for {
+		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardWait)
+		if guardErr != nil {
+			deadlineErr := fmt.Errorf("stop deadline exceeded before wake recovery: %w", guardErr)
+			if stoppedOnce {
+				deadlineErr = fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, guardErr)
+			}
+			err := withWakeDiagnostic(refuseErr(deadlineErr, "retry after inspecting the wake"), result.Root, result.Agent)
+			return result, err
+		}
 		var stopCapability *authoritativeWakeStopCapability
 		var stopAuthorization wakeOwnerReleaseAuthorization
-		err := withWakeMutationScopeInDir(agentDir, wakeGuardWait, func(scope *wakeMutationScope) (retErr error) {
+		err := withWakeMutationScopeInDir(agentDir, guardOpts, func(scope *wakeMutationScope) (retErr error) {
+			if ctx != nil && ctx.Err() != nil {
+				deadlineErr := fmt.Errorf("stop deadline exceeded before wake recovery: %w", ctx.Err())
+				if stoppedOnce {
+					deadlineErr = fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, ctx.Err())
+				}
+				return refuseErr(deadlineErr, "retry after inspecting the wake")
+			}
 			dirfd, scopedAgentDir, err := scope.location()
 			if err != nil {
 				return err
@@ -143,16 +189,37 @@ func recoverOwnerWakeWithStopPreparer(
 			result.PID = inspection.PID
 			switch classifyPersistedWakeClaim(inspection) {
 			case wakeClaimAbsent:
+				if expected != nil {
+					return recoverExpectedAbsentWakeOwnerClaimAt(scope, dirfd, agentDir, root, me, *expected, stoppedOnce, &result, refuse)
+				}
 				return recoverAbsentWakeOwnerClaimAt(scope, dirfd, agentDir, root, me, &result, refuse)
 			case wakeClaimGeneric:
+				if expected != nil {
+					return refuse("wake claim changed before recovery", "inspect the current wake before retrying")
+				}
 				return refuse("wake lock is ownerless; recover-owner cannot mutate it", "use wake repair or wake retire")
 			case wakeClaimInvalid:
 				return refuse("wake owner claim is unverified or corrupt", "inspect the claim and retry without mutating it")
 			}
 
+			if expected != nil {
+				if inspection.Lock.Generation != expected.Generation || !sameWakeOwner(inspection.Lock.Owner, &expected.Owner) {
+					return refuse("wake generation or owner changed before recovery", "inspect the current wake before retrying")
+				}
+			}
+
 			target, err := authoritativeWakeRecoveryTargetAt(scope, inspection)
 			if err != nil {
 				return refuse("wake owner claim is unverified: "+err.Error(), "repair the metadata manually only after preserving evidence")
+			}
+			if expected != nil && expected.TargetDigest != "" {
+				digest, digestErr := wakeTargetDigest(*target)
+				if digestErr != nil {
+					return refuse("wake owner target digest is unverified: "+digestErr.Error(), "inspect the current wake before retrying")
+				}
+				if digest != expected.TargetDigest {
+					return refuse("wake target changed before recovery", "inspect the current wake before retrying")
+				}
 			}
 			owner := *inspection.Lock.Owner
 			result.OwnerPID = owner.PID
@@ -176,6 +243,12 @@ func recoverOwnerWakeWithStopPreparer(
 			authenticated := false
 			var token *wakeOwner
 			if observation.State == wakeOwnerSame {
+				if expected != nil {
+					return refuse(
+						fmt.Sprintf("handle %s is owned by live process pid %d, OS session %d", me, owner.PID, owner.SessionID),
+						fmt.Sprintf("exit or stop owner pid %d, then retry", owner.PID),
+					)
+				}
 				token, err = wakeOwnerFromEnv()
 				if err != nil {
 					return refuse("wake owner token is invalid: "+err.Error(), "run recovery from the owning process session")
@@ -277,12 +350,60 @@ func recoverOwnerWakeWithStopPreparer(
 		if stopCapability == nil {
 			return result, nil
 		}
-		if err := stopRecoveredWake(stopCapability, stopAuthorization, &result); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			_ = stopCapability.Close()
+			err := withWakeDiagnostic(refuseErr(fmt.Errorf("stop deadline exceeded before stopping wake: %w", ctx.Err()), "retry after inspecting the wake"), result.Root, result.Agent)
 			return result, err
 		}
+		if err := stopRecoveredWakeContext(ctx, stopCapability, stopAuthorization, &result); err != nil {
+			return result, err
+		}
+		stoppedOnce = true
 		// Stop waits happen without the guard. Re-enter from a completely fresh
 		// persisted and process observation; no authorization decision survives.
 	}
+}
+
+func recoverExpectedAbsentWakeOwnerClaimAt(
+	scope *wakeMutationScope,
+	dirfd int,
+	agentDir *wakeAgentDir,
+	root string,
+	me string,
+	expected wakeOwnerRecoverExpect,
+	stoppedOnce bool,
+	result *wakeOwnerRecoverResult,
+	refuse func(reason, next string) error,
+) error {
+	if !stoppedOnce {
+		return refuse("wake claim changed before recovery", "inspect the current wake before retrying")
+	}
+	target, exists, err := readWakeTargetSnapshotAt(dirfd, agentDir, root, me)
+	if err != nil {
+		return refuse("orphan wake target is unverified: "+err.Error(), "inspect the target and retry")
+	}
+	if exists {
+		if err := validateAuthoritativeWakeTarget(target.Target, root, me); err != nil {
+			return refuse("orphan wake target is not a verified owner-bearing target: "+err.Error(), "inspect the target before retrying")
+		}
+		if !sameWakeOwner(target.Target.Owner, &expected.Owner) {
+			return refuse("wake owner changed before recovery", "inspect the current wake before retrying")
+		}
+		if expected.TargetDigest == "" {
+			return refuse("wake target digest missing before recovery", "inspect the current wake before retrying")
+		}
+		digest, err := wakeTargetDigest(target.Target)
+		if err != nil {
+			return refuse("orphan wake target digest is unverified: "+err.Error(), "inspect the target and retry")
+		}
+		if digest != expected.TargetDigest {
+			return refuse("wake target changed before recovery", "inspect the current wake before retrying")
+		}
+		return recoverAbsentWakeOwnerClaimAt(scope, dirfd, agentDir, root, me, result, refuse)
+	}
+	result.Status = "recovered"
+	result.Reason = "exact owner claim released"
+	return nil
 }
 
 // recoverAbsentWakeOwnerClaimAt recovers a handle with no persisted wake claim:
@@ -384,14 +505,15 @@ func recoverAbsentWakeOwnerClaimAt(
 	return nil
 }
 
-// stopRecoveredWake stops the exact wake a recovery decided to stop and
+// stopRecoveredWakeContext stops the exact wake a recovery decided to stop and
 // releases the stop capability, recording a failure in result.
-func stopRecoveredWake(
+func stopRecoveredWakeContext(
+	ctx context.Context,
 	stopCapability *authoritativeWakeStopCapability,
 	stopAuthorization wakeOwnerReleaseAuthorization,
 	result *wakeOwnerRecoverResult,
 ) error {
-	stopErr := stopCapability.Stop(stopAuthorization)
+	stopErr := stopCapability.StopContext(ctx, stopAuthorization)
 	closeErr := stopCapability.Close()
 	if stopErr != nil {
 		result.Status = "error"

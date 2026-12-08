@@ -19,11 +19,14 @@ func runLaunchClose(args []string) error {
 	session := fs.String("session", "", "Existing session under the current project")
 	root := fs.String("root", "", "Existing named session root under the current project")
 	dry := fs.Bool("dry-run", false, "Inspect without locking or closing terminals")
+	stop := fs.Bool("stop", false, "Retire or recover leftover wakes of exited seats before closing; live seats stay refused")
+	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-close/v1")
-	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--dry-run] [--if-generation NONCE] [--json]",
+	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]",
 		"Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.",
-		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).")
+		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).",
+		"With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.")
 	// FlagSet also calls Usage on parse errors. Only an explicit help request
 	// prints usage to stdout; JSON errors must remain a single document.
 	handled, err := parseFlags(fs, args, func() {})
@@ -33,6 +36,12 @@ func runLaunchClose(args []string) error {
 	}
 	if err == nil && (flagWasVisited(fs, "root") == flagWasVisited(fs, "session") || flagWasVisited(fs, "if-generation") && strings.TrimSpace(*nonce) == "") {
 		err = UsageError("select exactly one of --session or --root and supply a nonblank value for --if-generation when used")
+	}
+	if err == nil && flagWasVisited(fs, "wait") && !*stop {
+		err = UsageError("--wait requires --stop")
+	}
+	if err == nil && *stop && (*wait < launch.MinCloseStopWait || *wait > launch.MaxCloseStopWait) {
+		err = UsageError("--wait must be between 1s and 120s")
 	}
 	if *root != "" {
 		*session = filepath.Base(filepath.Clean(*root))
@@ -54,7 +63,8 @@ func runLaunchClose(args []string) error {
 			}
 			result = launch.CloseLayout(launch.LayoutCloseRequest{
 				Root: pinned, Session: *session, Generation: *nonce, DryRun: *dry,
-				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, CallerHandle: caller,
+				Stop: *stop, Wait: *wait,
+				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
 			})
 		}
 	}
