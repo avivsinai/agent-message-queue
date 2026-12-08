@@ -91,6 +91,7 @@ const (
 	OutcomeAttached        Outcome = "attached"
 	OutcomeRecovered       Outcome = "recovered"
 	OutcomeClosed          Outcome = "closed"
+	OutcomeWouldClose      Outcome = "would_close"
 )
 
 type InspectStatus string
@@ -244,13 +245,15 @@ type GhosttySeatEvidence struct {
 }
 
 type CloseRequest struct {
+	vacant  *vacantClose
 	Binding BindingRecord
 	Root    *fsq.DeliveryRoot
 }
 
 type CloseResult struct {
-	Outcome Outcome `json:"outcome"`
-	Reason  string  `json:"reason,omitempty"`
+	Planned []string `json:"planned,omitempty"`
+	Outcome Outcome  `json:"outcome"`
+	Reason  string   `json:"reason,omitempty"`
 	// Closed lists individually acknowledged calls. Outcome also covers the
 	// final, backend-wide absence check.
 	Refused []string `json:"refused,omitempty"`

@@ -1195,3 +1195,50 @@ func TestReconcileAutoSelectsRexWhenInsideRex(t *testing.T) {
 		t.Fatalf("result=%#v rex creates=%d tmux creates=%d", result, rex.creates, tmux.creates)
 	}
 }
+
+func TestCloseVacantLayout(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := b.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	req := LayoutCloseRequest{Root: create.Root, Session: create.Session, Backends: map[string]Backend{LauncherRex: b}, CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }}
+	req.Generation = "previous"
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "generation_mismatch" {
+		t.Fatalf("generation mismatch: %+v", got)
+	}
+	req.Generation = created.Binding.LaunchNonce
+	tab := f.launched()
+	if got := CloseLayout(req); got.ExitCode != 6 || len(tab.Panes) != 2 {
+		t.Fatalf("live seats: %+v", got)
+	}
+	for i := range tab.Panes {
+		f.exitShell(&tab.Panes[i])
+	}
+	req.DryRun = true
+	if got := CloseLayout(req); got.Outcome != "would_close" || got.Targets[0].Outcome != "planned" || len(tab.Panes) != 2 {
+		t.Fatalf("preview: %+v", got)
+	}
+	req.DryRun = false
+	// A lost reply after the first native close leaves the binding available
+	// for a retry against the same generation.
+	f.lostReply = "block.close"
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Binding != "retained" || got.Targets[0].Outcome != "unknown" || len(tab.Panes) != 1 {
+		t.Fatalf("interrupted: %+v", got)
+	}
+	f.lostReply = ""
+	if got := CloseLayout(req); got.Outcome != "closed" || got.Binding != "removed" || got.Targets[0].Outcome != "absent" || got.Targets[1].Outcome != "closed" {
+		t.Fatalf("retry: %+v", got)
+	}
+	if _, err := LoadBinding(create.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("binding after retry: %v", err)
+	}
+}

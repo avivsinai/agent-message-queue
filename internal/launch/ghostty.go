@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -284,7 +285,7 @@ func (b *GhosttyBackend) Inspect(req InspectRequest) (InspectResult, error) {
 
 func (b *GhosttyBackend) Close(req CloseRequest) (CloseResult, error) {
 	binding := req.Binding
-	windowID, _, err := parseGhosttyWindowResource(binding)
+	windowID, nonce, err := parseGhosttyWindowResource(binding)
 	if err != nil {
 		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
 	}
@@ -295,6 +296,7 @@ func (b *GhosttyBackend) Close(req CloseRequest) (CloseResult, error) {
 	}
 	ids := ghosttyBoundTerminals(binding)
 	result := ownedTerminalClose{
+		vacant:  req.vacant,
 		backend: "ghostty", terminal: "terminal", owned: ids,
 		inspect: func(ctx context.Context) (InspectResult, error) {
 			if err := verify(ctx); err != nil {
@@ -302,6 +304,22 @@ func (b *GhosttyBackend) Close(req CloseRequest) (CloseResult, error) {
 			}
 			if len(ids) != boundAgentCount(binding.Resources.Resources) {
 				return InspectResult{}, fmt.Errorf("invalid bound Ghostty terminal")
+			}
+			if req.vacant != nil {
+				if err := b.validateBindingContext(binding); err != nil {
+					return InspectResult{}, err
+				}
+				if nonce != binding.LaunchNonce {
+					return InspectResult{}, errors.New("bound Ghostty window nonce differs from the launch generation")
+				}
+				count, err := b.countLiveTerminals(ctx, ids)
+				if err != nil {
+					return InspectResult{}, err
+				}
+				if count != 0 {
+					return InspectResult{}, fmt.Errorf("exit the %d remaining bound Ghostty terminals and retry", count)
+				}
+				return InspectResult{Status: InspectAbsent}, nil
 			}
 			return b.inspect(ctx, binding)
 		},

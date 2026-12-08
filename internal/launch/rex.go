@@ -75,6 +75,13 @@ if a.method == "block.close" and a.params.window_id then
     end
   end
   if not here then return {instance_id = st.instance_id, refused = "window"} end
+  if a.params.require_vacant then
+    local p = rex.call("com.superlogical.terminal.process", {session_id = a.session, block_id = a.params.block_id})
+    if type(p) ~= "table" or type(p.last_exit) ~= "table" or p.child ~= nil or p.foreground ~= nil then
+      return {instance_id = st.instance_id, refused = "occupied"}
+    end
+  end
+  a.params.require_vacant = nil
   a.params.window_id = nil
 end
 local result, err = rex.call(a.method, a.params)
@@ -437,6 +444,9 @@ func (b *RexBackend) inspect(ctx context.Context, binding BindingRecord) (Inspec
 // inspectInventory classifies a binding against one inventory and returns that
 // inventory. The generation compared is the one the same inventory read.
 func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord) (InspectResult, rexInventory, error) {
+	return b.inspectInventoryForClose(ctx, binding, nil)
+}
+func (b *RexBackend) inspectInventoryForClose(ctx context.Context, binding BindingRecord, vacant *vacantClose) (InspectResult, rexInventory, error) {
 	if err := binding.Validate(); err != nil {
 		return InspectResult{}, rexInventory{}, err
 	}
@@ -461,6 +471,18 @@ func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord
 	if nonce != binding.LaunchNonce {
 		return InspectResult{Status: InspectUnknown, ActionRequired: true, Evidence: "rex window nonce differs from binding"}, inv, nil
 	}
+	if vacant != nil {
+		want = slices.DeleteFunc(want, func(id string) bool {
+			if _, live := inv.sessionOf(id); live {
+				return false
+			}
+			vacant.absent = append(vacant.absent, id)
+			return true
+		})
+		if len(want) == 0 {
+			return InspectResult{Status: InspectAbsent}, inv, nil
+		}
+	}
 	if window, ok := inv.window(windowID); ok {
 		if window.holdsExactly(want) {
 			return InspectResult{Status: InspectPresent, Evidence: "rex window and pane inventory match"}, inv, nil
@@ -481,14 +503,25 @@ func (b *RexBackend) Close(req CloseRequest) (CloseResult, error) {
 	instance := strings.TrimPrefix(req.Binding.InstanceIdentity, rexInstancePrefix)
 	windowID, _, _ := parseRexWindowResource(req.Binding)
 	var window rexListedWindow
-	result := ownedTerminalClose{backend: "rex", terminal: "pane", owned: owned,
+	result := ownedTerminalClose{
+		vacant: req.vacant, backend: "rex", terminal: "pane", owned: owned,
+		checkVacant: func(ctx context.Context, id string) error {
+			rows, err := b.paneProcesses(ctx, instance, window.Session, []string{id})
+			if err != nil {
+				return err
+			}
+			if !rows[id].exited {
+				return fmt.Errorf("rex pane %s still has a process", id)
+			}
+			return nil
+		},
 		inspect: func(ctx context.Context) (InspectResult, error) {
-			inspected, inv, err := b.inspectInventory(ctx, req.Binding)
+			inspected, inv, err := b.inspectInventoryForClose(ctx, req.Binding, req.vacant)
 			window, _ = inv.window(windowID)
 			return inspected, err
 		},
 		closeTerminal: func(ctx context.Context, id string) error {
-			_, _, err := b.guarded(ctx, instance, window.Session, "block.close", map[string]any{"session_id": "session:" + window.Session, "window_id": "window:" + window.ID, "block_id": "block:" + id})
+			_, _, err := b.guarded(ctx, instance, window.Session, "block.close", map[string]any{"session_id": "session:" + window.Session, "window_id": "window:" + window.ID, "block_id": "block:" + id, "require_vacant": req.vacant != nil})
 			return err
 		},
 		targetMissing: rexPaneMissing,
@@ -887,6 +920,9 @@ func (b *RexBackend) guarded(ctx context.Context, instance, session, method stri
 	}
 	live := strings.ToLower(*parsed.InstanceID)
 	if parsed.Refused != nil {
+		if *parsed.Refused == "occupied" {
+			return live, nil, fmt.Errorf("%w: rex pane is occupied", errCloseRefused)
+		}
 		if *parsed.Refused == "window" {
 			return live, nil, fmt.Errorf("%w: rex pane left the bound tab", errCloseRefused)
 		}

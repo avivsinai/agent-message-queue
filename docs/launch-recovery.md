@@ -94,6 +94,33 @@ amq cleanup --launch-journal --root <session-root> --dry-run --json
 Removal requires confirmation or `--yes`. It removes only the unchanged
 journal under the session lease. It never closes or adopts backend resources.
 
+## Close a vacant layout
+
+From the target project, preview a named session and use the returned
+generation to close that layout from outside its seats.
+
+```bash
+amq launch close --session demo --dry-run --json
+amq launch close --session demo --if-generation "$generation" --json
+```
+
+Supply either the session name or its existing queue directory with
+`--root`. Apply takes the session lease and the bound handle locks. An
+active wake, a live harness, a pending recovery journal, a changed
+generation, or uncertain ownership returns exit 6 with a remedy. Exit a
+running harness gracefully and inspect its wake with `amq wake check`.
+tmux and Rex can close a bound pane whose program has exited. Ghostty
+and cmux require the bound terminals to have disappeared before AMQ
+can release the binding.
+
+The `amq/launch-close/v1` result gives the session, backend, generation,
+binding state, per-target outcomes and exit code. A feasible preview reports
+`would_close`. Apply reports `closed` after verifying terminal absence,
+removing the exact binding and syncing its directory. After a partial close,
+inspect the reported targets and retry against the same generation. A session
+with no binding or recovery journal reports `already_closed`, including on a
+retry with its old generation. The session keeps its mail and conversations.
+
 ## Commands backend execution acknowledgement
 
 An emitted command does not make a minted conversation resumable by itself.
