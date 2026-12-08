@@ -205,16 +205,34 @@ func writeOwnerBoundWakeForTest(t *testing.T, root, handle, generation string, o
 	return lockPath
 }
 
+func deadSeatHolderForTest(t *testing.T) launch.HolderIdentity {
+	t.Helper()
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	bootID := self.BootID
+	if bootID == "" {
+		bootID = "019c5a10-75d8-7eef-8db7-5ee77f70eabb"
+	}
+	return launch.HolderIdentity{
+		PID:          cmd.Process.Pid,
+		ProcessStart: "1700000000.000000001",
+		BootID:       bootID,
+		PIDNamespace: self.PIDNamespace,
+	}
+}
+
 func TestLaunchCloseStopRecoversDeadOwnerBoundWakeAndCloses(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "claude", backend)
 
 	// Record an exited seat process in the execution ticket matching the dead wake owner.
-	deadCmd := exec.Command("true")
-	if err := deadCmd.Run(); err != nil {
-		t.Fatal(err)
-	}
-	execHolder := launch.HolderIdentity{PID: deadCmd.Process.Pid, ProcessStart: "1700000000.000000001", BootID: "019c5a10-75d8-7eef-8db7-5ee77f70eabb"}
+	execHolder := deadSeatHolderForTest(t)
 	writeCloseStopTicket(t, root, pinned, binding, "claude", launch.ClaudeProvider, execHolder)
 
 	owner := wakeOwner{PID: execHolder.PID, ProcessStart: execHolder.ProcessStart, BootID: execHolder.BootID, SessionID: 100}
@@ -383,11 +401,7 @@ func TestLaunchCloseStopRefusesWakeDriftDuringBackendPreview(t *testing.T) {
 	t.Run("generation_replaced_during_preview", func(t *testing.T) {
 		backend := &fakeCloseStopBackend{}
 		root, pinned, binding := setupCloseStopSession(t, "collab", "claude", backend)
-		deadCmd := exec.Command("true")
-		if err := deadCmd.Run(); err != nil {
-			t.Fatal(err)
-		}
-		execHolder := launch.HolderIdentity{PID: deadCmd.Process.Pid, ProcessStart: "1700000000.000000001", BootID: "019c5a10-75d8-7eef-8db7-5ee77f70eabb"}
+		execHolder := deadSeatHolderForTest(t)
 		writeCloseStopTicket(t, root, pinned, binding, "claude", launch.ClaudeProvider, execHolder)
 		owner := wakeOwner{PID: execHolder.PID, ProcessStart: execHolder.ProcessStart, BootID: execHolder.BootID, SessionID: 100}
 		lockPath := writeOwnerBoundWakeForTest(t, root, "claude", "owner-gen-1", owner, 61616)
