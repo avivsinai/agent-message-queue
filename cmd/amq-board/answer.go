@@ -42,6 +42,9 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
+	if actor := env.Run.(execRunner).initialActor; actor != "" && actor != thread.HumanHandle {
+		return refuse("the board is pinned to a seat; answer from a board started in an unpinned owner terminal")
+	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
 			return refuse(amqChanged)

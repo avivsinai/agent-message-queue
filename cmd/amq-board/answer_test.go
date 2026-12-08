@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ type answerFixture struct {
 	run        func(...string) []byte
 	env        board.Env
 	store      board.Store
+	actor      string
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -127,6 +129,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	f.projectDir = dir
 	for _, opt := range opts {
 		opt(f)
+	}
+	if f.actor != "" {
+		runner.amqEnv = append(runner.amqEnv, "AM_ME="+f.actor)
+		env.Run = runner
 	}
 	if !baseMode {
 		f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
@@ -234,6 +240,37 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 		t.Fatal(err)
 	}
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
+}
+
+// A board started by a seat must refuse owner answers before delivery.
+func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "asker" })
+	page := httptest.NewRecorder()
+	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+	match := regexp.MustCompile(`data-write-token="([^"]+)"`).FindSubmatch(page.Body.Bytes())
+	if len(match) != 2 {
+		t.Fatalf("page has no write credential: status=%d", page.Code)
+	}
+	req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)
+	req.Header.Set("X-AMQ-Write-Token", string(match[1]))
+	w := f.serve(req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("seat actor answer status = %d, want %d: %s", w.Code, http.StatusConflict, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("seat actor delivered %d owner answers", got)
+	}
+}
+
+func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = thread.HumanHandle })
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner actor answer status = %d: %s", w.Code, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 1 {
+		t.Fatalf("owner actor delivered %d answers, want 1", got)
+	}
 }
 
 // A browser answer is delivered through the original reply route, including

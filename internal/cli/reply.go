@@ -51,6 +51,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
+		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
@@ -70,6 +71,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, false); err != nil {

@@ -62,6 +62,45 @@ func TestReplyStrictCompletesMailboxRequest(t *testing.T) {
 	}
 }
 
+func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, actor string
+		ignorePin   bool
+		wantRefusal bool
+	}{
+		{name: "plain terminal"},
+		{name: "owner terminal", actor: reservedHumanHandle},
+		{name: "seat terminal", actor: "alpha", wantRefusal: true},
+		{name: "session pin override does not bypass", actor: "alpha", ignorePin: true, wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--kind", "question", "--body", "Choose", "--json")
+			t.Setenv(envRoot, root)
+			t.Setenv(envMe, tc.actor)
+			args := []string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--kind", "answer", "--body", "Yes"}
+			if tc.ignorePin {
+				args = append(args, "--ignore-session-pin")
+			}
+			err := runReply(args)
+			if tc.wantRefusal {
+				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "unpinned owner terminal") {
+					t.Fatalf("reply error = %v (exit %d), want owner-seat context mismatch", err, GetExitCode(err))
+				}
+				assertNoOwnerOutboxMessages(t, root)
+				return
+			}
+			if err != nil {
+				t.Fatalf("owner reply failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestReply_Basic(t *testing.T) {
 	root := t.TempDir()
 	alice := "alice"
