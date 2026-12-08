@@ -213,13 +213,45 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 	epoch := parseTmuxEpoch(binding)
 	started := tmuxServerStart(binding)
 	launcher := binding.Placement.Effective.LauncherPane
+	var placement tmuxClosePlacement
 	return ownedTerminalClose{
+		vacant:  req.vacant,
 		backend: "tmux", terminal: "pane", owned: panes,
+		checkVacant: func(ctx context.Context, pane string) error {
+			dead, err := b.run(ctx, b.args("display-message", "-p", "-t", pane, "#{pane_dead}")...)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(dead) != "1" {
+				return fmt.Errorf("tmux pane %s still has a process", pane)
+			}
+			return nil
+		},
 		inspect: func(ctx context.Context) (InspectResult, error) {
 			if !validUUID(binding.LaunchNonce) || !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
 				return InspectResult{}, errTmuxServerEpochMismatch
 			}
-			inspected, err := b.inspect(ctx, binding)
+			current := binding
+			if req.vacant != nil {
+				if err := b.validateBindingContext(binding); err != nil {
+					return InspectResult{}, err
+				}
+				if err := binding.Validate(); err != nil {
+					return InspectResult{}, err
+				}
+				if len(handles) != len(panes) || len(handles) != boundAgentCount(binding.Resources.Resources) {
+					return InspectResult{}, errOwnedPaneIdentityUnavailable
+				}
+				var err error
+				current, placement, err = b.vacantPaneInventory(ctx, binding, req.vacant)
+				if err != nil {
+					return InspectResult{}, err
+				}
+				if len(req.vacant.absent) == len(panes) {
+					return InspectResult{Status: InspectAbsent}, nil
+				}
+			}
+			inspected, err := b.inspect(ctx, current)
 			if err != nil || inspected.ActionRequired || (inspected.Status != InspectPresent && inspected.Status != InspectAbsent) {
 				return inspected, err
 			}
@@ -229,7 +261,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 			if inspected.Status == InspectAbsent {
 				return inspected, nil
 			}
-			for _, pane := range panes {
+			for _, pane := range tmuxOwnedPaneIDs(current) {
 				if handles[pane] == "" || pane == launcher {
 					return InspectResult{}, errOwnedPaneIdentityUnavailable
 				}
@@ -244,7 +276,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 			return inspected, nil
 		},
 		closeTerminal: func(ctx context.Context, pane string) error {
-			return b.closeBoundPane(ctx, pane, handles[pane], binding.LaunchNonce, epoch, started)
+			return b.closeBoundPane(ctx, pane, handles[pane], binding.LaunchNonce, epoch, started, placement)
 		},
 		verifyAbsent: func(ctx context.Context, owned []string) error {
 			out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)

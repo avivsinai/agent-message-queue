@@ -317,24 +317,27 @@ func (b *CmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		refused.Reason = err.Error()
 		return refused, nil
 	}
-	workspace, _, err := parseCmuxWorkspaceResource(binding)
-	if err != nil || len(ids) != boundAgentCount(binding.Resources.Resources) {
+	workspace, nonce, err := parseCmuxWorkspaceResource(binding)
+	if err != nil || nonce != binding.LaunchNonce || len(ids) != boundAgentCount(binding.Resources.Resources) {
 		refused.Reason = "invalid cmux workspace or surface identity"
 		return refused, nil
 	}
 	socket := strings.TrimPrefix(binding.InstanceIdentity, cmuxInstancePrefix)
 	// A private link holds the original socket vnode through every CLI call.
 	// Rebinding the public path cannot redirect a close to a replacement server.
-	dir, err := os.MkdirTemp("/tmp", "amq-cmux-")
-	if err != nil {
-		refused.Reason = err.Error()
-		return refused, nil
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	pinned := filepath.Join(dir, "s")
-	if err := os.Link(socket, pinned); err != nil {
-		refused.Reason = fmt.Sprintf("pin cmux socket: %v", err)
-		return refused, nil
+	pinned := socket
+	if req.vacant == nil || !req.vacant.preview {
+		dir, err := os.MkdirTemp("/tmp", "amq-cmux-")
+		if err != nil {
+			refused.Reason = err.Error()
+			return refused, nil
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		pinned = filepath.Join(dir, "s")
+		if err := os.Link(socket, pinned); err != nil {
+			refused.Reason = fmt.Sprintf("pin cmux socket: %v", err)
+			return refused, nil
+		}
 	}
 	generation := closeGeneration(binding)
 	verify := func(path string) error {
@@ -346,10 +349,17 @@ func (b *CmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		return b.run(ctx, append([]string{"--socket", pinned}, args...)...)
 	}
 	return ownedTerminalClose{
+		vacant:  req.vacant,
 		backend: "cmux", terminal: "surface", owned: ids,
 		inspect: func(ctx context.Context) (InspectResult, error) {
 			if err := verify(pinned); err != nil {
 				return InspectResult{}, err
+			}
+			if req.vacant != nil {
+				if err := scoped.verifySurfacesAbsent(ctx, ids); err != nil {
+					return InspectResult{}, fmt.Errorf("exit the bound cmux surfaces and retry: %w", err)
+				}
+				return InspectResult{Status: InspectAbsent}, nil
 			}
 			return scoped.inspect(ctx, binding)
 		},

@@ -184,6 +184,8 @@ var errCloseRefused = errors.New("terminal close refused")
 // ownedTerminalClose accepts only a positively identified layout. An absent
 // parent needs a backend-wide leaf check because terminals can move.
 type ownedTerminalClose struct {
+	vacant            *vacantClose
+	checkVacant       func(context.Context, string) error
 	backend, terminal string
 	inspect           func(context.Context) (InspectResult, error)
 	owned             []string
@@ -218,8 +220,36 @@ func (c ownedTerminalClose) run() (result CloseResult) {
 		return result
 	}
 	if inspected.Status == InspectPresent {
-		for i, id := range c.owned {
-			result.NotAttempted = c.owned[i+1:]
+		pending := c.owned
+		if c.vacant != nil {
+			result.Absent = c.vacant.absent
+			pending = slices.DeleteFunc(slices.Clone(pending), func(id string) bool { return slices.Contains(result.Absent, id) })
+			result.NotAttempted = pending
+			for _, id := range pending {
+				if c.checkVacant == nil {
+					result.Reason = c.backend + " cannot verify process vacancy through a native close; exit the terminal and retry"
+					result.Refused = []string{id}
+					return result
+				}
+				if err := c.checkVacant(ctx, id); err != nil {
+					result.Reason = err.Error()
+					result.Refused = []string{id}
+					return result
+				}
+			}
+			if c.vacant.preview {
+				result.Outcome, result.Planned, result.NotAttempted = OutcomeWouldClose, pending, nil
+				return result
+			}
+		}
+		for i, id := range pending {
+			if c.vacant != nil {
+				if err := c.vacant.recheck(); err != nil {
+					result.Reason = err.Error()
+					return result
+				}
+			}
+			result.NotAttempted = pending[i+1:]
 			err := c.closeTerminal(ctx, id)
 			switch {
 			case err == nil:
@@ -246,6 +276,9 @@ func (c ownedTerminalClose) run() (result CloseResult) {
 		result.NotAttempted = nil
 	}
 	result.Outcome = OutcomeClosed
+	if c.vacant != nil && c.vacant.preview {
+		result.Outcome = OutcomeWouldClose
+	}
 	result.Reason = c.backend + " bound " + c.terminal + "s are absent"
 	return result
 }
