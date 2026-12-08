@@ -1795,6 +1795,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
 	if !checkOnly {
+		m.Orders = s.standingOrders()
 		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection)
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {

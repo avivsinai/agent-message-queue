@@ -100,6 +100,7 @@ type Model struct {
 	Inbox Inbox `json:"inbox"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
+	Orders      []StandingOrder `json:"orders"`
 	Requests    RequestView     `json:"requests"`
 	GeneratedAt time.Time       `json:"generated_at"`
 	Version     string          `json:"version"`
