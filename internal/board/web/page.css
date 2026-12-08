@@ -595,3 +595,5 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* One top stale notice, padded with the page's same outer gutter. */
 .snapshot-stale { background: var(--warning-bg); padding: .5rem max(1rem, calc((100% - 120rem)/2 + 2rem)); font-size: .875rem; }
 @media (max-width: 959px) { .snapshot-stale { padding-inline: 1rem; } }
+
+.order-body { white-space: pre-wrap; overflow-wrap: anywhere; }

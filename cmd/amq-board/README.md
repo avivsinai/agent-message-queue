@@ -63,6 +63,7 @@ is true for this pass; the source's name is the incident identity.
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
+| `--view orders` | Active standing orders from the owner, newest first, with the full text. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -361,6 +362,19 @@ is the agents' bookkeeping, not unfinished work.
 
 An unclosed request older than `obligation_max_age` expires, as in
 `amq thread open`, and leaves both Needs you and the overdue check.
+
+## Standing orders
+
+Open **More → Standing orders** on the live board to add an order or withdraw
+an active one. Changes appear with the next board publication. Read the same
+orders with `amq-board --view orders` or `amq-board --view orders --json`.
+
+An order is a local decision message from the reserved owner handle `user`
+with the label `standing-order`. To withdraw one, the owner sends a decision
+labeled `standing-order-withdrawn` whose `refs` includes the order's message
+ID. The live board sends these messages to the owner's base mailbox with
+passive delivery in the `standing-orders` thread. Agents can read the view
+and decide how to act on the orders.
 
 ## Check the floor
 

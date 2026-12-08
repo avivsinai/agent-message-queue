@@ -22,7 +22,7 @@ amq-board --task TASK_ID --json    # card ID, alias, bead ID or forge number
 amq-board --html --out board.html  # one static page
 ```
 
-Ask for one view with `--view inbox|flow|floor|cost|requests|sources|next`.
+Ask for one view with `--view inbox|flow|floor|cost|requests|orders|history|sources|next`.
 Add `--json` to read its fields. With `--task`, use an exact task ID or
 alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow
 and cost. Full `amq-board --json` is for tools that need every record,
