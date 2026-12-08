@@ -1,0 +1,86 @@
+package board
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+const (
+	StandingOrderLabel = "standing-order"
+	WithdrawOrderLabel = "standing-order-withdrawn"
+	OrdersThread       = "standing-orders"
+)
+
+type StandingOrder struct {
+	Key     string `json:"key"`
+	ID      string `json:"id"`
+	Sender  string `json:"sender"`
+	Created string `json:"created"`
+	Body    string `json:"body"`
+}
+
+func ownerDecision(m Message) bool {
+	return m.From == reservedHuman && m.FromProject == "" && m.Kind == format.KindDecision
+}
+
+// Resolve refs in the namespace of the owner's decision. Copies of a
+// cross-session message share one key in the board snapshot.
+func (s Snapshot) standingOrders() []StandingOrder {
+	withdrawn := map[string]bool{}
+	orders := []StandingOrder{}
+	for key, m := range s.Messages {
+		if !ownerDecision(m) {
+			continue
+		}
+		switch {
+		case slices.Contains(m.Labels, WithdrawOrderLabel):
+			for _, ref := range m.Refs {
+				withdrawn[m.Namespace+"#"+ref] = true
+			}
+		case slices.Contains(m.Labels, StandingOrderLabel):
+			orders = append(orders, StandingOrder{Key: key, ID: m.ID, Sender: m.From, Created: m.Created, Body: m.Body})
+		}
+	}
+	orders = slices.DeleteFunc(orders, func(o StandingOrder) bool { return withdrawn[o.Key] })
+	slices.SortFunc(orders, func(a, b StandingOrder) int {
+		at, _ := time.Parse(time.RFC3339Nano, a.Created)
+		bt, _ := time.Parse(time.RFC3339Nano, b.Created)
+		if n := bt.Compare(at); n != 0 {
+			return n
+		}
+		return strings.Compare(b.Key, a.Key)
+	})
+	return orders
+}
+
+func (s Snapshot) fillOrders(m *Model) error {
+	for i := range m.Orders {
+		m.Orders[i].Body = s.verifiedMessage(m.Orders[i].Key).Body
+	}
+	return s.EvidenceError()
+}
+
+func writeOrders(b *strings.Builder, m Model) {
+	b.WriteString("\n== Standing orders ==\n")
+	if len(m.Orders) == 0 {
+		b.WriteString("No active standing orders.\n")
+	}
+	for _, order := range m.Orders {
+		body := strings.Map(func(r rune) rune {
+			if r != '\n' && r != '\t' && (format.IsControl(r) || format.IsBidiControl(r)) {
+				return '�'
+			}
+			return r
+		}, order.Body)
+		at, err := time.Parse(time.RFC3339Nano, order.Created)
+		stamp := "Undated"
+		if err == nil {
+			stamp = at.Format(time.RFC3339Nano)
+		}
+		fmt.Fprintf(b, "%s  %s\n%s\n", stamp, order.Sender, body)
+	}
+}

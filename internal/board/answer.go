@@ -186,10 +186,15 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"]}
+	if q.Action == "add-order" {
+		return q, q.Item == "" && q.Option == "" && q.Text != ""
+	}
 	if q.Item == "" {
 		return AnswerRequest{}, false
 	}
 	switch q.Action {
+	case "withdraw-order":
+		return q, q.Option == "" && q.Text == ""
 	case "answer":
 		return q, (q.Option != "") != (q.Text != "")
 	case "overrule":

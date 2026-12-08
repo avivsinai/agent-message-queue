@@ -1,0 +1,87 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
+)
+
+func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "")
+	const body = "Use the stable release for deployments."
+	post := func(payload map[string]string) string {
+		t.Helper()
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := f.serve(f.request(string(data)))
+		var result board.AnswerResult
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
+			t.Fatalf("owner action: %d %s", w.Code, w.Body.String())
+		}
+		return result.ID
+	}
+	publish := func() board.Snapshot {
+		t.Helper()
+		ctx := t.Context()
+		s, err := f.store.ReadContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, msgs, blobs, receipts := source.ReadHistory(ctx, f.env, f.store.BaseRoot, nil, nil)
+		if history.Status != board.StatusOK {
+			t.Fatal(history.Detail)
+		}
+		if err := f.store.Commit(ctx, board.Acquisition{ProjectID: s.ProjectID, Input: s.Input, Messages: msgs, Evidence: blobs, AnswerReceipts: receipts}); err != nil {
+			t.Fatal(err)
+		}
+		s, err = f.store.ReadContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	id := post(map[string]string{"action": "add-order", "text": body})
+	key := f.store.BaseRoot + "#" + id
+	s := publish()
+	m := s.Project(board.DefaultConfig(), time.Now(), "test")
+	view, err := board.SelectView("orders", s, &m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, html strings.Builder
+	if err := view.WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := board.WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	jsonFace, err := json.Marshal(view.JSONFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, face := range []string{text.String(), html.String(), string(jsonFace)} {
+		if !strings.Contains(face, body) {
+			t.Fatalf("standing order missing from rendered view")
+		}
+	}
+	if len(m.Orders) != 1 || m.Orders[0].Key != key || m.Orders[0].Sender != "user" || m.Orders[0].Created == "" {
+		t.Fatal(m.Orders)
+	}
+	withdrawn := post(map[string]string{"action": "withdraw-order", "item": key})
+	s = publish()
+	withdraw := s.Messages[f.store.BaseRoot+"#"+withdrawn]
+	if withdraw.Kind != "decision" || withdraw.From != "user" || !slices.Contains(withdraw.Labels, board.WithdrawOrderLabel) || !slices.Contains(withdraw.Refs, id) {
+		t.Fatalf("withdrawal: %+v", withdraw)
+	}
+	if got := s.Project(board.DefaultConfig(), time.Now(), "test").Orders; len(got) != 0 {
+		t.Fatalf("active orders: %+v", got)
+	}
+}
