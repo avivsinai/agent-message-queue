@@ -37,6 +37,7 @@ const (
 	ReasonNoAgentLaunched        = "no_agent_launched"
 	ReasonPriorLaunchNotExecuted = "prior_launch_not_executed"
 	ReasonStaleConversation      = "stale_conversation"
+	ReasonResumeInputInvalid     = "invalid_resume_input"
 )
 
 type RebindDisposition string
@@ -1210,7 +1211,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
 			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs,
-			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, Wrapper: cloneWrapper(cfg.Wrapper),
+			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
 		hasConversation := loadErr == nil
@@ -1287,6 +1288,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		} else if !forceFresh && hasConversation {
 			err = fmt.Errorf("conversation identity is %s", conversation.State)
 		}
+		if errors.Is(err, errResumeInputInvalid) {
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonResumeInputInvalid
+			result.Agents = append(result.Agents, item)
+			continue
+		}
 		if errors.Is(err, ErrCodexConversationProvenance) {
 			capabilityRefusal = err.Error()
 		}
@@ -1320,6 +1326,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			}
 		}
 		if err != nil {
+			if errors.Is(err, errResumeInputInvalid) {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonResumeInputInvalid
+				result.Agents = append(result.Agents, item)
+				continue
+			}
 			if capabilityRefusal != "" {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, capabilityRefusal
 				result.Agents = append(result.Agents, item)

@@ -159,6 +159,30 @@ Cursor and agy advertise no carrier.
   digests. A non-default execution, wake, or injector policy therefore needs
   fresh trust for that exact policy.
 
+### Resume input
+
+Committed `.amq/launch.json` agents and role files can also declare
+`resume_input` with the same `kind`, `value`, and `sha256` fields as
+`initial_input`. Only `argument` is supported. A resume plan appends the exact
+text after the conversation selector on every actual provider resume. Fresh
+plans, including Claude's unsaved-transcript `--session-id` fallback, never
+use it, and a live seat that AMQ keeps receives no new argv. The selected
+argument uses the same digest, final-argv, plan, ticket, and wrapper checks as
+initial input. Omission preserves the existing plan.
+
+| Provider | Resume carrier |
+| --- | --- |
+| Claude | final prompt after `--resume <id>` |
+| pi | final message after `--session-id <id>`; a leading `@` is refused. If no first turn was saved, this creates the session and still uses `resume_input` |
+| Codex | final prompt after `resume <id>`, for embedded and daemon resumes |
+| Grok Build, Cursor CLI, agy, and acp | unsupported; launch refuses `resume_input` |
+
+`resume_input` requires `resume_policy: "resume"`; fresh and disabled seats,
+and providers without the carrier, refuse it during config validation. A
+malformed value returns `invalid_resume_input` and never selects fresh
+fallback. `resume_input` belongs only to committed seat and role configuration.
+Launch intents and setup flags do not expose it.
+
 ### Wrapper
 
 An optional participant `wrapper` has a clean absolute `executable` path and
@@ -270,6 +294,7 @@ Without the flag:
 
 The adapter set supports Claude Code, Codex CLI, Cursor CLI, Grok Build, Google
 CLI (`agy`), and pi, plus adapter `acp` for any Agent Client Protocol agent.
+Claude, Codex, and pi seats can declare `resume_input` as described above.
 The seat's `command[0]` must match `adapter`, except for Cursor's `agent` and
 `cursor-agent` names and `acp`. For a renamed harness, see
 [renamed harness executables](configuration.md#renamed-harness-executables).
@@ -368,9 +393,10 @@ reusable part of a seat, kept in one JSON file:
   `~/.amq/roles/`. A project role wins over a user role of the same name. The
   name follows the handle rule.
 - A role holds `"schema": 1` and any of `command`, `adapter`, `env`,
-  `resume_policy`, `initial_input`, and `wrapper`, spelled and defaulted as in
-  a seat entry. The decode is strict: any other field, including `handle`,
-  `cwd`, `named`, and `role`, is refused, so a role cannot name a role.
+  `resume_policy`, `initial_input`, `resume_input`, and `wrapper`, spelled and
+  defaulted as in a seat entry. The decode is strict: any other field,
+  including `handle`, `cwd`, `named`, and `role`, is refused, so a role cannot
+  name a role.
 - A seat that names a role holds only `handle`, `role`, `cwd`, and `named`.
   A seat that also sets a role field is refused; the reason names the seat and
   the field.
@@ -378,8 +404,13 @@ reusable part of a seat, kept in one JSON file:
   The resolved seat passes the checks of a seat written in full and gives the
   same plan, so the plan and trust digests cover the resolved fields, and an
   edited role file changes the plan exactly as the same edit in the seat entry
-  would. An edit of only the `initial_input` text follows the rule in
-  [Initial input](#initial-input): the plan changes, and the saved trust stays.
+  would. An edit of only the `initial_input` or `resume_input` text follows the
+  same rule: the plan changes, and the saved trust stays. The trust digest does
+  not cover input text. Once a seat's `initial_input` is trusted, adding
+  `resume_input` still asks once on the next resume because it adds an argv
+  slot to the digest. After that, changing only the text asks no new trust
+  question; each resume still passes the same argument-form, exact-argv, plan,
+  ticket, and wrapper checks.
 - A role that is not found, a name that fails the handle rule, and a file that
   fails the decode or whose `schema` is not `1` are refused. The reason names
   the role file, or the two paths searched. A resolved seat that fails the

@@ -55,6 +55,56 @@ func TestProjectConfigNormalizesLegacyMinimalRoster(t *testing.T) {
 	}
 }
 
+// Omitting resume input preserves the roster digest assigned to existing configurations.
+func TestProjectConfigWithoutResumeInputKeepsRosterDigest(t *testing.T) {
+	cfg := ProjectConfig{
+		Schema: ProjectConfigSchema, DefaultSession: DefaultSessionName,
+		Agents: []ProjectAgentConfig{{Handle: "claude", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled}},
+		Layout: LayoutIntent{Type: LayoutColumns},
+	}
+	digest, err := projectConfigDigest(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const beforeResumeInput = "dd418c193ad5872a12151c5d3c24b7da3fd2c9ba39f7db8d71fa899453828a59"
+	if digest != beforeResumeInput {
+		t.Fatalf("roster digest = %s, want pre-resume-input digest %s", digest, beforeResumeInput)
+	}
+}
+
+// Reject resume input on policies and providers that cannot use it.
+func TestProjectConfigRejectsUnsupportedResumeInput(t *testing.T) {
+	input := &InitialInputRequest{Kind: InitialInputArgument, Value: "continue", SHA256: initialInputDigest("continue")}
+	for _, test := range []struct {
+		name   string
+		agent  ProjectAgentConfig
+		reason string
+	}{
+		{
+			name: "fresh wrapper is structurally impossible",
+			agent: ProjectAgentConfig{Handle: "seat", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeFresh,
+				ResumeInput: input, Wrapper: &Wrapper{Executable: "/usr/bin/true"}},
+			reason: `resume input requires resume_policy "resume"`,
+		},
+		{
+			name:   "disabled policy",
+			agent:  ProjectAgentConfig{Handle: "seat", Adapter: CodexProvider, Command: []string{CodexProvider}, ResumePolicy: ResumeDisabled, ResumeInput: input},
+			reason: `resume input requires resume_policy "resume"`,
+		},
+		{
+			name:   "provider has no resume input carrier",
+			agent:  ProjectAgentConfig{Handle: "seat", Adapter: GrokProvider, Command: []string{GrokProvider}, ResumePolicy: ResumeEnabled, ResumeInput: input},
+			reason: "does not support resume input",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.agent.validateExecution(); err == nil || !strings.Contains(err.Error(), test.reason) {
+				t.Fatalf("validation error = %v, want %q", err, test.reason)
+			}
+		})
+	}
+}
+
 func TestProjectConfigResolvesPerAgentNamedPrecedence(t *testing.T) {
 	boolPointer := func(value bool) *bool { return &value }
 	for _, test := range []struct {
@@ -116,7 +166,7 @@ func writeRole(t *testing.T, dir, name, body string) {
 
 func TestProjectConfigSeatRoleResolvesToTheSeatWrittenInFull(t *testing.T) {
 	declaration, projectRoles, userRoles := roleTestProject(t)
-	writeRole(t, projectRoles, "reviewer", `{"schema":1,"command":["codex","--model","gpt-5.6"],"env":{"REVIEW":"1"},"resume_policy":"fresh"}`)
+	writeRole(t, projectRoles, "reviewer", `{"schema":1,"command":["codex","--model","gpt-5.6"],"env":{"REVIEW":"1"},"resume_policy":"resume","resume_input":{"kind":"argument","value":"continue review","sha256":"sha256:3097500da4ea6b75f03bcb8e74abdc0851fc88083428b8f95421532ff56ee7d8"}}`)
 	writeRole(t, userRoles, "reviewer", `{"schema":1,"command":["claude"]}`)
 	writeRole(t, userRoles, "builder", `{"schema":1,"command":["claude","--effort","high"]}`)
 
@@ -127,7 +177,7 @@ func TestProjectConfigSeatRoleResolvesToTheSeatWrittenInFull(t *testing.T) {
 		t.Fatalf("ParseProjectConfig with roles: %v", err)
 	}
 	inFull, err := ParseProjectConfig(declaration, []byte(`{"schema":1,"agents":[
-		{"handle":"reviewer","command":["codex","--model","gpt-5.6"],"env":{"REVIEW":"1"},"resume_policy":"fresh","cwd":"review"},
+		{"handle":"reviewer","command":["codex","--model","gpt-5.6"],"env":{"REVIEW":"1"},"resume_policy":"resume","resume_input":{"kind":"argument","value":"continue review","sha256":"sha256:3097500da4ea6b75f03bcb8e74abdc0851fc88083428b8f95421532ff56ee7d8"},"cwd":"review"},
 		{"handle":"builder","command":["claude","--effort","high"],"named":false}]}`))
 	if err != nil {
 		t.Fatalf("ParseProjectConfig in full: %v", err)

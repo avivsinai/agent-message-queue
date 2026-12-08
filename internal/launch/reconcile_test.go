@@ -62,6 +62,12 @@ type reconcileAdapter struct {
 	preSpawnAcquire    bool
 }
 
+type piReconcileAdapter struct{ *PiAdapter }
+
+func (piReconcileAdapter) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{Provider: PiProvider, Mode: AdapterModeMint, Available: true, ProviderVersion: piMinimumVersion, Fresh: true, Resume: true}
+}
+
 func (a reconcileAdapter) Name() string      { return a.name }
 func (a reconcileAdapter) Mode() AdapterMode { return a.mode }
 func (a reconcileAdapter) Capabilities(context.Context) AdapterCapabilities {
@@ -81,6 +87,71 @@ func (a reconcileAdapter) Capabilities(context.Context) AdapterCapabilities {
 		Resume:          a.available && !a.resumeUnsupported,
 		Capture:         a.available && a.mode == AdapterModeCapture && !a.captureUnsupported,
 		PreSpawnAcquire: a.available && a.preSpawnAcquire, Reason: a.reason,
+	}
+}
+
+// Resume input validation failures must not be mistaken for a stale conversation.
+func TestReconcileInvalidResumeInputRefusesFreshFallback(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		resumeInput *InitialInputRequest
+		saved       bool
+	}{
+		{name: "leading at sign", saved: true, resumeInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "@secret.txt", SHA256: initialInputDigest("@secret.txt")}},
+		{name: "digest does not match edited text", saved: true, resumeInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "edited", SHA256: initialInputDigest("previous")}},
+		{name: "no saved conversation", resumeInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "@secret.txt", SHA256: initialInputDigest("@secret.txt")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			_, executable := testExecutable(t, PiProvider)
+			req.Config.Agents = []ProjectAgentConfig{{
+				Handle: "pi", Adapter: executable, Command: []string{executable}, ResumePolicy: ResumeEnabled,
+				InitialInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "mint prompt", SHA256: initialInputDigest("mint prompt")},
+				ResumeInput:  test.resumeInput,
+			}}
+			req.Adapters = map[string]HarnessAdapter{executable: piReconcileAdapter{NewPiAdapter(executable)}}
+			req.AllowFreshFallback = true
+			if test.saved {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "pi", State: CaptureReady,
+					Identity: ConversationIdentity{Provider: PiProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+				})
+			}
+			result, err := Reconcile(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.AggregateCode != 6 || result.Agents[0].Reason != "invalid_resume_input" ||
+				result.Agents[0].ConversationDisposition != DispositionActionRequired || backend.creates != 0 {
+				t.Fatalf("invalid resume input result = %#v, creates = %d", result, backend.creates)
+			}
+		})
+	}
+}
+
+func TestReconcileKeepsLivePiWithoutReinjectingInputs(t *testing.T) {
+	backend := &reconcileBackend{name: "test", inspect: InspectPresent}
+	req := reconcileFixture(t, backend)
+	_, executable := testExecutable(t, PiProvider)
+	req.Config.Agents = []ProjectAgentConfig{{
+		Handle: "pi", Adapter: executable, Command: []string{executable}, ResumePolicy: ResumeEnabled,
+		InitialInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "mint prompt", SHA256: initialInputDigest("mint prompt")},
+		ResumeInput:  &InitialInputRequest{Kind: InitialInputArgument, Value: "resume prompt", SHA256: initialInputDigest("resume prompt")},
+	}}
+	req.Adapters = map[string]HarnessAdapter{executable: piReconcileAdapter{NewPiAdapter(executable)}}
+	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
+	writeReconcileConversation(t, req, ConversationRecord{
+		Version: ConversationVersion, Handle: "pi", State: CaptureReady,
+		Identity: ConversationIdentity{Provider: PiProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce,
+		ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+	})
+	for pass := 1; pass <= 2; pass++ {
+		result, err := Reconcile(req)
+		if err != nil || result.Outcome != OutcomeAttached || backend.creates != 0 {
+			t.Fatalf("pass %d result = %#v, creates = %d, err = %v", pass, result, backend.creates, err)
+		}
 	}
 }
 
@@ -385,6 +456,52 @@ func TestReconcileInspectUnknownMakesZeroBackendMutations(t *testing.T) {
 	}
 	if result.AggregateCode != 6 || result.Reason != "inspect_unknown" || backend.creates != 0 || backend.closes != 0 {
 		t.Fatalf("result=%#v creates=%d closes=%d", result, backend.creates, backend.closes)
+	}
+}
+
+func TestReconcilePiResumeInputRequiresSavedConversation(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		saved     bool
+		want      string
+		wantStart ConversationDisposition
+	}{
+		{name: "mint uses initial input", want: "mint prompt", wantStart: DispositionFresh},
+		{name: "saved conversation uses resume input", saved: true, want: "resume prompt", wantStart: DispositionResumed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			_, executable := testExecutable(t, PiProvider)
+			req.Config.Agents = []ProjectAgentConfig{{
+				Handle: "pi", Adapter: executable, Command: []string{executable}, ResumePolicy: ResumeEnabled,
+				InitialInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "mint prompt", SHA256: initialInputDigest("mint prompt")},
+				ResumeInput:  &InitialInputRequest{Kind: InitialInputArgument, Value: "resume prompt", SHA256: initialInputDigest("resume prompt")},
+			}}
+			req.Adapters = map[string]HarnessAdapter{executable: piReconcileAdapter{NewPiAdapter(executable)}}
+			if test.saved {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "pi", State: CaptureReady,
+					Identity: ConversationIdentity{Provider: PiProvider, ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+				})
+			}
+			result, err := Reconcile(req)
+			if err != nil || result.AggregateCode != 0 || result.Plan == nil || len(result.Plan.Agents) != 1 {
+				t.Fatalf("reconcile = %#v, %v", result, err)
+			}
+			row := result.Agents[0]
+			plan := result.Plan.Agents[0]
+			if row.ConversationDisposition != test.wantStart {
+				t.Fatalf("start mode = %q, want %q", row.ConversationDisposition, test.wantStart)
+			}
+			if test.saved && plan.ConversationID != testConversationID || !test.saved && plan.ConversationID == testConversationID {
+				t.Fatalf("conversation ID = %q, saved = %t", plan.ConversationID, test.saved)
+			}
+			if len(plan.Argv) == 0 || plan.Argv[len(plan.Argv)-1] != test.want {
+				t.Fatalf("argv = %q, want final input %q", plan.Argv, test.want)
+			}
+		})
 	}
 }
 
