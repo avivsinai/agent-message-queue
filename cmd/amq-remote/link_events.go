@@ -133,7 +133,7 @@ func linkEventsAdd(args []string, stdout, stderr io.Writer, probe *jsonProbe) (a
 	fs.SetOutput(io.Discard)
 	var o linkEventsOptions
 	commonLinkEventsFlags(fs, &o, probe)
-	fs.Var(&o.to, "to", "add: recipient seat address (handle, handle@session, handle@project@session; repeatable)")
+	fs.Var(&o.to, "to", "add: recipient seat address (handle, handle@project, handle@project:session; repeatable)")
 	fs.Var(&o.sources, "sources", "add: sources filter (repeatable, CSV)")
 	fs.Var(&o.kinds, "kinds", "add: event-kind filter (repeatable, CSV)")
 	fs.Var(&o.actors, "actors", "add: actor allow-list (repeatable, CSV)")
@@ -149,7 +149,7 @@ func linkEventsAdd(args []string, stdout, stderr io.Writer, probe *jsonProbe) (a
 	}
 	for _, h := range o.to {
 		if !manifest.ValidEventRecipient(h) {
-			return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "link events add: invalid recipient %q (want handle[@session[@project]])", h)
+			return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "link events add: invalid recipient %q (want handle[@project[:session]])", h)
 		}
 	}
 	stateDir, err := o.c.stateDir()

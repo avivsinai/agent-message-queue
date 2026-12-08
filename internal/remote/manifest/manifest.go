@@ -93,8 +93,8 @@ type LinkEvents struct {
 // are local (the buyer receives a superset of every chooser because the
 // union is sent to the server); empty filters match everything.
 type EventSubscription struct {
-	// To are full AMQ delivery addresses: handle, handle@session, or
-	// handle@project@session (whatever internal/route accepts).
+	// To are full AMQ delivery addresses: handle, handle@project, or
+	// handle@project:session (whatever internal/route accepts).
 	To []string `json:"to"`
 	// Sources, Kinds, Actors narrow the subscription. Empty = no filter.
 	Sources []string `json:"sources,omitempty"`
@@ -499,7 +499,7 @@ func ValidLinkEvents(l Link, schemaVersion int) error {
 		}
 		for _, h := range s.To {
 			if !ValidEventRecipient(h) {
-				return fmt.Errorf("events subscription %d: invalid recipient %q (want handle[@session[@project]])", i, h)
+				return fmt.Errorf("events subscription %d: invalid recipient %q (want handle[@project[:session]])", i, h)
 			}
 		}
 		switch s.Notify {
@@ -515,7 +515,7 @@ func ValidLinkEvents(l Link, schemaVersion int) error {
 // parseInlineRecipient accepts: handle, handle@project, handle@project:session.
 // handle is the only required segment; @project is optional; :session is
 // optional and only meaningful with a project. Session-only unrouted
-// addresses (handle@session) are not valid delivery addresses, since the
+// addresses (handle@project without :session) are not valid delivery addresses, since the
 // route would treat them as a project name.
 var eventRecipientRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}(@[a-z0-9][a-z0-9_-]{0,62}(:[a-z0-9][a-z0-9_-]{0,62})?)?$`)
 
