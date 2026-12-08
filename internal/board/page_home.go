@@ -82,15 +82,25 @@ func writeHome(b *strings.Builder, m Model) {
 	b.WriteString("\n== Home ==\n")
 	writeItems := func(label string, items []homeItem, more string) {
 		b.WriteString(label + ":\n")
+		if len(items) == 0 {
+			b.WriteString("  none\n")
+		}
 		for _, item := range items {
-			fmt.Fprintf(b, "  %s (%s", item.Title, item.Kind)
+			b.WriteString("  " + item.Title)
+			var details []string
+			if item.Kind != label {
+				details = append(details, item.Kind)
+			}
 			if item.From != "" {
-				b.WriteString(", from " + item.From)
+				details = append(details, "from "+item.From)
 			}
 			if item.Age != "" {
-				b.WriteString(", " + item.Age)
+				details = append(details, item.Age)
 			}
-			b.WriteString(")\n")
+			if len(details) != 0 {
+				b.WriteString(" (" + strings.Join(details, ", ") + ")")
+			}
+			b.WriteByte('\n')
 			if item.Summary != "" {
 				b.WriteString("    " + item.Summary + "\n")
 			}
@@ -102,15 +112,69 @@ func writeHome(b *strings.Builder, m Model) {
 	writeItems("Needs you", page.Needs, page.NeedsMore)
 	writeItems("Decided without you", page.Decided, page.DecidedMore)
 	b.WriteString("Work:\n")
+	if len(page.Flow) == 0 {
+		b.WriteString("  none\n")
+	}
 	for _, stage := range page.Flow {
 		fmt.Fprintf(b, "  %s: %d\n", stage.Title, stage.Count)
 	}
 	b.WriteString("Fleet:\n")
+	if len(page.Floor) == 0 {
+		b.WriteString("  none\n")
+	}
 	for _, state := range page.Floor {
 		b.WriteString("  " + state.Text + "\n")
 	}
 }
 
+type homeFields struct {
+	Needs        []OwnerItem      `json:"needs"`
+	NeedsTotal   int              `json:"needs_total"`
+	Decided      []DecidedRecord  `json:"decided"`
+	DecidedTotal int              `json:"decided_total"`
+	Flow         []homeFlowField  `json:"flow"`
+	Floor        []homeFloorField `json:"floor"`
+}
+
+type homeFlowField struct {
+	ID    Stage  `json:"id"`
+	Title string `json:"title"`
+	Count int    `json:"count"`
+}
+
+type homeFloorField struct {
+	State StationState `json:"state"`
+	Count int          `json:"count"`
+}
+
+// Home's JSON face selects bounded machine records. The presentation rows
+// on homePage retain their ages, glyphs, and links for HTML and text.
 func homeViewFields(m Model) map[string]any {
-	return map[string]any{"home": readHomePage(m)}
+	needsCount := min(homeNeedsLimit, len(m.Inbox.Items))
+	needs := make([]OwnerItem, 0, needsCount)
+	needs = append(needs, m.Inbox.Items[:needsCount]...)
+	decidedCount := min(homeDecidedLimit, len(m.Inbox.Decided))
+	decided := make([]DecidedRecord, 0, decidedCount)
+	decided = append(decided, m.Inbox.Decided[:decidedCount]...)
+	flow := make([]homeFlowField, 0, len(m.Flow))
+	for _, stage := range m.Flow {
+		flow = append(flow, homeFlowField{ID: stage.ID, Title: stage.Title, Count: len(stage.CardIDs) + stage.Omitted})
+	}
+	floor := make([]homeFloorField, 0)
+	if !m.Stale {
+		counts := map[StationState]int{}
+		for _, station := range m.Stations {
+			counts[station.State]++
+		}
+		for _, state := range StationStates {
+			if counts[state] != 0 {
+				floor = append(floor, homeFloorField{State: state, Count: counts[state]})
+			}
+		}
+	}
+	return map[string]any{"home": homeFields{
+		Needs: needs, NeedsTotal: len(m.Inbox.Items),
+		Decided: decided, DecidedTotal: len(m.Inbox.Decided),
+		Flow: flow, Floor: floor,
+	}}
 }

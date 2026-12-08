@@ -41,6 +41,91 @@ func TestHomePageBoundsRowsAndUsesExistingViewFacts(t *testing.T) {
 	}
 }
 
+func TestHomeJSONUsesEmptyArrays(t *testing.T) {
+	data, err := json.Marshal(homeViewFields(Model{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Home map[string]json.RawMessage `json:"home"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"needs", "decided", "flow", "floor"} {
+		if got := string(envelope.Home[field]); got != "[]" {
+			t.Errorf("empty home %s = %s, want []", field, got)
+		}
+	}
+}
+
+func TestHomeJSONUsesMachineRecordsAndTotals(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	m := Model{GeneratedAt: now}
+	for i := 0; i < 6; i++ {
+		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: fmt.Sprintf("q%d", i), Title: "Question", Kind: "question", Since: now})
+		m.Inbox.Decided = append(m.Inbox.Decided, DecidedRecord{ID: fmt.Sprintf("d%d", i), Title: "Decision", Since: now})
+	}
+	m.Flow = []StageView{{ID: StageInProgress, Title: "In progress", CardIDs: []string{"a", "b"}, Omitted: 1}}
+	m.Stations = []Station{{State: StationWorking}, {State: StationWorking}}
+	data, err := json.Marshal(homeViewFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Home struct {
+			Needs        []OwnerItem     `json:"needs"`
+			NeedsTotal   int             `json:"needs_total"`
+			Decided      []DecidedRecord `json:"decided"`
+			DecidedTotal int             `json:"decided_total"`
+			Flow         []struct {
+				ID    Stage  `json:"id"`
+				Title string `json:"title"`
+				Count int    `json:"count"`
+			} `json:"flow"`
+			Floor []struct {
+				State StationState `json:"state"`
+				Count int          `json:"count"`
+			} `json:"floor"`
+		} `json:"home"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	home := envelope.Home
+	if len(home.Needs) != homeNeedsLimit || home.NeedsTotal != 6 || len(home.Decided) != homeDecidedLimit || home.DecidedTotal != 6 {
+		t.Fatalf("home bounds/totals = %d/%d needs, %d/%d decided", len(home.Needs), home.NeedsTotal, len(home.Decided), home.DecidedTotal)
+	}
+	if home.Needs[0].ID != "q0" || !home.Needs[0].Since.Equal(now) || home.Decided[0].ID != "d0" || !home.Decided[0].Since.Equal(now) {
+		t.Fatalf("home lost raw records: %s", data)
+	}
+	if len(home.Flow) != 1 || home.Flow[0].ID != StageInProgress || home.Flow[0].Count != 3 {
+		t.Fatalf("home flow = %+v", home.Flow)
+	}
+	if len(home.Floor) != 1 || home.Floor[0].State != StationWorking || home.Floor[0].Count != 2 {
+		t.Fatalf("home floor = %+v", home.Floor)
+	}
+	for _, presentation := range []string{"more in Inbox", "Decided without you", "target", "glyph"} {
+		if strings.Contains(string(data), presentation) {
+			t.Errorf("machine JSON contains %q: %s", presentation, data)
+		}
+	}
+}
+
+func TestHomeTextSeparatesDecisionsAndNamesEmptyGroups(t *testing.T) {
+	m := Model{Inbox: Inbox{Decided: []DecidedRecord{{ID: "d", Title: "Use weekly review"}}}}
+	var out strings.Builder
+	writeHome(&out, m)
+	if strings.Contains(out.String(), "(Decided without you") {
+		t.Fatalf("decision repeats its section heading as an item kind:\n%s", out.String())
+	}
+	for _, want := range []string{"Needs you:\n  none\n", "Decided without you:\n  Use weekly review", "Work:\n  none\n", "Fleet:\n  none\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("text lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestHTMLRendersRegisteredHomeAndKeepsInboxFirst(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{
