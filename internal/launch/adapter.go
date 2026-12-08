@@ -178,7 +178,7 @@ func ProviderStaticInputCapabilities(provider string) StaticInputCapabilities {
 		}
 	case PiProvider:
 		return StaticInputCapabilities{
-			GrammarVersion: 1, VerifiedProviderVersion: piVerifiedVersion,
+			GrammarVersion: 2, VerifiedProviderVersion: piVerifiedVersion,
 			AllowedArgumentForms: argumentForms(piArgRules()), ConfigOverrides: []ConfigOverrideCapability{},
 			InitialInputKinds: []InitialInputKind{InitialInputArgument},
 		}

@@ -1,0 +1,42 @@
+{{with .Data}}
+<section class="view view-cost" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+  <div class="view-heading"><div>
+    <h1 id="heading-{{$.ID}}">{{$.Title}}</h1>
+    <div class="cost-summary">
+      {{with .Quotas}}<ul class="quota-items" aria-label="Remaining allowances">
+        {{range .}}<li{{with .Remaining}} data-quota-state="{{.State}}"{{end}}>
+          <div class="quota-value"><strong>{{.Figure}}</strong>{{with .Remaining}}{{with .State}}<span>{{.}}</span>{{end}}{{end}}</div>
+          <p>{{.Caption}}{{with .Reset}} · resets {{.}}{{end}}</p>
+          <small>{{.Account}}</small>
+          {{with .Remaining}}{{template "quota-meter" .}}{{end}}
+        </li>{{end}}
+      </ul>{{end}}
+      {{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}
+      {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
+      {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
+        <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>
+        {{range .Kinds}}<tbody><tr><th scope="row">{{.Label}}</th>
+          {{range .Windows}}<td>{{.Figure}}{{with .Tokens}}<span>{{.}}</span>{{end}}</td>{{end}}
+        </tr>{{with .Note}}<tr><td colspan="3" class="kind-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
+      </table>{{end}}
+      {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
+      {{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}
+    </div>
+  </div></div>
+  {{if .HasUsage}}
+  {{if .Kinds}}{{template "cost-limits" .}}{{end}}
+  <div class="cost-table">{{if .Seats}}<table role="table">
+    <caption>By seat, {{.Window}}</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
+    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Data.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
+  </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
+  {{if not .Kinds}}{{template "cost-turns" .}}{{template "cost-limits" .}}{{end}}
+  <div class="cost-table">{{if .Models}}<table role="table">
+    <caption>{{if .Kinds}}By trailing model{{else}}By model{{end}}, {{.Window}}</caption>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
+    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Data.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
+  </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>
+  {{if .Kinds}}{{template "cost-turns" .}}{{end}}
+  {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads. <a href="#view-sources">Sources</a> says what this snapshot read.</p></div></div>{{end}}
+</section>
+{{end}}

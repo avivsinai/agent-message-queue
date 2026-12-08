@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -137,7 +138,14 @@ func (adapter *PiAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 
 func piEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
 
-// piArgRules admits no provider arguments until a form is verified.
-func piArgRules() map[string]argumentRule { return map[string]argumentRule{} }
+var piModelValue = regexp.MustCompile(`^[A-Za-z0-9_.@+:/-]{1,128}$`).MatchString
+
+func validPiModel(value string) bool {
+	return !strings.HasPrefix(value, "-") && piModelValue(value)
+}
+
+func piArgRules() map[string]argumentRule {
+	return map[string]argumentRule{"--model": {value: true, validate: validPiModel}}
+}
 
 func piBypassArgs() map[string]struct{} { return map[string]struct{}{} }

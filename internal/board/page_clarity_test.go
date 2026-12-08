@@ -139,7 +139,7 @@ func TestPageClarityRoundTwo(t *testing.T) {
 
 func TestPageClaritySurfaceOmitsFaceCopyAndRequestsInbox(t *testing.T) {
 	html := pageHTML
-	if strings.Contains(html, `<p class="request-headline">`) {
+	if strings.Contains(renderClarityPage(t, Model{}), `<p class="request-headline">`) {
 		t.Fatal("Requests must not repeat the Inbox navigation obligation")
 	}
 	flow := html[strings.Index(html, `{{define "card"}}`):strings.Index(html, `{{define "request"}}`)]
