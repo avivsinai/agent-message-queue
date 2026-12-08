@@ -1757,6 +1757,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 					}
 					card.Actions = append(card.Actions, action)
 				}
+				if alias == task.Authority && col == ColumnUnclaimed && fact.State == StateOpenUnowned && (fact.Owner.Kind == OwnerNone || fact.Owner.Kind == "") {
+					if action, ok := ClaimBeadDB(fact.Ref.ID, fact.Namespace, input.Known); ok {
+						card.Actions = append(card.Actions, action)
+					}
+				}
 			}
 		}
 		for _, key := range task.Attachments {
@@ -1784,8 +1789,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks, obligations := s.projectAsks(cfg.obligationCutoff(now))
+	open, asks, openWork, obligations := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
+	m.openWork = openWork
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
 	if !checkOnly {

@@ -55,7 +55,7 @@ type handoffReport struct {
 	Bead    string     `json:"bead,omitempty"`
 	Commit  string     `json:"commit"`
 	Review  handoffLeg `json:"review"`
-	Notice  handoffLeg `json:"notice"`
+	Notice  handoffLeg `json:"notice,omitzero"`
 }
 
 // handoff is one run of amq handoff after its checks: the request the
@@ -108,8 +108,9 @@ func runHandoff(args []string) error {
 		"The request stays open: close it yourself when the reviewed candidate is ready.",
 		"",
 		"--id must be an open request that you owe. --bead records the task in",
-		"context.task_ref without requiring a root requester. Both messages are",
-		"routed and authorized before either is written. A message already in your",
+		"context.task_ref without requiring a root requester. Every leg is routed",
+		"and authorized before any writes; without a root todo there is no notice.",
+		"A message already in your",
 		"outbox is not sent again: rerunning completes a partial hand-off.",
 		"",
 		"Examples:",
@@ -212,6 +213,9 @@ func runHandoff(args []string) error {
 		return errors.New("the reviewer is the requester of this request; answer the request with amq reply")
 	}
 
+	if ob != nil {
+		request = ob.Opener.ID
+	}
 	h := &handoff{
 		me:            me,
 		request:       request,
@@ -578,7 +582,11 @@ func (h *handoff) print(asJSON bool) error {
 		outErr = WithExitCode(1, errors.Join(errs...))
 	}
 	if asJSON {
-		if err := writeJSON(os.Stdout, h.report); err != nil {
+		report := h.report
+		if h.requesterLabel == "" {
+			report.Notice = handoffLeg{}
+		}
+		if err := writeJSON(os.Stdout, report); err != nil {
 			return err
 		}
 		return outErr
@@ -591,10 +599,12 @@ func (h *handoff) print(asJSON bool) error {
 			return err
 		}
 	}
-	if err := writeStdout("%s\n", legLine("Notice", notice)); err != nil {
-		return err
+	if h.requesterLabel != "" {
+		if err := writeStdout("%s\n", legLine("Notice", notice)); err != nil {
+			return err
+		}
 	}
-	if notice.State == handoffFailed {
+	if h.requesterLabel != "" && notice.State == handoffFailed {
 		// A rerun finds a recorded review and sends the notice only. For a
 		// review it does not find, the notice goes out by hand.
 		next := "run the same command again to complete the hand-off\n"

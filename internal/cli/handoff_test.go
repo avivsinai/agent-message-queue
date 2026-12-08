@@ -406,22 +406,37 @@ func handoffSendContext(t *testing.T, root, from, to, bead string) string {
 func TestResolvedRequestSettleCommandUsesTheReducedScope(t *testing.T) {
 	root, request := handoffFixture(t)
 	review := handoffSendContext(t, root, "bob", "carol", request)
-	args := []string{"settle", "--root", root, "--me", "bob", "--older-than", "0", "--thread", "p2p/bob__carol", "--owed-by", "carol"}
-	if err := runThread(args); err != nil {
+	out, errOut := captureOutput(t, func() error {
+		return runSend([]string{"--root", root, "--me", "bob", "--to", "carol", "--thread", "p2p/bob__carol", "--kind", "todo", "--subject", "unrelated still active", "--body", "do not reap this", "--json"})
+	})
+	if errOut != "" {
+		t.Fatalf("cannot make unrelated todo: %s", errOut)
+	}
+	var unrelated struct{ ID string }
+	if err := json.Unmarshal([]byte(out), &unrelated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runReply([]string{"--root", root, "--me", "carol", "--id", review, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", "done"})
+	}); err != nil {
 		t.Fatalf("generated command equivalent: %v", err)
 	}
-	out, _ := captureOutput(t, func() error { return runThread([]string{"open", "--json", "--root", root}) })
+	out, _ = captureOutput(t, func() error { return runThread([]string{"open", "--json", "--root", root}) })
 	var got threadOpenResult
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
+	seenUnrelated := false
 	for _, ob := range got.Obligations {
 		if ob.Opener.ID == review {
-			t.Fatalf("review still open after settle command: %s", out)
+			t.Fatalf("review still open after single-request settle: %s", out)
 		}
-		if ob.Opener.ID != request {
-			t.Fatalf("unexpected settlement of %s: %s", ob.Opener.ID, out)
+		if ob.Opener.ID == unrelated.ID {
+			seenUnrelated = true
 		}
+	}
+	if !seenUnrelated {
+		t.Fatalf("unrelated todo reaped from the same P2P thread: %s", out)
 	}
 }
 
@@ -434,7 +449,7 @@ func TestHandoffBeadNeedsNoRootTodo(t *testing.T) {
 		t.Fatal(err)
 	}
 	var first handoffReport
-	if err := json.Unmarshal([]byte(out), &first); err != nil || first.Notice.State != handoffNotSent || first.Notice.To != "" {
+	if err := json.Unmarshal([]byte(out), &first); err != nil || first.Notice.State != "" || first.Notice.To != "" {
 		t.Fatalf("self-claimed bead reported a synthetic requester: %s, %v", out, err)
 	}
 	if msgs := inboxMessages(t, root, "carol"); len(msgs) != 1 || msgs[0].Header.Context["task_ref"] != "demo-x1" || handoffCtx(msgs[0])["bead"] != "demo-x1" {
@@ -443,7 +458,10 @@ func TestHandoffBeadNeedsNoRootTodo(t *testing.T) {
 	out, err = captureStdout(t, func() error {
 		return runHandoff([]string{"--root", root, "--me", "bob", "--bead", "demo-x1", "--to", "carol", "--commit", "abcdef1234567890abcdef1234567890abcdef12", "--body", "recut"})
 	})
-	if err != nil || !strings.Contains(out, "Review request ") && !strings.Contains(out, " to carol: sent\n") {
+	if strings.Contains(out, "Notice to :") {
+		t.Fatalf("no root requester produced an empty notice line: %s", out)
+	}
+	if err != nil || !strings.Contains(out, "Review request ") || !strings.Contains(out, " to carol: sent\n") {
 		t.Fatalf("recut report: %s; err %v", out, err)
 	}
 	var open threadOpenResult
@@ -460,5 +478,43 @@ func TestHandoffBeadNeedsNoRootTodo(t *testing.T) {
 	}
 	if got := pending[0]; got == first.Review.ID {
 		t.Fatalf("recut closed the new request rather than its predecessor: %s", stdout)
+	}
+}
+
+func TestHandoffBeadRerunKeepsTheRootRequester(t *testing.T) {
+	root, _ := handoffFixture(t)
+	out, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "todo", "--subject", "self-claimed work", "--context", `{"task_ref":"demo-root-1"}`, "--body", "work", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opener struct{ ID string }
+	if err := json.Unmarshal([]byte(out), &opener); err != nil {
+		t.Fatal(err)
+	}
+	run := func() handoffReport {
+		stdout, err := captureStdout(t, func() error {
+			return runHandoff([]string{"--root", root, "--me", "bob", "--bead", "demo-root-1", "--to", "carol", "--commit", handoffTestCommit, "--body", "ready", "--json"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report handoffReport
+		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+			t.Fatalf("handoff output not JSON: %v", err)
+		}
+		if report.Request != opener.ID {
+			t.Fatalf("bead handoff lost root-request identity in report: %+v", report)
+		}
+		return report
+	}
+	first := run()
+	second := run()
+	if first.Notice.State != handoffSent || second.Notice.State != handoffAlreadySent || second.Notice.ID != first.Notice.ID {
+		t.Fatalf("bead rerun notice duplicated: first %+v second %+v", first.Notice, second.Notice)
+	}
+	if len(inboxMessages(t, root, "carol")) != 1 {
+		t.Fatalf("identical bead handoff sent a second review request")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -81,9 +82,10 @@ type Request struct {
 	NoDirectReply bool      `json:"no_direct_reply"`
 	ReplyBy       time.Time `json:"reply_by,omitzero"`
 	Open          bool      `json:"open"`
-	// StaleResolved is exact when the bound task is complete or its same-work
-	// PR has merged. It never changes the obligation: the command does that.
+	// StaleResolved is an exact tracker-observed fact, not prose inference.
+	// SettleBy identifies every recipient whose obligation remains open.
 	StaleResolved  bool          `json:"stale_resolved,omitempty"`
+	SettleBy       []Participant `json:"settle_by,omitempty"`
 	SettleCommand  string        `json:"settle_command,omitempty"`
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
@@ -216,6 +218,12 @@ func newRequestIndex(s Snapshot) requestIndex {
 		}
 		for _, b := range task.ModelAttachments {
 			bind(b.Unit.MessageKey, "owner-adopted suggestion")
+		}
+		for key, m := range s.Messages {
+			ref, ok, _ := format.ParseTaskRef(m.Context)
+			if ok && (ref == id || ref == task.Authority || slices.Contains(task.Aliases, ref)) {
+				bind(key, "context.task_ref")
+			}
 		}
 	}
 	return x
@@ -471,13 +479,14 @@ func (x requestIndex) digest(r Request) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// resolvedRequest joins an open obligation to owner-attached tracker work.
-// PR #N in prose is not a verified link: only the task's authority or alias
-// item identities count, in the source board already joined.
-func resolvedRequest(x requestIndex, r Request, ob *thread.Obligation) (bool, string) {
-	if !r.Open || ob == nil {
-		return false, ""
+// RequestView projects every request the owner has not dismissed or
+// cancelled. Recent requests are grouped by the renderers; here they are
+// ordered no-direct-reply first, then newest first.
+func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string) {
+	if !r.Open {
+		return false, nil, ""
 	}
+	rows := obligations[r.Message.Key]
 	resolved := false
 	for _, task := range r.Tasks {
 		resolved = resolved || task.State == StateDone
@@ -494,9 +503,47 @@ func resolvedRequest(x requestIndex, r Request, ob *thread.Obligation) (bool, st
 		}
 	}
 	if !resolved {
-		return false, ""
+		return false, nil, ""
 	}
-	return true, settleCommand(ob, x.s.Messages[r.Message.Key].Copies)
+	return true, settledParticipants(rows), settleCommand(rows, x.s.Messages[r.Message.Key])
+}
+
+func settledParticipants(rows []*thread.Obligation) []Participant {
+	var result []Participant
+	for _, ob := range rows {
+		if ob.Open() {
+			result = append(result, Participant{Project: ob.Owner.Project, Session: ob.Owner.Session, Handle: ob.Owner.Handle})
+		}
+	}
+	return result
+}
+
+// settleCommand emits one exact passive reply, never thread settle: the
+// latter would close every unrelated still-active todo on the same thread.
+// Every open recipient is identified; the command exists only for one.
+func settleCommand(obligations []*thread.Obligation, m Message) string {
+	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
+		return ""
+	}
+	copy := m.Copies[0]
+	for _, ob := range obligations {
+		if !ob.Open() || ob.Opener.ID != m.ID ||
+			ob.Requester.Project != ob.Owner.Project ||
+			ob.Requester.Session != ob.Owner.Session ||
+			copy.Session != ob.Requester.Session ||
+			!slices.Contains(copy.Agents, ob.Requester.Handle) ||
+			!slices.Contains(copy.Agents, ob.Owner.Handle) {
+			continue
+		}
+		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'This request needs nothing more; this done marker closes only its own request.'"}
+		for i, word := range words {
+			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
+				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
+			}
+		}
+		return strings.Join(words, " ")
+	}
+	return ""
 }
 
 func (x requestIndex) tasksForRequest(key string) []string {
@@ -509,40 +556,19 @@ func (x requestIndex) tasksForRequest(key string) []string {
 		}
 	}
 	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	return ids
+	return slices.Compact(ids)
 }
-
-// settleCommand scopes thread settle by root, requester, owner and thread.
-// It is advisory only. Cross-root routes are not selected by this command.
-func settleCommand(ob *thread.Obligation, copies []MessageCopy) string {
-	if ob.Owner.Project != ob.Requester.Project || ob.Owner.Session != ob.Requester.Session {
-		return ""
-	}
-	for _, copy := range copies {
-		if copy.Root == "" || copy.Session != ob.Requester.Session || !slices.Contains(copy.Agents, ob.Requester.Handle) {
-			continue
-		}
-		words := []string{"amq", "thread", "settle", "--root", copy.Root, "--me", ob.Requester.Handle, "--older-than", "0", "--thread", ob.Opener.Thread, "--owed-by", ob.Owner.Handle}
-		return strings.Join(shellWords(words), " ")
-	}
-	return ""
-}
-
-// RequestView projects every request the owner has not dismissed or
-// cancelled. Recent requests are grouped by the renderers; here they are
-// ordered no-direct-reply first, then newest first.
 func (s Snapshot) RequestView(now time.Time) RequestView {
 	return s.RequestViewCached(now, nil)
 }
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
-	open, _, obligations := s.projectAsks(DefaultConfig().obligationCutoff(now))
+	open, _, _, obligations := s.projectAsks(DefaultConfig().obligationCutoff(now))
 	return s.requestViewWithMemo(now, open, memo, true, obligations)
 }
 
-func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string]*thread.Obligation) RequestView {
+func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
 	x := s.requestIndexFor(memo)
 	x.threads = map[string]*requestThread{}
 	x.encoded = map[string][]byte{}
@@ -553,7 +579,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
-		r.StaleResolved, r.SettleCommand = resolvedRequest(x, r, obligations[key])
+		r.StaleResolved, r.SettleBy, r.SettleCommand = resolvedRequest(x, r, obligations)
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:
@@ -782,15 +808,4 @@ func requestFacts(r Request) []requestFact {
 		out = append(out, requestFact{"unknown", "no recipient recorded"})
 	}
 	return out
-}
-
-func shellWords(words []string) []string {
-	quoted := append([]string{}, words...)
-	for i := 1; i < len(words); i++ {
-		switch words[i-1] {
-		case "--root", "--me", "--thread", "--owed-by":
-			quoted[i] = "'" + strings.ReplaceAll(words[i], "'", "'\\''") + "'"
-		}
-	}
-	return quoted
 }

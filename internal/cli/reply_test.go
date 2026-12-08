@@ -259,6 +259,18 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 			if !tc.wantLine && stderr != "" {
 				t.Fatalf("stderr = %q, want none", stderr)
 			}
+			entries, err := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("actual delivered reply: %d, %v", len(entries), err)
+			}
+			reply, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "bob"), entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			passive := reply.Header.Notify == format.NotifyPassive
+			if passive == tc.wantLine {
+				t.Fatalf("done reply must be passive, progress may wake: notify=%q args=%v", reply.Header.Notify, tc.args)
+			}
 		})
 	}
 }

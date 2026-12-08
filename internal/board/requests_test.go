@@ -217,14 +217,40 @@ func TestExpiredOwnerQuestionLeavesNeedsYouAndHeadline(t *testing.T) {
 	}
 }
 
-// Field: obligations for a closed bead or merged PR were triaged by hand.
+// 9x8o round 1: handoff --bead carried only context.task_ref; without a
+// manual owner attachment the closed work never reached its projected row.
+func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
+	review := requestMessage("review", "review_request", "work", "alice", []string{"bob", "carol"}, "s1", requestNow.Add(-time.Hour))
+	review.Context = map[string]any{"task_ref": "demo-x1"}
+	s := requestSnapshot(review)
+	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Fact: Item{State: StateDone}}
+	r := s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || len(r.SettleBy) != 2 || r.SettleCommand != "" {
+		t.Fatalf("literal task_ref or multi-owner scope lost: %+v", r)
+	}
+	review.To = []string{"bob"}
+	r = requestSnapshot(review).RequestView(requestNow).Recent[0]
+	if r.StaleResolved || len(r.SettleBy) != 0 || r.SettleCommand != "" {
+		t.Fatalf("request without known done work offered settlement: %+v", r)
+	}
+	s = requestSnapshot(review)
+	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Fact: Item{State: StateDone}}
+	r = s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id 'review'") || !strings.Contains(r.SettleCommand, "--me 'bob'") || strings.Contains(r.SettleCommand, "thread settle") {
+		t.Fatalf("self-claimed bead's precise settle command = %+v", r)
+	}
+}
+
 // The reduced obligation, not "no reply observed", selects the exact command.
+// Field: obligations for a closed bead or merged PR were triaged by hand.
+// The reduced obligation and evidence, not prose, produce a one-request command.
 func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
 	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-time.Hour))
 	s := requestSnapshot(routed)
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Title: "closed bead", Attachments: []string{routed.Key}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateDone}}
 	r := s.RequestView(requestNow).Recent[0]
-	if !r.Open || !r.StaleResolved || r.SettleCommand != "amq thread settle --root '/base/s1' --me 'builder' --older-than 0 --thread 'p2p/builder__reviewer' --owed-by 'reviewer'" {
+	want := "amq reply --id 'review' --root '/base/s1' --me 'reviewer' --kind status --labels done --notify passive --ignore-session-pin --body 'This request needs nothing more; this done marker closes only its own request.'"
+	if !r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.SettleCommand != want {
 		t.Fatalf("resolved request = %+v", r)
 	}
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Authority: "beads:x", Aliases: []string{"github:repo/pull/12"}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateActive}}

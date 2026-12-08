@@ -41,6 +41,9 @@ var (
 )
 
 func runLaunch(args []string) error {
+	if len(args) > 0 && args[0] == "close" {
+		return runLaunchClose(args[1:])
+	}
 	return runLaunchEngine(args, launchCLIOptions{})
 }
 
@@ -70,6 +73,13 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
 		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.")
+	if !options.resumeOnly {
+		baseUsage := usage
+		usage = func() {
+			baseUsage()
+			_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n")
+		}
+	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

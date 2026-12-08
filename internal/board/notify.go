@@ -166,8 +166,18 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			recipients, seatTargeted := plan.Recipients, false
-			if problem.Kind == ProblemReadyNotBegun {
+			switch problem.Kind {
+			case ProblemReadyNotBegun, ProblemSeatSilentOnWork:
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			case ProblemIdleSeatReadyWork:
+				if slices.Contains(plan.Recipients, problem.Handle) {
+					continue
+				}
+				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			case ProblemReadyQueueLow:
+				if !hasNonRecipientIdleHandle(problem.idleHandles, plan.Recipients) {
+					continue
+				}
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -240,6 +250,18 @@ func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
 	return plan.Recipients, false
 }
 
+func hasNonRecipientIdleHandle(handles, recipients []string) bool {
+	if len(handles) == 0 {
+		return true
+	}
+	for _, h := range handles {
+		if !slices.Contains(recipients, h) {
+			return true
+		}
+	}
+	return false
+}
+
 func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {
 	in, ok := plan.Env.Run.(InputRunner)
 	if !ok {
@@ -247,7 +269,16 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	text := problem.Text
 	if seatTargeted {
-		text = fmt.Sprintf("You have ready work that you did not start for %s: %s. Start it now, or tell the lead in one line why not.", age(problem.readyWait), cleanTitle(problem.readyTitle))
+		switch problem.Kind {
+		case ProblemIdleSeatReadyWork:
+			text = fmt.Sprintf("You are idle and ready work is waiting: %s. Claim it with `%s`, or tell the lead in one line why not.", cleanTitle(problem.readyTitle), problem.claimCommand)
+		case ProblemSeatSilentOnWork:
+			if problem.seatNudge != "" {
+				text = problem.seatNudge
+			}
+		default:
+			text = fmt.Sprintf("You have ready work that you did not start for %s: %s. Start it now, or tell the lead in one line why not.", age(problem.readyWait), cleanTitle(problem.readyTitle))
+		}
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
 		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}

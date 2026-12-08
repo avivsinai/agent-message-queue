@@ -38,6 +38,7 @@ options not repeated here.
 - [amq doctor](#amq-doctor)
 - [amq shell-setup](#amq-shell-setup)
 - [amq completion](#amq-completion)
+- [amq launch close](#amq-launch-close)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -249,6 +250,9 @@ Options:
         Named session to launch or resume
   -strict
         Error on unknown handles (default: send and reply warn)
+
+Subcommands:
+  close  Close a vacant managed layout and release its binding.
 ```
 
 ## amq send
@@ -733,8 +737,9 @@ status labelled handed-off that names the reviewer, the commit and the review re
 The request stays open: close it yourself when the reviewed candidate is ready.
 
 --id must be an open request that you owe. --bead records the task in
-context.task_ref without requiring a root requester. Both messages are
-routed and authorized before either is written. A message already in your
+context.task_ref without requiring a root requester. Every leg is routed
+and authorized before any writes; without a root todo there is no notice.
+A message already in your
 outbox is not sent again: rerunning completes a partial hand-off.
 
 Examples:
@@ -1304,6 +1309,29 @@ Examples:
   eval "$(amq completion bash)"
   amq completion zsh > "${fpath[1]}/_amq"
   amq completion fish > ~/.config/fish/completions/amq.fish
+```
+
+## amq launch close
+
+```text
+$ amq launch close --help
+Usage:
+  amq launch close (--session NAME | --root PATH) [--dry-run] [--if-generation NONCE] [--json]
+
+Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
+A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
+
+Options:
+  -dry-run
+        Inspect without locking or closing terminals
+  -if-generation string
+        Require this exact binding generation
+  -json
+        Emit amq/launch-close/v1
+  -root string
+        Existing named session root under the current project
+  -session string
+        Existing session under the current project
 ```
 
 ## amq thread open

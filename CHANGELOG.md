@@ -8,6 +8,21 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.232.0](https://github.com/avivsinai/agent-message-queue/compare/v0.231.0...v0.232.0) (2026-12-08)
+
+
+### Features
+
+* **board:** enable idle builder backlog pull and ready-queue starvation check ([#1981](https://github.com/avivsinai/agent-message-queue/issues/1981)) ([b621a89](https://github.com/avivsinai/agent-message-queue/commit/b621a8989ed9639618e13b243bac276012a823e2))
+* **launch:** add amq launch close for vacant layouts ([#1982](https://github.com/avivsinai/agent-message-queue/issues/1982)) ([73b0b69](https://github.com/avivsinai/agent-message-queue/commit/73b0b69d64573a1032e40331d6ec3a82c87ca212))
+
+
+### Bug Fixes
+
+* **board:** accept longer owner answers ([#1973](https://github.com/avivsinai/agent-message-queue/issues/1973)) ([fa0145f](https://github.com/avivsinai/agent-message-queue/commit/fa0145f5491433ca7761cfe8bbaaa0bfa3fcc1fc))
+* **launch:** verify terminal ownership before closing a layout ([#1976](https://github.com/avivsinai/agent-message-queue/issues/1976)) ([565ea36](https://github.com/avivsinai/agent-message-queue/commit/565ea36371e93a4157a13acd35661b907e543d3a))
+* **swarm:** deliver pending watcher events before self-refresh ([380deba](https://github.com/avivsinai/agent-message-queue/commit/380deba58e8f69c1bc16218db45702849e0c5a72))
+
 ## [0.231.0](https://github.com/avivsinai/agent-message-queue/compare/v0.230.0...v0.231.0) (2026-12-08)
 
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,9 @@ if command == "capabilities":
         cap_version = int(protocol)
     emit({"socket_path": state["socket_path"], "version": cap_version, "protocol": "cmux-socket",
           "methods": ["workspace.list"]})
+    sys.exit(0)
+if command == "tree":
+    emit({"windows": [{"workspaces": state["workspaces"]}]})
     sys.exit(0)
 if command == "list-workspaces":
     window_id = state.get("window_id", os.environ.get("AMQ_CMUX_FAKE_WINDOW", "019c5a10-75d8-7eef-8db7-5ee77f70aaa0"))
@@ -277,18 +281,24 @@ func TestCmuxCloseRefusesDifferentUUIDSameName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if closed.Outcome == OutcomeClosed && closed.Reason != "cmux workspace already absent" {
-		t.Fatalf("Close mutated an unrelated workspace: %#v", closed)
+	if closed.Outcome != OutcomeActionRequired || !strings.Contains(closed.Reason, "still live") {
+		t.Fatalf("Close did not account for the live surface: %#v", closed)
 	}
-	for _, argv := range readCmuxArgvLog(t, logPath) {
-		if len(argv) > 0 && (argv[0] == "close-workspace" || argv[0] == "close-surface" || argv[0] == "close-window") {
-			t.Fatalf("%s invoked for a missing uuid: %v", argv[0], argv)
+	calls := readCmuxArgvLog(t, logPath)
+	for _, op := range []string{"close-workspace", "close-surface", "close-window"} {
+		if indexOfCmuxCommand(calls, op) >= 0 {
+			t.Fatalf("%s invoked for a missing workspace", op)
 		}
 	}
 	present, err := backend.Inspect(InspectRequest{Binding: created.Binding, Root: root})
 	if err != nil || present.Status != InspectPresent {
 		t.Fatalf("live workspace was closed: %#v, %v", present, err)
 	}
+	closed, err = backend.Close(CloseRequest{Binding: created.Binding, Root: root})
+	if err != nil || closed.Outcome != OutcomeClosed || !slices.Equal(closed.Closed, cmuxOwnedSurfaceIDs(created.Binding)) {
+		t.Fatalf("Close of original workspace = %#v, %v", closed, err)
+	}
+
 }
 
 func TestCmuxListWorkspacesErrorIsUnknownNotAbsent(t *testing.T) {
@@ -388,7 +398,11 @@ func newFakeCmuxBackend(t *testing.T) (*CmuxBackend, string) {
 	t.Setenv("AMQ_CMUX_FAKE_FAIL", "")
 	t.Setenv("AMQ_CMUX_FAKE_UNHEALTHY", "")
 	t.Setenv("AMQ_CMUX_FAKE_MISSING", "")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	backend := NewCmuxBackend(script)
+	backend.generation = func(string) (string, error) { return "test-server-generation", nil }
 	backend.commandTimeout = testWaitBudget(t)
 	backend.healthTimeout = time.Second
 	backend.healthPoll = 10 * time.Millisecond
