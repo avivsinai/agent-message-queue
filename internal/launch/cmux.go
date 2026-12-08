@@ -30,14 +30,15 @@ const (
 // CmuxBackend manages one cmux workspace per AMQ project/session generation.
 type CmuxBackend struct {
 	backendTiming
-	binary   string
-	run      func(context.Context, ...string) (string, error)
-	hostname func() (string, error)
-	cli      CmuxLocator
+	binary     string
+	run        func(context.Context, ...string) (string, error)
+	hostname   func() (string, error)
+	generation func(string) (string, error)
+	cli        CmuxLocator
 }
 
 func NewCmuxBackend(binary string) *CmuxBackend {
-	b := &CmuxBackend{binary: strings.TrimSpace(binary), hostname: os.Hostname}
+	b := &CmuxBackend{binary: strings.TrimSpace(binary), hostname: os.Hostname, generation: cmuxSocketGeneration}
 	b.run = b.runCommand
 	return b
 }
@@ -146,6 +147,11 @@ func (b *CmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 	if !detect.Available {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("cmux %s is unavailable", cmuxProfileVersionRange)}
 	}
+	socket := strings.TrimPrefix(detect.InstanceIdentity, cmuxInstancePrefix)
+	generation, err := b.generation(socket)
+	if err != nil {
+		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("verify cmux server generation: %w", err)}
+	}
 	nonce := req.Plan.Agents[0].LaunchNonce
 	name, err := cmuxWorkspaceName(req.ProjectRoot, req.Session, nonce)
 	if err != nil {
@@ -228,6 +234,11 @@ func (b *CmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		}
 	}
 	resources := cmuxBindingResources(workspaceID, windowID, nonce, req.Plan, surfaceIDs)
+	live, err := b.generation(socket)
+	if err := verifyCloseGeneration(generation, live, err); err != nil {
+		return CreateResult{}, err
+	}
+	resources = append(resources, ResourceIdentity{OpaqueID: closeGenerationPrefix + generation})
 	if issues := agentInventoryIssues(resources, req.Plan); len(issues) != 0 {
 		return CreateResult{}, fmt.Errorf("created cmux inventory differs from plan: %s", strings.Join(issues, ","))
 	}
@@ -295,24 +306,67 @@ func (b *CmuxBackend) Inspect(req InspectRequest) (InspectResult, error) {
 }
 
 func (b *CmuxBackend) Close(req CloseRequest) (CloseResult, error) {
+	binding := req.Binding
+	ids := cmuxOwnedSurfaceIDs(binding)
+	refused := CloseResult{Outcome: OutcomeActionRequired, NotAttempted: ids}
+	if err := binding.Validate(); err != nil {
+		refused.Reason = err.Error()
+		return refused, nil
+	}
+	if err := b.validateBindingContext(binding); err != nil {
+		refused.Reason = err.Error()
+		return refused, nil
+	}
+	workspace, _, err := parseCmuxWorkspaceResource(binding)
+	if err != nil || len(ids) != boundAgentCount(binding.Resources.Resources) {
+		refused.Reason = "invalid cmux workspace or surface identity"
+		return refused, nil
+	}
+	socket := strings.TrimPrefix(binding.InstanceIdentity, cmuxInstancePrefix)
+	// A private link holds the original socket vnode through every CLI call.
+	// Rebinding the public path cannot redirect a close to a replacement server.
+	dir, err := os.MkdirTemp("/tmp", "amq-cmux-")
+	if err != nil {
+		refused.Reason = err.Error()
+		return refused, nil
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	pinned := filepath.Join(dir, "s")
+	if err := os.Link(socket, pinned); err != nil {
+		refused.Reason = fmt.Sprintf("pin cmux socket: %v", err)
+		return refused, nil
+	}
+	generation := closeGeneration(binding)
+	verify := func(path string) error {
+		live, err := b.generation(path)
+		return verifyCloseGeneration(generation, live, err)
+	}
+	scoped := *b
+	scoped.run = func(ctx context.Context, args ...string) (string, error) {
+		return b.run(ctx, append([]string{"--socket", pinned}, args...)...)
+	}
 	return ownedTerminalClose{
-		backend: "cmux", container: "workspace", terminal: "surface",
-		inspect: func(ctx context.Context) (InspectResult, error) { return b.inspect(ctx, req.Binding) },
-		owned:   cmuxOwnedSurfaceIDs(req.Binding),
-		containerID: func() (string, error) {
-			workspaceID, _, err := parseCmuxWorkspaceResource(req.Binding)
-			return workspaceID, err
+		backend: "cmux", terminal: "surface", owned: ids,
+		inspect: func(ctx context.Context) (InspectResult, error) {
+			if err := verify(pinned); err != nil {
+				return InspectResult{}, err
+			}
+			return scoped.inspect(ctx, binding)
 		},
-		closeTerminal: func(ctx context.Context, surfaceID string) error {
-			_, err := b.run(ctx, "close-surface", "--surface", surfaceID)
+		closeTerminal: func(ctx context.Context, id string) error {
+			if err := verify(pinned); err != nil {
+				return fmt.Errorf("%w: %v", errCloseRefused, err)
+			}
+			_, err := scoped.run(ctx, "close-surface", "--workspace", workspace, "--surface", id)
 			return err
 		},
-		targetMissing: cmuxTargetMissing,
-		stillLive: func(ctx context.Context, workspaceID string, owned []string) (int, error) {
-			live, err := b.ownedCmuxSurfacesStillLive(ctx, workspaceID, owned)
-			return len(live), err
+		verifyAbsent: func(ctx context.Context, ids []string) error {
+			if err := scoped.verifySurfacesAbsent(ctx, ids); err != nil {
+				return err
+			}
+			return verify(socket)
 		},
-	}.run()
+	}.run(), nil
 }
 
 func (b *CmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
@@ -389,6 +443,7 @@ func (b *CmuxBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: err.Error()}, nil
 	}
 	resources := cmuxBindingResources(workspace.ID, workspace.WindowID, req.Journal.LaunchNonce, req.Journal.Plan, surfaceIDs)
+	resources = withJournalGeneration(resources, req.Journal)
 	issues := agentInventoryIssues(resources, req.Journal.Plan)
 	if len(issues) != 0 {
 		return ReclaimResult{
@@ -974,48 +1029,52 @@ func cmuxOwnedSurfaceIDs(binding BindingRecord) []string {
 	return ids
 }
 
-func (b *CmuxBackend) ownedCmuxSurfacesStillLive(ctx context.Context, workspaceID string, owned []string) ([]string, error) {
-	listed, err := b.listWorkspaces(ctx)
+// list-workspaces defaults to a single window. Only a complete all-window
+// tree can prove a surface has disappeared from the server.
+func (b *CmuxBackend) verifySurfacesAbsent(ctx context.Context, owned []string) error {
+	raw, err := b.runJSON(ctx, "tree", "--all")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if !slices.Contains(listed, workspaceID) {
-		return nil, nil
-	}
-	live, err := b.workspaceSurfaces(ctx, workspaceID)
-	if err != nil {
-		if cmuxEmptyWorkspace(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	liveSet := make(map[string]bool, len(live))
-	for _, id := range live {
-		liveSet[id] = true
-	}
-	remaining := make([]string, 0)
-	for _, id := range owned {
-		if liveSet[id] {
-			remaining = append(remaining, id)
+	var tree struct {
+		Windows []struct {
+			Workspaces []struct {
+				Panes []struct{ Surfaces []struct{ ID string } }
+			}
 		}
 	}
-	return remaining, nil
-}
-
-func cmuxTargetMissing(err error) bool {
-	if err == nil {
-		return false
+	if err := json.Unmarshal([]byte(raw), &tree); err != nil {
+		return err
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "unknown") || strings.Contains(msg, "absent")
-}
-
-func cmuxEmptyWorkspace(err error) bool {
-	if err == nil {
-		return false
+	incomplete := errors.New("incomplete cmux all-window surface inventory")
+	if tree.Windows == nil {
+		return incomplete
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "has no panes") || strings.Contains(msg, "has no terminal surfaces")
+	for _, w := range tree.Windows {
+		if w.Workspaces == nil {
+			return incomplete
+		}
+		for _, ws := range w.Workspaces {
+			if ws.Panes == nil {
+				return incomplete
+			}
+			for _, p := range ws.Panes {
+				if p.Surfaces == nil {
+					return incomplete
+				}
+				for _, surface := range p.Surfaces {
+					id, err := normalizeCmuxUUID(surface.ID)
+					if err != nil {
+						return err
+					}
+					if slices.Contains(owned, id) {
+						return fmt.Errorf("bound cmux surface %s is still live", id)
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func cmuxWindowID(binding BindingRecord) string {

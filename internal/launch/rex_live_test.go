@@ -313,7 +313,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 	}
 
 	// A pane detached from its tab keeps running: the layout is neither present
-	// nor absent, and Close still closes that pane.
+	// nor absent, and Close preserves every pane.
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	detached, err := backend.script(ctx, rexLiveDetachScript, map[string]string{"session": "session:" + session, "block": "block:" + blocks[1]})
 	cancel()
@@ -326,7 +326,7 @@ func TestRexLiveLifecycle(t *testing.T) {
 	}
 
 	closedResult, err := backend.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
-	if err != nil || closedResult.Outcome != OutcomeClosed {
+	if err != nil || closedResult.Outcome != OutcomeActionRequired {
 		t.Fatalf("Close = %#v, %v", closedResult, err)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
@@ -338,11 +338,13 @@ func TestRexLiveLifecycle(t *testing.T) {
 	if _, alive := inv.sessionOf(userPane); !alive {
 		t.Fatalf("Close closed the user's pane %s", userPane)
 	}
-	if inv.live(blocks) != 0 {
-		t.Fatalf("owned panes survived Close: %v", blocks)
+	if inv.live(blocks) != len(blocks) {
+		t.Fatalf("Close changed the mismatched layout: %v", blocks)
 	}
 
-	rexLiveRun(t, rexPath, "block", "close", "-s", "session:"+session, "block:"+userPane)
+	for _, id := range append(slices.Clone(blocks), userPane) {
+		rexLiveRun(t, rexPath, "block", "close", "-s", "session:"+session, "block:"+id)
+	}
 	inspected, err = backend.Inspect(InspectRequest{Binding: created.Binding, Root: req.Root})
 	if err != nil || inspected.Status != InspectAbsent {
 		t.Fatalf("Inspect after close = %#v, %v", inspected, err)

@@ -107,6 +107,7 @@ case "$cmd" in
   printf '$1|'; cat .session-name; printf '|%%1|claude|'; cat .nonce; printf '\n' ;;
  display-message)
   if [ "$#" -eq 4 ] && [ "$1" = "-p" ] && [ "$2" = "-t" ] && [ "$3" = '%1' ] && [ "$4" = "$AMQ_TEST_B1LA_MARKERS" ]; then printf 'claude|'; cat .nonce; printf '\n'; exit 0; fi
+  if [ "$#" -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "#{pid}|#{start_time}" ]; then printf '%s|1700000000\n' "$AMQ_TEST_B1LA_EPOCH"; exit 0; fi
   [ "$#" -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "#{pid}" ] || nocheck_cmd "$cmd" "$@"
   printf '%s\n' "$AMQ_TEST_B1LA_EPOCH"
  ;;
