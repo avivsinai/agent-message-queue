@@ -72,6 +72,8 @@ func TestPresenceWriteRead(t *testing.T) {
 	}
 }
 
+// A hook previously refreshed LastSeen through the generic presence
+// writer, changing the age of the separate manual presence record.
 func TestHookActivityPreservesManualPresence(t *testing.T) {
 	root := t.TempDir()
 	before, err := SetStatus(root, "worker", "finished", "handed off")
@@ -80,17 +82,34 @@ func TestHookActivityPreservesManualPresence(t *testing.T) {
 	}
 	for _, state := range []string{"idle", "running"} {
 		background := state == "running"
-		if _, err := SetHookActivity(root, "worker", state, "session-1", &background); err != nil {
+		if _, err := SetHookActivity(root, "worker", state, "session-1", &background, true); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err := Read(root, "worker")
-	if err != nil || got.Status != "finished" || got.Note != "handed off" || got.NoteAt != before.NoteAt {
+	if err != nil || got.Status != "finished" || got.Note != "handed off" || got.NoteAt != before.NoteAt || got.LastSeen != before.LastSeen {
 		t.Fatalf("after hook activity: p=%+v err=%v", got, err)
 	}
 	activity := got.HookActivity
 	if activity == nil || activity.State != "running" || !activity.BackgroundActive || activity.SessionID != "session-1" || activity.ObservedAt == "" {
 		t.Fatalf("hook activity = %+v", activity)
+	}
+}
+
+// A hook observation without a manual presence file must not invent an
+// active status or a heartbeat that makes the seat look recently present.
+func TestHookActivityDoesNotCreateManualPresence(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	background := false
+	if _, err := SetHookActivity(root, "worker", "idle", "session-1", &background, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(root, "worker")
+	if err != nil || got.Status != "" || got.LastSeen != "" || got.Note != "" || got.NoteAt != "" || got.HookActivity == nil {
+		t.Fatalf("hook created manual presence = %+v, err=%v", got, err)
 	}
 }
 

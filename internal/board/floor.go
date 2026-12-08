@@ -935,7 +935,7 @@ func floorCounts(m Model) (states []string, dormant string) {
 // stationSummary is what a station shows on every face. Every value is
 // cleaned for display.
 type stationSummary struct {
-	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, Older, Limit, Spend string
+	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, HookLine, Older, Limit, Spend string
 	// May is the seat's may-wait note from an unconfirmed prompt marker
 	// that another state rule outranked: the plate shows it in its notes.
 	May string
@@ -953,7 +953,7 @@ func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFo
 		return "", ""
 	}
 	observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
-	if err != nil {
+	if err != nil || activity.State != "running" && activity.State != "idle" || observed.After(now.Add(time.Minute)) {
 		return "", ""
 	}
 	line := "hook " + activity.State
@@ -974,7 +974,7 @@ func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Ti
 	// status reads through the Older notes as "set at an unknown time",
 	// once, on every face.
 	var olderActivity string
-	s.Status, olderActivity = hookActivitySummary(st.HookActivity, now, FreshnessWindow(cfg))
+	s.HookLine, olderActivity = hookActivitySummary(st.HookActivity, now, FreshnessWindow(cfg))
 	// What the plate hides joins the side sheet under Older notes: a note
 	// past the freshness window, and every status (the presence record has
 	// no set time for its text, so a status is never shown as current).

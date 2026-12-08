@@ -29,13 +29,14 @@ func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 		background          bool
 	}{
 		{"background stop", stopWithWork, "running", true},
-		{"idle notification keeps background evidence", `{"hook_event_name":"Notification","notification_type":"idle_prompt"}`, "running", true},
-		{"failure keeps background evidence", `{"hook_event_name":"StopFailure","error":"API unavailable"}`, "running", true},
-		{"subagent stop ignored", `{"hook_event_name":"Stop","agent_id":"task-1","background_tasks":[]}`, "running", true},
-		{"absent tasks preserve work", `{"hook_event_name":"Stop"}`, "running", true},
-		{"null tasks preserve work", `{"hook_event_name":"Stop","background_tasks":null}`, "running", true},
-		{"new prompt clears work", `{"hook_event_name":"UserPromptSubmit","prompt":"Continue"}`, "running", false},
-		{"empty stop", `{"hook_event_name":"Stop","background_tasks":[]}`, "idle", false},
+		{"idle notification keeps background evidence", `{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"session-1"}`, "idle", true},
+		{"failure keeps background evidence", `{"hook_event_name":"StopFailure","error":"API unavailable","session_id":"session-1"}`, "idle", true},
+		{"subagent stop ignored", `{"hook_event_name":"Stop","agent_id":"task-1","background_tasks":[],"session_id":"session-1"}`, "idle", true},
+		// Missing task evidence keeps known background work, not a busy foreground.
+		{"absent tasks preserve only work", `{"hook_event_name":"Stop","session_id":"session-1"}`, "idle", true},
+		{"null tasks preserve only work", `{"hook_event_name":"Stop","background_tasks":null,"session_id":"session-1"}`, "idle", true},
+		{"new prompt clears work", `{"hook_event_name":"UserPromptSubmit","prompt":"Continue","session_id":"session-1"}`, "running", false},
+		{"empty stop", `{"hook_event_name":"Stop","background_tasks":[],"session_id":"session-1"}`, "idle", false},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			if err := writeClaudeSeatStatus(strings.NewReader(step.payload)); err != nil {
@@ -50,6 +51,39 @@ func TestClaudeHookActivityTracksOptionalBackgroundWork(t *testing.T) {
 				t.Fatalf("hook changed manual presence: %+v", got)
 			}
 		})
+	}
+}
+
+// Ending and notification events from a previous Claude session must not
+// replace the activity of the session that has since taken over the seat.
+func TestClaudeHookActivityIgnoresPreviousSessionEndings(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := filepath.Join(t.TempDir(), "queue")
+	if err := runInit([]string{"--root", root, "--agents", "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "alpha")
+	t.Setenv(envRoot, root)
+	for _, event := range []string{
+		`{"hook_event_name":"Stop","session_id":"session-a"}`,
+		`{"hook_event_name":"StopFailure","session_id":"session-a"}`,
+		`{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"session-a"}`,
+	} {
+		for _, setup := range []string{
+			`{"hook_event_name":"UserPromptSubmit","session_id":"session-a"}`,
+			`{"hook_event_name":"Stop","session_id":"session-a","background_tasks":[{}]}`,
+			`{"hook_event_name":"SessionStart","session_id":"session-b"}`,
+			event,
+		} {
+			if err := writeClaudeSeatStatus(strings.NewReader(setup)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := presence.Read(root, "alpha")
+		activity := got.HookActivity
+		if err != nil || activity == nil || activity.State != "idle" || activity.SessionID != "session-b" || activity.BackgroundActive {
+			t.Fatalf("previous session event %s replaced current activity: %+v (err=%v)", event, activity, err)
+		}
 	}
 }
 

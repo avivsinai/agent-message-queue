@@ -193,14 +193,34 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 }
 
 // SetHookActivity replaces observed state under the same lock as manual
-// status, notes and wake state. Nil background preserves its prior value.
-func SetHookActivity(root, handle, state, sessionID string, background *bool) (Presence, error) {
+// status, notes and wake state. It does not refresh LastSeen or create a
+// default status. Nil background preserves its prior value. Prompt and start
+// events replace the session; ending and notification events must match it.
+func SetHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool) (Presence, error) {
 	switch state {
 	case "", "running", "idle":
 	default:
 		return Presence{}, errors.New("hook activity state must be empty, running or idle")
 	}
-	return Update(root, handle, func(p *Presence) {
+	dir := filepath.Join(root, "agents", handle)
+	var p Presence
+	err := lock.WithExclusiveFileLock(filepath.Join(dir, LockName), func() error {
+		data, readErr := os.ReadFile(filepath.Join(dir, "presence.json"))
+		switch {
+		case readErr == nil:
+			if err := Decode(data, &p); os.IsNotExist(err) {
+				p = Presence{Schema: 1, Handle: handle}
+			} else if err != nil {
+				return err
+			}
+		case os.IsNotExist(readErr):
+			p = Presence{Schema: 1, Handle: handle}
+		default:
+			return readErr
+		}
+		if p.HookActivity != nil && p.HookActivity.SessionID != "" && !replaceSession && p.HookActivity.SessionID != sessionID {
+			return nil
+		}
 		activity := HookActivity{State: "idle"}
 		if p.HookActivity != nil {
 			activity = *p.HookActivity
@@ -208,14 +228,16 @@ func SetHookActivity(root, handle, state, sessionID string, background *bool) (P
 		if background != nil {
 			activity.BackgroundActive = *background
 		}
-		if state == "" || state == "idle" && background == nil && activity.BackgroundActive {
+		if state == "" {
 			state = activity.State
 		}
 		activity.State = state
 		activity.SessionID = sessionID
 		activity.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		p.HookActivity = &activity
+		return Write(root, p)
 	})
+	return p, err
 }
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.

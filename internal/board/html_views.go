@@ -209,17 +209,17 @@ type pageStation struct {
 	SetupNoteID string
 	// StaleAsOf qualifies last-known plate facts with the publication age.
 	// It is never a claim that the seat is currently in this state.
-	StaleAsOf                                       string
-	Handle, Session, Harness                        string
-	Now, NowStage, NowMore, Shared                  string
-	Says, Status, OlderNotes, Inbox, Activity, Wake string
-	Foot, ActivitySource                            string
-	May                                             string
-	WakePresence                                    bool
-	Limit, LimitNote, Spend                         string
-	Work                                            []string
-	SharedN                                         int
-	Action                                          *Action
+	StaleAsOf                                                 string
+	Handle, Session, Harness                                  string
+	Now, NowStage, NowMore, Shared                            string
+	Says, Status, HookLine, OlderNotes, Inbox, Activity, Wake string
+	Foot, ActivitySource                                      string
+	May                                                       string
+	WakePresence                                              bool
+	Limit, LimitNote, Spend                                   string
+	Work                                                      []string
+	SharedN                                                   int
+	Action                                                    *Action
 }
 
 func sourceDisplayName(name string) string {
@@ -363,7 +363,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
-			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
+			Says: sum.Says, Status: sum.Status, HookLine: sum.HookLine, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: st.Wake.line(st.Wake.Reason), May: sum.May,
 			LimitNote: sum.Limit, Spend: sum.Spend,
 		}

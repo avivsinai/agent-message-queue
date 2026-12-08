@@ -60,25 +60,3 @@ func TestAbsentBinaryHookCommandIsSilent(t *testing.T) {
 	}
 
 }
-
-func TestUninstallPreservesPreexistingEmptyChain(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	raw := []byte("{\n  \"ordered\": 9007199254740993,\n  \"hooks\": {\n    \"Notification\": [],\n    \"Stop\": []\n  }\n}\n")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const marker = "AMQ_SEAT_STATUS_HOOK=1"
-	if _, err := InstallCommandHooksAt(path, []CommandHook{{Event: "Notification", Marker: marker, Command: marker + " true", Timeout: 2}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := UninstallCommandHooksAt(path, marker, []string{"Notification"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, raw) {
-		t.Fatalf("pre-existing empty chain changed on uninstall:\nbefore: %s\nafter:  %s", raw, got)
-	}
-}

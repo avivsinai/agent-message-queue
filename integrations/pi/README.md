@@ -46,16 +46,16 @@ it is active it creates
 
 ## Report seat status
 
-Seat status is opt-in so the bridge never overwrites a manually managed
-presence status by default. Enable it in the environment that starts pi:
+Opt in to `presence.hook_activity` in the environment that starts pi:
 
 ```bash
 AMQ_SEAT_STATUS=1 amq coop exec --me pi-main pi
 ```
 
 The extension reports hook activity `running` at `agent_start` and `idle` at
-`agent_settled` and session start. Activity is separate from the manual presence
-status and note, with its own observation time. Only the serving bridge
+`agent_settled` and session start. The nested record has its own state,
+observation time and session id. It never changes the manual status, note or
+`last_seen` heartbeat. Only the serving bridge
 generation reports it; a waiting pi writes nothing. On the board, fresh activity
 has its own freshness-bounded line and never makes a seat Working. Waiting on a
 prompt remains the dialog guard's job.

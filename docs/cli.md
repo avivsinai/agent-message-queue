@@ -2058,8 +2058,8 @@ after 7 days without a turn; the next turn starts it again.
 The hooks run only in sessions that take part: sessions with AM_ME set, which
 amq coop exec and amq launch set, and sessions bound with amq coop join.
 Other Claude Code sessions start no amq.
-With --seat-status, separate Claude hooks report running and idle
-through AMQ presence. Automatic idle preserves an explicit finished status.
+With --seat-status, separate Claude hooks record running and idle in presence
+hook_activity. They do not change the manual status, note or last_seen heartbeat.
 Without --seat-status the installed entries are unchanged.
 
 With --harness codex, the wait hook runs on SessionStart and Stop as an async
@@ -2097,7 +2097,8 @@ Usage:
 Remove the co-op hooks (AMQ_COOP_HOOK, AMQ_COOP_STOP_HOOK and AMQ_SEAT_STATUS_HOOK entries) from
 $CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json), or with
 --harness codex from $CODEX_HOME/hooks.json.
-Other settings and hooks are not changed. With --seat-status only the status chain is removed;
+Other settings and hooks are not changed. With --seat-status only the activity chain
+is removed. Existing hook chains and empty arrays are preserved.
 
 Options:
   -harness string

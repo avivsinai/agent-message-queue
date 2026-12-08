@@ -81,7 +81,7 @@ func runPresenceSet(args []string) error {
 	}
 	var p presence.Presence
 	if *fromHook {
-		p, err = presence.SetHookActivity(root, common.Me, status, "", new(bool))
+		p, err = presence.SetHookActivity(root, common.Me, status, "", new(bool), true)
 	} else {
 		p, err = presence.SetStatus(root, common.Me, status, note)
 	}
@@ -158,19 +158,6 @@ func runPresenceList(args []string) error {
 		return nil
 	}
 	for _, item := range items {
-		if item.HookActivity != nil {
-			activity := item.HookActivity
-			line := "  hook " + activity.State
-			if observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt); err == nil {
-				line += fmt.Sprintf(" (observed %s ago)", time.Since(observed).Round(time.Minute))
-			}
-			if activity.BackgroundActive {
-				line += "; background active"
-			}
-			if err := writeStdout("%s\n", line); err != nil {
-				return err
-			}
-		}
 		if !item.PresenceApplicable {
 			if err := writeStdout("%s  human\n", item.Handle); err != nil {
 				return err
@@ -201,6 +188,19 @@ func runPresenceList(args []string) error {
 				text = fmt.Sprintf("%s (%s ago)", note, since.Round(time.Minute))
 			}
 			if err := writeStdout("  %s\n", text); err != nil {
+				return err
+			}
+		}
+		if item.HookActivity != nil {
+			activity := item.HookActivity
+			line := "  hook " + activity.State
+			if observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt); err == nil {
+				line += fmt.Sprintf(" (observed %s ago)", time.Since(observed).Round(time.Minute))
+			}
+			if activity.BackgroundActive {
+				line += "; background active"
+			}
+			if err := writeStdout("%s\n", line); err != nil {
 				return err
 			}
 		}

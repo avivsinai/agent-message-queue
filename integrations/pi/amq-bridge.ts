@@ -127,8 +127,8 @@ export type AmqBridgeOptions = {
 	// upgrade is the host's own remedy for an owner whose bridge is too
 	// old, published in liveness. Default: none.
 	upgrade?: string;
-	// seatStatus reports running and idle through AMQ presence. Default:
-	// false, so hooks never overwrite a manually managed status.
+	// seatStatus writes running and idle to presence hook_activity. It never
+	// changes the manual status, note or last_seen heartbeat. Default: false.
 	seatStatus?: boolean;
 };
 

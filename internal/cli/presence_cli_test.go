@@ -62,6 +62,8 @@ func TestRunPresenceSetUserListsAsHuman(t *testing.T) {
 	}
 }
 
+// The hook line belongs to the preceding handle. Printing it first
+// attributed one agent's activity to the previous agent in the list.
 func TestRunPresenceSetFromHookSeparatesActivity(t *testing.T) {
 	root := t.TempDir()
 	if _, err := presence.SetStatus(root, "worker", "finished", "done"); err != nil {
@@ -87,8 +89,8 @@ func TestRunPresenceSetFromHookSeparatesActivity(t *testing.T) {
 		t.Fatalf("presence list = %+v, err=%v", items, err)
 	}
 	text, err := captureEnvStdout(t, func() error { return runPresenceList([]string{"--root", root}) })
-	if err != nil || !strings.Contains(text, "finished") || !strings.Contains(text, "hook idle") {
-		t.Fatalf("presence text = %q, err=%v", text, err)
+	if err != nil || !strings.Contains(text, "finished") || !strings.Contains(text, "hook idle") || strings.Index(text, "hook idle") < strings.Index(text, "worker") {
+		t.Fatalf("hook line is not after its handle: %q, err=%v", text, err)
 	}
 }
 
