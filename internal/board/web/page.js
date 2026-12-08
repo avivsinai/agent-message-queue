@@ -99,6 +99,8 @@
     if (target) {
       keyboardNav = false;
       if (target.matches(".card-sheet")) { target.open = true; }
+      var disclosure = target.closest("details");
+      if (disclosure) { disclosure.open = true; }
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});

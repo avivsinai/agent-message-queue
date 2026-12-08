@@ -59,6 +59,7 @@ is true for this pass; the source's name is the incident identity.
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
+| `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
@@ -156,6 +157,18 @@ window passes.
 
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
+
+## Decisions
+
+Decisions lists every retained `kind: decision` message, including two-way
+and one-way records that are not eligible for the Inbox window. Current
+one-way choices wait in the Inbox as questions. An `Overrule: choose` todo
+from the owner marks its direct-parent record `overruled`; another owner
+reply marks it `answered_by_owner`; an owner-authored record is
+`decided_by_owner`, and other records are `decided_without_owner`.
+The view is read-only and links to the existing Inbox answer and overrule
+cards. Web and text bound chosen text to 280 characters; JSON retains the
+full chosen text and bounded 50 newest records alongside the integer total.
 
 ## Floor
 
@@ -567,8 +580,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
-History and Sources under More. Every figure comes from
+Inbox; primary views are Inbox, Decisions, Flow, Floor, Cost, with
+Requests, History and Sources under More. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every

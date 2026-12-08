@@ -47,11 +47,17 @@ func (s Snapshot) FillCard(card *Card, bodies bool) error {
 // FillModel prepares the complete HTML or JSON publication before rendering.
 // Only JSON includes the full request and attachment bodies.
 func (s Snapshot) FillModel(m *Model, bodies bool) error {
+	// Each registered view prepares its publication once. The Inbox keeps
+	// its existing evidence verification; Decisions needs this same read.
+	for _, view := range boardViews {
+		if view.prepare != nil {
+			if err := view.prepare(s, m, false); err != nil {
+				return err
+			}
+		}
+	}
 	if s.evidence == nil {
 		return nil
-	}
-	if err := s.FillInbox(&m.Inbox, false); err != nil {
-		return err
 	}
 	if bodies {
 		for _, rows := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
