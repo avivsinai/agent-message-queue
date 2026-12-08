@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,12 @@ const (
 	// Shipped and no answered question names it, so the owner never gave
 	// the go. The notifier tells the lead once per task.
 	ProblemDoorWithoutGo ProblemKind = "door_without_go"
+	// ProblemIdleSeatReadyWork: a live seat has no in-progress or ready card
+	// and no open todo while an unassigned ready bead waits to be claimed.
+	ProblemIdleSeatReadyWork ProblemKind = "idle_seat_ready_work"
+	// ProblemReadyQueueLow: zero unassigned ready beads remain while at least
+	// one live seat sits idle with no active card or open todo.
+	ProblemReadyQueueLow ProblemKind = "ready_queue_low"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -55,11 +62,11 @@ func (p Problem) Incident() string {
 		// the same seat notices again. A marker with no opened_at shares
 		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo:
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
-	case ProblemBoardStale:
+	case ProblemBoardStale, ProblemReadyQueueLow:
 	default:
 		return ""
 	}
@@ -88,6 +95,8 @@ type Problem struct {
 	summary          string
 	readyTitle       string
 	readyWait        time.Duration
+	claimCommand     string
+	idleHandles      []string
 	ambiguousSession bool
 }
 
@@ -176,6 +185,12 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		problems = append(problems, problem)
 		return &problems[len(problems)-1]
 	}
+	readyBeads := unassignedReadyBeads(m)
+	var idleSeats []Station
+	var idleLabels []string
+	var idleHandles []string
+	seenIdleLabel := map[string]bool{}
+	seenIdleHandle := map[string]bool{}
 	for _, st := range m.Stations {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
@@ -216,9 +231,15 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
 			hasStarted := false
+			hasReady := false
 			for _, id := range st.Now {
-				if row, ok := cards[id]; ok && row.card.Stage == StageInProgress {
-					hasStarted = true
+				if row, ok := cards[id]; ok {
+					switch row.card.Stage {
+					case StageInProgress:
+						hasStarted = true
+					case StageReady:
+						hasReady = true
+					}
 				}
 			}
 			for _, id := range st.Now {
@@ -242,6 +263,46 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					}
 				}
 			}
+			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenTodo(m, st) {
+				idleSeats = append(idleSeats, st)
+				if !seenIdleLabel[seat] {
+					seenIdleLabel[seat] = true
+					idleLabels = append(idleLabels, seat)
+				}
+				if !seenIdleHandle[st.Handle] {
+					seenIdleHandle[st.Handle] = true
+					idleHandles = append(idleHandles, st.Handle)
+				}
+			}
+		}
+	}
+	if len(idleSeats) > 0 {
+		if len(readyBeads) > 0 {
+			top := readyBeads[0]
+			for _, st := range idleSeats {
+				seat := st.Handle
+				if st.HandleSessions == 0 && st.Session != "" {
+					seat = st.Session + "/" + seat
+				}
+				claimCmd := claimCommandForSeat(top, st.Handle)
+				added := add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
+				if added != nil {
+					added.readyTitle = top.Title
+					added.claimCommand = claimCmd
+				}
+			}
+		} else if beadsSourceHealthy(m.Sources) {
+			slices.Sort(idleLabels)
+			slices.Sort(idleHandles)
+			verb := "is"
+			if len(idleLabels) > 1 {
+				verb = "are"
+			}
+			problems = append(problems, Problem{
+				Kind:        ProblemReadyQueueLow,
+				Text:        fmt.Sprintf("no unassigned ready beads remain while %s %s idle with no active card or open todo", strings.Join(idleLabels, ", "), verb),
+				idleHandles: idleHandles,
+			})
 		}
 	}
 	for _, ask := range m.Asks {
@@ -353,11 +414,132 @@ func problemSeverity(k ProblemKind) int {
 		return 9
 	case ProblemReadyNotBegun:
 		return 10
-	case ProblemReplyOverdue:
+	case ProblemIdleSeatReadyWork:
 		return 11
-	case ProblemNewsOverdue:
+	case ProblemReadyQueueLow:
 		return 12
-	default:
+	case ProblemReplyOverdue:
 		return 13
+	case ProblemNewsOverdue:
+		return 14
+	default:
+		return 15
 	}
+}
+
+func beadsSourceHealthy(sources []SourceView) bool {
+	for _, src := range sources {
+		if src.Name == "beads" {
+			return !src.ReadFailed && src.Status == StatusOK
+		}
+	}
+	return false
+}
+
+func hasOpenTodo(m Model, st Station) bool {
+	for p := range m.openTodos {
+		if p.Project == "" && p.Handle == st.Handle && (st.HandleSessions > 0 || p.Session == st.Session) {
+			return true
+		}
+	}
+	for _, ask := range m.Asks {
+		if !ask.Human && ask.Kind == "todo" && ask.Owner.Project == "" && ask.Owner.Handle == st.Handle && (st.HandleSessions > 0 || ask.Owner.Session == st.Session) {
+			return true
+		}
+	}
+	return false
+}
+
+func claimBeadCommand(card Card) string {
+	for _, a := range card.Actions {
+		if a.Label == "claim bead" && a.IsContext() {
+			return a.Command
+		}
+	}
+	return ""
+}
+
+// claimCommandForSeat binds the card's claim action to the target seat's
+// validated AMQ handle so claiming never falls back to a shared git/OS user.
+func claimCommandForSeat(card Card, handle string) string {
+	for _, a := range card.Actions {
+		if a.Label != "claim bead" || !a.IsContext() {
+			continue
+		}
+		if validHandle(handle) && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
+			argv := make([]string, 0, 3+len(a.Argv)-4)
+			argv = append(argv, "bd", "--actor", handle)
+			argv = append(argv, a.Argv[4:]...)
+			return Quote(argv)
+		}
+		return a.Command
+	}
+	return ""
+}
+
+func unassignedReadyBeads(m Model) []Card {
+	parents := map[taskRef]bool{}
+	for _, column := range m.Columns {
+		for _, card := range column.Cards {
+			for _, item := range card.Items {
+				if item.Source != "beads" || item.State == StateDone || item.State == StatePlanned {
+					continue
+				}
+				for _, relation := range item.Relations {
+					if !relation.Inferred && relation.Basis == "parent-child" && relation.To.Kind == RefBead {
+						parents[taskRef{item.Namespace, relation.To}] = true
+					}
+				}
+			}
+		}
+	}
+	var out []Card
+	for _, column := range m.Columns {
+		if column.ID != ColumnUnclaimed {
+			continue
+		}
+		for _, card := range column.Cards {
+			if len(card.Owners) > 0 || isEpic(card) || isKnownParent(card, parents) || claimBeadCommand(card) == "" {
+				continue
+			}
+			isOpenBead := false
+			for _, item := range card.Items {
+				if item.Ref.Kind == RefBead && item.State == StateOpenUnowned {
+					isOpenBead = true
+					break
+				}
+			}
+			if isOpenBead {
+				out = append(out, card)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Card) int {
+		ap, ak := recordedPriority(a)
+		bp, bk := recordedPriority(b)
+		if ak != bk {
+			if ak {
+				return -1
+			}
+			return 1
+		}
+		if ap != bp {
+			return cmp.Compare(ap, bp)
+		}
+		as, bs := a.Reason.Since, b.Reason.Since
+		if as.IsZero() != bs.IsZero() {
+			if !as.IsZero() {
+				return -1
+			}
+			return 1
+		}
+		if !as.Equal(bs) {
+			if as.Before(bs) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
 }

@@ -474,7 +474,7 @@ func (s Snapshot) RequestView(now time.Time) RequestView {
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
-	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
+	open, _, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
 	return s.requestViewWithMemo(now, open, memo, true)
 }
 

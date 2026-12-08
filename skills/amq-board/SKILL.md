@@ -64,7 +64,8 @@ ready, ask the seat once, then replace it. It is not proof that a
 process stopped.
 
 The floor kinds are `seat_stalled`, `seat_at_limit`, `account_near_cap`,
-`ready_not_started`, `in_progress_not_worked`, `seat_waits_on_dialog`,
+`ready_not_started`, `idle_seat_ready_work`, `ready_queue_low`,
+`in_progress_not_worked`, `seat_waits_on_dialog`,
 `reply_overdue`, `news_overdue`, `decision_without_options`,
 `door_without_go` and `source_failed`. `source_failed` means the
 applicable source's `read_failed` fact is true for this pass; a

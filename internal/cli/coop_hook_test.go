@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -623,5 +624,60 @@ func TestCoopSessionStartReportsAnUnreadableInbox(t *testing.T) {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("preamble = %q, want %q", ctx, want)
 		}
+	}
+}
+
+func TestCoopHookSessionStartListsClaimedBead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture uses POSIX sh")
+	}
+	clearSendMailboxTestEnv(t)
+	dir := t.TempDir()
+	base := filepath.Join(dir, ".agent-mail")
+	root := filepath.Join(base, "collab")
+	if err := runInit([]string{"--root", root, "--agents", "claude,codex"}); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeBD := filepath.Join(binDir, "bd")
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"plain array", `[{"id":"demo-ab12","status":"in_progress","assignee":"claude"}]`},
+		// Regression (qg6r review): BD_JSON_ENVELOPE=1 wraps list output under "data".
+		{"json envelope", `{"data":[{"id":"demo-ab12","status":"in_progress","assignee":"claude"}],"schema_version":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "#!/bin/sh\nprintf '%s\\n' '" + tc.body + "'\n"
+			if err := os.WriteFile(fakeBD, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv(envMe, "claude")
+			t.Setenv(envRoot, root)
+			t.Setenv(envBaseRoot, base)
+			t.Setenv(envSession, "collab")
+
+			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want none", stderr)
+			}
+			var got struct {
+				HookSpecificOutput struct {
+					AdditionalContext string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("output %q: %v", stdout, err)
+			}
+			want := "Active claimed bead: demo-ab12 (bd show demo-ab12; renew lease with bd --actor claude heartbeat demo-ab12)."
+			if !strings.Contains(got.HookSpecificOutput.AdditionalContext, want) {
+				t.Fatalf("preamble = %q, want %q", got.HookSpecificOutput.AdditionalContext, want)
+			}
+		})
 	}
 }

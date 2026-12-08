@@ -80,6 +80,10 @@ type Model struct {
 	freshness           Freshness
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
+	// openTodos records every non-human seat that currently owes an open todo
+	// obligation (timed or untimed) so idle-seat checks never treat a tasked
+	// seat as free.
+	openTodos map[Participant]bool
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -564,8 +568,8 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 			continue
 		}
 		add(ShowBead(it.Ref.ID, known))
-		if col == ColumnUnclaimed && it.State == StateOpenUnowned {
-			add(ClaimBead(it.Ref.ID, known))
+		if col == ColumnUnclaimed && it.State == StateOpenUnowned && (it.Owner.Kind == OwnerNone || it.Owner.Kind == "") {
+			add(ClaimBeadDB(it.Ref.ID, it.Namespace, known))
 		}
 	}
 	return out
