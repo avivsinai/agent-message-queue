@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.231.0](https://github.com/avivsinai/agent-message-queue/compare/v0.230.0...v0.231.0) (2026-12-08)
+
+
+### Features
+
+* **launch:** admit pi model selection ([#1966](https://github.com/avivsinai/agent-message-queue/issues/1966)) ([b6b148c](https://github.com/avivsinai/agent-message-queue/commit/b6b148ca3070ca6cbe46e706117b9895d3711aa4))
+* **remote:** report owner-edited arguments on a link call ([#1961](https://github.com/avivsinai/agent-message-queue/issues/1961)) ([b8dbd6f](https://github.com/avivsinai/agent-message-queue/commit/b8dbd6f5d6a14f0ad77e219c2ff62fa94d5d23bb))
+* **remote:** timeline-event feed over amq.remote.link/1 ([#1964](https://github.com/avivsinai/agent-message-queue/issues/1964)) ([e291164](https://github.com/avivsinai/agent-message-queue/commit/e2911642ab37c7080a793a7acfd785276194270f))
+* **usage:** expand model price coverage ([#1965](https://github.com/avivsinai/agent-message-queue/issues/1965)) ([6a61147](https://github.com/avivsinai/agent-message-queue/commit/6a61147f951f80e63dd286b31f8227a206259e6d))
+
+
+### Bug Fixes
+
+* **test:** clear the session routing variables in acp/host and remote/mailbox tests ([#1957](https://github.com/avivsinai/agent-message-queue/issues/1957)) ([a26dcab](https://github.com/avivsinai/agent-message-queue/commit/a26dcab6e9946a2f4aef96da44f37271ce0c8e2b))
+* **usage:** refuse unreadable cache writes ([#1970](https://github.com/avivsinai/agent-message-queue/issues/1970)) ([26725e6](https://github.com/avivsinai/agent-message-queue/commit/26725e6835fe1b540354308beff6cd5b9d0c5365))
+
 ## [0.230.0](https://github.com/avivsinai/agent-message-queue/compare/v0.229.0...v0.230.0) (2026-12-07)
 
 
