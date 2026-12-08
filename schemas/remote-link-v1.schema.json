@@ -338,6 +338,8 @@
         "call_id": { "$ref": "#/$defs/opaque" },
         "status": { "enum": ["ok", "pending", "pending_approval", "error"], "description": "A call that ended without a result is error, with error.code rejected, expired, unknown or refused." },
         "result": {},
+        "arguments": { "type": "object", "description": "The arguments that ran. Present once an owner-edited call has run (ok, or error with tool_error)." },
+        "changed_by": { "type": "string", "minLength": 1, "description": "Who changed the arguments. Present on replies after the owner edited the call before approving it." },
         "review_url": { "type": "string", "pattern": "^https://" },
         "error": { "$ref": "#/$defs/error" }
       }

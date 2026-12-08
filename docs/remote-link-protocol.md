@@ -70,6 +70,8 @@ now: `binding`, `target_id`, `epoch`, `native_session_id`, `labels`
 (`device`, `session`, `harness`, `project`), `harness`, `display_name`,
 `attachment`, `consent` (`passkey` or `local`), `tools` (the tool profile)
 and `capabilities`. `approve_tool` and `answer_question` are false for ordinary link commands.
+The server reads whether it can cancel a task from the binding's
+`capabilities.cancel_request`; a request snapshot carries no capabilities.
 A server queries signed-answer capability separately with `answer_info`. `hello` carries the bindings and
 `pending_local` (digests of documents waiting for a local confirmation);
 `amq.remote.link.bindings/1` pushes them again when they change, and
@@ -528,7 +530,11 @@ the server echoes that id in every `call_reply` and answers `call_get` for it,
 resolved by the calling subject, the link's device and the key, for 24 hours
 after the call is final; after that a `call_get` answers `error.code` `unknown`.
 A write that waits for the owner answers `pending_approval` with its
-`review_url`.
+`review_url`. When the owner edited a call's arguments before approving
+it, replies after the approval carry `changed_by` (who changed them), on
+`ok`, `pending` and `error` alike; `arguments` (the arguments that ran)
+come once the call has run — `ok`, and `error` with `tool_error`. A call
+the owner left alone carries neither.
 
 ## Endpoint state
 

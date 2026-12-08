@@ -379,6 +379,9 @@ func TestGenerateFixtures(t *testing.T) {
 			env(map[string]any{"revoked": map[string]any{"binding": bindingName, "grant_digest": grantDigest, "ended": true}}, "re", "m_gr2", "gen", gen)},
 		{"revoked_reply_v2_not_ended", "endpoint_to_server", "revoked_reply_v2", "The named grant had already ended, or another grant is current; nothing changed. It settles the server's row of the named grant and says nothing of another grant.",
 			env(map[string]any{"revoked": map[string]any{"binding": bindingName, "grant_digest": grantDigest, "ended": false}}, "re", "m_gr2", "gen", gen)},
+		{"call_owner_edited", "server_to_endpoint", "call_reply", "A write the owner edited before approving: the final reply names the arguments that ran and who changed them.",
+			env(map[string]any{"call_id": "c_k_82", "status": "ok", "result": map[string]any{"pushed": "origin/fix/ingest"},
+				"arguments": map[string]any{"branch": "main", "remote": "origin"}, "changed_by": "example.user"}, "re", "m_c5", "gen", gen)},
 	}...)
 	// Write the frames beside the old ones, then swap, so an aborted rewrite
 	// never leaves an empty folder.
