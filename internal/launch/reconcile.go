@@ -137,6 +137,7 @@ type ReconcileResult struct {
 	Placement      PlacementPreview       `json:"placement"`
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
+	Close          *CloseResult           `json:"close,omitempty"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -1604,13 +1605,14 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		if disposition == RebindClose {
 			*outcomeReported = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
+			result.Close = &closed
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
 				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()
 				return selected, backend, detect, false, nil
 			}
-			if closed.Outcome == OutcomeUnsupported || closed.Outcome == OutcomeActionRequired {
-				result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "bound_resource_not_closed", closed.Reason
+			if closed.Outcome != OutcomeClosed {
+				result.Outcome, result.AggregateCode, result.Reason, result.Detail = OutcomeActionRequired, 6, "bound_resource_not_closed", closed.Reason
 				return selected, backend, detect, false, nil
 			}
 		}

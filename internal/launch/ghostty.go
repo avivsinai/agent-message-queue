@@ -109,6 +109,13 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if !detect.Available {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("ghostty %s is unavailable", ghosttyProfileVersionRange)}
 	}
+	generation, err := b.run(context.Background(), "app-generation")
+	if err != nil {
+		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("verify Ghostty process generation: %w", err)}
+	}
+	if generation == "" {
+		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("missing Ghostty process generation")}
+	}
 	nonce := req.Plan.Agents[0].LaunchNonce
 	inspectCtx, inspectCancel := b.inspectCallContext()
 	if existing, err := b.generationWindow(inspectCtx, nonce); err != nil {
@@ -183,6 +190,11 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		}
 	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
+	live, err := b.run(context.Background(), "app-generation")
+	if err := verifyCloseGeneration(generation, live, err); err != nil {
+		return CreateResult{}, err
+	}
+	resources = append(resources, ResourceIdentity{OpaqueID: closeGenerationPrefix + generation})
 	if issues := agentInventoryIssues(resources, req.Plan); len(issues) != 0 {
 		return CreateResult{}, fmt.Errorf("created ghostty inventory differs from plan: %s", strings.Join(issues, ","))
 	}
@@ -271,24 +283,47 @@ func (b *GhosttyBackend) Inspect(req InspectRequest) (InspectResult, error) {
 }
 
 func (b *GhosttyBackend) Close(req CloseRequest) (CloseResult, error) {
-	return ownedTerminalClose{
-		backend: "ghostty", container: "window", terminal: "terminal",
-		inspect: func(ctx context.Context) (InspectResult, error) { return b.inspect(ctx, req.Binding) },
-		owned:   ghosttyBoundTerminals(req.Binding),
-		containerID: func() (string, error) {
-			windowID, _, err := parseGhosttyWindowResource(req.Binding)
-			return windowID, err
+	binding := req.Binding
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
+	}
+	generation := closeGeneration(binding)
+	verify := func(ctx context.Context) error {
+		live, err := b.run(ctx, "app-generation")
+		return verifyCloseGeneration(generation, live, err)
+	}
+	ids := ghosttyBoundTerminals(binding)
+	result := ownedTerminalClose{
+		backend: "ghostty", terminal: "terminal", owned: ids,
+		inspect: func(ctx context.Context) (InspectResult, error) {
+			if err := verify(ctx); err != nil {
+				return InspectResult{}, err
+			}
+			if len(ids) != boundAgentCount(binding.Resources.Resources) {
+				return InspectResult{}, fmt.Errorf("invalid bound Ghostty terminal")
+			}
+			return b.inspect(ctx, binding)
 		},
-		closeTerminal: func(ctx context.Context, terminalID string) error {
-			_, err := b.run(ctx, "close-terminal", terminalID)
+		closeTerminal: func(ctx context.Context, id string) error {
+			_, err := b.run(ctx, "close-terminal", id, windowID, generation)
 			return err
 		},
-		targetMissing: ghosttyTargetMissing,
-		stillLive: func(ctx context.Context, _ string, owned []string) (int, error) {
-			return b.countLiveTerminals(ctx, owned)
+		verifyAbsent: func(ctx context.Context, ids []string) error {
+			count, err := b.countLiveTerminals(ctx, ids)
+			if err != nil {
+				return err
+			}
+			if count != 0 {
+				return fmt.Errorf("%d bound Ghostty terminals are still live", count)
+			}
+			return verify(ctx)
 		},
-		closed: func(windowID string) { b.forgetGeneration(req.Binding.LaunchNonce, windowID) },
 	}.run()
+	if result.Outcome == OutcomeClosed {
+		b.forgetGeneration(binding.LaunchNonce, windowID)
+	}
+	return result, nil
 }
 
 func (b *GhosttyBackend) Focus(req FocusRequest) (FocusResult, error) {
@@ -366,6 +401,7 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		}, nil
 	}
 	resources := ghosttyBindingResources(windowID, ghosttyJournalTab(req.Journal), req.Journal.LaunchNonce, req.Journal.Plan, live)
+	resources = withJournalGeneration(resources, req.Journal)
 	issues := agentInventoryIssues(resources, req.Journal.Plan)
 	if len(issues) != 0 {
 		return ReclaimResult{
@@ -612,6 +648,9 @@ func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (
 		if err != nil {
 			return 0, err
 		}
+		if count < 0 {
+			return 0, fmt.Errorf("negative Ghostty terminal count for %s", id)
+		}
 		if count > 0 {
 			live++
 		}
@@ -620,6 +659,11 @@ func (b *GhosttyBackend) countLiveTerminals(ctx context.Context, ids []string) (
 }
 
 func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, backendCommandTimeout)
+		defer cancel()
+	}
 	if len(args) == 0 {
 		return "", fmt.Errorf("ghostty op is required")
 	}
@@ -646,16 +690,18 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 		}
 		return strings.TrimSpace(string(output)), nil
 	}
+	if args[0] == "app-generation" || args[0] == "close-terminal" {
+		output, err := exec.CommandContext(ctx, "osascript", append([]string{"-l", "JavaScript", "-e", ghosttyCloseScript}, args...)...).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("ghostty %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+		}
+		return strings.TrimSpace(string(output)), nil
+	}
 	script, err := ghosttyScript(args[0])
 	if err != nil {
 		return "", err
 	}
 	cmdArgs := append([]string{"-e", script}, args[1:]...)
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, backendCommandTimeout)
-		defer cancel()
-	}
 	cmd := exec.CommandContext(ctx, "osascript", cmdArgs...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -811,17 +857,6 @@ on run argv
 		set wins to windows whose id is winID
 		if (count of wins) is 0 then error "ghostty window is absent"
 		close window (item 1 of wins)
-	end tell
-end run
-`, nil
-	case "close-terminal":
-		return `
-on run argv
-	set termID to item 1 of argv
-	tell application "Ghostty"
-		set matches to terminals whose id is termID
-		if (count of matches) is 0 then return
-		close (item 1 of matches)
 	end tell
 end run
 `, nil
@@ -999,14 +1034,6 @@ func splitGhosttyIDs(raw string) []string {
 	return ids
 }
 
-func ghosttyTargetMissing(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "absent") || strings.Contains(msg, "not unique") || strings.Contains(msg, "can't get")
-}
-
 func sameStringSet(left, right []string) bool {
 	if len(left) != len(right) {
 		return false
@@ -1058,3 +1085,43 @@ func (b *GhosttyBackend) generationWindow(ctx context.Context, nonce string) (st
 	b.forgetGeneration(nonce, windowID)
 	return "", nil
 }
+
+// Address the Apple event to the verified process, with the terminal specified
+// inside its original window. A bundle-targeted close could relaunch the app.
+const ghosttyCloseScript = `
+ObjC.import('AppKit');
+function four(code) {
+  return Array.from(code).reduce((value, ch) => value * 256 + ch.charCodeAt(0), 0);
+}
+function byID(kind, id, parent) {
+  const desc = $.NSAppleEventDescriptor;
+  const spec = desc.recordDescriptor;
+  spec.setDescriptorForKeyword(desc.descriptorWithTypeCode(four(kind)), four('want'));
+  spec.setDescriptorForKeyword(desc.descriptorWithEnumCode(four('ID  ')), four('form'));
+  spec.setDescriptorForKeyword(desc.descriptorWithString(id), four('seld'));
+  spec.setDescriptorForKeyword(parent, four('from'));
+  return spec.coerceToDescriptorType(four('obj '));
+}
+function run(argv) {
+  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.mitchellh.ghostty');
+  if (Number(apps.count) !== 1) throw Error('Ghostty process is missing or ambiguous');
+  const app = apps.objectAtIndex(0);
+  const pid = app.processIdentifier;
+  const started = app.launchDate.timeIntervalSince1970;
+  if (!(pid > 0 && started > 0)) throw Error('Ghostty process generation unavailable');
+  const generation = pid + ':' + started;
+  if (argv[0] === 'app-generation') return generation;
+  if (argv[3] !== generation) throw Error('Ghostty process generation changed');
+  const desc = $.NSAppleEventDescriptor;
+  const target = desc.descriptorWithProcessIdentifier(pid);
+  const event = desc.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+    four('Ghst'), four('Clos'), target, -1, 0);
+  const window = byID('Gwnd', argv[2], desc.nullDescriptor);
+  event.setParamDescriptorForKeyword(byID('Gtrm', argv[1], window), four('----'));
+  const error = Ref();
+  const reply = event.sendEventWithOptionsTimeoutError(3, 4, error);
+  if (!reply || reply.isNil() || Number(reply.paramDescriptorForKeyword(four('errn')).int32Value || 0) !== 0)
+    throw Error('Ghostty did not confirm the terminal close');
+  return 'closed';
+}
+`

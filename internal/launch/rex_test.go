@@ -858,9 +858,8 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 	}
 }
 
-// PR #1664 review: a tab can gain a user's own pane, so Close must close only
-// the exact owned panes and never the tab.
-func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
+// PR #1664 review: a tab can gain a user's own pane, so the changed inventory must refuse close.
+func TestRexCloseRefusesChangedTab(t *testing.T) {
 	b, f := newFakeRexBackend(t)
 	req := rexCreateRequest(t)
 	created, err := b.Create(req)
@@ -870,11 +869,12 @@ func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
 	tab := f.launched()
 	user := fakeRexPane{ID: f.nextID("block"), Label: "mine", Creator: rexTerminalCreator}
 	tab.Panes = append(tab.Panes, user)
+	before := slices.Clone(tab.Panes)
 	closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
-	if err != nil || closed.Outcome != OutcomeClosed {
+	if err != nil || closed.Outcome != OutcomeActionRequired {
 		t.Fatalf("Close = %#v, %v", closed, err)
 	}
-	if !reflect.DeepEqual(tab.Panes, []fakeRexPane{user}) || f.launched() != tab {
+	if !reflect.DeepEqual(tab.Panes, before) || f.launched() != tab {
 		t.Fatalf("tab after close = %#v", tab)
 	}
 }

@@ -234,10 +234,6 @@ type InspectResult struct {
 	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
 	// ghosttyUnbound names observed terminals without attributing ownership.
 	ghosttyUnbound []string
-	// nameLookupFailed retains the identity precondition bypassed when a
-	// recorded display name no longer resolves. A later Close cannot use
-	// that lookup failure as permission to enter pane cleanup.
-	nameLookupFailed bool
 }
 
 // GhosttySeatEvidence identifies a bound seat that is absent from Ghostty's
@@ -255,6 +251,14 @@ type CloseRequest struct {
 type CloseResult struct {
 	Outcome Outcome `json:"outcome"`
 	Reason  string  `json:"reason,omitempty"`
+	// Closed lists individually acknowledged calls. Outcome also covers the
+	// final, backend-wide absence check.
+	Refused []string `json:"refused,omitempty"`
+	Closed  []string `json:"closed,omitempty"`
+	Absent  []string `json:"absent,omitempty"`
+	// Uncertain identifies a call whose effect could not be confirmed.
+	Uncertain    []string `json:"uncertain,omitempty"`
+	NotAttempted []string `json:"not_attempted,omitempty"`
 }
 
 type FocusRequest struct {

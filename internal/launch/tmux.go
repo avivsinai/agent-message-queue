@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,62 +207,72 @@ func (b *TmuxBackend) Inspect(req InspectRequest) (InspectResult, error) {
 }
 
 func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
-	defer cancel()
-	if err := req.Binding.Validate(); err != nil {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
-	}
-	if err := b.validateBindingContext(req.Binding); err != nil {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
-	}
-	inspection, inspectErr := b.inspect(ctx, req.Binding)
-	if inspectErr == nil && inspection.Status == InspectAbsent {
-		return CloseResult{Outcome: OutcomeClosed, Reason: "tmux resources already absent"}, nil
-	}
-	if inspectErr == nil && inspection.nameLookupFailed {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: inspection.Evidence}, nil
-	}
-	if err := b.checkBindingEpoch(ctx, req.Binding); err != nil {
-		reason := err.Error()
-		if errors.Is(err, errTmuxServerEpochMismatch) {
-			reason = tmuxServerEpochMismatch
-		}
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: reason}, nil
-	}
-	owned, err := b.authorizedOwnedPanes(ctx, req.Binding)
-	if err != nil {
-		reason := err.Error()
-		if errors.Is(err, errOwnedPaneIdentityUnavailable) {
-			reason = ownedPaneIdentityUnavailable
-		}
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: reason}, nil
-	}
-	if len(tmuxOwnedPaneIDs(req.Binding)) > 0 && len(owned) == 0 {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: ownedPaneIdentityUnavailable}, nil
-	}
-	if err := b.killAuthorizedPanes(ctx, req.Binding, owned); err != nil {
-		if errors.Is(err, errOwnedPaneIdentityUnavailable) {
-			return CloseResult{Outcome: OutcomeActionRequired, Reason: ownedPaneIdentityUnavailable}, nil
-		}
-		return CloseResult{}, err
-	}
-	leftover, err := b.anyOwnedPaneExists(ctx, owned)
-	if err != nil {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
-	}
-	if leftover {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: "owned pane still alive after close"}, nil
-	}
-	if launcher := req.Binding.Placement.Effective.LauncherPane; launcher != "" {
-		exists, launcherErr := b.paneExists(ctx, launcher)
-		if launcherErr != nil {
-			return CloseResult{Outcome: OutcomeActionRequired, Reason: launcherErr.Error()}, nil
-		}
-		if !exists {
-			return CloseResult{Outcome: OutcomeActionRequired, Reason: "launcher pane missing after close"}, nil
-		}
-	}
-	return CloseResult{Outcome: OutcomeClosed, Reason: "tmux panes closed"}, nil
+	binding := req.Binding
+	panes := tmuxOwnedPaneIDs(binding)
+	handles := tmuxPersistedPaneHandles(binding)
+	epoch := parseTmuxEpoch(binding)
+	started := tmuxServerStart(binding)
+	launcher := binding.Placement.Effective.LauncherPane
+	return ownedTerminalClose{
+		backend: "tmux", terminal: "pane", owned: panes,
+		inspect: func(ctx context.Context) (InspectResult, error) {
+			if !validUUID(binding.LaunchNonce) || !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
+				return InspectResult{}, errTmuxServerEpochMismatch
+			}
+			inspected, err := b.inspect(ctx, binding)
+			if err != nil || inspected.ActionRequired || (inspected.Status != InspectPresent && inspected.Status != InspectAbsent) {
+				return inspected, err
+			}
+			if len(handles) != len(panes) || len(panes) != boundAgentCount(binding.Resources.Resources) {
+				return InspectResult{}, errOwnedPaneIdentityUnavailable
+			}
+			if inspected.Status == InspectAbsent {
+				return inspected, nil
+			}
+			for _, pane := range panes {
+				if handles[pane] == "" || pane == launcher {
+					return InspectResult{}, errOwnedPaneIdentityUnavailable
+				}
+				ok, err := b.paneAuthenticated(ctx, pane, handles[pane], binding.LaunchNonce)
+				if err != nil {
+					return InspectResult{}, err
+				}
+				if !ok {
+					return InspectResult{}, errOwnedPaneIdentityUnavailable
+				}
+			}
+			return inspected, nil
+		},
+		closeTerminal: func(ctx context.Context, pane string) error {
+			return b.closeBoundPane(ctx, pane, handles[pane], binding.LaunchNonce, epoch, started)
+		},
+		verifyAbsent: func(ctx context.Context, owned []string) error {
+			out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
+			if err != nil {
+				if launcher == "" && tmuxNoServer(out, b.socketPath(), err) {
+					return nil
+				}
+				return err
+			}
+			seenLauncher := false
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				fields := strings.Split(line, tmuxFieldSeparator)
+				if len(fields) != 3 || fields[0] != epoch || fields[1] != started || !tmuxPaneID(fields[2]) {
+					return errTmuxServerEpochMismatch
+				}
+				if slices.Contains(owned, fields[2]) {
+					return fmt.Errorf("bound tmux pane %s is still live", fields[2])
+				}
+				if fields[2] == launcher {
+					seenLauncher = true
+				}
+			}
+			if launcher != "" && !seenLauncher {
+				return errors.New("launcher pane missing after close")
+			}
+			return nil
+		},
+	}.run(), nil
 }
 
 func (b *TmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
@@ -376,6 +387,7 @@ func (b *TmuxBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 			Resources: resources,
 		}, nil
 	}
+	resources = withJournalGeneration(resources, req.Journal)
 	binding := BindingRecord{
 		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: req.Journal.HostIdentity,
 		InstanceIdentity: req.Journal.InstanceIdentity, Profile: req.Journal.Profile,
