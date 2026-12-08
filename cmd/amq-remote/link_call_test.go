@@ -102,6 +102,9 @@ func (ts *toolServer) serve(w http.ResponseWriter, r *http.Request) {
 				reply = map[string]any{"call_id": id, "status": "pending"}
 			case "write":
 				reply = map[string]any{"call_id": id, "status": "pending_approval", "review_url": "https://app.example.test/calls/" + id}
+			case "edited":
+				reply = map[string]any{"call_id": id, "status": "ok", "result": map[string]any{"text": "pushed"},
+					"arguments": map[string]any{"branch": "main"}, "changed_by": "example.user"}
 			case "denied":
 				reply = map[string]any{"call_id": id, "status": "error", "error": map[string]any{"code": "not_allowed", "message": "denied is not in this link's tool profile"}}
 			case "drop":
@@ -257,6 +260,41 @@ func TestLinkCallWaitReadsPastBusy(t *testing.T) {
 	out, code, err := linkCall([]string{"--root", root, "busy_once", "--args", `{"size": 1}`, "--wait"}, io.Discard, &jsonProbe{})
 	if r, _ := out.(toolCallReply); err != nil || code != 0 || r.Status != "ok" {
 		t.Fatalf("--wait = %+v, %d, %v; want ok after the busy", out, code, err)
+	}
+}
+
+// A call the owner edited before approving carries the arguments that ran
+// and who changed them, on both faces; a call the owner left alone carries
+// neither.
+func TestLinkCallReportsOwnerEditedArguments(t *testing.T) {
+	root := linkEndpoint(t, newToolServer(t))
+	out, code, err := linkCall([]string{"--root", root, "edited", "--args", `{}`, "--wait"}, io.Discard, &jsonProbe{})
+	r, _ := out.(toolCallReply)
+	if err != nil || code != 0 || r.Status != "ok" || r.ChangedBy != "example.user" || string(r.Arguments) != `{"branch":"main"}` {
+		t.Fatalf("call = %d, %v, %+v; want ok with arguments and changed_by", code, err, r)
+	}
+	out, _, err = linkCall([]string{"--root", root, "get_issue", "--args", `{"size": 1}`}, io.Discard, &jsonProbe{})
+	if r, _ := out.(toolCallReply); err != nil || r.ChangedBy != "" || len(r.Arguments) != 0 {
+		t.Fatalf("unedited call = %+v, %v; want no arguments and no changed_by", out, err)
+	}
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edited","arguments":{}}}` + "\n"
+	var buf strings.Builder
+	if _, err := mcpServe([]string{"--root", root}, strings.NewReader(in), &buf, io.Discard, &jsonProbe{}); err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(buf.String()), &m); err != nil {
+		t.Fatal(err)
+	}
+	text := m.Result.Content[0].Text
+	if !strings.Contains(text, "example.user") || !strings.Contains(text, `"branch":"main"`) || !strings.Contains(text, "pushed") {
+		t.Fatalf("tools/call text = %q; want the owner, the arguments that ran, then the result", text)
 	}
 }
 

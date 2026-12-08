@@ -528,7 +528,9 @@ the server echoes that id in every `call_reply` and answers `call_get` for it,
 resolved by the calling subject, the link's device and the key, for 24 hours
 after the call is final; after that a `call_get` answers `error.code` `unknown`.
 A write that waits for the owner answers `pending_approval` with its
-`review_url`.
+`review_url`. When the owner edits a call's arguments before approving it,
+the final reply carries `arguments` (the arguments that ran) and `changed_by`
+(who edited them); a call the owner left alone carries neither.
 
 ## Endpoint state
 
