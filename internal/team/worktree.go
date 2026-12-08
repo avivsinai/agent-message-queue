@@ -37,7 +37,11 @@ func repoFacts(ctx context.Context, git gitRunner, path string) (string, string,
 			return top, candidate, nil
 		}
 	}
-	return "", "", fmt.Errorf("repo %s has no origin/HEAD, main, or master ref", top)
+	current, err := gitOutput(ctx, git, "-C", top, "symbolic-ref", "--short", "HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("repo %s has no origin/HEAD, main, master, or current branch: %w", top, err)
+	}
+	return top, current, nil
 }
 
 func ensureWorktree(ctx context.Context, git gitRunner, repo, path, ref string) error {
@@ -46,13 +50,48 @@ func ensureWorktree(ctx context.Context, git gitRunner, repo, path, ref string) 
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if err := excludeWorktrees(ctx, git, repo); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if _, err := git(ctx, "-C", repo, "worktree", "add", "--detach", path, ref); err != nil {
+	if _, err := gitOutput(ctx, git, "-C", repo, "worktree", "add", "--detach", path, ref); err != nil {
 		return fmt.Errorf("create worktree %s: %w", path, err)
 	}
 	return nil
+}
+
+func excludeWorktrees(ctx context.Context, git gitRunner, repo string) error {
+	common, err := gitOutput(ctx, git, "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(common, "info", "exclude")
+	content, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for line := range strings.Lines(string(content)) {
+		if strings.TrimSpace(line) == "/.worktrees/" {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if len(content) > 0 && content[len(content)-1] != '\n' {
+		if _, err = file.WriteString("\n"); err != nil {
+			_ = file.Close()
+			return err
+		}
+	}
+	_, err = file.WriteString("/.worktrees/\n")
+	return errors.Join(err, file.Close())
 }
 
 func gitOutput(ctx context.Context, git gitRunner, args ...string) (string, error) {

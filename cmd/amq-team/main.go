@@ -18,6 +18,10 @@ import (
 
 var version = "dev"
 
+type usageError struct{ error }
+
+func usage(err error) error { return &usageError{err} }
+
 type coderFlags []team.CoderSpec
 
 func (c *coderFlags) String() string { return fmt.Sprint(*c) }
@@ -42,7 +46,7 @@ func runWithIO(args []string, stdout, stderr io.Writer) int {
 	case "new":
 		err = runNew(args[1:], stdout)
 	case "list":
-		err = runList(args[1:], stdout)
+		err = runList(args[1:], stdout, stderr)
 	case "version", "--version":
 		_, err = fmt.Fprintln(stdout, version)
 	case "-h", "--help", "help":
@@ -57,6 +61,10 @@ func runWithIO(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "amq-team: %v\n", err)
+		var usageErr *usageError
+		if errors.As(err, &usageErr) {
+			return 2
+		}
 		return 1
 	}
 	return 0
@@ -66,7 +74,7 @@ func runNew(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("amq-team new", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("team name must be the first argument")
+		return usage(errors.New("team name must be the first argument"))
 	}
 	name := args[0]
 	args = args[1:]
@@ -76,10 +84,10 @@ func runNew(args []string, stdout io.Writer) error {
 	var coders coderFlags
 	fs.Var(&coders, "coder", "Coder PROGRAM:MODEL; repeat for more coders")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return usage(err)
 	}
 	if *root == "" || *repo == "" || fs.NArg() != 0 {
-		return errors.New("usage: amq-team new NAME --root BASE --repo PATH [--coder PROGRAM:MODEL ...] [--json]")
+		return usage(errors.New("usage: amq-team new NAME --root BASE --repo PATH [--coder PROGRAM:MODEL ...] [--json]"))
 	}
 	result, err := team.Create(context.Background(), team.DefaultDependencies(), team.Spec{Name: name, Root: *root, Repo: *repo, Coders: coders})
 	if err != nil {
@@ -103,21 +111,27 @@ func runNew(args []string, stdout io.Writer) error {
 	return nil
 }
 
-func runList(args []string, stdout io.Writer) error {
+func runList(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("amq-team list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	root := fs.String("root", "", "Existing AMQ base root")
 	jsonOutput := fs.Bool("json", false, "Emit JSON")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return usage(err)
 	}
 	if *root == "" || fs.NArg() != 0 {
-		return errors.New("usage: amq-team list --root BASE [--json]")
+		return usage(errors.New("usage: amq-team list --root BASE [--json]"))
 	}
-	records, err := team.List(*root)
+	listing, err := team.ReadAll(*root)
 	if err != nil {
 		return err
 	}
+	for _, skipped := range listing.Skipped {
+		if _, err := fmt.Fprintf(stderr, "amq-team: skipped %s: %s\n", skipped.Name, skipped.Reason); err != nil {
+			return err
+		}
+	}
+	records := listing.Teams
 	if *jsonOutput {
 		return writeJSON(stdout, records)
 	}
