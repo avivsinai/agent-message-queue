@@ -491,7 +491,8 @@ func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread
 	for _, task := range r.Tasks {
 		resolved = resolved || task.State == StateDone
 	}
-	for _, taskID := range x.tasksForRequest(r.Message.Key) {
+	for _, binding := range r.Tasks {
+		taskID := binding.TaskID
 		task, ok := x.s.Tasks[taskID]
 		if !ok {
 			continue
@@ -546,18 +547,6 @@ func settleCommand(obligations []*thread.Obligation, m Message) string {
 	return ""
 }
 
-func (x requestIndex) tasksForRequest(key string) []string {
-	var ids []string
-	for id, task := range x.s.Tasks {
-		for _, attachment := range task.Attachments {
-			if attachment == key {
-				ids = append(ids, id)
-			}
-		}
-	}
-	slices.Sort(ids)
-	return slices.Compact(ids)
-}
 func (s Snapshot) RequestView(now time.Time) RequestView {
 	return s.RequestViewCached(now, nil)
 }

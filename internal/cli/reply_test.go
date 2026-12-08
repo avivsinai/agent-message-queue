@@ -220,9 +220,13 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 		name     string
 		args     []string
 		wantLine bool
+		wantWake bool
 	}{
 		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
 		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--body", "done"}, wantLine: false},
+		// Peer's 9x8o recut finding: an urgent completion must remain wake,
+		// not become the illegal urgent-plus-passive envelope.
+		{name: "urgent closing reply", args: []string{"--kind", "status", "--labels", "done", "--priority", "urgent", "--body", "done"}, wantWake: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -249,6 +253,7 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 				args := append([]string{"--me", "alice", "--root", root, "--id", originalID, "--json"}, tc.args...)
 				return runReply(args)
 			})
+
 			if err != nil {
 				t.Fatalf("runReply: %v", err)
 			}
@@ -267,9 +272,14 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// An omitted notify means wake; urgent is normal urgent wake, not
+			// an explicit passive header. Ordinary completed work is passive.
 			passive := reply.Header.Notify == format.NotifyPassive
-			if passive == tc.wantLine {
-				t.Fatalf("done reply must be passive, progress may wake: notify=%q args=%v", reply.Header.Notify, tc.args)
+			if passive != (!tc.wantLine && !tc.wantWake) {
+				t.Fatalf("ordinary done reply passive; urgent done reply wake and progress wake: notify=%q args=%v", reply.Header.Notify, tc.args)
+			}
+			if tc.wantWake && reply.Header.Priority != format.PriorityUrgent {
+				t.Fatalf("urgent done reply priority = %q", reply.Header.Priority)
 			}
 		})
 	}

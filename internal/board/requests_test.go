@@ -239,6 +239,15 @@ func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
 	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id 'review'") || !strings.Contains(r.SettleCommand, "--me 'bob'") || strings.Contains(r.SettleCommand, "thread settle") {
 		t.Fatalf("self-claimed bead's precise settle command = %+v", r)
 	}
+
+	// A merged PR is sufficient even if the bead is still open. Direct
+	// context.task_ref bindings must share the attachment alias evidence.
+	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Aliases: []string{"github:repo/pull/99"}, Fact: Item{State: StateActive}}
+	s.Facts["github:repo/pull/99"] = AliasFact{Fact: Item{State: StateDone}}
+	r = s.RequestView(requestNow).Recent[0]
+	if !r.StaleResolved || r.SettleCommand == "" {
+		t.Fatalf("merged PR behind direct bead ref not resolved: %+v", r)
+	}
 }
 
 // The reduced obligation, not "no reply observed", selects the exact command.
