@@ -69,13 +69,6 @@ type EventsSubscribedReply struct {
 	} `json:"subscribed"`
 }
 
-// eventsAckReplyBody is what we write back to acknowledge one batch.
-type eventsAckReplyBody struct {
-	Acked struct {
-		Cursor int64 `json:"cursor"`
-	} `json:"acked"`
-}
-
 // EventsBatch is what arrived on one events_batch frame, post dedupe.
 type EventsBatch struct {
 	Events     []EventItem
