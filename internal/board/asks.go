@@ -113,8 +113,9 @@ type openWorkAsk struct {
 // projectAsks records whether any recipient still owes on each opener,
 // every non-human open todo/review_request obligation (timed or untimed), and
 // the asks shown on the board (human obligations and timed agent obligations).
-func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk) {
+func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation) {
 	open := map[string]bool{}
+	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
 	for key, ob := range s.openObligations(cutoff) {
@@ -122,6 +123,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 			continue
 		}
 		open[key] = true
+		obligations[key] = append(obligations[key], ob)
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
 		if !human && (m.Kind == "todo" || m.Kind == "review_request") {
@@ -186,7 +188,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks, openWork
+	return open, asks, openWork, obligations
 }
 
 func replyTime(m Message) time.Time {

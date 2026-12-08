@@ -548,11 +548,57 @@ func (red *Reduction) open(rec *record) []*Obligation {
 		red.Obligations = append(red.Obligations, ob)
 		red.byThread[msg.Thread] = append(red.byThread[msg.Thread], ob)
 	}
+	red.supersedeReviews(rec, opened)
 	if routed {
 		red.Outbound[rec.sender.Session]++
 		red.OutboundOpeners = append(red.OutboundOpeners, RoutedOpener{ID: msg.ID, Session: rec.sender.Session})
 	}
 	return opened
+}
+
+// reviewTaskRef returns the canonical ref carried by a review hand-off for
+// its root request, or its bead through context.task_ref. context.task_ref
+// alone must produce the same identity as the new bead hand-off.
+func reviewTaskRef(msg *Entry) (string, bool) {
+	if ref, ok, err := format.ParseTaskRef(msg.Context); ok && err == nil {
+		return "bead:" + ref, true
+	}
+	handoff, ok := msg.Context["handoff"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	request, ok := handoff["request"].(string)
+	if !ok || request == "" {
+		return "", false
+	}
+	return "request:" + request, true
+}
+
+// A review recut replaces every older matching obligation between exactly
+// the same participants. Threads only route; request identity keeps unrelated
+// subjects and commits on the same thread separate.
+func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
+	if rec.entry.Kind != format.KindReviewRequest {
+		return
+	}
+	ref, ok := reviewTaskRef(rec.entry)
+	if !ok {
+		return
+	}
+	for _, old := range red.Obligations {
+		if old.Closed || old.Opener.Kind != format.KindReviewRequest || !lessEntries(old.Opener, rec.entry) {
+			continue
+		}
+		if oldRef, found := reviewTaskRef(old.Opener); found && oldRef == ref {
+			for _, replacement := range opened {
+				if replacement.Requester == old.Requester && replacement.Owner == old.Owner {
+					touch(old, rec.entry)
+					old.Closed = true
+					old.ClosedBy = rec.entry
+				}
+			}
+		}
+	}
 }
 
 // roleOf reports whether sender is the owner or the requester of ob. Through

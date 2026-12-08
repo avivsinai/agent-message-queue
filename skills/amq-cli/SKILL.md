@@ -157,6 +157,17 @@ closing a request, `Reply by:`, `News by:`, and `--reminder-notify`) is in
 
 When the brief names a reviewer and a candidate is ready, hand it off with one
 command: `amq handoff --id <request> --to <reviewer> --commit <full sha> --body @<file>`.
+For a self-claimed bead with no root AMQ todo, use `--bead <id>` instead of
+`--id`; the review request's `context.task_ref` records the bead, and no
+root-requester notice is manufactured. A newer review request from the same
+sender to the same reviewer with the same task or root-request ref supersedes
+its older matching one. In the board request view, `stale_resolved` marks an
+open obligation whose bound bead is closed or same-work PR is merged;
+`settle_by` identifies every open recipient; `settle_command` gives an exact
+single-request `amq reply --labels done --notify passive` for the one owed
+party when a local route is unambiguous. Use it instead of `thread settle`
+when sibling requests on the same P2P thread remain active. Closing `done`
+replies and `thread settle` markers are passive by default.
 Its two messages and safe-resume behavior are defined in
 [`amq handoff --help`](https://github.com/avivsinai/agent-message-queue/blob/main/docs/cli.md#amq-handoff).
 The request stays open: the reviewer answers you, and you close it when the
