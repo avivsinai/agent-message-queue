@@ -8,6 +8,29 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.244.0](https://github.com/avivsinai/agent-message-queue/compare/v0.243.0...v0.244.0) (2026-12-09)
+
+
+### Features
+
+* **board:** compare retro windows ([#2084](https://github.com/avivsinai/agent-message-queue/issues/2084)) ([3505244](https://github.com/avivsinai/agent-message-queue/commit/3505244e3b183b6c3cc926363d603d75d9cc4c4d))
+* **board:** dispatch work from Roadmap and Projects ([#2081](https://github.com/avivsinai/agent-message-queue/issues/2081)) ([8bfa0cb](https://github.com/avivsinai/agent-message-queue/commit/8bfa0cb6da19d7aef46a4df55ae567e72238acc9))
+* **board:** publish local usage history ([#2079](https://github.com/avivsinai/agent-message-queue/issues/2079)) ([95c382f](https://github.com/avivsinai/agent-message-queue/commit/95c382ff886a0d9eb393e687e0c95a734a2d3fe6))
+* **launch:** adopt declared native conversations ([#2067](https://github.com/avivsinai/agent-message-queue/issues/2067)) ([fcf78c4](https://github.com/avivsinai/agent-message-queue/commit/fcf78c4c40ad9208968ada9f0668d199a637b5bd))
+
+
+### Bug Fixes
+
+* **board:** tighten floor notice routing, overdue dedup, withdrawal targeting, and session scope ([#2086](https://github.com/avivsinai/agent-message-queue/issues/2086)) ([c21f0ac](https://github.com/avivsinai/agent-message-queue/commit/c21f0ac381763a7c70006e08947a23d3b8c094a0))
+* **dispatch:** allow owner to move lead-assigned work with successor lineage ([#2089](https://github.com/avivsinai/agent-message-queue/issues/2089)) ([dd20c67](https://github.com/avivsinai/agent-message-queue/commit/dd20c671c4ac1d2cd3483dde8fddb33e6eac0ff1))
+* **dispatch:** finish merged work when checkout sync fails ([#2085](https://github.com/avivsinai/agent-message-queue/issues/2085)) ([d2d3ae1](https://github.com/avivsinai/agent-message-queue/commit/d2d3ae1f765c297a76b26797089348ef614cbc50))
+* **dispatch:** require a linked PR for third-party completion ([#2090](https://github.com/avivsinai/agent-message-queue/issues/2090)) ([48b0bec](https://github.com/avivsinai/agent-message-queue/commit/48b0becb8a5ec9b27473fe5bda14413e46a21dee))
+
+
+### Performance Improvements
+
+* **board:** read facts for all queues in one doctor call ([#2082](https://github.com/avivsinai/agent-message-queue/issues/2082)) ([82ede80](https://github.com/avivsinai/agent-message-queue/commit/82ede80a17af8f18026a13aa46f8643bcad14954))
+
 ## [0.243.0](https://github.com/avivsinai/agent-message-queue/compare/v0.242.0...v0.243.0) (2026-12-09)
 
 
