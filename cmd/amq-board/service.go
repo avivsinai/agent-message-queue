@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
@@ -812,16 +814,21 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		}
 	}
 	st.StoreDigest = strings.TrimPrefix(u.Marker, boardServeUnitMarker)
-	record, recordPath, ok := serveRecordForStore(st.StoreDigest)
-	if recordPath != "" {
-		st.Record = recordPath
-	}
-	if ok && st.Running && strings.HasPrefix(record.URL, "http://127.0.0.1:") && isHex32(record.Token) && !loginservice.HasControl(record.URL) {
-		st.URL = record.URL + "/" + record.Token + "/"
-	}
 	if installation.otherStore {
 		st.State, st.Reason, st.Fix = "stale", "installed for another board store", "amq-board service install --serve=true"
 		return st, nil
+	}
+	recordStore := st.StoreDigest
+	if digest != "" {
+		// Keep the watch's requested store, not a predecessor found in cwd.
+		recordStore = digest
+	}
+	record, recordPath, ok := serveRecordForStore(recordStore)
+	if recordPath != "" {
+		st.Record = recordPath
+	}
+	if ok && st.Running && boardServeProcessMatches(u, record) {
+		st.URL = boardServeStatusURL(record)
 	}
 	exe, _, err := boardStableExecutable()
 	if err != nil {
@@ -838,6 +845,34 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"
 	}
 	return st, nil
+}
+
+func boardServeProcessMatches(u loginservice.Unit, r serveRecord) bool {
+	pid, ok := u.ProcessID()
+	if !ok || r.PID != pid || r.ProcessStart == "" {
+		return false
+	}
+	owner, err := launch.HolderOf(pid)
+	return err == nil && owner.ProcessStart == r.ProcessStart
+}
+
+func boardServeStatusURL(r serveRecord) string {
+	if !isHex32(r.Token) || loginservice.HasControl(r.URL) {
+		return ""
+	}
+	parsed, err := url.Parse(r.URL)
+	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.User != nil || parsed.Opaque != "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return ""
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return ""
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if r.URL != base {
+		return ""
+	}
+	return base + "/" + r.Token + "/"
 }
 
 func runServiceUninstall(asJSON bool) int {

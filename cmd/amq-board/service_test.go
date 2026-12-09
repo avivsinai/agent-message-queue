@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
@@ -474,8 +475,14 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
 	})
 	serviceExecutable = func() (string, error) { return exe, nil }
+	servicePID := os.Getpid()
 	loginservice.Run = func(string, ...string) error { return nil }
-	loginservice.RunOutput = func(string, ...string) (string, error) { return "\tstate = running\n\tpid = 73\n", nil }
+	loginservice.RunOutput = func(string, ...string) (string, error) {
+		if runtime.GOOS == "darwin" {
+			return fmt.Sprintf("\tstate = running\n\tpid = %d\n", servicePID), nil
+		}
+		return fmt.Sprintf("%d\n", servicePID), nil
+	}
 	u := boardServeUnit(storeDigest(run.store.Dir))
 	configureServe(&u, project, exe, "sample", filepath.Join(run.store.Dir, "serve.log"))
 	content, err := u.Content()
@@ -493,7 +500,11 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := storeDigest(run.store.Dir)
-	record := serveRecord{URL: "http://127.0.0.1:4242", Token: strings.Repeat("a", 32), PID: os.Getpid(), StoreDigest: digest}
+	owner, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skipf("process-start identity is unavailable: %v", err)
+	}
+	record := serveRecord{URL: "http://127.0.0.1:4242", Token: strings.Repeat("a", 32), PID: owner.PID, ProcessStart: owner.ProcessStart, StoreDigest: digest}
 	write := func() {
 		t.Helper()
 		if err := writeServeFile(record); err != nil {
@@ -541,7 +552,7 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		t.Fatalf("dead-process URL = %q", st.URL)
 	}
 
-	record.PID = os.Getpid()
+	record.PID = owner.PID
 	write()
 	status := func(asJSON bool) string {
 		t.Helper()
@@ -567,6 +578,93 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 	jsonText := status(true)
 	if strings.Contains(jsonText, record.Token) || !strings.Contains(jsonText, `"store_digest":"`+digest+`"`) {
 		t.Fatalf("JSON status exposes a token or lacks its store digest: %s", jsonText)
+	}
+
+	t.Run("requested_store_mismatch", func(t *testing.T) {
+		previousStore := filepath.Join(project, "previous-store", "extensions", "board")
+		previous := boardServeUnit(storeDigest(previousStore))
+		configureServe(&previous, project, exe, "sample", filepath.Join(previousStore, "serve.log"))
+		previousPath, err := previous.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousRaw, err := previous.Content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(previousPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(previousPath, previousRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		record.StoreDigest = storeDigest(previousStore)
+		write()
+		st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.URL != "" {
+			t.Fatalf("another store supplied a URL: %q", st.URL)
+		}
+		if st.Reason != "installed for another board store" {
+			t.Fatalf("missing requested-store mismatch: %+v", st)
+		}
+		if out := status(false); strings.Contains(out, wantURL) {
+			t.Fatalf("text status supplied another store's URL: %s", out)
+		}
+		if err := os.Remove(previousPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		record.StoreDigest = digest
+	})
+
+	t.Run("manager_process_mismatch", func(t *testing.T) {
+		servicePID = 73
+		write()
+		if st := inspect(); st.URL != "" {
+			t.Fatalf("another live serve replaced the manager-owned URL: %q", st.URL)
+		}
+		servicePID = owner.PID
+	})
+	for _, tc := range []struct{ name, start string }{{"missing", ""}, {"wrong", owner.ProcessStart + "-older"}} {
+		t.Run("process_start_"+tc.name, func(t *testing.T) {
+			record.ProcessStart = tc.start
+			write()
+			if st := inspect(); st.URL != "" {
+				t.Fatalf("unknown or stale process identity supplied URL %q", st.URL)
+			}
+		})
+	}
+	record.ProcessStart = owner.ProcessStart
+	for _, tc := range []struct{ name, rawURL string }{
+		{"nonnumeric_port", "http://127.0.0.1:feedback"},
+		{"out_of_range_port", "http://127.0.0.1:65536"},
+		{"wrong_scheme", "https://127.0.0.1:4242"},
+		{"wrong_host", "http://203.0.113.1:4242"},
+		{"userinfo", "http://user@127.0.0.1:4242"},
+		{"path", "http://127.0.0.1:4242/health"},
+		{"query", "http://127.0.0.1:4242?from=another-serve"},
+		{"fragment", "http://127.0.0.1:4242#another-serve"},
+	} {
+		t.Run("url_"+tc.name, func(t *testing.T) {
+			record.URL = tc.rawURL
+			write()
+			if st := inspect(); st.URL != "" {
+				t.Fatalf("malformed discovery address was offered: %q", st.URL)
+			}
+		})
+	}
+	record.URL = "http://127.0.0.1:4242"
+	write()
+	if st := inspect(); st.URL != wantURL {
+		t.Fatalf("valid store, process and URL were rejected: %+v", st)
 	}
 }
 
