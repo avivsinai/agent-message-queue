@@ -450,6 +450,10 @@ and decide how to act on the orders.
 
 ## Projects
 
+Open **More → Projects** for read-only project cards with areas, piece chips,
+lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
+when one exists. Team tags link only when the Team view exists.
+
 Use `amq-board --view projects` for source-shaped text, or add `--json`
 for the typed record set. The command does not mutate project records.
 
@@ -469,6 +473,30 @@ healthy records. Readiness errors never expose raw filesystem errors or paths,
 and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
 for the v1 storage and validation contract.
 
+## Roadmap
+
+Open **More → Roadmap** for a separate table of project areas and pieces by
+state. Each project area is one row. Its columns are `Done`, `PR open`,
+`Being built`, `Waiting on you`, `Not started`, then `Failed` and any other
+in-use piece state. Piece order is preserved within a cell, with waits or the
+newest PR ref below the title.
+
+Use `amq-board --view roadmap` for text or add `--json` for the same typed
+record set. The table scrolls horizontally when a small viewport needs it.
+It shows no live, staging or release batch.
+
+On a live served page (`amq-board serve`), both **Roadmap** and **Projects**
+also show ready and in-progress beads with owner dispatch controls: **Assign**
+(roster seat picker and optional brief), **Move** (seat and reason), and
+**Finish** (PR number or disposition and reason). A ready bead with a closed
+assignment offers **Reopen** in the session that holds its history. Move and
+Finish pass the opener ID shown by the board as `--expect`. A partial move
+resumes against its predecessor. Each control runs the allowlisted
+`amq dispatch assign|move|finish` command as `--me user` with no shell through
+the shared owner-action runner and displays any typed refusal verbatim. AMQ's
+`dispatch` authority rules remain the sole authority; static exports stay
+read-only.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
@@ -477,8 +505,15 @@ for the v1 storage and validation contract.
 - `seat_model_error`: the last event in the ready Pi seat's session file is an
   assistant model error. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
-  turn clears the stop, and an open prompt takes precedence. The notice lists
-  known open requests for that session and handle, the seat's last direct
+  turn clears the stop, and an open prompt takes precedence. A connection,
+  timeout, or upstream 408/5xx failure receives automatic ordinary-wake retries
+  after 2, 4, 8, and 16 minutes, then every 30 minutes. The retry schedule
+  persists per session, seat, and conversation across later failed assistant
+  events. A queued or running doorbell holds the next floor retry; a completed
+  turn, a terminal auth/quota/content error, or a conversation change clears it.
+  Retrying sends one status message through `amq send`; it never restarts or
+  reconfigures the harness. The floor notice says when these retries are on.
+  The notice lists known open requests for that session and handle, the seat's last direct
   status on each, and its assigned cards. Inspection commands read the request
   or card. Partial source coverage leaves additional assignments unknown.
   A provider error alone does not identify which request failed or prove that
@@ -554,9 +589,24 @@ age of the work does not decide escalation. No seat receives a second notice,
 the same delivered pair suppresses it. For `ready_not_started` and `seat_silent_on_work`, an owing seat that is absent from the
 live roster, is the observer, or is already a listed recipient goes directly to
 the existing recipients; for `idle_seat_ready_work` and `ready_queue_low`, listed recipients are never treated as idle builders. If a seat send fails, the lead gets the incident in
-that pass. Other problem kinds go directly to the listed recipients.
+that pass. Seat notices stay scoped to the notifier's routed session (and base-root seats) while the read-only floor check still reports all sessions. `news_overdue` omits any recipient who is the request's local sender, because AMQ's own `--news-within` follow-up already notifies them for the same deadline. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
+
+Eligible model-connection retries use label `model-retry` and the ordinary
+wake default. Their schedules live in `extensions/board/model-retries.json`
+under the notification lock. It reserves the next attempt before `amq send`:
+a crash or failed state write cannot put a possible submission back at the
+initial two-minute delay. A successful `amq send` proves inbox submission,
+not wake acknowledgment. Intermediate user/tool rows and missing or
+in-flight evidence retain the schedule; only affirmative completion,
+a terminal error, or a concrete conversation replacement clears it.
+An uncertain `send` result retries at bounded 6, 12, and 24 minute slots
+after the previous reservation, with at most three reconciliation attempts. A later observed
+mailbox drain resolves that possible submission without another injection.
+The file holds the seat, the conversation and the retry/error times,
+not provider error text or message content.
+A crash between send and record may repeat one attempt.
 
 PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
 `pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and
@@ -636,6 +686,47 @@ waits now.
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
+
+### Compare two periods
+
+```sh
+amq-board retro --compare
+amq-board retro --since 7d --compare --json
+```
+
+`--compare` shows the current cohort `[now-period, now)` and the adjacent
+previous cohort `[now-2*period, now-period)`. A request belongs to exactly
+one cohort according to its opening time. Both views otherwise use the same
+published snapshot. Later replies and closures remain attached to the
+request's opening cohort. Each owner-wait period stops at its cohort's
+`until`; `waiting_now` appears only in the current cohort and is measured
+against the common current clock. Text prints both exact bounds and
+current-minus-previous changes. A duration whose doubled length cannot fit
+`time.Duration` is refused before the command reads a publication.
+
+Default text and `amq/board-retro/v1` JSON do not change. Comparison JSON uses
+`amq/board-retro-comparison/v1`; it includes both `RetroView` measurements,
+their exact bounds and coverage, and the first complete-history baseline
+when known.
+The `deltas` object has these numeric fields, using `_seconds` for durations:
+
+- `requests`, `open`, `follow_ups`, `rework_rounds`, `rework_rounds_max`;
+- `first_reply_median_seconds`, `first_reply_max_seconds`;
+- `done_median_seconds`, `done_max_seconds`.
+
+A zero count means no recorded activity in complete history. Medians and
+maxima have `null` deltas if either cohort has no samples. A seat present in
+only one cohort has `presence: new` or `presence: gone`, and all its delta
+fields are `null`; comparison never fabricates a zero for its absent cohort.
+Seats in both cohorts have `presence: both`.
+
+If complete history cannot cover the whole cohort, its `retro` field is
+absent, `covered` is false, and `unknown_code` gives the reason:
+`history_unavailable`, `history_incomplete`, `history_pruned`,
+`history_baseline_unknown`, or `history_before_baseline`. No window is treated as zero merely because its
+older history is unavailable. If either cohort is unknown, `seats` is `null`
+and text reports unknown changes. An invalid internal interval uses
+`invalid_window`; normal CLI input is validated before the comparison.
 
 ## Tasks
 
@@ -830,20 +921,23 @@ confirmed is indeterminate, logged by action id and session, and never
 retried automatically; the page tells the owner to inspect the selected
 session's state.
 
-Each form attempt carries an `A-<8 hex UTC creation minute>-<12 hex random
-digits>` action id. Before dispatch, the
+Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`, `dispatch.reopen`,
+`dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an
+`A-<8 hex UTC creation minute>-<12 hex random
+digits>` action id and runs through one typed allowlisted runner as `--me user`
+with no shell. Before execution, the
 board atomically reserves `<board>/owner-actions/<id>.json` (mode `0600`)
 under the owner action lock with a request fingerprint. An identical retry
-replays the saved message id and recipients without sending; a different
-request with the same id is refused. A reservation whose delivery is
-uncertain is indeterminate and refuses another send, including after a
-crash between reservation and dispatch. Unknown delivery never becomes
-an automatic retry. The file holds no message text. Completed attempt
+replays the saved terminal result without running again; a different
+request with the same id is refused. A reservation whose outcome is
+uncertain stays pending/indeterminate and refuses another execution, including
+after a crash between reservation and dispatch. Unknown outcome never becomes
+an automatic retry. The file holds no message or brief text. Completed attempt
 records expire with the history prune; pending and unreadable records
-remain so retention cannot hide an uncertain delivery. An action id carries
+remain so retention cannot hide an uncertain execution. An action id carries
 its creation minute. Once retention could have removed its record, a missing
 record is refused with a thread-check command instead of allowing a second
-send; a still-present saved result can always replay. An id from a future
+execution; a still-present saved result can always replay. An id from a future
 minute is refused before dispatch.
 
 Text and HTML withhold request bodies; `--json` and the served

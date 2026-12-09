@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,8 +123,78 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 
 // PiModelStop identifies the session whose final event reports a model error.
 type PiModelStop struct {
-	SessionID string `json:"session_id"`
-	Detail    string `json:"detail"`
+	SessionID string    `json:"session_id"`
+	Detail    string    `json:"detail"`
+	At        time.Time `json:"at,omitzero"`
+	// Retry is true only for a connection or upstream-service failure.
+	// Class and Retry retain the full provider classifier's verdict.
+	// Detail is only the bounded display text.
+	Class string `json:"class,omitempty"`
+	Retry bool   `json:"retry,omitempty"`
+	// Completed records an affirmative final assistant completion in a
+	// verified file, not the disappearance of an old final error.
+	Completed bool `json:"completed,omitempty"`
+}
+
+// ModelRetryClass contains everything the classifier examined. Queue state
+// never stores provider text: this fact stays inside the transcript read.
+type ModelRetryClass struct {
+	Error  string
+	Class  string
+	Reason string
+}
+
+var (
+	modelHTTPStatus       = regexp.MustCompile(`(?im)(?:^\s*(?:error(?::|\s+))?(?:HTTP\s+)?([1-5][0-9]{2})(?:\s|[^\p{L}\p{N}]|$)|\bHTTP\s+([1-5][0-9]{2})(?:\s|[^\p{L}\p{N}]|$))`)
+	modelConnectionError  = regexp.MustCompile(`(?i)\b(?:connection|connect|socket)\b[^\n]*\b(?:refused|reset|closed|failed|unreachable|aborted|error|broken)\b|\b(?:timeout|timed out|dns|tls|eof|circuit breaker|service unavailable|bad gateway|gateway timeout)\b`)
+	modelNoAutomaticRetry = regexp.MustCompile(`(?i)\b(?:authentication|unauthorized|forbidden|invalid credentials?|api key|quota|credit balance|billing|rate limit|content filter|content_filter|safety)\b`)
+)
+
+// classifyPiModelError examines full provider input before display truncation.
+// The second input carries endpoint text retained outside error.message.
+func classifyPiModelError(detail, transport string) ModelRetryClass {
+	combined := detail
+	if transport != "" {
+		combined += "\n" + transport
+	}
+	facts := ModelRetryClass{Error: combined}
+	if combined == "" {
+		facts.Class = "undetermined"
+		return facts
+	}
+	// Status syntax is recognized before textual negative matches. In
+	// particular, "req-429-abc" is not a status restricting an HTTP 503.
+	matches := modelHTTPStatus.FindAllStringSubmatch(combined, -1)
+	code := 0
+	for _, match := range matches {
+		value := match[1]
+		if value == "" {
+			value = match[2]
+		}
+		code, _ = strconv.Atoi(value)
+	}
+	switch {
+	case (code >= 100 && code < 500 && code != 408) || code >= 600:
+		facts.Class, facts.Reason = "client_or_terminal", "provider status requires a changed request or account attention"
+	case modelNoAutomaticRetry.MatchString(combined):
+		facts.Class, facts.Reason = "authentication_or_limit", "authentication, permission or quota requires account attention"
+	case regexp.MustCompile(`(?i)prompt too long|context length|context window|maximum.*tokens`).MatchString(combined):
+		facts.Class, facts.Reason = "content", "content length requires a changed request"
+	default:
+		switch {
+		case (code >= 100 && code < 500 && code != 408) || code >= 600:
+			facts.Class, facts.Reason = "client_or_terminal", "provider status is not an upstream connection failure"
+		case code != 0 || modelConnectionError.MatchString(combined):
+			facts.Class, facts.Reason = "connection", "connection or upstream service may recover"
+		default:
+			facts.Class, facts.Reason = "undetermined", "provider failure needs operator diagnosis"
+		}
+	}
+	return facts
+}
+
+func retryableModelConnectionError(detail string) bool {
+	return classifyPiModelError(detail, "").Class == "connection"
 }
 
 func modelErrorDetail(message string) string {
@@ -165,9 +236,17 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		switch read.outcome {
 		case readDone:
 			acct.Read++
-			if read.modelError != "" {
-				for _, path := range fl.recordedPaths {
-					stops[path] = PiModelStop{SessionID: read.id, Detail: read.modelError}
+			for _, path := range fl.recordedPaths {
+				stop := PiModelStop{SessionID: read.id, Completed: read.completed}
+				if read.modelError != "" {
+					class := classifyPiModelError(read.modelError, read.modelErrorReason)
+					stop.Detail = modelErrorDetail(read.modelError)
+					stop.At = read.modelErrorAt
+					stop.Class = class.Class
+					stop.Retry = class.Class == "connection"
+				}
+				if read.modelError != "" || stop.Completed {
+					stops[path] = stop
 				}
 			}
 		case readUnverified:
@@ -292,20 +371,43 @@ func (e *piEntries) owner(c *piCount) string {
 }
 
 type piFileRead struct {
-	id, unknown string
-	modelError  string
-	file        *piFile
-	outcome     readOutcome
-	skipped     int
-	prompts     []prompt
-	counts      []piFileCount
-	provider    string
+	id, unknown      string
+	modelError       string
+	modelErrorReason string
+	modelErrorAt     time.Time
+	completed        bool
+	file             *piFile
+	outcome          readOutcome
+	skipped          int
+	prompts          []prompt
+	counts           []piFileCount
+	provider         string
 }
 
 type piFileCount struct {
 	id       string
 	ev       event
 	identity sessionIdentity
+}
+
+func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount, bool) {
+	var l piLine
+	if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
+		return "", piCount{}, false
+	}
+	if l.Message.Provider != "" {
+		provider = l.Message.Provider
+	}
+	u := l.Message.Usage
+	c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheWrite1h, u.CacheWrite), Out: u.Out}
+	if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
+		total := u.Cost.Total
+		c.Cost, c.CostKind = &total, "catalog estimate"
+		if u.Cost.TotalFromProvider {
+			c.CostKind = "provider-billed"
+		}
+	}
+	return l.ID, piCount{identity: sessionIdentity{provider: piProvider(provider)}, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}}, true
 }
 
 func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[piFileRead], caching bool) transcript[piFileRead] {
@@ -323,7 +425,8 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.outcome = readDone
 		return data
 	}
-	read.id = h.ID
+	read.id, read.modelErrorAt = h.ID, time.Time{}
+	read.completed = false
 	if string(h.Version) != strconv.Itoa(piFormat) {
 		// An unsupported or non-integer version reports a fixed diagnostic.
 		read.unknown = "pi session version is not verified"
@@ -349,18 +452,28 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 	read.file = file
 	if off < info.Size() {
 		read.modelError = ""
+		read.modelErrorAt = time.Time{}
+		read.completed = false
 	}
 	before := b.bytes
 	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
-		// Only the final event describes the seat now. Use the scanner's existing
-		// byte count so a later user, tool or custom row clears the stop.
-		if off+before-b.bytes == info.Size() && bytes.Contains(raw, []byte(`"error"`)) {
+		if off+before-b.bytes == info.Size() {
 			var row struct {
-				Type    string
-				Message struct{ Role, StopReason, ErrorMessage string }
+				Type      string
+				Timestamp string
+				Message   struct{ Role, StopReason, ErrorMessage string }
+				Error     string
 			}
-			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" && row.Message.StopReason == "error" {
-				read.modelError = modelErrorDetail(row.Message.ErrorMessage)
+			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" {
+				switch row.Message.StopReason {
+				case "error":
+					read.modelError = row.Message.ErrorMessage
+					read.modelErrorReason = row.Error
+					read.modelErrorAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
+				case "stop", "toolUse":
+					// Tool use ends the assistant message, not the turn.
+					read.completed = row.Message.StopReason == "stop"
+				}
 			}
 		}
 		if bytes.Contains(raw, []byte(`"model_change"`)) {
@@ -380,30 +493,17 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			}
 			return true
 		}
-		var l piLine
-		if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
+		id, c, ok := parsePiUsage(raw, since, read.provider)
+		if !ok {
 			return true
 		}
-		provider := l.Message.Provider
-		if provider == "" {
-			provider = read.provider
-		}
-		u := l.Message.Usage
-		c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheWrite1h, u.CacheWrite), Out: u.Out}
-		if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
-			total := u.Cost.Total
-			c.Cost, c.CostKind = &total, "catalog estimate"
-			if u.Cost.TotalFromProvider {
-				c.CostKind = "provider-billed"
-			}
-		}
-		identity := sessionIdentity{provider: piProvider(provider)}
-		read.counts = append(read.counts, piFileCount{id: l.ID, identity: identity, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}})
-		data.window.include(l.Timestamp)
+		read.counts = append(read.counts, piFileCount{id: id, identity: c.identity, ev: c.ev})
+		data.window.include(c.ev.at)
 		return true
 	})
 	if off+before-b.bytes != info.Size() {
 		read.modelError = ""
+		read.completed = false
 	}
 	file.complete = end.done
 	read.outcome = readIncomplete

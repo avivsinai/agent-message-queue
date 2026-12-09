@@ -15,6 +15,9 @@ func validOwnerLaunchShape(q AnswerRequest) bool {
 	if !validOwnerActionID(q.ActionID) || !validHandle(q.Session) || q.Item != "" || q.Option != "" || q.Text != "" || q.Handle != "" || q.Kind != "" {
 		return false
 	}
+	if q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" {
+		return false
+	}
 	return q.Action != ActionCloseSession || q.Generation != ""
 }
 

@@ -24,16 +24,16 @@ func TestOwnerSendActionExpiresAfterRetention(t *testing.T) {
 func TestOwnerSendPruneKeepsIndeterminateRecords(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
 	sent := AnswerRequest{Action: ActionSendHandle, ActionID: ownerSendStoreActionID("0123456789ab"), Handle: "worker", Kind: "todo", Text: "sent"}
-	if _, found, err := store.ReserveOwnerAction(sent, OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve sent: %v %v", found, err)
+	if _, replay, err := store.ReserveOwnerAction(sent, OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve sent: %v %v", replay, err)
 	}
 	if err := store.CommitOwnerAction(sent, OwnerActionPending, OwnerSendSent, AnswerResult{ID: "message-1", Recipient: "worker", Thread: "p2p/user__worker", ActionID: sent.ActionID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	pending := sent
 	pending.ActionID, pending.Text = ownerSendStoreActionID("aaaaaaaaaaaa"), "perhaps sent"
-	if _, found, err := store.ReserveOwnerAction(pending, OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve pending: %v %v", found, err)
+	if _, replay, err := store.ReserveOwnerAction(pending, OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve pending: %v %v", replay, err)
 	}
 	old := time.Now().Add(-prunedIDHorizon - time.Hour)
 	for _, id := range []string{sent.ActionID, pending.ActionID} {
@@ -68,8 +68,8 @@ func TestOwnerSendPruneKeepsIndeterminateRecords(t *testing.T) {
 func TestOwnerSendPruneSkipsLinkedDirectory(t *testing.T) {
 	outside := Store{Dir: t.TempDir()}
 	q := AnswerRequest{Action: ActionSendHandle, ActionID: ownerSendStoreActionID("0123456789ab"), Handle: "worker", Kind: "todo", Text: "sent"}
-	if _, found, err := outside.ReserveOwnerAction(q, OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve sent record: %v %v", found, err)
+	if _, replay, err := outside.ReserveOwnerAction(q, OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve sent record: %v %v", replay, err)
 	}
 	if err := outside.CommitOwnerAction(q, OwnerActionPending, OwnerSendSent, AnswerResult{ID: "message-1", Recipient: "worker", Thread: "p2p/user__worker", ActionID: q.ActionID}, nil, false); err != nil {
 		t.Fatal(err)

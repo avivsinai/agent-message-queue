@@ -58,6 +58,7 @@ checks need the matching macOS application.
 ```bash
 AMQ_CMUX_LIVE=1 go test ./internal/keepalive/adapter -run '^TestCmuxLiveDiscoverProbe$' -count=1 -v
 AMQ_GHOSTTY_LIVE=1 go test ./internal/keepalive/adapter -run '^TestGhosttyLiveDiscoverProbe$' -count=1 -v
+AMQ_GHOSTTY_LIVE=1 AMQ_GHOSTTY_LIVE_GITSTATUS="<path-to-gitstatus>" go test ./internal/launch -run '^TestGhosttyLiveInteractiveShellRecovery$' -count=1 -v
 AMQ_CLAUDE_LIVE=1 go test ./internal/keepalive/adapter -run '^TestClaudePrintLiveResumeAck$' -count=1 -v
 AMQ_CODEX_LIVE=1 AMQ_CODEX_LIVE_THREAD="<scratch-thread-uuid>" go test ./internal/keepalive/adapter -run '^TestCodexQueueLiveEnqueue$' -count=1 -v
 AMQ_TMUX_LIVE=1 go test ./internal/launch -run '^TestTmuxBackendLifecycleAndRecovery$' -count=1 -v
@@ -73,7 +74,13 @@ inside a pane of a scratch Rex session; it opens one tab in that session,
 starts a stub command in its two panes, renames the tab, adds one pane of its
 own, detaches one pane from the tab, and closes every pane it opened. The terminal probes create
 and close windows or workspaces; use a dedicated application instance with no concurrent
-users. The Claude check creates and resumes a scratch conversation. The agy check
+users. The Ghostty interactive shell recovery proof opens one disposable Ghostty
+window using a test-owned `ZDOTDIR` and the explicitly supplied `gitstatus`
+installation (leaving account dotfiles and existing panes untouched), logs the
+helper revision and startup state, proves `seat replace` and `seat remove` on
+an idle prompt, and proves exit 6 refusal with zero mutation for an attached
+background job, a foreground job, and `exec` replacing the shell; an
+unavailable backend or missing helper skips with no live-proof claim. The Claude check creates and resumes a scratch conversation. The agy check
 runs the installed `agy` with its own login, in a temporary directory, for two
 turns across a host restart. The Codex
 check submits to the exact live thread you supply; replace the placeholder

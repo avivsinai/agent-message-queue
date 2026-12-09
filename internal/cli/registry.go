@@ -64,6 +64,17 @@ func init() {
 		{Name: "drain", Summary: "Drain new messages (read, move to cur, emit receipts)", Handler: runDrain},
 		{Name: "monitor", Summary: "Combined watch+drain for co-op mode", Handler: runMonitor},
 		{Name: "reply", Summary: "Reply to a message (auto thread/refs)", Handler: runReply},
+		{
+			Name: "dispatch", Summary: "Assign, move, land, or finish a local work item",
+			Description: "Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.",
+			Handler:     runDispatch,
+			Children: []CommandInfo{
+				{Name: "assign", Summary: "Send a brief and assign its optional tracker card"},
+				{Name: "move", Summary: "Replace an assignment and notify the former seat"},
+				{Name: "land", Summary: "Squash-merge the reviewed head and finish even if checkout sync fails"},
+				{Name: "finish", Summary: "Close a work item on verified merge or explicit disposition"},
+			},
+		},
 		{Name: "handoff", Summary: "Hand a candidate commit to a reviewer and tell the requester", Handler: runHandoff},
 		{
 			Name:        "dlq",

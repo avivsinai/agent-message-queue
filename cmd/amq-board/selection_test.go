@@ -89,6 +89,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		{"cost", "usage: fleet ", "\n== Inbox ==", "usage"},
 		{"requests", "\n== Requests (", "\n== Roster ==", "requests"},
 		{"projects", "Paused. No pieces yet", "\n== History ==", "projects"},
+		{"roadmap", "Nothing on the roadmap yet: no pieces are recorded.", "\n== Flow ==", "projects"},
 		{"history", "\n== History ==", "\n== Flow ==", "historical"},
 		{"sources", "sources: ", "usage: fleet ", "sources"},
 		{"next", "\n== Next ==", "\n== Flow ==", "next cards"},

@@ -41,6 +41,24 @@ func TestProjectConfigRoundTripAndStrictAuthority(t *testing.T) {
 	}
 }
 
+func TestProjectConfigNativeAdoptionGrammarAndUniqueness(t *testing.T) {
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"agents":[{"handle":"claude","command":["claude"],"adopt_conversation":"`+nativeID+`"}]}`))
+	if err != nil || parsed.Agents[0].AdoptConversation != nativeID {
+		t.Fatalf("native adoption config = %#v, %v", parsed, err)
+	}
+	for name, document := range map[string]string{
+		"noncanonical": `{"schema":1,"agents":[{"handle":"claude","command":["claude"],"adopt_conversation":"11111111-1111-4111-8111-11111111111"}]}`,
+		"duplicate":    `{"schema":1,"agents":[{"handle":"one","command":["claude"],"adopt_conversation":"` + nativeID + `"},{"handle":"two","command":["claude"],"adopt_conversation":"` + nativeID + `"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseProjectConfig(".amq/launch.json", []byte(document)); err == nil {
+				t.Fatal("invalid native adoption declaration was accepted")
+			}
+		})
+	}
+}
+
 func TestProjectConfigNormalizesLegacyMinimalRoster(t *testing.T) {
 	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`))
 	if err != nil {

@@ -19,14 +19,19 @@ import (
 )
 
 const (
-	ActionSendHandle    = "send.handle"
-	ActionCloseSession  = "close.session"
-	ActionResumeSession = "resume.session"
+	ActionSendHandle     = "send.handle"
+	ActionCloseSession   = "close.session"
+	ActionResumeSession  = "resume.session"
+	ActionDispatchAssign = "dispatch.assign"
+	ActionDispatchReopen = "dispatch.reopen"
+	ActionDispatchMove   = "dispatch.move"
+	ActionDispatchFinish = "dispatch.finish"
 )
 
 type AnswerRequest struct {
 	Action, Item, Option, Text                  string
 	ActionID, Session, Handle, Kind, Generation string
+	Reason, Disposition, PR, Expect             string
 }
 
 type AnswerResult struct {
@@ -39,6 +44,11 @@ type AnswerResult struct {
 	CheckThread   string `json:"check_thread,omitempty"`
 	Replayed      bool   `json:"replayed,omitempty"`
 	Indeterminate bool   `json:"indeterminate,omitempty"`
+	Item          string `json:"item,omitempty"`
+	Assignee      string `json:"assignee,omitempty"`
+	Tracker       string `json:"tracker,omitempty"`
+	BusClosed     bool   `json:"bus_closed,omitempty"`
+	OK            bool   `json:"ok,omitempty"`
 }
 
 func validOwnerActionID(id string) bool {
@@ -159,8 +169,11 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	}
 	if len(request.Text) > answerTextMaxBytes {
 		what := "the answer"
-		if request.Action == ActionSendHandle {
+		switch request.Action {
+		case ActionSendHandle:
 			what = "the message"
+		case ActionDispatchAssign, ActionDispatchReopen:
+			what = "the brief"
 		}
 		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("%s is %d bytes; the limit is %s", what, len(request.Text), answerTextLimit())})
 		return
@@ -174,10 +187,13 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	if result.Indeterminate && (request.Action == ActionCloseSession || request.Action == ActionResumeSession) && l.Logf != nil {
 		l.Logf("owner-launch action=%s session=%s reason=indeterminate-launch", request.ActionID, request.Session)
 	}
+	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
+		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
+	}
 	status := http.StatusOK
-	if result.CheckThread != "" {
+	if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
-	} else if result.ID == "" {
+	} else if !result.OK && result.ID == "" {
 		status = http.StatusConflict
 	}
 	write(status, result)
@@ -204,7 +220,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			return AnswerRequest{}, false
 		}
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation", "reason", "disposition", "pr", "expect":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -225,8 +241,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
-		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"]}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == ""
+		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
@@ -241,6 +258,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerSendShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
+	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
+		return q, validDispatchShape(q)
 	default:
 		return AnswerRequest{}, false
 	}

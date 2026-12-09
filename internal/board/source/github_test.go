@@ -128,8 +128,11 @@ func TestGitHubPlacesCapturedGraphQLResponse(t *testing.T) {
 	if e := fact("15", "ci_failed_url"); e.URL != "https://checks.example.test/jobs/42" {
 		t.Errorf("external failed check URL = %v", e)
 	}
-	if it, found := items["8"]; found {
-		t.Errorf("non-default-branch PR was mapped: %+v", it)
+	if e := fact("8", "baseRefName"); e.Value != "release-v1" {
+		t.Errorf("stacked merge base = %+v", e)
+	}
+	if e := fact("8", "merge_sha"); e.Value != "1234567890123456789012345678901234567891" {
+		t.Errorf("stacked merge SHA = %+v", e)
 	}
 
 	// A review request found only by the search still reaches the queue.
@@ -597,6 +600,33 @@ func writeFile(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// A cancelled CI run and its successful replacement on the same head made the floor report red CI (iw4g).
+func TestGitHubProjectsLatestCheckOnHead(t *testing.T) {
+	const cancelled = `{"name":"build","conclusion":"CANCELLED","startedAt":"2026-12-09T14:11:53Z"}`
+	const replacement = `{"name":"build","conclusion":"SUCCESS","startedAt":"2026-12-09T14:12:09Z"}`
+	for _, tc := range []struct{ name, nodes, want string }{
+		{"replacement passed", replacement + "," + cancelled, "SUCCESS"},
+		{"only cancellation", cancelled, "PENDING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"data":{"r0":{"pullRequests":{"nodes":[{"number":1,"commits":{"nodes":[{"commit":{"oid":"head","statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[` + tc.nodes + `,{"name":"lint","conclusion":"SUCCESS"}]}}}}]}}]}}}}`
+			res := source.GitHub{}.Build([]byte(body), []string{"octo-org/demo"}, githubNow, nil)
+			if len(res.Items) != 1 {
+				t.Fatalf("PR evidence missing: %+v", res)
+			}
+			for _, e := range res.Items[0].Evidence {
+				if e.Field == "checks" {
+					if e.Value != tc.want {
+						t.Errorf("checks = %q, want %q", e.Value, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("head has no checks evidence")
+		})
+	}
 }
 
 func TestGitHubTruncatedHeadChecksIsExplicit(t *testing.T) {

@@ -90,10 +90,10 @@ func (d wakeDoorbellDelivery) description() string {
 	if label == "" {
 		return summary
 	}
-	return fmt.Sprintf("%s (%s%s ago)", summary, label, formatWakeDeliveryAge(*d.AgeSeconds))
+	return fmt.Sprintf("%s (%s%s ago)", summary, label, formatElapsedSeconds(*d.AgeSeconds))
 }
 
-func formatWakeDeliveryAge(seconds int64) string {
+func formatElapsedSeconds(seconds int64) string {
 	if seconds < 0 {
 		seconds = 0
 	}

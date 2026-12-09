@@ -44,6 +44,7 @@ type Participant struct {
 // recipient referencing the request opener directly. It is a progress handback
 // only: it never closes the request or changes tracker state.
 type RequestProgress struct {
+	Deviation bool        `json:"deviation,omitempty"`
 	MessageID string      `json:"message_id"`
 	Seat      Participant `json:"seat"`
 	Created   time.Time   `json:"created,omitzero"`
@@ -90,8 +91,16 @@ const (
 	ObligationUnknown = "unknown"
 )
 
+// RequestRef identifies the successor request and its local read command.
+type RequestRef struct {
+	ID      string  `json:"id"`
+	Subject string  `json:"subject"`
+	Read    *Action `json:"read,omitempty"`
+}
+
 // Request is one request message and its observed replies.
 type Request struct {
+	ReplacedBy *RequestRef        `json:"replaced_by,omitempty"`
 	Message    Message            `json:"message"`
 	Summary    string             `json:"summary,omitempty"`
 	Age        string             `json:"age"`
@@ -108,6 +117,8 @@ type Request struct {
 	StaleResolved  bool          `json:"stale_resolved,omitempty"`
 	SettleBy       []Participant `json:"settle_by,omitempty"`
 	SettleCommand  string        `json:"settle_command,omitempty"`
+	SettleReason   string        `json:"settle_reason,omitempty"`
+	Settlement     *Settlement   `json:"settlement,omitempty"`
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
@@ -426,6 +437,9 @@ func (x requestIndex) encodedEvidence(key string) []byte {
 func (x requestIndex) digest(r Request) string {
 	m := r.Message
 	extra := []string{m.Key}
+	if r.ReplacedBy != nil {
+		extra = append(extra, x.byID[m.Namespace+"#"+r.ReplacedBy.ID]...)
+	}
 	if n := len(m.Refs); n > 0 {
 		extra = append(extra, x.byID[m.Namespace+"#"+m.Refs[n-1]]...)
 	}
@@ -501,12 +515,13 @@ func (x requestIndex) digest(r Request) string {
 // RequestView projects every request the owner has not dismissed or
 // cancelled. Recent requests are grouped by the renderers; here they are
 // ordered no-direct-reply first, then newest first.
-func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string) {
+func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string, *Settlement) {
 	if !r.Open {
-		return false, nil, ""
+		return false, nil, "", nil
 	}
 	rows := obligations[r.Message.Key]
 	resolved := false
+	reason := settledRequestReason(x, r)
 	for _, task := range r.Tasks {
 		resolved = resolved || task.State == StateDone
 	}
@@ -523,9 +538,38 @@ func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread
 		}
 	}
 	if !resolved {
-		return false, nil, ""
+		return false, nil, "", nil
 	}
-	return true, settledParticipants(rows), settleCommand(rows, x.s.Messages[r.Message.Key])
+	command, settlement := settleCommand(rows, x.s.Messages[r.Message.Key])
+	if settlement != nil {
+		settlement.Reason = reason
+	}
+	return true, settledParticipants(rows), command, settlement
+}
+
+func settledRequestReason(x requestIndex, r Request) string {
+	for _, binding := range r.Tasks {
+		if binding.State != StateDone {
+			continue
+		}
+		title := binding.Title
+		if title == "" {
+			title = binding.TaskID
+		}
+		return title + " done"
+	}
+	for _, binding := range r.Tasks {
+		task, ok := x.s.Tasks[binding.TaskID]
+		if !ok {
+			continue
+		}
+		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
+			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
+				return alias + " done or merged"
+			}
+		}
+	}
+	return ""
 }
 
 func settledParticipants(rows []*thread.Obligation) []Participant {
@@ -538,12 +582,28 @@ func settledParticipants(rows []*thread.Obligation) []Participant {
 	return result
 }
 
+// Settlement is the precise reply that closes only this resolved request.
+// The board selects it; the AMQ CLI executes the same reply reducer as the
+// printed command, rather than settling unrelated requests on its thread.
+type Settlement struct {
+	RequestID string `json:"request_id"`
+	Root      string `json:"root"`
+	Session   string `json:"session,omitempty"`
+	OwedBy    string `json:"owed_by"`
+	Reason    string `json:"reason"`
+}
+
+const settledRequestBody = "This request needs nothing more; this done marker closes only its own request."
+
+// SettledReplyBody is the body carried by the board's exact settlement reply.
+func SettledReplyBody() string { return settledRequestBody }
+
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
 // Every open recipient is identified; the command exists only for one.
-func settleCommand(obligations []*thread.Obligation, m Message) string {
+func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settlement) {
 	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
-		return ""
+		return "", nil
 	}
 	copy := m.Copies[0]
 	for _, ob := range obligations {
@@ -555,15 +615,15 @@ func settleCommand(obligations []*thread.Obligation, m Message) string {
 			!slices.Contains(copy.Agents, ob.Owner.Handle) {
 			continue
 		}
-		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'This request needs nothing more; this done marker closes only its own request.'"}
+		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'" + settledRequestBody + "'"}
 		for i, word := range words {
 			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
 				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
 			}
 		}
-		return strings.Join(words, " ")
+		return strings.Join(words, " "), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
 	}
-	return ""
+	return "", nil
 }
 
 func (s Snapshot) RequestView(now time.Time) RequestView {
@@ -583,12 +643,14 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
+		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
-		r.StaleResolved, r.SettleBy, r.SettleCommand = resolvedRequest(x, r, obligations)
+		r.StaleResolved, r.SettleBy, r.SettleCommand, r.Settlement = resolvedRequest(x, r, obligations)
+		r.SettleReason = settledRequestReason(x, r)
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:
@@ -853,8 +915,13 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 		cand := RequestProgress{
 			MessageID: rm.ID,
 			Seat:      rec.participant(),
-			Summary:   x.s.messageSummary(replyKey),
+			Deviation: slices.Contains(rm.Labels, "deviation"),
 			Read:      progressReadAction(rm),
+		}
+		if cand.Deviation {
+			cand.Summary = rm.Subject
+		} else {
+			cand.Summary = x.s.messageSummary(replyKey)
 		}
 		if dated {
 			cand.Created = rt
@@ -890,6 +957,42 @@ func progressReadAction(rm Message) *Action {
 		return &act
 	}
 	return nil
+}
+
+func (x requestIndex) replacement(r Request, rows []*thread.Obligation) *RequestRef {
+	if r.Sender == nil {
+		return nil
+	}
+	var result *RequestRef
+	for _, ob := range rows {
+		id, _ := thread.ReplacementID(ob.Opener, ob.ClosedBy)
+		if id == "" {
+			continue
+		}
+		keys := x.byID[r.Message.Namespace+"#"+id]
+		if len(keys) != 1 {
+			continue
+		}
+		sender, known := x.senderOfKey(keys[0])
+		if !known {
+			continue
+		}
+		sameSender := sender == *r.Sender
+		ownerSuccessor := sender.Project == "" && r.Sender.Project == "" && sender.Session == r.Sender.Session && sender.Handle == thread.HumanHandle
+		if !sameSender && !ownerSuccessor {
+			continue
+		}
+		next := x.s.messageEnvelope(keys[0])
+		entry := obligationEntry(next, x.project)
+		if !thread.ValidSuccessor(ob.Opener, &entry) {
+			continue
+		}
+		if result != nil && result.ID != id {
+			return nil
+		}
+		result = &RequestRef{ID: id, Subject: next.Subject, Read: progressReadAction(next)}
+	}
+	return result
 }
 
 func requestObligationState(r Request, reduced []*thread.Obligation) string {

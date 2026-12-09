@@ -55,6 +55,7 @@ type pageRequestGroup struct {
 // pageRequestProgress is one scoped recipient's latest nonclosing status reply
 // on a request row.
 type pageRequestProgress struct {
+	Deviation bool
 	Seat      string
 	MessageID string
 	Time      string
@@ -64,6 +65,7 @@ type pageRequestProgress struct {
 }
 
 type pageRequest struct {
+	ReplacedBy                                 *RequestRef
 	Full                                       bool
 	ID, Key, MessageID, Kind, Title, From, To  string
 	Obligation                                 string
@@ -170,6 +172,7 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 				when, whenAt = age(now.Sub(prog.Created))+" ago", prog.Created.UTC().Format(time.RFC3339)
 			}
 			row.Progress = append(row.Progress, pageRequestProgress{
+				Deviation: prog.Deviation,
 				Seat:      clean(participantLabel(prog.Seat)),
 				MessageID: clean(prog.MessageID),
 				Time:      when,
@@ -204,7 +207,7 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 // of whom, and when, with the thread command. Bodies stay in --json.
 func olderRow(r Request, now time.Time) pageRequest {
 	msg := r.Message
-	row := pageRequest{Key: clean(msg.Key), MessageID: clean(msg.ID), Kind: clean(kindWord(msg.Kind, r.Ruling)), Title: cleanTitle(msg.Subject), From: clean(msg.From), Age: "time unknown", Summary: clean(r.Summary)}
+	row := pageRequest{ReplacedBy: r.ReplacedBy, Key: clean(msg.Key), MessageID: clean(msg.ID), Kind: clean(kindWord(msg.Kind, r.Ruling)), Title: cleanTitle(msg.Subject), From: clean(msg.From), Age: "time unknown", Summary: clean(r.Summary)}
 	if row.Title == "" {
 		row.Title = "(no subject)"
 	}

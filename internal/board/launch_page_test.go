@@ -22,7 +22,7 @@ func TestOwnerLaunchPageConfirmsAndClassifiesResults(t *testing.T) {
 	if start < 0 {
 		t.Fatal("launch script start not found")
 	}
-	end := strings.Index(source[start:], "\n  var inbox =")
+	end := strings.Index(source[start:], "\n    function dispatchPayload(form)")
 	if end < 0 {
 		t.Fatal("launch script block not found")
 	}

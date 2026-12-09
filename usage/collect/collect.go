@@ -31,6 +31,8 @@ type Request struct {
 	Deadline time.Duration
 	// ClientName and ClientVersion identify the caller to the app-server.
 	ClientName, ClientVersion string
+	// History optionally adds local Claude/pi transcript collection to the pass.
+	History History
 	// Codex optionally adds account identity and plan collection to the pass.
 	Codex Codex
 }
@@ -136,12 +138,22 @@ func dueProvider(facts usage.Result, provider, bin string, homes []string, now t
 // the snapshot unchanged. A pass keeps no state for the next: all pacing
 // lives in the durable journal.
 func Run(ctx context.Context, req Request, fx edge.Effects) usage.Result {
+	if req.historyEnabled() && req.Interval > 0 && req.Deadline > 0 {
+		facts := runFacts(ctx, req, fx)
+		historyResult, _ := runHistoryIfDue(ctx, req, fx)
+		logHistoryFailures(historyResult)
+		return facts
+	}
+	return runFacts(ctx, req, fx)
+}
+
+func runFacts(ctx context.Context, req Request, fx edge.Effects) usage.Result {
 	facts, err := fx.Store.LoadFacts()
 	if err != nil {
 		// An unreadable snapshot is replaced by the next publication.
 		facts = infraFailure(usage.FailCacheRead, err)
 	}
-	if (req.Codex.Bin == "" || len(req.Codex.Homes) == 0) && (req.Claude.Bin == "" || len(req.Claude.Homes) == 0) {
+	if (req.Codex.Bin == "" || len(req.Codex.Homes) == 0) && (req.Claude.Bin == "" || len(req.Claude.Homes) == 0) && !req.historyEnabled() {
 		return facts
 	}
 	if req.Interval <= 0 || req.Deadline <= 0 {

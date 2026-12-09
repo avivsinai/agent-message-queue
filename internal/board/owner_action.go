@@ -14,15 +14,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
 	OwnerActionPending = "pending"
+	OwnerActionDone    = "done"
+	OwnerActionRefused = "refused"
 	OwnerSendSent      = "sent"
 
 	ownerActionRecordVersion = 1
 	ownerActionRecordLimit   = 16 << 10
+	dispatchReasonMaxBytes   = 1024
 )
 
 var ErrOwnerActionConflict = errors.New("owner action id already names another request")
@@ -39,14 +43,90 @@ type OwnerActionRecord struct {
 	Terminal    bool            `json:"terminal,omitempty"`
 }
 
+// IsDispatchAction reports whether action is an allowlisted board dispatch mutation.
+func IsDispatchAction(action string) bool {
+	return action == ActionDispatchAssign || action == ActionDispatchReopen || action == ActionDispatchMove || action == ActionDispatchFinish
+}
+
+// DispatchThreadID returns the deterministic AMQ thread ID that `amq dispatch`
+// uses for work item ref.
+func DispatchThreadID(item string) string {
+	return format.DispatchThreadID(item)
+}
+
 func validOwnerSendShape(q AnswerRequest) bool {
 	return q.Action == ActionSendHandle && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
 		(q.Kind == "todo" || q.Kind == "question") && validHandle(q.Handle) &&
-		(q.Session == "" || validHandle(q.Session)) && strings.TrimSpace(q.Text) != ""
+		(q.Session == "" || validHandle(q.Session)) && strings.TrimSpace(q.Text) != "" &&
+		q.Generation == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
 func ValidateOwnerSend(q AnswerRequest) bool {
 	return validOwnerSendShape(q) && len(q.Text) <= answerTextMaxBytes
+}
+
+func validDispatchItem(item string) bool {
+	if item == "" || strings.HasPrefix(item, "-") {
+		return false
+	}
+	_, ok, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: item})
+	return err == nil && ok
+}
+
+func validDispatchReason(reason string) bool {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" || len(trimmed) > dispatchReasonMaxBytes {
+		return false
+	}
+	return !strings.ContainsFunc(reason, format.IsControl)
+}
+
+func validDispatchPR(pr string) bool {
+	if pr == "" || len(pr) > 9 || pr[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(pr); i++ {
+		if pr[i] < '0' || pr[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(pr)
+	return err == nil && n > 0
+}
+
+func validDispatchShape(q AnswerRequest) bool {
+	if !validOwnerActionID(q.ActionID) || !validDispatchItem(q.Item) || q.Option != "" || q.Kind != "" || q.Generation != "" ||
+		(q.Session != "" && !validHandle(q.Session)) || (q.Expect != "" && !validMessageID(q.Expect)) {
+		return false
+	}
+	switch q.Action {
+	case ActionDispatchAssign, ActionDispatchReopen:
+		return validHandle(q.Handle) && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	case ActionDispatchMove:
+		return validHandle(q.Handle) && q.Text == "" && validDispatchReason(q.Reason) && q.Disposition == "" && q.PR == ""
+	case ActionDispatchFinish:
+		if q.Handle != "" || q.Text != "" {
+			return false
+		}
+		if q.Disposition != "" {
+			switch q.Disposition {
+			case "done", "wontfix", "withdrawn":
+			default:
+				return false
+			}
+			return q.PR == "" && validDispatchReason(q.Reason)
+		}
+		if q.Reason != "" {
+			return false
+		}
+		return q.PR == "" || validDispatchPR(q.PR)
+	default:
+		return false
+	}
+}
+
+func ValidateDispatchRequest(q AnswerRequest) bool {
+	return validDispatchShape(q) && len(q.Text) <= answerTextMaxBytes
 }
 
 // OwnerActionExpired matches completed-record retention. Saved-result
@@ -83,6 +163,17 @@ func ownerSendFingerprint(q AnswerRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func dispatchFingerprint(q AnswerRequest) string {
+	raw, _ := json.Marshal(struct {
+		Version                       int
+		Action, Session, Item, Handle string
+		Text, Reason, Disposition, PR string
+		Expect                        string `json:",omitempty"` // Preserve fingerprints for actions saved before generation checks.
+	}{ownerActionRecordVersion, q.Action, q.Session, q.Item, q.Handle, q.Text, q.Reason, q.Disposition, q.PR, q.Expect})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func ownerActionPath(dir, actionID string) string {
 	return filepath.Join(dir, "owner-actions", actionID+".json")
 }
@@ -93,6 +184,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 		return ownerSendFingerprint(q), nil
 	case ActionCloseSession, ActionResumeSession:
 		return ownerLaunchFingerprint(q), nil
+	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
+		return dispatchFingerprint(q), nil
 	default:
 		return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)
 	}

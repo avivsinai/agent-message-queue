@@ -435,3 +435,78 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 		t.Fatalf("unsafe-thread empty handback did not report unavailable:\n%s", dashText)
 	}
 }
+
+func TestRequestDeviationShowsAssigneeSubject(t *testing.T) {
+	ask := requestMessage("ask", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
+	reply := requestMessage("progress", "status", "work", "worker", []string{"lead"}, "s1", requestNow, ask.ID)
+	reply.Labels = []string{"deviation"}
+	reply.Subject = "Using the checked-in fixture"
+	m := requestSnapshot(ask, reply).Project(DefaultConfig(), requestNow, "test")
+	r := m.Requests.Recent[0]
+	p := r.Recipients[0].LatestProgress
+	if !r.Open || p == nil || !p.Deviation || p.Summary != reply.Subject {
+		t.Fatalf("open=%v progress=%+v", r.Open, p)
+	}
+	text, page := renderFaces(t, m, "requests")
+	for _, face := range []string{text, page} {
+		if !strings.Contains(face, "deviated: "+reply.Subject) {
+			t.Fatalf("missing deviation reason: %s", face)
+		}
+	}
+}
+
+func TestRequestShowsReplacementInAnotherThread(t *testing.T) {
+	a := requestMessage("original", "todo", "old", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	b := requestMessage("successor", "todo", "new", "lead", []string{"other"}, "s1", requestNow.Add(-time.Hour))
+	settle := requestMessage("marker", "decision", "old", "lead", []string{"worker"}, "s1", requestNow, a.ID)
+	settle.Labels = []string{"settled-through"}
+	settle.Notify = format.NotifyPassive
+	settle.Context = map[string]any{"superseded_by": b.ID, "settlement_reason": "work moved"}
+	m := requestSnapshot(a, b, settle).Project(DefaultConfig(), requestNow, "test")
+	var original, successor *Request
+	for i := range m.Requests.Recent {
+		r := &m.Requests.Recent[i]
+		switch r.Message.ID {
+		case a.ID:
+			original = r
+		case b.ID:
+			successor = r
+		}
+	}
+	if original == nil || original.Open || successor == nil || !successor.Open {
+		t.Fatalf("unexpected requests: %+v", m.Requests.Recent)
+	}
+	ref := original.ReplacedBy
+	if ref == nil || ref.ID != b.ID || ref.Subject != b.Subject || ref.Read == nil || !strings.Contains(ref.Read.Command, "--id "+b.Thread) {
+		t.Fatalf("original replacement = %+v", ref)
+	}
+	text, page := renderFaces(t, m, "requests")
+	for _, face := range []string{text, page} {
+		if !strings.Contains(face, "replaced by "+b.ID) {
+			t.Fatalf("missing replacement: %s", face)
+		}
+	}
+}
+
+// agent-message-queue-iaof: an owner move settles the lead's opener via
+// settled_for and supersedes it with user's successor todo; the board must
+// show that replacement lineage.
+func TestRequestShowsOwnerReplacement(t *testing.T) {
+	a := requestMessage("original", "todo", "work/item", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	b := requestMessage("successor", "todo", "work/item", "user", []string{"other"}, "s1", requestNow.Add(-time.Hour))
+	settle := requestMessage("marker", "decision", "work/item", "user", []string{"worker"}, "s1", requestNow, a.ID)
+	settle.Labels = []string{"settled-through"}
+	settle.Notify = format.NotifyPassive
+	settle.Context = map[string]any{"settled_for": "lead", "superseded_by": b.ID, "settlement_reason": "owner moved work"}
+	m := requestSnapshot(a, b, settle).Project(DefaultConfig(), requestNow, "test")
+	var original *Request
+	for i := range m.Requests.Recent {
+		if m.Requests.Recent[i].Message.ID == a.ID {
+			original = &m.Requests.Recent[i]
+			break
+		}
+	}
+	if original == nil || original.Open || original.ReplacedBy == nil || original.ReplacedBy.ID != b.ID {
+		t.Fatalf("owner-replaced original = %+v, want closed with ReplacedBy=%s", original, b.ID)
+	}
+}

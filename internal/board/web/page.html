@@ -112,7 +112,8 @@
     <h3 class="title" id="{{.ID}}">{{template "title" .}}</h3>
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
-    {{if .Progress}}<ul class="request-progress" aria-label="Latest progress">{{range .Progress}}<li><strong>{{.Seat}}</strong> · {{if .TimeAt}}<time datetime="{{.TimeAt}}">{{.Time}}</time>{{else}}{{.Time}}{{end}}{{if .Summary}}: {{.Summary}}{{else}}{{if .Read}} · <code>{{.Read.Command}}</code>{{else}} · summary and local read unavailable{{end}}{{end}}</li>{{end}}</ul>{{end}}
+    {{with .ReplacedBy}}<p>replaced by {{.ID}} · {{.Subject}}{{with .Read}} · <code>{{.Command}}</code>{{end}}</p>{{end}}
+    {{if .Progress}}<ul class="request-progress" aria-label="Latest progress">{{range .Progress}}<li><strong>{{.Seat}}</strong> · {{if .TimeAt}}<time datetime="{{.TimeAt}}">{{.Time}}</time>{{else}}{{.Time}}{{end}}{{if .Deviation}} · deviated: {{.Summary}}{{else if .Summary}}: {{.Summary}}{{else}}{{if .Read}} · <code>{{.Read.Command}}</code>{{else}} · summary and local read unavailable{{end}}{{end}}</li>{{end}}</ul>{{end}}
     {{if .Tasks}}<ul class="request-tasks" aria-label="Bound tasks">{{range .Tasks}}<li>{{.}}</li>{{end}}</ul>{{end}}
     <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .Obligation}}<span class="item-state">{{.Obligation}}</span>{{end}}<span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
@@ -178,6 +179,102 @@
 {{end}}
 {{define "cmd"}}
 <div class="cmd"><label class="cmd-label">{{.Label}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
+{{end}}
+{{define "dispatch-work"}}
+{{if or .Ready .InProgress}}
+<section class="dispatch-work" aria-labelledby="{{.ViewID}}-dispatch-heading">
+  <h2 class="dispatch-heading" id="{{.ViewID}}-dispatch-heading">Work dispatch</h2>
+  {{if .Ready}}
+  <div class="dispatch-group" aria-labelledby="{{.ViewID}}-dispatch-ready">
+    <h3 class="dispatch-group-head" id="{{.ViewID}}-dispatch-ready">Ready <span class="stage-count">{{len .Ready}}</span></h3>
+    <ul class="dispatch-list">
+      {{range $item := .Ready}}
+      <li class="dispatch-item" data-dispatch-item="{{$item.ID}}">
+        <div class="dispatch-item-head">
+          <span class="dispatch-id token">{{$item.ID}}</span>
+          <strong class="dispatch-title">{{$item.Title}}</strong>
+          <span class="dispatch-meta">{{$item.Stage}}{{if $item.Assignee}} · {{$item.Assignee}}{{end}}</span>
+        </div>
+        {{if $item.Summary}}<p class="dispatch-summary">{{$item.Summary}}</p>{{end}}
+        {{if $.WriteToken}}
+        <div class="dispatch-controls">
+          <details class="dispatch-action item-details">
+            {{$label := "Assign"}}{{if $item.Reopen}}{{$label = "Reopen"}}{{end}}
+            <summary>{{$label}}</summary>
+            <form class="dispatch-form" data-dispatch-form="{{if $item.Reopen}}dispatch.reopen{{else}}dispatch.assign{{end}}" data-item="{{$item.ID}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
+              {{if $item.AssignSeats}}
+              <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.AssignSeats}}<option value="{{.Handle}}" data-session="{{.Session}}"{{if eq .Handle $item.Assignee}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+              <label>Brief (optional)<textarea name="brief" rows="3" data-dispatch-brief placeholder="Leave empty to use the bead description"></textarea></label>
+              <div class="dispatch-buttons"><button type="submit">{{$label}}</button></div>
+              <p class="dispatch-result" role="status" aria-live="polite"></p>
+              {{else}}
+              <p class="dispatch-result is-error" role="status" aria-live="polite">No seats in the published roster.</p>
+              {{end}}
+              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+            </form>
+          </details>
+        </div>
+        {{end}}
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+  {{if .InProgress}}
+  <div class="dispatch-group" aria-labelledby="{{.ViewID}}-dispatch-active">
+    <h3 class="dispatch-group-head" id="{{.ViewID}}-dispatch-active">In progress <span class="stage-count">{{len .InProgress}}</span></h3>
+    <ul class="dispatch-list">
+      {{range $item := .InProgress}}
+      <li class="dispatch-item" data-dispatch-item="{{$item.ID}}">
+        <div class="dispatch-item-head">
+          <span class="dispatch-id token">{{$item.ID}}</span>
+          <strong class="dispatch-title">{{$item.Title}}</strong>
+          <span class="dispatch-meta">{{$item.Stage}}{{if $item.Assignee}} · {{$item.Assignee}}{{end}}{{if $item.PRLabel}} · {{$item.PRLabel}}{{end}}</span>
+        </div>
+        {{if $item.Summary}}<p class="dispatch-summary">{{$item.Summary}}</p>{{end}}
+        {{if $.WriteToken}}
+        {{if $item.SessionKnown}}
+        {{if $item.MoveNotice}}<p class="dispatch-meta">{{$item.MoveNotice}}</p>{{end}}
+        <div class="dispatch-controls">
+          {{if $item.MoveSeats}}
+          <details class="dispatch-action item-details">
+            <summary>Move</summary>
+            <form class="dispatch-form" data-dispatch-form="dispatch.move" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
+              <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.MoveSeats}}<option value="{{.Handle}}">{{.Label}}</option>{{end}}</select></label>
+              <label>Reason<input type="text" name="reason" required maxlength="1024" data-dispatch-reason{{if $item.MoveReason}} value="{{$item.MoveReason}}" readonly{{end}} placeholder="Why this item is moving"></label>
+              <div class="dispatch-buttons"><button type="submit">Move</button></div>
+              <p class="dispatch-result" role="status" aria-live="polite"></p>
+              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+            </form>
+          </details>
+          {{else if not $item.MoveNotice}}
+          <p class="dispatch-meta">Move unavailable: no other seats in this assignment session.</p>
+          {{end}}
+          {{if $item.AllowFinish}}
+          <details class="dispatch-action item-details">
+            <summary>Finish</summary>
+            <form class="dispatch-form" data-dispatch-form="dispatch.finish" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
+              <label>PR number (leave blank for disposition)<input type="text" name="pr" inputmode="numeric" value="{{$item.PR}}" data-dispatch-pr placeholder="e.g. 2070"></label>
+              <label>Disposition (instead of PR)<select name="disposition" data-dispatch-disposition><option value="">Merged PR</option><option value="done">done (no PR)</option><option value="wontfix">wontfix</option><option value="withdrawn">withdrawn</option></select></label>
+              <label>Reason (required for disposition)<input type="text" name="reason" maxlength="1024" data-dispatch-reason placeholder="Why this item is finished without a PR"></label>
+              <div class="dispatch-buttons"><button type="submit">Finish</button></div>
+              <p class="dispatch-result" role="status" aria-live="polite"></p>
+              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+            </form>
+          </details>
+          {{end}}
+        </div>
+        {{else}}
+        <p class="dispatch-meta">{{$item.UnavailableReason}}</p>
+        {{end}}
+        {{end}}
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+</section>
+{{end}}
 {{end}}
 
 {{define "queue-mark"}}data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%223%22%20fill%3D%22%233455e1%22/%3E%3Cpath%20d%3D%22M3%203h10v2H3zm0%204h8v2H3zm0%204h6v2H3z%22%20fill%3D%22white%22/%3E%3C/svg%3E{{end}}

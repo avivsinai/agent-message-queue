@@ -44,18 +44,20 @@ type ProjectAgentConfig struct {
 	// those fields from the role, RoleFile with the path it was found at, and
 	// RoleFileResolved with the file read through a symbolic link when that
 	// file is elsewhere. The seat entry itself sets none of them.
-	Role             string               `json:"role,omitempty"`
-	RoleFile         string               `json:"-"`
-	RoleFileResolved string               `json:"-"`
-	Adapter          string               `json:"adapter,omitempty"`
-	Command          []string             `json:"command,omitempty"`
-	Named            *bool                `json:"named,omitempty"`
-	Env              map[string]string    `json:"env,omitempty"`
-	Cwd              string               `json:"cwd,omitempty"`
-	ResumePolicy     ResumePolicy         `json:"resume_policy,omitempty"`
-	InitialInput     *InitialInputRequest `json:"initial_input,omitempty"`
-	ResumeInput      *InitialInputRequest `json:"resume_input,omitempty"`
-	Wrapper          *Wrapper             `json:"wrapper,omitempty"`
+	Role              string               `json:"role,omitempty"`
+	RoleFile          string               `json:"-"`
+	RoleFileResolved  string               `json:"-"`
+	Adapter           string               `json:"adapter,omitempty"`
+	Command           []string             `json:"command,omitempty"`
+	Named             *bool                `json:"named,omitempty"`
+	Env               map[string]string    `json:"env,omitempty"`
+	Cwd               string               `json:"cwd,omitempty"`
+	Worktree          *WorktreeDeclaration `json:"worktree,omitempty"`
+	AdoptConversation string               `json:"adopt_conversation,omitempty"`
+	ResumePolicy      ResumePolicy         `json:"resume_policy,omitempty"`
+	InitialInput      *InitialInputRequest `json:"initial_input,omitempty"`
+	ResumeInput       *InitialInputRequest `json:"resume_input,omitempty"`
+	Wrapper           *Wrapper             `json:"wrapper,omitempty"`
 }
 
 func ResolveAgentNamed(agent, project *bool) bool {
@@ -177,6 +179,8 @@ func (cfg ProjectConfig) Validate() error {
 		return fmt.Errorf("launch config requires at least one agent")
 	}
 	seen := make(map[string]struct{}, len(cfg.Agents))
+	worktreePaths := make(map[string]struct{})
+	adoptions := make(map[string]string)
 	for i, agent := range cfg.Agents {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
@@ -185,6 +189,23 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("duplicate agent handle %q", agent.Handle)
 		}
 		seen[agent.Handle] = struct{}{}
+		if agent.Worktree != nil {
+			path := agent.Worktree.Path
+			if err := agent.Worktree.Validate(); err != nil {
+				return fmt.Errorf("agent %q: %w", agent.Handle, err)
+			}
+			if _, exists := worktreePaths[path]; exists {
+				return fmt.Errorf("agent %q: %w", agent.Handle, worktreeError("worktree_path_duplicate", "worktree path %q is declared more than once", path))
+			}
+			worktreePaths[path] = struct{}{}
+		}
+		if agent.AdoptConversation != "" {
+			key := agent.Adapter + "\x00" + agent.AdoptConversation
+			if other := adoptions[key]; other != "" {
+				return fmt.Errorf("agents %q and %q cannot adopt the same native conversation", other, agent.Handle)
+			}
+			adoptions[key] = agent.Handle
+		}
 		if err := agent.validateExecution(); err != nil {
 			// The fields that failed come from the role file, so the repair
 			// belongs there.
@@ -199,6 +220,9 @@ func (cfg ProjectConfig) Validate() error {
 
 // validateExecution checks the fields that a seat entry or its role supplies.
 func (agent ProjectAgentConfig) validateExecution() error {
+	if agent.Worktree != nil && strings.TrimSpace(agent.Cwd) != "" {
+		return worktreeError("worktree_conflicts_with_cwd", "agent %q cannot declare both worktree and cwd", agent.Handle)
+	}
 	if agent.Adapter == "" {
 		return fmt.Errorf("agent %q has no adapter", agent.Handle)
 	}
@@ -209,6 +233,9 @@ func (agent ProjectAgentConfig) validateExecution() error {
 		if arg == "" || strings.ContainsRune(arg, 0) {
 			return fmt.Errorf("agent %q command contains an invalid argument", agent.Handle)
 		}
+	}
+	if agent.AdoptConversation != "" && !validUUID(agent.AdoptConversation) {
+		return fmt.Errorf("agent %q has invalid adopt_conversation %q; want a canonical native UUID", agent.Handle, agent.AdoptConversation)
 	}
 	if agent.InitialInput != nil {
 		if agent.InitialInput.Kind != InitialInputArgument && agent.InitialInput.Kind != InitialInputFile {

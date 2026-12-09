@@ -190,6 +190,37 @@ func TestCleanupHistoryKeepsOpenObligations(t *testing.T) {
 	}
 }
 
+// Dispatch review finding 8: history cleanup erased completed assignments.
+func TestCleanupHistoryKeepsCompletedWorkThreads(t *testing.T) {
+	for _, policy := range [][]string{{"--history-older-than", "1h"}, {"--history-max-size", "1B"}} {
+		t.Run(policy[0], func(t *testing.T) {
+			root := initializedSendMailboxRoot(t, "lead", "seat")
+			start := time.Now().UTC().Add(-24 * time.Hour)
+			ids, _ := writeThreadOpenMessages(t, root, []threadOpenMessage{
+				{name: "assignment", from: "lead", to: "seat", kind: format.KindTodo, thread: "work/parser"},
+				{name: "completion", from: "seat", to: "lead", kind: format.KindStatus, labels: []string{"done"}, refs: []string{"assignment"}, thread: "work/parser"},
+			}, func(i int, _ threadOpenMessage) time.Time { return start.Add(time.Duration(i) * time.Second) })
+			copies := []string{}
+			for _, m := range []struct{ id, from, to string }{{ids["assignment"], "lead", "seat"}, {ids["completion"], "seat", "lead"}} {
+				name := m.id + ".md"
+				read := filepath.Join(fsq.AgentInboxCur(root, m.to), name)
+				if err := os.Rename(filepath.Join(fsq.AgentInboxNew(root, m.to), name), read); err != nil {
+					t.Fatal(err)
+				}
+				copies = append(copies, read, filepath.Join(fsq.AgentOutboxSent(root, m.from), name))
+			}
+			if _, _, err := captureEnvOutput(t, func() error { return runCleanup(append(policy, "--root", root, "--yes")) }); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range copies {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("work thread copy after cleanup: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // Outside review 2026-12-06 finding 1: bridged header IDs differ from
 // transfer-derived occurrence and receipt filenames; both must stay protected.
 func TestCleanupHistoryKeepsUnresolvedBridgedObligation(t *testing.T) {

@@ -722,6 +722,16 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		}
 		fmt.Fprintf(b, "  %s: %s\n", dormant, strings.Join(by, ", "))
 	}
+	if len(m.RemovableWorktrees) > 0 {
+		b.WriteString("  removable worktrees (merged, clean):\n")
+		for _, wt := range m.RemovableWorktrees {
+			seat := "seat unknown"
+			if s := clean(wt.Seat); s != "" {
+				seat = "added by " + s
+			}
+			fmt.Fprintf(b, "    %s · %s · %s\n", clean(wt.Path), seat, clean(wt.RemoveCommand))
+		}
+	}
 }
 
 func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]string) {
@@ -876,6 +886,9 @@ func requestLine(r Request, now time.Time) string {
 		from = participantLabel(*r.Sender)
 	}
 	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(requestRecipients(r)) + " · " + when
+	if r.ReplacedBy != nil {
+		line += " · replaced by " + clean(r.ReplacedBy.ID) + " · " + cleanTitle(r.ReplacedBy.Subject)
+	}
 	return line + requestDeadlineAt(r, now)
 }
 
@@ -902,7 +915,9 @@ func writeRequestProgressLines(b *strings.Builder, r Request, now time.Time) {
 			when = age(now.Sub(p.Created)) + " ago"
 		}
 		line := "latest status · " + clean(participantLabel(p.Seat)) + " · " + when
-		if summary := clean(p.Summary); summary != "" {
+		if p.Deviation {
+			line += " · deviated: " + clean(p.Summary)
+		} else if summary := clean(p.Summary); summary != "" {
 			line += ": " + summary
 		} else if p.Read != nil {
 			line += " · " + p.Read.Command

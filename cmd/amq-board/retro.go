@@ -16,6 +16,7 @@ import (
 func runRetro(args []string) int {
 	flags := flag.NewFlagSet("amq-board retro", flag.ContinueOnError)
 	since := flags.String("since", "14d", "measure requests opened in this duration")
+	compare := flags.Bool("compare", false, "compare with the preceding equal-length window")
 	asJSON := flags.Bool("json", false, "print request history as JSON")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -32,6 +33,10 @@ func runRetro(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-board retro: --since needs a positive duration, got %q\n", *since)
 		return exitUsage
 	}
+	if *compare && period > board.RetroComparisonMaxPeriod {
+		fmt.Fprintf(os.Stderr, "amq-board retro: --compare cannot form two adjacent windows from %q\n", *since)
+		return exitUsage
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	state, cfg, fresh, err := readPublishedSnapshot(ctx)
@@ -39,14 +44,14 @@ func runRetro(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
-	return retroPublishedAt(state, cfg, *since, *asJSON, fresh, time.Now())
+	return retroPublishedAt(state, cfg, *since, *asJSON, *compare, fresh, time.Now())
 }
 
 func retroPublished(state board.Snapshot, cfg board.FileConfig, since string, asJSON bool, now time.Time) int {
-	return retroPublishedAt(state, cfg, since, asJSON, board.Freshness{}, now)
+	return retroPublishedAt(state, cfg, since, asJSON, false, board.Freshness{}, now)
 }
 
-func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, asJSON bool, fresh board.Freshness, now time.Time) int {
+func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, asJSON, compare bool, fresh board.Freshness, now time.Time) int {
 	period, _ := board.ParseDuration(since)
 	// Retro reports measured history, not a deliberately historical view:
 	// over-age input refuses through check's binding.
@@ -54,12 +59,32 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
-	view := state.Retro(now.Add(-period), now, cfg.Board)
 	if err := state.EvidenceError(); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
 	var err error
+	if compare {
+		comparison := state.RetroComparison(now.Add(-period), now, cfg.Board)
+		if asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			err = enc.Encode(struct {
+				Schema      string    `json:"schema"`
+				GeneratedAt time.Time `json:"generated_at"`
+				PublishedAt time.Time `json:"published_at"`
+				board.RetroComparison
+			}{board.RetroComparisonSchema, now, state.SourceObservedAt(fresh), comparison})
+		} else {
+			err = state.WriteRetroComparison(os.Stdout, comparison, since)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board retro:", err)
+			return exitGeneral
+		}
+		return 0
+	}
+	view := state.Retro(now.Add(-period), now, cfg.Board)
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")

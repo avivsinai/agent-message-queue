@@ -199,11 +199,15 @@ func staleACPNotes(probes []staleProbe, path string) []boundaryFailure {
 		for i, pid := range pids {
 			parts[i] = strconv.Itoa(pid)
 		}
+		remedy := "Re-run doctor"
+		if strings.HasPrefix(reason, "lsof is not available:") {
+			remedy = "Make lsof available and check PATH (normally includes /usr/sbin on macOS), then run `command -v lsof` and re-run doctor"
+		}
 		notes = append(notes, boundaryFailure{
 			Boundary: "stale_harness",
 			Subject:  "pid(s) " + strings.Join(parts, ", "),
 			Detail:   fmt.Sprintf("could not check amq-acp pid(s) %s: %s", strings.Join(parts, ", "), reason),
-			Remedy:   "Re-run doctor",
+			Remedy:   remedy,
 		})
 	}
 	return notes

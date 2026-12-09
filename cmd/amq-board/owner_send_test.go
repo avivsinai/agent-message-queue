@@ -132,8 +132,8 @@ func TestOwnerSendQuestionKind(t *testing.T) {
 func TestOwnerSendPendingReservationRefusesRetry(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-0123456789ab"), Handle: "worker", Kind: "todo", Text: "Never dispatched"}
-	if _, found, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve: found %v error %v", found, err)
+	if _, replay, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve: replay %v error %v", replay, err)
 	}
 	w := f.serve(f.request(ownerSendBody(q.ActionID, q.Text)))
 	if w.Code != 502 || !strings.Contains(w.Body.String(), `"indeterminate":true`) || !strings.Contains(w.Body.String(), "check_thread") || len(ownerSends(t, f)) != 0 {
@@ -169,8 +169,8 @@ func TestOwnerSendExpiredIDRequiresInspectionWithoutAnotherSend(t *testing.T) {
 		t.Fatalf("expired id created a new reservation: %v", err)
 	}
 	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: id, Handle: "worker", Kind: "todo", Text: "A retained old result"}
-	if _, found, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve retained old result: found %v error %v", found, err)
+	if _, replay, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || replay {
+		t.Fatalf("reserve retained old result: replay %v error %v", replay, err)
 	}
 	if err := f.store.CommitOwnerAction(q, board.OwnerActionPending, board.OwnerSendSent, board.AnswerResult{ID: "old-message", Recipient: "worker", Thread: ownerSendRequestThread(q), ActionID: id}, nil, false); err != nil {
 		t.Fatal(err)

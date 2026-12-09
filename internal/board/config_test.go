@@ -144,6 +144,15 @@ func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
 	}
 }
 
+func TestParseDurationRejectsDayOverflow(t *testing.T) {
+	if period, err := ParseDuration("106752d"); err == nil {
+		t.Fatalf("one day beyond time.Duration returned %v without an error", period)
+	}
+	if period, err := ParseDuration("106751d"); err != nil || period <= 0 {
+		t.Fatalf("largest complete day duration = %v, %v", period, err)
+	}
+}
+
 func oneBadKeyChecks(key string) func(t *testing.T, cfg FileConfig, warnings []string) {
 	return func(t *testing.T, cfg FileConfig, warnings []string) {
 		if len(warnings) != 1 || !strings.Contains(warnings[0], `"`+key+`"`) {

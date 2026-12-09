@@ -279,8 +279,8 @@ func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
 			PublishedAt: now.Add(-time.Minute),
 			Stations: []Station{
 				{Session: "s1", Handle: "codex", Harness: "codex", State: StationNotMeasured, StateWhy: codexWhy},
-				{Session: "s1", Handle: "amit3", Harness: "pi", State: StationNotMeasured, StateWhy: piWhy},
-				{Session: "s1", Handle: "amit5", Harness: "pi", State: StationNotMeasured, StateWhy: piWhy},
+				{Session: "s1", Handle: "builder2", Harness: "pi", State: StationNotMeasured, StateWhy: piWhy},
+				{Session: "s1", Handle: "builder5", Harness: "pi", State: StationNotMeasured, StateWhy: piWhy},
 				{Session: "s1", Handle: "offseat", Harness: "claude", State: StationNotMeasured, StateWhy: offWhyText},
 			},
 		}
@@ -303,7 +303,7 @@ func TestFloorProblemCapSeverityAndSetupNote(t *testing.T) {
 		}
 		// Plate faces do not repeat the setup paragraph; side sheets retain it,
 		// and a Not measured seat with another reason keeps its own short line.
-		for _, handle := range []string{"codex", "amit3", "amit5"} {
+		for _, handle := range []string{"codex", "builder2", "builder5"} {
 			id := stationPlateID("s1", handle)
 			start := before(floor, `id="`+id+`"`)
 			summaryEnd := start + before(floor[start:], `</summary>`)

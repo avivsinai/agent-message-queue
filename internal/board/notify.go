@@ -27,6 +27,8 @@ type InputRunner interface {
 // Published may hold a just-committed snapshot; Notify uses it only while the
 // committed snapshot and journal still match.
 type NotifyPlan struct {
+	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
+	AfterServiceGap bool
 	Sender, Session string
 	Recipients      []string
 	Roster          []RosterEntry
@@ -163,6 +165,20 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return plan.Store.writeDelivered(delivered)
 		}
 		for _, problem := range problems {
+			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
+				// This lead has no idle seat to load. The global floor check
+				// still reports other sessions' idle seats.
+				continue
+			}
+			if isSeatNotice(problem.Kind) && !plan.seatInRoutedSession(problem) {
+				// Another lead's session owns this seat. The global floor check
+				// still reports it, but this notifier does not alert another
+				// session's lead.
+				continue
+			}
+			if problem.Kind == ProblemNewsOverdue && len(plan.newsOverdueRecipients(problem)) == 0 {
+				continue
+			}
 			if problem.Kind == ProblemSourceFailed {
 				// A failed source can hide an ongoing incident for this pass.
 				canPrune = false
@@ -172,6 +188,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
+			if plan.AfterServiceGap {
+				switch problem.Kind {
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
+					continue
+				}
+			}
 			if problem.Kind == ProblemPRUnreviewed {
 				// Incomplete review evidence can withhold dispatch while the same
 				// head still needs its earlier reservation reconciled.
@@ -205,10 +227,29 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
-			case ProblemReadyQueueLow:
-				if !hasNonRecipientIdleHandle(problem.idleHandles, plan.Recipients) {
+			case ProblemStackBaseMerged:
+				if !sourceComplete(report.Model, "github") {
+					canPrune = false
 					continue
 				}
+				recipients = plan.stackRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
+			case ProblemCardUnblocked:
+				if !plan.seatInRoutedSession(problem) {
+					continue
+				}
+				if !sourceComplete(report.Model, "beads") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.stackRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
+			case ProblemNewsOverdue:
+				recipients = plan.newsOverdueRecipients(problem)
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -243,11 +284,16 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
+		if !stale {
+			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
+		}
 		if canPrune {
 			changed := false
+			openHeads := openPRHeads(report.Model)
+			githubIncomplete := githubSourceIncomplete(report.Model)
 
 			for entry := range delivered {
-				if entry.Session == plan.Session && !active[entry.Incident] {
+				if entry.Session == plan.Session && !active[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
 					delete(delivered, entry)
 					changed = true
 				}
@@ -278,16 +324,108 @@ func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
 	return plan.Recipients, false
 }
 
-func hasNonRecipientIdleHandle(handles, recipients []string) bool {
-	if len(handles) == 0 {
-		return true
-	}
-	for _, h := range handles {
-		if !slices.Contains(recipients, h) {
+func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
+	for _, seat := range problem.idleSeats {
+		if (seat.Session == "" || seat.Session == plan.Session) && !slices.Contains(plan.Recipients, seat.Handle) {
 			return true
 		}
 	}
 	return false
+}
+
+func isSeatNotice(kind ProblemKind) bool {
+	switch kind {
+	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
+		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork:
+		return true
+	}
+	return false
+}
+
+func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
+	return problem.Session == "" || problem.Session == plan.Session
+}
+
+// newsOverdueRecipients drops any recipient who is the request's local sender
+// (already notified by AMQ's --news-within follow-up timer) and keeps
+// named-session news notices (including human-owed deadlines) scoped to the
+// routed session.
+func (plan NotifyPlan) newsOverdueRecipients(problem Problem) []string {
+	ownerSession := problem.ownerSession
+	if ownerSession == "" {
+		ownerSession = problem.Session
+	}
+	if ownerSession != "" && ownerSession != plan.Session && (problem.requester.Project != "" || problem.requester.Session != plan.Session) {
+		return nil
+	}
+	var out []string
+	for _, recipient := range plan.Recipients {
+		if problem.requester.Project == "" && problem.requester.Session == plan.Session && problem.requester.Handle == recipient {
+			continue
+		}
+		out = append(out, recipient)
+	}
+	return out
+}
+
+func sourceComplete(m Model, name string) bool {
+	for _, source := range m.Sources {
+		if source.Name == name {
+			return !source.ReadFailed && !source.Partial
+		}
+	}
+	return false
+}
+
+func githubSourceIncomplete(m Model) bool {
+	for _, source := range m.Sources {
+		if source.Name == "github" {
+			return source.ReadFailed || source.Partial
+		}
+	}
+	return false
+}
+
+func openPRHeads(m Model) map[string]bool {
+	heads := map[string]bool{}
+	for _, pr := range radarPRs(m) {
+		if pr.mergedAt.IsZero() && pr.head != "" {
+			heads[fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head)] = true
+		}
+	}
+	return heads
+}
+
+// prHeadNoticeRetained keeps per-head PR notice ledger entries while that PR is
+// still open at the same head SHA so transient mergeable or check flickers do
+// not prune the entry and re-notify for the same (kind, PR, head).
+func prHeadNoticeRetained(incident string, openHeads map[string]bool, githubIncomplete bool) bool {
+	raw := strings.TrimPrefix(incident, "review_request/")
+	var parts []string
+	if err := json.Unmarshal([]byte(raw), &parts); err != nil || len(parts) != 2 {
+		return false
+	}
+	switch ProblemKind(parts[0]) {
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemPRUnreviewed:
+		return githubIncomplete || openHeads[parts[1]]
+	default:
+		return false
+	}
+}
+
+func (plan NotifyPlan) stackRecipients(problem Problem) []string {
+	if problem.Session != "" && problem.Session != plan.Session || problem.Handle == plan.Sender {
+		return nil
+	}
+	if problem.Handle == "" {
+		return plan.Recipients
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return plan.Recipients
 }
 
 func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {
@@ -296,6 +434,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 		return errors.New("floor notice runner does not support stdin")
 	}
 	text := problem.Text
+	if problem.noticeText != "" {
+		text = problem.noticeText
+	}
 	if seatTargeted {
 		switch problem.Kind {
 		case ProblemPRCIFailed:

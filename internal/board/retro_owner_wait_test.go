@@ -149,7 +149,7 @@ func TestRetroOwnerWaitClosedObligationIsNeverWaitingNow(t *testing.T) {
 	done := requestMessage("done", "status", ask.Thread, reservedHuman, []string{"lead"}, "s1", t0.Add(-30*time.Minute), "q")
 	done.Labels = []string{"done"}
 	s := requestSnapshot(ask, done)
-	w := s.ownerWait(t0.Add(-time.Hour), t0, DefaultConfig())
+	w := s.ownerWait(t0.Add(-time.Hour), t0, t0, DefaultConfig())
 	if w == nil {
 		t.Fatal("OwnerWait = nil, want a measurement")
 	}

@@ -1,0 +1,429 @@
+package board
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+type amqSeatVerdict struct {
+	verdict    string
+	created    time.Time
+	responseID string
+}
+
+func (a amqSeatVerdict) newerThan(b amqSeatVerdict) bool {
+	if !a.created.Equal(b.created) {
+		return a.created.After(b.created)
+	}
+	return a.responseID > b.responseID
+}
+
+// amqPRReview summarizes non-author AMQ review_response observations bound to
+// an open pull request's current head SHA. AMQ verdicts keep their own
+// provenance and never forge GitHub merge approval.
+type amqPRReview struct {
+	reviewedHead bool
+	bySeat       map[Participant]amqSeatVerdict
+}
+
+func (r *amqPRReview) recordHeadVerdict(seat Participant, v amqSeatVerdict) {
+	if !format.IsValidReviewVerdict(v.verdict) {
+		return
+	}
+	r.reviewedHead = true
+	if r.bySeat == nil {
+		r.bySeat = map[Participant]amqSeatVerdict{}
+	}
+	if prev, ok := r.bySeat[seat]; !ok || v.newerThan(prev) {
+		r.bySeat[seat] = v
+	}
+}
+
+func (r amqPRReview) changesRequested() bool {
+	for _, v := range r.bySeat {
+		if v.verdict == format.ReviewVerdictChangesRequested || v.verdict == format.ReviewVerdictHold {
+			return true
+		}
+	}
+	return false
+}
+
+func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
+	id := strings.ToLower(fmt.Sprintf("github.com/%s#%d", pr.repo, pr.number))
+	out := amqPRReview{}
+	if stored, ok := m.reviewedPRs[id]; ok {
+		out.reviewedHead = stored.reviewedHead
+		if len(stored.bySeat) > 0 {
+			out.bySeat = make(map[Participant]amqSeatVerdict, len(stored.bySeat))
+			for seat, v := range stored.bySeat {
+				out.bySeat[seat] = v
+			}
+		}
+	}
+	for _, v := range pr.verdicts {
+		if v.PullRequest != "" && !strings.EqualFold(v.PullRequest, id) {
+			continue
+		}
+		if pr.builder.Handle != "" && v.Seat.Handle == pr.builder.Handle && (pr.builder.Session == "" || pr.builder.Session == v.Seat.Session) {
+			continue
+		}
+		if !v.Historical && v.Commit != "" && strings.EqualFold(v.Commit, pr.head) {
+			out.recordHeadVerdict(v.Seat, amqSeatVerdict{
+				verdict:    v.Verdict,
+				created:    v.Created,
+				responseID: v.ResponseID,
+			})
+		}
+	}
+	return out
+}
+
+type openPRTarget struct {
+	refID   string
+	head    string
+	builder Owner
+}
+
+// attachAMQPRReviews projects AMQ review_response messages onto open pull
+// requests so radar checks count fleet reviews alongside GitHub reviews.
+func (s Snapshot) attachAMQPRReviews(m *Model) {
+	byRef := map[string]*openPRTarget{}
+	byNumber := map[int][]string{}
+	byTask := map[string][]string{}
+	byAttached := map[string][]string{}
+	addUnique := func(index map[string][]string, key, refID string) {
+		if key != "" && !slices.Contains(index[key], refID) {
+			index[key] = append(index[key], refID)
+		}
+	}
+	collect := func(cards []Card) {
+		for _, c := range cards {
+			builder := radarBuilder(c)
+			var cardPRs []string
+			for _, it := range c.Items {
+				if it.Source != "github" || it.State == StateDone || ForgeType(it) != ForgePullRequest {
+					continue
+				}
+				pr, ok := radarFromItem(it)
+				if !ok || !pr.mergedAt.IsZero() {
+					continue
+				}
+				refID := strings.ToLower(fmt.Sprintf("github.com/%s#%d", pr.repo, pr.number))
+				cardPRs = append(cardPRs, refID)
+				if cur, exists := byRef[refID]; exists {
+					if cur.builder.Handle == "" {
+						cur.builder = builder
+					}
+					if cur.head == "" {
+						cur.head = pr.head
+					}
+				} else {
+					byRef[refID] = &openPRTarget{refID: refID, head: pr.head, builder: builder}
+					if !slices.Contains(byNumber[pr.number], refID) {
+						byNumber[pr.number] = append(byNumber[pr.number], refID)
+					}
+				}
+			}
+			if len(cardPRs) != 1 {
+				continue
+			}
+			refID := cardPRs[0]
+			addUnique(byTask, c.ID, refID)
+			for _, alias := range c.Aliases {
+				addUnique(byTask, alias, refID)
+			}
+			for _, it := range c.Items {
+				if it.Ref.Kind == RefBead {
+					addUnique(byTask, it.Ref.ID, refID)
+				}
+			}
+			for _, a := range c.Attachments {
+				if !a.Cancelled {
+					addUnique(byAttached, a.Message.Key, refID)
+				}
+			}
+		}
+	}
+	for i := range m.Columns {
+		collect(m.Columns[i].Cards)
+	}
+	collect(m.Historical)
+	collect(m.Forge)
+	if len(byRef) == 0 {
+		return
+	}
+
+	type msgIDKey struct{ ns, id string }
+	byMsgID := make(map[msgIDKey]string, len(s.Messages))
+	for key, raw := range s.Messages {
+		if raw.ID != "" {
+			byMsgID[msgIDKey{ns: raw.Namespace, id: raw.ID}] = key
+		}
+	}
+
+	reviewed := map[string]amqPRReview{}
+	for key, raw := range s.Messages {
+		if raw.Kind != format.KindReviewResponse {
+			continue
+		}
+		msg := s.messageEnvelope(key)
+		if msg.ContextError != "" || msg.From == "" || msg.FromProject != "" || msg.ReplyProject != "" || msg.ReplyTo != "" {
+			continue
+		}
+		var parent Message
+		hasParent := false
+		if len(msg.Refs) > 0 {
+			if pKey, ok := byMsgID[msgIDKey{ns: msg.Namespace, id: msg.Refs[len(msg.Refs)-1]}]; ok {
+				parent = s.messageEnvelope(pKey)
+				hasParent = parent.ID != "" && parent.ContextError == ""
+			}
+		}
+		if hasParent && parent.From == msg.From {
+			continue
+		}
+		derived := s.messageDerived(key)
+		var parentDerived MessageDerived
+		if hasParent {
+			parentDerived = s.messageDerived(parent.Key)
+		}
+		targets := matchReviewResponsePRs(msg, derived, parent, hasParent, parentDerived, byRef, byNumber, byTask, byAttached)
+		if len(targets) == 0 {
+			continue
+		}
+		verdict, commit := extractAMQReviewVerdict(msg, derived, parent, hasParent, parentDerived)
+		created, _ := messageTime(msg)
+		seat := Participant{Session: msg.Session, Handle: msg.From}
+		for _, refID := range targets {
+			pr := byRef[refID]
+			if pr.builder.Handle != "" && msg.From == pr.builder.Handle && (pr.builder.Session == "" || pr.builder.Session == msg.Session) {
+				continue
+			}
+			if !reviewCommitMatchesHead(commit, pr.head) {
+				continue
+			}
+			rec := reviewed[refID]
+			rec.recordHeadVerdict(seat, amqSeatVerdict{
+				verdict:    verdict,
+				created:    created,
+				responseID: msg.ID,
+			})
+			reviewed[refID] = rec
+		}
+	}
+	if len(reviewed) > 0 {
+		m.reviewedPRs = reviewed
+	}
+}
+
+var (
+	githubPullURLRe = regexp.MustCompile(`(?i)https://github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[^0-9]|$)`)
+	repoHashPRRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])([a-z0-9_.-]+/[a-z0-9_.-]+)#([1-9][0-9]*)(?:[^a-z0-9]|$)`)
+	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
+	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{40})(?:[^0-9a-fA-F]|$)`)
+	prefixedCommit  = regexp.MustCompile(`(?i)\b(?:on|at|head|commit|sha)\s+([0-9a-f]{7,40})\b`)
+)
+
+func matchReviewResponsePRs(
+	msg Message, derived MessageDerived,
+	parent Message, hasParent bool, parentDerived MessageDerived,
+	byRef map[string]*openPRTarget,
+	byNumber map[int][]string,
+	byTask map[string][]string,
+	byAttached map[string][]string,
+) []string {
+	// 1. Explicit handoff.pull_request on parent or response binds strictly.
+	for _, ctx := range []map[string]any{parent.Context, msg.Context} {
+		if prRef, explicit := parseHandoffPullRequestRef(ctx); explicit {
+			refID := strings.ToLower(prRef)
+			if refID != "" && byRef[refID] != nil {
+				return []string{refID}
+			}
+			return nil
+		}
+	}
+	// 2. Explicit PR URL, repo#N, or unique #N in subject/refs first, then first line.
+	headerTexts := []string{msg.Subject, strings.Join(msg.Refs, " ")}
+	if hasParent {
+		headerTexts = append(headerTexts, parent.Subject, strings.Join(parent.Refs, " "))
+	}
+	bodyTexts := []string{firstNonEmptyLine(msg.Body, derived.Summary)}
+	if hasParent {
+		bodyTexts = append(bodyTexts, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+	}
+	var out []string
+	add := func(refID string) {
+		if byRef[refID] != nil && !slices.Contains(out, refID) {
+			out = append(out, refID)
+		}
+	}
+	scanPRTexts := func(texts []string) {
+		for _, text := range texts {
+			if text == "" {
+				continue
+			}
+			for _, m := range githubPullURLRe.FindAllStringSubmatch(text, -1) {
+				add(strings.ToLower("github.com/" + m[1] + "#" + m[2]))
+			}
+			for _, m := range repoHashPRRe.FindAllStringSubmatch(text, -1) {
+				add(strings.ToLower("github.com/" + m[1] + "#" + m[2]))
+			}
+			for _, m := range bareHashPRRe.FindAllStringSubmatch(text, -1) {
+				if n, err := strconv.Atoi(m[1]); err == nil && len(byNumber[n]) == 1 {
+					add(byNumber[n][0])
+				}
+			}
+		}
+	}
+	scanPRTexts(headerTexts)
+	if len(out) > 0 {
+		return out
+	}
+	scanPRTexts(bodyTexts)
+	if len(out) > 0 {
+		return out
+	}
+	// 3. Task / card attachment when the task maps uniquely to one open PR.
+	for _, key := range []string{msg.Key, parent.Key} {
+		if refs := byAttached[key]; len(refs) == 1 {
+			add(refs[0])
+		}
+	}
+	for _, ctx := range []map[string]any{msg.Context, parent.Context} {
+		if taskRef, ok, err := format.ParseTaskRef(ctx); err == nil && ok {
+			if refs := byTask[taskRef]; len(refs) == 1 {
+				add(refs[0])
+			}
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, tok := range append(slices.Clone(derived.BeadTokens), parentDerived.BeadTokens...) {
+		if refs := byTask[tok]; len(refs) == 1 {
+			add(refs[0])
+		}
+	}
+	return out
+}
+
+func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message, hasParent bool, parentDerived MessageDerived) (verdict, commit string) {
+	if v, ok, err := format.ParseReviewVerdict(msg.Context); err == nil && ok {
+		return v.Verdict, v.Commit
+	}
+	if hasParent {
+		if c, ok, err := format.ParseHandoffCommit(parent.Context); err == nil && ok {
+			commit = c
+		}
+	}
+	line := firstNonEmptyLine(msg.Body, derived.Summary)
+	if commit == "" {
+		commit = extractCommitToken(msg.Subject, line)
+		if commit == "" && hasParent {
+			commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+		}
+	}
+	for _, label := range msg.Labels {
+		switch strings.ToLower(strings.TrimSpace(label)) {
+		case format.ReviewVerdictChangesRequested, "changes-requested":
+			return format.ReviewVerdictChangesRequested, commit
+		case format.ReviewVerdictHold:
+			return format.ReviewVerdictHold, commit
+		case format.ReviewVerdictGo:
+			verdict = format.ReviewVerdictGo
+		}
+	}
+	if verdict != "" {
+		return verdict, commit
+	}
+	probe := line
+	if probe == "" {
+		probe = strings.TrimSpace(msg.Subject)
+	}
+	lower := strings.ToLower(probe)
+	switch {
+	case hasWordPrefix(lower, format.ReviewVerdictGo):
+		return format.ReviewVerdictGo, commit
+	case hasWordPrefix(lower, format.ReviewVerdictHold):
+		return format.ReviewVerdictHold, commit
+	case hasWordPrefix(lower, "changes requested"),
+		hasWordPrefix(lower, format.ReviewVerdictChangesRequested),
+		hasWordPrefix(lower, "no-go"),
+		hasWordPrefix(lower, "nogo"):
+		return format.ReviewVerdictChangesRequested, commit
+	default:
+		return "", commit
+	}
+}
+
+func firstNonEmptyLine(body, summary string) string {
+	for _, raw := range []string{body, summary} {
+		for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func extractCommitToken(texts ...string) string {
+	for _, text := range texts {
+		if m := fullCommitRe.FindStringSubmatch(text); len(m) == 2 {
+			return strings.ToLower(m[1])
+		}
+	}
+	for _, text := range texts {
+		for _, m := range prefixedCommit.FindAllStringSubmatch(text, -1) {
+			tok := strings.ToLower(m[1])
+			if looksLikeCommitPrefix(tok) {
+				return tok
+			}
+		}
+	}
+	return ""
+}
+
+func looksLikeCommitPrefix(tok string) bool {
+	if len(tok) == 40 {
+		return true
+	}
+	hasDigit, hasAlpha := false, false
+	for _, r := range tok {
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+		} else if r >= 'a' && r <= 'f' {
+			hasAlpha = true
+		}
+	}
+	return hasDigit && hasAlpha
+}
+
+func hasWordPrefix(s, word string) bool {
+	if !strings.HasPrefix(s, word) {
+		return false
+	}
+	if len(s) == len(word) {
+		return true
+	}
+	switch s[len(word)] {
+	case ' ', '\t', ':', ',', '.', '!', '/', '-', '(':
+		return true
+	default:
+		return false
+	}
+}
+
+func reviewCommitMatchesHead(commit, head string) bool {
+	if commit == "" || head == "" {
+		return false
+	}
+	commit = strings.ToLower(commit)
+	head = strings.ToLower(head)
+	return commit == head || (len(commit) >= 7 && len(commit) < len(head) && strings.HasPrefix(head, commit))
+}

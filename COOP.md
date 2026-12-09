@@ -376,6 +376,45 @@ seats, declare the three handles there and follow [Running co-op mode](#running-
 In each seat, run `amq env --json` and check `me` and `session_name`, then
 run `amq drain --for-turn` once.
 
+### Work items
+
+The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
+The assignment opens a local `work/<key>` thread. The tracker card follows the
+thread when a tracker is configured. The builder works in its own worktree
+and hands the head commit to an independent reviewer. Repeating `assign` for
+the same builder while the assignment is open returns its opener ID. After
+completion, use `assign --reopen` to start a new assignment.
+
+To reassign the item, the original requester or `user` runs
+`amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
+a request already on the bus, use `amq thread settle --thread <old-thread>
+--superseded-by <new-request-id> --reason "<reason>"` after the same requester
+has sent the newer request in this queue. Add `--dry-run` to preview the change.
+
+A reviewer with merge authority records GO on the exact head, then runs
+`amq dispatch land <item> --pr <number> --head <full-commit>`. The command
+checks the PR association, review and required checks, merges, and attempts to sync the shared
+checkout. If sync fails, the command reports the reason in `landing.sync_error`
+and still runs finish. For an already merged PR, a seat other than the assignee can run
+`amq dispatch finish <item> --pr <number>`. For a seat other than the requester
+or `user`, both commands require the card's `external_ref` to name the PR
+(`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester
+or `user` can supply the PR number when neither link exists.
+After an owner move, the original requester keeps finish authority for the
+moved assignment. When that requester finishes it, the owner receives a
+notice on the item thread. If the result says `bus_closed: false`, the
+requester or `user` runs finish to close the request.
+Use `--expect <opener-id>` on scripted move and finish commands. The board
+includes the ID automatically. A stale command that cannot replay its own
+result exits with code 6 and identifies the current opener.
+Once the work is merged, declined, or closed, the seat that created the
+worktree removes it when it is clean.
+
+At SessionStart and on `amq drain --for-turn`, the seat sees up to five owed
+requests from the default 14-day window, even when no new mail arrives. Each
+line gives the request age and, if a deadline applies, how long until news or
+a reply is due, or how long it is overdue.
+
 ### Brief the builder and check the floor
 
 **Lead.** Write the outcome, permitted files and worktree, expected completion

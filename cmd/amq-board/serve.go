@@ -98,7 +98,7 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo()}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build:      serveBuilder(cache, time.Now, logf, stop),

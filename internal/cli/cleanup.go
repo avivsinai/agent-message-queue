@@ -63,7 +63,8 @@ func runCleanup(args []string) error {
 		"(B, KB, MB or GB) bounds each mailbox's history by file size.",
 		"Unread mail, dead letters and their receipts, a message whose header does not parse,",
 		"messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',",
-		"their receipts and referrers, extension data,",
+		"their receipts and referrers, all messages on work/* threads and their receipts,",
+		"extension data,",
 		"every copy of a message that 'amq thread open --max-age 0'",
 		"lists as open, with the replies that ref it, the messages that closed an",
 		"obligation whose opener keeps a copy, and a remote file that",
@@ -239,7 +240,7 @@ func runCleanup(args []string) error {
 			}
 		}
 		for _, entry := range scan.Entries {
-			if !kept[entry.ID] {
+			if !kept[entry.ID] && !strings.HasPrefix(entry.Thread, "work/") {
 				continue
 			}
 			open[entry.ID] = true

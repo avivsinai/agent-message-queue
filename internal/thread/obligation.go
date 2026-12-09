@@ -372,7 +372,7 @@ func (red *Reduction) actOnParent(rec *record) {
 			// acknowledges a sibling obligation of a multi-recipient opener.
 			continue
 		}
-		if !owner && !requester && !ownerWithdrawal {
+		if !owner && !requester && !ownerWithdrawal && !red.originalRequesterFinishes(ob, rec) {
 			continue
 		}
 		if !ownerWithdrawal && !slices.Contains(msg.To, otherParty(ob, owner).Handle) {

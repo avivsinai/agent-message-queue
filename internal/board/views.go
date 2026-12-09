@@ -65,9 +65,17 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
+			s.AttachRemovableWorktrees(ctx, m)
+			return nil
+		},
 		text: func(b *strings.Builder, m Model) { writeFloor(b, m, m.GeneratedAt, false) },
 		fields: func(m Model) map[string]any {
-			return map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
+			out := map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
+			if len(m.RemovableWorktrees) > 0 {
+				out["removable_worktrees"] = m.RemovableWorktrees
+			}
+			return out
 		},
 	},
 	{
@@ -94,12 +102,24 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { return s.fillOrders(m) },
 	},
 	{
-		ID: "projects", Title: "Projects", nav: cliOnly,
-		page: func(_ *pageData, m Model) any { return projectPageFields(m.Projects) },
+		ID: "projects", Title: "Projects", nav: secondaryNav,
+		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"projects": projectMachineFields(m.Projects)}
 		},
 		text: writeProjectText,
+		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
+			s.AttachProjects(ctx, m)
+			return nil
+		},
+	},
+	{
+		ID: "roadmap", Title: "Roadmap", nav: secondaryNav,
+		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
+		fields: func(m Model) map[string]any {
+			return map[string]any{"projects": projectMachineFields(m.Projects)}
+		},
+		text: writeRoadmapText,
 		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
 			s.AttachProjects(ctx, m)
 			return nil

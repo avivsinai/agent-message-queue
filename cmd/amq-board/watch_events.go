@@ -248,6 +248,7 @@ func (t watchTiming) next() time.Time {
 type eventScheduler struct {
 	run          *syncRun
 	acquire      func(context.Context) (board.Snapshot, error)
+	history      func(context.Context)
 	floor        *floorNotifier
 	log          func(string, ...any)
 	open         directoryWatchOpener
@@ -262,7 +263,6 @@ type eventScheduler struct {
 	mailboxFacts map[string]mailboxFacts
 	timing       watchTiming
 	mailboxes    map[string]bool
-	lastPass     time.Time
 	nextPass     time.Time
 	nextFloor    time.Time
 	// refresh is non-nil only when --watch is active. At the end of each
@@ -472,17 +472,30 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	if err := s.rebuild(s.run.held); err != nil {
 		s.failCause(err.Error())
 	}
+	// A restarted service only has the prior source pass, which normally runs
+	// less frequently than the floor. After the first tick use the floor cadence.
+	var lastFloor time.Time
+	interval := watchSlowPass
+	if s.floor != nil {
+		lastFloor = s.run.held.SourceObservedAt(s.run.store.Freshness())
+	}
+	afterFloorGap := func(now time.Time) bool {
+		// Wall time includes system sleep even on clocks whose monotonic time pauses.
+		return !lastFloor.IsZero() && now.UTC().Sub(lastFloor.UTC()) >= 3*interval
+	}
 	var lastErr string
 	for {
 		now := s.now()
-		if !s.nextFloor.After(now) {
+		afterGap := afterFloorGap(now)
+		acquire := afterGap || !s.nextPass.After(now) || s.timing.ready(now)
+		if !acquire && !s.nextFloor.After(now) {
 			if s.floor != nil {
-				s.floor.pass(ctx, s.run.held, nil)
+				s.floor.pass(ctx, s.run.held, nil, false)
+				lastFloor, interval = s.now(), watchFloorGap
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}
-		if !s.nextPass.After(now) || s.timing.ready(now) {
-			s.lastPass = now
+		if acquire {
 			event := s.timing.pending
 			beforePass := s.readAllMailboxFacts()
 			state, err := s.acquire(ctx)
@@ -503,7 +516,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				}
 			}
 			if s.floor != nil {
-				s.floor.pass(ctx, state, err)
+				afterGap = afterGap || afterFloorGap(s.now())
+				s.floor.pass(ctx, state, err, afterGap)
+				lastFloor, interval = s.now(), watchFloorGap
 			}
 			if event {
 				s.timing.lastEventPass = now
@@ -514,7 +529,17 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				// compares to the old state and requests the next acquisition.
 				s.mailboxFacts = beforePass
 			}
+			if s.history != nil && ctx.Err() == nil {
+				// Publish facts first. History runs once, bounded, before the wait.
+				// This synchronous history-only call can delay the next rebuild
+				// by its 15-second deadline. Facts are already published.
+				s.history(ctx)
+			}
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
+			if afterGap {
+				// Retry sources before the next floor evaluation after a gap.
+				s.nextPass = s.nextFloor
+			}
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
 					s.failCause(err.Error())
@@ -561,5 +586,15 @@ func (s *eventScheduler) await(ctx context.Context) int {
 }
 
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
-	return &eventScheduler{run: run, floor: floor, log: log, now: now}
+	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
+	if run != nil && run.limits != nil && run.loader != nil {
+		scheduler.history = func(ctx context.Context) {
+			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
+				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && ctx.Err() == nil {
+					scheduler.report("amq-board: history pass: %v\n", err)
+				}
+			}
+		}
+	}
+	return scheduler
 }

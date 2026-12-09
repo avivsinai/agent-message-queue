@@ -93,7 +93,8 @@ type Model struct {
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
 	openWork     []openWorkAsk
-	requestedPRs map[string]bool // Linked PR refs with an open AMQ request held by a live seat.
+	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
+	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -153,6 +154,9 @@ type Model struct {
 	// mailbox is counted in Dormant.
 	Stations []Station          `json:"stations"`
 	Dormant  []DormantMailboxes `json:"dormant_mailboxes"`
+	// RemovableWorktrees lists linked worktrees whose HEAD is reachable from
+	// origin's default branch and that have no modified or untracked files.
+	RemovableWorktrees []RemovableWorktree `json:"removable_worktrees,omitempty"`
 	// Conversations are the harness sessions AMQ records tie to agents; they
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`
@@ -291,6 +295,7 @@ type RosterSession struct {
 // RosterAgent is one chip.
 type RosterAgent struct {
 	modelError string
+	modelStop  usage.PiModelStop
 	RosterEntry
 	Liveness    string  `json:"liveness,omitempty"`
 	Obligations int     `json:"obligations"`

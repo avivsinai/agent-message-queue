@@ -103,16 +103,15 @@ func (f fakeRunner) beadsBackend() string {
 
 func outputs(threadOpen string) map[string]string {
 	return map[string]string{
-		"amq env --json":          "env.json",
-		"amq session list --json": "session-list.json",
-		"amq who --json":          "who.json",
-		"amq doctor --ops --json --root /fixture/.agent-mail/s1": "doctor-s1.json",
-		"amq doctor --ops --json --root /fixture/.agent-mail/s2": "doctor-s2.json",
-		"amq launch close --session s1 --dry-run --json":         "launch-close-s1.json",
-		"amq launch close --session s2 --dry-run --json":         "launch-close-s2.json",
-		"amq thread open --all-sessions --json":                  threadOpen,
-		"bd --readonly --sandbox info --json":                    "bd-info.json",
-		"bd --readonly --sandbox list --json --all --limit 0":    "bd-list.json",
+		"amq env --json":                                      "env.json",
+		"amq session list --json":                             "session-list.json",
+		"amq who --json":                                      "who.json",
+		"amq doctor --facts --all-sessions --json":            "doctor-facts.json",
+		"amq launch close --session s1 --dry-run --json":      "launch-close-s1.json",
+		"amq launch close --session s2 --dry-run --json":      "launch-close-s2.json",
+		"amq thread open --all-sessions --json":               threadOpen,
+		"bd --readonly --sandbox info --json":                 "bd-info.json",
+		"bd --readonly --sandbox list --json --all --limit 0": "bd-list.json",
 	}
 }
 
@@ -392,7 +391,7 @@ func TestBoardSourceDefects(t *testing.T) {
 			// Live board 2026-10-25: one incomplete mailbox marked the whole
 			// AMQ source degraded; it is a coverage note on an ok source.
 			name: "unreadable inbox is not counted",
-			edit: map[string]func(string) string{"amq doctor --ops --json --root /fixture/.agent-mail/s1": replace(
+			edit: map[string]func(string) string{"amq doctor --facts --all-sessions --json": replace(
 				`{"handle": "alpha", "unread_count": 0,`,
 				`{"handle": "alpha", "unread_count": 0, "unread_count_error": "open inbox/new: permission denied",`)},
 			check: func(t *testing.T, m board.Model) {

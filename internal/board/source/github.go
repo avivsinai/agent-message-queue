@@ -18,7 +18,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v5"
+const GitHubQuerySchema = "amq/board-github/v7"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -319,14 +319,15 @@ func GitHubRemoteRepo(url string) (string, bool) {
 	return m[1] + "/" + m[2], true
 }
 
-const githubPRFields = `number title body url headRefName isDraft mergeable reviewDecision createdAt updatedAt
+const githubPRFields = `number title body url headRefName baseRefName isDraft mergeable mergeStateStatus reviewDecision createdAt updatedAt
         author { login }
         reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
           nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
         reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId author { login } commit { oid } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup {
           state
-          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion } ... on StatusContext { context targetUrl state } } }
+          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
+            ... on StatusContext { context targetUrl state createdAt } } }
         } } } }`
 
 // GitHubQueryArgv builds the one query: one alias per repo plus the search
@@ -352,7 +353,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title body url headRefName baseRefName createdAt updatedAt mergedAt author { login } }
+      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } }
     }
     closed: issues(states: CLOSED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -474,14 +475,19 @@ type ghLogin struct {
 }
 
 type ghPR struct {
-	Number         int      `json:"number"`
-	Title          string   `json:"title"`
-	Body           string   `json:"body"`
-	URL            string   `json:"url"`
-	HeadRefName    string   `json:"headRefName"`
-	IsDraft        bool     `json:"isDraft"`
-	Mergeable      string   `json:"mergeable"`
-	ReviewDecision *string  `json:"reviewDecision"`
+	Number            int     `json:"number"`
+	Title             string  `json:"title"`
+	Body              string  `json:"body"`
+	URL               string  `json:"url"`
+	HeadRefName       string  `json:"headRefName"`
+	IsDraft           bool    `json:"isDraft"`
+	Mergeable         string  `json:"mergeable"`
+	ReviewDecision    *string `json:"reviewDecision"`
+	IsCrossRepository bool    `json:"isCrossRepository"`
+	MergeStateStatus  string  `json:"mergeStateStatus"`
+	MergeCommit       struct {
+		OID string `json:"oid"`
+	} `json:"mergeCommit"`
 	CreatedAt      string   `json:"createdAt"`
 	UpdatedAt      string   `json:"updatedAt"`
 	MergedAt       string   `json:"mergedAt"`
@@ -644,6 +650,10 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 	morePRs, moreIssues := 0, 0
 	var shippedFloor time.Time
 	for _, rr := range results {
+		m.defaultBranch = ""
+		if rr.repo.DefaultBranchRef != nil {
+			m.defaultBranch = rr.repo.DefaultBranchRef.Name
+		}
 		for _, pr := range rr.repo.PullRequests.Nodes {
 			if it, ok := m.pr(rr.slug, pr); ok {
 				seen[it.Ref] = true
@@ -683,11 +693,11 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			}
 		}
 		for _, pr := range rr.repo.Merged.Nodes {
-			if rr.repo.DefaultBranchRef != nil && pr.BaseRefName != "" && pr.BaseRefName != rr.repo.DefaultBranchRef.Name {
-				continue
-			}
 			if it, ok := m.pr(rr.slug, pr); ok {
-				if release := rr.repo.LatestRelease; release != nil && release.PublishedAt != "" {
+				if rr.repo.DefaultBranchRef != nil {
+					it.Evidence = append(it.Evidence, board.Evidence{Field: "default_base_merge", Value: strconv.FormatBool(pr.BaseRefName == rr.repo.DefaultBranchRef.Name), At: it.UpdatedAt})
+				}
+				if release := rr.repo.LatestRelease; release != nil && release.PublishedAt != "" && rr.repo.DefaultBranchRef != nil && pr.BaseRefName == rr.repo.DefaultBranchRef.Name {
 					it.Evidence = append(it.Evidence, board.Evidence{Field: "latest_release", Value: release.TagName + "@" + release.PublishedAt, At: it.UpdatedAt})
 				}
 				res.Items = append(res.Items, it)
@@ -791,9 +801,10 @@ func githubRepos(resp []byte, repos []string) ([]repoResult, error) {
 var githubItemURLRe = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/[0-9]+$`)
 
 type githubMapper struct {
-	g         GitHub
-	viewer    string
-	attention map[board.Ref]bool
+	g             GitHub
+	defaultBranch string
+	viewer        string
+	attention     map[board.Ref]bool
 }
 
 // ownerWords is the one name for a person on a face: the viewer reads
@@ -847,20 +858,66 @@ func httpsGitHubURL(u string) string {
 type ghFailedCheck struct{ name, url string }
 
 type ghStatusContext struct {
+	IsRequired                   *bool
 	Name, DetailsURL, Conclusion string
 	Context, TargetURL, State    string
+	StartedAt, CreatedAt         time.Time
+	DatabaseID                   int64
+	CheckSuite                   struct {
+		App         struct{ Slug string }
+		WorkflowRun struct{ Workflow struct{ ID string } }
+	}
 }
 
-func failedStatusCheck(nodes []ghStatusContext) ghFailedCheck {
+// A workflow and an external publisher can use the same check name on the same commit.
+func (c ghStatusContext) supersedes(old ghStatusContext) bool {
+	if c.Context != "" {
+		return c.Context == old.Context && c.CreatedAt.After(old.CreatedAt)
+	}
+	if c.Name == "" || c.Name != old.Name || c.CheckSuite != old.CheckSuite {
+		return false
+	}
+	if !c.StartedAt.IsZero() && !old.StartedAt.IsZero() && !c.StartedAt.Equal(old.StartedAt) {
+		return c.StartedAt.After(old.StartedAt)
+	}
+	return c.DatabaseID > 0 && old.DatabaseID > 0 && c.DatabaseID > old.DatabaseID
+}
+
+func projectHeadChecks(state string, nodes []ghStatusContext, truncated bool) (string, ghFailedCheck) {
+	// GitHub's aggregate may count a cancelled or superseded run as a failure.
+	// Only a complete set of contexts can establish a replacement aggregate.
+	reassess, pending := false, false
 	for _, c := range nodes {
-		if c.Name != "" && slices.Contains([]string{"FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}, c.Conclusion) {
-			return ghFailedCheck{name: c.Name, url: c.DetailsURL}
+		if slices.ContainsFunc(nodes, func(other ghStatusContext) bool { return other.supersedes(c) }) {
+			reassess = true
+			continue
 		}
-		if c.Context != "" && (c.State == "FAILURE" || c.State == "ERROR") {
-			return ghFailedCheck{name: c.Context, url: c.TargetURL}
+		result, name, url := c.Conclusion, c.Name, c.DetailsURL
+		if c.Context != "" {
+			result, name, url = c.State, c.Context, c.TargetURL
+		}
+		switch result {
+		case "FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE":
+			if state != "ERROR" {
+				state = "FAILURE"
+			}
+			return state, ghFailedCheck{name: name, url: url}
+		case "SUCCESS", "NEUTRAL", "SKIPPED":
+		case "CANCELLED":
+			reassess, pending = true, true
+		default:
+			pending = true
 		}
 	}
-	return ghFailedCheck{}
+	if reassess && !truncated {
+		if pending {
+			return "PENDING", ghFailedCheck{}
+		}
+		if state == "FAILURE" || state == "ERROR" {
+			return "SUCCESS", ghFailedCheck{}
+		}
+	}
+	return state, ghFailedCheck{}
 }
 
 func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
@@ -891,7 +948,8 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	if n := pr.Commits.Nodes; len(n) > 0 {
 		headSHA = n[len(n)-1].Commit.OID
 		if rollup := n[len(n)-1].Commit.StatusCheckRollup; rollup != nil {
-			checks, failedCheck, checksTruncated = rollup.State, failedStatusCheck(rollup.Contexts.Nodes), rollup.Contexts.PageInfo.HasNextPage
+			checksTruncated = rollup.Contexts.PageInfo.HasNextPage
+			checks, failedCheck = projectHeadChecks(rollup.State, rollup.Contexts.Nodes, checksTruncated)
 		}
 	}
 	it := board.Item{
@@ -919,6 +977,12 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	}
 	fact("reviewDecision", decision)
 	fact("headRefOid", headSHA)
+	fact("headRefName", pr.HeadRefName)
+	fact("fork_head", strconv.FormatBool(pr.IsCrossRepository))
+	fact("baseRefName", pr.BaseRefName)
+	fact("defaultBranch", m.defaultBranch)
+	fact("mergeStateStatus", pr.MergeStateStatus)
+	fact("merge_sha", pr.MergeCommit.OID)
 	fact("reviewRequests", strconv.Itoa(pr.ReviewRequests.TotalCount))
 	fact("submittedReviews", strconv.Itoa(pr.Reviews.TotalCount))
 	reviewState := "unknown"
