@@ -17,7 +17,7 @@ func TestTurnTotalSeparatesKindsAndKeepsOwnerBounds(t *testing.T) {
 		{Key: "openai:sub", Harness: usage.Codex, Kind: usage.KindSubscription, Active: true, Workers: []WorkerUsage{{Session: "a", Handle: "subscription", Usage: us(&estimate)}}},
 		{Key: "openai:meter", Harness: usage.Codex, Kind: usage.KindMetered, Active: true, Workers: []WorkerUsage{{Session: "b", Handle: "metered", Usage: us(&metered)}}, Other: us(&metered), OtherSessions: 1},
 	}, SeatTurns: []SeatTurns{
-		{Session: "a", Handle: "subscription", DoorbellTurns: 1, DoorbellCost: &estimate, DoorbellMedian: &estimate, OwnerTurns: 1, OwnerCost: &estimate},
+		{Session: "a", Handle: "subscription", DoorbellTurns: 1, DoorbellCost: &estimate, DoorbellListPriceCost: &estimate, DoorbellMedian: &estimate, DoorbellListPriceMedian: &estimate, OwnerTurns: 1, OwnerCost: &estimate, OwnerListPriceCost: &estimate},
 		{Session: "b", Handle: "metered", DoorbellTurns: 1, DoorbellCost: &metered, DoorbellMedian: &metered, OwnerUnpriced: 5},
 	}}
 	page := buildCostPage(v, time.Time{})

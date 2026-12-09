@@ -31,13 +31,13 @@ func writeUsage(b *strings.Builder, m Model) {
 		for _, row := range u.FleetByKind {
 			switch row.Kind {
 			case usage.KindSubscription:
-				fmt.Fprintf(b, "  subscription: %s\n", fleetWindowFigures(row.Usage))
+				fmt.Fprintf(b, "  subscription: %s\n", fleetWindowFigures(row.Usage, true))
 			case usage.KindMetered:
-				fmt.Fprintf(b, "  metered: %s\n", fleetWindowFigures(row.Usage))
+				fmt.Fprintf(b, "  metered: %s\n", fleetWindowFigures(row.Usage, false))
 			case usage.KindInternal:
 				fmt.Fprintf(b, "  internal: %s tokens only\n", tokensOnly(row.Usage))
 			case usage.KindUnknown:
-				fmt.Fprintf(b, "  unknown: %s (%s)\n", tokensOnly(row.Usage), fleetWindowFigures(row.Usage))
+				fmt.Fprintf(b, "  unknown: %s (%s)\n", tokensOnly(row.Usage), fleetWindowFigures(row.Usage, true))
 			}
 		}
 		fmt.Fprintln(b, "  No dollar total across account kinds; estimates are not billed.")
@@ -108,6 +108,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	var fleet []string
 	fleetPartial := false
 	for _, w := range u.Fleet {
+		w = listPriceUsage(w)
 		w.Unpriced = 0
 		// The fleet line says "at least" only when the row really is a
 		// lower bound: partial and holding a cost. A row whose every
@@ -121,7 +122,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		// "or more" on their own.
 		fleet[0] = "at least " + fleet[0]
 	}
-	if n := u.Fleet[len(u.Fleet)-1].Unpriced; n > 0 {
+	if n := listPriceUsage(u.Fleet[len(u.Fleet)-1]).Unpriced; n > 0 {
 		fleet = append(fleet, si(n)+" tokens of an unpriced model not counted")
 	}
 	fmt.Fprintf(b, "  fleet: %s\n", strings.Join(fleet, " · "))
@@ -143,7 +144,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		if mu.Model == "" || len(harnesses[mu.Model]) > 1 {
 			name += " (" + mu.Harness + ")"
 		}
-		models = append(models, name+" "+costFigure(w)+costOrMore(w)+" ("+si(w.CacheRead)+" cached, "+si(w.Out)+" out)")
+		models = append(models, name+" "+textCostRowForKind(usage.KindUnknown, w, false)+" ("+si(w.CacheRead)+" cached, "+si(w.Out)+" out)")
 	}
 	if len(models) > 0 {
 		label := window
@@ -191,11 +192,11 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		if len(handles[name]) > 1 {
 			name = st.key.Session + "/" + name
 		}
-		parts = append(parts, name+" "+seatCostFigure(st.cost)+costOrMore(st.cost))
+		parts = append(parts, name+" "+textCostRowForKind(usage.KindUnknown, st.cost, true))
 	}
 	line := topJoin(parts)
 	if len(other) > 0 && others > 0 {
-		line = strings.TrimPrefix(line+" · other sessions ("+strconv.Itoa(others)+") "+seatCostFigure(other[0]), " · ")
+		line = strings.TrimPrefix(line+" · other sessions ("+strconv.Itoa(others)+") "+textCostRowForKind(usage.KindUnknown, other[0], true), " · ")
 	}
 	if line != "" {
 		fmt.Fprintf(b, "  by seat, %s: %s\n", window, clean(line))
@@ -210,16 +211,24 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 		return
 	}
 	turns := 0
+	kind := usage.KindUnknown
+	if len(u.FleetByKind) == 1 {
+		kind = u.FleetByKind[0].Kind
+	}
 	open := false
 	for _, st := range u.SeatTurns {
 		turns += st.DoorbellTurns
-		open = open || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.Unmeasured > 0
+		_, _, _, unpriced := turnValues(st, kind)
+		open = open || unpriced > 0 || st.Unmeasured > 0
 	}
 	if turns == 0 {
 		return
 	}
 	var fleet float64
 	for _, w := range u.Fleet {
+		if kind != usage.KindMetered {
+			w = listPriceUsage(w)
+		}
 		if w.Window == usage.Window7d && w.CostUSD != nil {
 			fleet = *w.CostUSD
 		}
@@ -236,9 +245,10 @@ func writeTurnsLine(b *strings.Builder, u *UsageView, window string) {
 	var cost float64
 	priced := false
 	for _, st := range u.SeatTurns {
-		if st.DoorbellCost != nil {
+		doorbell, _, _, _ := turnValues(st, kind)
+		if doorbell != nil {
 			priced = true
-			cost += *st.DoorbellCost
+			cost += *doorbell
 		}
 	}
 	line += " " + dollars(cost)
@@ -282,6 +292,85 @@ func seatCostFigure(u Usage) string {
 		return "not priced (" + si(tokens) + " tokens)"
 	}
 	return costFigure(u)
+}
+
+// listPriceUsage projects only a table-price figure onto the established
+// cost fields. A legacy table-derived cost remains valid without new fields;
+// harness-supplied catalog/provider amounts are never a list-price fallback.
+func listPriceUsage(u Usage) Usage {
+	if u.ListPriceUnpriced == 0 && (u.CostKind == "" || u.CostKind == usage.ListPrice) {
+		u.ListPriceUnpriced = u.Unpriced
+	}
+	u.Unpriced = u.ListPriceUnpriced
+	if u.ListPriceUSD != nil {
+		u.CostUSD, u.CostKind = u.ListPriceUSD, u.ListPriceKind
+	} else if u.CostKind != "" && u.CostKind != usage.ListPrice {
+		u.CostUSD, u.CostKind = nil, ""
+	}
+	return u
+}
+
+// usesListPrice selects only the estimate/public-comparison faces. Metered
+// figures retain their established recorded-cost meaning and internal rows
+// remain token-only. Unknown and subscription kinds use public comparisons.
+func usesListPrice(kind usage.AccountKind) bool {
+	return kind != usage.KindMetered && kind != usage.KindInternal
+}
+
+// hasRecordedCost identifies pi's catalog/provider amount (or a mixed
+// subtotal), rather than a computed table cost or unrelated kind metadata.
+func hasRecordedCost(u Usage) bool {
+	return u.CostUSD != nil && (u.CostKind == "catalog estimate" || u.CostKind == "provider-billed" || u.CostKind == "mixed estimates and billed")
+}
+
+// costRowForKind renders one face. For public comparisons the lower-bound
+// marker follows the list-price figure, before the separate recorded figure.
+// The caller's raw Usage stays unchanged; roster chips do not use this helper.
+func costRowForKind(kind usage.AccountKind, u Usage, seat bool) string {
+	if !usesListPrice(kind) {
+		if seat {
+			return seatCostFigure(u)
+		}
+		return costFigure(u)
+	}
+	public := listPriceUsage(u)
+	// Legacy untagged rows stored table-derived dollars without a cost kind.
+	// Keep that fallback, but never reinterpret a tagged harness figure.
+	if u.ListPriceUSD == nil && u.CostKind == "" {
+		if kind == usage.KindUnknown {
+			public = u
+		} else {
+			public.CostKind = kindPhrase(kind)
+		}
+	}
+	figure := costFigure(public)
+	if seat {
+		figure = seatCostFigure(public)
+	}
+	if hasRecordedCost(u) {
+		figure += costOrMore(public)
+		native := u
+		native.Unpriced = 0 // the list-price face names its unpriced tokens once.
+		figure += " · recorded " + costFigure(native)
+	}
+	return figure
+}
+
+// textCostRowForKind gives the text face its explicit bound as well. HTML
+// uses costRowForKind plus its existing bound column for the common case.
+func textCostRowForKind(kind usage.AccountKind, u Usage, seat bool) string {
+	figure := costRowForKind(kind, u, seat)
+	if usesListPrice(kind) {
+		if hasRecordedCost(u) {
+			return figure // the bound already precedes the recorded figure.
+		}
+		public := listPriceUsage(u)
+		if kind == usage.KindUnknown && u.ListPriceUSD == nil && u.CostKind == "" {
+			public = u
+		}
+		return figure + costOrMore(public)
+	}
+	return figure + costOrMore(u)
 }
 
 // costFigure is a row's dollars, or "no price" when it holds tokens and no

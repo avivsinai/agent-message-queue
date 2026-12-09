@@ -300,7 +300,23 @@ legacy overlap cannot be established, the model retains the unpriced tokens.
 The account detail reports `N usage events with unresolved request cost`.
 Cache writes Claude Code and pi record
 as 1-hour writes are priced at `cache_write_1h`; the rest at
-`cache_write`. A cost pi recorded keeps its own kind. The override
+`cache_write`. A cost pi recorded keeps its own kind in
+`cost_usd` and `cost_kind`, unchanged. `list_price_usd` and
+`list_price_kind` carry the independent public table figure for every
+priced event, including pi events with a recorded amount. Estimated
+model and seat rows show the public figure separately; metered figures
+keep the recorded amount. Roster chips retain one recorded-cost figure.
+Fleet list-price totals, their shares and turn figures use only the public
+table pair. `unpriced_tokens`, `doorbell_unpriced_tokens`, and
+`owner_unpriced_tokens` retain their native unresolved-cost meaning.
+`list_price_unpriced_tokens` counts tokens without a table row even when a
+recorded amount exists; the prefixed `doorbell_` and `owner_` variants carry
+the same public coverage for turns and shares. `doorbell_list_price_cost`,
+`owner_list_price_cost`, and `doorbell_list_price_median_cost` supplement the
+existing native turn fields. Public turn figures and their shares use these
+fields and the public unpriced counts; metered figures retain native costs
+and counts. A recorded amount never suppresses a table lookup or substitutes
+for a missing price. The override
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
@@ -319,7 +335,8 @@ Percentages are rounded to whole numbers. A balance without a reported
 limit or reset appears on its own. A past reset stays in
 account detail as a historical reading.
 Tokens of a model with no price are never priced at zero; the
-figure that leaves them out says so (`unpriced_tokens` in JSON). A
+figure that leaves them out says so through the public and native counts
+above. A
 plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
