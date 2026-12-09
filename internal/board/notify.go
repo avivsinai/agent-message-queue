@@ -227,6 +227,27 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			case ProblemStackBaseMerged:
+				if !sourceComplete(report.Model, "github") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.stackRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
+			case ProblemCardUnblocked:
+				if !plan.seatInRoutedSession(problem) {
+					continue
+				}
+				if !sourceComplete(report.Model, "beads") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.stackRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
 			case ProblemNewsOverdue:
 				recipients = plan.newsOverdueRecipients(problem)
 			}
@@ -340,6 +361,30 @@ func (plan NotifyPlan) newsOverdueRecipients(problem Problem) []string {
 		out = append(out, recipient)
 	}
 	return out
+}
+
+func sourceComplete(m Model, name string) bool {
+	for _, source := range m.Sources {
+		if source.Name == name {
+			return !source.ReadFailed && !source.Partial
+		}
+	}
+	return false
+}
+
+func (plan NotifyPlan) stackRecipients(problem Problem) []string {
+	if problem.Session != "" && problem.Session != plan.Session || problem.Handle == plan.Sender {
+		return nil
+	}
+	if problem.Handle == "" {
+		return plan.Recipients
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return plan.Recipients
 }
 
 func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {

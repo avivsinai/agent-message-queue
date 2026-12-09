@@ -152,6 +152,7 @@
             "body": "",
             "url": "https://github.com/octo-org/demo/pull/15",
             "headRefName": "feat/demo-g1-parser",
+            "baseRefName": "main",
             "isDraft": false,
             "mergeable": "MERGEABLE",
             "reviewDecision": "REVIEW_REQUIRED",
@@ -294,8 +295,8 @@
       "merged": {
         "pageInfo": { "hasNextPage": false },
         "nodes": [
-          { "number": 9, "title": "Feature merge", "body": "", "url": "https://github.com/octo-org/demo/pull/9", "baseRefName": "main", "updatedAt": "2026-10-02T00:00:00Z", "mergedAt": "2026-10-02T00:00:00Z", "author": { "login": "octo-agent" } },
-          { "number": 8, "title": "Release-branch-only merge", "body": "", "url": "https://github.com/octo-org/demo/pull/8", "baseRefName": "release-v1", "updatedAt": "2026-10-02T00:00:00Z", "mergedAt": "2026-10-02T00:00:00Z", "author": { "login": "octo-agent" } }
+          { "number": 9, "title": "Feature merge", "body": "", "url": "https://github.com/octo-org/demo/pull/9", "baseRefName": "main", "updatedAt": "2026-10-02T00:00:00Z", "mergedAt": "2026-10-02T00:00:00Z", "mergeCommit": {"oid": "1234567890123456789012345678901234567890"}, "author": { "login": "octo-agent" } },
+          { "number": 8, "title": "Release-branch-only merge", "body": "", "url": "https://github.com/octo-org/demo/pull/8", "baseRefName": "release-v1", "updatedAt": "2026-10-02T00:00:00Z", "mergedAt": "2026-10-02T00:00:00Z", "mergeCommit": {"oid": "1234567890123456789012345678901234567891"}, "author": { "login": "octo-agent" } }
         ]
       },
       "closed": {

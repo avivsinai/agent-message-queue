@@ -268,6 +268,7 @@ func moveToMerged(t *testing.T, file string, number int, mergedAt string) string
 		"body":        moved["body"],
 		"url":         moved["url"],
 		"headRefName": moved["headRefName"],
+		"baseRefName": moved["baseRefName"],
 		"createdAt":   moved["createdAt"],
 		"updatedAt":   moved["updatedAt"],
 		"mergedAt":    mergedAt,

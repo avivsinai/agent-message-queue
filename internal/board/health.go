@@ -101,6 +101,10 @@ func problemLabel(k ProblemKind) string {
 		return "Missing options"
 	case ProblemDoorWithoutGo:
 		return "Door without go"
+	case ProblemCardUnblocked:
+		return "Card unblocked"
+	case ProblemStackBaseMerged:
+		return "Base merged"
 	case ProblemPRReadyToMerge:
 		return "PR ready to merge"
 	case ProblemPRGreenNeedsApproval:

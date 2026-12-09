@@ -35,7 +35,7 @@ func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error 
 				DefaultBranchRef struct{ Name string }
 				PullRequest      struct {
 					ghPR
-					State, HeadRefOid, MergeStateStatus string
+					State, HeadRefOid string
 				}
 			}
 		}

@@ -103,6 +103,10 @@ func flowStage(fact Item, linked []Item, shippedAfter time.Time) (Stage, time.Ti
 	members := append([]Item{fact}, linked...)
 	for i := range members {
 		it := &members[i]
+		if evidenceValue(*it, "default_base_merge") == "false" {
+			// This merge records stack evidence, not default-branch delivery.
+			continue
+		}
 		if it.State == StateDone {
 			if t := closeTime(*it); !t.IsZero() && !t.Before(shippedAfter) && t.After(shipped) {
 				shipped = t
