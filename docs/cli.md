@@ -731,6 +731,8 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -verdict string
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration

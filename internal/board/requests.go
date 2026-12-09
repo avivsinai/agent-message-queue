@@ -45,12 +45,13 @@ type Participant struct {
 // the request time, or the recipient scope is missing: later messages were
 // not looked for, so their absence says nothing.
 type RequestRecipient struct {
-	Handle            string   `json:"handle"`
-	Session           string   `json:"session,omitempty"`
-	Scoped            bool     `json:"scoped"`
-	LaterAssessed     bool     `json:"later_assessed"`
-	DirectReplies     []string `json:"direct_replies"`
-	LaterMessageCount int      `json:"later_message_count"`
+	Handle            string         `json:"handle"`
+	Session           string         `json:"session,omitempty"`
+	Scoped            bool           `json:"scoped"`
+	LaterAssessed     bool           `json:"later_assessed"`
+	DirectReplies     []string       `json:"direct_replies"`
+	LaterMessageCount int            `json:"later_message_count"`
+	Verdict           *ReviewVerdict `json:"verdict,omitempty"`
 }
 
 func (r RequestRecipient) participant() Participant {
@@ -322,6 +323,7 @@ func (x requestIndex) request(key string, now time.Time) Request {
 					rec.DirectReplies = append(rec.DirectReplies, reply)
 				}
 			}
+			rec.Verdict = x.resolveRecipientVerdict(m, r.Sender, rec)
 		}
 		rec.LaterAssessed = scoped && dated && m.Thread != ""
 		if rec.LaterAssessed {
@@ -775,6 +777,9 @@ func requestFacts(r Request) []requestFact {
 		}
 		f := requestFact{State: "unreplied", Text: "no direct reply observed"}
 		switch n := len(rec.DirectReplies); {
+		case n > 0 && r.Message.Kind == format.KindReviewRequest:
+			f.State = "replied"
+			f.Text = formatRequestVerdictFact(rec.Verdict)
 		case n == 1:
 			f.State, f.Text = "replied", "1 direct reply"
 		case n > 1:
