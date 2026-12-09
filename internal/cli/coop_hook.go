@@ -207,7 +207,7 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	case seat.ringer == doorbellNone:
 		// An attended seat is never typed into, so no wake mode changes the
 		// wording.
-		b.WriteString("\nThis seat is attended: no doorbell is typed and no hook wakes it. Mail is announced at the person's next prompt and at a turn end; run amq drain --for-turn then. Do not run amq watch, amq monitor or a polling loop.")
+		b.WriteString("\nAttended seat: no automatic wake. When mail shows at a prompt or turn end, run amq drain --for-turn. Do not run a watcher or polling loop.")
 	case seat.ringer == doorbellTyped:
 		b.WriteString("\nA wake rings this terminal when mail arrives; do not run amq watch, amq monitor or a polling loop.")
 	case seat.hookPublished:
