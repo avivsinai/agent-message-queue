@@ -195,42 +195,21 @@ func SetStatus(root, handle, status, note string) (Presence, error) {
 	return Update(root, handle, statusChange(status, note))
 }
 
-// ErrStaleServingGeneration means the caller no longer owns the pi bridge
-// whose activity it tried to report.
-var ErrStaleServingGeneration = errors.New("stale pi serving generation")
-
 // SetHookActivity replaces observed state under the same lock as manual
 // status, notes and wake state. It does not refresh LastSeen or create a
 // default status. Prompt and start events replace the session; ending and
 // notification events match it.
 func SetHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool) (Presence, error) {
-	return setHookActivity(root, handle, state, sessionID, background, replaceSession, "")
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, nil)
 }
 
-// SetHookActivityForServingGeneration also requires the current, live pi
-// bridge record to name servingGeneration. The authority check happens
-// inside the same lock as the presence commit.
-func SetHookActivityForServingGeneration(root, handle, state, sessionID string, background *bool, replaceSession bool, servingGeneration string) (Presence, error) {
-	return setHookActivity(root, handle, state, sessionID, background, replaceSession, servingGeneration)
+// SetHookActivityWithCheck gates activity with check inside the presence
+// lock. A refused check leaves the stored presence unchanged.
+func SetHookActivityWithCheck(root, handle, state, sessionID string, background *bool, replaceSession bool, check func() error) (Presence, error) {
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, check)
 }
 
-func currentServingGeneration(dir, expected string) error {
-	data, err := os.ReadFile(filepath.Join(dir, "extensions", "pi-bridge", "bridge.liveness"))
-	if err != nil {
-		return ErrStaleServingGeneration
-	}
-	var record struct {
-		Protocol          string `json:"protocol"`
-		Live              bool   `json:"live"`
-		SessionGeneration string `json:"session_generation"`
-	}
-	if json.Unmarshal(data, &record) != nil || record.Protocol != "amq:pi-bridge:v1" || !record.Live || record.SessionGeneration != expected {
-		return ErrStaleServingGeneration
-	}
-	return nil
-}
-
-func setHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool, servingGeneration string) (Presence, error) {
+func setHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool, check func() error) (Presence, error) {
 	switch state {
 	case "", "running", "idle":
 	default:
@@ -239,8 +218,8 @@ func setHookActivity(root, handle, state, sessionID string, background *bool, re
 	dir := filepath.Join(root, "agents", handle)
 	var p Presence
 	err := lock.WithExclusiveFileLock(filepath.Join(dir, LockName), func() error {
-		if servingGeneration != "" {
-			if err := currentServingGeneration(dir, servingGeneration); err != nil {
+		if check != nil {
+			if err := check(); err != nil {
 				return err
 			}
 		}

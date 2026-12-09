@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -86,14 +85,17 @@ func runPresenceSet(args []string) error {
 	}
 	var p presence.Presence
 	if *servingGeneration != "" {
-		p, err = presence.SetHookActivityForServingGeneration(root, common.Me, status, "", new(bool), true, *servingGeneration)
+		p, err = presence.SetHookActivityWithCheck(root, common.Me, status, "", new(bool), true, func() error {
+			live := inspectWakePiBridgeLiveness(root, common.Me, time.Now())
+			if live.State != piBridgeLivenessLive || live.Generation != *servingGeneration {
+				return ContextMismatchError("reported pi bridge no longer serves this mailbox")
+			}
+			return nil
+		})
 	} else if *fromHook {
 		p, err = presence.SetHookActivity(root, common.Me, status, "", new(bool), true)
 	} else {
 		p, err = presence.SetStatus(root, common.Me, status, note)
-	}
-	if errors.Is(err, presence.ErrStaleServingGeneration) {
-		return ContextMismatchError("reported pi bridge no longer serves this mailbox")
 	}
 	if err != nil {
 		return err

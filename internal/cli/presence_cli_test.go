@@ -27,7 +27,7 @@ func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(liveness), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation})
+		data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation, "pid": 1, "surface": "tui", "doorbell": true})
 		if err != nil {
 			t.Fatal(err)
 		}
