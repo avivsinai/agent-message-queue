@@ -1177,7 +1177,7 @@ func windowForPeople(d time.Duration) string {
 
 // WriteViewText uses the same section and coverage lines as the full board.
 func WriteViewText(w io.Writer, m Model, view string) error {
-	spec, err := viewsForConfig(m.Config).lookup(view)
+	spec, err := boardViews.lookup(view)
 	if err != nil {
 		return err
 	}

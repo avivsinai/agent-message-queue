@@ -181,25 +181,6 @@ func TestBoardReadsUsageSettings(t *testing.T) {
 
 // Regression: `amq-board dismiss` with no --message reported "message not
 // found" instead of naming the missing flag (seen by the owner 2026-11-01).
-func TestConfiguredPagesRejectHiddenCLIViews(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	t.Setenv("HOME", t.TempDir())
-	if err := os.MkdirAll(filepath.Join(dir, ".amq"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"pages":["home"],"landing_view":"home","nav_layout":"sidebar"}`
-	if err := os.WriteFile(filepath.Join(dir, ".amq", board.ConfigFile), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := run([]string{"--view", "inbox"}); got != exitUsage {
-		t.Fatalf("hidden --view exit = %d, want %d", got, exitUsage)
-	}
-	if got := run([]string{"--help"}); got != 0 {
-		t.Fatalf("configured --help exit = %d", got)
-	}
-}
-
 func TestOwnerCommandWithoutMessageIsAUsageError(t *testing.T) {
 	if got := runOwner("dismiss", nil); got != exitUsage {
 		t.Fatalf("runOwner(dismiss) = %d, want usage exit %d", got, exitUsage)

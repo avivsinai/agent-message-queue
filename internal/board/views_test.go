@@ -1,7 +1,11 @@
 package board
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	stdhtml "html"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -77,9 +81,9 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 	}
 }
 
-func TestConfiguredPageSetControlsEveryFace(t *testing.T) {
+func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	m := Model{Config: Config{
-		Pages:       []string{"home", "decisions", "inbox", "requests", "orders"},
+		Pages:       []string{"decisions", "home", "inbox", "requests", "orders"},
 		LandingView: "home",
 		NavLayout:   "sidebar",
 	}}
@@ -110,7 +114,7 @@ func TestConfiguredPageSetControlsEveryFace(t *testing.T) {
 	_, nav, _ := strings.Cut(html, `aria-label="Board views">`)
 	nav, _, _ = strings.Cut(nav, "</nav>")
 	at := -1
-	for _, id := range []string{"home", "decisions", "inbox", "requests", "orders"} {
+	for _, id := range []string{"decisions", "home", "inbox", "requests", "orders"} {
 		next := strings.Index(nav, `data-view-link="`+id+`"`)
 		if next <= at {
 			t.Fatalf("%s missing or out of flat list order in navigation", id)
@@ -119,28 +123,24 @@ func TestConfiguredPageSetControlsEveryFace(t *testing.T) {
 	}
 	for _, id := range []string{"flow", "floor", "cost", "history", "sources", "next"} {
 		if strings.Contains(html, `data-view="`+id+`"`) || strings.Contains(html, `data-view-link="`+id+`"`) || strings.Contains(html, `href="#view-`+id+`"`) {
-			t.Errorf("hidden %s remains rendered or linked", id)
+			t.Errorf("unlisted %s remains rendered or linked", id)
 		}
-		if _, err := SelectView(id, Snapshot{}, &m, true); err == nil {
-			t.Errorf("hidden %s selects for text or JSON", id)
+		if _, err := SelectView(id, Snapshot{}, &m, true); err != nil {
+			t.Errorf("page set hid machine face %s: %v", id, err)
 		}
-	}
-	if got := strings.Join(ViewNamesFor(m.Config), ","); got != "home,decisions,inbox,requests,orders" {
-		t.Errorf("ViewNames = %s", got)
 	}
 	spec, err := SelectView("home", Snapshot{}, &m, true)
 	if err != nil || spec.JSONFields(m)["view"] != "home" {
-		t.Fatalf("selected JSON does not use configured registry: %+v, %v", spec.JSONFields(m), err)
+		t.Fatalf("selected JSON does not use full registry: %+v, %v", spec.JSONFields(m), err)
 	}
 	var text strings.Builder
-	if err := WriteViewText(&text, m, "home"); err != nil || text.Len() == 0 {
-		t.Fatalf("configured text view: %v", err)
-	}
-	if err := WriteViewText(&text, m, "flow"); err == nil {
-		t.Fatal("hidden text view was accepted")
+	if err := WriteViewText(&text, m, "flow"); err != nil || text.Len() == 0 {
+		t.Fatalf("page set hid selected text: %v", err)
 	}
 }
 
+// Page-selection review: an empty page configuration must preserve the
+// existing default navigation and static markup byte for byte.
 func TestDefaultNavigationDoesNotGainPageSetCounts(t *testing.T) {
 	m := Model{}
 	m.Inbox.Items = make([]OwnerItem, 2)
@@ -165,6 +165,27 @@ func TestDefaultNavigationDoesNotGainPageSetCounts(t *testing.T) {
 	if !strings.Contains(html, `aria-label="Inbox, 2 waiting"`) {
 		t.Error("existing Inbox count changed")
 	}
+	const wantSHA256 = "37e86095877218804eacd47a93b24b9e1bf7a502b90f7cc8c2dac9850b05e2f9"
+	page := strings.Replace(html, pageCSS, "PAGE_CSS", 1)
+	page = strings.Replace(page, pageJS, "PAGE_JS", 1)
+	page = regexp.MustCompile(`<meta http-equiv="Content-Security-Policy" content="[^"]+">`).ReplaceAllString(page, `<meta http-equiv="Content-Security-Policy" content="PAGE_CSP">`)
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(page))); got != wantSHA256 {
+		t.Errorf("default HTML changed: sha256 %s, want %s", got, wantSHA256)
+	}
+}
+
+// Page-selection review: every fragment link must resolve when a target
+// view or one of its Inbox records is outside the configured page set.
+func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"home", "decisions"}, LandingView: "home"}}
+	m.Inbox.Items = []OwnerItem{{ID: "q1", Title: "Question"}}
+	m.Inbox.Decided = []DecidedRecord{{ID: "d1", Title: "Decided"}}
+	m.Decisions = DecisionView{Total: 1, Records: []DecisionRecord{{DecidedRecord: DecidedRecord{Title: "Decision"}, InboxAnchor: "inbox-d1"}}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertNoDanglingFragments(t, out.String())
 }
 
 func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
@@ -192,5 +213,19 @@ func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "data-nav-hook") {
 		t.Fatal("navigation hooks render without provider views")
+	}
+}
+
+func assertNoDanglingFragments(t *testing.T, page string) {
+	t.Helper()
+	ids := map[string]bool{}
+	for _, match := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatch(page, -1) {
+		ids[stdhtml.UnescapeString(match[1])] = true
+	}
+	for _, match := range regexp.MustCompile(`\bhref="#([^"]+)"`).FindAllStringSubmatch(page, -1) {
+		id := stdhtml.UnescapeString(match[1])
+		if !ids[id] {
+			t.Errorf("link targets missing fragment #%s", id)
+		}
 	}
 }

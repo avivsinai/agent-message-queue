@@ -289,7 +289,11 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Pages != nil {
-		if err := validatePages(*raw.Pages); err != nil {
+		err := validatePages(*raw.Pages)
+		if err == nil && raw.LandingView == nil && cfg.Board.LandingView != "" && !slices.Contains(*raw.Pages, cfg.Board.LandingView) {
+			err = fmt.Errorf("does not include landing_view %q", cfg.Board.LandingView)
+		}
+		if err != nil {
 			warn("%s: key %q: %v; this key ignored", path, "pages", err)
 		} else {
 			cfg.Board.Pages = append([]string(nil), (*raw.Pages)...)
@@ -297,8 +301,6 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	}
 	if raw.LandingView != nil {
 		cfg.Board.LandingView = *raw.LandingView
-	}
-	if cfg.Board.LandingView != "" {
 		if err := validateLandingView(cfg.Board.Pages, cfg.Board.LandingView); err != nil {
 			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
 			cfg.Board.LandingView = ""
@@ -377,12 +379,8 @@ func validatePages(pages []string) error {
 			return fmt.Errorf("entry %d repeats view %q", i, id)
 		}
 		seen[id] = true
-		v, err := boardViews.lookup(id)
-		if err != nil {
+		if _, err := boardViews.lookup(id); err != nil {
 			return fmt.Errorf("entry %d: %w", i, err)
-		}
-		if v.nav == cliOnly {
-			return fmt.Errorf("entry %d: view %q has no HTML page", i, id)
 		}
 	}
 	return nil

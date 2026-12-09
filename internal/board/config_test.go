@@ -54,7 +54,12 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"unknown page is refused", `{"liveness_window":"5m","pages":["home","mystery"]}`, oneBadKeyChecks("pages")},
 		{"duplicate page is refused", `{"liveness_window":"5m","pages":["home","home"]}`, oneBadKeyChecks("pages")},
 		{"empty page set is refused", `{"liveness_window":"5m","pages":[]}`, oneBadKeyChecks("pages")},
-		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
+		{"CLI-only IDs stay valid for machine faces", `{"pages":["home","next"]}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if len(warnings) != 0 || strings.Join(cfg.Board.Pages, ",") != "home,next" {
+				t.Fatalf("CLI-only page config = %+v, warnings %v", cfg.Board.Pages, warnings)
+			}
+		}},
+		{"CLI-only landing is refused", `{"liveness_window":"5m","landing_view":"next"}`, oneBadKeyChecks("landing_view")},
 		{"landing must be listed", `{"liveness_window":"5m","pages":["home"],"landing_view":"inbox"}`, oneBadKeyChecks("landing_view")},
 		{"navigation layout is validated", `{"liveness_window":"5m","nav_layout":"rail"}`, oneBadKeyChecks("nav_layout")},
 		{"valid page selection", `{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
@@ -82,6 +87,27 @@ func TestLoadConfigRefusals(t *testing.T) {
 			cfg, warnings := LoadConfig(path, "")
 			tc.check(t, cfg, warnings)
 		})
+	}
+}
+
+// Page-selection review: a project page list must not invalidate or blame
+// a landing view inherited from the user configuration.
+func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
+	dir := t.TempDir()
+	userPath := filepath.Join(dir, "user.json")
+	projectPath := filepath.Join(dir, "project.json")
+	if err := os.WriteFile(userPath, []byte(`{"pages":["home"],"landing_view":"home"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectPath, []byte(`{"pages":["decisions"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(userPath, projectPath)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], projectPath) || !strings.Contains(warnings[0], `"pages"`) {
+		t.Fatalf("project pages warning = %v", warnings)
+	}
+	if strings.Join(cfg.Board.Pages, ",") != "home" || cfg.Board.LandingView != "home" {
+		t.Fatalf("user selection was not preserved: %+v", cfg.Board)
 	}
 }
 

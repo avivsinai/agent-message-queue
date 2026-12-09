@@ -113,25 +113,13 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) > 0 && args[0] == "serve" {
 		return runServe(args[1:])
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		return exitGeneral
-	}
-	cfg, warnings := loadConfig(dir)
-	configuredViewNames := board.ViewNamesFor(cfg.Board)
-	configuredViewList := strings.Join(configuredViewNames, ", ")
-	usageText := usage
-	if configuredViewList != viewList {
-		usageText = strings.Replace(usageText, "Board views: "+viewList+".", "Board views: "+configuredViewList+".", 1)
-	}
 	flags := flag.NewFlagSet("amq-board", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
-	flags.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
+	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	var view, task string
 	flags.Func("view", "read one published board view", func(name string) error {
-		if !slices.Contains(configuredViewNames, name) {
-			return fmt.Errorf("unknown view %q (choose %s)", name, configuredViewList)
+		if !slices.Contains(viewNames, name) {
+			return fmt.Errorf("unknown view %q (choose %s)", name, viewList)
 		}
 		view = name
 		return nil
@@ -178,6 +166,12 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 0
 	}
 
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitGeneral
+	}
+	cfg, warnings := loadConfig(dir)
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "amq-board: config:", w)
 	}

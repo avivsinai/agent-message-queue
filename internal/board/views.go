@@ -104,19 +104,10 @@ var boardViews = viewRegistry{
 	},
 }
 
-// ViewNames returns the selections accepted without a configured page set.
+// ViewNames returns the selections accepted by the board CLI.
 func ViewNames() []string {
-	return viewNames(boardViews)
-}
-
-// ViewNamesFor returns the selections accepted under cfg.
-func ViewNamesFor(cfg Config) []string {
-	return viewNames(viewsForConfig(cfg))
-}
-
-func viewNames(views viewRegistry) []string {
-	names := make([]string, 0, len(views))
-	for _, v := range views {
+	names := make([]string, 0, len(boardViews))
+	for _, v := range boardViews {
 		names = append(names, v.ID)
 	}
 	return names
@@ -129,7 +120,7 @@ func viewsForConfig(cfg Config) viewRegistry {
 	views := make(viewRegistry, 0, len(cfg.Pages))
 	for _, id := range cfg.Pages {
 		v, err := boardViews.lookup(id)
-		if err != nil {
+		if err != nil || v.nav == cliOnly {
 			continue
 		}
 		v.nav = primaryNav
@@ -170,7 +161,7 @@ func (views viewRegistry) lookup(id string) (ViewSpec, error) {
 
 // SelectView resolves a CLI selection and loads any evidence that view needs.
 func SelectView(id string, s Snapshot, m *Model, bounded bool) (ViewSpec, error) {
-	v, err := viewsForConfig(m.Config).lookup(id)
+	v, err := boardViews.lookup(id)
 	if err == nil && v.prepare != nil {
 		err = v.prepare(s, m, bounded)
 	}
@@ -232,7 +223,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		p.DefaultView = m.Config.LandingView
 	}
 	p.BrandView = "flow"
-	if !p.views[p.BrandView] {
+	if len(m.Config.Pages) > 0 || !p.views[p.BrandView] {
 		p.BrandView = p.DefaultView
 	}
 	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {

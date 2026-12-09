@@ -24,10 +24,8 @@
 </div></header>
 <div class="shell">
 <div class="sidebar">
-<nav class="navigation" aria-label="Board views">
-  {{if .NewTeamHook}}{{template "nav-new-team" .}}{{end}}
-  {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}
-  {{if .TeamsHook}}{{template "nav-teams" .}}{{end}}
+<nav class="navigation" aria-label="Board views">{{if .NewTeamHook}}{{template "nav-new-team" .}}{{end}}
+  {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}{{if .TeamsHook}}{{template "nav-teams" .}}{{end}}
   <details class="secondary-nav"><summary>More</summary><div>
     {{range .SecondaryNav}}{{template "nav-link" .}}{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>

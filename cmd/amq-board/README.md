@@ -637,14 +637,15 @@ collection can be disabled with `{"usage":{"enabled":false}}`.
 The optional `pages`, `landing_view`, and `nav_layout` keys control the view
 registry. For example,
 `{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`
-renders only those three pages, in that flat navigation order, and lands on
-Home. Every listed page is primary, even when it normally sits under More.
-`landing_view` must name a listed HTML view. `nav_layout` accepts `top` and
-`sidebar`; the browser's saved Navigation choice takes precedence. Unknown,
-duplicate, empty, or CLI-only page IDs are refused with a key-specific
-warning. Hidden view IDs are also refused by `--view`, and the page emits no
-links to hidden sections. Without these keys, the registry, Inbox landing,
-and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+renders only those three HTML pages, in that flat navigation order, and
+lands on Home. Every listed HTML page is primary, even when it normally sits
+under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
+`top` and `sidebar`; the browser's saved Navigation choice takes precedence.
+Unknown, duplicate, or empty page IDs are refused with a key-specific
+warning. The page emits no links to unrendered sections. The HTML selection
+does not limit `--view`, selected text, or selected JSON; those machine faces
+keep every registered view, including CLI-only IDs. Without these keys, the
+registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation.
 A view can provide one of the named `nav-new-team` or `nav-teams` template

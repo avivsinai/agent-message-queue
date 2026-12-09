@@ -12,7 +12,7 @@
         {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
         <div class="item-meta"><span>{{.Kind}}</span>{{if .From}}<span>from {{.From}}</span>{{end}}{{if .Age}}<span>{{.Age}}</span>{{end}}{{if .Blocking}}<span class="flag flag-you">Blocks work</span>{{end}}</div>
       </div>
-      <div class="item-action"><a href="#{{.Target}}">Open in Inbox</a></div>
+      {{if $.HasView "inbox"}}<div class="item-action"><a href="#{{.Target}}">Open in Inbox</a></div>{{end}}
     </article>{{end}}</div>{{end}}
     {{if and .NeedsMore ($.HasView "inbox")}}<p class="request-note"><a href="#view-inbox" data-view-link="inbox">{{.NeedsMore}}</a></p>{{end}}
     {{if .Decided}}<section class="request-group" aria-labelledby="home-decided">
@@ -24,7 +24,7 @@
           {{if .Summary}}<p class="item-summary">Chose “{{.Summary}}”.</p>{{end}}
           <div class="item-meta">{{if .From}}<span>from {{.From}}</span>{{end}}{{if .Age}}<span>{{.Age}}</span>{{end}}</div>
         </div>
-        <div class="item-action"><a href="#{{.Target}}">Open in Inbox</a></div>
+        {{if $.HasView "inbox"}}<div class="item-action"><a href="#{{.Target}}">Open in Inbox</a></div>{{end}}
       </article>{{end}}</div>
     </section>{{end}}
     {{if and .DecidedMore ($.HasView "inbox")}}<p class="request-note"><a href="#view-inbox" data-view-link="inbox">{{.DecidedMore}}</a></p>{{end}}
