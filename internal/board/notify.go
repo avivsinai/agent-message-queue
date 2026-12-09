@@ -170,6 +170,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				// still reports other sessions' idle seats.
 				continue
 			}
+			if isSeatNotice(problem.Kind) && !plan.seatInRoutedSession(problem) {
+				// Another lead's session owns this seat. The global floor check
+				// still reports it, but this notifier does not alert another
+				// session's lead.
+				continue
+			}
+			if problem.Kind == ProblemNewsOverdue && len(plan.newsOverdueRecipients(problem)) == 0 {
+				continue
+			}
 			if problem.Kind == ProblemSourceFailed {
 				// A failed source can hide an ongoing incident for this pass.
 				canPrune = false
@@ -218,6 +227,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			case ProblemNewsOverdue:
+				recipients = plan.newsOverdueRecipients(problem)
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -294,6 +305,36 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 		}
 	}
 	return false
+}
+
+func isSeatNotice(kind ProblemKind) bool {
+	switch kind {
+	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
+		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork:
+		return true
+	}
+	return false
+}
+
+func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
+	return problem.Session == "" || problem.Session == plan.Session
+}
+
+// newsOverdueRecipients drops any recipient who is the request's local sender
+// (already notified by AMQ's --news-within follow-up timer) and keeps
+// named-session news notices scoped to the routed session.
+func (plan NotifyPlan) newsOverdueRecipients(problem Problem) []string {
+	if problem.Session != "" && problem.Session != plan.Session && (problem.requester.Project != "" || problem.requester.Session != plan.Session) {
+		return nil
+	}
+	var out []string
+	for _, recipient := range plan.Recipients {
+		if problem.requester.Project == "" && problem.requester.Session == plan.Session && problem.requester.Handle == recipient {
+			continue
+		}
+		out = append(out, recipient)
+	}
+	return out
 }
 
 func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {
