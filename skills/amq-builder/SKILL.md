@@ -34,6 +34,9 @@ Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails 
 
 ## Completion check
 
+Coder, when a task is done: send your lead one message labelled `task:<id>` whose context is
+`{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}` (S under 50 changed lines, M under 300, L above).
+
 - Update the README, COOP.md, CLAUDE.md, docs or skills that describe a changed user-visible behavior in the same PR.
 - Report deviations with `amq reply --id <request-id> --kind status --labels deviation --subject "<reason>" --body "<progress>"`.
 - Close the initiator's request (`--kind status --labels done`) on its thread once the requested work (including review when named) is complete, with the result and verification evidence. Send no "started" or ETA messages unless asked.
