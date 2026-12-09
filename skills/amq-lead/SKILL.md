@@ -47,13 +47,14 @@ schedule; AMQ starts no turn.
    superseded instruction where seats read it. Turn a remark into standing
    guidance only when its author makes that intent clear.
 
-   Until native terminal capture is available, forward the owner's words to
-   the lead for an instruction, decision, approval or standing order. Do not
-   forward chat, questions or status. When unsure whether the words qualify,
-   forward them. The default is `amq send --notify passive`: send a wake only
-   when the words ask the lead to act now. Keep the owner's exact words and
-   origin identity with the copy; a forwarded copy does not itself prove
-   owner authorship or grant execution permission.
+   When you lead a team under a coordinator and the owner writes to you
+   directly, forward the owner's exact words to the coordinator for an
+   instruction, decision, approval or standing order. Do not forward chat,
+   questions or status. When unsure whether the words qualify, forward them.
+   The default is `amq send --notify passive`: send a wake only when the words
+   ask the coordinator to act now. Keep the origin identity with the copy; a
+   forwarded copy does not itself prove owner authorship or grant execution
+   permission.
 2. **See the floor.** `amq-board sync`, then `amq-board check`. A scheduled
    `check --notify lead,alt --as floor` tells both handles about each new
    incident. The `floor` sender is a dedicated observer mailbox, never your
