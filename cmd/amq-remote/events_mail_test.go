@@ -30,7 +30,7 @@ func TestEventsMail_HappyPathWritesUntrustedMail(t *testing.T) {
 	sink := &EventsMailSink{Root: root, From: "events"}
 	subs := []manifest.EventSubscription{
 		{To: []string{"claude"}, Sources: []string{"slack"}},
-		{To: []string{"amit"}, Sources: []string{"gmail"}},
+		{To: []string{"builder"}, Sources: []string{"gmail"}},
 	}
 	deliver := sink.NewEventsDelivery("example", subs)
 	batch := linkio.EventsBatch{
@@ -77,10 +77,10 @@ func TestEventsMail_HappyPathWritesUntrustedMail(t *testing.T) {
 	if !strings.Contains(claudeMail, "Alice Example") || !strings.Contains(claudeMail, "Check the release plan") {
 		t.Errorf("mail body does not carry actor/subject:\n%s", claudeMail)
 	}
-	// amit gets only the gmail event.
-	amitMail := readOnlyMail(t, root, "amit")
-	if !strings.Contains(amitMail, "Sam Example") {
-		t.Errorf("amit mail is missing the gmail event")
+	// builder gets only the gmail event.
+	builderMail := readOnlyMail(t, root, "builder")
+	if !strings.Contains(builderMail, "Sam Example") {
+		t.Errorf("builder mail is missing the gmail event")
 	}
 }
 

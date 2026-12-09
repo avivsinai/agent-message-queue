@@ -15,7 +15,7 @@ import (
 // show "at least $" and withhold the share claim.
 func TestSeatTurnsViewCarriesClassUnpriced(t *testing.T) {
 	from := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	key := usage.RosterKey{Session: "sess-1", Handle: "amit2"}
+	key := usage.RosterKey{Session: "sess-1", Handle: "builder2"}
 	doorCost := 0.02
 	turns := map[usage.RosterKey]*usage.Turns{
 		key: {

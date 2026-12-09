@@ -173,7 +173,7 @@ func TestNotifyReadyWorkIncidents(t *testing.T) {
 }
 
 func TestNotifyReadyEscalationWaitsOneGraceAfterSeatNotice(t *testing.T) {
-	// x36b.26: 2026-11-30 field cases rang amit8, amit4 and amit3 plus the
+	// x36b.26: 2026-11-30 field cases rang builder, builder4 and builder2 plus the
 	// lead in one pass because already-old work bypassed the seat's head start.
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -974,7 +974,7 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 				Kind:    "todo",
 				Subject: "Swap seat model",
 				From:    Participant{Session: "s1", Handle: "lead"},
-				Owner:   Participant{Session: "s1", Handle: "amit3"},
+				Owner:   Participant{Session: "s1", Handle: "builder2"},
 				Opened:  now.Add(-60*time.Minute - 30*time.Second),
 				NewsBy:  now.Add(-30 * time.Second),
 			}},
@@ -1013,7 +1013,7 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 					Kind:    "todo",
 					Subject: "Own request",
 					From:    Participant{Session: "s1", Handle: "lead"},
-					Owner:   Participant{Session: "s1", Handle: "amit3"},
+					Owner:   Participant{Session: "s1", Handle: "builder2"},
 					Opened:  now.Add(-60*time.Minute - 30*time.Second),
 					NewsBy:  now.Add(-30 * time.Second),
 				},
@@ -1022,7 +1022,7 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 					Kind:    "todo",
 					Subject: "Peer request",
 					From:    Participant{Session: "s1", Handle: "peer"},
-					Owner:   Participant{Session: "s1", Handle: "amit4"},
+					Owner:   Participant{Session: "s1", Handle: "builder4"},
 					Opened:  now.Add(-67 * time.Minute),
 					NewsBy:  now.Add(-7 * time.Minute),
 				},
@@ -1100,12 +1100,12 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 		Generation: 1,
 		Schema:     Schema,
 		openWork: []openWorkAsk{
-			{Key: "/base#s1-req", Kind: "todo", Subject: "Session 1 work", Owner: Participant{Session: "s1", Handle: "amit3"}, Requester: "lead", Thread: "p2p/amit3__lead", Opened: now.Add(-50 * time.Minute)},
-			{Key: "/base#s2-req", Kind: "todo", Subject: "Session 2 work", Owner: Participant{Session: "s2", Handle: "amit"}, Requester: "lead", Thread: "p2p/amit__lead", Opened: now.Add(-50 * time.Minute)},
+			{Key: "/base#s1-req", Kind: "todo", Subject: "Session 1 work", Owner: Participant{Session: "s1", Handle: "builder2"}, Requester: "lead", Thread: "p2p/builder2__lead", Opened: now.Add(-50 * time.Minute)},
+			{Key: "/base#s2-req", Kind: "todo", Subject: "Session 2 work", Owner: Participant{Session: "s2", Handle: "builder"}, Requester: "lead", Thread: "p2p/builder__lead", Opened: now.Add(-50 * time.Minute)},
 		},
 		Stations: []Station{
-			{Session: "s1", Handle: "amit3", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
-			{Session: "s2", Handle: "amit", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder2", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
+			{Session: "s2", Handle: "builder", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
 			{Session: "s2", Handle: "stalled", State: StationStalled, StateWhy: "1 unread", Counted: true, Wake: StationWake{Live: true}},
 		},
 	}
@@ -1128,8 +1128,8 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 	if report := Notify(context.Background(), s1Plan); report.Err != nil || report.NoticeErr != nil {
 		t.Fatalf("s1 notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
 	}
-	if len(s1Calls.calls) != 1 || s1Calls.calls[0].argv[5] != "lead" || !strings.Contains(s1Calls.calls[0].body, "s1/amit3") {
-		t.Fatalf("s1 calls = %+v, want only s1/amit3 (no s2 seat notices)", s1Calls.calls)
+	if len(s1Calls.calls) != 1 || s1Calls.calls[0].argv[5] != "lead" || !strings.Contains(s1Calls.calls[0].body, "s1/builder2") {
+		t.Fatalf("s1 calls = %+v, want only s1/builder2 (no s2 seat notices)", s1Calls.calls)
 	}
 
 	s2Plan, s2Calls := noticeTestPlan(t, store)
@@ -1148,7 +1148,7 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 		t.Fatalf("s2 calls = %+v, want both s2 seat notices and no s1 notices", s2Calls.calls)
 	}
 	for _, call := range s2Calls.calls {
-		if strings.Contains(call.body, "s1/amit3") {
+		if strings.Contains(call.body, "s1/builder2") {
 			t.Fatalf("s2 notifier received s1 seat notice: %+v", call)
 		}
 	}
