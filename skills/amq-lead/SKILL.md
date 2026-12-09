@@ -147,8 +147,11 @@ note, not a floor problem.
   door rule. Never weaken a requirement to make a fix pass.
 - When you will act against the owner's words, write the decision record
   first, then act.
-- Merge only what you reviewed, on green checks that ran on that head. Say
-  "GO" for one named change; a general "go" from anyone is not a merge order.
+- The exact-head reviewer merges fleet and contributor PRs after its GO and
+  green required checks on that unchanged head; a changed head returns for
+  review. Disagreement or owner-visible risk comes back to you. The release
+  owner lands a release-only PR through docs/release.md. Say "GO" for one
+  named change; a general "go" from anyone is not a merge order.
 - Settle a request when you accept its result; an open request sends a
   restarted seat back to finished work.
 - Done is the user's path working, not a passed test. Close the task record

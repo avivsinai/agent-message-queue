@@ -40,5 +40,12 @@ with a review response to that request.
 
 - The review loop reference says what a response carries, when a reviewer
   may change the candidate, and what an approval does not grant.
+- Consult the project's merge-authority rule. Here, for a fleet or
+  contributor PR you reviewed, GO on the current exact head plus all required
+  green checks authorizes you to squash-merge it and report the user-visible
+  result to the builder. A changed head returns to review first.
+- Reviewer disagreement or owner-visible risk returns to the lead. An AMQ
+  verdict and a GitHub review have distinct provenance; neither grants write
+  authority the project did not delegate. Release PRs follow docs/release.md.
 - Send no acknowledgement, start status, or ETA unless the requester asks for
   one.

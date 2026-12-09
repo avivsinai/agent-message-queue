@@ -253,10 +253,10 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		case pr.checks == "SUCCESS" && !pr.checksTruncated && pr.mergeable == "MERGEABLE":
 			if pr.decision == "APPROVED" {
 				out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
-					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Lead: merge it: %s", pr.number, pr.repo, pr.head, pr.url)})
+					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, pr.head, pr.url)})
 			} else {
 				out = append(out, Problem{Kind: ProblemPRGreenNeedsApproval, CardID: key,
-					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Lead: decide whether it can merge: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
+					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Exact-head reviewer: assess approval before the authorized merger acts: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
 			}
 		}
 	}
