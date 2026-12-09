@@ -180,3 +180,30 @@ func TestDispatchAssignPreservesWorkInAnotherQueue(t *testing.T) {
 		t.Fatalf("explicit assignment in second queue = %+v, %v; card %q", override, err, card.assignee)
 	}
 }
+
+// Dispatch review: the builder's done reply closed the bus while the card still needed finishing.
+func TestDispatchFinishExpectedAssignmentAfterBuilderDone(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "first")
+	card := &generationCard{status: "open"}
+	assigned, err := generationCommand(t, root, card, "assign", "work-123", "--to", "first", "--body", "Build.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	generationDone(t, root, "first", assigned.Opener)
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case argv[0] == "git":
+			return []byte("https://github.com/example/project.git"), nil
+		case argv[0] == "gh" && slices.Contains(argv, "list"):
+			return []byte("[]"), nil
+		case argv[0] == "gh" && slices.Contains(argv, "view"):
+			return []byte(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}`), nil
+		default:
+			return card.run(argv)
+		}
+	}
+	finished := dispatchResult(t, root, run, "finish", "work-123", "--me", "lead", "--pr", "7", "--expect", assigned.Opener, "--tracker", "beads")
+	if !finished.BusClosed || finished.Opener != assigned.Opener || card.status != "closed" {
+		t.Fatalf("finish after builder done = %+v, card status = %q", finished, card.status)
+	}
+}

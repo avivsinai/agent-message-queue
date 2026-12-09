@@ -31,8 +31,11 @@ func (o *operation) staleAssignment() error {
 	if len(o.h.requests) == 0 {
 		return exitcode.ActionRequiredError("no retained assignment for %s; expected %s; current opener: none", o.Item, o.Expect)
 	}
-	current := o.h.requests[len(o.h.requests)-1].Opener.ID
-	return exitcode.ActionRequiredError("expected assignment %s for %s; current opener: %s", o.Expect, o.Item, current)
+	current := o.h.requests[len(o.h.requests)-1]
+	if current.Opener.ID == o.Expect && current.Closed {
+		return exitcode.ActionRequiredError("assignment %s for %s is already closed", o.Expect, o.Item)
+	}
+	return exitcode.ActionRequiredError("expected assignment %s for %s; current opener: %s", o.Expect, o.Item, current.Opener.ID)
 }
 
 // checkExpected runs under the item lock. A historical replay returns its
@@ -75,6 +78,12 @@ func (o *operation) checkExpected() (historical bool, err error) {
 		case "finish":
 			if o.recordedFinish(ob) {
 				return !latest, nil
+			}
+			// The builder may have closed the bus request before the tracker
+			// was finished. finish still verifies the PR or the done disposition.
+			if latest && ob.Closed && ob.ClosedBy != nil && ob.ClosedBy.From == ob.Owner.Handle &&
+				(o.Disposition == "" || o.Disposition == "done") {
+				return false, nil
 			}
 		}
 		break
