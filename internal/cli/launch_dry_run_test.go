@@ -44,6 +44,45 @@ func TestLaunchDryRunDoesNotWriteOrCreate(t *testing.T) {
 	if err != nil || string(after) != string(declaration) {
 		t.Fatalf("launch declaration changed: %v", err)
 	}
+	projectRoot, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustStore, err := launch.OpenSessionTrustStore(state, projectRoot, "", sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trustStore.Replace(launch.TrustRecord{SemanticDigest: result.SemanticDigest}); err != nil {
+		t.Fatal(err)
+	}
+	stateBefore = snapshotLaunchTree(t, state)
+
+	trustedStdout, _, trustedErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--dry-run", "--json"})
+	})
+	var trusted launch.ReconcileResult
+	if trustedErr != nil || json.Unmarshal([]byte(trustedStdout), &trusted) != nil ||
+		trusted.AggregateCode != ExitSuccess || trusted.Outcome != launch.OutcomeWouldCreate || trusted.Plan == nil {
+		t.Fatalf("trusted dry-run result: %v, %s", trustedErr, trustedStdout)
+	}
+	if got := snapshotLaunchTree(t, root); !reflect.DeepEqual(got, rootBefore) {
+		t.Fatalf("trusted dry-run changed session state: before=%v after=%v", rootBefore, got)
+	}
+	if got := snapshotLaunchTree(t, state); !reflect.DeepEqual(got, stateBefore) {
+		t.Fatalf("trusted dry-run changed trust state: before=%v after=%v", stateBefore, got)
+	}
+
+	textStdout, _, textErr := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"--session", "collab", "--dry-run"})
+	})
+	if textErr != nil || !strings.Contains(textStdout, "Launch plan (dry-run,") ||
+		!strings.Contains(textStdout, `"/usr/bin/true"`) {
+		t.Fatalf("text dry-run omitted the plan: %v, %s", textErr, textStdout)
+	}
 }
 
 func TestLaunchDryRunRefusesPublicIntentMode(t *testing.T) {

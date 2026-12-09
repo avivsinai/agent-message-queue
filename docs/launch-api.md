@@ -733,14 +733,17 @@ stdout is the machine contract; stderr is for people and is not parseable.
 `amq launch --session <session> --dry-run` and
 `amq session resume <session> --dry-run` use the committed project
 declaration. They perform planning and read-only admission checks, then print
-the preview. Add `--json` to include the full plan in the JSON result.
+the plan, including each seat's argv and conversation identity. Add `--json`
+for a single machine-readable result that includes the same plan.
 
 Dry-run exits before acquiring the session lease or writing trust,
 journals, tickets, conversation records or backend state. It creates no
 backend or seat and does not persist a trust confirmation. An untrusted
 changed declaration, unreadable record or failed admission check returns
-exit 6; the result includes the available plan and reason. Ordinary launch
-then confirms trust through its normal prompt.
+exit 6; the result includes the available plan and reason. An unfinished
+Ghostty or Rex seat journal is preserved and returns its ordinary unfinished
+reason instead of settling or clearing recovery. Ordinary launch then
+confirms trust through its normal prompt.
 
 This flag is for the committed declaration. It is not valid with `--plan`,
 `--prepare`, `--apply`, `--placement` or `--request`, which retain their

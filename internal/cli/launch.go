@@ -223,6 +223,15 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
 	}
+	if *dryRunFlag && !common.JSON && result.Plan != nil {
+		data, err := json.MarshalIndent(trustPlanWithRoles(*result.Plan, cfg), "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeStdout("Launch plan (dry-run, %s):\n%s\n", result.SemanticDigest, data); err != nil {
+			return err
+		}
+	}
 	if err := outputLaunchResult(common.JSON, result); err != nil {
 		return err
 	}

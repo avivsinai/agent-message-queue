@@ -59,6 +59,60 @@ func TestReconcileDryRunPreservesStateWithOrWithoutTrust(t *testing.T) {
 	}
 }
 
+func TestReconcileDryRunPreservesPublishedSeatJournal(t *testing.T) {
+	fixture := newRexRecoveryFixture(t, true, "first", "second")
+	fixture.exit(t, "first")
+	var saved LaunchJournal
+	fixture.wrapper = func(handle, block string) {
+		var err error
+		if saved, err = LoadJournal(fixture.request.Root); err != nil {
+			t.Fatal(err)
+		}
+		fixture.acknowledge(t, handle, block)
+	}
+	first, err := Reconcile(fixture.request)
+	if err != nil || first.Outcome != OutcomeRecovered {
+		t.Fatalf("prepare published intent: %#v, %v", first, err)
+	}
+	lease, err := AcquireLease(fixture.request.Root, saved.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteJournal(fixture.request.Root, lease, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	journalPath := JournalPath(fixture.request.Root.Base())
+	journalBefore, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindingBefore := fixture.binding(t)
+	rootBefore := snapshotDryRunTree(t, fixture.request.Root.Base())
+	callsBefore := append([]string(nil), fixture.fake.calls...)
+	fixture.request.DryRun = true
+
+	result, err := Reconcile(fixture.request)
+	if err != nil || result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired ||
+		result.Reason != "rex_seat_recovery_unfinished" {
+		t.Fatalf("dry-run with a published intent = %#v, %v", result, err)
+	}
+	if after, err := os.ReadFile(journalPath); err != nil || string(after) != string(journalBefore) {
+		t.Fatalf("dry-run changed the published journal: %v", err)
+	}
+	if after := fixture.binding(t); !reflect.DeepEqual(after, bindingBefore) {
+		t.Fatalf("dry-run changed the published binding: before=%#v after=%#v", bindingBefore, after)
+	}
+	if got := snapshotDryRunTree(t, fixture.request.Root.Base()); !reflect.DeepEqual(got, rootBefore) {
+		t.Fatalf("dry-run changed session state: before=%v after=%v", rootBefore, got)
+	}
+	if !reflect.DeepEqual(fixture.fake.calls, callsBefore) {
+		t.Fatalf("dry-run issued Rex calls: before=%v after=%v", callsBefore, fixture.fake.calls)
+	}
+}
+
 func snapshotDryRunTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	contents := make(map[string]string)

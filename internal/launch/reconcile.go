@@ -265,6 +265,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, nil
 		}
 		if intent := journal.seatIntent(); intent != nil {
+			if request.DryRun {
+				result.Reason, result.Remedy = intent.unfinished(journal, request.Root)
+				result.AggregateCode, result.Outcome = 6, OutcomeActionRequired
+				return result, nil
+			}
 			return intent.settle(request, journal, result), nil
 		}
 		if err := journal.ValidateRequest(request); err != nil {
