@@ -44,12 +44,12 @@ func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
 		case DynamicArgConversationID:
 			if ticket.Provider == CodexProvider {
 				if argv[i] != ticket.ConversationID && !ticket.PreSpawnAcquire {
-					return nil, fmt.Errorf("Codex resume identity differs from saved identity")
+					return nil, fmt.Errorf("codex resume identity differs from saved identity")
 				}
 				drop[i] = true
 				continue
 			}
-			if i < 2 || (argv[i] != ticket.ConversationID && !(ticket.PreSpawnAcquire && argv[i] == preSpawnConversationPlaceholder)) {
+			if i < 2 || (argv[i] != ticket.ConversationID && (!ticket.PreSpawnAcquire || argv[i] != preSpawnConversationPlaceholder)) {
 				return nil, fmt.Errorf("invalid previous conversation identity")
 			}
 			switch ticket.Provider {
