@@ -68,8 +68,8 @@ func TestConfigureRetainsLastGoodReaderOnInvalidJSON(t *testing.T) {
 }
 
 func TestChatWatchEndToEnd(t *testing.T) {
-	if os.Getenv("AMQ_CHATWATCH_LIVE") != "1" {
-		t.Skip("opt-in subprocess and command-line proof")
+	if testing.Short() {
+		t.Skip("subprocess and command-line proof")
 	}
 	if os.Getenv("HOME") == "" {
 		t.Fatal("HOME is required for a private command-line fixture")

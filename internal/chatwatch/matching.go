@@ -17,6 +17,8 @@ type BatchPlan struct {
 // boundary counts only messages after that watch's saved cursor. Other
 // filters affect content, not that boundary: at most MaxRepliesPerNotice
 // matches are notified in one pass, even when more than ten matches arrived.
+// Unsupported event types and messages without a visible sender advance the
+// boundary without a notice. They never block later ordinary replies.
 // Older messages, a sender filter, self-filter or unsupported subtype never
 // turn this bounded history read into a bulk backlog.
 func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
@@ -25,12 +27,6 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 	for _, m := range sorted {
 		if !validTS(m.Timestamp) || (m.ThreadTS != "" && !validTS(m.ThreadTS)) {
 			return BatchPlan{}, &ReadError{Kind: "invalid_response", Err: errors.New("invalid decimal timestamp")}
-		}
-		if m.Subtype != "" && m.Subtype != "message" && m.Subtype != "bot_message" {
-			return BatchPlan{}, &ReadError{Kind: "invalid_response", Err: errors.New("unsupported subtype")}
-		}
-		if normalizer(m.Sender) == "" || len(m.Sender) > 256 {
-			return BatchPlan{}, &ReadError{Kind: "invalid_response", Err: errors.New("sender is required")}
 		}
 	}
 	sort.SliceStable(sorted, func(i, j int) bool { return compareTS(sorted[i].Timestamp, sorted[j].Timestamp) < 0 })
@@ -54,8 +50,14 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 			if compareTS(m.Timestamp, w.LastTS) <= 0 {
 				continue
 			}
+			if len(notify) >= MaxRepliesPerNotice {
+				break
+			}
 			if compareTS(m.Timestamp, next) > 0 {
 				next = m.Timestamp
+			}
+			if m.Subtype != "" && m.Subtype != "message" && m.Subtype != "bot_message" || normalizer(m.Sender) == "" {
+				continue
 			}
 			if w.ThreadTS != "" && m.ThreadTS != w.ThreadTS {
 				continue
@@ -66,9 +68,7 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 			if w.ExcludeSelf != "" && strings.EqualFold(normalizer(m.Sender), w.ExcludeSelf) {
 				continue
 			}
-			if len(notify) >= MaxRepliesPerNotice {
-				continue
-			}
+			m.Sender = preview(m.Sender, 64)
 			notify = append(notify, m)
 		}
 		plan.Next[w.ID] = next

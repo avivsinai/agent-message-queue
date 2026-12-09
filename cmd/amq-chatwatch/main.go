@@ -130,7 +130,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		if flags.json {
 			return printJSON(stdout, stderr, map[string]any{"removed": flags.watchID})
 		}
-		if _, err := fmt.Fprintf(stdout, "Removed watch %s.\n", args[1]); err != nil {
+		if _, err := fmt.Fprintf(stdout, "Removed watch %s.\n", flags.watchID); err != nil {
 			return printError(stderr, err, 1)
 		}
 		return 0
@@ -326,7 +326,7 @@ func printList(stdout, stderr io.Writer, state chatwatch.State) int {
 		if w.LastError != "" {
 			status = w.LastError
 		}
-		if retry := state.Reads[conversation]; !retry.NextAt.IsZero() {
+		if retry := state.Reads[w.Conversation+"/"+w.ThreadTS]; !retry.NextAt.IsZero() {
 			status += "; retry " + retry.NextAt.Format(time.RFC3339)
 		}
 		target := strings.TrimSuffix(w.Notify+"@"+w.Route.Session, "@")
@@ -389,7 +389,7 @@ func executeRun(ctx context.Context, cc commandContext, stdout, stderr io.Writer
 	if errors.Is(err, context.Canceled) {
 		return 0
 	}
-	if errors.Is(err, chatwatch.ErrSignInRequired) || errors.Is(err, errRestartRequired) {
+	if errors.Is(err, chatwatch.ErrSignInRequired) {
 		return printError(stderr, err, 6)
 	}
 	if err != nil {

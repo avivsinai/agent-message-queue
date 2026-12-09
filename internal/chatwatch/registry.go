@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -29,53 +29,78 @@ type Registry struct {
 	BaseRootID string
 }
 
-func (r Registry) dir() string       { return filepath.Join(r.BaseRoot, DirName) }
-func (r Registry) statePath() string { return filepath.Join(r.dir(), "watches.json") }
-func (r Registry) lockPath() string  { return filepath.Join(r.dir(), "watches.lock") }
-func (r Registry) configPath() string {
-	return filepath.Join(r.dir(), "config.json")
+func (r Registry) openRoot() (*fsq.DeliveryRoot, error) {
+	if !filepath.IsAbs(r.BaseRoot) || r.BaseRootID == "" {
+		return nil, fmt.Errorf("chat-watch storage requires an authenticated absolute base root")
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(r.BaseRoot)
+	if err != nil {
+		return nil, fmt.Errorf("open chat-watch base root: %w", err)
+	}
+	root, err := fsq.OpenDeliveryRoot(r.BaseRoot, identity)
+	if err != nil {
+		return nil, fmt.Errorf("open chat-watch base root: %w", err)
+	}
+	return root, nil
 }
 
-func (r Registry) prepare() error {
-	if !filepath.IsAbs(r.BaseRoot) || r.BaseRootID == "" {
-		return fmt.Errorf("chat-watch storage requires an authenticated absolute base root")
-	}
-	base, err := os.Stat(r.BaseRoot)
-	if err != nil || !base.IsDir() {
-		return fmt.Errorf("chat-watch base root is not an initialized directory")
-	}
-	if err := os.MkdirAll(r.dir(), 0o700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(r.dir())
+func (r Registry) withLock(filename string, fn func(*fsq.DeliveryRoot) error) error {
+	root, err := r.openRoot()
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("chat-watch extension must be a real directory")
-	}
-	// Keep one lock inode. Never replace or truncate an existing lock file.
-	if _, err := os.Stat(r.lockPath()); errors.Is(err, fs.ErrNotExist) {
-		f, err := os.OpenFile(r.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, metadataMode)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		if err == nil {
-			return f.Close()
-		}
-	} else if err != nil {
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenLockFile(DirName, filename, metadataMode)
+	if err != nil {
 		return err
 	}
-	return nil
+	defer func() { _ = file.Close() }()
+	return fsq.WithExclusiveFileLock(file, func() error { return fn(root) })
 }
 
-func readMetadataFile(path string) ([]byte, error) {
-	return fsq.ReadRegularNoFollowBounded(path, maxMetadataBytes)
+func (r Registry) tryLock(filename string) (func(), bool, error) {
+	root, err := r.openRoot()
+	if err != nil {
+		return nil, false, err
+	}
+	file, err := root.OpenLockFile(DirName, filename, metadataMode)
+	if err != nil {
+		_ = root.Close()
+		return nil, false, err
+	}
+	ok, err := lock.TryLock(file)
+	if err != nil || !ok {
+		_ = file.Close()
+		_ = root.Close()
+		return nil, false, err
+	}
+	release := func() {
+		_ = lock.Unlock(file)
+		_ = file.Close()
+		_ = root.Close()
+	}
+	return release, true, nil
 }
 
-func (r Registry) snapshot() (State, error) {
+func readMetadataFile(root *fsq.DeliveryRoot, name string) ([]byte, error) {
+	file, _, err := root.OpenRegularNoFollow(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxMetadataBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMetadataBytes {
+		return nil, fmt.Errorf("watch metadata exceeds %d bytes", maxMetadataBytes)
+	}
+	return data, nil
+}
+
+func (r Registry) snapshot(root *fsq.DeliveryRoot) (State, error) {
 	var state State
-	data, err := readMetadataFile(r.statePath())
+	data, err := readMetadataFile(root, filepath.Join(DirName, "watches.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return newState(), nil
 	}
@@ -132,7 +157,7 @@ func validateState(state State, baseRoot, baseRootID string) error {
 	return nil
 }
 
-func (r Registry) save(state State) error {
+func (r Registry) save(root *fsq.DeliveryRoot, state State) error {
 	if err := validateState(state, r.BaseRoot, r.BaseRootID); err != nil {
 		return fmt.Errorf("refuse invalid watch state: %w", err)
 	}
@@ -144,24 +169,20 @@ func (r Registry) save(state State) error {
 	if len(data) > maxMetadataBytes {
 		return fmt.Errorf("watch state exceeds %d bytes; remove unused watches", maxMetadataBytes)
 	}
-	rel := filepath.Join(DirName, "watches.json")
-	_, err = fsq.WriteStateFile(r.BaseRoot, rel, data, metadataMode)
+	_, err = root.WriteFileAtomic(DirName, "watches.json", data, metadataMode)
 	return err
 }
 
 func (r Registry) update(fn func(*State) error) error {
-	if err := r.prepare(); err != nil {
-		return err
-	}
-	return lock.WithExclusiveFileLock(r.lockPath(), func() error {
-		state, err := r.snapshot()
+	return r.withLock("watches.lock", func(root *fsq.DeliveryRoot) error {
+		state, err := r.snapshot(root)
 		if err != nil {
 			return err
 		}
 		if err := fn(&state); err != nil {
 			return err
 		}
-		return r.save(state)
+		return r.save(root, state)
 	})
 }
 
@@ -169,20 +190,19 @@ func (r Registry) update(fn func(*State) error) error {
 // Poll sweeps have a separate lock so one-shot diagnostics can overlap idle
 // daemons without duplicating a read or delivery.
 func (r Registry) LockRun() (func(), bool, error) {
-	if err := r.prepare(); err != nil {
-		return nil, false, err
-	}
-	return lock.TryExclusive(filepath.Join(r.dir(), "run.lock"))
+	return r.tryLock("run.lock")
+}
+
+// LockPoll reserves one reader pass without waiting for a running companion.
+func (r Registry) LockPoll() (func(), bool, error) {
+	return r.tryLock("poll.lock")
 }
 
 func (r Registry) Snapshot() (State, error) {
-	if err := r.prepare(); err != nil {
-		return State{}, err
-	}
 	var state State
-	err := lock.WithExclusiveFileLock(r.lockPath(), func() error {
+	err := r.withLock("watches.lock", func(root *fsq.DeliveryRoot) error {
 		var err error
-		state, err = r.snapshot()
+		state, err = r.snapshot(root)
 		return err
 	})
 	return state, err
@@ -345,21 +365,20 @@ func (r Registry) WriteConfig(cfg Config) error {
 	if len(data) > 64<<10 {
 		return fmt.Errorf("configuration is too large")
 	}
-	if err := r.prepare(); err != nil {
-		return err
-	}
-	return lock.WithExclusiveFileLock(r.lockPath(), func() error {
-		_, err = fsq.WriteStateFile(r.BaseRoot, filepath.Join(DirName, "config.json"), data, metadataMode)
+	return r.withLock("watches.lock", func(root *fsq.DeliveryRoot) error {
+		_, err = root.WriteFileAtomic(DirName, "config.json", data, metadataMode)
 		return err
 	})
 }
 
 func (r Registry) ReadConfig() (Config, error) {
 	var cfg Config
-	if err := r.prepare(); err != nil {
+	root, err := r.openRoot()
+	if err != nil {
 		return cfg, err
 	}
-	data, err := readMetadataFile(r.configPath())
+	defer func() { _ = root.Close() }()
+	data, err := readMetadataFile(root, filepath.Join(DirName, "config.json"))
 	if err != nil {
 		return cfg, err
 	}

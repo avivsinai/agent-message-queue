@@ -177,6 +177,7 @@ func TestSelectRepliesFiltersExactTimestampsAndBounds(t *testing.T) {
 	if !strings.Contains(body, "first") || strings.Contains(body, "too old") || strings.Contains(body, "own reply") {
 		t.Fatalf("wrong notice content: %s", body)
 	}
+	w.LastTS = "99.000000"
 	var many []Message
 	for i := 100; i < 114; i++ {
 		many = append(many, Message{Timestamp: fmt.Sprintf("%d.000000", i), Sender: "Alice Example", Text: "new"})
@@ -185,8 +186,13 @@ func TestSelectRepliesFiltersExactTimestampsAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.ByWatch[w.ID]) != MaxRepliesPerNotice || plan.Next[w.ID] != "113.000000" {
-		t.Fatalf("notification was not bounded: %+v", plan)
+	if len(plan.ByWatch[w.ID]) != MaxRepliesPerNotice || plan.Next[w.ID] != "109.000000" {
+		t.Fatalf("notification was not bounded without losing later replies: %+v", plan)
+	}
+	w.LastTS = plan.Next[w.ID]
+	plan, err = selectReplies([]Watch{w}, many)
+	if err != nil || len(plan.ByWatch[w.ID]) != 4 || plan.Next[w.ID] != "113.000000" {
+		t.Fatalf("next pass did not retain replies after ten: %+v (%v)", plan, err)
 	}
 	if compareTS("9223372036854775807.000001", "9223372036854775807.000000") != 1 {
 		t.Fatal("exact decimal timestamp comparison lost precision")
@@ -205,20 +211,43 @@ func TestSelectRepliesFiltersExactTimestampsAndBounds(t *testing.T) {
 	if err != nil || len(threadPlan.ByWatch[threadWatch.ID]) != 1 || threadPlan.ByWatch[threadWatch.ID][0].Text != "thread reply" || threadPlan.Next[threadWatch.ID] != "100.000002" {
 		t.Fatalf("thread filter selected the wrong messages: %+v (%v)", threadPlan, err)
 	}
-	emptyPlan, err := selectReplies([]Watch{w}, []Message{{Timestamp: "102.000000", Sender: "Alice Example"}})
+	emptyPlan, err := selectReplies([]Watch{w}, []Message{{Timestamp: "114.000000", Sender: "Alice Example"}})
 	if err != nil || len(emptyPlan.ByWatch[w.ID]) != 1 || !strings.Contains(noticeBody(w, emptyPlan.ByWatch[w.ID], ""), "[no text; attachment or empty message]") {
 		t.Fatalf("an attachment or empty message has no explanatory preview: %+v (%v)", emptyPlan, err)
 	}
-	for _, input := range [][]Message{
-		{{Timestamp: "not-a-time", Sender: "Alice"}},
-		{{Timestamp: "200.000000", Sender: " \x00 ", Text: "no visible sender"}},
-		{{Timestamp: "200.000000", Sender: "Alice", Subtype: "channel_join"}},
-		{{Timestamp: "200.000000", Sender: "Alice", Subtype: "message_changed"}},
-		{{Timestamp: "200.000000", Sender: "Alice", Subtype: "message_deleted"}},
-	} {
-		if _, err := selectReplies([]Watch{w}, input); errorKind(err) != "invalid_response" {
-			t.Fatalf("unsafe reader response accepted: %v", err)
-		}
+	if _, err := selectReplies([]Watch{w}, []Message{{Timestamp: "not-a-time", Sender: "Alice"}}); errorKind(err) != "invalid_response" {
+		t.Fatalf("invalid reader timestamp accepted: %v", err)
+	}
+
+	nonReplies := []Message{
+		{Timestamp: "200.000000", Sender: "Alice Example", Subtype: "channel_join"},
+		{Timestamp: "200.000001", Sender: "Alice Example", Subtype: "message_changed"},
+		{Timestamp: "200.000002", Sender: "Alice Example", Subtype: "message_deleted"},
+		{Timestamp: "200.000003", Sender: " \x00 ", Text: "no visible sender"},
+		{Timestamp: "200.000004", Sender: strings.Repeat("a", 300), Text: "bounded sender label"},
+	}
+	plain := w
+	plain.From = ""
+	nonReplyPlan, err := selectReplies([]Watch{plain}, nonReplies)
+	if err != nil || nonReplyPlan.Next[plain.ID] != "200.000004" || len(nonReplyPlan.ByWatch[plain.ID]) != 1 || len([]rune(nonReplyPlan.ByWatch[plain.ID][0].Sender)) != 64 {
+		t.Fatalf("provider event metadata stalled or overran selection: %+v (%v)", nonReplyPlan, err)
+	}
+	if got := preview("first\u202esecond\u2066third\u2069", 64); got != "firstsecondthird" {
+		t.Fatalf("bidi controls reached a preview: %q", got)
+	}
+
+	selfOnly := testSpec(r)
+	selfOnly.ExcludeSelf = "my-bot"
+	selfWatch, err := newWatch(selfOnly, "0123456789abc000", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfPlan, err := selectReplies([]Watch{selfWatch}, []Message{
+		{Timestamp: "200.000001", Sender: "my-bot", Text: "own notice"},
+		{Timestamp: "200.000002", Sender: "other", Text: "wanted notice"},
+	})
+	if err != nil || len(selfPlan.ByWatch[selfWatch.ID]) != 1 || selfPlan.ByWatch[selfWatch.ID][0].Text != "wanted notice" || selfPlan.Next[selfWatch.ID] != "200.000002" {
+		t.Fatalf("self-exclusion without a sender filter failed: %+v (%v)", selfPlan, err)
 	}
 }
 
@@ -464,5 +493,34 @@ func TestHealthBackoffAndOneRecoveryAlert(t *testing.T) {
 	}
 	if providerDelay := nextReadDelay(first, 64, 3*time.Minute, time.Hour); providerDelay != time.Hour {
 		t.Fatalf("provider retry-after was cut to the local cap: %s", providerDelay)
+	}
+}
+
+func TestOutageAlertsOnceAcrossContinuedFailures(t *testing.T) {
+	t.Parallel()
+	r := testBase(t)
+	w, err := r.Add(testSpec(r), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := groupKey(w)
+	start := time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
+	alerts := 0
+	notify := func(healthNotice) (string, error) {
+		alerts++
+		return "alert-id", nil
+	}
+	failure := groupResult{Failed: true, Reason: "reader_failed"}
+	if err := r.ApplyHealth(map[string]groupResult{group: failure}, time.Minute, start, notify); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ApplyHealth(map[string]groupResult{group: failure}, time.Minute, start.Add(3*time.Hour+10*time.Minute), notify); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ApplyHealth(map[string]groupResult{group: failure}, time.Minute, start.Add(6*time.Hour+20*time.Minute), notify); err != nil {
+		t.Fatal(err)
+	}
+	if alerts != 1 {
+		t.Fatalf("continued outage produced %d alerts, want one", alerts)
 	}
 }

@@ -27,7 +27,7 @@ const (
 )
 
 var (
-	convPattern = regexp.MustCompile(`^[CDG][A-Z0-9]{6,}$`)
+	convPattern = regexp.MustCompile(`^[CDG][A-Z0-9]{6,31}$`)
 	tsPattern   = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 	idPattern   = regexp.MustCompile(`^[0-9a-f]{16}$`)
 )
@@ -199,6 +199,12 @@ func newWatch(spec WatchSpec, id string, now time.Time) (Watch, error) {
 func groupKey(w Watch) string { return w.Conversation + "/" + w.ThreadTS }
 
 func normalizer(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, s)
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}), " ")

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 var (
@@ -58,10 +56,7 @@ func (p Poller) clock() time.Time {
 // after remove returned.
 func (p Poller) Tick(ctx context.Context) (TickSummary, error) {
 	var summary TickSummary
-	if err := p.Registry.prepare(); err != nil {
-		return summary, err
-	}
-	release, ok, err := lock.TryExclusive(p.Registry.dir() + "/poll.lock")
+	release, ok, err := p.Registry.LockPoll()
 	if err != nil {
 		return summary, err
 	}
