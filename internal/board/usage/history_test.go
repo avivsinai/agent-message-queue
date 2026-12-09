@@ -257,6 +257,38 @@ func TestHistoryMergeNeverPricesUnknownVersionRows(t *testing.T) {
 	}
 }
 
+// Review of PR #2054: one raw session ID may occur in two harnesses.
+func TestHistoryMergeKeepsHarnessInAliasResolution(t *testing.T) {
+	store := historyTestStore(t)
+	start := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+	records := []usagecache.HistoryRecord{
+		mergeRecord("/work/shared-claude.jsonl", "claude", "shared", "sonnet", 41, start, 5),
+		mergeRecord("/work/shared-pi.jsonl", "pi", "shared", "claude-sonnet-5-5", 42, start+1, 7),
+	}
+	files := map[string]usagecache.HistoryFile{}
+	for _, record := range records {
+		if err := store.SaveRecord(record); err != nil {
+			t.Fatal(err)
+		}
+		files[record.Path] = record.File
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: files}); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := NewHistoryMerger(store).Merge(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int64{}
+	for _, bucket := range merged.Buckets {
+		seen[bucket.Harness+"/"+bucket.Model] += bucket.Counts.In
+	}
+	want := map[string]int64{"claude/claude-sonnet-5-5": 5, "pi/claude-sonnet-5-5": 7}
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("cross-harness alias resolution = %v, want %v; buckets=%+v", seen, want, merged.Buckets)
+	}
+}
+
 func TestHistoryFamilyNameUsesLongestOverlap(t *testing.T) {
 	prices := Prices{Families: map[string]string{"k2": "k2-full", "kimi-k2": "kimi-k2-full", "a": "a-full", "b": "b-full"}}
 	for _, tc := range []struct{ model, want string }{{"kimi-k2-pro", "kimi-k2"}, {"demo-b-a", "a"}} {

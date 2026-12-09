@@ -134,8 +134,9 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 		if fallback, bare := prices.Families[model]; bare {
 			model, wasAlias = fallback, true
 		}
-		if resolution, ok := family[historyFamilyKey(session, historyFamilyName(baseModelID(row.strings[2], harness == "pi"), prices))]; ok && wasAlias {
-			harness, model = resolution.harness, resolution.model
+		// A response keeps its harness; aliases resolve only within that harness.
+		if resolved, ok := family[historyFamilyKey(harness, session, historyFamilyName(baseModelID(row.strings[2], harness == "pi"), prices))]; ok && wasAlias {
+			model = resolved
 		}
 		counts := historyRowCounts(row.counts)
 		if row.unknownVersion {
@@ -218,10 +219,6 @@ func boolString(value bool) string {
 	return "0"
 }
 
-type historyModelFamily struct {
-	harness, model string
-}
-
 func historyPriceHash(prices Prices) (string, error) {
 	data, err := json.Marshal(prices)
 	if err != nil {
@@ -232,14 +229,13 @@ func historyPriceHash(prices Prices) (string, error) {
 }
 
 // historyModelFamilies keeps the most recent priced full id for each
-// session and family. A bare alias without such a row uses the table fallback.
-func historyModelFamilies(prices Prices, selected map[uint64]historySelection) map[string]historyModelFamily {
+// harness, session and family. A bare alias without such a row uses the table fallback.
+func historyModelFamilies(prices Prices, selected map[uint64]historySelection) map[string]string {
 	type candidate struct {
 		model, path string
 		at          int64
 	}
 	latest := map[string]candidate{}
-	harnesses := map[string]string{}
 	for _, selected := range selected {
 		harness := selected.harness
 		model := baseModelID(selected.strings[2], harness == "pi")
@@ -251,17 +247,16 @@ func historyModelFamilies(prices Prices, selected map[uint64]historySelection) m
 			continue
 		}
 		session := selected.strings[0]
-		key := historyFamilyKey(session, family)
+		key := historyFamilyKey(harness, session, family)
 		current := candidate{model: model, path: selected.path, at: selected.at}
 		previous, ok := latest[key]
 		if !ok || current.at > previous.at || current.at == previous.at && current.path > previous.path {
 			latest[key] = current
-			harnesses[key] = harness
 		}
 	}
-	result := map[string]historyModelFamily{}
+	result := map[string]string{}
 	for key, candidate := range latest {
-		result[key] = historyModelFamily{harness: harnesses[key], model: candidate.model}
+		result[key] = candidate.model
 	}
 	return result
 }
@@ -280,9 +275,9 @@ func historyFamilyName(model string, prices Prices) string {
 	return best
 }
 
-func historyFamilyKey(session, family string) string {
+func historyFamilyKey(harness, session, family string) string {
 	if family == "" {
 		return ""
 	}
-	return session + "\x00" + family
+	return harness + "\x00" + session + "\x00" + family
 }
