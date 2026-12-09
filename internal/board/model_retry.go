@@ -156,11 +156,17 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 	// Keep the saved backoff until a verified completion, a terminal stop,
 	// or a concrete conversation replacement clears it.
 	active := map[modelRetryKey]bool{}
+	incomplete := slices.ContainsFunc(problems, func(problem Problem) bool { return problem.Kind == ProblemSourceFailed })
 	for key := range retries {
 		idx := slices.IndexFunc(model.Stations, func(st Station) bool {
 			return st.Session == key.Session && st.Handle == key.Handle
 		})
 		if idx < 0 {
+			// A degraded source can omit the seat. Absence from this snapshot
+			// is not affirmative completion of its persisted conversation.
+			if incomplete {
+				active[key] = true
+			}
 			continue
 		}
 		stop := model.Stations[idx].ModelStop

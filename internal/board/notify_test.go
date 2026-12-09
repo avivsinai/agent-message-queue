@@ -969,6 +969,25 @@ func TestNotifyModelRetryUpgradeHoldsExistingReservation(t *testing.T) {
 	}
 }
 
+func TestNotifyModelRetryMissingStationOnDegradedSource(t *testing.T) {
+	store := noticeStore(t)
+	plan, _ := noticeTestPlan(t, store)
+	now := time.Now().UTC()
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	saved := modelRetry{modelRetryKey: key, Attempts: 4, SentAt: now.Add(-time.Minute), Retry: true}
+	if err := store.writeModelRetries(map[modelRetryKey]modelRetry{key: saved}); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{Sources: []SourceView{{Name: "amq", Status: StatusDegraded, Detail: "source read temporarily unavailable"}}}
+	if errs := retryModelErrors(context.Background(), plan, model, []Problem{{Kind: ProblemSourceFailed}}, nil); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	got, err := store.readModelRetries()
+	if err != nil || got[key].Attempts != 4 {
+		t.Fatalf("degraded source cleared retry schedule: %+v, %v", got[key], err)
+	}
+}
+
 func TestNotifyDoesNotRetryAuthenticationOrQuotaModelErrors(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)

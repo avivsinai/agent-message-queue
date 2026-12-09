@@ -145,7 +145,7 @@ type ModelRetryClass struct {
 }
 
 var (
-	modelHTTPStatus       = regexp.MustCompile(`(?im)(?:^\s*(?:error(?::|\s+))?(?:HTTP\s+)?([1-5][0-9]{2})(?:\s|$)|\bHTTP\s+([1-5][0-9]{2})(?:\s|$))`)
+	modelHTTPStatus       = regexp.MustCompile(`(?im)(?:^\s*(?:error(?::|\s+))?(?:HTTP\s+)?([1-5][0-9]{2})(?:\s|[^\p{L}\p{N}]|$)|\bHTTP\s+([1-5][0-9]{2})(?:\s|[^\p{L}\p{N}]|$))`)
 	modelConnectionError  = regexp.MustCompile(`(?i)\b(?:connection|connect|socket)\b[^\n]*\b(?:refused|reset|closed|failed|unreachable|aborted|error|broken)\b|\b(?:timeout|timed out|dns|tls|eof|circuit breaker|service unavailable|bad gateway|gateway timeout)\b`)
 	modelNoAutomaticRetry = regexp.MustCompile(`(?i)\b(?:authentication|unauthorized|forbidden|invalid credentials?|api key|quota|credit balance|billing|rate limit|content filter|content_filter|safety)\b`)
 )

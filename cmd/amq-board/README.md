@@ -598,7 +598,7 @@ initial two-minute delay. A successful `amq send` proves inbox submission,
 not wake acknowledgment. Intermediate user/tool rows and missing or
 in-flight evidence retain the schedule; only affirmative completion,
 a terminal error, or a concrete conversation replacement clears it.
-An uncertain `send` result retries at bounded 3, 6, 12, and 24 minute slots
+An uncertain `send` result retries at bounded 6, 12, 24, and 48 minute slots
 after the reservation, with at most four reconciliations. A later observed
 mailbox drain resolves that possible submission without another injection.
 The file holds the seat, the conversation and the retry/error times,

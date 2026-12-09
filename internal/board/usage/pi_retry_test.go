@@ -20,6 +20,8 @@ func TestClassifyPiModelErrorDoesNotReadIncidentalSubstrings(t *testing.T) {
 		{"HTTP 503 Service Unavailable (request id req-429-abc)", true},
 		{"HTTP 500 Internal Server Error", true},
 		{"HTTP 429 rate limit exceeded", false},
+		{"HTTP 429: upstream connection reset", false},
+		{"HTTP 401: connection failed", false},
 		{"connection refused: invalid credentials", false},
 		{"rate limit exceeded by upstream connection", false},
 		{"socket broken", true},
