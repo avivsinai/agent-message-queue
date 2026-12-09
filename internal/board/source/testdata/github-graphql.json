@@ -30,10 +30,12 @@
               },
               "nodes": []
             },
+            "reviews": { "totalCount": 0 },
             "commits": {
               "nodes": [
                 {
                   "commit": {
+                    "oid": "1234567890123456789012345678901234567890",
                     "statusCheckRollup": {
                       "state": "SUCCESS"
                     }
@@ -176,7 +178,13 @@
                 {
                   "commit": {
                     "statusCheckRollup": {
-                      "state": "SUCCESS"
+                      "state": "FAILURE",
+                      "contexts": { "nodes": [
+                        { "name": "build-linux", "detailsUrl": "https://checks.example.test/jobs/42", "conclusion": "TIMED_OUT" },
+                        { "context": "legacy-windows", "targetUrl": "https://ci.example.test/jobs/43", "state": "FAILURE" },
+                        { "name": "lint", "detailsUrl": "https://ci.example.test/jobs/44", "conclusion": "ACTION_REQUIRED" },
+                        { "name": "startup", "detailsUrl": "https://ci.example.test/jobs/45", "conclusion": "STARTUP_FAILURE" }
+                      ] }
                     }
                   }
                 }
@@ -280,6 +288,19 @@
             }
           }
         ]
+      },
+      "latestRelease": { "tagName": "v1.2.3", "publishedAt": "2026-10-01T00:00:00Z" },
+      "defaultBranchRef": { "name": "main" },
+      "merged": {
+        "pageInfo": { "hasNextPage": false },
+        "nodes": [
+          { "number": 9, "title": "Feature merge", "body": "", "url": "https://github.com/octo-org/demo/pull/9", "baseRefName": "main", "updatedAt": "2026-10-02T00:00:00Z", "mergedAt": "2026-10-02T00:00:00Z", "author": { "login": "octo-agent" } },
+          { "number": 8, "title": "Release-branch-only merge", "body": "", "url": "https://github.com/octo-org/demo/pull/8", "baseRefName": "release-v1", "updatedAt": "2026-10-02T00:00:00Z", "mergedAt": "2026-10-02T00:00:00Z", "author": { "login": "octo-agent" } }
+        ]
+      },
+      "closed": {
+        "pageInfo": { "hasNextPage": false },
+        "nodes": []
       }
     },
     "attention": {

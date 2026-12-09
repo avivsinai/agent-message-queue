@@ -37,6 +37,7 @@ const (
 	ReasonNoAgentLaunched        = "no_agent_launched"
 	ReasonPriorLaunchNotExecuted = "prior_launch_not_executed"
 	ReasonStaleConversation      = "stale_conversation"
+	ReasonResumeInputInvalid     = "invalid_resume_input"
 )
 
 type RebindDisposition string
@@ -127,6 +128,8 @@ type AgentReconcileResult struct {
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
 }
+
+const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
 
 type ReconcileResult struct {
 	Session       string  `json:"session"`
@@ -336,10 +339,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if request.DryRun {
 		request.ConfirmTrust = nil
 	}
-	trusted, err := ensurePlanTrust(request, plan, trust)
+	trusted, reason, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
-		markPlannedAgents(&result, planned, 6, "trust_state_unreadable")
+		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
+		if reason == "trust_confirmation_unavailable" {
+			result.Remedy = launchTrustRemedy
+		}
 		return result, nil
 	}
 	if !trusted {
@@ -347,7 +353,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
+		result.Remedy = launchTrustRemedy
 		return result, nil
 	}
 
@@ -1330,7 +1336,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
 			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs,
-			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, Wrapper: cloneWrapper(cfg.Wrapper),
+			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
 		hasConversation := loadErr == nil
@@ -1407,6 +1413,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		} else if !forceFresh && hasConversation {
 			err = fmt.Errorf("conversation identity is %s", conversation.State)
 		}
+		if errors.Is(err, errResumeInputInvalid) {
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonResumeInputInvalid
+			result.Agents = append(result.Agents, item)
+			continue
+		}
 		if errors.Is(err, ErrCodexConversationProvenance) {
 			capabilityRefusal = err.Error()
 		}
@@ -1440,6 +1451,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			}
 		}
 		if err != nil {
+			if errors.Is(err, errResumeInputInvalid) {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonResumeInputInvalid
+				result.Agents = append(result.Agents, item)
+				continue
+			}
 			if capabilityRefusal != "" {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, capabilityRefusal
 				result.Agents = append(result.Agents, item)
@@ -1529,25 +1545,28 @@ func withAdapterExecution(cfg ProjectConfig, adapters map[string]HarnessAdapter,
 	return out
 }
 
-func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, error) {
+func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, string, error) {
 	if request.TrustStore == nil {
-		return false, nil
+		return false, "", nil
 	}
 	_, trusted, err := request.TrustStore.loadForDigests(trust.current, trust.exact)
 	if err != nil {
-		return false, err
+		return false, "trust_state_unreadable", err
 	}
 	if trusted {
-		return true, nil
+		return true, "", nil
 	}
 	if request.ConfirmTrust == nil {
-		return false, nil
+		return false, "", nil
 	}
 	confirmed, err := request.ConfirmTrust(plan, trust.current)
-	if err != nil || !confirmed {
-		return false, err
+	if err != nil {
+		return false, "trust_confirmation_unavailable", err
 	}
-	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
+	if !confirmed {
+		return false, "", nil
+	}
+	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
 func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

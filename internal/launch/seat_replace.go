@@ -57,6 +57,8 @@ type SeatReplaceTarget struct {
 	StopSeam                string `json:"stop_seam,omitempty"`
 	StopState               string `json:"stop_state,omitempty"`
 	WakeState               string `json:"wake_state,omitempty"`
+	Ticket                  string `json:"ticket,omitempty"`
+	Conversation            string `json:"conversation,omitempty"`
 	ConversationDisposition string `json:"conversation_disposition,omitempty"`
 	Mailbox                 string `json:"mailbox"`
 }
@@ -217,8 +219,14 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		}
 		switch journal.SeatOp.Phase {
 		case SeatOpPhaseSettlingAbsent:
+			if journal.SeatOp.Baseline.Backend == LauncherRex {
+				return resumeRexSettlingAbsentSeatOp(req, journal, r)
+			}
 			return resumeSettlingAbsentSeatOp(req, journal, r)
 		case SeatOpPhaseIntent, SeatOpPhaseMutated:
+			if journal.SeatOp.Baseline.Backend == LauncherRex {
+				return resumeRexSeatReplace(req, journal, r)
+			}
 			return resumePathBSeatReplace(req, journal, r)
 		default:
 			r.refuse("launch_journal_unresolved", "resolve the existing launch recovery journal before replacing a seat")
@@ -246,9 +254,11 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 
-	// Slice 1 supports tmux only.
+	if binding.Backend == LauncherRex {
+		return replaceRexSeat(req, binding, r)
+	}
 	if binding.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace Slice 1 supports tmux only (bound backend is %s)", binding.Backend))
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace currently supports tmux and rex (bound backend is %s)", binding.Backend))
 		return r
 	}
 	tmuxBackend, ok := req.Backends[LauncherTMux].(*TmuxBackend)
@@ -1625,8 +1635,12 @@ func verifySettlingAbsentArtifactsAdmissible(root *fsq.DeliveryRoot, op *SeatOpI
 	if err != nil {
 		return err
 	}
-	if hasTicket && (ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionPending) {
-		return fmt.Errorf("ticket for %s is in state %q (nonce %s), not unprogressed pending", op.Handle, ticket.State, ticket.LaunchNonce)
+	if hasTicket {
+		stagedPending := ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionPending
+		exactPrior := op.PriorTicket != nil && reflect.DeepEqual(ticket, *op.PriorTicket)
+		if !stagedPending && !exactPrior {
+			return fmt.Errorf("ticket for %s is in state %q (nonce %s), not unprogressed pending or exact prior snapshot", op.Handle, ticket.State, ticket.LaunchNonce)
+		}
 	}
 	conv, hasConv, err := loadOptionalConversation(root, op.Handle)
 	if err != nil {
@@ -1895,7 +1909,7 @@ func verifyCallerOutsideBoundSeats(root *fsq.DeliveryRoot, binding BindingRecord
 		}
 		for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
 			if holder != nil && RunsUnderProcess(*holder) {
-				return fmt.Errorf("run amq launch seat replace from outside the target session (caller is inside seat %s)", h)
+				return fmt.Errorf("run amq launch seat from outside the target session (caller is inside seat %s)", h)
 			}
 		}
 	}
@@ -1913,6 +1927,17 @@ func validateSeatTicketForBinding(root *fsq.DeliveryRoot, b BindingRecord, targe
 	if ticket.TmuxPane != nil {
 		layout = ticket.TmuxPane.LayoutNonce
 		resource = tmuxPaneResource(ticket.TmuxPane.Pane)
+	} else if ticket.RexSeat != nil {
+		layout = ticket.RexSeat.Layout
+		if ticket.RexSeat.Block != "" {
+			resource = rexBlockPrefix + ticket.RexSeat.Block
+		}
+		if winID, _, wErr := parseRexWindowResource(b); wErr == nil && ticket.RexSeat.Window != "" && ticket.RexSeat.Window != winID {
+			return fmt.Errorf("execution rex window differs for %s", target.Agent)
+		}
+		if ticket.RexSeat.Instance != "" && rexInstancePrefix+ticket.RexSeat.Instance != b.InstanceIdentity && !rexRestoredSeat(b, ticket) {
+			return fmt.Errorf("execution rex server generation differs for %s", target.Agent)
+		}
 	} else if ticket.SeatLayoutNonce != "" {
 		layout = ticket.SeatLayoutNonce
 		resource = ticket.SeatResource

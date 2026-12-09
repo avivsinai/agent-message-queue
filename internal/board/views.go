@@ -41,6 +41,12 @@ var boardViews = viewRegistry{
 		fields:  func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
 	},
 	{
+		ID: "home", Title: "Home", nav: primaryNav,
+		page:   homeViewPage,
+		text:   writeHome,
+		fields: homeViewFields,
+	},
+	{
 		ID: "flow", Title: "Flow", nav: primaryNav,
 		page:   func(p *pageData, m Model) any { return buildFlowPage(m, m.GeneratedAt, p.live, p.Inbox.link) },
 		text:   func(b *strings.Builder, m Model) { writeFlow(b, m, m.GeneratedAt) },
@@ -196,7 +202,11 @@ func flowViewFields(m Model) map[string]any {
 	for _, stage := range m.Flow {
 		ids = append(ids, stage.CardIDs...)
 	}
-	return map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	fields := map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	if len(m.Unreleased) > 0 {
+		fields["unreleased"] = m.Unreleased
+	}
+	return fields
 }
 
 func nextViewFields(m Model) map[string]any {
@@ -204,5 +214,9 @@ func nextViewFields(m Model) map[string]any {
 	for _, next := range m.Next {
 		ids = append(ids, next.CardID)
 	}
-	return map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+	fields := map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+	if len(m.Unreleased) > 0 {
+		fields["unreleased"] = m.Unreleased
+	}
+	return fields
 }
