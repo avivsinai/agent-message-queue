@@ -41,6 +41,12 @@ var boardViews = viewRegistry{
 		fields:  func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
 	},
 	{
+		ID: "home", Title: "Home", nav: primaryNav,
+		page:   homeViewPage,
+		text:   writeHome,
+		fields: homeViewFields,
+	},
+	{
 		ID: "flow", Title: "Flow", nav: primaryNav,
 		page:   func(p *pageData, m Model) any { return buildFlowPage(m, m.GeneratedAt, p.live, p.Inbox.link) },
 		text:   func(b *strings.Builder, m Model) { writeFlow(b, m, m.GeneratedAt) },
