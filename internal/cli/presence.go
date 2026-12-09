@@ -91,7 +91,7 @@ func runPresenceSet(args []string) error {
 	if *servingGeneration != "" {
 		p, err = presence.SetHookActivityWithCheck(root, common.Me, status, "", new(bool), true, *servingGeneration, func() error {
 			live := inspectWakePiBridgeLiveness(root, common.Me, time.Now())
-			if live.State != piBridgeLivenessLive || live.Generation != *servingGeneration {
+			if live.State != piBridgeLivenessLive && live.State != piBridgeLivenessNotReady || live.Generation != *servingGeneration {
 				return ContextMismatchError("reported pi bridge no longer serves this mailbox")
 			}
 			if afterServingGenerationCheck != nil {
@@ -235,7 +235,7 @@ func currentHookActivity(root, handle string, activity *presence.HookActivity) *
 		return activity
 	}
 	live := inspectWakePiBridgeLiveness(root, handle, time.Now())
-	if (live.State != piBridgeLivenessLive && live.State != piBridgeLivenessStale) || live.Generation != activity.SourceGeneration {
+	if (live.State != piBridgeLivenessLive && live.State != piBridgeLivenessNotReady && live.State != piBridgeLivenessStale) || live.Generation != activity.SourceGeneration {
 		return nil
 	}
 	return activity

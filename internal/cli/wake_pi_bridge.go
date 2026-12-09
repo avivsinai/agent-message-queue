@@ -488,19 +488,19 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		out.Detail = "bridge lacks tui doorbell capability"
 		return out
 	}
-	if !rec.Doorbell {
-		if rec.BridgeRevision >= wakePiBridgeBusyRevision {
-			out.State = piBridgeLivenessNotReady
-			out.Detail = "pi has no active model yet"
-		} else {
-			out.State = piBridgeLivenessIncompatible
-			out.Detail = "bridge lacks tui doorbell capability"
-		}
+	if !rec.Doorbell && rec.BridgeRevision < wakePiBridgeBusyRevision {
+		out.State = piBridgeLivenessIncompatible
+		out.Detail = "bridge lacks tui doorbell capability"
 		return out
 	}
 	if age > wakePiBridgeHeartbeatMaxAge {
 		out.State = piBridgeLivenessStale
 		out.Detail = fmt.Sprintf("heartbeat stale (%s)", age.Round(time.Millisecond))
+		return out
+	}
+	if !rec.Doorbell {
+		out.State = piBridgeLivenessNotReady
+		out.Detail = "pi has no active model yet"
 		return out
 	}
 	out.State = piBridgeLivenessLive
@@ -1132,7 +1132,7 @@ func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[strin
 
 func piBridgeUncertainHoldNotice(me, holdCause string) string {
 	if holdCause == "bridge_not_ready" {
-		return "pi has no active model yet"
+		return "pi has no active model yet; select a model in pi to release this hold"
 	}
 	return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
 }
