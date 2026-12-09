@@ -1,8 +1,18 @@
 package edge
 
 import (
+	"context"
+	"errors"
 	"os"
 	"time"
+)
+
+var (
+	// ErrHistoryLimit reports a write that would exceed its own read limit.
+	ErrHistoryLimit = errors.New("history exceeds its encoded-size limit")
+	// ErrHistoryPending reports an incomplete history index. LoadIndex
+	// returns its checkpoint metadata with this error for resumable collection.
+	ErrHistoryPending = errors.New("history index is pending reconciliation")
 )
 
 // HistoryCursor resumes after a complete newline-terminated transcript row.
@@ -33,14 +43,22 @@ type HistoryFile struct {
 	Cursor HistoryCursor `json:"cursor"`
 }
 
+// HistoryRecovery is the last processed record filename during an index
+// rebuild. Its presence marks an incomplete, non-public file set.
+type HistoryRecovery struct {
+	After string `json:"after,omitempty"`
+}
+
 // HistoryIndex is the durable file set and revision. Pending means records
-// may be newer than their index entries and recovery must reconcile them.
+// may be newer than their index entries and recovery must reconcile them. A
+// pending or recovering index is not a complete snapshot for a history view.
 type HistoryIndex struct {
 	Schema   int                    `json:"schema"`
 	Revision uint64                 `json:"revision"`
 	More     bool                   `json:"more,omitempty"`
 	Pending  bool                   `json:"pending,omitempty"`
 	Files    map[string]HistoryFile `json:"files"`
+	Recovery *HistoryRecovery       `json:"recovery,omitempty"`
 }
 
 // HistoryRow is one deduped response. Counts are input, output, cache read,
@@ -82,7 +100,11 @@ type HistoryPersistence interface {
 	SaveRecord(HistoryRecord) error
 	StatRecord(path string) (size, mtimeNS int64, err error)
 	SetAsideRecord(path string) error
-	RecoverRecords() (map[string]HistoryFile, error)
+	// RecoverRecords processes sorted records after a durable cursor and
+	// charges their encoded reads to the caller's remaining byte budget.
+	// The returned cursor is a checkpoint candidate. An empty cursor means
+	// that all records were examined. The caller durably commits the batch.
+	RecoverRecords(ctx context.Context, after string, budget *int64) (map[string]HistoryFile, string, error)
 }
 
 // HistoryProvider supplies history state separate from plan facts.

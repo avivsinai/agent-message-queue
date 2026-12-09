@@ -1,6 +1,7 @@
 package usagecache
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -73,7 +74,7 @@ func (s *HistoryStore) LoadJournal() (edge.Journal, error) {
 }
 
 func (s *HistoryStore) SaveJournal(journal edge.Journal) error {
-	return s.save(historyJournal, journalFileV1{Schema: schema, Journal: journal})
+	return s.save(historyJournal, maxFile, journalFileV1{Schema: schema, Journal: journal})
 }
 
 func (s *HistoryStore) SetAsideJournal() error { return s.setAside(historyJournal) }
@@ -87,12 +88,15 @@ func (s *HistoryStore) LoadIndex() (HistoryIndex, error) {
 	if index.Schema != historySchema {
 		return HistoryIndex{}, fmt.Errorf("history index: %w: schema %d", edge.ErrCorrupt, index.Schema)
 	}
+	if index.Pending || index.Recovery != nil {
+		return index, edge.ErrHistoryPending
+	}
 	return index, nil
 }
 
 func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
 	index.Schema = historySchema
-	return s.save(historyIndexFile, index)
+	return s.save(historyIndexFile, maxHistoryIndex, index)
 }
 
 func (s *HistoryStore) SetAsideIndex() error { return s.setAside(historyIndexFile) }
@@ -140,7 +144,7 @@ func (s *HistoryStore) SaveRecord(record HistoryRecord) error {
 	if err := validateHistoryRecord(record, record.Path); err != nil {
 		return err
 	}
-	return s.save(historyRecordName(record.Path), record)
+	return s.save(historyRecordName(record.Path), maxHistoryRecord, record)
 }
 
 // StatRecord verifies a cached record without decoding its rows. This is
@@ -166,33 +170,62 @@ func (s *HistoryStore) SetAsideRecord(path string) error {
 	return s.setAside(historyRecordName(path))
 }
 
-// RecoverRecords returns valid retained records for an index rebuild.
-func (s *HistoryStore) RecoverRecords() (map[string]HistoryFile, error) {
+// RecoverRecords returns one bounded batch of valid retained records.
+// os.ReadDir sorts entries, so a completed batch has a stable resume cursor.
+func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget *int64) (map[string]HistoryFile, string, error) {
+	if budget == nil {
+		return nil, after, errors.New("history recovery requires a byte budget")
+	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil, err
+		return nil, after, err
 	}
-	out := make(map[string]HistoryFile, len(entries))
+	out := make(map[string]HistoryFile)
+	processed := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == historyIndexFile || name == historyJournal || strings.Contains(name, ".unreadable") {
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == historyIndexFile || name == historyJournal || strings.Contains(name, ".unreadable") || name <= after {
 			continue
 		}
-		var record HistoryRecord
-		if _, err := s.load(name, maxHistoryRecord, &record); err != nil || validateHistoryRecord(record, record.Path) != nil {
-			continue
+		if err := ctx.Err(); err != nil {
+			return out, after, err
 		}
-		if historyRecordName(record.Path) != name {
-			continue
+		if processed && *budget <= 0 {
+			return out, after, nil
 		}
+		// One bounded record can exceed a tiny budget, but must advance.
+		processed = true
 		info, err := entry.Info()
 		if err != nil {
-			return nil, err
+			return out, after, err
+		}
+		*budget -= min(info.Size(), maxHistoryRecord+1)
+		var record HistoryRecord
+		if _, err := s.loadContext(ctx, name, maxHistoryRecord, &record); err != nil {
+			if ctx.Err() != nil {
+				return out, after, ctx.Err()
+			}
+			if !errors.Is(err, edge.ErrCorrupt) {
+				return out, after, err
+			}
+			after = name
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return out, after, err
+		}
+		info, err = entry.Info()
+		if err != nil {
+			return out, after, err
+		}
+		after = name
+		if historyRecordName(record.Path) != name || validateHistoryRecord(record, record.Path) != nil {
+			continue
 		}
 		record.File.RecordSize, record.File.RecordMtimeNS = info.Size(), info.ModTime().UnixNano()
 		out[record.Path] = record.File
 	}
-	return out, nil
+	return out, "", nil
 }
 
 // setAside preserves an invalid file under one bounded recovery name.
@@ -210,7 +243,23 @@ func (s *HistoryStore) setAside(name string) error {
 	return fsq.SyncDir(s.dir)
 }
 
+type historyContextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r historyContextReader) Read(data []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(data)
+}
+
 func (s *HistoryStore) load(name string, limit int64, value any) (bool, error) {
+	return s.loadContext(context.Background(), name, limit, value)
+}
+
+func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64, value any) (bool, error) {
 	f, err := os.Open(filepath.Join(s.dir, name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -219,7 +268,7 @@ func (s *HistoryStore) load(name string, limit int64, value any) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	data, err := io.ReadAll(io.LimitReader(historyContextReader{ctx: ctx, r: f}, limit+1))
 	if err != nil {
 		return false, err
 	}
@@ -232,11 +281,15 @@ func (s *HistoryStore) load(name string, limit int64, value any) (bool, error) {
 	return true, nil
 }
 
-func (s *HistoryStore) save(name string, value any) error {
+func (s *HistoryStore) save(name string, limit int64, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	_, err = fsq.WriteStateFile(s.dir, name, append(data, '\n'), 0600)
+	payload := append(data, '\n')
+	if int64(len(payload)) > limit {
+		return fmt.Errorf("%s: %w: %d encoded bytes exceed %d", name, edge.ErrHistoryLimit, len(payload), limit)
+	}
+	_, err = fsq.WriteStateFile(s.dir, name, payload, 0600)
 	return err
 }
