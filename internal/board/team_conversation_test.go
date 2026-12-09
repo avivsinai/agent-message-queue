@@ -81,6 +81,50 @@ func TestTeamConversationSelectsDeclaredDirectMessages(t *testing.T) {
 	}
 }
 
+func TestTeamConversationChoosesEarliestOwnerOrCoordinatorMission(t *testing.T) {
+	members := []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}}
+	for _, test := range []struct {
+		name               string
+		ownerAt, coordAt   int
+		wantFrom, wantText string
+		wantLabel          string
+	}{
+		{name: "owner first", ownerAt: 0, coordAt: 1, wantFrom: reservedHuman, wantText: "Owner mission", wantLabel: "The first message from you,"},
+		{name: "coordinator first", ownerAt: 2, coordAt: 1, wantFrom: "hub", wantText: "Coordinator mission", wantLabel: "The first message from the lead,"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			owner := teamTestEntry("owner-start", "user", "captain", test.ownerAt, "Start with verified handoffs.")
+			owner.Subject = "Owner mission"
+			coordinator := teamTestEntry("coordinator-start", "hub", "captain", test.coordAt, "Coordinate the work.")
+			coordinator.Subject = "Coordinator mission"
+			state := teamEvidenceFixture(t, "alpha", owner, coordinator)
+			got := readTeamConversation(state, "alpha", members, nil)
+			if got.Mission == nil || got.Mission.Message.From != test.wantFrom || got.Mission.Text != test.wantText || got.MissionLabel() != test.wantLabel {
+				t.Fatalf("mission = %+v, label = %q", got.Mission, got.MissionLabel())
+			}
+			if len(got.Messages) != 1 || got.Messages[0].ID != coordinator.ID || len(got.Threads) != 1 || got.Threads[0].Read != 1 || got.MissionCut {
+				t.Fatalf("owner message changed the public message facts: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTeamConversationLabelsAnOwnerMissionInsideItsWindow(t *testing.T) {
+	entries := make([]thread.Entry, teamThreadMessages+1)
+	for i := range entries {
+		entries[i] = teamTestEntry(fmt.Sprintf("owner-%02d", i), "user", "captain", i, fmt.Sprintf("owner-%02d", i))
+	}
+	state := teamEvidenceFixture(t, "alpha", entries...)
+	members := []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}}
+	got := readTeamConversation(state, "alpha", members, nil)
+	if got.Mission == nil || got.Mission.Text != "owner-01" || !got.MissionCut || got.MissionLabel() != "The first message from you among the newest read," {
+		t.Fatalf("bounded owner mission = %+v, label = %q", got.Mission, got.MissionLabel())
+	}
+	if len(got.Messages) != 0 {
+		t.Fatalf("owner messages entered the public list: %+v", got.Messages)
+	}
+}
+
 func TestTeamConversationAppliesTheThreadBoundBeforeReadingBodies(t *testing.T) {
 	entries := make([]thread.Entry, 51)
 	for i := range entries {

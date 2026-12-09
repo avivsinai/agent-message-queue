@@ -291,12 +291,16 @@ do not replace the owner-recorded creation time.
 Repo is the declared `.amqrc` project name, or the pinned base-root folder
 name when no project name is declared. It does not expose the project path.
 Mission always says `Not in the team record`, then quotes the earliest
-verified direct message from the declared coordinator to the declared team
-lead. The label is `The first message from the lead,`. If the retained window
-may exclude earlier messages, it adds `among the newest read`. Subject is
-preferred; otherwise the first 160 Unicode characters of the body are used.
-With no such message, it says `The lead has sent the team lead no message
-yet.` Neither fact depends on an optional record.
+verified direct message to the declared team lead from the declared
+coordinator or the owner, whichever came first. The respective labels are
+`The first message from the lead,` and `The first message from you,`. If the
+retained window may exclude earlier messages, it adds `among the newest
+read`. Subject is preferred; otherwise the first 160 Unicode characters of
+the body are used. Owner mission candidates are canonical p2p messages in
+the team session, use the same 50-row bound and verified text, and do not
+change the direct-message or thread counts. With neither message, it says
+`The lead has sent the team lead no message yet.` Neither fact depends on an
+optional record.
 
 Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
