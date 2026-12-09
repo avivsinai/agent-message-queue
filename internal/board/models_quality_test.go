@@ -1,0 +1,103 @@
+package board
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func qualityChangeAtWindow(message Message, window ModelsWindow) Message {
+	seconds := window.Until.Sub(window.Since) / time.Second
+	message.Context["baseline_since"] = window.Since.Add(-time.Duration(seconds) * time.Second).Format(time.RFC3339)
+	message.Context["baseline_until"] = window.Since.Format(time.RFC3339)
+	message.Context["started"] = window.Since.Format(time.RFC3339)
+	message.Context["window_seconds"] = float64(seconds)
+	message.Context["baseline_rate"] = 0.75
+	return message
+}
+
+func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
+	model := modelsFixture(t)
+	report := *model.Models
+	change := qualityChangeAtWindow(qualityChangeMessage("change", report.Window.Since), report.Window)
+	state := requestSnapshot(change)
+	if err := state.AttachQualityChange(&report, report.Window.Until); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 7.0/24.0 || got.Current.N != 24 || got.ReviewDue {
+		t.Fatalf("quality evaluation = %+v", got)
+	}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Quality change: example/large X1 · 75% (n=40) -> 29.2% (n=24)", "verified true", "Keep or roll back after 30 tasks or 14 days"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("Models text lacks %q:\n%s", want, text.String())
+		}
+	}
+}
+
+func qualityProposal(now time.Time) Message {
+	proposal := requestMessage("proposal", "question", "quality-proposal", "alice", []string{"user"}, "s1", now.Add(-48*time.Hour))
+	proposal.Subject = "Question: Apply one coder-template edit for example/large X1"
+	proposal.Labels = []string{qualityProposalLabel}
+	return proposal
+}
+
+func TestModelGateSelectionAndHoldReasons(t *testing.T) {
+	report := *modelsFixture(t).Models
+	report.Models[0].Tagged[0].Count = 30
+	report.Models[0].Tagged[1].Count = 30
+	now := report.Window.Until
+	got, err := requestSnapshot().ModelGate(report, "tuner", now)
+	if err != nil || !got.Due || got.Model != "example/large" || got.Miss != "X1" {
+		t.Fatalf("tuner gate = %+v, err = %v", got, err)
+	}
+	audit, err := requestSnapshot().ModelGate(report, "audit", now)
+	if err != nil || !audit.Due {
+		t.Fatalf("audit gate = %+v, err = %v", audit, err)
+	}
+	report.Window.Covered = false
+	got, err = requestSnapshot().ModelGate(report, "tuner", now)
+	if err != nil || got.Due || got.Reason != "history_incomplete" {
+		t.Fatalf("incomplete gate = %+v, err = %v", got, err)
+	}
+	report.Window.Covered = true
+
+	change := qualityChangeAtWindow(qualityChangeMessage("change", report.Window.Since), report.Window)
+	got, err = requestSnapshot(change).ModelGate(report, "tuner", now)
+	if err != nil || got.Due || got.Reason != "open_quality_change" {
+		t.Fatalf("open-change gate = %+v, err = %v", got, err)
+	}
+	got, err = requestSnapshot(qualityProposal(now)).ModelGate(report, "tuner", now)
+	if err != nil || got.Due || got.Reason != "open_quality_proposal" {
+		t.Fatalf("open-proposal gate = %+v, err = %v", got, err)
+	}
+}
+
+func TestModelGateHonorsRecentLeaveUnchanged(t *testing.T) {
+	report := *modelsFixture(t).Models
+	report.Models[0].Tagged[0].Count = 30
+	now := report.Window.Until
+	proposal := qualityProposal(now)
+	answer := requestMessage("unchanged", "answer", proposal.Thread, "user", []string{"alice"}, "s1", now.Add(-24*time.Hour), proposal.ID)
+	answer.Body = "Leave unchanged"
+	got, err := requestSnapshot(proposal, answer).ModelGate(report, "tuner", now)
+	if err != nil || got.Due || got.Miss == "X1" {
+		t.Fatalf("recent unchanged gate = %+v, err = %v", got, err)
+	}
+	report.Models[0].Tagged[1].Count = 30
+	got, err = requestSnapshot(proposal, answer).ModelGate(report, "tuner", now)
+	if err != nil || !got.Due || got.Miss != "X6" {
+		t.Fatalf("other-miss gate = %+v, err = %v", got, err)
+	}
+
+	answer.Created = now.Add(-15 * 24 * time.Hour).Format(time.RFC3339Nano)
+	proposal.Created = now.Add(-16 * 24 * time.Hour).Format(time.RFC3339Nano)
+	got, err = requestSnapshot(proposal, answer).ModelGate(report, "tuner", now)
+	if err != nil || !got.Due || got.Miss != "X1" {
+		t.Fatalf("expired unchanged gate = %+v, err = %v", got, err)
+	}
+}
