@@ -10,7 +10,7 @@
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
-  var wide = window.matchMedia("(min-width: 900px)");
+  var wide = window.matchMedia("(min-width: 960px)");
   var snapshot = {};
   try { snapshot = JSON.parse(document.getElementById("model").textContent); } catch (e) { /* the server still renders every record */ }
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
@@ -178,12 +178,18 @@
       save();
     });
   }
-  // Desktop More is sidebar content. Outside clicks and Escape affect only
-  // the narrow disclosure, not its content or an open station sheet.
-  function placeSecondary() { if (secondary) { secondary.open = wide.matches; } }
+  // More is persistent content only for the selected desktop sidebar. The
+  // default and every narrower viewport keep a dismissible top-bar menu.
+  function sidebarActive() { return wide.matches && document.body.dataset.navigation === "sidebar"; }
+  function placeSecondary(fromNavigationControl) {
+    if (!secondary) { return; }
+    var inside = fromNavigationControl === true || secondary.contains(document.activeElement);
+    secondary.open = sidebarActive();
+    if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
+  }
   wide.addEventListener("change", placeSecondary);
   function closeMenu(focus) {
-    if (wide.matches || !secondary || !secondary.open) { return false; }
+    if (sidebarActive() || !secondary || !secondary.open) { return false; }
     secondary.open = false;
     if (focus) { secondary.querySelector("summary").focus({preventScroll:true}); }
     return true;
@@ -227,6 +233,21 @@
   appearance.addEventListener("change", function () {
     applyTheme(appearance.value);
     try { window.localStorage.setItem("amq-board-appearance", appearance.value); } catch (e) { /* theme still applies to this view */ }
+  });
+
+  var navigation = document.getElementById("navigation");
+  var placement = "top";
+  try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
+  function applyNavigation(value, fromControl) {
+    if (value !== "sidebar") { value = "top"; }
+    document.body.dataset.navigation = value;
+    navigation.value = value;
+    placeSecondary(fromControl);
+  }
+  applyNavigation(placement, false);
+  navigation.addEventListener("change", function () {
+    applyNavigation(navigation.value, true);
+    try { window.localStorage.setItem("amq-board-navigation", navigation.value); } catch (e) { /* the choice still applies to this view */ }
   });
 
   function manualCopy(button, command) {
@@ -315,6 +336,38 @@
   }
   tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
+  var orders = document.getElementById("view-orders");
+  if (orders && orders.dataset.writeToken) {
+    orders.querySelectorAll("form").forEach(function (form) { form.hidden = false; });
+    orders.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      var form = event.target;
+      var button = form.querySelector("button");
+      var status = form.querySelector('[role="status"]');
+      if (button.disabled) { return; }
+      if (Date.now() - confirmedAt > freshnessWindow * 1000) { status.textContent = "Update the board before changing standing orders."; return; }
+      var add = form.hasAttribute("data-add-order");
+      var payload = add ? {action: "add-order", text: form.elements.text.value} :
+        {action: "withdraw-order", item: form.dataset.withdrawOrder};
+      button.disabled = true;
+      status.textContent = "Sending…";
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": orders.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json();
+        if (response.ok && reply.id) {
+          status.textContent = add ? "Order added." : "Order withdrawn.";
+          if (add) { form.reset(); button.disabled = false; }
+        } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+          status.textContent = reply.reason;
+          button.disabled = false;
+        } else {
+          status.textContent = "Delivery unconfirmed. Check the standing-orders thread before retrying.";
+        }
+      } catch (_) {
+        status.textContent = "Delivery unconfirmed. Check the standing-orders thread before retrying.";
+      }
+    });
+  }
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
     var rows = inbox.querySelectorAll("[data-question], [data-overrule]");

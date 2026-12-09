@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1113,7 +1114,8 @@ func handleDarwinWakeHealthControl(
 	}
 }
 
-func cooperativeStopInjectViaInDir(
+func cooperativeStopInjectViaInDirContext(
+	ctx context.Context,
 	agentDir *wakeAgentDir,
 	i wakeLockInspection,
 	requestedTarget *wakeTarget,
@@ -1126,16 +1128,31 @@ func cooperativeStopInjectViaInDir(
 	if err != nil {
 		return false, fmt.Errorf("cooperative wake stop unavailable: %w", err)
 	}
-	conn, err := dialDarwinUnixAt(agentDir, name, 2*time.Second)
+	dialTimeout, err := wakeContextTimeout(ctx, 2*time.Second)
 	if err != nil {
+		return false, err
+	}
+	conn, err := dialDarwinUnixAt(agentDir, name, dialTimeout)
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		return false, fmt.Errorf("cooperative wake stop unavailable: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	writeTimeout, err := wakeContextTimeout(ctx, 2*time.Second)
+	if err != nil {
+		return false, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(writeTimeout))
 	request := i.Lock.Generation
 	if requestedTarget != nil {
+		guardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+		if err != nil {
+			return false, err
+		}
 		var persistedDigest string
-		if err := withWakeLifecycleGuardInDir(agentDir, wakeGuardExistingNoWait, func(dirfd int) error {
+		if err := withWakeLifecycleGuardInDir(agentDir, guardOpts, func(dirfd int) error {
 			current := inspectWakeLockAt(dirfd, agentDir, i.Root, i.Agent)
 			if !sameWakeLockGeneration(i, current) {
 				return fmt.Errorf("wake generation changed before cooperative stop")
@@ -1157,26 +1174,54 @@ func cooperativeStopInjectViaInDir(
 		request += " " + persistedDigest
 	}
 	if _, err = fmt.Fprintf(conn, "%s\n", request); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		return false, err
 	}
-	_ = conn.SetDeadline(time.Time{})
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = conn.SetDeadline(deadline)
+		} else {
+			_ = conn.SetDeadline(time.Time{})
+		}
+	} else {
+		_ = conn.SetDeadline(time.Time{})
+	}
 	line, err := bufio.NewReader(io.LimitReader(conn, wakeControlInjectViaACKMaxBytes+1)).ReadString('\n')
 	if err != nil || len(line) > wakeControlInjectViaACKMaxBytes {
+		if err != nil && ctx != nil && ctx.Err() != nil {
+			return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, ctx.Err())
+		}
+		if err != nil {
+			return false, withWakeDiagnostic(
+				fmt.Errorf("%w: cooperative wake stop refused (%w)", errWakeStopOutcomeIndeterminate, err),
+				i.Root,
+				i.Agent,
+			)
+		}
 		return false, withWakeDiagnostic(
-			fmt.Errorf("cooperative wake stop refused"),
+			fmt.Errorf("%w: cooperative wake stop refused (oversized response)", errWakeStopOutcomeIndeterminate),
 			i.Root,
 			i.Agent,
 		)
 	}
 	residue, err := parseWakeControlResidueACK(line, i.Root, i.Agent)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
 	}
 	var postCommitErr error
 	for _, cause := range residue {
 		postCommitErr = errors.Join(postCommitErr, wakeControlResidueError(cause))
 	}
-	err = withWakeLifecycleGuardInDir(agentDir, wakeGuardExistingNoWait, func(dirfd int) error {
+	postGuardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+	if guardErr != nil {
+		return true, errors.Join(postCommitErr, guardErr)
+	}
+	err = withWakeLifecycleGuardInDir(agentDir, postGuardOpts, func(dirfd int) error {
 		cur := inspectWakeLockAt(dirfd, agentDir, i.Root, i.Agent)
 		if cur.Exists {
 			postCommitErr = errors.Join(postCommitErr, newWakeLockResidueError(
@@ -1224,7 +1269,8 @@ func validateRequestedWakeTargetDigestAt(
 	return nil
 }
 
-func cooperativeStopAuthoritativeWakeInDir(
+func cooperativeStopAuthoritativeWakeInDirContext(
+	ctx context.Context,
 	agentDir *wakeAgentDir,
 	i wakeLockInspection,
 	auth wakeOwnerReleaseAuthorization,
@@ -1251,7 +1297,11 @@ func cooperativeStopAuthoritativeWakeInDir(
 	if agentDir == nil {
 		return false, fmt.Errorf("cooperative authoritative wake stop unavailable: wake agent directory capability is missing")
 	}
-	if err := withWakeMutationScopeInDir(agentDir, wakeGuardExistingNoWait, func(scope *wakeMutationScope) error {
+	guardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+	if err != nil {
+		return false, err
+	}
+	if err := withWakeMutationScopeInDir(agentDir, guardOpts, func(scope *wakeMutationScope) error {
 		dirfd, scopedAgentDir, err := scope.location()
 		if err != nil {
 			return err
@@ -1273,29 +1323,71 @@ func cooperativeStopAuthoritativeWakeInDir(
 	if err != nil {
 		return false, fmt.Errorf("cooperative authoritative wake stop unavailable: %w", err)
 	}
-	conn, err := dialDarwinUnixAt(agentDir, name, 2*time.Second)
+	dialTimeout, err := wakeContextTimeout(ctx, 2*time.Second)
 	if err != nil {
+		return false, err
+	}
+	conn, err := dialDarwinUnixAt(agentDir, name, dialTimeout)
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		return false, fmt.Errorf("cooperative authoritative wake stop unavailable: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err := conn.Write(append(data, '\n')); err != nil {
+	writeTimeout, err := wakeContextTimeout(ctx, 2*time.Second)
+	if err != nil {
 		return false, err
 	}
-	_ = conn.SetDeadline(time.Time{})
+	_ = conn.SetDeadline(time.Now().Add(writeTimeout))
+	if _, err := conn.Write(append(data, '\n')); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = conn.SetDeadline(deadline)
+		} else {
+			_ = conn.SetDeadline(time.Time{})
+		}
+	} else {
+		_ = conn.SetDeadline(time.Time{})
+	}
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil || strings.TrimSpace(line) != "ACK" {
+		if err != nil && ctx != nil && ctx.Err() != nil {
+			return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, ctx.Err())
+		}
+		if err != nil {
+			return false, withWakeDiagnostic(
+				fmt.Errorf("%w: cooperative authoritative wake stop refused (%w)", errWakeStopOutcomeIndeterminate, err),
+				i.Root,
+				i.Agent,
+			)
+		}
 		return false, withWakeDiagnostic(
-			fmt.Errorf("cooperative authoritative wake stop refused"),
+			fmt.Errorf("%w: cooperative authoritative wake stop refused", errWakeStopOutcomeIndeterminate),
 			i.Root,
 			i.Agent,
 		)
 	}
+	postGuardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+	}
 	gone = false
-	err = withWakeLifecycleGuardInDir(agentDir, wakeGuardExistingNoWait, func(dirfd int) error {
+	err = withWakeLifecycleGuardInDir(agentDir, postGuardOpts, func(dirfd int) error {
 		current := inspectWakeLockAt(dirfd, agentDir, i.Root, i.Agent)
 		gone = !current.Exists || current.Lock.Generation != i.Lock.Generation
 		return nil
 	})
-	return gone, err
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+	}
+	return gone, nil
 }

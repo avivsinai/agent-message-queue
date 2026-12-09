@@ -58,18 +58,16 @@ func runLaunchExec(args []string) error {
 	envelope := launch.ExecutionEnvelope{
 		Cwd: cwd, AMQExecutable: amqExecutable, ProviderExecutable: *targetFlag,
 		TargetArgv: targetArgv, Environment: environment, Execution: executionOptions,
-	}
-	ticket, err := launch.LoadExecutionTicket(root, *handleFlag)
-	if err != nil {
-		return ActionRequiredError("read managed launch execution: %v", err)
-	}
-	if ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire {
-		envelope.AcquireIdentity = func(ticket launch.ExecutionTicket) (launch.CaptureEvidence, error) {
-			return codexlaunch.Acquire(root, ticket)
-		}
-		envelope.RecordIdentity = func(acquired launch.ExecutionTicket) error {
-			return codexlaunch.RecordIdentity(root, acquired, environment)
-		}
+		ProviderCallbacks: func(ticket launch.ExecutionTicket) (func(launch.ExecutionTicket) (launch.CaptureEvidence, error), func(launch.ExecutionTicket) error) {
+			if ticket.Provider == launch.CodexProvider && ticket.PreSpawnAcquire {
+				return func(t launch.ExecutionTicket) (launch.CaptureEvidence, error) {
+						return codexlaunch.Acquire(root, t)
+					}, func(acquired launch.ExecutionTicket) error {
+						return codexlaunch.RecordIdentity(root, acquired, environment)
+					}
+			}
+			return nil, nil
+		},
 	}
 	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {

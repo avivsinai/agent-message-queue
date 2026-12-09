@@ -35,6 +35,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 	}
 
 	t.Run("compatibility floor", func(t *testing.T) {
+		t.Parallel()
 		if launchapi.Compatibility().ContractSemver != "0.61.1" {
 			t.Fatalf("contract floor = %q", launchapi.Compatibility().ContractSemver)
 		}
@@ -52,6 +53,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 	})
 
 	t.Run("commands serialized prepare apply and durable resume", func(t *testing.T) {
+		t.Parallel()
 		fixture := newPublicLaunchE2EFixture(t, binDir, launch.LauncherCommands)
 		intent := fixture.intent(launchapi.ResumePolicyResume, true)
 		intentPath := writeLaunchIntentE2E(t, intent)
@@ -130,6 +132,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 	})
 
 	t.Run("sibling git worktree exact root real message", func(t *testing.T) {
+		t.Parallel()
 		testSiblingWorktreeExactRoot(t, amqBinary, binDir)
 	})
 

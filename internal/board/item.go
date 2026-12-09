@@ -124,6 +124,9 @@ const (
 	// and FieldPlainLine the description's first "In plain words:" sentence.
 	FieldDoor      = "door"
 	FieldPlainLine = "plain_line"
+	// FieldLeaseExpiresAt carries an in-progress bead's lease expiry timestamp
+	// in Evidence.At so silence checks can detect expired bd leases.
+	FieldLeaseExpiresAt = "lease_expires_at"
 )
 
 // Bead label values of the bead minimum the board reads. LabelHuman is the

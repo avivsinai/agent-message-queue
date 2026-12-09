@@ -1,0 +1,337 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
+)
+
+type closeStopWakeKind int
+
+const (
+	closeStopWakeNone closeStopWakeKind = iota
+	closeStopWakeRetireInjectVia
+	closeStopWakeRecoverStaleOwner
+)
+
+type closeStopWakeItem struct {
+	index                int
+	handle               string
+	kind                 closeStopWakeKind
+	expectedLockPresent  bool
+	expectedGen          string
+	requested            wakeTarget
+	expectedOwner        wakeOwner
+	expectedTargetDigest string
+}
+
+type closeStopPlan struct {
+	root  string
+	items []closeStopWakeItem
+}
+
+func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, string, string, error) {
+	handles := make(map[string]int, len(req.Targets))
+	tickets := make(map[string]*launch.ExecutionTicket, len(req.Targets))
+	for i, t := range req.Targets {
+		handles[t.Handle] = i
+		ticket, err := launch.LoadExecutionTicket(req.Root, t.Handle)
+		if err == nil {
+			copyTicket := ticket
+			tickets[t.Handle] = &copyTicket
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, t.Handle, "ticket_unverified", err
+		}
+	}
+
+	// Verify no matching live or unverified execidentity process survives for any targeted seat.
+	entries, err := execidentity.List()
+	if err != nil {
+		return nil, "", "runtime_unverified", err
+	}
+	rootID := deliveryRootIdentityToken(req.Root)
+	if rootID == "" {
+		return nil, "", "runtime_unverified", errors.New("session identity is unavailable")
+	}
+	for _, entry := range entries {
+		record := entry.Record
+		idx, ok := handles[record.Me]
+		if !ok || !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+			continue
+		}
+		if launch.RunsUnderProcess(record.Holder) {
+			return nil, record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
+		}
+		switch state, why := launch.InspectHolder(record.Holder); state {
+		case launch.LeaseStale:
+			continue
+		case launch.LeaseValid:
+			req.Targets[idx].StopState = "still_running"
+			ticket := tickets[record.Me]
+			if ticket == nil {
+				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live process for %s has no matching launch execution ticket (%s)", record.Me, why)
+			}
+			return nil, record.Me, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, record.Me, why)
+		default:
+			req.Targets[idx].StopState = "unknown"
+			return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified (%s)", record.Me, why)
+		}
+	}
+
+	root := req.Root.Base()
+	items := make([]closeStopWakeItem, 0, len(req.Targets))
+	for i := range req.Targets {
+		t := &req.Targets[i]
+		item, reason, err := classifyCloseStopWake(root, t.Handle, tickets[t.Handle])
+		if err != nil {
+			switch reason {
+			case "stop_preconditions_unproven", "stop_unsupported_provider":
+				t.StopState = "still_running"
+				t.WakeState = "still_active"
+			case "wake_unverified":
+				t.WakeState = "unknown"
+			default:
+				t.WakeState = "refused"
+			}
+			return nil, t.Handle, reason, err
+		}
+		item.index = i
+		t.StopState = "already_exited"
+		switch item.kind {
+		case closeStopWakeNone:
+			t.WakeState = "none"
+		case closeStopWakeRetireInjectVia:
+			if req.DryRun {
+				t.WakeState = "would_retire"
+			} else {
+				t.WakeState = "still_active"
+			}
+		case closeStopWakeRecoverStaleOwner:
+			if req.DryRun {
+				t.WakeState = "would_recover_stale"
+			} else {
+				t.WakeState = "still_active"
+			}
+		}
+		items = append(items, item)
+	}
+	return &closeStopPlan{root: root, items: items}, "", "", nil
+}
+
+func (p *closeStopPlan) Apply(
+	ctx context.Context,
+	targets []launch.LayoutCloseTarget,
+	checkState func() error,
+) (string, string, error) {
+	if p == nil {
+		return "", "", nil
+	}
+	for _, item := range p.items {
+		if ctx != nil && ctx.Err() != nil {
+			if item.kind != closeStopWakeNone {
+				targets[item.index].WakeState = "still_active"
+			}
+			return item.handle, "stop_timed_out", fmt.Errorf("stop deadline expired before processing wake for %s: %w", item.handle, ctx.Err())
+		}
+		if checkState != nil {
+			if err := checkState(); err != nil {
+				return item.handle, "launch_state_changed", err
+			}
+		}
+		switch item.kind {
+		case closeStopWakeNone:
+			wake := inspectWakeLock(p.root, item.handle)
+			if !item.expectedLockPresent {
+				if !wake.Exists && wake.Status == wakeLockMissing {
+					targets[item.index].WakeState = "none"
+					continue
+				}
+				targets[item.index].WakeState = "unknown"
+				if !wake.Exists {
+					return item.handle, "wake_unverified", fmt.Errorf("wake absence for %s could not be verified after preflight (%s)", item.handle, wake.Status)
+				}
+				return item.handle, "wake_changed", fmt.Errorf("wake appeared for %s after preflight; retry", item.handle)
+			}
+			if (!wake.Exists && wake.Status == wakeLockMissing) ||
+				(wake.Exists && wakeLockStaleFromProcessExamination(wake) && wake.Lock.Generation == item.expectedGen) {
+				targets[item.index].WakeState = "none"
+				continue
+			}
+			targets[item.index].WakeState = "unknown"
+			if !wake.Exists {
+				return item.handle, "wake_unverified", fmt.Errorf("wake absence for %s could not be verified after preflight (%s)", item.handle, wake.Status)
+			}
+			return item.handle, "wake_changed", fmt.Errorf("wake changed for %s after preflight; retry", item.handle)
+		case closeStopWakeRetireInjectVia:
+			if _, err := retireWakeIfGenerationContext(ctx, p.root, item.handle, item.requested, item.expectedGen); err != nil {
+				if errors.Is(err, errWakeStopOutcomeIndeterminate) {
+					targets[item.index].WakeState = "unknown"
+					return item.handle, "stop_indeterminate", err
+				}
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
+					targets[item.index].WakeState = "still_active"
+					return item.handle, "stop_timed_out", err
+				}
+				targets[item.index].WakeState = "refused"
+				if wakeRetireDriftError(err) {
+					return item.handle, "wake_changed", err
+				}
+				return item.handle, "wake_retire_failed", err
+			}
+			targets[item.index].WakeState = "retired"
+		case closeStopWakeRecoverStaleOwner:
+			if _, err := recoverOwnerWakeIfMatch(ctx, p.root, item.handle, wakeOwnerRecoverExpect{
+				Owner:        item.expectedOwner,
+				Generation:   item.expectedGen,
+				TargetDigest: item.expectedTargetDigest,
+			}); err != nil {
+				if errors.Is(err, errWakeStopOutcomeIndeterminate) {
+					targets[item.index].WakeState = "unknown"
+					return item.handle, "stop_indeterminate", err
+				}
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
+					targets[item.index].WakeState = "still_active"
+					return item.handle, "stop_timed_out", err
+				}
+				targets[item.index].WakeState = "refused"
+				if strings.Contains(err.Error(), "changed before recovery") {
+					return item.handle, "wake_changed", err
+				}
+				return item.handle, "wake_retire_failed", err
+			}
+			targets[item.index].WakeState = "recovered"
+		}
+	}
+	return "", "", nil
+}
+
+func wakeRetireDriftError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "changed before retirement") ||
+		strings.Contains(msg, "changed before cooperative stop") ||
+		strings.Contains(msg, "no wake lock present") ||
+		strings.Contains(msg, "disappeared before")
+}
+
+func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket) (closeStopWakeItem, string, error) {
+	wake := inspectWakeLock(root, handle)
+	if !wake.Exists && wake.Status == wakeLockMissing {
+		return closeStopWakeItem{handle: handle, kind: closeStopWakeNone, expectedLockPresent: false}, "", nil
+	}
+	if wakeLockHasOwnerMarkers(wake) {
+		if classifyPersistedWakeClaim(wake) != wakeClaimAuthoritative || wake.Lock.Owner == nil || wake.Lock.Generation == "" {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake for %s is unverified; inspect amq wake check --me %s", handle, handle)
+		}
+		if ticket == nil || ticket.SeatExecHolder() == nil {
+			return closeStopWakeItem{}, "wake_foreign_owner", fmt.Errorf("owner-bound wake for %s has no matching launch execution ticket", handle)
+		}
+		holder := ticket.SeatExecHolder()
+		owner := *wake.Lock.Owner
+		if wakelock.ValidateAuthoritativeOwner(owner) != nil ||
+			owner.PID != holder.PID ||
+			owner.ProcessStart != holder.ProcessStart ||
+			launch.CompareBootID(owner.BootID, holder.BootID) != launch.BootIDMatch ||
+			wake.Lock.Agent != handle {
+			return closeStopWakeItem{}, "wake_foreign_owner", fmt.Errorf("owner-bound wake for %s does not match this launch's seat process", handle)
+		}
+		saved, exists, err := readWakeTarget(root, handle)
+		if err != nil || !exists {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target for %s is missing or unverified; inspect amq wake check --me %s", handle, handle)
+		}
+		if err := validateAuthoritativeWakeTarget(saved, root, handle); err != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target for %s is unverified: %w", handle, err)
+		}
+		if err := validateWakeTargetMatchesLock(wake.Lock, saved); err != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target for %s does not match lock: %w", handle, err)
+		}
+		if !sameWakeOwner(saved.Owner, &owner) {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("owner-bound wake target owner for %s does not match lock", handle)
+		}
+		targetDigest, err := wakeTargetDigest(saved)
+		if err != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("digest owner-bound wake target for %s: %w", handle, err)
+		}
+		observation, err := observeAuthoritativeWakeOwner(owner)
+		if err != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("observe wake owner for %s: %w", handle, err)
+		}
+		obsState := observation.State
+		obsReason := observation.Reason
+		if closeErr := observation.Close(); closeErr != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("close wake owner observation for %s: %w", handle, closeErr)
+		}
+		switch obsState {
+		case wakeOwnerDead:
+			return closeStopWakeItem{
+				handle:               handle,
+				kind:                 closeStopWakeRecoverStaleOwner,
+				expectedGen:          wake.Lock.Generation,
+				expectedOwner:        owner,
+				expectedTargetDigest: targetDigest,
+			}, "", nil
+		case wakeOwnerSame:
+			return closeStopWakeItem{}, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet; exit it gracefully, then retry", ticket.Provider, handle)
+		default:
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake owner for %s is unknown (%s); inspect amq wake check --me %s", handle, obsReason, handle)
+		}
+	}
+	if wakeLockStaleFromProcessExamination(wake) {
+		return closeStopWakeItem{
+			handle:              handle,
+			kind:                closeStopWakeNone,
+			expectedLockPresent: true,
+			expectedGen:         wake.Lock.Generation,
+		}, "", nil
+	}
+	if wake.Status == wakeLockValid {
+		if !wake.IdentityConfirmed {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake process identity for %s is not confirmed; inspect amq wake check --me %s", handle, handle)
+		}
+		if wake.Lock.WakeMode != wakeTargetInjectVia {
+			return closeStopWakeItem{}, "wake_retire_unsupported", fmt.Errorf("live raw wake for %s is owned by its terminal or supervisor", handle)
+		}
+		if wake.Lock.Generation == "" {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake lock for %s has no generation for CAS retirement", handle)
+		}
+		saved, exists, err := readWakeTarget(root, handle)
+		if err != nil || !exists || saved.Owner != nil || strings.TrimSpace(saved.InjectVia) == "" {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake target for %s is missing or unverified; inspect amq wake check --me %s", handle, handle)
+		}
+		if err := validateWakeTargetMatchesLock(wake.Lock, saved); err != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake target for %s does not match lock: %w", handle, err)
+		}
+		if ticket != nil && ticket.InjectorExecutable != "" {
+			if saved.InjectVia != ticket.InjectorExecutable {
+				return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake injector for %s does not match the launch ticket", handle)
+			}
+			if ticket.Execution != nil && !slices.Equal(saved.InjectArgs, ticket.Execution.InjectorArgs) {
+				return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("saved wake injector arguments for %s do not match the launch ticket", handle)
+			}
+		}
+		requested, err := newWakeTarget(root, handle, saved.InjectVia, saved.InjectArgs)
+		if err != nil {
+			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("validate saved wake target for %s: %w", handle, err)
+		}
+		requested.RetryUntil = saved.RetryUntil
+		return closeStopWakeItem{
+			handle:      handle,
+			kind:        closeStopWakeRetireInjectVia,
+			expectedGen: wake.Lock.Generation,
+			requested:   requested,
+		}, "", nil
+	}
+	return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake for %s is %s; inspect amq wake check --me %s", handle, wake.Status, handle)
+}

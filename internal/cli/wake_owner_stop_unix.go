@@ -2,6 +2,8 @@
 
 package cli
 
+import "context"
+
 type wakeOwnerReleaseAuthorization struct {
 	Token    *wakeOwner
 	Rollback bool
@@ -11,6 +13,7 @@ type authoritativeWakeStopCapability struct {
 	Inspection wakeLockInspection
 	Absent     bool
 	stop       func(wakeOwnerReleaseAuthorization) error
+	stopCtx    func(context.Context, wakeOwnerReleaseAuthorization) error
 	close      func() error
 }
 
@@ -20,8 +23,24 @@ type authoritativeWakeStopPreparer func(
 ) (authoritativeWakeStopCapability, error)
 
 func (capability *authoritativeWakeStopCapability) Stop(auth wakeOwnerReleaseAuthorization) error {
-	if capability == nil || capability.Absent || capability.stop == nil {
+	return capability.StopContext(context.Background(), auth)
+}
+
+func (capability *authoritativeWakeStopCapability) StopContext(
+	ctx context.Context,
+	auth wakeOwnerReleaseAuthorization,
+) error {
+	if capability == nil || capability.Absent {
 		return nil
+	}
+	if capability.stopCtx != nil {
+		return capability.stopCtx(ctx, auth)
+	}
+	if capability.stop == nil {
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return capability.stop(auth)
 }

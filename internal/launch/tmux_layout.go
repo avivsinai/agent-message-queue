@@ -168,6 +168,7 @@ func (b *TmuxBackend) adoptOwnedLayout(req ReclaimRequest, resources []ResourceI
 			Resources: resources,
 		}, nil
 	}
+	resources = withJournalGeneration(resources, req.Journal)
 	binding := BindingRecord{
 		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: req.Journal.HostIdentity,
 		InstanceIdentity: req.Journal.InstanceIdentity, Profile: req.Journal.Profile,

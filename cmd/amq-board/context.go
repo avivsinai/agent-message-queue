@@ -109,6 +109,10 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 	if !ok {
 		return board.Store{}, env, errors.New("board context requires the production command runner")
 	}
+	if !runner.actorCaptured {
+		runner.initialActor = initial.Me
+		runner.actorCaptured = true
+	}
 	pin := map[string]string{"AM_ROOT": initial.Root, "AM_ROOT_ID": initial.RootID, "AM_BASE_ROOT": initial.BaseRoot, "AM_BASE_ROOT_ID": initial.BaseRootID, "AM_SESSION": initial.Session, "AM_ME": initial.Me}
 	environ := runner.amqEnv
 	if environ == nil {

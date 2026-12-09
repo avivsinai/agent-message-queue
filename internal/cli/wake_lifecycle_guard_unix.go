@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,11 @@ import (
 )
 
 const wakeLifecycleGuardFileName = ".wake.lifecycle.lock"
+
+// errWakeStopOutcomeIndeterminate marks a deadline/cancellation after a wake
+// stop request or signal was already dispatched, so the wake may still be
+// stopping or may already have exited.
+var errWakeStopOutcomeIndeterminate = errors.New("wake stop dispatched; outcome indeterminate before deadline")
 
 type wakeAgentDir struct {
 	path   string
@@ -122,6 +128,49 @@ var (
 		retryTimeout: wakeLifecycleGuardRetryTimeout,
 	}
 )
+
+func wakeContextTimeout(ctx context.Context, fallback time.Duration) (time.Duration, error) {
+	if ctx == nil {
+		return fallback, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return fallback, nil
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return 0, context.DeadlineExceeded
+	}
+	if fallback > 0 && remaining > fallback {
+		return fallback, nil
+	}
+	return remaining, nil
+}
+
+func wakeGuardOptionsForContext(ctx context.Context, opts wakeGuardOptions) (wakeGuardOptions, error) {
+	if ctx == nil {
+		return opts, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return opts, err
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return opts, nil
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return opts, context.DeadlineExceeded
+	}
+	opts.noWait = true
+	if opts.retryTimeout == 0 || remaining < opts.retryTimeout {
+		opts.retryTimeout = remaining
+	}
+	return opts, nil
+}
 
 // withWakeLifecycleGuardInDir runs fn under the lifecycle guard and releases
 // the guard when fn returns.

@@ -40,6 +40,7 @@ const (
 // recorded here is never owned or adoptable until a backend proves its live
 // identity or a matching authoritative binding already exists.
 type LaunchJournal struct {
+	BootID           string                 `json:"boot_id,omitempty"`
 	Version          int                    `json:"version"`
 	Phase            JournalPhase           `json:"phase"`
 	ProjectIdentity  string                 `json:"project_identity"`
@@ -71,6 +72,146 @@ type LaunchJournal struct {
 	CandidateBinding *BindingRecord     `json:"candidate_binding,omitempty"`
 	GhosttySeat      *ghosttySeatIntent `json:"ghostty_seat,omitempty"`
 	RexSeat          *rexSeatIntent     `json:"rex_seat,omitempty"`
+	SeatOp           *SeatOpIntent      `json:"seat_op,omitempty"`
+}
+
+const (
+	SeatOpReplace              = "replace"
+	SeatOpPhaseIntent          = "intent"
+	SeatOpPhaseMutated         = "mutated"
+	SeatOpPhaseSettlingAbsent  = "settling_absent"
+	SeatSettlementAbandon      = "abandon_failed"
+	SeatSettlementSettleAbsent = "settle_absent"
+)
+
+// SeatOpIntent records a crash-safe single-seat operation journal (Path B
+// vanished-pane replacement and Phase: "settling_absent" settlement).
+type SeatOpIntent struct {
+	Operation         string              `json:"operation"`
+	Handle            string              `json:"handle"`
+	Phase             string              `json:"phase"`
+	Baseline          BindingRecord       `json:"baseline"`
+	PriorTicket       *ExecutionTicket    `json:"prior_ticket,omitempty"`
+	PriorConversation *ConversationRecord `json:"prior_conversation,omitempty"`
+	TargetRevision    string              `json:"target_revision"`
+	SeatNonce         string              `json:"seat_nonce,omitempty"`
+	OldResource       string              `json:"old_resource"`
+	NewResource       string              `json:"new_resource,omitempty"`
+	CandidateBinding  *BindingRecord      `json:"candidate_binding,omitempty"`
+	Settlement        *SeatOpSettlement   `json:"settlement,omitempty"`
+	TrustDigest       string              `json:"trust_digest,omitempty"`
+	Dispatched        bool                `json:"dispatched,omitempty"`
+}
+
+// SeatOpSettlement records the exact chosen outcome before the first mutation
+// of Phase: "settling_absent", governing dry-run, apply, and crash retry.
+type SeatOpSettlement struct {
+	Disposition    string         `json:"disposition"`
+	BindingAbsent  bool           `json:"binding_absent,omitempty"`
+	SettledBinding *BindingRecord `json:"settled_binding,omitempty"`
+}
+
+func (s *SeatOpIntent) validate(j LaunchJournal) error {
+	if s.Operation != SeatOpReplace {
+		return fmt.Errorf("unsupported seat operation %q", s.Operation)
+	}
+	if err := fsq.ValidateHandle(s.Handle); err != nil {
+		return fmt.Errorf("seat operation handle: %w", err)
+	}
+	switch s.Phase {
+	case SeatOpPhaseIntent, SeatOpPhaseMutated, SeatOpPhaseSettlingAbsent:
+	default:
+		return fmt.Errorf("unsupported seat operation phase %q", s.Phase)
+	}
+	if err := s.Baseline.Validate(); err != nil {
+		return fmt.Errorf("seat operation baseline binding: %w", err)
+	}
+	if s.Baseline.Backend != j.Backend || s.Baseline.Profile != j.Profile ||
+		s.Baseline.HostIdentity != j.HostIdentity || s.Baseline.InstanceIdentity != j.InstanceIdentity {
+		return fmt.Errorf("seat operation baseline context does not match journal")
+	}
+	if !validUUID(s.TargetRevision) || s.TargetRevision == s.Baseline.EffectiveGeneration() {
+		return fmt.Errorf("seat operation requires a distinct target revision")
+	}
+	if !validUUID(s.SeatNonce) || s.SeatNonce != j.LaunchNonce {
+		return fmt.Errorf("seat operation nonce must match journal launch nonce")
+	}
+	if strings.TrimSpace(s.OldResource) == "" {
+		return fmt.Errorf("seat operation old resource is required")
+	}
+	if s.PriorTicket != nil {
+		if s.PriorTicket.Handle != s.Handle || s.PriorTicket.RecoveryAttempt != nil {
+			return fmt.Errorf("invalid seat operation prior ticket")
+		}
+		if err := s.PriorTicket.Validate(); err != nil {
+			return fmt.Errorf("seat operation prior ticket: %w", err)
+		}
+	}
+	if s.PriorConversation != nil {
+		if s.PriorConversation.Handle != s.Handle {
+			return fmt.Errorf("invalid seat operation prior conversation")
+		}
+		if err := s.PriorConversation.Validate(); err != nil {
+			return fmt.Errorf("seat operation prior conversation: %w", err)
+		}
+	}
+	switch s.Phase {
+	case SeatOpPhaseIntent:
+		if !validDigest(s.TrustDigest) {
+			return fmt.Errorf("intent seat operation requires a valid trust digest")
+		}
+		if s.NewResource != "" || s.CandidateBinding != nil || s.Settlement != nil {
+			return fmt.Errorf("intent seat operation must not carry mutated or settlement state")
+		}
+	case SeatOpPhaseMutated:
+		if !validDigest(s.TrustDigest) {
+			return fmt.Errorf("mutated seat operation requires a valid trust digest")
+		}
+		if strings.TrimSpace(s.NewResource) == "" || s.NewResource == s.OldResource {
+			return fmt.Errorf("mutated seat operation requires a distinct new resource")
+		}
+		if s.CandidateBinding == nil {
+			return fmt.Errorf("mutated seat operation requires candidate_binding")
+		}
+		if err := s.CandidateBinding.Validate(); err != nil {
+			return fmt.Errorf("seat operation candidate binding: %w", err)
+		}
+		if s.CandidateBinding.LaunchNonce != s.Baseline.LaunchNonce || s.CandidateBinding.Revision != s.TargetRevision {
+			return fmt.Errorf("seat operation candidate binding generation mismatch")
+		}
+		if res, count := findBoundResource(*s.CandidateBinding, s.Handle); count != 1 || res.OpaqueID != s.NewResource {
+			return fmt.Errorf("seat operation candidate binding does not bind new resource for %s", s.Handle)
+		}
+		if s.Settlement != nil {
+			return fmt.Errorf("mutated seat operation must not carry settlement")
+		}
+	case SeatOpPhaseSettlingAbsent:
+		if s.CandidateBinding != nil {
+			return fmt.Errorf("settling_absent seat operation must not carry candidate_binding")
+		}
+		if s.Settlement == nil {
+			return fmt.Errorf("settling_absent seat operation requires settlement")
+		}
+		if s.Settlement.Disposition != SeatSettlementAbandon && s.Settlement.Disposition != SeatSettlementSettleAbsent {
+			return fmt.Errorf("invalid seat operation settlement disposition %q", s.Settlement.Disposition)
+		}
+		if s.Settlement.BindingAbsent {
+			if s.Settlement.SettledBinding != nil {
+				return fmt.Errorf("sole-seat binding_absent settlement must not include settled_binding")
+			}
+		} else {
+			if s.Settlement.SettledBinding == nil {
+				return fmt.Errorf("sibling settlement requires settled_binding")
+			}
+			if err := s.Settlement.SettledBinding.Validate(); err != nil {
+				return fmt.Errorf("seat operation settled binding: %w", err)
+			}
+			if s.Settlement.SettledBinding.LaunchNonce != s.Baseline.LaunchNonce || s.Settlement.SettledBinding.Revision != s.TargetRevision {
+				return fmt.Errorf("seat operation settled binding generation mismatch")
+			}
+		}
+	}
+	return nil
 }
 
 // JoinDelta is the durable proof for one window added to an existing managed
@@ -159,6 +300,13 @@ func (record LaunchJournal) Validate() error {
 	}
 	if record.CreatedAt.IsZero() || record.CreatedAt.Location() != time.UTC {
 		return fmt.Errorf("launch journal creation time must be UTC")
+	}
+	if record.SeatOp != nil {
+		if record.GhosttySeat != nil || record.RexSeat != nil || record.JoinBinding != nil ||
+			record.Binding != nil || record.CandidateBinding != nil || len(record.Agents) != 0 || len(record.Conversations) != 0 {
+			return fmt.Errorf("seat operation journal must not carry launch plan state")
+		}
+		return record.SeatOp.validate(record)
 	}
 	decodedRoster, err := hex.DecodeString(record.RosterDigest)
 	if err != nil || len(decodedRoster) != sha256.Size {

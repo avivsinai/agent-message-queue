@@ -1,9 +1,12 @@
 package launch
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -20,12 +23,14 @@ const (
 // BindingRecord is disposable runtime state. It never identifies an AMQ
 // session and never grants authority to execute a plan.
 type BindingRecord struct {
+	BootID           string              `json:"boot_id,omitempty"`
 	Version          int                 `json:"version"`
 	Backend          string              `json:"backend"`
 	HostIdentity     string              `json:"host_identity"`
 	InstanceIdentity string              `json:"instance_identity"`
 	Profile          string              `json:"profile"`
 	LaunchNonce      string              `json:"launch_nonce"`
+	Revision         string              `json:"revision,omitempty"`
 	Resources        ResourceIdentitySet `json:"resources"`
 	Placement        PlacementPreview    `json:"placement,omitempty"`
 	CallerContext    map[string]string   `json:"caller_context,omitempty"`
@@ -53,6 +58,9 @@ func (record BindingRecord) Validate() error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("%s is required", name)
 		}
+	}
+	if record.Revision != "" && !validUUID(record.Revision) {
+		return fmt.Errorf("invalid binding revision %q", record.Revision)
 	}
 	if record.Resources.Version != ResourceSetVersion {
 		return fmt.Errorf("unsupported resource identity set version %d", record.Resources.Version)
@@ -84,6 +92,16 @@ func (record BindingRecord) Validate() error {
 	return nil
 }
 
+// EffectiveGeneration returns the binding's CAS generation token: Revision when
+// set, else LaunchNonce. A binding with no Revision produces today's exact
+// LaunchNonce token unchanged.
+func (record BindingRecord) EffectiveGeneration() string {
+	if record.Revision != "" {
+		return record.Revision
+	}
+	return record.LaunchNonce
+}
+
 // WriteBinding replaces the session binding. A live *Lease is required;
 // there is no lease-free write path.
 func WriteBinding(root *fsq.DeliveryRoot, lease *Lease, record BindingRecord) error {
@@ -108,27 +126,57 @@ func (err *bindingDecodeError) Error() string { return err.err.Error() }
 func (err *bindingDecodeError) Unwrap() error { return err.err }
 
 func LoadBinding(root *fsq.DeliveryRoot) (BindingRecord, error) {
-	if root == nil {
-		return BindingRecord{}, fmt.Errorf("missing pinned session root")
+	snapshot, err := readBindingAt(root, filepath.Join(bindingDirectory, bindingFilename))
+	return snapshot.record, err
+}
+
+type bindingSnapshot struct {
+	record BindingRecord
+	info   os.FileInfo
+	data   []byte
+}
+
+// An equivalent replacement still belongs to a different publication.
+func (s bindingSnapshot) same(other bindingSnapshot) bool {
+	if s.info == nil || other.info == nil {
+		return s.info == nil && other.info == nil
 	}
-	file, info, err := root.OpenRegularNoFollow(filepath.Join(bindingDirectory, bindingFilename))
+	return os.SameFile(s.info, other.info) && bytes.Equal(s.data, other.data)
+}
+
+func readCloseBinding(dir *fsq.DeliveryRoot) (bindingSnapshot, error) {
+	if dir == nil {
+		return bindingSnapshot{}, nil
+	}
+	snapshot, err := readBindingAt(dir, bindingFilename)
+	if errors.Is(err, os.ErrNotExist) {
+		return bindingSnapshot{}, nil
+	}
+	return snapshot, err
+}
+
+func readBindingAt(root *fsq.DeliveryRoot, name string) (bindingSnapshot, error) {
+	if root == nil {
+		return bindingSnapshot{}, fmt.Errorf("missing pinned session root")
+	}
+	file, info, err := root.OpenRegularNoFollow(name)
 	if err != nil {
-		return BindingRecord{}, err
+		return bindingSnapshot{}, err
 	}
 	defer func() { _ = file.Close() }()
 	if info.Mode().Perm() != 0o600 {
-		return BindingRecord{}, fmt.Errorf("binding permissions are %04o, want 0600", info.Mode().Perm())
+		return bindingSnapshot{}, fmt.Errorf("binding permissions are %04o, want 0600", info.Mode().Perm())
 	}
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return BindingRecord{}, err
+		return bindingSnapshot{}, err
 	}
 	var record BindingRecord
 	if err := decodeStrict(data, &record); err != nil {
-		return BindingRecord{}, fmt.Errorf("decode launch binding: %w", &bindingDecodeError{err: err})
+		return bindingSnapshot{}, fmt.Errorf("decode launch binding: %w", &bindingDecodeError{err: err})
 	}
 	if err := record.Validate(); err != nil {
-		return BindingRecord{}, err
+		return bindingSnapshot{}, err
 	}
-	return record, nil
+	return bindingSnapshot{record, info, data}, nil
 }

@@ -173,7 +173,15 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	// the same harness.
 	identityHarness = dialogHarnessName(identityHarness)
 	if !dialogAssessed(identityHarness) {
-		return opsAgentDialog{State: dialogStateNotAssessed}
+		// A harness:other identity must not hide a pi prompt on the seat
+		// whose fresh, capable live bridge proves the pi dialog source.
+		// This is the same live fact the pi none/not_assessed rule uses
+		// below, not an inference from the mere pi marker on another seat.
+		if _, ok := readWakePiBridgeLiveness(root, handle, now); ok {
+			identityHarness = harness.Pi
+		} else {
+			return opsAgentDialog{State: dialogStateNotAssessed}
+		}
 	}
 	agentDir, err := openExistingWakeAgentDir(root, handle)
 	if err != nil {

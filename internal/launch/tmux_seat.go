@@ -86,6 +86,34 @@ func (b *TmuxBackend) seatView(ctx context.Context, pane string) (tmuxSeatView, 
 	return v, nil
 }
 
+func activeSeatOpReplaceMatches(root *fsq.DeliveryRoot, handle, nonce string) bool {
+	j, present, err := loadOptionalJournal(root)
+	if err != nil || !present || j.SeatOp == nil {
+		return false
+	}
+	op := j.SeatOp
+	return op.Operation == SeatOpReplace && op.Handle == handle && op.SeatNonce == nonce &&
+		(op.Phase == SeatOpPhaseIntent || op.Phase == SeatOpPhaseMutated)
+}
+
+func tmuxPaneAuthorizedForTicket(root *fsq.DeliveryRoot, binding BindingRecord, ticket ExecutionTicket, pane string) bool {
+	if tmuxPersistedPaneHandles(binding)[pane] == ticket.Handle {
+		return true
+	}
+	j, present, err := loadOptionalJournal(root)
+	if err != nil || !present || j.SeatOp == nil {
+		return false
+	}
+	op := j.SeatOp
+	if op.Operation != SeatOpReplace || op.Handle != ticket.Handle || op.SeatNonce != ticket.LaunchNonce {
+		return false
+	}
+	if op.Phase == SeatOpPhaseMutated {
+		return op.NewResource == tmuxPaneResource(pane)
+	}
+	return op.Phase == SeatOpPhaseIntent
+}
+
 func bindTmuxSeatProcess(root *fsq.DeliveryRoot, lease *Lease, ticket *ExecutionTicket) error {
 	b := NewTmuxBackend("tmux")
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
@@ -98,10 +126,15 @@ func bindTmuxSeatProcess(root *fsq.DeliveryRoot, lease *Lease, ticket *Execution
 		return err
 	}
 	pane := os.Getenv("TMUX_PANE")
-	if tmuxPersistedPaneHandles(binding)[pane] != ticket.Handle {
+	if !tmuxPaneAuthorizedForTicket(root, binding, *ticket, pane) {
 		return fmt.Errorf("seat %s has no binding for pane %s", ticket.Handle, pane)
 	}
-	v, err := b.seatView(ctx, pane)
+	var v tmuxSeatView
+	if ticket.RecoverExitedSeat {
+		v, err = b.seatView(ctx, pane)
+	} else {
+		v, err = b.paneInspection(ctx, pane)
+	}
 	if err != nil {
 		return err
 	}

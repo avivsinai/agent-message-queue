@@ -51,6 +51,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
+		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
@@ -70,6 +71,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, false); err != nil {
@@ -360,6 +364,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	notify := *notifyFlag
 	if format.IsDecisionRecord(context) {
 		notify = format.NotifyPassive
+	} else if notify == "" && priority != format.PriorityUrgent && slices.Contains(labels, "done") {
+		notify = format.NotifyPassive
 	}
 	if err := validateDecisionEnvelope(context, kind, labels, priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
@@ -382,7 +388,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		thread:               originalMsg.Header.Thread,
 		subject:              subject,
 		refs:                 append(originalMsg.Header.Refs, originalMsg.Header.ID),
-		notify:               *notifyFlag,
+		notify:               notify,
 		priority:             priority,
 		kind:                 kind,
 		labels:               labels,

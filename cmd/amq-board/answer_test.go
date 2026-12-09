@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ type answerFixture struct {
 	run        func(...string) []byte
 	env        board.Env
 	store      board.Store
+	actor      string
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -128,6 +130,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	for _, opt := range opts {
 		opt(f)
 	}
+	if f.actor != "" {
+		runner.amqEnv = append(runner.amqEnv, "AM_ME="+f.actor)
+		env.Run = runner
+	}
 	if !baseMode {
 		f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
 	}
@@ -171,7 +177,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 	f.key = store.BaseRoot + "#" + sent.ID
-	live := board.Live{WriteToken: "fixture-write-authority", Submit: ownerAnswer(ctx, store, pinned), Now: time.Now,
+	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(ctx, store, pinned), Now: time.Now,
 		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model },
 		Logf:  func(format string, args ...any) { fmt.Fprintf(&f.log, format, args...) }}
@@ -236,14 +242,61 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
 }
 
+// A board started by a seat must refuse owner answers before delivery.
+func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "asker" })
+	page := httptest.NewRecorder()
+	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+	match := regexp.MustCompile(`data-write-token="([^"]+)"`).FindSubmatch(page.Body.Bytes())
+	if len(match) != 2 {
+		t.Fatalf("page has no write credential: status=%d", page.Code)
+	}
+	if !strings.Contains(page.Body.String(), "board pinned to seat asker") {
+		t.Fatal("page does not warn that a seat-pinned board disables answers")
+	}
+	req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)
+	req.Header.Set("X-AMQ-Write-Token", string(match[1]))
+	w := f.serve(req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("seat actor answer status = %d, want %d: %s", w.Code, http.StatusConflict, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "pinned to seat") {
+		t.Fatalf("seat actor refusal does not name its cause: %s", w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("seat actor delivered %d owner answers", got)
+	}
+}
+
+func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = thread.HumanHandle })
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner actor answer status = %d: %s", w.Code, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 1 {
+		t.Fatalf("owner actor delivered %d answers, want 1", got)
+	}
+}
+
 // A browser answer is delivered through the original reply route, including
 // a free answer outside the options the asker offered.
 func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
 	exe := buildAnswerCLI(t)
-	for _, tc := range []struct{ name, field, body string }{{"option", "option", "Later"}, {"own words", "text", "@neither: choose another time"}} {
+	for _, tc := range []struct{ name, field, body string }{
+		{"option", "option", "Later"},
+		{"own words", "text", "@neither: choose another time"},
+		{"long answer", "text", strings.Repeat("x", 5<<10)},
+		{"exact byte limit", "text", strings.Repeat("x", 64<<10)},
+		{"escaped text at byte limit", "text", strings.Repeat("\x01", 64<<10)},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAnswerFixture(t, exe, "")
-			w := f.serve(f.request(fmt.Sprintf(`{"action":"answer","item":"$ITEM","%s":%q}`, tc.field, tc.body)))
+			body, err := json.Marshal(tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := f.serve(f.request(fmt.Sprintf(`{"action":"answer","item":"$ITEM","%s":%s}`, tc.field, body)))
 			var result board.AnswerResult
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
 				t.Fatalf("answer status %d: %+v", w.Code, result)
@@ -589,7 +642,7 @@ func TestOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T) {
 			{"duplicate", strings.TrimSuffix(good, "}") + `,"option":"Later"}`, nil, 400},
 			{"option and text", strings.TrimSuffix(good, "}") + `,"text":"tomorrow"}`, nil, 400},
 			{"trailing", good + " {}", nil, 400},
-			{"too large", strings.Repeat(" ", 16<<10), func(r *http.Request) { r.ContentLength = -1 }, 413},
+			{"too large", strings.Repeat(" ", (1<<20)+1), func(r *http.Request) { r.ContentLength = -1 }, 413},
 			{"blank", `{"action":"answer","item":"$ITEM","text":" "}`, nil, 400},
 			{"unknown item", strings.Replace(good, "$ITEM", "missing", 1), nil, 409},
 			{"foreign item", strings.Replace(good, "$ITEM", foreignQuestion(t, f), 1), nil, 409},
@@ -606,13 +659,18 @@ func TestOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T) {
 				}
 			})
 		}
-		// The review found 2,100 two-byte letters passed the textarea limit
-		// and received a generic refusal, leaving the owner no way to correct it.
 		t.Run("UTF-8 byte limit", func(t *testing.T) {
-			w := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"` + strings.Repeat("é", 2100) + `"}`))
+			text := strings.Repeat("é", (64<<10)/2+1)
+			w := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"` + text + `"}`))
 			var result board.AnswerResult
-			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 400 || result.Reason != "the answer is over 4 KiB" {
-				t.Fatalf("overlong answer: HTTP %d, reason %q", w.Code, result.Reason)
+			want := fmt.Sprintf("the answer is %d bytes; the limit is 64 KiB (65536 bytes)", len(text))
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 400 || result.Reason != want {
+				t.Fatalf("overlong answer: HTTP %d, reason %q, want %q", w.Code, result.Reason, want)
+			}
+			page := httptest.NewRecorder()
+			f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+			if !strings.Contains(page.Body.String(), "Free text is limited to 64 KiB (65536 bytes).") {
+				t.Fatal("the answer form does not show the server's byte limit")
 			}
 		})
 		t.Run("stale publication", func(t *testing.T) {
