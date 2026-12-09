@@ -1,16 +1,24 @@
 (function () {
   "use strict";
-  // Reference behavior: a pane opens at its newest message and follows new
-  // messages at the end. It retains an older reading position across views.
+  // One team is open at a time. The chat opens at its newest message and
+  // follows new messages only while the reader is already at that end.
   var positions = {};
   function panes(view) {
     return Array.prototype.slice.call(view.querySelectorAll("[data-team-chat]"));
   }
   function remember(pane) {
+    if (pane.closest(".team-session").hidden) { return; }
     positions[pane.dataset.teamChat] = {
       top: pane.scrollTop,
       atBottom: pane.scrollHeight - pane.scrollTop - pane.clientHeight < 24
     };
+  }
+  function bind(view) {
+    panes(view).forEach(function (pane) {
+      if (pane.dataset.teamScrollBound) { return; }
+      pane.dataset.teamScrollBound = "true";
+      pane.addEventListener("scroll", function () { remember(pane); });
+    });
   }
   function syncDisclosures(view) {
     Array.prototype.forEach.call(view.querySelectorAll(".team-more"), function (more) {
@@ -18,21 +26,55 @@
       if (text) { text.classList.toggle("clamped", !more.open); }
     });
   }
+  function requestedTeam() {
+    try { return decodeURIComponent(window.location.hash.slice(1)); }
+    catch (e) { return ""; }
+  }
+  function selectTeam(view) {
+    var articles = Array.prototype.slice.call(view.querySelectorAll(".team-session"));
+    var id = requestedTeam();
+    var requested = id.indexOf("team--") === 0;
+    var name = requested ? id.slice(6) : "";
+    var valid = requested && /^[a-z0-9_][a-z0-9_-]*$/.test(name);
+    var selected = null;
+    if (valid) {
+      selected = document.getElementById(id);
+      if (!selected || selected.closest(".view") !== view) { selected = null; }
+    } else if (!requested) {
+      selected = articles.filter(function (article) { return !article.hidden; })[0] || articles[0] || null;
+    }
+    articles.forEach(function (article) { article.hidden = article !== selected; });
+    var title = view.querySelector("[data-team-title]");
+    if (title) { title.textContent = selected ? selected.dataset.teamName : requested && valid ? name : "Team"; }
+    Array.prototype.forEach.call(view.querySelectorAll("[data-team-state]"), function (chip) {
+      chip.hidden = !selected || chip.dataset.teamState !== selected.id;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-view-link="team"]'), function (link) {
+      if (selected && link.getAttribute("href") === "#" + selected.id) { link.setAttribute("aria-current", "page"); }
+      else { link.removeAttribute("aria-current"); }
+    });
+    var empty = view.querySelector("[data-team-empty]");
+    if (empty) {
+      empty.hidden = !!selected;
+      empty.textContent = !valid ? "This is not a team name. Pick a team in the sidebar." : "No open team has this name. A closed team leaves the sidebar and the Org view.";
+    }
+    bind(view);
+  }
   function restore(view) {
+    if (!view) { return; }
+    selectTeam(view);
     syncDisclosures(view);
     panes(view).forEach(function (pane) {
+      if (pane.closest(".team-session").hidden) { return; }
       var saved = positions[pane.dataset.teamChat];
       pane.scrollTop = !saved || saved.atBottom ? pane.scrollHeight : Math.min(saved.top, pane.scrollHeight);
+      remember(pane);
     });
   }
   window.amqRestoreTeamChat = restore;
   function initialize() {
-    panes(document).forEach(function (pane) {
-      pane.addEventListener("scroll", function () { remember(pane); });
-    });
-    // Use the native disclosure's activation event, before its default
-    // behavior can move the scroll pane. Pointer and keyboard activation
-    // both dispatch click, and the open attribute exposes the new state.
+    // Preserve the reading position before native disclosure activation can
+    // move the scroll pane. Pointer, Enter and Space all dispatch click.
     document.addEventListener("click", function (event) {
       var summary = event.target.closest && event.target.closest(".team-more > summary");
       if (!summary) { return; }
@@ -44,7 +86,8 @@
       var text = summary.parentElement.parentElement.querySelector(".team-text");
       if (text) { text.classList.toggle("clamped", !summary.parentElement.open); }
     }, true);
-    var selected = document.querySelector('[data-view="team"]');
+    // The page root also publishes data-view. Only its section has teams.
+    var selected = document.querySelector('section[data-view="team"]');
     if (selected) { restore(selected); }
   }
   if (document.readyState === "loading") {

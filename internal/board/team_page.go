@@ -13,10 +13,15 @@ var teamPageFuncs = template.FuncMap{
 	"teamTime":       teamViewTime,
 	"teamFacts":      teamSessionFacts,
 	"teamCoderCount": teamCoderCount,
+	"teamState":      teamSessionState,
+	"teamRole":       teamRoleLine,
+	"teamAskLine":    teamAskLine,
 	"teamMessages":   func(count int) string { return teamCountLabel(count, "message") },
 	"teamThreads":    func(count int) string { return teamCountLabel(count, "AMQ thread") },
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
 }
+
+type teamNavigationLink struct{ ID, Name string }
 
 // TeamViewPage presents declared session facts. Its machine face keeps raw
 // roles, models, safe paths, states, and timestamps; display-only labels,
@@ -32,6 +37,9 @@ type TeamSessionPage struct {
 	Repo            string           `json:"repo,omitempty"`
 	Created         string           `json:"created,omitempty"`
 	RecordReadError bool             `json:"record_read_error,omitempty"`
+	QuestionErrors  []string         `json:"question_errors,omitempty"`
+	ThreadErrors    []string         `json:"thread_errors,omitempty"`
+	PresenceErrors  []string         `json:"presence_errors,omitempty"`
 	LeadSession     *teamAgentFace   `json:"-"`
 	Agents          []teamAgentFace  `json:"agents"`
 	Mission         *TeamQuote       `json:"mission,omitempty"`
@@ -51,6 +59,7 @@ type teamAgentFace struct {
 	Why       string                 `json:"state_why,omitempty"`
 	Activity  *presence.HookActivity `json:"activity,omitempty"`
 	Spend     *Usage                 `json:"spend,omitempty"`
+	Waiting   []TeamOwnerQuestion    `json:"-"`
 }
 
 func teamSessionID(session string) string {
@@ -60,27 +69,17 @@ func teamSessionID(session string) string {
 	return "team--" + session
 }
 
-func teamIdentityLabel(handle, status string, count int) string {
-	switch status {
-	case "recorded":
-		return handle
-	case "ambiguous":
-		return fmt.Sprintf("ambiguous (%d declared)", count)
-	default:
-		return "not recorded"
-	}
-}
-
 func teamRoleLabel(role string) string {
 	switch role {
 	case "lead":
 		return "Team lead"
-	case "coder":
-		return "Coder"
 	case "":
-		return "Role not recorded"
+		return "Unknown"
 	default:
-		return strings.ReplaceAll(clean(role), "_", " ")
+		if teamCoder(role) {
+			return "Coder"
+		}
+		return "Unknown"
 	}
 }
 
@@ -104,23 +103,22 @@ func teamSessionFacts(session TeamSessionPage) string {
 			created = at.Local().Format("2 Jan 2006")
 		}
 	}
-	return strings.Join([]string{
-		"Repo " + teamOptionalFact(session.Repo, false),
-		"Team lead " + teamIdentityLabel(session.Conversation.Lead, session.Conversation.LeadStatus, session.Conversation.LeadCount),
-		teamCountLabel(teamCoderCount(session.Agents), "coder"),
-		"General lead " + teamIdentityLabel(session.Conversation.Coordinator, session.Conversation.CoordinatorStatus, session.Conversation.CoordinatorCount),
-		"open since " + teamOptionalFact(created, session.RecordReadError),
-	}, " · ")
-}
-
-func teamOptionalFact(value string, readError bool) string {
-	if readError {
-		return "unavailable"
+	facts := make([]string, 0, 4)
+	if session.Repo != "" {
+		facts = append(facts, "Repo "+session.Repo)
 	}
-	if value == "" {
-		return "not recorded"
+	if session.Conversation.LeadStatus == "recorded" {
+		facts = append(facts, "team lead "+session.Conversation.Lead)
+	} else if session.Conversation.LeadCount == 0 {
+		facts = append(facts, "no team lead declared")
+	} else if session.Conversation.LeadCount > 1 {
+		facts = append(facts, "ambiguous team lead")
 	}
-	return clean(value)
+	facts = append(facts, teamCountLabel(teamCoderCount(session.Agents), "coder"))
+	if created != "" && !session.RecordReadError {
+		facts = append(facts, "open since "+created)
+	}
+	return strings.Join(facts, " · ")
 }
 
 func teamCountLabel(count int, word string) string {
@@ -138,22 +136,61 @@ func teamViewTime(value string) string {
 	return at.Local().Format("2 Jan 2006, 15:04")
 }
 
-func (conversation TeamConversation) ReportIncomplete() bool {
-	if conversation.Lead == "" || conversation.Coordinator == "" {
-		return false
+func teamSessionState(session TeamSessionPage) teamAgentFace {
+	if session.Conversation.WaitingForOwner {
+		return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
 	}
-	return conversation.threadCut(conversation.Lead, conversation.Coordinator)
+	for _, question := range session.Conversation.Questions {
+		if question.Waiting {
+			return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
+		}
+	}
+	if session.LeadSession != nil {
+		return *session.LeadSession
+	}
+	return teamAgentFace{State: string(StationUnknown), StateWord: StationUnknown.Title(), Glyph: StationUnknown.Glyph()}
+}
+
+func teamRoleLine(agent teamAgentFace) string {
+	if agent.RoleLabel == "Coder" && agent.Model != "" {
+		model := agent.Model
+		if slash := strings.LastIndex(model, "/"); slash >= 0 {
+			model = model[slash+1:]
+		}
+		return "Coder · " + model
+	}
+	return agent.RoleLabel
+}
+
+func teamAskLine(questions []TeamOwnerQuestion) string {
+	if len(questions) == 0 {
+		return ""
+	}
+	line := questions[0].ID + ": " + questions[0].Title
+	if len(questions) > 1 {
+		line += fmt.Sprintf(" (and %d more)", len(questions)-1)
+	}
+	return line
 }
 
 func writeTeam(b *strings.Builder, view TeamViewPage) {
 	b.WriteString("\n== Team ==\n")
 	if len(view.Sessions) == 0 {
-		b.WriteString("No team with a declared lead or coder was found.\n")
+		b.WriteString("This is not a team name. Pick a team in the sidebar.\n")
 		return
 	}
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
+		for _, detail := range session.QuestionErrors {
+			fmt.Fprintf(b, "  Questions: %s.\n", detail)
+		}
+		for _, detail := range session.ThreadErrors {
+			fmt.Fprintf(b, "  Some messages were not read: %s.\n", detail)
+		}
+		for _, detail := range session.PresenceErrors {
+			fmt.Fprintf(b, "  On and off are unknown: %s.\n", detail)
+		}
 		b.WriteString("  Mission: not in the team record\n")
 		if session.Mission != nil {
 			fmt.Fprintf(b, "  %s %s\n", session.Conversation.MissionLabel(), session.Mission.Message.When())
@@ -163,32 +200,23 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 		}
 		if report := session.Conversation.LastReport; report != nil {
 			fmt.Fprintf(b, "  Last report: %s (%s, %s)\n", report.Text, report.Message.From, report.Message.Created)
-		} else if session.Conversation.ReportIncomplete() {
-			b.WriteString("  Last report: none in the displayed messages\n")
 		} else {
 			b.WriteString("  Last report: none yet\n")
 		}
 		b.WriteString("  Agents\n")
 		for _, agent := range session.Agents {
-			parts := []string{clean(agent.Handle), agent.RoleLabel}
-			if agent.Directory != "" {
-				parts = append(parts, "folder "+agent.Directory)
+			parts := []string{clean(agent.Handle), teamRoleLine(agent)}
+			if line := teamAskLine(agent.Waiting); line != "" {
+				parts = append(parts, line)
 			}
-			if agent.Model != "" {
-				parts = append(parts, "model "+agent.Model)
+			if agent.State == string(StationUnknown) && agent.Why != "" {
+				parts = append(parts, clean(agent.Why))
 			}
-			parts = append(parts, agent.StateWord, agent.State)
+			parts = append(parts, agent.StateWord)
 			fmt.Fprintf(b, "    %s\n", strings.Join(parts, " · "))
 		}
 		fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", teamCountLabel(len(session.Conversation.Messages), "message"), teamCountLabel(len(session.Conversation.Threads), "AMQ thread"))
-		if session.Conversation.BodyReadError {
-			b.WriteString("  Some message bodies could not be verified; metadata remains available.\n")
-		}
-		for _, thread := range session.Conversation.Threads {
-			if thread.Cut && thread.Read > 0 {
-				fmt.Fprintf(b, "  Only the newest %d messages between %s are shown.\n", thread.Read, strings.Join(thread.Between, " and "))
-			}
-		}
+
 		if session.Conversation.QuestionsCut {
 			b.WriteString("  Only the newest 50 owner questions per member are shown.\n")
 		}
@@ -211,7 +239,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 				b.WriteString("      Message body unavailable; metadata remains.\n")
 			}
 			if message.BodyCut {
-				b.WriteString("      The body is bounded to its first 4,096 characters.\n")
+				b.WriteString("      The message is longer. This shows its first 4 KB.\n")
 			}
 		}
 	}
@@ -220,7 +248,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 func teamCoderCount(agents []teamAgentFace) int {
 	count := 0
 	for _, agent := range agents {
-		if agent.Role == "coder" {
+		if teamCoder(agent.Role) {
 			count++
 		}
 	}

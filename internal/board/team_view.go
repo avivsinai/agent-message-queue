@@ -17,13 +17,22 @@ func (s Snapshot) fillTeam(m *Model) {
 			members = append(members, teamMemberRef{Session: seat.Session, Handle: seat.Handle, Role: seat.Role})
 		}
 	}
+	// A coordinator outside a team belongs to Not on a team, not a member
+	// card. Preserve its declared role for conversation and Mission routing.
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			if !agent.Human && agent.Role == "coordinator" {
+				members = append(members, teamMemberRef{Session: agent.Session, Handle: agent.Handle, Role: agent.Role})
+			}
+		}
+	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions))}
 	for _, group := range seats.Sessions {
-		// The reference Team face shows team leads and coders. The roster-wide
-		// coordinator remains routing evidence, not an extra team member/card.
+		// The shared seat projection owns member classification. A coordinator
+		// remains routing evidence, not an extra team member or coder card.
 		var teamSeats []TeamSeat
 		for _, seat := range group.Agents {
-			if seat.Role == "lead" || seat.Role == "coder" {
+			if seat.Role != "coordinator" {
 				teamSeats = append(teamSeats, seat)
 			}
 		}
@@ -33,11 +42,19 @@ func (s Snapshot) fillTeam(m *Model) {
 		record, _ := readTeamRecord(s.BaseRoot, group.Session)
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
 		agents := teamAgentFaces(teamSeats)
+		for i := range agents {
+			for _, question := range conversation.Questions {
+				if question.By == agents[i].Handle && question.Waiting {
+					agents[i].Waiting = append(agents[i].Waiting, question)
+				}
+			}
+		}
 		page := TeamSessionPage{
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: teamRepoLabel(m.Project, s.BaseRoot), Created: record.Created, RecordReadError: record.ReadError,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
+		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
 		if conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
@@ -49,6 +66,54 @@ func (s Snapshot) fillTeam(m *Model) {
 		out.Sessions = append(out.Sessions, page)
 	}
 	m.TeamPage = out
+}
+
+// teamReadFailure refuses an unavailable tool that was never read. A
+// degraded or explicitly failed read retains that source's own detail.
+func teamReadFailure(source SourceView) bool {
+	return source.Status == StatusDegraded || source.ReadFailed
+}
+
+func teamSafeErrorDetail(detail, baseRoot, home string) string {
+	detail = clean(detail)
+	if baseRoot != "" {
+		detail = strings.ReplaceAll(detail, baseRoot, "[project root]")
+	}
+	if home != "" && home != string(filepath.Separator) {
+		detail = strings.ReplaceAll(detail, home, "~")
+	}
+	detail = teamMaskText(detail)
+	detail, _ = teamClipRunes(detail, 600)
+	return detail
+}
+
+func teamSourceErrors(sources []SourceView, names map[string]bool, baseRoot, home string) []string {
+	var errors []string
+	for _, source := range sources {
+		if !names[source.Name] || !teamReadFailure(source) {
+			continue
+		}
+		detail := source.Detail
+		if detail == "" {
+			detail = source.Coverage.Detail
+		}
+		if detail = teamSafeErrorDetail(detail, baseRoot, home); detail != "" {
+			errors = append(errors, detail)
+		}
+	}
+	return errors
+}
+
+// fillTeamReadErrors keeps each reader's detail with its own consequence.
+// Hook activity has no separate source status in the model, so it cannot add
+// a truthful fourth line or borrow the presence failure as its own.
+func fillTeamReadErrors(page *TeamSessionPage, sources []SourceView, bodyReadError bool, baseRoot, home string) {
+	page.QuestionErrors = teamSourceErrors(sources, map[string]bool{"amq": true}, baseRoot, home)
+	page.ThreadErrors = teamSourceErrors(sources, map[string]bool{"amq-history": true}, baseRoot, home)
+	page.PresenceErrors = teamSourceErrors(sources, map[string]bool{"amq": true}, baseRoot, home)
+	if bodyReadError {
+		page.ThreadErrors = append(page.ThreadErrors, "message evidence could not be verified")
+	}
 }
 
 func teamRepoLabel(project, root string) string {

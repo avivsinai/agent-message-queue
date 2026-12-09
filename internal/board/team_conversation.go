@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -53,6 +54,12 @@ type TeamQuote struct {
 	Text    string          `json:"text"`
 }
 
+// teamCoder applies the declared member rule. Role labels are never inferred
+// from handles; an empty role is presented explicitly as unknown.
+func teamCoder(role string) bool {
+	return role != "" && role != "lead" && role != "coordinator"
+}
+
 // TeamOwnerQuestion reuses one existing owner ask without another read.
 // Exact sender attribution is required; a shared handle is not sufficient.
 type TeamOwnerQuestion struct {
@@ -94,6 +101,7 @@ type TeamConversation struct {
 	CoordinatorStatus string              `json:"coordinator_status"`
 	CoordinatorCount  int                 `json:"coordinator_count"`
 	BodyReadError     bool                `json:"body_read_error,omitempty"`
+	WaitingForOwner   bool                `json:"waiting_for_owner,omitempty"`
 	Questions         []TeamOwnerQuestion `json:"questions"`
 	QuestionsCut      bool                `json:"questions_cut"`
 	members           map[string]teamMemberRef
@@ -168,7 +176,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	}
 	out.Lead = lead
 	for _, member := range members {
-		if member.Session == session && member.Role == "coder" {
+		if member.Session == session && teamCoder(member.Role) {
 			coders = append(coders, member.Handle)
 		}
 	}
@@ -176,8 +184,10 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	if coordinator != "" {
 		pairs = append(pairs, [2]string{coordinator, lead})
 	}
-	for _, coder := range coders {
-		pairs = append(pairs, [2]string{lead, coder})
+	if lead != "" {
+		for _, coder := range coders {
+			pairs = append(pairs, [2]string{lead, coder})
+		}
 	}
 	if coordinator != "" {
 		for _, coder := range coders {
@@ -206,12 +216,18 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		message.Key = key
 		candidates = append(candidates, teamMessageCandidate{message: message, ownerMission: ownerMission, at: at, validAt: err == nil})
 	}
+	ownerReplies := ownerReplyIndex(s.Messages)
 	for _, ask := range asks {
 		member := out.members[ask.From.Handle]
-		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session || (member.Role != "lead" && member.Role != "coder") {
+		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session || (member.Role != "lead" && !teamCoder(member.Role)) {
 			continue
 		}
-		question := readTeamOwnerQuestion(s.messageEnvelope(ask.Key), ask)
+		envelope := s.messageEnvelope(ask.Key)
+		question := readTeamOwnerQuestion(envelope, ask)
+		if reply, ok := latestOwnerReply(ownerReplies[envelope.ID]); ok && slices.Contains(reply.Labels, "discuss") {
+			question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
+		}
+		out.WaitingForOwner = out.WaitingForOwner || question.Waiting
 		candidates = append(candidates, teamMessageCandidate{
 			message:  Message{Key: ask.Key, Session: ask.From.Session, Thread: teamDirectThread(ask.From.Handle, reservedHuman)},
 			question: &question, at: ask.Opened, validAt: !ask.Opened.IsZero(),
@@ -413,8 +429,14 @@ func teamChatMessage(message Message, member teamMemberRef) TeamChatMessage {
 		out.Badge, out.BadgeClass = "TL", "team_lead"
 	case "coordinator":
 		out.Badge, out.BadgeClass = "L", "lead"
-	case "coder":
-		out.Badge, out.BadgeClass = "C", "coder"
+	default:
+		if teamCoder(member.Role) {
+			out.Badge, out.BadgeClass = "C", "coder"
+		} else {
+			out.Badge, out.BadgeClass = "?", "other"
+		}
+	}
+	if out.BadgeClass == "coder" {
 		if len(message.From) > 0 && message.From[len(message.From)-1] >= '0' && message.From[len(message.From)-1] <= '9' {
 			start := len(message.From) - 1
 			if start > 0 && message.From[start-1] >= '0' && message.From[start-1] <= '9' {
@@ -422,8 +444,6 @@ func teamChatMessage(message Message, member teamMemberRef) TeamChatMessage {
 			}
 			out.Badge += message.From[start:]
 		}
-	default:
-		out.Badge, out.BadgeClass = "?", "other"
 	}
 	return out
 }

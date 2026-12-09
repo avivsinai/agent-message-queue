@@ -137,6 +137,7 @@ type pageData struct {
 	Navigation               string
 	PageSet                  bool
 	NewTeamHook, TeamsHook   bool
+	TeamLinks                []teamNavigationLink
 	PrimaryNav, SecondaryNav []viewLink
 	views                    map[string]bool
 	Inbox                    pageInbox

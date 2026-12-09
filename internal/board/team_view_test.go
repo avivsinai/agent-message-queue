@@ -23,12 +23,17 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	answered.NewsBy = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	answer := teamTestEntry("question-answer", "user", "captain", 7, "Use the existing publish path.")
 	answer.Kind, answer.Refs = "status", []string{answered.ID}
-	state := teamEvidenceFixture(t, "alpha", start, older, latest, update, waiting, answered, answer)
+	discussed := teamTestEntry("question-discuss", "builder-1", "user", 8, "Set a review time.")
+	discussed.Kind, discussed.Subject = "question", "Set a review time"
+	discussion := teamTestEntry("question-discussion", "user", "builder-1", 9, "Discuss it in the next review.")
+	discussion.Kind, discussion.Refs, discussion.Labels = "status", []string{discussed.ID}, []string{"discuss"}
+	state := teamEvidenceFixture(t, "alpha", start, older, latest, update, waiting, answered, answer, discussed, discussion)
 	writeTeamRecordAt(t, state.BaseRoot, "alpha", `{"schema_version":1,"session":"alpha","created":"2026-12-01T09:00:00Z"}`)
 	model := state.Project(DefaultConfig(), time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC), "test")
 	model.Project = "test" // The declared .amqrc project name.
 	model.Roster = []RosterSession{{Session: "alpha", Agents: []RosterAgent{
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "coder-1", Harness: "pi", Role: "coder", Cwd: "/srv/work"}},
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder-1", Harness: "claude", Role: "builder", Model: "provider/builder-model"}},
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "captain", Harness: "pi", Role: "lead", Cwd: "/known/home/team", Model: "provider/declared"}},
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "hub", Harness: "claude", Role: "coordinator"}},
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "user", Human: true, Role: "coordinator"}},
@@ -46,8 +51,11 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 		t.Fatalf("Team groups = %+v", model.TeamPage.Sessions)
 	}
 	team := model.TeamPage.Sessions[0]
-	if len(team.Agents) != 2 || team.Agents[0].Handle != "captain" || team.LeadSession == nil {
+	if len(team.Agents) != 3 || team.Agents[0].Handle != "captain" || team.Agents[1].Handle != "coder-1" || team.Agents[2].Handle != "builder-1" || team.LeadSession == nil {
 		t.Fatalf("declared agents = %+v", team.Agents)
+	}
+	if team.Agents[2].RoleLabel != "Coder" || team.Agents[2].State != "off" {
+		t.Fatalf("shared seat classification = %+v", team.Agents[2])
 	}
 	if team.Mission == nil || team.Mission.Text != "Bootstrap team" || team.Created != "2026-12-01T09:00:00Z" || team.RecordReadError || team.Repo != "test" {
 		t.Fatalf("derived facts = %+v", team)
@@ -55,11 +63,14 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if team.Conversation.Coordinator != "hub" || team.Conversation.CoordinatorStatus != "recorded" || team.Conversation.Lead != "captain" {
 		t.Fatalf("routing identities = %+v", team.Conversation)
 	}
-	if len(team.Conversation.Questions) != 2 || team.Conversation.Questions[0].State != "open" || team.Conversation.Questions[1].State != "answered" {
+	if len(team.Conversation.Questions) != 3 || team.Conversation.Questions[0].State != "open" || team.Conversation.Questions[1].State != "answered" || team.Conversation.Questions[2].State != "discuss" || team.Conversation.Questions[2].StateLabel != "Marked to discuss" {
 		t.Fatalf("owner questions = %+v", team.Conversation.Questions)
 	}
-	if !team.Conversation.Questions[0].Waiting || team.Conversation.Questions[0].Title != "Is this run ready?" || team.Conversation.Questions[1].Waiting {
+	if !team.Conversation.Questions[0].Waiting || team.Conversation.Questions[0].Title != "Is this run ready?" || team.Conversation.Questions[1].Waiting || !team.Conversation.Questions[2].Waiting || !team.Conversation.WaitingForOwner {
 		t.Fatalf("question state = %+v", team.Conversation.Questions)
+	}
+	if team.Agents[2].Waiting == nil || team.Agents[2].Waiting[0].StateLabel != "Marked to discuss" {
+		t.Fatalf("discussion state = %+v", team.Agents[2].Waiting)
 	}
 	if team.Conversation.LastReport == nil || team.Conversation.LastReport.Message.Body != latest.Body {
 		t.Fatalf("verified last report = %+v", team.Conversation.LastReport)
@@ -79,7 +90,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 			t.Errorf("machine projection exposes %q", leaked)
 		}
 	}
-	for _, expected := range []string{`"view":"team"`, `"role":"lead"`, `"repo":"test"`, `"activity":{"state":"running"`, `"created":"2026-12-08T12:03:00Z"`, `"state":"answered"`, `"from_session":"alpha"`} {
+	for _, expected := range []string{`"view":"team"`, `"role":"lead"`, `"repo":"test"`, `"activity":{"state":"running"`, `"created":"2026-12-08T12:03:00Z"`, `"state":"answered"`, `"state":"discuss"`, `"role":"builder"`, `"from_session":"alpha"`} {
 		if !strings.Contains(string(machine), expected) {
 			t.Errorf("machine projection lacks %s", expected)
 		}
@@ -88,7 +99,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if err := WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"id=\"team--alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Activity running", "Is this run ready?", "Select a publish path", "<a href=\"#view-inbox\">Answer in Inbox</a>"} {
+	for _, expected := range []string{"id=\"team--alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · builder-model", "provider/builder-model", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#view-inbox\">Answer in the Inbox</a>", "station-waits"} {
 		if !strings.Contains(html.String(), expected) {
 			t.Errorf("Team HTML lacks %q", expected)
 		}
@@ -103,10 +114,54 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if err := spec.WriteText(&text, model); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"== Team ==", "General lead hub", "Mission: not in the team record", "The first message from the lead,", "Bootstrap team", "Last report: Ready with receipts", "Is this run ready? · Waits for you", "Select a publish path · Answered"} {
+	for _, expected := range []string{"== Team ==", "team lead captain", "Mission: not in the team record", "The first message from the lead,", "Bootstrap team", "Last report: Ready with receipts", "Is this run ready? · Waits for you", "Select a publish path · Answered", "Set a review time · Marked to discuss"} {
 		if !strings.Contains(text.String(), expected) {
 			t.Errorf("Team text lacks %q", expected)
 		}
+	}
+}
+
+func TestTeamReadErrorsKeepTheirOwnSourcesAndHidePaths(t *testing.T) {
+	const root, home = "/srv/demo-project", "/srv/demo-home"
+	sources := []SourceView{
+		{Name: "amq", Status: StatusDegraded, Detail: "owner read failed under " + root},
+		{Name: "amq-history", Status: StatusDegraded, Detail: "message read failed under " + home},
+		{Name: "amq", Status: StatusUnavailable, Detail: "tool not on PATH"},
+		{Name: "another-source", Status: StatusDegraded, Detail: "unrelated failure"},
+	}
+	var page TeamSessionPage
+	fillTeamReadErrors(&page, sources, true, root, home)
+	if len(page.QuestionErrors) != 1 || page.QuestionErrors[0] != "owner read failed under [project root]" {
+		t.Fatalf("question errors = %q", page.QuestionErrors)
+	}
+	if len(page.ThreadErrors) != 2 || page.ThreadErrors[0] != "message read failed under ~" || page.ThreadErrors[1] != "message evidence could not be verified" {
+		t.Fatalf("thread errors = %q", page.ThreadErrors)
+	}
+	if len(page.PresenceErrors) != 1 || page.PresenceErrors[0] != "owner read failed under [project root]" {
+		t.Fatalf("presence errors = %q", page.PresenceErrors)
+	}
+}
+
+func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
+	root := t.TempDir()
+	model := Model{Project: "field-demo", Roster: []RosterSession{
+		{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "coordinator", Role: "coordinator"}}}},
+		{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder", Model: "provider/demo"}}}},
+	}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 {
+		t.Fatalf("Team groups = %+v", model.TeamPage)
+	}
+	team := model.TeamPage.Sessions[0]
+	if len(team.Agents) != 1 || team.Agents[0].RoleLabel != "Coder" || team.LeadSession != nil {
+		t.Fatalf("team without a lead = %+v", team)
+	}
+	if len(team.Conversation.Threads) != 1 || team.Conversation.Threads[0].ID != "p2p/builder__coordinator" {
+		t.Fatalf("connections without a lead = %+v", team.Conversation.Threads)
+	}
+	facts := teamSessionFacts(team)
+	if !strings.Contains(facts, "no team lead declared") || strings.Contains(facts, "general lead") {
+		t.Fatalf("header facts = %q", facts)
 	}
 }
 

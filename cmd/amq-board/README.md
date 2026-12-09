@@ -86,11 +86,10 @@ commands.
 
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
-and above, retaining the same navigation DOM and a browser-local choice. Every
-face keeps the Floor and Cost names. Team is under More. The live Team address
-`/<token>/team#team--<session>` selects one declared session; `/team` redirects
-without discarding that fragment. Print removes navigation and gives every
-view a full-width column.
+and above, retaining the same navigation DOM and a browser-local choice. Every face keeps the Floor and Cost names. Teams sits under More as a list of
+declared teams. `/<token>/#team--<session>` selects one team on the protected
+page. No tokenless path redirects to a token-bearing address. Print removes
+navigation and gives every view a full-width column.
 
 ## The card
 
@@ -273,27 +272,30 @@ model-error, and limit states retain their precedence.
 
 ## Team
 
-Team groups declared lead and coder members by session and reuses the same seat
-projection as Coders. The coordinator is routing evidence, not an extra member
-card. Each page reuses
-launch role, model and folder, Floor state, opt-in hook activity, and seven-day
+Team reuses the same seat projection as Coders. A session is a team only when
+it has at least one declared non-coordinator role. Other observed seats stay
+under `Not on a team`. Every non-human declared role except `lead` and
+`coordinator` is coder-class. A roleless member displays `Unknown`. The session
+need not have a lead. The coordinator is routing evidence, not a member card.
+Each page retains launch facts, Floor state, opt-in hook activity, and seven-day
 seat usage. Home prefixes are replaced with `~`; an absolute path outside the
 known home contributes only its folder name. Harness and handle never supply a
 missing model or role. Cost stays unpriced when the usage record cannot price
 it, and hook activity does not change the Floor state.
 
-The session's unique declared `lead` is its team lead. Exactly one declared
-`coordinator` across the published roster is its general lead. Missing roles
-say `not recorded`; more than one says `ambiguous`. Human mailboxes are not
-agent seats. These rules never infer identity from a handle or presence claim.
+The session's unique declared `lead` is its team lead. No declared lead displays
+`no team lead declared`; more than one displays `ambiguous team lead`. Exactly
+one declared `coordinator` across the published roster is the general lead.
+Human mailboxes are not agent seats. These rules never infer identity from a
+handle or presence claim.
 
 The optional owner record `<base-root>/extensions/teams/<session>.json` is
 read as an owned regular file of at most 16 KiB. It carries only
 `schema_version: 1`, the matching `session`, and optional RFC 3339 `created`.
-Unknown fields are invalid. That timestamp supplies `open since`. An absent
-timestamp says `not recorded`; an invalid or unreadable record says
-`unavailable`. The unnamed base roster has no team record. File timestamps
-do not replace the owner-recorded creation time.
+Unknown fields are invalid. That timestamp supplies `open since`. An absent,
+invalid or unreadable record omits that header fact. The unnamed base roster
+has no team record. File timestamps do not replace the owner-recorded creation
+time.
 
 Repo is the declared `.amqrc` project name, or the pinned base-root folder
 name when no project name is declared. It does not expose the project path.
@@ -315,15 +317,18 @@ current session. Seat facts and usage match both session and handle.
 Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
 At most six connections and the newest 50 messages per connection are read.
 Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
-text is masked and full hexadecimal commit hashes keep nine characters. Native
-`Show all` / `Show less` expands the bounded text, not another source read.
+text is masked and full hexadecimal commit hashes keep nine characters. A
+closed long message keeps a visible eight-line preview outside its disclosure.
+Native `Show all` / `Show less` expands the bounded text without another read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
 Existing owner-question asks also join the timeline by time. Their sender's
 session and handle must match a declared team lead or coder. They show the
 question id, subject (bounded to 200 characters), state, and creation time,
 without another history read. `owner_replied` displays Answered, a ruling
-without a reply displays Accepted by default, and the remaining questions
-wait for the owner. At most 50 questions per member are retained. A waiting
+without a reply displays Accepted by default. A latest direct owner reply
+labelled `discuss` displays Marked to discuss and still waits. Other open
+questions wait for the owner. At most 50 questions per member are retained; a
+cut window says older questions are omitted. A waiting
 row links to Inbox only when that view is rendered. These rows do not change
 the direct-message or thread counts.
 `teams[]` in Team JSON carries these records and raw facts without display
@@ -332,7 +337,13 @@ labels or record paths.
 The view orders header facts, Mission, latest direct team-lead report to the
 general lead, Agents, and conversation like the reference Team page. It has no
 forms or write handlers. The Inbox link is ordinary navigation. Its own
-script only retains chat reading positions.
+script only retains chat reading positions. One selected team is visible.
+
+Read failures use their own sources: `Questions: <detail>.` for owner asks,
+`Some messages were not read: <detail>.` for message failures, and `On and off
+are unknown: <detail>.` for presence failures. An unavailable tool raises no
+warning. Hook activity has no separate source status, so no fourth failure
+line is printed.
 
 ## Cost
 
