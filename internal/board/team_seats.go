@@ -67,9 +67,18 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 				continue
 			}
 			key := usagefacts.RosterKey{Session: agent.Session, Handle: agent.Handle}
-			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Role: agent.Role, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationUnknown, StateWhy: "not recorded"}
-			if station, ok := stationIndex[key]; ok {
+			station, measured := stationIndex[key]
+			if agent.Role == "" && !measured && len(perSeatUsage[key])+len(agent.Usage) == 0 {
+				continue
+			}
+			// No recent station is off, not an unmeasured state. An existing
+			// station with no reading is the distinct unknown case.
+			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Role: agent.Role, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
+			if measured {
 				seat.State, seat.StateWhy = station.State, station.StateWhy
+				if seat.State == "" {
+					seat.State = StationUnknown
+				}
 				if station.HookActivity != nil {
 					activity := *station.HookActivity
 					seat.Activity = &activity

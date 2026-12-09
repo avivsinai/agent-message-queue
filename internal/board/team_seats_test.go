@@ -34,7 +34,7 @@ func TestReadTeamPreservesExactSeatFactsAndSessionIsolation(t *testing.T) {
 		{Session: "beta", Handle: "shared", State: StationWorking, HookActivity: &presence.HookActivity{State: "running", ObservedAt: "2026-12-08T20:00:00Z", SessionID: "beta-hook"}},
 	}
 	view := readTeamWithHome(roster, stations, nil, home)
-	if len(view.Sessions) != 2 || len(view.Sessions[0].Agents) != 3 || len(view.Sessions[1].Agents) != 1 {
+	if len(view.Sessions) != 2 || len(view.Sessions[0].Agents) != 2 || len(view.Sessions[1].Agents) != 1 {
 		t.Fatalf("groups = %+v", view.Sessions)
 	}
 	alpha, beta := view.Sessions[0].Agents[1], view.Sessions[1].Agents[0]
@@ -53,14 +53,45 @@ func TestReadTeamPreservesExactSeatFactsAndSessionIsolation(t *testing.T) {
 	if beta.Activity == nil || beta.Activity.State != "running" || beta.Activity.SessionID != "beta-hook" {
 		t.Fatalf("beta activity = %+v", beta.Activity)
 	}
-	if view.Sessions[0].Agents[0].State != StationUnknown || view.Sessions[0].Agents[0].Activity != nil {
+	if view.Sessions[0].Agents[0].State != StationOff || view.Sessions[0].Agents[0].Activity != nil {
 		t.Fatalf("missing station produced activity: %+v", view.Sessions[0].Agents[0])
 	}
 	if encoded, err := json.Marshal(readTeam(nil, nil, nil)); err != nil || string(encoded) != `{"sessions":[]}` {
 		t.Fatalf("empty view = %s, err = %v", encoded, err)
 	}
-	if view.Sessions[0].Agents[2].State != StationUnknown {
-		t.Fatalf("quiet seat is missing its current Floor facts: %+v", view.Sessions[0].Agents[2])
+}
+
+func TestReadTeamDistinguishesAbsentStationsFromUnknownState(t *testing.T) {
+	roster := []RosterSession{
+		{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "bare"}}}},
+		{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead"}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder"}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "reading"}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "idle"}},
+		}},
+		{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "builder", Role: "builder"}}}},
+	}
+	view := readTeam(roster, []Station{{Session: "alpha", Handle: "reading"}}, nil)
+	if len(view.Sessions[0].Agents) != 0 || len(view.Sessions[1].Agents) != 3 || len(view.Sessions[2].Agents) != 1 {
+		t.Fatalf("station/role filtering = %+v", view.Sessions)
+	}
+	alpha := view.Sessions[1].Agents
+	byHandle := map[string]TeamSeat{}
+	for _, seat := range alpha {
+		byHandle[seat.Handle] = seat
+	}
+	if byHandle["lead"].State != StationOff || byHandle["builder"].State != StationOff {
+		t.Fatalf("declared seats without stations are not off: %+v", byHandle)
+	}
+	if byHandle["reading"].State != StationUnknown {
+		t.Fatalf("present station without a reading is not unknown: %+v", byHandle["reading"])
+	}
+	if _, found := byHandle["idle"]; found {
+		t.Fatalf("roleless idle mailbox is presented as a seat: %+v", alpha)
+	}
+	if view.Sessions[2].Agents[0].State != StationOff {
+		t.Fatalf("other-session absence = %+v", view.Sessions[2].Agents[0])
 	}
 }
 
