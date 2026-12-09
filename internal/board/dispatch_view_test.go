@@ -339,11 +339,20 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 	}
 
 	base := itemSlice("proj-base")
-	if !strings.Contains(base, `data-dispatch-form="dispatch.move" data-item="proj-base" data-session=""`) {
-		t.Errorf("proven base-root item missing base Move form: %s", base)
+	if strings.Contains(base, `data-dispatch-form="dispatch.move"`) {
+		t.Errorf("single-seat base-root item offered Move to current assignee: %s", base)
+	}
+	if !strings.Contains(base, "Move unavailable: no other seats in this assignment session.") {
+		t.Errorf("single-seat base-root item missing unavailable reason: %s", base)
+	}
+	if !strings.Contains(base, `data-dispatch-form="dispatch.finish" data-item="proj-base" data-session=""`) {
+		t.Errorf("proven base-root item missing base Finish form: %s", base)
 	}
 	if strings.Contains(base, `value="agy"`) || strings.Contains(base, `value="codex-lead"`) {
-		t.Errorf("base-root Move form offered named-session seats: %s", base)
+		t.Errorf("base-root controls leaked named-session seats: %s", base)
+	}
+	if strings.Contains(s1, `value="agy"`) {
+		t.Errorf("proj-s1 move form offered current assignee agy: %s", s1)
 	}
 }
 
@@ -421,10 +430,73 @@ func TestDispatchCrossSessionWorkThreadWithholdsControls(t *testing.T) {
 		},
 	}
 	for _, id := range []string{"proj-x1", "proj-x2"} {
-		if s, ok := resolveCardDispatchSession(m, id); ok {
-			t.Fatalf("cross-session request for %s offered local Move/Finish in %q", id, s)
+		if got := resolveCardDispatch(m, id); got.known {
+			t.Fatalf("cross-session request for %s offered local Move/Finish in %q", id, got.session)
 		}
 	}
+}
+
+// Regression test for PR #2089 review finding 2: during an incomplete move
+// (original and successor todos both open in one session), Finish is refused
+// and Move cannot target a third seat. Offer only a provable resume target
+// (or neither control when unprovable) and explain the incomplete move.
+func TestDispatchIncompleteMoveWithholdsFinishAndThirdSeat(t *testing.T) {
+	t.Run("unprovable order withholds both controls", func(t *testing.T) {
+		m := dispatchViewFixture()
+		m.Requests.Recent = []Request{
+			localAssignmentRequest("proj-a1", "", "lead", "agy"),
+			localAssignmentRequest("proj-a1", "", "user", "codex-lead"),
+		}
+		m.Roster[0].Agents = append(m.Roster[0].Agents, RosterAgent{RosterEntry: RosterEntry{Handle: "third"}})
+		var out strings.Builder
+		if err := writeLiveHTML(&out, m, "write-token", ""); err != nil {
+			t.Fatal(err)
+		}
+		_, card, ok := strings.Cut(out.String(), `data-dispatch-item="proj-a1"`)
+		if !ok {
+			t.Fatal("missing card")
+		}
+		card, _, _ = strings.Cut(card, "</li>")
+		if strings.Contains(card, `data-dispatch-form="dispatch.finish"`) || strings.Contains(card, `data-dispatch-form="dispatch.move"`) || strings.Contains(card, `value="third"`) {
+			t.Fatalf("unprovable incomplete move offered invalid controls: %s", card)
+		}
+		if !strings.Contains(card, "Incomplete move") {
+			t.Fatalf("incomplete move missing explanation: %s", card)
+		}
+	})
+
+	t.Run("provable successor offers only resume Move target", func(t *testing.T) {
+		m := dispatchViewFixture()
+		orig := localAssignmentRequest("proj-a1", "", "lead", "agy")
+		orig.Message.ID = "req-orig"
+		orig.Message.Created = "2026-12-09T19:00:00Z"
+		next := localAssignmentRequest("proj-a1", "", "user", "codex-lead")
+		next.Message.ID = "req-next"
+		next.Message.Created = "2026-12-09T19:05:00Z"
+		m.Requests.Recent = []Request{orig, next}
+		m.Roster[0].Agents = append(m.Roster[0].Agents, RosterAgent{RosterEntry: RosterEntry{Handle: "third"}})
+		var out strings.Builder
+		if err := writeLiveHTML(&out, m, "write-token", ""); err != nil {
+			t.Fatal(err)
+		}
+		_, card, ok := strings.Cut(out.String(), `data-dispatch-item="proj-a1"`)
+		if !ok {
+			t.Fatal("missing card")
+		}
+		card, _, _ = strings.Cut(card, "</li>")
+		if strings.Contains(card, `data-dispatch-form="dispatch.finish"`) {
+			t.Fatalf("incomplete move offered Finish: %s", card)
+		}
+		if !strings.Contains(card, `data-dispatch-form="dispatch.move"`) || !strings.Contains(card, `value="codex-lead"`) {
+			t.Fatalf("incomplete move missing resume Move to codex-lead: %s", card)
+		}
+		if strings.Contains(card, `value="third"`) || strings.Contains(card, `value="agy"`) {
+			t.Fatalf("incomplete move offered non-resume seat: %s", card)
+		}
+		if !strings.Contains(card, "Incomplete move") {
+			t.Fatalf("incomplete move missing explanation: %s", card)
+		}
+	})
 }
 
 func localAssignmentRequest(beadID, session, sender, assignee string) Request {

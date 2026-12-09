@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -52,17 +51,12 @@ func ownerSendSpec() ownerActionSpec {
 		replay:            ownerSendReplay,
 		indeterminateText: "delivery is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before a new send",
-		plan: func(store board.Store, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerActionPlan, string) {
-			delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
-			if err != nil || delivery.root != filepath.Join(store.BaseRoot, delivery.session) {
-				return ownerActionPlan{}, "owner mailbox route changed"
-			}
+		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
 			return ownerActionPlan{
-				session: delivery.session,
-				root:    delivery.root,
-				thread:  delivery.thread,
-				argv:    delivery.argv,
-				stdin:   delivery.body,
+				root:   store.BaseRoot,
+				thread: ownerSendRequestThread(q),
+				argv:   []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"},
+				stdin:  q.Text,
 			}, ""
 		},
 		preReserve: func(_ context.Context, store board.Store, _ board.Env, _ ownerActionPlan, q board.AnswerRequest) string {
@@ -110,7 +104,6 @@ func ownerSendSpec() ownerActionSpec {
 					Reason:        reason,
 					Indeterminate: true,
 				},
-				indeterminate: true,
 			}
 		},
 	}

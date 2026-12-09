@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type projectDispatchPage struct {
@@ -21,16 +22,19 @@ type dispatchSeatOption struct {
 }
 
 type dispatchItemView struct {
-	ID           string
-	Title        string
-	Summary      string
-	Stage        string
-	Assignee     string
-	Session      string
-	SessionKnown bool
-	MoveSeats    []dispatchSeatOption
-	PR           string
-	PRLabel      string
+	ID                string
+	Title             string
+	Summary           string
+	Stage             string
+	Assignee          string
+	Session           string
+	SessionKnown      bool
+	AllowFinish       bool
+	MoveNotice        string
+	UnavailableReason string
+	MoveSeats         []dispatchSeatOption
+	PR                string
+	PRLabel           string
 }
 
 type dispatchWorkCall struct {
@@ -86,22 +90,39 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 			if prNum != "" {
 				prLabel = "PR #" + prNum
 			}
-			sess, known := resolveCardDispatchSession(m, beadID)
+			state := resolveCardDispatch(m, beadID)
+			assignee := cardAgentOwner(c)
+			if state.assignee != "" {
+				assignee = state.assignee
+			}
 			var moveSeats []dispatchSeatOption
-			if known {
-				moveSeats = seatsInSession(page.Seats, sess)
+			if state.known {
+				if state.resumeTarget != "" {
+					moveSeats = seatOptionForHandle(page.Seats, state.session, state.resumeTarget)
+					if len(moveSeats) == 0 {
+						state.known = false
+						state.allowFinish = false
+						state.moveNotice = ""
+						state.reason = "Incomplete move: destination seat " + state.resumeTarget + " is not in this session's roster; complete amq dispatch move from the item's session."
+					}
+				} else {
+					moveSeats = moveSeatsForSession(page.Seats, state.session, assignee)
+				}
 			}
 			*dst = append(*dst, dispatchItemView{
-				ID:           beadID,
-				Title:        title,
-				Summary:      clean(c.Summary),
-				Stage:        c.Stage.Title(),
-				Assignee:     cardAgentOwner(c),
-				Session:      sess,
-				SessionKnown: known,
-				MoveSeats:    moveSeats,
-				PR:           prNum,
-				PRLabel:      prLabel,
+				ID:                beadID,
+				Title:             title,
+				Summary:           clean(c.Summary),
+				Stage:             c.Stage.Title(),
+				Assignee:          assignee,
+				Session:           state.session,
+				SessionKnown:      state.known,
+				AllowFinish:       state.allowFinish,
+				MoveNotice:        state.moveNotice,
+				UnavailableReason: state.reason,
+				MoveSeats:         moveSeats,
+				PR:                prNum,
+				PRLabel:           prLabel,
 			})
 		}
 	}
@@ -110,10 +131,10 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 	return page
 }
 
-func seatsInSession(seats []dispatchSeatOption, session string) []dispatchSeatOption {
+func moveSeatsForSession(seats []dispatchSeatOption, session, currentAssignee string) []dispatchSeatOption {
 	var out []dispatchSeatOption
 	for _, s := range seats {
-		if s.Session == session {
+		if s.Session == session && s.Handle != currentAssignee {
 			out = append(out, dispatchSeatOption{
 				Session: s.Session,
 				Handle:  s.Handle,
@@ -122,6 +143,15 @@ func seatsInSession(seats []dispatchSeatOption, session string) []dispatchSeatOp
 		}
 	}
 	return out
+}
+
+func seatOptionForHandle(seats []dispatchSeatOption, session, handle string) []dispatchSeatOption {
+	for _, s := range seats {
+		if s.Session == session && s.Handle == handle {
+			return []dispatchSeatOption{{Session: s.Session, Handle: s.Handle, Label: s.Handle}}
+		}
+	}
+	return nil
 }
 
 func collectDispatchSeats(m Model) []dispatchSeatOption {
@@ -203,64 +233,117 @@ func cardPRNumber(c Card) string {
 	return ""
 }
 
-// resolveCardDispatchSession proves which local AMQ queue ("" for base root or
-// a named session) holds the open deterministic work/<hash> assignment for
-// beadID. Matching internal/dispatch's authority rules, it requires an exact
-// context.task_ref match, a single scoped local recipient, and a local sender
-// in that same session with no cross-project or cross-session copies.
-func resolveCardDispatchSession(m Model, beadID string) (string, bool) {
+type cardDispatchState struct {
+	session      string
+	assignee     string
+	resumeTarget string
+	moveNotice   string
+	reason       string
+	allowFinish  bool
+	known        bool
+}
+
+type openDispatchAssignment struct {
+	req      Request
+	session  string
+	assignee string
+}
+
+// resolveCardDispatch proves which local AMQ queue ("" for base root or a
+// named session) holds the open deterministic work/<hash> assignment for
+// beadID, and which board actions that state actually permits. Matching
+// internal/dispatch's authority rules, it requires an exact context.task_ref
+// match, a single scoped local recipient, and a local sender in that same
+// session with no cross-project or cross-session copies. When two open
+// assignments exist in the same session (an incomplete move), Finish is
+// withheld and Move is offered only for a provable successor target.
+func resolveCardDispatch(m Model, beadID string) cardDispatchState {
 	workThread := DispatchThreadID(beadID)
+	var open []openDispatchAssignment
 	var reqSessions []string
 	for _, group := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, req := range group {
 			if !req.Open || req.Message.Kind != format.KindTodo || req.Message.Thread != workThread {
 				continue
 			}
-			session, ok := localDispatchAssignmentSession(req, beadID)
-			if !ok {
-				return "", false
+			sess, to, valid := localDispatchAssignment(req, beadID)
+			if !valid {
+				return cardDispatchState{reason: "Assignment is not a single-session local dispatch; run amq dispatch from the item's session."}
 			}
-			if !slices.Contains(reqSessions, session) {
-				reqSessions = append(reqSessions, session)
+			open = append(open, openDispatchAssignment{req: req, session: sess, assignee: to})
+			if !slices.Contains(reqSessions, sess) {
+				reqSessions = append(reqSessions, sess)
 			}
 		}
 	}
-	if len(reqSessions) == 1 {
-		return reqSessions[0], true
+	if len(open) == 0 {
+		return cardDispatchState{reason: "No open local dispatch assignment in the snapshot; run amq dispatch from the item's session."}
 	}
-	return "", false
+	if len(reqSessions) > 1 {
+		return cardDispatchState{reason: "Assignment spans multiple sessions; run amq dispatch from the item's session."}
+	}
+	sess := reqSessions[0]
+	if len(open) == 1 {
+		return cardDispatchState{session: sess, assignee: open[0].assignee, allowFinish: true, known: true}
+	}
+	if len(open) == 2 && open[0].assignee != open[1].assignee {
+		if target := provableIncompleteMoveTarget(open[0], open[1]); target != "" {
+			return cardDispatchState{
+				session:      sess,
+				resumeTarget: target,
+				moveNotice:   "Incomplete move: complete the move to " + target + " before finishing or moving elsewhere.",
+				known:        true,
+			}
+		}
+	}
+	return cardDispatchState{reason: "Incomplete move: multiple open assignments exist in this session; complete amq dispatch move from the item's session."}
 }
 
-func localDispatchAssignmentSession(req Request, beadID string) (string, bool) {
+func provableIncompleteMoveTarget(a, b openDispatchAssignment) string {
+	ea := obligationEntry(a.req.Message, "")
+	eb := obligationEntry(b.req.Message, "")
+	aToB := thread.ValidSuccessor(&ea, &eb)
+	bToA := thread.ValidSuccessor(&eb, &ea)
+	switch {
+	case aToB && !bToA:
+		return b.assignee
+	case bToA && !aToB:
+		return a.assignee
+	default:
+		return ""
+	}
+}
+
+func localDispatchAssignment(req Request, beadID string) (string, string, bool) {
 	msg := req.Message
 	if msg.ContextError != "" || msg.FromProject != "" || msg.ReplyProject != "" || msg.ReplyTo != "" {
-		return "", false
+		return "", "", false
 	}
 	ref, ok, err := format.ParseTaskRef(msg.Context)
 	if err != nil || !ok || ref != beadID {
-		return "", false
+		return "", "", false
 	}
 	if len(msg.To) != 1 || len(req.Recipients) != 1 {
-		return "", false
+		return "", "", false
 	}
 	recipient := req.Recipients[0]
 	if !recipient.Scoped || recipient.Handle != msg.To[0] {
-		return "", false
+		return "", "", false
 	}
 	if req.Sender == nil || req.Sender.Project != "" {
-		return "", false
+		return "", "", false
 	}
 	session := req.Sender.Session
 	if session != "" && !validHandle(session) {
-		return "", false
+		return "", "", false
 	}
 	if recipient.Session != session || msg.Session != session {
-		return "", false
+		return "", "", false
 	}
 	for _, cp := range msg.Copies {
 		if cp.Session != session {
-			return "", false
+			return "", "", false
 		}
 	}
-	return session, true
+	return session, recipient.Handle, true
 }

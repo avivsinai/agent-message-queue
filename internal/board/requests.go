@@ -925,7 +925,12 @@ func (x requestIndex) replacement(r Request, rows []*thread.Obligation) *Request
 			continue
 		}
 		sender, known := x.senderOfKey(keys[0])
-		if !known || sender != *r.Sender {
+		if !known {
+			continue
+		}
+		sameSender := sender == *r.Sender
+		ownerSuccessor := sender.Project == "" && r.Sender.Project == "" && sender.Session == r.Sender.Session && sender.Handle == thread.HumanHandle
+		if !sameSender && !ownerSuccessor {
 			continue
 		}
 		next := x.s.messageEnvelope(keys[0])

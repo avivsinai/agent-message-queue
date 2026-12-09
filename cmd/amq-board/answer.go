@@ -152,11 +152,6 @@ type ownerMessage struct {
 }
 
 func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
-	if q.Action == board.ActionSendHandle {
-		threadID := ownerSendRequestThread(q)
-		return ownerMessage{root: base, thread: threadID, recipient: q.Handle, body: q.Text,
-			argv: []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"}}, nil
-	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" {
 		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
 		label := board.StandingOrderLabel
