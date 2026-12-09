@@ -156,6 +156,22 @@ func Write(root *fsq.DeliveryRoot, me string, t Timer) error {
 	return err
 }
 
+// ReadCompletion reads the sender's completion timer for one request. A
+// missing timer yields a zero Timer, including after promotion.
+func ReadCompletion(root *fsq.DeliveryRoot, me, id string) (Timer, error) {
+	if err := fsq.ValidateHandle(me); err != nil {
+		return Timer{}, err
+	}
+	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
+		return Timer{}, err
+	}
+	t, err := readTimer(root, me, id+timerSuffix)
+	if os.IsNotExist(err) {
+		return Timer{}, nil
+	}
+	return t, err
+}
+
 // List returns me's armed timers, earliest due first. It never writes; a
 // file that does not parse is skipped here and quarantined by Promote.
 func List(root *fsq.DeliveryRoot, me string) ([]Timer, error) {

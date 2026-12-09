@@ -23,7 +23,7 @@ func runDrain(args []string) error {
 	common := addCommonFlags(fs)
 	limitFlag := fs.Int("limit", 20, "Max messages to drain (0 = no limit)")
 	includeBodyFlag := fs.Bool("include-body", false, "Include message body in output")
-	forTurnFlag := fs.Bool("for-turn", false, "Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, and the remaining counts")
+	forTurnFlag := fs.Bool("for-turn", false, "Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, and clocks for up to five requests owed")
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 
@@ -104,8 +104,10 @@ func runDrain(args []string) error {
 			route = append(route, "--ignore-session-pin")
 		}
 		items, rest, err := drainForTurnItems(deliveryRoot, root, common.Me, *limitFlag, validator)
-		return finishDrainBatch(deliveryRoot, root, common.Me, common.JSON, items, err, func(items []inboxItem) error {
-			return outputForTurn(common.JSON, common.Me, route, items, rest)
+		return finishDrainBatch(deliveryRoot, root, common.Me, true, items, err, func(items []inboxItem) error {
+			now := time.Now()
+			owed, clockErr := turnOwed(deliveryRoot, common.Me, threadOpenScanRoot(root).Session, now)
+			return errors.Join(outputForTurn(common.JSON, common.Me, route, items, rest, owed, now), clockErr)
 		})
 	}
 	items, err := drainInboxItems(deliveryRoot, root, common.Me, *includeBodyFlag, *limitFlag, validator)
@@ -116,7 +118,7 @@ func runDrain(args []string) error {
 
 // finishDrainBatch reports a drain batch through write, which also prints the
 // empty JSON result.
-func finishDrainBatch(deliveryRoot *fsq.DeliveryRoot, root, me string, jsonOutput bool, items []inboxItem, drainErr error, write func([]inboxItem) error) error {
+func finishDrainBatch(deliveryRoot *fsq.DeliveryRoot, root, me string, writeEmpty bool, items []inboxItem, drainErr error, write func([]inboxItem) error) error {
 	// Once a claim commits, its payload or failure record must be observable
 	// even if a later claim fails. Emit accumulated results before returning the
 	// batch error so callers can both consume the committed work and retry.
@@ -147,7 +149,7 @@ func finishDrainBatch(deliveryRoot *fsq.DeliveryRoot, root, me string, jsonOutpu
 
 	if len(items) == 0 {
 		emitSiblingBacklogHintsIfInboxEmpty(root, me)
-		if jsonOutput {
+		if writeEmpty {
 			return joinOutcomeErr(drainErr, write([]inboxItem{}))
 		}
 		// Silent for text mode when empty (hook-friendly)
