@@ -756,7 +756,7 @@ amq dispatch - Manage assignments in one local queue. The current project suppli
 Subcommands:
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
-  land    Squash-merge the reviewed head, sync the shared checkout, and finish
+  land    Squash-merge the reviewed head and finish even if checkout sync fails
   finish  Close a work item on verified merge or explicit disposition
 
 Use "amq dispatch <subcommand> --help" for details.
