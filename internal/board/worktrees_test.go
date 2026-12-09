@@ -1,0 +1,190 @@
+package board
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
+)
+
+func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
+	origin := filepath.Join(tmp, "origin.git")
+	repo := filepath.Join(tmp, "repo")
+	wtMergedClean := filepath.Join(tmp, "wt-merged-clean")
+	wtMergedDirty := filepath.Join(tmp, "wt-merged-dirty")
+	wtUnmerged := filepath.Join(tmp, "wt-unmerged")
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+		}
+	}
+
+	runGit(tmp, "init", "--bare", "-b", "main", origin)
+	runGit(tmp, "clone", origin, repo)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "add", "README.md")
+	runGit(repo, "commit", "-m", "initial")
+	runGit(repo, "push", "-u", "origin", "main")
+	runGit(repo, "remote", "set-head", "origin", "main")
+
+	runGit(repo, "worktree", "add", "--detach", wtMergedClean, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", wtMergedDirty, "origin/main")
+	if err := os.WriteFile(filepath.Join(wtMergedDirty, "untracked.txt"), []byte("wip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "worktree", "add", "-b", "feature/unmerged", wtUnmerged, "origin/main")
+	if err := os.WriteFile(filepath.Join(wtUnmerged, "change.txt"), []byte("ahead\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(wtUnmerged, "add", "change.txt")
+	runGit(wtUnmerged, "commit", "-m", "unmerged work")
+
+	audit, err := workspace.AuditWorktrees(ctx, repo)
+	if err != nil {
+		t.Fatalf("AuditWorktrees: %v", err)
+	}
+	byPath := map[string]workspace.WorktreeAuditEntry{}
+	for _, entry := range audit.Worktrees {
+		byPath[entry.Path] = entry
+	}
+	if got := byPath[wtMergedClean]; !got.Merged || got.Dirty || !got.Removable() {
+		t.Fatalf("merged clean worktree = %+v, want merged+clean+removable", got)
+	}
+	if got := byPath[wtMergedDirty]; !got.Merged || !got.Dirty || got.Removable() {
+		t.Fatalf("merged dirty worktree = %+v, want merged+dirty+not-removable", got)
+	}
+	if got := byPath[wtUnmerged]; got.Merged || got.Dirty || got.Removable() {
+		t.Fatalf("unmerged worktree = %+v, want unmerged+clean+not-removable", got)
+	}
+	if got := byPath[repo]; !got.Primary || got.Removable() {
+		t.Fatalf("primary repo = %+v, want primary+not-removable", got)
+	}
+
+	baseRoot := filepath.Join(tmp, "amq-root")
+	journalDir := filepath.Join(baseRoot, "meta", "launch")
+	if err := os.MkdirAll(journalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journalData, err := json.Marshal(map[string]any{
+		"plan": map[string]any{
+			"agents": []map[string]any{
+				{"handle": "agy", "cwd": wtMergedClean, "worktree": map[string]any{"path": wtMergedClean}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(journalDir, "journal.json")
+	if err := os.WriteFile(journalPath, journalData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
+	state := Snapshot{BaseRoot: baseRoot}
+	model := Model{
+		Dir:         repo,
+		GeneratedAt: now,
+		Stations:    []Station{},
+		Dormant:     []DormantMailboxes{},
+	}
+	spec, err := SelectView(ctx, "floor", state, &model, false)
+	if err != nil {
+		t.Fatalf("SelectView(floor): %v", err)
+	}
+	wantCmd := Quote(workspace.RemoveCommandArgv(repo, wtMergedClean))
+	if len(model.RemovableWorktrees) != 1 {
+		t.Fatalf("RemovableWorktrees = %+v, want 1 entry", model.RemovableWorktrees)
+	}
+	got := model.RemovableWorktrees[0]
+	if got.Path != wtMergedClean || got.Seat != "agy" || got.SeatSource != "launch_journal" || got.RemoveCommand != wantCmd {
+		t.Fatalf("removable worktree = %+v, want path=%s seat=agy cmd=%s", got, wtMergedClean, wantCmd)
+	}
+
+	var textBuf bytes.Buffer
+	if err := spec.WriteText(&textBuf, model); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	text := textBuf.String()
+	wantLine := "    " + wtMergedClean + " · added by agy · " + wantCmd
+	if !strings.Contains(text, wantLine) {
+		t.Fatalf("floor text missing expected line %q:\n%s", wantLine, text)
+	}
+	if strings.Contains(text, wtMergedDirty) || strings.Contains(text, wtUnmerged) {
+		t.Fatalf("floor text listed non-removable worktree:\n%s", text)
+	}
+
+	fields := spec.JSONFields(model)
+	listed, ok := fields["removable_worktrees"].([]RemovableWorktree)
+	if !ok || len(listed) != 1 || listed[0].Path != wtMergedClean {
+		t.Fatalf("floor JSON removable_worktrees = %#v", fields["removable_worktrees"])
+	}
+
+	var htmlBuf bytes.Buffer
+	if err := WriteHTML(&htmlBuf, model, ""); err != nil {
+		t.Fatalf("WriteHTML: %v", err)
+	}
+	html := htmlBuf.String()
+	if !strings.Contains(html, wtMergedClean) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
+		t.Fatalf("floor HTML missing removable worktree details")
+	}
+	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {
+		t.Fatalf("floor HTML listed non-removable worktree")
+	}
+
+	// Without a launch journal, seat attribution falls back to a matching dispatch thread.
+	if err := os.Remove(journalPath); err != nil {
+		t.Fatal(err)
+	}
+	dispatchState := Snapshot{
+		BaseRoot: baseRoot,
+		Messages: map[string]Message{
+			"open": {
+				Key:     "open",
+				Thread:  "work/dmay",
+				Kind:    "todo",
+				From:    "claude",
+				To:      []string{"codex"},
+				Body:    "Build in " + wtMergedClean,
+				Created: "2026-12-09T17:50:00Z",
+			},
+		},
+	}
+	dispatchModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}, Dormant: []DormantMailboxes{}}
+	if _, err := SelectView(ctx, "floor", dispatchState, &dispatchModel, false); err != nil {
+		t.Fatalf("SelectView(floor, dispatch): %v", err)
+	}
+	if len(dispatchModel.RemovableWorktrees) != 1 || dispatchModel.RemovableWorktrees[0].Seat != "codex" || dispatchModel.RemovableWorktrees[0].SeatSource != "dispatch_thread" {
+		t.Fatalf("dispatch attribution = %+v, want seat=codex from dispatch_thread", dispatchModel.RemovableWorktrees)
+	}
+
+	// Read-only guarantee: every worktree remains untouched on disk.
+	for _, dir := range []string{wtMergedClean, wtMergedDirty, wtUnmerged} {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("audit removed or damaged worktree %s: %v", dir, err)
+		}
+	}
+}
