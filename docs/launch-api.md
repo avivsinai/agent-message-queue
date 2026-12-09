@@ -737,7 +737,9 @@ the plan, including each seat's argv and conversation identity. Add `--json`
 for a single machine-readable result that includes the same plan. A valid
 preview reports `would_create`, `would_attach`, or `would_recover`, according
 to the selected backend, existing binding and launch journal. Preview never
-focuses a terminal or applies recovery.
+focuses a terminal or applies recovery. It also skips seat recovery,
+launcher-restart adoption and foreign `--rebind`, so it can refuse or report
+`would_attach` where an apply would recover or rebind.
 
 Dry-run exits before acquiring the session lease or writing trust,
 journals, tickets, conversation records or backend state. It creates no

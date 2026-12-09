@@ -9,13 +9,18 @@ import (
 // reconcileDryRunAdmission performs only the admission reads before an apply
 // obtains its write lease. Recovery, focus, rebind and create stay out of this
 // path: their outcomes are previews, not partially applied launch operations.
-func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, hasJournal bool, nonce string, planned []plannedAgent, result *ReconcileResult) {
+func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, hasJournal bool, nonce string, planned []plannedAgent, result *ReconcileResult) (returnErr error) {
 	refuse := func(reason string) {
 		markPlannedAgents(result, planned, 6, reason)
 		result.AggregateCode, result.Outcome = 6, OutcomeActionRequired
 		if reason != "" {
 			result.Reason = reason
 		}
+	}
+	backendFailure := func(err error) {
+		code := reconcileErrorCode(err)
+		markPlannedAgents(result, planned, code, "backend_reconciliation_failed")
+		result.AggregateCode, result.Outcome, result.Reason = code, OutcomeActionRequired, err.Error()
 	}
 	if result.AggregateCode != 0 {
 		result.Outcome = OutcomeActionRequired
@@ -74,22 +79,37 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		refuse("binding_changed")
 		return
 	}
+	if hasJournal {
+		var classification ReconcileResult
+		backendName, _, _, _, _, classifyErr := classifyJournalRecovery(request, journal, binding, hasBinding, &classification)
+		if classifyErr != nil {
+			return classifyErr
+		}
+		if classification.Outcome == OutcomeActionRequired {
+			result.Outcome, result.Reason = classification.Outcome, classification.Reason
+			result.Recovery = classification.Recovery
+			markPlannedAgents(result, planned, 6, classification.Reason)
+			result.AggregateCode = 6
+			return nil
+		}
+		result.Backend = backendName
+		result.Outcome = OutcomeWouldRecover
+		result.Recovery = classification.Recovery
+		return nil
+	}
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
 	}
 	selected := requested
-	if hasJournal {
-		selected = journal.Backend
-	} else if requested == LauncherAuto && hasBinding {
+	if requested == LauncherAuto && hasBinding {
 		selected = binding.Backend
 	}
 	if selected == LauncherAuto {
 		var ok bool
 		selected, _, _, ok, err = selectPreferredBackend(request)
 		if err != nil {
-			refuse(fmt.Sprintf("%d", reconcileErrorCode(err)))
-			result.Reason = err.Error()
+			backendFailure(err)
 			return
 		}
 		if !ok {
@@ -99,18 +119,13 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	backend := request.Backends[selected]
 	if backend == nil {
-		if hasJournal {
-			refuse("journaled_launcher_not_available")
-		} else {
-			refuse("launcher_not_available")
-		}
+		refuse("launcher_not_available")
 		result.Backend = selected
 		return
 	}
 	detect := backend.Detect()
 	if err := detect.Validate(); err != nil {
-		refuse("backend_reconciliation_failed")
-		result.Reason = err.Error()
+		backendFailure(err)
 		return
 	}
 	if !detect.Available {
@@ -122,16 +137,9 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		return
 	}
 	result.Backend = selected
-	if hasJournal && (detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity) {
-		refuse("launch_journal_context_mismatch")
-		return
-	}
 	if !hasBinding {
 		result.Outcome = OutcomeWouldCreate
-		if hasJournal {
-			result.Outcome = OutcomeWouldRecover
-		}
-		return
+		return nil
 	}
 	boundBackend := request.Backends[binding.Backend]
 	if boundBackend == nil {
@@ -140,8 +148,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	boundDetect := boundBackend.Detect()
 	if err := boundDetect.Validate(); err != nil {
-		refuse("backend_reconciliation_failed")
-		result.Reason = err.Error()
+		backendFailure(err)
 		return
 	}
 	currentHost := request.HostIdentity
@@ -162,25 +169,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	layout, err := boundBackend.Inspect(InspectRequest{Binding: binding, Root: request.Root})
 	if err != nil {
-		refuse("backend_reconciliation_failed")
-		result.Reason = err.Error()
-		return
-	}
-	if hasJournal {
-		if layout.ActionRequired || layout.Status == InspectUnknown {
-			refuse("inspect_unknown")
-			result.Evidence = layout.Evidence
-			return
-		}
-		if journal.JoinBinding != nil && !reflect.DeepEqual(*journal.JoinBinding, binding) {
-			refuse("launch_journal_binding_conflict")
-			return
-		}
-		if journalMatchesBinding(journal, binding) && journal.Phase != JournalCreated && journal.JoinBinding == nil {
-			refuse("launch_journal_incomplete")
-			return
-		}
-		result.Outcome = OutcomeWouldRecover
+		backendFailure(err)
 		return
 	}
 	if request.RebootGeneration != "" && (layout.ActionRequired || layout.Status != InspectAbsent) {
@@ -210,21 +199,9 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			result.Evidence = layout.Evidence
 			return
 		}
-		if !request.Rebind || request.ConfirmRebind == nil {
-			refuse("present_binding_incompatible")
-			return
-		}
-		disposition, confirmed, confirmErr := request.ConfirmRebind(binding, false)
-		if confirmErr != nil {
-			refuse("backend_reconciliation_failed")
-			result.Reason = confirmErr.Error()
-			return
-		}
-		if !confirmed || (disposition != RebindClose && disposition != RebindLeave) {
-			refuse("rebind_not_confirmed")
-			return
-		}
-		result.Outcome = OutcomeWouldCreate
+		// A preview does not confirm or carry out a launcher rebind.
+		refuse("present_binding_incompatible")
+		return
 	case InspectAbsent:
 		if binding.Backend != selected && !request.Rebind {
 			if requested == LauncherAuto {
@@ -235,24 +212,12 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			return
 		}
 		if binding.Backend != selected && request.Rebind {
-			if request.ConfirmRebind == nil {
-				refuse("rebind_confirmation_required")
-				return
-			}
-			disposition, confirmed, confirmErr := request.ConfirmRebind(binding, false)
-			if confirmErr != nil {
-				refuse("backend_reconciliation_failed")
-				result.Reason = confirmErr.Error()
-				return
-			}
-			if !confirmed || (disposition != RebindClose && disposition != RebindLeave) {
-				refuse("rebind_not_confirmed")
-				return
-			}
+			refuse("rebind_confirmation_required")
+			return
 		}
 		result.Outcome = OutcomeWouldCreate
 	default:
-		refuse("backend_reconciliation_failed")
-		result.Reason = fmt.Sprintf("backend returned invalid Inspect status %q", layout.Status)
+		backendFailure(fmt.Errorf("backend returned invalid Inspect status %q", layout.Status))
 	}
+	return nil
 }

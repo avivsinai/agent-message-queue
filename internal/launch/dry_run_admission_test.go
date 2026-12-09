@@ -143,6 +143,114 @@ func TestReconcileDryRunInspectsExistingBinding(t *testing.T) {
 func TestReconcileDryRunClassifiesWholeLayoutJournal(t *testing.T) {
 	backend := &reconcileBackend{name: "dry-run-test"}
 	req := reconcileFixture(t, backend)
+	writeDryRunWholeLayoutJournal(t, req, backend)
+	req.Backends = nil
+	trustDryRunPlan(t, &req)
+	before := snapshotDryRunTree(t, req.Root.Base())
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != "journaled_launcher_not_available" || backend.creates != 0 {
+		t.Fatalf("journal preview = %#v, err = %v", result, err)
+	}
+	if after := snapshotDryRunTree(t, req.Root.Base()); !reflect.DeepEqual(after, before) {
+		t.Fatalf("journal preview changed session state: before=%v after=%v", before, after)
+	}
+}
+
+// Review of PR #2018: a journal preview and a real launch must use the same
+// classification, including launcher mismatch, binding drift and reclaim state.
+func TestReconcileDryRunAndRealJournalRefusalsMatch(t *testing.T) {
+	for _, test := range []struct {
+		name, reason string
+		prepare      func(*testing.T, *ReconcileRequest, *reconcileBackend)
+		reclaims     int
+	}{
+		{
+			name: "launcher_conflict", reason: "launch_journal_backend_conflict",
+			prepare: func(_ *testing.T, req *ReconcileRequest, _ *reconcileBackend) { req.Launcher = "other" },
+		},
+		{
+			name: "binding_changed", reason: "launch_journal_binding_conflict",
+			prepare: func(t *testing.T, req *ReconcileRequest, backend *reconcileBackend) {
+				writeReconcileBinding(t, *req, backend, backend.Detect().Profile.Identity())
+				binding, present, err := loadOptionalBinding(req.Root)
+				if err != nil || !present {
+					t.Fatalf("seed binding: %t, %v", present, err)
+				}
+				binding.LaunchNonce = "33333333-3333-4333-8333-333333333333"
+				lease, err := AcquireLease(req.Root, testLaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := WriteBinding(req.Root, lease, binding); err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "reclaim_incomplete", reason: "launch_recovery_incomplete", reclaims: 1,
+			prepare: func(_ *testing.T, _ *ReconcileRequest, backend *reconcileBackend) {
+				backend.reclaimAs = ReclaimIncomplete
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "journal-preview"}
+			req := reconcileFixture(t, backend)
+			writeDryRunWholeLayoutJournal(t, req, backend)
+			test.prepare(t, &req, backend)
+			trustDryRunPlan(t, &req)
+			before := snapshotDryRunTree(t, req.Root.Base())
+			dry, dryErr := Reconcile(req)
+			if dryErr != nil || dry.AggregateCode != 6 || dry.Outcome != OutcomeActionRequired || dry.Reason != test.reason ||
+				backend.reclaims != test.reclaims || backend.creates != 0 {
+				t.Fatalf("dry-run classification = %#v, reclaims = %d, creates = %d, err = %v", dry, backend.reclaims, backend.creates, dryErr)
+			}
+			if after := snapshotDryRunTree(t, req.Root.Base()); !reflect.DeepEqual(after, before) {
+				t.Fatalf("journal preview changed session state: before=%v after=%v", before, after)
+			}
+			realRequest := req
+			realRequest.DryRun = false
+			real, realErr := Reconcile(realRequest)
+			if realErr != nil || real.AggregateCode != 6 || real.Outcome != OutcomeActionRequired || real.Reason != test.reason {
+				t.Fatalf("real classification = %#v, err = %v", real, realErr)
+			}
+			if real.Reason != dry.Reason || real.AggregateCode != dry.AggregateCode || backend.reclaims != 2*test.reclaims || backend.creates != 0 {
+				t.Fatalf("dry-run and real differ: dry=%#v real=%#v reclaims=%d creates=%d", dry, real, backend.reclaims, backend.creates)
+			}
+		})
+	}
+}
+
+// Review of PR #2018: a read-only rebind check must not ask the operator to
+// approve an operation that preview will never apply.
+func TestReconcileDryRunDoesNotRequestRebindConfirmation(t *testing.T) {
+	first := &reconcileBackend{name: "first", inspect: InspectPresent}
+	second := &reconcileBackend{name: "second", inspect: InspectPresent}
+	req := reconcileFixture(t, first)
+	req.Backends[second.name] = second
+	writeReconcileBinding(t, req, second, second.Detect().Profile.Identity())
+	requested := false
+	req.Rebind = true
+	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) {
+		requested = true
+		return RebindLeave, true, nil
+	}
+	trustDryRunPlan(t, &req)
+	before := snapshotDryRunTree(t, req.Root.Base())
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || requested || first.creates != 0 || second.creates != 0 {
+		t.Fatalf("rebind preview = %#v, requested = %t, err = %v", result, requested, err)
+	}
+	if after := snapshotDryRunTree(t, req.Root.Base()); !reflect.DeepEqual(after, before) {
+		t.Fatalf("rebind preview changed session state: before=%v after=%v", before, after)
+	}
+}
+
+func writeDryRunWholeLayoutJournal(t *testing.T, req ReconcileRequest, backend *reconcileBackend) {
+	t.Helper()
 	plan, agents, conversations := journalFixturePlan(testLaunchNonce)
 	digest, err := plan.SemanticDigest()
 	if err != nil {
@@ -162,21 +270,91 @@ func TestReconcileDryRunClassifiesWholeLayoutJournal(t *testing.T) {
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	req.Backends = nil
+}
+
+// Review of PR #2018: a matching completed journal is recoverable in preview
+// and is accepted by the real commit path.
+func TestReconcileDryRunMatchingJournalIsRecoverable(t *testing.T) {
+	backend := &reconcileBackend{name: "journal-match"}
+	req := reconcileFixture(t, backend)
+	writeDryRunWholeLayoutJournal(t, req, backend)
+	writeReconcileBinding(t, req, backend, backend.Detect().Profile.Identity())
+	binding, present, err := loadOptionalBinding(req.Root)
+	if err != nil || !present {
+		t.Fatalf("seed binding: %t, %v", present, err)
+	}
+	journal, err := LoadJournal(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.Phase, journal.Binding = JournalCreated, &binding
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteJournal(req.Root, lease, journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
 	trustDryRunPlan(t, &req)
 	before := snapshotDryRunTree(t, req.Root.Base())
-	result, err := Reconcile(req)
-	if err != nil || result.AggregateCode != 6 || result.Reason != "journaled_launcher_not_available" || backend.creates != 0 {
-		t.Fatalf("journal preview = %#v, err = %v", result, err)
+	dry, err := Reconcile(req)
+	if err != nil || dry.AggregateCode != 0 || dry.Outcome != OutcomeWouldRecover || backend.creates != 0 {
+		t.Fatalf("matching journal preview = %#v, err = %v", dry, err)
 	}
 	if after := snapshotDryRunTree(t, req.Root.Base()); !reflect.DeepEqual(after, before) {
-		t.Fatalf("journal preview changed session state: before=%v after=%v", before, after)
+		t.Fatalf("matching journal preview changed session state: before=%v after=%v", before, after)
+	}
+	realRequest := req
+	realRequest.DryRun = false
+	real, err := Reconcile(realRequest)
+	if err != nil || real.AggregateCode != 0 || real.Outcome != OutcomeCreated {
+		t.Fatalf("real matching journal = %#v, err = %v", real, err)
+	}
+	if _, present, err := loadOptionalJournal(req.Root); err != nil || present {
+		t.Fatalf("matching journal was not retired: present = %t, err = %v", present, err)
+	}
+}
+
+// Review of PR #2018: backend errors use their actual code and reason, not a
+// numeric string as every seat's reason.
+func TestReconcileDryRunMatchesBackendFailureCodeAndReason(t *testing.T) {
+	backend := &dryRunCountingBackend{reconcileBackend: &reconcileBackend{name: "backend-error"}}
+	req := reconcileFixture(t, backend)
+	backend.invalidProfile = true
+	req.Launcher = LauncherAuto
+	req.Preferences = []string{backend.name}
+	trustDryRunPlan(t, &req)
+	before := snapshotDryRunTree(t, req.Root.Base())
+	dry, err := Reconcile(req)
+	if err != nil || dry.AggregateCode != 1 || dry.Agents[0].Reason != "backend_reconciliation_failed" {
+		t.Fatalf("backend failure preview = %#v, err = %v", dry, err)
+	}
+	if after := snapshotDryRunTree(t, req.Root.Base()); !reflect.DeepEqual(after, before) {
+		t.Fatalf("backend failure preview changed session state: before=%v after=%v", before, after)
+	}
+	realRequest := req
+	realRequest.DryRun = false
+	real, err := Reconcile(realRequest)
+	if err != nil || real.AggregateCode != dry.AggregateCode || real.Reason != dry.Reason || real.Agents[0].Reason != dry.Agents[0].Reason {
+		t.Fatalf("backend failure differs: dry=%#v real=%#v err=%v", dry, real, err)
 	}
 }
 
 type dryRunCountingBackend struct {
 	*reconcileBackend
-	inspectCalls int
+	inspectCalls   int
+	invalidProfile bool
+}
+
+func (b *dryRunCountingBackend) Detect() DetectResult {
+	detect := b.reconcileBackend.Detect()
+	if b.invalidProfile {
+		detect.Profile.Platform = ""
+	}
+	return detect
 }
 
 func (b *dryRunCountingBackend) Inspect(req InspectRequest) (InspectResult, error) {
