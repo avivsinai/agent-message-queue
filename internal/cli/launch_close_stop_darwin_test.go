@@ -72,10 +72,7 @@ func TestLaunchCloseStopEnforcesWaitDeadlineInDarwinCooperativeStop(t *testing.T
 		t.Fatal(err)
 	}
 	releaseListener := make(chan struct{})
-	t.Cleanup(func() {
-		close(releaseListener)
-		cleanup()
-	})
+	t.Cleanup(cleanup)
 	go func() {
 		select {
 		case <-stopRequested:
@@ -106,6 +103,14 @@ func TestLaunchCloseStopEnforcesWaitDeadlineInDarwinCooperativeStop(t *testing.T
 	if _, statErr := os.Stat(lockPath); statErr != nil {
 		t.Fatalf("timed-out stop unexpectedly removed wake lock: %v", statErr)
 	}
+
+	// The cooperative stop queued a request but its handler stays active
+	// until loopStopped, so this test now releases the fixture and cleanup()
+	// waits for accepted handlers. Without this boundary the next subtest
+	// replaces the process inspector while the connection still reads it
+	// (observed full-package -count=50 race, d3g4).
+	close(releaseListener)
+	cleanup()
 
 	// Regression: EOF on the control socket after the stop request was written
 	// (before the deadline expires) is also indeterminate, never a definite refusal.
