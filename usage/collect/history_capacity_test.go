@@ -172,6 +172,112 @@ func TestHistoryCapacityStopsNewPathsAndDoesNotReread(t *testing.T) {
 	}
 }
 
+func TestHistoryCapacityUsesMetadataAndKeepsKnownPaths(t *testing.T) {
+	dir, base := historyReviewFixture(t)
+	record := historyReviewRecord("/work/retained.jsonl")
+	record.File.RecordSize, record.File.RecordMtimeNS = 1<<27, 1_000_000_000_000_000_000
+	file := record.File
+	file.Cwd = "x"
+	indexPath := filepath.Join(dir, "usage", "history-v1", "index.json")
+	if err := base.SaveIndex(edge.HistoryIndex{Revision: 1, Pending: true, Recovery: &edge.HistoryRecovery{}, Files: map[string]edge.HistoryFile{record.Path: file}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := 32<<20 - (1 << 10) - int(info.Size()) - 1
+	if padding <= 0 || padding >= 32<<20 {
+		t.Fatalf("cannot place the index near its capacity: %d", padding)
+	}
+	record.File.Cwd = strings.Repeat("x", padding)
+	if err := base.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	size, mtime, err := base.StatRecord(record.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.File.RecordSize, record.File.RecordMtimeNS = size, mtime
+	if err := base.SaveIndex(edge.HistoryIndex{Revision: 1, Pending: true, Recovery: &edge.HistoryRecovery{}, Files: map[string]edge.HistoryFile{record.Path: record.File}}); err != nil {
+		t.Fatal(err)
+	}
+	store := &historyReviewStore{HistoryPersistence: base}
+	home := filepath.Join(dir, "claude")
+	knownPath := filepath.Join(home, "projects", "demo", "known.jsonl")
+	if err := os.MkdirAll(filepath.Dir(knownPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	header := `{"sessionId":"session","cwd":"/work/` + strings.Repeat("c", 4096) + `","type":"progress","timestamp":"2026-12-08T10:00:00Z"}` + "\n"
+	if err := os.WriteFile(knownPath, []byte(header+historyCursorFixture("known")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	config := History{Homes: map[string][]string{"claude": {home}}, Bytes: 64 << 20}
+	first, err := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := store.LoadIndex()
+	if err != nil || !index.Full || index.Pending || len(index.Files) != 1 || index.UnindexedFiles != 1 {
+		t.Fatalf("full checkpoint: full=%t pending=%t unindexed=%d files=%d err=%v", index.Full, index.Pending, index.UnindexedFiles, len(index.Files), err)
+	}
+	if _, ok := index.Files[knownPath]; !ok {
+		t.Fatal("capacity handling lost the current indexed path")
+	}
+	newPath := filepath.Join(home, "projects", "demo", "later.jsonl")
+	if err := os.WriteFile(newPath, []byte("not read at capacity"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		beforeRevision := index.Revision
+		stats, passErr := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
+		index, err = store.LoadIndex()
+		if passErr != nil || err != nil || stats.bytesRead != 0 || store.recoverNs != 1 || index.UnindexedFiles != 2 {
+			t.Fatalf("idle capacity pass %d: stats=%+v unindexed=%d err=%v/%v", pass+1, stats, index.UnindexedFiles, passErr, err)
+		}
+		if pass == 0 && index.Revision == beforeRevision {
+			t.Fatal("a new unindexed-file count did not update the revision")
+		}
+		if pass == 1 && index.Revision != beforeRevision {
+			t.Fatalf("unchanged capacity state changed revision: %d -> %d", beforeRevision, index.Revision)
+		}
+	}
+	raw, err := os.OpenFile(knownPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.WriteString(historyCursorFixture("known-append"))
+	if closeErr := raw.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
+	if err != nil || stats.bytesRead == 0 {
+		t.Fatalf("known-path append did not run: stats=%+v err=%v", stats, err)
+	}
+	updated, found, err := store.LoadRecord(knownPath)
+	if err != nil || !found || len(updated.Rows) != 2 {
+		t.Fatalf("known-path append was not retained: found=%t rows=%d err=%v", found, len(updated.Rows), err)
+	}
+	index, err = store.LoadIndex()
+	if err != nil || !index.Full || index.Pending || index.UnindexedFiles != 2 {
+		t.Fatalf("append checkpoint: full=%t pending=%t unindexed=%d err=%v", index.Full, index.Pending, index.UnindexedFiles, err)
+	}
+	if _, found, err := store.LoadRecord(newPath); err != nil || found {
+		t.Fatalf("new path was admitted at capacity: found=%t err=%v", found, err)
+	}
+	kept, found, err := store.LoadRecord(record.Path)
+	if err != nil || !found || len(kept.Rows) != 1 {
+		t.Fatalf("omitted path lost its retained record: found=%t rows=%d err=%v", found, len(kept.Rows), err)
+	}
+	if first.bytesRead == 0 {
+		t.Fatal("initial capacity fixture did not recover its real record")
+	}
+}
+
 func TestHistoryRecoveryAdvancesAndRetriesReadFailure(t *testing.T) {
 	dir, base := historyReviewFixture(t)
 	for _, name := range []string{"a", "b", "c"} {
