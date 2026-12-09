@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.240.0](https://github.com/avivsinai/agent-message-queue/compare/v0.239.0...v0.240.0) (2026-12-09)
+
+
+### Features
+
+* **board:** choose visible pages and landing view ([#2034](https://github.com/avivsinai/agent-message-queue/issues/2034)) ([7d58655](https://github.com/avivsinai/agent-message-queue/commit/7d5865541b6b8c7eca9afe4fe376af85b0a0b4c9))
+* **board:** show whether reviewer routes have a notifying service ([#2037](https://github.com/avivsinai/agent-message-queue/issues/2037)) ([ec923fe](https://github.com/avivsinai/agent-message-queue/commit/ec923fe6e2fffa4175d321bd30a69ec0ce71baa2))
+
+
+### Bug Fixes
+
+* **board:** let service install verify large publications ([#2038](https://github.com/avivsinai/agent-message-queue/issues/2038)) ([8f74aed](https://github.com/avivsinai/agent-message-queue/commit/8f74aed63afad36688101637fe5b6a2a5297f82c))
+
 ## [0.239.0](https://github.com/avivsinai/agent-message-queue/compare/v0.238.0...v0.239.0) (2026-12-09)
 
 
