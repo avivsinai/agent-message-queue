@@ -155,7 +155,7 @@ func TestLaunchResumeSessionRequiresExactGeneration(t *testing.T) {
 			if test.changedGeneration || test.sameBoot {
 				wantReason := "binding_changed"
 				if test.sameBoot {
-					// C26 builder R1: the exact generation does not hide a same-boot refusal.
+					// Review of this change: the exact generation does not hide a same-boot refusal.
 					wantReason = "layout_absent_same_boot"
 				}
 				if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != wantReason || backend.created != created {
@@ -173,7 +173,7 @@ func TestLaunchResumeSessionRequiresExactGeneration(t *testing.T) {
 	}
 }
 
-// C26 builder R2: an explicit session never expands to duplicate roots.
+// Review of this change: an explicit session never expands to duplicate roots.
 func TestSelectLaunchResumeRootRejectsDuplicates(t *testing.T) {
 	_, err := selectLaunchResumeRoot([]launch.LaunchRoot{{Session: "collab", Root: "/one"}, {Session: "collab", Root: "/two"}}, "collab")
 	if GetExitCode(err) != ExitUsage || err == nil || err.Error() != "session collab is declared by more than one root" {
