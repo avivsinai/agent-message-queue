@@ -1197,6 +1197,9 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		InitialInput: agent.plan.InitialInput, Execution: agent.plan.Execution,
 		CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper), Launch: agent.launch,
 	}
+	if declared, found := findDeclaredAgent(request.Config, agent.plan.Handle); found {
+		ticketRequest.DeclaredInputs = declaredConversationInputs(declared.InitialInput, declared.ResumeInput)
+	}
 	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
 		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
 		ticketRequest.Backend, ticketRequest.Profile = backend, profile

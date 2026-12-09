@@ -8,6 +8,23 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.242.0](https://github.com/avivsinai/agent-message-queue/compare/v0.241.0...v0.242.0) (2026-12-09)
+
+
+### Features
+
+* **board:** add source-shaped Projects view ([#2061](https://github.com/avivsinai/agent-message-queue/issues/2061)) ([04af899](https://github.com/avivsinai/agent-message-queue/commit/04af899221dc9bac46c0c861ab8e1465699cfbb1))
+* **dispatch:** assign, move, and finish local work items ([#2063](https://github.com/avivsinai/agent-message-queue/issues/2063)) ([d9b67f4](https://github.com/avivsinai/agent-message-queue/commit/d9b67f4e2cf8dc2fa54f3ec1416ad03c8f4ba9ff))
+* **launch:** give each seat its own worktree ([#2059](https://github.com/avivsinai/agent-message-queue/issues/2059)) ([88dd3dd](https://github.com/avivsinai/agent-message-queue/commit/88dd3dd4b4870ed0205c136e294dd0c9a786da27))
+* **requests:** show deviations and link replacement requests ([#2062](https://github.com/avivsinai/agent-message-queue/issues/2062)) ([fb93bc2](https://github.com/avivsinai/agent-message-queue/commit/fb93bc21486d9e85643e5c0839407d1f3cb2d22f))
+* **usage:** collect local transcript history ([#2007](https://github.com/avivsinai/agent-message-queue/issues/2007)) ([941913a](https://github.com/avivsinai/agent-message-queue/commit/941913aa2c615954f336ee95c53ff167a25ff78a))
+
+
+### Bug Fixes
+
+* **board:** defer idle notices after a service gap ([#2060](https://github.com/avivsinai/agent-message-queue/issues/2060)) ([00b1653](https://github.com/avivsinai/agent-message-queue/commit/00b1653712ca02efad787a4eb4617615507d26cb))
+* **board:** report the latest check on each PR head ([#2058](https://github.com/avivsinai/agent-message-queue/issues/2058)) ([398b922](https://github.com/avivsinai/agent-message-queue/commit/398b922af8c04d96aae7c53566d6e87a6c14c8ab))
+
 ## [0.241.0](https://github.com/avivsinai/agent-message-queue/compare/v0.240.0...v0.241.0) (2026-12-09)
 
 

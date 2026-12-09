@@ -110,7 +110,10 @@ type Problem struct {
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
-	summary          string
+	summary string
+	// noticeText overrides Text for floor mail notices when check --json
+	// retains a fuller list than the short message body should carry.
+	noticeText       string
 	readyTitle       string
 	readyWait        time.Duration
 	claimCommand     string
@@ -239,7 +242,14 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		switch st.State {
 		case StationModelError:
-			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy + modelErrorAssignments(m, st, cards)})
+			stopLine := dialogSeat + " stopped: model error: " + st.StateWhy
+			problems = append(problems, Problem{
+				Kind:       ProblemSeatModelError,
+				Session:    st.Session,
+				Handle:     st.Handle,
+				Text:       stopLine + modelErrorAssignments(m, st, cards),
+				noticeText: modelErrorNoticeBody(stopLine, m, st),
+			})
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
 		case StationLimit:

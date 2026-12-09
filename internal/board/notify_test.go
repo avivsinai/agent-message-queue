@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -754,5 +755,82 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
 		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
+}
+
+// agent-message-queue-xkwc: floor seat_model_error notice must not dump every
+// open request into the message body, and its inspect command must stay scoped
+// to the stopped seat's session even when the lead is in another session.
+func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
+
+	asks := make([]openWorkAsk, 18)
+	for i := range asks {
+		id := fmt.Sprintf("req-%02d", i+1)
+		asks[i] = openWorkAsk{
+			root:    "/base/s2",
+			Key:     "/base#" + id,
+			Kind:    "todo",
+			Subject: fmt.Sprintf("Task %02d", i+1),
+			Owner:   Participant{Session: "s2", Handle: "worker"},
+			Opened:  now.Add(-time.Duration(i+1) * time.Hour),
+			inspect: fmt.Sprintf("amq thread --root /base/s2 --agents worker --id work-%02d --message-ids %s --include-body", i+1, id),
+		}
+	}
+	model := Model{
+		Schema:   Schema,
+		Dir:      "/work/demo",
+		openWork: asks,
+		Stations: []Station{{
+			Session:  "s2",
+			Handle:   "worker",
+			State:    StationModelError,
+			StateWhy: "502 no connection to the model service; retry or pick another model in the seat",
+			Counted:  true,
+		}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return now }
+
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || len(r.calls) != 1 {
+		t.Fatalf("notify = problems=%d calls=%d err=%v noticeErr=%v", len(report.Problems), len(r.calls), report.Err, report.NoticeErr)
+	}
+	body := r.calls[0].body
+	if lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n"); len(lines) > 3 {
+		t.Fatalf("notice body has %d lines, want <= 3:\n%s", len(lines), body)
+	}
+	for _, want := range []string{
+		"s2/worker stopped: model error: 502 no connection to the model service; retry or pick another model in the seat",
+		"Open requests: 18; inspect: amq thread open --root /base/s2 --owed-by worker",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("notice body missing %q:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"req-01", "req-18", "Known open requests", "--include-body"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("notice body leaked per-request detail %q:\n%s", forbidden, body)
+		}
+	}
+	rawJSON, err := json.Marshal(report.Problems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonText := string(rawJSON)
+	if !strings.Contains(jsonText, "Known open requests (18)") {
+		t.Fatalf("check JSON missing full open request count: %s", jsonText)
+	}
+	for i := 1; i <= 18; i++ {
+		if key := fmt.Sprintf("/base#req-%02d", i); !strings.Contains(jsonText, key) {
+			t.Fatalf("check JSON missing %s", key)
+		}
 	}
 }

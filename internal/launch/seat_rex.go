@@ -487,7 +487,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse("amq_executable_unverified", err.Error())
 		return r
 	}
-	allFreshPlan, _, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, seatNonce)
+	allFreshPlan, plannedTarget, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, seatNonce)
 	if planErr != nil {
 		if planReason == "" {
 			planReason = "seat_plan_failed"
@@ -496,7 +496,19 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		return r
 	}
 	r.TrustDigest = freshDigest
-	r.Target.ConversationDisposition = "fresh"
+	r.Target.ConversationDisposition = string(DispositionFresh)
+	if req.KeepConversation {
+		r.Target.ConversationDisposition = string(DispositionResumed)
+		if priorTicketPtr == nil {
+			r.refuse("ticket_unverified", "a previous execution ticket is required to compare a resumed seat")
+			return r
+		}
+		req.KeepConversationPrevious = priorTicketPtr
+		if err := validateKeepConversationPreflight(&req, *priorTicketPtr, plannedTarget); err != nil {
+			r.refuse("keep_conversation_requires_model_only", err.Error())
+			return r
+		}
+	}
 
 	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
 	if trustErr != nil {
@@ -750,14 +762,8 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 
 	// Stage nonce-matched CapturePending conversation and Rex replacement ticket
 	// while the launch lease is still held (amq __launch-exec waits for lease).
-	pendingConv := ConversationRecord{
-		Version:         ConversationVersion,
-		Handle:          req.Handle,
-		State:           CapturePending,
-		ProviderVersion: targetPlanned.providerVersion,
-		LaunchNonce:     seatNonce,
-	}
-	if err := WriteConversation(req.Root, lease, pendingConv); err != nil {
+	pendingConv := targetPlanned.record
+	if err := writeReplacementConversation(req, lease, pendingConv); err != nil {
 		r.refuse("conversation_write_failed", err.Error())
 		return r
 	}
@@ -946,7 +952,7 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 		r.refuse("conversation_write_failed", err.Error())
 		return r
 	}
-	if err := WriteConversation(req.Root, publish, finalConv); err != nil {
+	if err := writeReplacementConversation(req, publish, finalConv); err != nil {
 		r.refuse("conversation_write_failed", err.Error())
 		return r
 	}
@@ -971,7 +977,10 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 	r.Generation = op.TargetRevision
 	r.Binding = "updated"
 	r.Target.Resource = op.NewResource
-	r.Target.ConversationDisposition = "fresh"
+	r.Target.ConversationDisposition = string(DispositionFresh)
+	if req.KeepConversation {
+		r.Target.ConversationDisposition = string(DispositionResumed)
+	}
 	if exitedAfterAck {
 		r.refuse("seat_replace_exited_after_ack",
 			fmt.Sprintf("replacement for %s acknowledged its new conversation and then exited; binding updated and journal cleared — fix .amq/launch.json if needed and rerun amq launch seat replace", op.Handle))
@@ -1117,7 +1126,11 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_finish_published", "would_finish_published", 0, false
 			return r
 		}
-		pendingConv := ConversationRecord{Version: ConversationVersion, Handle: op.Handle, State: CapturePending, LaunchNonce: op.SeatNonce}
+		pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
 		return publishRexSeatReplacement(req, rexBackend, journal, windowID, inv.Instance, newBlockID, pendingConv, exitedAfterAck, r)
 	}
 
@@ -1302,7 +1315,11 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_resume_verification", "would_resume_verification", 0, false
 			return r
 		}
-		pendingConv := ConversationRecord{Version: ConversationVersion, Handle: op.Handle, State: CapturePending, LaunchNonce: op.SeatNonce}
+		pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
 		return finishRexSeatReplacement(req, rexBackend, journal, windowID, win.Session, inv.Instance, newBlockID, pendingConv, r)
 	}
 
@@ -1316,7 +1333,11 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			r.refuse("seat_replace_exited_after_ack", "replacement acknowledged its new conversation and then exited; rerun apply to publish updated binding and clear journal")
 			return r
 		}
-		pendingConv := ConversationRecord{Version: ConversationVersion, Handle: op.Handle, State: CapturePending, LaunchNonce: op.SeatNonce}
+		pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
 		return publishRexSeatReplacement(req, rexBackend, journal, windowID, inv.Instance, newBlockID, pendingConv, true, r)
 	}
 
