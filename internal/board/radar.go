@@ -17,6 +17,8 @@ type radarPR struct {
 	head                               string
 	headBranch, baseBranch             string
 	mergeState, mergeSHA               string
+	defaultBranch                      string
+	forkHead                           bool
 	decision                           string
 	mergeable                          string
 	draft                              bool
@@ -144,6 +146,10 @@ func radarFromItem(it Item) (radarPR, bool) {
 			pr.mergeState = e.Value
 		case "merge_sha":
 			pr.mergeSHA = e.Value
+		case "defaultBranch":
+			pr.defaultBranch = e.Value
+		case "fork_head":
+			pr.forkHead = e.Value == "true"
 		case "ci_failed_name":
 			pr.failureName = e.Value
 		case "ci_failed_url":
@@ -279,7 +285,8 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 
 func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 	var out []Problem
-	for _, pr := range radarPRs(m) {
+	prs := radarPRs(m)
+	for _, pr := range prs {
 		if !pr.mergedAt.IsZero() || pr.draft || pr.head == "" {
 			continue
 		}
@@ -303,12 +310,16 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("PR #%d on %s by %s has waited %s with no reviews. Lead: find a reviewer: %s", pr.number, pr.repo, personWords(pr.owner), age(now.Sub(pr.createdAt)), pr.url)})
 		}
-		if pr.builder.Kind == OwnerAgent && pr.builder.Handle != "" || pr.owner.Kind == OwnerContributor || pr.linkedWork && pr.builder.Handle != "" {
-			for _, base := range radarPRs(m) {
-				if base.repo == pr.repo && base.headBranch != "" && base.headBranch == pr.baseBranch && !base.mergedAt.IsZero() && base.mergeSHA != "" {
-					text := fmt.Sprintf("PR #%d on %s has merged base PR #%d (merge SHA %s). Mergeable: %s; merge state: %s. Next: merge main into the branch, resolve any conflicts, run focused tests, push, and re-request review at the new head: %s", pr.number, pr.repo, base.number, base.mergeSHA, pr.mergeable, pr.mergeState, pr.url)
+		if pr.baseBranch != "" && pr.baseBranch != pr.defaultBranch && (pr.builder.Kind == OwnerAgent && pr.builder.Handle != "" || pr.owner.Kind == OwnerContributor || pr.linkedWork && pr.builder.Handle != "") {
+			for _, base := range prs {
+				if base.repo == pr.repo && !base.forkHead && base.headBranch != "" && base.headBranch != base.baseBranch && base.headBranch == pr.baseBranch && !base.mergedAt.IsZero() && base.mergeSHA != "" {
+					into := base.baseBranch
+					if into == "" {
+						into = "the repository default branch"
+					}
+					text := fmt.Sprintf("PR #%d on %s has merged base PR #%d (merge SHA %s). Mergeable: %s; merge state: %s. Next: merge %s into the branch, resolve any conflicts, run focused tests, push, and re-request review at the new head: %s", pr.number, pr.repo, base.number, base.mergeSHA, pr.mergeable, pr.mergeState, into, pr.url)
 					if pr.builder.Kind == OwnerAgent && pr.builder.Handle != "" {
-						text = fmt.Sprintf("Your PR #%d on %s has merged base PR #%d (merge SHA %s). Mergeable: %s; merge state: %s. Next: merge main into your branch, resolve any conflicts, run focused tests, push, and re-request review at the new head: %s", pr.number, pr.repo, base.number, base.mergeSHA, pr.mergeable, pr.mergeState, pr.url)
+						text = fmt.Sprintf("Your PR #%d on %s has merged base PR #%d (merge SHA %s). Mergeable: %s; merge state: %s. Next: merge %s into your branch, resolve any conflicts, run focused tests, push, and re-request review at the new head: %s", pr.number, pr.repo, base.number, base.mergeSHA, pr.mergeable, pr.mergeState, into, pr.url)
 					}
 					out = append(out, Problem{Kind: ProblemStackBaseMerged, CardID: fmt.Sprintf("stack-base-merge:%s@%s:%s", id, base.mergeSHA, pr.head),
 						Handle: pr.builder.Handle, Session: pr.builder.Session, Text: text})
@@ -370,7 +381,7 @@ func radarUnblockedCards(m Model) []Problem {
 			if seen := emittedCards[c.ID]; seen {
 				continue
 			}
-			if !c.current || c.Requester != nil || c.Historical || !nowStagesIncludes(c.Stage) {
+			if !c.current || c.Historical || !nowStagesIncludes(c.Stage) {
 				continue
 			}
 			owner := radarBuilder(c)

@@ -237,8 +237,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 			case ProblemCardUnblocked:
-				if !sourceComplete(report.Model, "beads") || !plan.baseOrSameSession(problem) {
-					canPrune = plan.baseOrSameSession(problem) && canPrune
+				if !plan.seatInRoutedSession(problem) {
+					continue
+				}
+				if !sourceComplete(report.Model, "beads") {
+					canPrune = false
 					continue
 				}
 				recipients = plan.stackRecipients(problem)
@@ -369,19 +372,15 @@ func sourceComplete(m Model, name string) bool {
 	return false
 }
 
-func (plan NotifyPlan) baseOrSameSession(problem Problem) bool {
-	return problem.Session == "" || problem.Session == plan.Session
-}
-
 func (plan NotifyPlan) stackRecipients(problem Problem) []string {
-	if problem.Session != plan.Session && plan.Session != "" && problem.Session != "" {
+	if problem.Session != "" && problem.Session != plan.Session || problem.Handle == plan.Sender {
 		return nil
 	}
 	if problem.Handle == "" {
 		return plan.Recipients
 	}
 	for _, entry := range plan.Roster {
-		if entry.Session == problem.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
 			return []string{problem.Handle}
 		}
 	}

@@ -245,9 +245,23 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	model := Model{Generation: 1, PublishedAt: radarNow.Add(-time.Minute),
 		Sources: []SourceView{{Name: "github", Status: StatusOK}, {Name: "beads", Status: StatusOK}, {Name: "usage", Partial: true}},
 		Forge: []Card{{ID: "stacked-pulls", current: true, Owners: []Owner{builder}, Items: []Item{
-			pr(11, Evidence{Field: "headRefName", Value: "fix/base"}, Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)}, Evidence{Field: "merge_sha", Value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
-			pr(12, Evidence{Field: "headRefName", Value: "fix/stacked"}, Evidence{Field: "baseRefName", Value: "fix/base"}),
+			pr(11, Evidence{Field: "headRefName", Value: "fix/base"}, Evidence{Field: "baseRefName", Value: "main"}, Evidence{Field: "defaultBranch", Value: "main"}, Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)}, Evidence{Field: "merge_sha", Value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+			pr(12, Evidence{Field: "headRefName", Value: "fix/stacked"}, Evidence{Field: "baseRefName", Value: "fix/base"}, Evidence{Field: "defaultBranch", Value: "main"}),
 		}}}}
+	originalBase := model.Forge[0].Items[0]
+	model.Forge[0].Items[0].Evidence = append(model.Forge[0].Items[0].Evidence, Evidence{Field: "fork_head", Value: "true"})
+	for _, problem := range radarProblems(model, DefaultConfig(), radarNow) {
+		if problem.Kind == ProblemStackBaseMerged {
+			t.Fatal("fork head was treated as a stacked base")
+		}
+	}
+	model.Forge[0].Items[0] = originalBase
+	stackedMerge := model.Forge[0].Items[0]
+	stackedMerge.State = StateDone
+	stackedMerge.Evidence = append(stackedMerge.Evidence, Evidence{Field: "default_base_merge", Value: "false"})
+	if _, _, acceptable := flowStage(stackedMerge, nil, radarNow.Add(-time.Hour)); acceptable {
+		t.Fatal("stack base merge became a shipped card")
+	}
 	base := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-dep"}, State: StateDone, Reason: Reason{Since: radarNow.Add(-time.Minute)}}
 	blocked := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-card"}, State: StateBlocked, Owner: builder,
 		Relations: []Relation{{Basis: "blocks", To: Ref{Kind: RefBead, ID: "demo-dep"}}}}

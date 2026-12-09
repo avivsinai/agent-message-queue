@@ -152,6 +152,7 @@
             "body": "",
             "url": "https://github.com/octo-org/demo/pull/15",
             "headRefName": "feat/demo-g1-parser",
+            "baseRefName": "main",
             "isDraft": false,
             "mergeable": "MERGEABLE",
             "reviewDecision": "REVIEW_REQUIRED",
