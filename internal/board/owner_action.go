@@ -88,10 +88,14 @@ func ownerActionPath(dir, actionID string) string {
 }
 
 func ownerActionFingerprint(q AnswerRequest) (string, error) {
-	if q.Action == ActionSendHandle {
+	switch q.Action {
+	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
+	case ActionCloseSession, ActionResumeSession:
+		return ownerLaunchFingerprint(q), nil
+	default:
+		return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)
 	}
-	return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)
 }
 
 // LookupOwnerAction examines the durable journal without reserving a new

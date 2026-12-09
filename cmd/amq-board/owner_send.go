@@ -50,7 +50,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	threadID := ownerSendRequestThread(q)
 	uncertain := func() board.AnswerResult {
 		result.Indeterminate = true
-		result.CheckThread = ownerSendThreadCommand(store.BaseRoot, threadID)
+		result.CheckThread = ownerSendThreadCommand(filepath.Join(store.BaseRoot, q.Session), threadID)
 		return result
 	}
 	// Resolve every saved action before transient guards. A stale view must
@@ -96,9 +96,22 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	}
 	// Use the common owner-action plan. The browser only selects the handle,
 	// kind and text; the planner derives source, recipient, thread and argv.
-	delivery, err := planOwnerMessage(store.BaseRoot, state, state.ProjectFresh(cfg.Board, env.Now(), version, fresh), q)
+	model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil || delivery.root != filepath.Join(store.BaseRoot, delivery.session) {
 		return refuse("owner mailbox route changed")
+	}
+	if q.Session != "" {
+		leads, leadMatch := 0, false
+		for _, station := range model.Stations {
+			if station.Session == q.Session && station.Role == "lead" {
+				leads++
+				leadMatch = leadMatch || station.Handle == q.Handle
+			}
+		}
+		if leads != 1 || !leadMatch {
+			return refuse("recipient is not the unique published lead of this session")
+		}
 	}
 	selection := boardSelection{session: delivery.session, me: thread.HumanHandle}
 	if selection.session == "" {
@@ -116,10 +129,11 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) || ctx.Err() != nil {
 		return refuse("owner mailbox identity changed or request ended before dispatch")
 	}
+	rosterRoot := store.BaseRoot
 	if q.Session != "" {
-		return refuse("send.handle currently supports base-root recipients only; use the session copy command")
+		rosterRoot = filepath.Join(store.BaseRoot, q.Session)
 	}
-	declarations := roster.For(store.BaseRoot, store.BaseRoot)
+	declarations := roster.For(rosterRoot, store.BaseRoot)
 	if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 		return refuse("recipient is not in the current session roster")
 	}
@@ -149,7 +163,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 		Outbox     struct{ Written bool }
 	}
 	decodeErr := json.Unmarshal(raw, &report)
-	if decodeErr == nil && report.ID != "" && report.Thread == delivery.thread && report.Outbox.Written && slices.Equal(report.To, []string{delivery.recipient}) {
+	if sendErr == nil && decodeErr == nil && report.ID != "" && report.Thread == delivery.thread && report.Outbox.Written && slices.Equal(report.To, []string{delivery.recipient}) {
 		result.ID, result.Thread, result.Recipient = report.ID, report.Thread, delivery.recipient
 		// send.handle's legacy terminal marker is its "sent" state. Keep
 		// terminal=false so its record stays readable by the previous release.

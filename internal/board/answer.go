@@ -18,11 +18,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-const ActionSendHandle = "send.handle"
+const (
+	ActionSendHandle    = "send.handle"
+	ActionCloseSession  = "close.session"
+	ActionResumeSession = "resume.session"
+)
 
 type AnswerRequest struct {
-	Action, Item, Option, Text      string
-	ActionID, Session, Handle, Kind string
+	Action, Item, Option, Text                  string
+	ActionID, Session, Handle, Kind, Generation string
 }
 
 type AnswerResult struct {
@@ -31,6 +35,7 @@ type AnswerResult struct {
 	Thread        string `json:"thread,omitempty"`
 	ActionID      string `json:"action_id,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+	Outcome       string `json:"outcome,omitempty"`
 	CheckThread   string `json:"check_thread,omitempty"`
 	Replayed      bool   `json:"replayed,omitempty"`
 	Indeterminate bool   `json:"indeterminate,omitempty"`
@@ -166,6 +171,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		// owner-visible decision without copying the message into server logs.
 		l.Logf("owner-send action=%s recipient=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}
+	if result.Indeterminate && (request.Action == ActionCloseSession || request.Action == ActionResumeSession) && l.Logf != nil {
+		l.Logf("owner-launch action=%s session=%s reason=indeterminate-launch", request.ActionID, request.Session)
+	}
 	status := http.StatusOK
 	if result.CheckThread != "" {
 		status = http.StatusBadGateway
@@ -196,7 +204,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			return AnswerRequest{}, false
 		}
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -217,8 +225,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
-		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"]}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == ""
+		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"]}
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
@@ -231,6 +239,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
+	case ActionCloseSession, ActionResumeSession:
+		return q, validOwnerLaunchShape(q)
 	default:
 		return AnswerRequest{}, false
 	}

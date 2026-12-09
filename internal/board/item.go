@@ -297,10 +297,27 @@ func dialogHoldsSeat(d *RosterDialog) bool {
 	return d != nil && (d.State == "open" || d.State == "unconfirmed")
 }
 
+// LaunchCloseState is one read-only launch-close preview.
+type LaunchCloseState struct {
+	Outcome    string `json:"outcome"`
+	Generation string `json:"generation,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// LaunchRebootState is the reboot eligibility published by session list.
+type LaunchRebootState struct {
+	Status     string `json:"status"`
+	Generation string `json:"generation,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
 // SessionInfo is one AMQ session of the project.
 type SessionInfo struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
+	Name   string             `json:"name"`
+	Path   string             `json:"path"`
+	Agents []string           `json:"agents,omitempty"`
+	Close  *LaunchCloseState  `json:"close,omitempty"`
+	Reboot *LaunchRebootState `json:"reboot,omitempty"`
 }
 
 // Gate is the per-session count of unread messages in the reserved user

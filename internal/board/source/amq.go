@@ -41,21 +41,23 @@ func (AMQ) Discover(env board.Env) (bool, string) {
 
 // AMQCapture is the raw output of every AMQ command one read runs.
 type AMQCapture struct {
-	Env         []byte
-	EnvErr      error
-	SessionList []byte
-	SessionErr  error
-	Who         []byte
-	WhoErr      error
-	Doctor      map[string][]byte // session name -> doctor --ops --json
-	DoctorErr   map[string]error
-	ThreadOpen  []byte
-	ThreadErr   error
-	ObservedAt  time.Time
+	Env          []byte
+	EnvErr       error
+	SessionList  []byte
+	SessionErr   error
+	Who          []byte
+	WhoErr       error
+	Doctor       map[string][]byte // session name -> doctor --ops --json
+	DoctorErr    map[string]error
+	ClosePreview map[string][]byte // session name -> launch close --dry-run --json
+	CloseErr     map[string]error
+	ThreadOpen   []byte
+	ThreadErr    error
+	ObservedAt   time.Time
 }
 
 func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
-	c := AMQCapture{Doctor: map[string][]byte{}, DoctorErr: map[string]error{}}
+	c := AMQCapture{Doctor: map[string][]byte{}, DoctorErr: map[string]error{}, ClosePreview: map[string][]byte{}, CloseErr: map[string]error{}}
 	c.Env, c.EnvErr = env.Run.Run(ctx, env.Dir, []string{"amq", "env", "--json"})
 	c.SessionList, c.SessionErr = env.Run.Run(ctx, env.Dir, []string{"amq", "session", "list", "--json"})
 	if c.SessionErr == nil {
@@ -63,6 +65,11 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 		if sessions, err := parseSessionList(c.SessionList); err == nil {
 			for _, s := range sessions {
 				c.Doctor[s.Name], c.DoctorErr[s.Name] = env.Run.Run(ctx, env.Dir, []string{"amq", "doctor", "--ops", "--json", "--root", s.Path})
+				if s.Name != "" {
+					previewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					c.ClosePreview[s.Name], c.CloseErr[s.Name] = env.Run.Run(previewCtx, env.Dir, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
+					cancel()
+				}
 			}
 		}
 		argv := []string{"amq", "thread", "open", "--all-sessions", "--json"}
@@ -151,7 +158,15 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		return res
 	}
 	for _, s := range sessions {
-		res.AMQ.Sessions = append(res.AMQ.Sessions, s.SessionInfo)
+		info := s.SessionInfo
+		if s.Name != "" {
+			state, stateErr := parseLaunchCloseState(s.Name, c.ClosePreview[s.Name])
+			if stateErr != nil || c.CloseErr[s.Name] != nil && state.Outcome != "action_required" || state.Outcome == "error" {
+				state.Outcome, state.Generation, state.Reason = "unknown", "", "close_preview_unavailable"
+			}
+			info.Close = &state
+		}
+		res.AMQ.Sessions = append(res.AMQ.Sessions, info)
 		res.AMQ.Conversations = append(res.AMQ.Conversations, s.conversations...)
 		droppedSessionFiles = append(droppedSessionFiles, s.droppedSessionFiles...)
 	}
@@ -236,6 +251,22 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	return res
 }
 
+func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
+	var report struct {
+		Schema, Session, Generation, Outcome, Reason string
+		DryRun                                       bool `json:"dry_run"`
+	}
+	result := board.LaunchCloseState{}
+	if err := json.Unmarshal(data, &report); err != nil {
+		return result, err
+	}
+	if report.Schema != "amq/launch-close/v1" || report.Session != session || !report.DryRun {
+		return result, fmt.Errorf("invalid launch close preview for %s", session)
+	}
+	result.Outcome, result.Generation, result.Reason = report.Outcome, report.Generation, report.Reason
+	return result, nil
+}
+
 // maxSessionFileBytes bounds a recorded session_file path before it is stored
 // in the snapshot.
 const maxSessionFileBytes = 4096
@@ -250,10 +281,11 @@ type sessionRow struct {
 func parseSessionList(data []byte) ([]sessionRow, error) {
 	var out struct {
 		Sessions []struct {
-			Name          string   `json:"name"`
-			Path          string   `json:"path"`
-			Kind          string   `json:"kind"`
-			Agents        []string `json:"agents"`
+			Name          string                   `json:"name"`
+			Path          string                   `json:"path"`
+			Kind          string                   `json:"kind"`
+			Agents        []string                 `json:"agents"`
+			Reboot        *board.LaunchRebootState `json:"reboot"`
 			Conversations []struct {
 				Handle      string `json:"handle"`
 				Provider    string `json:"provider"`
@@ -276,7 +308,7 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 		if s.Kind != "canonical" || fsq.ValidateHandle(s.Name) != nil || s.Path == "" {
 			continue
 		}
-		row := sessionRow{SessionInfo: board.SessionInfo{Name: s.Name, Path: s.Path}, agents: s.Agents}
+		row := sessionRow{SessionInfo: board.SessionInfo{Name: s.Name, Path: s.Path, Agents: s.Agents, Reboot: s.Reboot}, agents: s.Agents}
 		for _, c := range s.Conversations {
 			if fsq.ValidateHandle(c.Handle) != nil || c.ID == "" {
 				continue

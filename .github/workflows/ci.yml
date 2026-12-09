@@ -154,6 +154,8 @@ jobs:
       # wall-clock deadlines.
       - name: Load before macOS tests
         run: uptime && sysctl -n hw.ncpu vm.loadavg
+      - name: Install tmux for the isolated launch end-to-end test
+        run: command -v tmux >/dev/null || brew install tmux
       - name: Test
         run: go test ./...
       - name: Load after macOS tests

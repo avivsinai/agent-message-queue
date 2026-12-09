@@ -11,6 +11,14 @@
   {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
   <section class="floor-session" aria-labelledby="floor-{{.Anchor}}">
     <h2 class="floor-session-head" id="floor-{{.Anchor}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
+    {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
+      <span class="session-launch-state">{{.LaunchState}}</span>{{if eq .CloseOutcome "action_required"}} <span class="session-launch-reason">waiting for the team to exit</span>{{end}}
+      {{if $.WriteToken}}
+        {{with .CloseAction}}{{if .Enabled}}<button type="button" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close</button>{{else if .LeadHandle}}<button type="button" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}">Ask the lead to close</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+        {{with .ResumeAction}}<button type="button" data-launch-start="resume.session" data-session="{{.Session}}" data-generation="{{.Generation}}" {{if not .Enabled}}disabled title="{{.Reason}}"{{end}}>Reopen</button>{{if .Reason}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+        <span class="session-launch-result" role="status" aria-live="polite"></span>
+      {{end}}
+    </div>{{end}}
     <ul class="stations">{{range .Stations}}
     <li class="station station-{{.State}}" data-item-id="{{.Key}}">
     <details class="card-sheet" id="{{.ID}}">

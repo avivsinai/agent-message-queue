@@ -106,16 +106,17 @@ type Model struct {
 	Decisions DecisionView `json:"decisions"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
-	Orders      []StandingOrder `json:"orders"`
-	Requests    RequestView     `json:"requests"`
-	GeneratedAt time.Time       `json:"generated_at"`
-	Version     string          `json:"version"`
-	Dir         string          `json:"dir"`
-	Project     string          `json:"project,omitempty"`
-	Sessions    []string        `json:"sessions"`
-	Sources     []SourceView    `json:"sources"`
-	Columns     []ColumnView    `json:"columns"`
-	Next        []NextAction    `json:"next"`
+	Orders         []StandingOrder `json:"orders"`
+	Requests       RequestView     `json:"requests"`
+	GeneratedAt    time.Time       `json:"generated_at"`
+	Version        string          `json:"version"`
+	Dir            string          `json:"dir"`
+	Project        string          `json:"project,omitempty"`
+	Sessions       []string        `json:"sessions"`
+	LaunchSessions []SessionInfo   `json:"launch_sessions,omitempty"`
+	Sources        []SourceView    `json:"sources"`
+	Columns        []ColumnView    `json:"columns"`
+	Next           []NextAction    `json:"next"`
 	// Unreleased is one summary per repository, shared by Next and Flow.
 	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
 	Gates      []Gate              `json:"operator_gates"`
@@ -346,6 +347,9 @@ func Build(in Input) Model {
 		m.Project = amqCtx.Project
 		for _, s := range amqCtx.Sessions {
 			m.Sessions = append(m.Sessions, s.Name)
+			if s.Close != nil || s.Reboot != nil {
+				m.LaunchSessions = append(m.LaunchSessions, s)
+			}
 		}
 		for _, gate := range amqCtx.Gates {
 			gate.OldestAgeSeconds = ageFromTime(in.Now, gate.OldestAt, gate.OldestAgeSeconds)

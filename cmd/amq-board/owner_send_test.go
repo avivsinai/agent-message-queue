@@ -85,6 +85,29 @@ func TestOwnerSendDeliversAndReplaysItsSavedResult(t *testing.T) {
 	}
 }
 
+func TestOwnerSendNamedSessionRequiresPublishedLead(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	body := strings.Replace(ownerSendBody("A-0123456789ab", "Close when every seat exits"), `"kind"`, `"session":"source","kind"`, 1)
+	w := f.serve(f.request(body))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "unique published lead") {
+		t.Fatalf("send without a lead: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	var entries []thread.Entry
+	raw := f.run("thread", "--root", f.rootDir, "--id", "p2p/user__worker", "--include-body", "--json")
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 0 {
+		t.Fatalf("send without a lead delivered: %+v, error %v", entries, err)
+	}
+	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-000000000021"), Session: "source", Handle: "worker", Kind: "todo", Text: "Inspect named root"}
+	if _, found, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve named action: found %t, error %v", found, err)
+	}
+	body = `{"action":"send.handle","action_id":"` + q.ActionID + `","session":"source","handle":"worker","kind":"todo","text":"Inspect named root"}`
+	w = f.serve(f.request(body))
+	if w.Code != 502 || !strings.Contains(w.Body.String(), f.rootDir) || !strings.Contains(w.Body.String(), "p2p/user__worker") {
+		t.Fatalf("named inspection points at the wrong root: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	responses := make(chan int, 2)

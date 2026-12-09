@@ -99,6 +99,7 @@ type Station struct {
 	Session  string       `json:"session"`
 	Handle   string       `json:"handle"`
 	Harness  string       `json:"harness,omitempty"`
+	Role     string       `json:"role,omitempty"`
 	State    StationState `json:"state"`
 	StateWhy string       `json:"state_why"`
 	// Now names the current cards the handle owns, most advanced stage

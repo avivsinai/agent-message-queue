@@ -59,6 +59,10 @@ func (f fakeRunner) Run(_ context.Context, _ string, argv []string) ([]byte, err
 		callsMu.Unlock()
 	}
 	if err := f.fail[key]; err != nil {
+		if strings.HasPrefix(key, "amq launch close --session ") && f.outputs[key] != "" {
+			data, readErr := os.ReadFile(filepath.Join("testdata", f.outputs[key]))
+			return data, errors.Join(err, readErr)
+		}
 		return nil, err
 	}
 	if key == "bd --readonly --sandbox info --json" {
@@ -104,6 +108,8 @@ func outputs(threadOpen string) map[string]string {
 		"amq who --json":          "who.json",
 		"amq doctor --ops --json --root /fixture/.agent-mail/s1": "doctor-s1.json",
 		"amq doctor --ops --json --root /fixture/.agent-mail/s2": "doctor-s2.json",
+		"amq launch close --session s1 --dry-run --json":         "launch-close-s1.json",
+		"amq launch close --session s2 --dry-run --json":         "launch-close-s2.json",
 		"amq thread open --all-sessions --json":                  threadOpen,
 		"bd --readonly --sandbox info --json":                    "bd-info.json",
 		"bd --readonly --sandbox list --json --all --limit 0":    "bd-list.json",
@@ -163,8 +169,51 @@ const (
 	refR2   = "amq-obligation:s1/2026-10-22T10-30-00.000Z_pid104_a1b2c3d4/beta"
 )
 
+type launchPreviewTimeoutRunner struct {
+	fakeRunner
+}
+
+func (r launchPreviewTimeoutRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	if strings.HasPrefix(strings.Join(argv, " "), "amq launch close --session ") {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 5*time.Second {
+			r.t.Errorf("preview deadline = %v, present %t", deadline, ok)
+		}
+		return nil, context.DeadlineExceeded
+	}
+	return r.fakeRunner.Run(ctx, dir, argv)
+}
+
+func TestLaunchClosePreviewHasItsOwnReadTimeout(t *testing.T) {
+	runner := launchPreviewTimeoutRunner{fakeRunner{t: t, outputs: outputs("thread-open.json")}}
+	result := (source.AMQ{}).Read(context.Background(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})
+	if result.Status != board.StatusOK || len(result.AMQ.Sessions) != 2 || result.AMQ.Sessions[0].Close.Outcome != "unknown" || result.AMQ.Sessions[1].Close.Outcome != "unknown" {
+		t.Fatalf("timed-out previews = %+v", result)
+	}
+}
+
+func TestUnavailableLaunchClosePreviewDoesNotDegradeBoard(t *testing.T) {
+	o := outputs("thread-open.json")
+	const key = "amq launch close --session s1 --dry-run --json"
+	o[key] = "launch-close-s1.json"
+	runner := fakeRunner{t: t, outputs: o, fail: map[string]error{key: errors.New("cannot read launch state")}}
+	result := (source.AMQ{}).Read(context.Background(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})
+	if result.Status != board.StatusOK || result.AMQ == nil || len(result.AMQ.Sessions) == 0 || result.AMQ.Sessions[0].Close.Outcome != "unknown" || result.AMQ.Sessions[0].Close.Generation != "" {
+		t.Fatalf("unavailable close preview = %+v", result)
+	}
+}
+
 func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
-	m := runBoard(t, fakeRunner{t: t, outputs: outputs("thread-open.json")}, true)
+	o := outputs("thread-open.json")
+	m := runBoard(t, fakeRunner{t: t, outputs: o, fail: map[string]error{
+		"amq launch close --session s2 --dry-run --json": errors.New("amq: seat_live_or_unverified"),
+	}}, true)
+	if len(m.LaunchSessions) != 2 || m.LaunchSessions[0].Close == nil || m.LaunchSessions[0].Close.Generation != "launch-s1" || m.LaunchSessions[0].Close.Outcome != "would_close" || m.LaunchSessions[0].Reboot == nil || m.LaunchSessions[0].Reboot.Status != "eligible" {
+		t.Fatalf("managed launch facts missing: %+v", m.LaunchSessions)
+	}
+	if m.LaunchSessions[1].Close == nil || m.LaunchSessions[1].Close.Reason != "seat_live_or_unverified" || m.LaunchSessions[1].Reboot == nil || m.LaunchSessions[1].Reboot.Status != "skipped" {
+		t.Fatalf("live or closed launch facts missing: %+v, close %+v, reboot %+v", m.LaunchSessions[1], *m.LaunchSessions[1].Close, *m.LaunchSessions[1].Reboot)
+	}
 	cards := cardsByRef(m)
 
 	// Each rule of the column table, from real row shapes.

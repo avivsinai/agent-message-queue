@@ -54,6 +54,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
+	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
+		return submitOwnerLaunch(ctx, store, env, state, q, versionMatches)
+	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
@@ -151,7 +154,11 @@ type ownerMessage struct {
 func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
 	if q.Action == board.ActionSendHandle {
 		threadID := ownerSendRequestThread(q)
-		return ownerMessage{root: base, thread: threadID, recipient: q.Handle, body: q.Text,
+		root := base
+		if q.Session != "" {
+			root = filepath.Join(base, q.Session)
+		}
+		return ownerMessage{root: root, session: q.Session, thread: threadID, recipient: q.Handle, body: q.Text,
 			argv: []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"}}, nil
 	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" {

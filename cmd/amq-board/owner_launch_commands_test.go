@@ -1,0 +1,173 @@
+//go:build !windows
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+)
+
+func TestBoardCloseThenResumePreservesNativeConversationID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("uses an isolated real tmux server")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	testenv.LeaveCallerTmux(t)
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	providerLog := filepath.Join(t.TempDir(), "provider.log")
+	providerScript := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  --version) echo "1.0.0 (Claude Code)"; exit 0 ;;
+  --help) echo "--session-id <uuid> --resume [value]"; exit 0 ;;
+esac
+printf '%%s\n' "$*" >> %s
+exec /bin/sleep 60
+`, strconv.Quote(providerLog))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(providerScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	project := f.model.Dir
+	configDir := filepath.Join(project, ".amq")
+	if err := os.MkdirAll(filepath.Join(configDir, "roles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := []byte(`{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume"}`)
+	if err := os.WriteFile(filepath.Join(configDir, "roles", "lead.json"), role, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(map[string]any{"schema": 1, "default_session": "source", "agents": []map[string]any{{"handle": "worker", "role": "lead"}}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherTMux}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.local.json"), local, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xdg := t.TempDir()
+	socketDir, err := os.MkdirTemp("/tmp", "board-resume-proof-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	runner := f.env.Run.(execRunner)
+	runner.amqEnv = append(runner.amqEnv, "XDG_STATE_HOME="+xdg, "TMUX_TMPDIR="+socketDir)
+	f.env.Run = runner
+	f.run = func(args ...string) []byte {
+		t.Helper()
+		raw, err := runner.Run(t.Context(), project, append([]string{"amq"}, args...))
+		if err != nil {
+			t.Fatalf("amq %s: %v\n%s", args[0], err, raw)
+		}
+		return raw
+	}
+	serverRunning := false
+	stopServer := func() {
+		if !serverRunning {
+			return
+		}
+		command := exec.Command("tmux", "kill-server")
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "TMUX_TMPDIR=" + socketDir}
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Errorf("stop private tmux server: %v, %s", err, out)
+		}
+		serverRunning = false
+	}
+	t.Cleanup(stopServer)
+
+	identity, err := fsq.SnapshotDeliveryRoot(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(f.rootDir, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	store, err := launch.OpenTrustStore(filepath.Join(xdg, "amq"), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := launch.NewClaudeAdapter(launch.ClaudeProvider)
+	freshPlan, err := adapter.PlanFresh(launch.PlanRequest{Handle: "worker", Session: "source", ProjectRoot: project, Cwd: project, LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a1", Named: true, ResumePolicy: launch.ResumeEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
+	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}})
+	serverRunning = true
+	f.run("launch", "--session", "source", "--launcher", "tmux", "--json")
+	var listed struct {
+		Sessions []struct {
+			Conversations []struct {
+				Handle, ID, State, Source string
+			} `json:"conversations"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(f.run("session", "list", "--json"), &listed); err != nil || len(listed.Sessions) != 1 || len(listed.Sessions[0].Conversations) != 1 {
+		t.Fatalf("saved conversations = %+v, %v", listed, err)
+	}
+	conversation := listed.Sessions[0].Conversations[0]
+	if conversation.Handle != "worker" || conversation.ID == "" || conversation.State != "ready" || conversation.Source != "launch" {
+		t.Fatalf("saved conversation = %+v", conversation)
+	}
+	stopServer()
+	preview := f.run("launch", "close", "--session", "source", "--dry-run", "--json")
+	var closePreview struct {
+		Outcome, Generation string
+	}
+	if err := json.Unmarshal(preview, &closePreview); err != nil || closePreview.Outcome != "would_close" || closePreview.Generation == "" {
+		t.Fatalf("close preview = %s, %v", preview, err)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: closePreview.Generation}
+	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "closed" {
+		t.Fatalf("board close = %+v", result)
+	}
+	resumePlan, err := adapter.PlanResume(launch.ResumeRequest{PlanRequest: launch.PlanRequest{Handle: "worker", ProjectRoot: project, Session: "source", Cwd: project, LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a2", ResumePolicy: launch.ResumeEnabled}, Conversation: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: conversation.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{resumePlan}})
+	q = board.AnswerRequest{Action: board.ActionResumeSession, ActionID: ownerSendTestID("A-000000000032"), Session: "source"}
+	serverRunning = true
+	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "started" {
+		t.Fatalf("board resume = %+v", result)
+	}
+	log, err := os.ReadFile(providerLog)
+	if err != nil || !strings.Contains(string(log), "--session-id "+conversation.ID) || !strings.Contains(string(log), "--resume "+conversation.ID) {
+		t.Fatalf("provider argv = %q, %v", log, err)
+	}
+}
+
+func replaceBoardLaunchTrust(t *testing.T, store *launch.TrustStore, root *fsq.DeliveryRoot, plan launch.Plan) {
+	t.Helper()
+	digest, err := launch.ExecutionTrustDigestWithAuthority(plan, "source", root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Replace(launch.TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+}

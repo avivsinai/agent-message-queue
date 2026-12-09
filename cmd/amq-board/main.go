@@ -528,11 +528,11 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		if msg := strings.TrimSpace(lines[len(lines)-1]); msg != "" {
 			message := fmt.Errorf("%s: %s", argv[0], strings.TrimPrefix(msg, argv[0]+": "))
 			if argv[0] == "amq" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
-				return nil, exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
+				return stdout.buf, exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
 			}
 			return stdout.buf, message
 		}
-		return nil, fmt.Errorf("%s: %w", argv[0], err)
+		return stdout.buf, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	return stdout.buf, nil
 }
