@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,11 +13,12 @@ import (
 // ModelsReport is the model-quality command's JSON contract. Pointers preserve
 // unavailable rates and costs instead of turning them into zeroes.
 type ModelsReport struct {
-	Schema        int            `json:"schema"`
-	Generated     time.Time      `json:"generated"`
-	Window        ModelsWindow   `json:"window"`
-	UnmatchedRate float64        `json:"unmatched_rate"`
-	Models        []ModelQuality `json:"models"`
+	Schema        int                      `json:"schema"`
+	Generated     time.Time                `json:"generated"`
+	Window        ModelsWindow             `json:"window"`
+	UnmatchedRate float64                  `json:"unmatched_rate"`
+	Models        []ModelQuality           `json:"models"`
+	QualityChange *QualityChangeEvaluation `json:"quality_change,omitempty"`
 }
 
 type ModelsWindow struct {
@@ -299,6 +301,14 @@ func modelRepoName(repo *string) string {
 	return label
 }
 
+// WriteModelsText renders the same report as the board's Models view.
+func WriteModelsText(w io.Writer, m Model) error {
+	var text strings.Builder
+	writeModelsText(&text, m)
+	_, err := io.WriteString(w, text.String())
+	return err
+}
+
 func writeModelsText(b *strings.Builder, m Model) {
 	page := modelsViewPage(m)
 	if !page.Available {
@@ -308,7 +318,6 @@ func writeModelsText(b *strings.Builder, m Model) {
 	fmt.Fprintf(b, "Window: %s – %s · coverage %s · unmatched %s\n", page.Since, page.Until, page.Coverage, page.Unmatched)
 	if page.Empty {
 		b.WriteString("No model activity in this window.\n")
-		return
 	}
 	for _, model := range page.Models {
 		fmt.Fprintf(b, "%s (team %s, size %s)\n", model.Name, model.Team, model.Size)
@@ -337,6 +346,21 @@ func writeModelsText(b *strings.Builder, m Model) {
 				fmt.Fprintf(b, "      %s · %s · %s · %s severity · %s · team %s · %s\n",
 					example.Task, example.SHA, example.Verdict, example.Severity, example.Brief, example.Team, example.Repo)
 			}
+		}
+	}
+	if change := m.Models.QualityChange; change != nil {
+		current := "unknown"
+		if change.Current.Rate != nil {
+			current = modelsPercent(change.Current.Rate)
+		}
+		fmt.Fprintf(b, "Quality change: %s %s · %s (n=%d) -> %s (n=%d)\n", change.Change.Model, change.Change.Miss,
+			modelsPercent(&change.Change.BaselineRate), change.Change.BaselineN, current, change.Current.N)
+		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
+		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
+		if change.ReviewDue {
+			b.WriteString("  Keep or roll back now.\n")
+		} else {
+			b.WriteString("  Keep or roll back after 30 tasks or 14 days.\n")
 		}
 	}
 }

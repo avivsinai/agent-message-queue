@@ -112,7 +112,7 @@ func parseQualityChange(m Message) (*QualityChange, error) {
 			return nil, fmt.Errorf("context %s is required", name)
 		}
 	}
-	if len(wire.Miss) != 2 || wire.Miss[0] != 'X' || wire.Miss[1] < '1' || wire.Miss[1] > '8' {
+	if !validQualityMiss(wire.Miss) {
 		return nil, errors.New("context miss must be X1 through X8")
 	}
 	if wire.BaselineRate < 0 {
@@ -131,6 +131,10 @@ func parseQualityChange(m Message) (*QualityChange, error) {
 		BaselineSince: window.BaselineSince, BaselineUntil: window.BaselineUntil, Started: window.Started,
 		WindowSeconds: int64(window.Period / time.Second),
 	}, nil
+}
+
+func validQualityMiss(miss string) bool {
+	return len(miss) == 2 && miss[0] == 'X' && miss[1] >= '1' && miss[1] <= '8'
 }
 
 // Evaluate compares an equal-length post-change window with the baseline.
