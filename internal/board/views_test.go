@@ -121,7 +121,7 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 		}
 		at = next
 	}
-	for _, id := range []string{"floor", "cost", "history", "sources", "next"} {
+	for _, id := range []string{"floor", "cost", "history", "sources", "projects", "next"} {
 		if strings.Contains(html, `data-view="`+id+`"`) || strings.Contains(html, `data-view-link="`+id+`"`) || strings.Contains(html, `href="#view-`+id+`"`) {
 			t.Errorf("unlisted %s remains rendered or linked", id)
 		}

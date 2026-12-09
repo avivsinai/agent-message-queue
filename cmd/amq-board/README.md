@@ -448,8 +448,12 @@ and decide how to act on the orders.
 
 ## Projects
 
-Use `amq-board --view projects` for source-shaped text, or add `--json`
-for the typed record set. The command does not mutate project records.
+Open **More → Projects** for read-only project cards with areas, piece chips,
+lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
+when one exists. Team tags link only when the Team view exists.
+
+Use `amq-board --view projects` for the same source-shaped text, or add
+`--json` for the typed record set. The command does not mutate project records.
 
 The companion stores records beside the board's **base root** in
 `extensions/projects`. The board does not infer these projects from tasks,

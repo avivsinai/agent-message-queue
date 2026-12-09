@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -25,6 +26,13 @@ func projectTitle(project ProjectRecord) string {
 		return project.Title
 	}
 	return project.Key
+}
+
+func projectSetWhy(set *ProjectSet) string {
+	if set == nil || len(set.ErrorCodes) == 0 {
+		return "The project records cannot be read."
+	}
+	return "The project records cannot be read (" + strings.Join(set.ErrorCodes, ", ") + ")."
 }
 
 func projectPieceSummary(project ProjectRecord) string {
@@ -81,28 +89,37 @@ func indexProjectTeams(teams []ProjectTeam) map[string][]ProjectTeam {
 	return byRepo
 }
 
-func projectTeamsIn(set *ProjectSet, repo string) []ProjectTeam {
-	if set == nil || !set.TeamsRecorded || repo == "" {
+func projectTeamsIn(set *ProjectSet, repo *string) []ProjectTeam {
+	if set == nil || !set.TeamsRecorded || repo == nil || *repo == "" {
 		return nil
 	}
 	byRepo := set.teamsByRepo
 	if byRepo == nil {
 		byRepo = indexProjectTeams(set.Teams)
 	}
-	return append([]ProjectTeam(nil), byRepo[repo]...)
+	return append([]ProjectTeam(nil), byRepo[*repo]...)
 }
 
-// projectOtherTeams distinguishes unavailable team or area data from a
-// recorded empty result. Unregistered repos intentionally remain outside.
-func projectOtherTeams(set *ProjectSet) ([]ProjectTeam, bool) {
-	if set == nil || !set.TeamsRecorded {
-		return []ProjectTeam{}, false
+func projectOtherTeamsUnknown(set *ProjectSet) bool {
+	if set == nil {
+		return true
+	}
+	for _, project := range set.Projects {
+		if project.ErrorCode != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// projectOtherTeams returns nil for unavailable team or area data. An
+// unreadable card leaves the complete area set, and thus membership, unknown.
+func projectOtherTeams(set *ProjectSet) []ProjectTeam {
+	if set == nil || !set.TeamsRecorded || projectOtherTeamsUnknown(set) {
+		return nil
 	}
 	repos := make(map[string]bool)
 	for _, project := range set.Projects {
-		if project.ErrorCode != "" {
-			return []ProjectTeam{}, false
-		}
 		for _, area := range project.Areas {
 			if area.Repo != nil && *area.Repo != "" {
 				repos[*area.Repo] = true
@@ -115,7 +132,40 @@ func projectOtherTeams(set *ProjectSet) ([]ProjectTeam, bool) {
 			out = append(out, team)
 		}
 	}
-	return out, true
+	return out
+}
+
+func projectTeamLink(team string) string {
+	view, err := boardViews.lookup("team")
+	if err != nil || view.nav == cliOnly {
+		return ""
+	}
+	return "#" + view.ID + "/" + url.PathEscape(team)
+}
+
+// projectPiecePR selects the newest URL-bearing reference. The source can
+// record a newer PR before its permalink arrives.
+func projectPiecePR(piece ProjectPiece) *ProjectPR {
+	for i := len(piece.PRs) - 1; i >= 0; i-- {
+		if piece.PRs[i].URL != nil && *piece.PRs[i].URL != "" {
+			return &piece.PRs[i]
+		}
+	}
+	return nil
+}
+
+func projectPieceLink(piece ProjectPiece) string {
+	if ref := projectPiecePR(piece); ref != nil {
+		return *ref.URL
+	}
+	return ""
+}
+
+func projectPieceLinkTitle(piece ProjectPiece) string {
+	if ref := projectPiecePR(piece); ref != nil {
+		return "Open " + ref.Ref
+	}
+	return ""
 }
 
 func writeProjectText(b *strings.Builder, m Model) {
@@ -164,11 +214,7 @@ func writeProjectText(b *strings.Builder, m Model) {
 					fmt.Fprintf(b, "    #%d %s · %s\n", piece.N, piece.Title, projectPieceNote(piece))
 				}
 			}
-			repo := ""
-			if area.Repo != nil {
-				repo = *area.Repo
-			}
-			teams := projectTeamsIn(set, repo)
+			teams := projectTeamsIn(set, area.Repo)
 			if len(teams) > 0 {
 				names := make([]string, 0, len(teams))
 				for _, team := range teams {
@@ -196,7 +242,8 @@ func writeProjectText(b *strings.Builder, m Model) {
 		}
 		b.WriteString("\n")
 	}
-	if others, available := projectOtherTeams(set); available && len(others) > 0 {
+	others := projectOtherTeams(set)
+	if len(others) > 0 {
 		b.WriteString("Teams outside every project area: ")
 		for i, team := range others {
 			if i > 0 {
@@ -205,7 +252,11 @@ func writeProjectText(b *strings.Builder, m Model) {
 			b.WriteString(team.Team)
 		}
 		b.WriteString("\n")
-	} else if !available {
-		b.WriteString("Teams outside every project area: not recorded\n")
+	} else if others == nil {
+		if projectOtherTeamsUnknown(set) {
+			b.WriteString("Teams outside every project area: unknown while a project cannot be read.\n")
+		} else {
+			b.WriteString("Teams outside every project area: not recorded\n")
+		}
 	}
 }
