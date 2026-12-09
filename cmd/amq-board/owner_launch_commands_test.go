@@ -187,9 +187,20 @@ exec /bin/sleep 60
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "started" {
 		t.Fatalf("board resume = %+v", result)
 	}
-	log, err := os.ReadFile(providerLog)
+	var log []byte
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		log, err = os.ReadFile(providerLog)
+		if err == nil && strings.Contains(string(log), "--resume "+conversation.ID) {
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if err != nil || !strings.Contains(string(log), "--session-id "+conversation.ID) || !strings.Contains(string(log), "--resume "+conversation.ID) {
-		t.Fatalf("provider argv = %q, %v", log, err)
+		t.Fatalf("provider argv after resume wait = %q, %v", log, err)
 	}
 }
 
