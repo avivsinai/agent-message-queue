@@ -45,6 +45,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
+       amq-board models [--since DUR] [--gate tuner|audit] [--json]
        amq-board statusline
        amq-board attach|detach --task ID --message KEY
        amq-board dismiss --message KEY
@@ -92,6 +93,8 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 2
 		case "retro":
 			return runRetro(args[1:])
+		case "models":
+			return runModels(args[1:])
 		case "check":
 			return runCheck(args[1:])
 		case "sync":
