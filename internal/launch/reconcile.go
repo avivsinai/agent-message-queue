@@ -126,6 +126,8 @@ type AgentReconcileResult struct {
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
 }
 
+const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
+
 type ReconcileResult struct {
 	Session       string  `json:"session"`
 	Backend       string  `json:"backend"`
@@ -331,10 +333,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
-	trusted, err := ensurePlanTrust(request, plan, trust)
+	trusted, reason, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
-		markPlannedAgents(&result, planned, 6, "trust_state_unreadable")
+		markPlannedAgents(&result, planned, 6, reason)
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
+		if reason == "trust_confirmation_unavailable" {
+			result.Remedy = launchTrustRemedy
+		}
 		return result, nil
 	}
 	if !trusted {
@@ -342,7 +347,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode = 6
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
-		result.Remedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
+		result.Remedy = launchTrustRemedy
 		return result, nil
 	}
 
@@ -1525,25 +1530,28 @@ func withAdapterExecution(cfg ProjectConfig, adapters map[string]HarnessAdapter,
 	return out
 }
 
-func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, error) {
+func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, string, error) {
 	if request.TrustStore == nil {
-		return false, nil
+		return false, "", nil
 	}
 	_, trusted, err := request.TrustStore.loadForDigests(trust.current, trust.exact)
 	if err != nil {
-		return false, err
+		return false, "trust_state_unreadable", err
 	}
 	if trusted {
-		return true, nil
+		return true, "", nil
 	}
 	if request.ConfirmTrust == nil {
-		return false, nil
+		return false, "", nil
 	}
 	confirmed, err := request.ConfirmTrust(plan, trust.current)
-	if err != nil || !confirmed {
-		return false, err
+	if err != nil {
+		return false, "trust_confirmation_unavailable", err
 	}
-	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
+	if !confirmed {
+		return false, "", nil
+	}
+	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
 func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

@@ -458,6 +458,30 @@ that pass. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 
+PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
+`pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and
+head. Merge readiness needs the current head's GitHub `reviewDecision` to be
+APPROVED, a green rollup, MERGEABLE state, and linked work. A new head gets
+a new incident; approval on old work is not reused. GitHub authors use one
+account for their own seats' PRs and reviews, so those usually show no
+recorded approval. Green work then gets `pr_green_needs_approval`, with the
+decision state and lead action, instead of claiming readiness.
+
+Red CI names the failed check and its HTTPS URL. Its assigned bead agent is
+the builder, not the forge login. The builder gets the first notice, with
+lead escalation after the usual grace. An unmapped author or unlinked PR
+stays with the configured lead. `pr_unreviewed` flags every open non-draft
+PR whose created time is over an hour old and whose review-request and
+submitted-review counts are both zero, regardless of author.
+
+`unreleased_commits` counts bounded, known default-branch merges newer than
+GitHub's published `latestRelease`, excluding release-branch-only work. It
+shows the repository's existing `scripts/release.sh` entry point in Next
+and Shipped Flow cards. Check contexts use one bound of 50 nodes and merged
+history one bound of 100 nodes; more items are not proof of a failed check
+or an unreleased commit. AMQ shows advice only. Neither AMQ nor its board
+merges, tags, releases, or starts one of those operations.
+
 Delivered pairs are scoped by incident, recipient and that root's
 session, under the board directory. Each successful send records its time;
 older delivery records without a time remain readable. A stale or unusable

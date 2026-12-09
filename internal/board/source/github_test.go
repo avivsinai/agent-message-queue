@@ -80,6 +80,58 @@ func TestGitHubPlacesCapturedGraphQLResponse(t *testing.T) {
 	if c := pr("14"); c.Column != board.ColumnWaiting || c.Reason.Text != "your review requested" {
 		t.Errorf("#14 = %s %q", c.Column, c.Reason.Text)
 	}
+	// The radar consumes the same evidence that the source fixture produces.
+	var radarItem board.Item
+	for _, it := range pr("11").Items {
+		if it.Source == "github" {
+			radarItem = it
+		}
+	}
+	evidence := map[string]board.Evidence{}
+	for _, e := range radarItem.Evidence {
+		evidence[e.Field] = e
+	}
+	if evidence["headRefOid"].Value != "1234567890123456789012345678901234567890" || evidence["reviewRequests"].Value != "0" || evidence["submittedReviews"].Value != "0" {
+		t.Errorf("radar source evidence = %+v", evidence)
+	}
+	payload, err := os.ReadFile(filepath.Join("testdata", "github-graphql.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := source.GitHub{}.Build(payload, []string{"octo-org/demo"}, githubNow, nil)
+	items := map[string]board.Item{}
+	for _, it := range res.Items {
+		if n, ok := strings.CutPrefix(it.Ref.ID, "github.com/octo-org/demo#"); ok {
+			items[n] = it
+		}
+	}
+	fact := func(number, name string) board.Evidence {
+		t.Helper()
+		it, ok := items[number]
+		if !ok {
+			t.Fatalf("source produced no item for PR #%s: %+v", number, items)
+		}
+		for _, e := range it.Evidence {
+			if e.Field == name {
+				return e
+			}
+		}
+		t.Fatalf("PR #%s has no %s evidence: %+v", number, name, it.Evidence)
+		return board.Evidence{}
+	}
+	if e := fact("9", "latest_release"); e.Value != "v1.2.3@2026-10-01T00:00:00Z" {
+		t.Errorf("latest release = %v", e)
+	}
+	if e := fact("15", "ci_failed_name"); e.Value != "build-linux" {
+		t.Errorf("failed check = %v", e)
+	}
+	if e := fact("15", "ci_failed_url"); e.URL != "https://checks.example.test/jobs/42" {
+		t.Errorf("external failed check URL = %v", e)
+	}
+	if it, found := items["8"]; found {
+		t.Errorf("non-default-branch PR was mapped: %+v", it)
+	}
+
 	// A review request found only by the search still reaches the queue.
 	if c := pr("40"); c.Column != board.ColumnWaiting {
 		t.Errorf("#40 = %s, want Waiting on you", c.Column)
@@ -545,6 +597,22 @@ func writeFile(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func TestGitHubTruncatedHeadChecksIsExplicit(t *testing.T) {
+	body := `{"data":{"viewer":{"login":"me"},"attention":{"issueCount":0,"nodes":[]},
+"r0":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":32,"title":"green evidence","body":"","url":"https://github.com/octo-org/demo/pull/32","reviewDecision":"APPROVED","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"1234567890123456789012345678901234567890","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}]}}]},"issues":{"pageInfo":{"nodes":[]},"nodes":[]},"merged":{"pageInfo":{"nodes":[]},"nodes":[]},"closed":{"pageInfo":{"nodes":[]},"nodes":[]}}}}`
+	res := source.GitHub{}.Build([]byte(body), []string{"octo-org/demo"}, githubNow, nil)
+	if res.ReadFailed || len(res.Items) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	mapped := map[string]string{}
+	for _, e := range res.Items[0].Evidence {
+		mapped[e.Field] = e.Value
+	}
+	if mapped["checks"] != "SUCCESS" || mapped["head_checks_truncated"] != "true" {
+		t.Fatalf("head evidence = %+v", mapped)
+	}
 }
 
 func TestGitHubMergedPRIsDone(t *testing.T) {
