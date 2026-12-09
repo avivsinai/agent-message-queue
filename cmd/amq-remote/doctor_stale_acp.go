@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -24,20 +23,6 @@ type execIdentity struct {
 	// Path is the executable's name as the system reports it for a running
 	// process; "" when it is not known. It is not part of the identity.
 	Path string
-}
-
-// lsofMissing retains the absent-tool cause behind the stored probe
-// reason. Empty output and timeouts remain different unknown identities.
-type lsofMissing struct{ err error }
-
-func (e lsofMissing) Error() string { return "lsof is not available: " + e.err.Error() }
-func (e lsofMissing) Unwrap() error { return e.err }
-
-func newLsofMissing(err error) error {
-	if !errors.Is(err, exec.ErrNotFound) {
-		return nil
-	}
-	return lsofMissing{err: err}
 }
 
 // acpProcess is one running amq-acp candidate with its launch name.

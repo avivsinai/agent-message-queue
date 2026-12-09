@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -52,8 +53,8 @@ func (r txtRecord) strict() (execIdentity, error) {
 func processIdentityOS(ctx context.Context, pid int) (execIdentity, error) {
 	raw, err := lsofCLI(ctx, pid)
 	if err != nil {
-		if missing := newLsofMissing(err); missing != nil {
-			return execIdentity{}, missing
+		if errors.Is(err, exec.ErrNotFound) {
+			return execIdentity{}, fmt.Errorf("lsof is not available: %w", err)
 		}
 		return execIdentity{}, fmt.Errorf("lsof could not read the process: %w", err)
 	}
