@@ -450,6 +450,10 @@ and decide how to act on the orders.
 
 ## Projects
 
+Open **More → Projects** for read-only project cards with areas, piece chips,
+lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
+when one exists. Team tags link only when the Team view exists.
+
 Use `amq-board --view projects` for source-shaped text, or add `--json`
 for the typed record set. The command does not mutate project records.
 

@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -25,6 +26,13 @@ func projectTitle(project ProjectRecord) string {
 		return project.Title
 	}
 	return project.Key
+}
+
+func projectSetWhy(set *ProjectSet) string {
+	if set == nil || len(set.ErrorCodes) == 0 {
+		return "The project records cannot be read."
+	}
+	return "The project records cannot be read (" + strings.Join(set.ErrorCodes, ", ") + ")."
 }
 
 func projectPieceSummary(project ProjectRecord) string {
@@ -118,6 +126,51 @@ func projectOtherTeams(set *ProjectSet) ([]ProjectTeam, bool) {
 	return out, true
 }
 
+func projectOtherTeamsUnknown(set *ProjectSet) bool {
+	if set == nil {
+		return true
+	}
+	for _, project := range set.Projects {
+		if project.ErrorCode != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func projectTeamLink(team string) string {
+	view, err := boardViews.lookup("team")
+	if err != nil || view.nav == cliOnly {
+		return ""
+	}
+	return "#" + view.ID + "/" + url.PathEscape(team)
+}
+
+// projectPiecePR selects the newest URL-bearing reference. The source can
+// record a newer PR before its permalink arrives.
+func projectPiecePR(piece ProjectPiece) *ProjectPR {
+	for i := len(piece.PRs) - 1; i >= 0; i-- {
+		if piece.PRs[i].URL != nil && *piece.PRs[i].URL != "" {
+			return &piece.PRs[i]
+		}
+	}
+	return nil
+}
+
+func projectPieceLink(piece ProjectPiece) string {
+	if ref := projectPiecePR(piece); ref != nil {
+		return *ref.URL
+	}
+	return ""
+}
+
+func projectPieceLinkTitle(piece ProjectPiece) string {
+	if ref := projectPiecePR(piece); ref != nil {
+		return "Open " + ref.Ref
+	}
+	return ""
+}
+
 func writeProjectText(b *strings.Builder, m Model) {
 	set := m.Projects
 	if set == nil {
@@ -205,6 +258,8 @@ func writeProjectText(b *strings.Builder, m Model) {
 			b.WriteString(team.Team)
 		}
 		b.WriteString("\n")
+	} else if projectOtherTeamsUnknown(set) {
+		b.WriteString("Teams outside every project area: unknown while a project cannot be read.\n")
 	} else if !available {
 		b.WriteString("Teams outside every project area: not recorded\n")
 	}

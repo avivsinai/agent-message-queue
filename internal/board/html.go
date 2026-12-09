@@ -29,7 +29,17 @@ var (
 var pageTemplate = loadPageTemplate()
 
 func loadPageTemplate() *template.Template {
-	t := template.Must(template.New("page").Funcs(template.FuncMap{"stripArgs": stripArgs, "coverageArgs": coverageArgs}).Parse(pageHTML))
+	t := template.Must(template.New("page").Funcs(template.FuncMap{
+		"stripArgs": stripArgs, "coverageArgs": coverageArgs, "projectSetWhy": projectSetWhy, "projectTitle": projectTitle,
+		"projectPieceSummary": projectPieceSummary, "projectPieceNote": projectPieceNote,
+		"projectPieceLink": projectPieceLink, "projectPieceLinkTitle": projectPieceLinkTitle, "projectAreaMeta": projectAreaMeta,
+		"projectTeamsIn": projectTeamsIn,
+		"projectOtherTeams": func(set *ProjectSet) []ProjectTeam {
+			teams, _ := projectOtherTeams(set)
+			return teams
+		}, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
+		"projectTeamLink": projectTeamLink,
+	}).Parse(pageHTML))
 	return template.Must(t.ParseFS(viewTemplates, "web/views/*.html"))
 }
 

@@ -94,7 +94,7 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { return s.fillOrders(m) },
 	},
 	{
-		ID: "projects", Title: "Projects", nav: cliOnly,
+		ID: "projects", Title: "Projects", nav: secondaryNav,
 		page: func(_ *pageData, m Model) any { return projectPageFields(m.Projects) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"projects": projectMachineFields(m.Projects)}
