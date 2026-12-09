@@ -98,6 +98,22 @@ func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
 	}
 }
 
+func TestOwnerSendDeliversTypedContextAndLabels(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	body := strings.TrimSuffix(ownerSendBody("A-131313131313", "Inspect the baseline"), "}") + `,"context":{"event":"retro-fix","metric":"closed"},"labels":["retro-fix"]}`
+	w := f.serve(f.request(body))
+	if w.Code != 200 {
+		t.Fatalf("typed send: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	sent := ownerSends(t, f)
+	if len(sent) != 1 || sent[0].Context["event"] != "retro-fix" || !slices.Equal(sent[0].Labels, []string{"retro-fix"}) {
+		t.Fatalf("typed metadata was not delivered: %+v", sent)
+	}
+	if again := f.serve(f.request(body)); again.Code != 200 || len(ownerSends(t, f)) != 1 {
+		t.Fatalf("typed replay: HTTP %d: %s", again.Code, again.Body.String())
+	}
+}
+
 func TestOwnerSendQuestionKind(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	request := strings.Replace(ownerSendBody("A-555555555555", "Question"), `"kind":"todo"`, `"kind":"question"`, 1)

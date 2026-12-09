@@ -28,8 +28,8 @@ func TestRetroFixClosedUsesCompleteFollowingWindow(t *testing.T) {
 	if got, err := baselineState.VerifyRetroFix(baseline, DefaultConfig(), now.Add(90*time.Minute)); err != nil || got.UnknownCode != "incomplete_window" {
 		t.Fatalf("partial window = %+v, %v", got, err)
 	}
-	context := newRetroFixContext(baseline)
-	roundTrip, err := parseRetroFixContext(context)
+	context := NewRetroFixContext(baseline)
+	roundTrip, err := ParseRetroFix(context)
 	if err != nil || roundTrip.Baseline != 1 || roundTrip.Period != time.Hour || context["event"] != RetroFixEvent {
 		t.Fatalf("flat task context = %#v, %+v, %v", context, roundTrip, err)
 	}
@@ -86,7 +86,7 @@ func TestRetroFixUnknownBaselineAndMalformedContext(t *testing.T) {
 	if _, err := state.NewRetroFixBaseline("open", "", 0, time.Hour, DefaultConfig(), requestNow); err == nil {
 		t.Fatal("unsupported metric accepted")
 	}
-	if _, err := parseRetroFixContext(map[string]any{"event": RetroFixEvent}); err == nil {
+	if _, err := ParseRetroFix(map[string]any{"event": RetroFixEvent}); err == nil {
 		t.Fatal("missing measurement accepted")
 	}
 }

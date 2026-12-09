@@ -63,7 +63,27 @@ func validOwnerSendShape(q AnswerRequest) bool {
 }
 
 func ValidateOwnerSend(q AnswerRequest) bool {
-	return validOwnerSendShape(q) && len(q.Text) <= answerTextMaxBytes
+	if !validOwnerSendShape(q) || len(q.Text) > answerTextMaxBytes {
+		return false
+	}
+	if len(q.Context) == 0 {
+		return true
+	}
+	if q.Kind != "todo" || len(q.Context) > ownerActionRecordLimit {
+		return false
+	}
+	var context map[string]any
+	if err := json.Unmarshal(q.Context, &context); err != nil || context == nil || len(q.Labels) == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, label := range q.Labels {
+		if label == "" || len(label) > 64 || seen[label] || strings.ContainsAny(label, " \t\r\n,=") {
+			return false
+		}
+		seen[label] = true
+	}
+	return true
 }
 
 func validDispatchItem(item string) bool {
@@ -159,7 +179,9 @@ func ownerSendFingerprint(q AnswerRequest) string {
 		Version                 int
 		Action, Session, Handle string
 		Kind, Text              string
-	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text})
+		Context                 json.RawMessage
+		Labels                  []string
+	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Context, q.Labels})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

@@ -58,7 +58,7 @@ type retroFixContext struct {
 	PeriodSeconds float64 `json:"window_seconds"`
 }
 
-func newRetroFixContext(fix RetroFixBaseline) map[string]any {
+func NewRetroFixContext(fix RetroFixBaseline) map[string]any {
 	return map[string]any{
 		"event": fix.Event, "metric": string(fix.Metric), "seat": fix.Seat,
 		"target": fix.Target, "baseline": fix.Baseline,
@@ -121,7 +121,7 @@ func (w BaselineWindow) following() (time.Time, time.Time) {
 	return since, since.Add(w.Period)
 }
 
-func parseRetroFixContext(context map[string]any) (RetroFixBaseline, error) {
+func ParseRetroFix(context map[string]any) (RetroFixBaseline, error) {
 	if context["event"] != RetroFixEvent {
 		return RetroFixBaseline{}, fmt.Errorf("not a retro-fix task")
 	}
@@ -159,17 +159,31 @@ func parseRetroFixContext(context map[string]any) (RetroFixBaseline, error) {
 	return fix, nil
 }
 
-func (s Snapshot) NewRetroFixBaseline(name, seat string, target float64, period time.Duration, cfg Config, now time.Time) (RetroFixBaseline, error) {
+func ValidateRetroFixParameters(name, seat string, target float64, period time.Duration) error {
 	metric, err := parseRetroMetric(name)
 	if err != nil {
-		return RetroFixBaseline{}, err
+		return err
 	}
 	if math.IsNaN(target) || math.IsInf(target, 0) || target < 0 || period <= 0 || period > RetroComparisonMaxPeriod {
-		return RetroFixBaseline{}, fmt.Errorf("target must be finite and non-negative; window must be positive and fit two retro windows")
+		return fmt.Errorf("target must be finite and non-negative; window must be positive and fit two retro windows")
 	}
 	if metric == RetroMetricClosed && target != math.Trunc(target) {
-		return RetroFixBaseline{}, fmt.Errorf("closed target must be a non-negative integer")
+		return fmt.Errorf("closed target must be a non-negative integer")
 	}
+	if (metric == RetroMetricSeatDoneMedian || metric == RetroMetricSeatDoneMax) && seat == "" {
+		return fmt.Errorf("%s requires --seat", metric)
+	}
+	if (metric == RetroMetricOwnerWaitTotal || metric == RetroMetricOwnerWaitMax) && seat != "" {
+		return fmt.Errorf("%s is fleet-wide: do not select --seat", metric)
+	}
+	return nil
+}
+
+func (s Snapshot) NewRetroFixBaseline(name, seat string, target float64, period time.Duration, cfg Config, now time.Time) (RetroFixBaseline, error) {
+	if err := ValidateRetroFixParameters(name, seat, target, period); err != nil {
+		return RetroFixBaseline{}, err
+	}
+	metric := RetroMetric(name)
 	since := now.Add(-period)
 	if code := s.retroWindowCoverage(since); code != "" {
 		return RetroFixBaseline{}, fmt.Errorf("retro baseline unavailable (%s): choose a window covered by complete retained history", code)
@@ -201,9 +215,6 @@ func (s Snapshot) NewRetroFixBaseline(name, seat string, target float64, period 
 			fix.Baseline = seat.DoneMax
 		}
 	case RetroMetricOwnerWaitTotal, RetroMetricOwnerWaitMax:
-		if seat != "" {
-			return RetroFixBaseline{}, fmt.Errorf("owner wait is fleet-wide: do not select --seat")
-		}
 		if view.OwnerWait == nil {
 			return RetroFixBaseline{}, fmt.Errorf("retro baseline unavailable (history_unavailable)")
 		}
@@ -301,7 +312,7 @@ func retroFixClosed(view RetroView) int {
 	return closed
 }
 
-func formatRetroFixTarget(f RetroFixBaseline) string {
+func FormatRetroFixTarget(f RetroFixBaseline) string {
 	if f.Metric == RetroMetricClosed {
 		return strconv.Itoa(int(f.Target))
 	}

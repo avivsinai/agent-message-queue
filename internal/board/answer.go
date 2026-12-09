@@ -30,6 +30,8 @@ type AnswerRequest struct {
 	Action, Item, Option, Text      string
 	ActionID, Session, Handle, Kind string
 	Reason, Disposition, PR, Expect string
+	Context                         json.RawMessage `json:",omitempty"`
+	Labels                          []string        `json:",omitempty"`
 }
 
 type AnswerResult struct {
@@ -204,6 +206,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	fields := map[string]string{}
+	var typedContext json.RawMessage
+	var labels []string
 	for d.More() {
 		k, err := d.Token()
 		if err != nil {
@@ -213,12 +217,23 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		if !ok {
 			return AnswerRequest{}, false
 		}
-		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect":
-		default:
+		if _, exists := fields[key]; exists {
 			return AnswerRequest{}, false
 		}
-		if _, exists := fields[key]; exists {
+		fields[key] = "set"
+		switch key {
+		case "context":
+			if err := d.Decode(&typedContext); err != nil {
+				return AnswerRequest{}, false
+			}
+			continue
+		case "labels":
+			if err := d.Decode(&labels); err != nil {
+				return AnswerRequest{}, false
+			}
+			continue
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect":
+		default:
 			return AnswerRequest{}, false
 		}
 		v, err := d.Token()
@@ -236,7 +251,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"],
+		Context: typedContext, Labels: labels}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
