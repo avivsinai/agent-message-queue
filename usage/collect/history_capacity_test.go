@@ -1,0 +1,285 @@
+package collect
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+)
+
+type historyReviewStore struct {
+	edge.HistoryPersistence
+	recordLimit            bool
+	indexLimit             bool
+	fullRejects, recoverNs int
+	onRecover              func()
+}
+
+func (s *historyReviewStore) SaveIndex(index edge.HistoryIndex) error {
+	if s.indexLimit && !index.Full && len(index.Files) > 0 || index.Full && s.fullRejects > 0 {
+		if index.Full {
+			s.fullRejects--
+		}
+		return edge.ErrHistoryLimit
+	}
+	return s.HistoryPersistence.SaveIndex(index)
+}
+
+func (s *historyReviewStore) SaveRecord(record edge.HistoryRecord) error {
+	if s.recordLimit {
+		return edge.ErrHistoryLimit
+	}
+	return s.HistoryPersistence.SaveRecord(record)
+}
+
+func (s *historyReviewStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]edge.HistoryFile) (map[string]edge.HistoryFile, string, bool, error) {
+	s.recoverNs++
+	if s.onRecover != nil {
+		s.onRecover()
+	}
+	return s.HistoryPersistence.RecoverRecords(ctx, after, budget, indexed)
+}
+
+func historyReviewFixture(t *testing.T) (string, edge.HistoryPersistence) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, store
+}
+
+func historyReviewRecord(path string) edge.HistoryRecord {
+	file := edge.HistoryFile{Harness: "claude", Cwd: "/work/demo", Fingerprint: "retained", Missing: true,
+		Cursor: edge.HistoryCursor{Size: 1, Offset: 1}}
+	return edge.HistoryRecord{Path: path, Fingerprint: file.Fingerprint, File: file,
+		Strings: []string{"session", "/work/demo", "claude-sonnet-5-5"},
+		Rows:    []edge.HistoryRow{{Hash: 1, At: 1, Refs: [3]uint32{0, 1, 2}, Counts: [5]int64{1}}}}
+}
+
+func historyReviewPass(t *testing.T, config History, store edge.HistoryPersistence, decoder edge.HistoryDecoder, now time.Time) (historyStats, error) {
+	t.Helper()
+	if config.Bytes == 0 {
+		config.Bytes = 4 << 20
+	}
+	return collectHistoryPass(context.Background(), config, store, decoder, func() time.Time { return now }, now.Add(time.Second))
+}
+
+func TestHistoryCorruptIndexPublishesPendingBeforeRecovery(t *testing.T) {
+	dir, base := historyReviewFixture(t)
+	record := historyReviewRecord("/work/retained.jsonl")
+	if err := base.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "usage", "history-v1", "index.json"), []byte("not-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	store := &historyReviewStore{HistoryPersistence: base, onRecover: cancel}
+	now := time.Now()
+	_, err := collectHistoryPass(ctx, History{Bytes: 1 << 20}, store, boardusage.NewHistoryDecoder(), func() time.Time { return now }, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := store.LoadIndex()
+	if !errors.Is(err, edge.ErrHistoryPending) || !index.Pending || index.Recovery == nil {
+		t.Fatalf("recovery checkpoint was not visible: index=%+v, err=%v", index, err)
+	}
+	store.onRecover = nil
+	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+		t.Fatal(err)
+	}
+	index, err = store.LoadIndex()
+	if err != nil || index.Pending {
+		t.Fatalf("retained history did not recover: %+v, %v", index, err)
+	}
+	record, found, err := store.LoadRecord("/work/retained.jsonl")
+	if err != nil || !found || len(record.Rows) != 1 {
+		t.Fatalf("deleted-transcript history was lost: found=%t rows=%d err=%v", found, len(record.Rows), err)
+	}
+	if store.recoverNs != 2 {
+		t.Fatalf("recovery did not resume twice: %d calls", store.recoverNs)
+	}
+}
+
+func TestHistoryCapacityStopsNewPathsAndDoesNotReread(t *testing.T) {
+	dir, base := historyReviewFixture(t)
+	home := filepath.Join(dir, "claude")
+	native := func(name string) string { return filepath.Join(home, "projects", "demo", name+".jsonl") }
+	for _, name := range []string{"a", "b", "c"} {
+		if err := base.SaveRecord(historyReviewRecord(native(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "usage", "history-v1", "index.json"), []byte("not-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := &historyReviewStore{HistoryPersistence: base, indexLimit: true, fullRejects: 1}
+	now := time.Now()
+	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+		t.Errorf("capacity pass: %v", err)
+	}
+	index, err := store.LoadIndex()
+	if err != nil || !index.Full || index.Pending || index.UnindexedFiles != 1 || len(index.Files) != 2 {
+		t.Errorf("capacity checkpoint: %+v, %v", index, err)
+	}
+	header := `{"sessionId":"session","cwd":"/work/demo","type":"progress","timestamp":"2026-12-08T10:00:00Z"}` + "\n"
+	for _, name := range []string{"a", "b", "d"} {
+		if err := os.MkdirAll(filepath.Dir(native(name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(native(name), []byte(header+historyCursorFixture(name)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := History{Homes: map[string][]string{"claude": {home}}}
+	before := store.recoverNs
+	stats, err := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
+	if err != nil {
+		t.Errorf("known-path append: %v", err)
+	}
+	index, err = store.LoadIndex()
+	if err != nil || !index.Full || index.Pending || index.UnindexedFiles != 2 || stats.bytesRead == 0 {
+		t.Fatalf("capacity did not admit a known append: index=%+v stats=%+v err=%v", index, stats, err)
+	}
+	record, found, err := store.LoadRecord(native("a"))
+	if err != nil || !found || len(record.Rows) != 1 || record.File.Fingerprint != boardusage.NewHistoryDecoder().Fingerprint("claude") {
+		t.Errorf("known path did not advance: found=%t rows=%d file=%+v err=%v", found, len(record.Rows), record.File, err)
+	}
+	revision := index.Revision
+	stats, err = historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
+	index, indexErr := store.LoadIndex()
+	if err != nil || indexErr != nil || stats.bytesRead != 0 || store.recoverNs != before || revision != index.Revision || index.UnindexedFiles != 2 {
+		t.Fatalf("capacity warm pass re-read or changed state: stats=%+v index=%+v recoveries=%d error=%v/%v", stats, index, store.recoverNs, err, indexErr)
+	}
+	if _, found, err := store.LoadRecord(native("d")); err != nil || found {
+		t.Fatalf("a new path was admitted at capacity: found=%t err=%v", found, err)
+	}
+}
+
+func TestHistoryRecoveryAdvancesAndRetriesReadFailure(t *testing.T) {
+	dir, base := historyReviewFixture(t)
+	for _, name := range []string{"a", "b", "c"} {
+		if err := base.SaveRecord(historyReviewRecord("/work/" + name + ".jsonl")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := base.SaveIndex(edge.HistoryIndex{Pending: true, Recovery: &edge.HistoryRecovery{}, Files: map[string]edge.HistoryFile{}}); err != nil {
+		t.Fatal(err)
+	}
+	store := &historyReviewStore{HistoryPersistence: base}
+	entries, err := os.ReadDir(filepath.Join(dir, "usage", "history-v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, 3)
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".json") && entry.Name() != "index.json" {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) != 3 {
+		t.Fatalf("expected three retained record names, got %v", names)
+	}
+	bad := filepath.Join(dir, "usage", "history-v1", names[1])
+	good := bad + ".preserved"
+	if err := os.Rename(bad, good); err != nil {
+		t.Fatal(err)
+	}
+	readError := filepath.Join(dir, "read-error")
+	if err := os.Mkdir(readError, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(readError, bad); err != nil {
+		t.Skipf("symlink creation is needed for this read-failure fixture: %v", err)
+	}
+	now := time.Now()
+	stats, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	if err != nil || stats.errors != 1 || store.recoverNs != 1 {
+		t.Fatalf("read failure was not counted once: stats=%+v err=%v", stats, err)
+	}
+	index, _ := store.LoadIndex()
+	if index.Recovery == nil || !index.Recovery.Retry || index.Recovery.After != names[1] {
+		t.Fatalf("read failure blocked the recovery cursor: %+v", index)
+	}
+	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+		t.Fatal(err)
+	}
+	index, _ = store.LoadIndex()
+	if index.Recovery == nil || index.Recovery.After != "" || index.Recovery.Retry {
+		t.Fatalf("recovery did not schedule the full retry: %+v", index)
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(good, bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+		t.Fatal(err)
+	}
+	index, err = store.LoadIndex()
+	if err != nil || index.Pending || len(index.Files) != 3 {
+		t.Fatalf("repaired record did not complete recovery: %+v, %v", index, err)
+	}
+}
+
+func TestHistoryReadErrorsAreClassifiedOnce(t *testing.T) {
+	t.Run("deadline during a large line", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "large.jsonl")
+		if err := os.WriteFile(path, []byte(strings.Repeat("x", 2<<20)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		base := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+		pass := &historyPass{ctx: context.Background(), deadline: base.Add(time.Second), bytes: 1 << 20}
+		pass.clock = func() time.Time {
+			if pass.bytes <= 0 {
+				return base.Add(time.Hour)
+			}
+			return base
+		}
+		_, err = historyScan(pass, file, 0, []byte(`"usage"`), func([]byte, int64) {})
+		stats := historyStats{more: pass.spent()}
+		accountHistoryReadError(&stats, err)
+		if !errors.Is(err, context.DeadlineExceeded) || stats.errors != 0 || stats.tooLarge != 0 || !stats.more {
+			t.Fatalf("deadline became a read failure: stats=%+v err=%v", stats, err)
+		}
+	})
+	t.Run("record capacity", func(t *testing.T) {
+		dir, base := historyReviewFixture(t)
+		home := filepath.Join(dir, "claude")
+		path := filepath.Join(home, "projects", "demo", "one.jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		header := `{"sessionId":"session","cwd":"/work/demo","type":"progress","timestamp":"2026-12-08T10:00:00Z"}` + "\n"
+		if err := os.WriteFile(path, []byte(header+historyCursorFixture("one")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		store := &historyReviewStore{HistoryPersistence: base, recordLimit: true}
+		stats, err := historyReviewPass(t, History{Homes: map[string][]string{"claude": {home}}}, store, boardusage.NewHistoryDecoder(), time.Now())
+		if err != nil || stats.tooLarge != 1 || stats.errors != 0 {
+			t.Fatalf("record limit was counted twice: stats=%+v err=%v", stats, err)
+		}
+	})
+}

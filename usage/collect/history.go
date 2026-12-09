@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,10 +53,13 @@ func logHistoryFailures(result usage.Result) {
 type historyStats struct {
 	files, reused, appended, rebuilt int
 	bytesRead                        int64
-	more                             bool
+	more, full                       bool
 	errors, unknown, skipped         int
 	tooLarge                         int
+	unindexed                        int
 }
+
+var errHistoryFull = errors.New("history index reached capacity")
 
 func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersistence, now time.Time) bool {
 	last := latestAttempt(historyProvider, historyHome, attempts)
@@ -133,6 +137,9 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 		got = infraFailure(usage.FailCacheWrite, err)
 	} else if err != nil {
 		got = infraFailure(usage.FailCacheRead, errors.New("history pass could not finish"))
+	}
+	if stats.full {
+		got = usage.Merge(got, infraFailure(usage.FailCacheWrite, fmt.Errorf("history index full: %d files not indexed", stats.unindexed)))
 	}
 	if stats.tooLarge > 0 {
 		got = usage.Merge(got, infraFailure(usage.FailCacheWrite, fmt.Errorf("%d transcript records exceed the encoded-size limit", stats.tooLarge)))
@@ -307,39 +314,81 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		index = edge.HistoryIndex{Files: map[string]edge.HistoryFile{}}
 		index.Recovery = &edge.HistoryRecovery{}
+		index.Pending = true
+		if err := store.SaveIndex(index); err != nil {
+			return stats, err
+		}
 	}
 	if index.Files == nil {
 		index.Files = map[string]edge.HistoryFile{}
 	}
+	if index.Full {
+		stats.full, stats.unindexed = index.Full, index.UnindexedFiles
+	}
 	if index.Pending && index.Recovery == nil {
 		index.Recovery = &edge.HistoryRecovery{}
 	}
+	var files []historyPath
+	var listingErrors int
+	saveIndex := func() error {
+		err := store.SaveIndex(index)
+		if !errors.Is(err, edge.ErrHistoryLimit) {
+			return err
+		}
+		var fullErr error
+		stats, fullErr = finishHistoryFull(&index, config, store, decoder, pass, files, false, stats)
+		if fullErr != nil {
+			return errors.Join(err, fullErr)
+		}
+		return errHistoryFull
+	}
 	if index.Recovery != nil {
 		before := pass.bytes
-		records, after, recoveryErr := store.RecoverRecords(ctx, index.Recovery.After, &pass.bytes)
+		var indexed map[string]edge.HistoryFile
+		if index.Full {
+			indexed = index.Files
+		}
+		records, after, retry, recoveryErr := store.RecoverRecords(ctx, index.Recovery.After, &pass.bytes, indexed)
 		stats.bytesRead += before - pass.bytes
+		if retry {
+			stats.errors++
+		}
+		index.Recovery.Retry = index.Recovery.Retry || retry
 		for path, file := range records {
 			index.Files[path] = file
 		}
-		if recoveryErr == nil && after == "" {
+		if recoveryErr == nil && after == "" && !index.Recovery.Retry {
 			index.Recovery, index.Pending = nil, false
 			index.Revision++
-			if err := store.SaveIndex(index); err != nil {
+			if err := saveIndex(); err != nil {
+				if errors.Is(err, errHistoryFull) {
+					return stats, nil
+				}
 				return stats, err
 			}
 		} else {
-			if len(records) > 0 || after != index.Recovery.After {
+			retryPass := recoveryErr == nil && after == "" && index.Recovery.Retry
+			if retryPass {
+				index.Recovery.After, index.Recovery.Retry = "", false
+			}
+			if len(records) > 0 || after != index.Recovery.After || retry || retryPass {
 				index.Recovery.After = after
 				index.Pending, index.More = true, true
-				if err := store.SaveIndex(index); err != nil {
+				if err := saveIndex(); err != nil {
+					if errors.Is(err, errHistoryFull) {
+						return stats, nil
+					}
 					return stats, err
 				}
+			}
+			if recoveryErr == nil || errors.Is(recoveryErr, context.Canceled) || errors.Is(recoveryErr, context.DeadlineExceeded) {
+				return stats, nil
 			}
 			return stats, recoveryErr
 		}
 	}
 	priorMore := index.More
-	files, listingErrors := historyPaths(config, pass, decoder)
+	files, listingErrors = historyPaths(config, pass, decoder)
 	stats.files, stats.errors = len(files), listingErrors
 	seen := map[string]bool{}
 	for _, file := range files {
@@ -347,6 +396,9 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	}
 	indexChanged := false
 	for path, file := range index.Files {
+		if index.Full {
+			continue
+		}
 		if seen[path] {
 			continue
 		}
@@ -400,9 +452,12 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			return nil
 		}
 		index.Pending = true
-		return store.SaveIndex(index)
+		return saveIndex()
 	}
 	for _, file := range files {
+		if _, indexed := index.Files[file.path]; index.Full && !indexed {
+			continue
+		}
 		if current := index.Files[file.path]; current.Missing {
 			current.Missing = false
 			index.Files[file.path] = current
@@ -416,10 +471,10 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		mode, updated, err := collectHistoryFile(file, index.Files[file.path], store, pass, decoder)
 		stats.bytesRead += before - pass.bytes
 		if err != nil {
-			if errors.Is(err, edge.ErrHistoryLimit) {
-				stats.tooLarge++
+			if errors.Is(err, errHistoryFull) {
+				return stats, nil
 			}
-			stats.errors++
+			accountHistoryReadError(&stats, err)
 			continue
 		}
 		switch mode {
@@ -442,12 +497,118 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	index.More = stats.more
 	writeIndex := indexChanged || index.Pending || index.More != priorMore
 	index.Pending = false
+	if index.Full {
+		stats, err = finishHistoryFull(&index, config, store, decoder, pass, files, indexChanged, stats)
+		return stats, err
+	}
 	if writeIndex {
-		if err := store.SaveIndex(index); err != nil {
+		if err := saveIndex(); err != nil {
+			if errors.Is(err, errHistoryFull) {
+				return stats, nil
+			}
 			return stats, err
 		}
 	}
 	return stats, nil
+}
+
+func accountHistoryReadError(stats *historyStats, err error) {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, edge.ErrHistoryLimit):
+		stats.tooLarge++
+	default:
+		stats.errors++
+	}
+}
+
+// finishHistoryFull publishes a readable capacity-limited prefix. Known
+// indexed paths remain eligible for appends. Omitted paths are counted from
+// filenames and transcript metadata, never by re-reading record bodies.
+func finishHistoryFull(index *edge.HistoryIndex, config History, store edge.HistoryPersistence, decoder edge.HistoryDecoder, pass *historyPass, files []historyPath, dirty bool, stats historyStats) (historyStats, error) {
+	if index.Files == nil {
+		index.Files = map[string]edge.HistoryFile{}
+	}
+	unindexed := index.UnindexedFiles
+	if pass.expired() {
+		stats.more = true
+	} else {
+		count, err := store.CountUnindexedRecords(pass.ctx, index.Files)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				stats.more = true
+			} else {
+				return stats, err
+			}
+		} else {
+			unindexed = count
+		}
+	}
+	listingErrors := 0
+	if files == nil {
+		files, listingErrors = historyPaths(config, pass, decoder)
+		stats.files, stats.errors = len(files), listingErrors
+	}
+	for _, file := range files {
+		if pass.expired() {
+			stats.more = true
+			break
+		}
+		if _, ok := index.Files[file.path]; ok {
+			continue
+		}
+		_, _, statErr := store.StatRecord(file.path)
+		switch {
+		case statErr == nil, errors.Is(statErr, edge.ErrCorrupt):
+		case errors.Is(statErr, fs.ErrNotExist):
+			unindexed++
+		default:
+			stats.errors++
+		}
+	}
+	stats.more = stats.more || pass.expired()
+	changed := dirty || !index.Full || index.Pending || index.Recovery != nil || index.UnindexedFiles != unindexed || index.More != stats.more
+	index.Full, index.UnindexedFiles = true, unindexed
+	index.Pending, index.Recovery, index.More = false, nil, stats.more
+	stats.full, stats.unindexed = true, unindexed
+	if !changed {
+		return stats, nil
+	}
+	paths := make([]string, 0, len(index.Files))
+	for path := range index.Files {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	clipped := false
+	for {
+		index.Revision++
+		if err := store.SaveIndex(*index); err == nil {
+			return stats, nil
+		} else if !errors.Is(err, edge.ErrHistoryLimit) {
+			return stats, err
+		} else if len(paths) == 0 {
+			return stats, err
+		}
+		// A huge cursor update or legacy checkpoint may leave no room for the
+		// full marker. Omit one indexed path, never its retained record body.
+		if len(index.Files) == 0 {
+			break
+		}
+		if !clipped {
+			index.Files = maps.Clone(index.Files)
+			clipped = true
+		}
+		path := paths[len(paths)-1]
+		delete(index.Files, path)
+		paths = paths[:len(paths)-1]
+		count, err := store.CountUnindexedRecords(pass.ctx, index.Files)
+		if err != nil {
+			return stats, err
+		}
+		index.UnindexedFiles = count
+		stats.unindexed = count
+	}
+	return stats, edge.ErrHistoryLimit
 }
 
 func loadHistoryRecord(store edge.HistoryPersistence, path string, pass *historyPass) (edge.HistoryRecord, bool, error) {

@@ -131,14 +131,14 @@ func TestHistoryRecoveryRetainsValidRecords(t *testing.T) {
 		t.Fatalf("recovery copy is missing: %v", err)
 	}
 	budget := int64(maxHistoryIndex)
-	records, after, err := store.RecoverRecords(context.Background(), "", &budget)
+	records, after, _, err := store.RecoverRecords(context.Background(), "", &budget, nil)
 	file, kept := records[record.Path]
 	if err != nil || len(records) != 1 || !kept || !file.Missing || file.RecordSize == 0 || after != "" {
 		t.Fatalf("recovered records = %+v, %v", records, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	records, after, err = store.RecoverRecords(ctx, "", &budget)
+	records, after, _, err = store.RecoverRecords(ctx, "", &budget, nil)
 	if !errors.Is(err, context.Canceled) || len(records) != 0 || after != "" {
 		t.Fatalf("canceled recovery decoded records: records=%d after=%q err=%v", len(records), after, err)
 	}

@@ -46,7 +46,7 @@ func TestHistoryRecoveryResumesWithinByteBudget(t *testing.T) {
 	seen := map[string]bool{}
 	for pass := 1; pass <= 3; pass++ {
 		budget := int64(1)
-		records, next, err := store.RecoverRecords(context.Background(), after, &budget)
+		records, next, _, err := store.RecoverRecords(context.Background(), after, &budget, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
