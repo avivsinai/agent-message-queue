@@ -182,7 +182,9 @@ remote snapshot. Transcript history lives under `history-v1/`:
 - A one-shot sync does not collect history. Watch passes use the caller's
   history deadline and retain partially completed work before the next pass.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
-  The next watch pass rebuilds it, capped as above.
+  The next watch pass rebuilds it from surviving source transcripts, capped as
+  above. This reset permanently discards retained history for deleted
+  transcripts. There is no automatic deletion of those records.
 
 ## Machine agent credential
 
