@@ -42,3 +42,15 @@ func TestParseDoctorOpsReadsHookActivity(t *testing.T) {
 		t.Fatalf("hook activity = %+v, manual status = %q", a, entries[0].PresenceStatus)
 	}
 }
+
+func TestParseDoctorOpsReadsDoorbellDelivery(t *testing.T) {
+	data := []byte(`{"ops":{"agents":[{"handle":"pi","presence_source":"notifier_live","doorbell_delivery":{"state":"queued","attempt_id":"doorbell-abc-1","generation":"gen-1","observed_at":"2026-11-28T11:58:00Z","age_source":"enqueued","age_seconds":120,"inspect":"amq wake check --me pi"}}]}}`)
+	entries, _, err := parseDoctorOps("s1", data, time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %+v, err=%v", entries, err)
+	}
+	d := entries[0].DoorbellDelivery
+	if d == nil || d.State != "queued" || d.AttemptID != "doorbell-abc-1" || d.Generation != "gen-1" || d.AgeSource != "enqueued" || d.ObservedAt != "2026-11-28T11:58:00Z" {
+		t.Fatalf("doorbell delivery = %+v", d)
+	}
+}

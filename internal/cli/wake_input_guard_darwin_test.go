@@ -179,8 +179,23 @@ func TestWakeHoldsDoorbellAfterInputSinceSubmit(t *testing.T) {
 
 // The input-guard brief for sy9c could not distinguish a held pass from a typed doorbell.
 func TestDoorbellResultsRecordGuardHoldAndStaleRelease(t *testing.T) {
-	h, read, _ := guardedClaudeDoorbell(t)
-	read("draft")
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	submittedAt := h.now.Add(-2 * time.Second)
+	lastRead := h.now.Add(-time.Second)
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.settings.inputGuard = true
+	h.cfg.inputGuard = &wakeInputGuard{
+		installation: func() string { return "proper (claude)" },
+		submitTime:   func() time.Time { return submittedAt },
+		// The terminal's original read timestamp is fixed. The submit happened
+		// earlier still, so the held pass does not classify it as a clean submit.
+		sample: func() (ttyInputState, error) {
+			return ttyInputState{hasLastRead: true, lastRead: lastRead}, nil
+		},
+	}
+	if !h.cfg.hasCurrentSubmit() {
+		t.Fatal("submission did not arm the deterministic input sample")
+	}
 	h.send("pending", "normal")
 	h.scan(h.cfg)
 	h.advance(35 * time.Second)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"time"
 
@@ -55,7 +56,7 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	defer c.mu.Unlock()
 	at := c.now()
 	fresh := c.store.Freshness()
-	return current == generation && c.fresh == fresh && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && cfg == c.cfg
+	return current == generation && c.fresh == fresh && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg)
 }
 
 func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
@@ -65,7 +66,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	defer c.mu.Unlock()
 	generation, probeErr := c.store.PublishedGeneration(ctx, &c.probe)
 	fresh := c.store.Freshness()
-	if probeErr == nil && generation == c.generation && bucket == c.bucket && cfg.Board == c.cfg && fresh == c.fresh {
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh {
 		return c.model
 	}
 	state, err := c.state, error(nil)

@@ -22,51 +22,82 @@ type resumeRow struct {
 func runLaunchResumeAll(args []string) error {
 	fs := flag.NewFlagSet("launch resume", flag.ContinueOnError)
 	all := fs.Bool("all", false, "Inspect all registered launch roots and current-project sessions")
+	session := fs.String("session", "", "Inspect one current-project session with --if-generation")
+	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume --all [--dry-run] [--json]", "Reopen sessions whose saved terminals are all absent after a proven host reboot.", "Unindexed pre-upgrade roots outside the current project are undiscoverable.")
+	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Reopen sessions whose saved terminals are all absent after a proven host reboot.", "Unindexed pre-upgrade roots outside the current project are undiscoverable.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
-	if !*all || fs.NArg() != 0 {
-		return UsageError("launch resume requires --all")
+	targeted := *session != ""
+	if *all == targeted || fs.NArg() != 0 || targeted && strings.TrimSpace(*generation) == "" || !targeted && *generation != "" {
+		return UsageError("launch resume requires --all, or --session NAME with --if-generation NONCE")
 	}
-	hints, err := launch.RegisteredLaunchRoots()
-	if err != nil {
-		return err
-	}
-	local, err := currentLaunchRoots()
-	if err != nil {
-		hints = append(hints, launch.LaunchRoot{Root: ".", Problem: err.Error()})
-	} else {
-		// Live discovery can recover a local session after its directory was replaced.
-		// A different registered project at the same path needs operator resolution.
-		byRoot := make(map[string]int, len(hints))
-		for i, h := range hints {
-			byRoot[h.Root] = i
+	if targeted {
+		if err := validateSessionName(*session); err != nil {
+			return UsageError("invalid session: %v", err)
 		}
-		for _, h := range local {
-			if i, present := byRoot[h.Root]; present {
-				if hints[i].Project != h.Project {
-					hints[i].Problem = "multiple projects refer to the same session root; inspect the project declarations"
+	}
+	var hints []launch.LaunchRoot
+	var err error
+	if targeted {
+		local, localErr := currentLaunchRoots()
+		if localErr != nil {
+			return localErr
+		}
+		root, selectErr := selectLaunchResumeRoot(local, *session)
+		if selectErr != nil {
+			return selectErr
+		}
+		hints = []launch.LaunchRoot{root}
+	} else {
+		hints, err = launch.RegisteredLaunchRoots()
+		if err != nil {
+			return err
+		}
+		local, err := currentLaunchRoots()
+		if err != nil {
+			hints = append(hints, launch.LaunchRoot{Root: ".", Problem: err.Error()})
+		} else {
+			// Live discovery can recover a local session after its directory was replaced.
+			// A different registered project at the same path needs operator resolution.
+			byRoot := make(map[string]int, len(hints))
+			for i, h := range hints {
+				byRoot[h.Root] = i
+			}
+			for _, h := range local {
+				if i, present := byRoot[h.Root]; present {
+					if hints[i].Project != h.Project {
+						hints[i].Problem = "multiple projects refer to the same session root; inspect the project declarations"
+					} else {
+						hints[i] = h
+					}
 				} else {
-					hints[i] = h
+					hints = append(hints, h)
 				}
-			} else {
-				hints = append(hints, h)
 			}
 		}
 	}
 	slices.SortFunc(hints, func(a, b launch.LaunchRoot) int { return strings.Compare(a.Root, b.Root) })
 	rows := []resumeRow{}
 	failed := false
+	contextMismatch := false
 	for _, h := range hints {
 		row := resumeRow{Root: h.Root, Session: h.Session}
-		state, err := resumeRegistered(h, *dry)
+		state, err := resumeRegistered(h, *dry, strings.TrimSpace(*generation))
 		if err != nil {
 			state = launch.RebootState{Status: "action_required", Reason: "resume_failed", Remedy: err.Error()}
 		}
+		if targeted && state.Status == "skipped" {
+			state.Status = "action_required"
+			state.Remedy = "Targeted resume did not start " + *session + ": " + state.Reason + ". Inspect amq session list --json and the launch binding before retrying."
+			if state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root" {
+				state.Remedy = "Run from that session's own context, or unset AM_SESSION or AM_ROOT and retry from its project."
+			}
+		}
 		row.RebootState = state
+		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
 		failed = failed || row.Status == "action_required"
 	}
@@ -85,6 +116,9 @@ func runLaunchResumeAll(args []string) error {
 				return err
 			}
 		}
+	}
+	if contextMismatch {
+		return ContextMismatchError("one or more sessions are outside the pinned context")
 	}
 	if failed {
 		return ActionRequiredError("one or more sessions require attention")
@@ -150,7 +184,25 @@ func currentLaunchRoots() ([]launch.LaunchRoot, error) {
 	return local, nil
 }
 
-func resumeRegistered(h launch.LaunchRoot, dry bool) (launch.RebootState, error) {
+func selectLaunchResumeRoot(hints []launch.LaunchRoot, session string) (launch.LaunchRoot, error) {
+	var selected launch.LaunchRoot
+	found := false
+	for _, h := range hints {
+		if h.Session != session {
+			continue
+		}
+		if found {
+			return launch.LaunchRoot{}, UsageError("session %s is declared by more than one root", session)
+		}
+		selected, found = h, true
+	}
+	if !found {
+		return launch.LaunchRoot{}, NotFoundError("launch session %q not found in the current project", session)
+	}
+	return selected, nil
+}
+
+func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) (launch.RebootState, error) {
 	var empty launch.RebootState
 	if h.Problem != "" {
 		return empty, errors.New(h.Problem)
@@ -234,6 +286,10 @@ func resumeRegistered(h launch.LaunchRoot, dry bool) (launch.RebootState, error)
 	state := launch.InspectReboot(root, host, launchBackends())
 	if state.Status != "eligible" {
 		return state, nil
+	}
+	if expectedGeneration != "" && state.Generation != expectedGeneration {
+		return launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: state.Generation,
+			Remedy: "Run amq session list --json and retry with the current eligible generation."}, nil
 	}
 	declaration := filepath.Join(h.Project, ".amq", "launch.json")
 	data, exists, err := readOptionalRegular(declaration)

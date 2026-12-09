@@ -242,6 +242,18 @@ func (s Snapshot) openRequests() map[string]bool {
 // openObligations yields the message key and the debt of each remaining owner.
 func (s Snapshot) openObligations(cutoff time.Time) iter.Seq2[string, *thread.Obligation] {
 	return func(yield func(string, *thread.Obligation) bool) {
+		for key, ob := range s.allObligations(cutoff) {
+			if ob.Open() && !yield(key, ob) {
+				return
+			}
+		}
+	}
+}
+
+// allObligations yields the message key and reduced obligation (open, closed,
+// or expired) of every opener across request namespaces.
+func (s Snapshot) allObligations(cutoff time.Time) iter.Seq2[string, *thread.Obligation] {
+	return func(yield func(string, *thread.Obligation) bool) {
 		for _, ns := range s.requestNamespaces() {
 			obligations := ns.obligations(s, cutoff)
 			// The reducer checks for news from the owner only for entries with
@@ -263,7 +275,7 @@ func (s Snapshot) openObligations(cutoff time.Time) iter.Seq2[string, *thread.Ob
 				}
 			}
 			for _, ob := range obligations {
-				if ob.Open() && !yield(ns.keys[ob.Opener.ID], ob) {
+				if !yield(ns.keys[ob.Opener.ID], ob) {
 					return
 				}
 			}

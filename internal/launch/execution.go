@@ -68,9 +68,20 @@ type rexExecution struct {
 	Holder   *HolderIdentity `json:"holder,omitempty"`
 }
 
+// cmuxExecution anchors a cmux seat. Layout is the launch nonce of the bound
+// layout; Workspace and Surface name the workspace and surface for replacement
+// verification; Holder is the process that execs the provider.
+type cmuxExecution struct {
+	Layout    string          `json:"layout"`
+	Workspace string          `json:"workspace,omitempty"`
+	Surface   string          `json:"surface,omitempty"`
+	Holder    *HolderIdentity `json:"holder,omitempty"`
+}
+
 type ExecutionTicket struct {
 	GhosttySeat       *ghosttyExecution  `json:"ghostty_seat,omitempty"`
 	RexSeat           *rexExecution      `json:"rex_seat,omitempty"`
+	CmuxSeat          *cmuxExecution     `json:"cmux_seat,omitempty"`
 	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`

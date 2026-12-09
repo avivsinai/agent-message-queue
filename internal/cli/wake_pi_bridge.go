@@ -79,6 +79,14 @@ const (
 	piBridgeLivenessLive         wakePiBridgeLivenessState = "live"
 )
 
+// wakePiBridgeQueuedDoorbell is the generation-scoped queue attestation that
+// bridge.liveness publishes after pi.sendMessage(..., {deliverAs: "followUp"})
+// succeeds while pi is busy and before the matching message_start fires.
+type wakePiBridgeQueuedDoorbell struct {
+	Attempt    string
+	EnqueuedAt time.Time
+}
+
 // wakePiBridgeLiveness is the part of bridge.liveness the doorbell needs.
 type wakePiBridgeLiveness struct {
 	PID            int
@@ -91,6 +99,7 @@ type wakePiBridgeLiveness struct {
 	Age            time.Duration
 	Detail         string
 	Upgrade        string
+	QueuedDoorbell *wakePiBridgeQueuedDoorbell
 }
 
 // piBridgeProcessID names the process a bridge record or doorbell ask belongs to.
@@ -249,7 +258,11 @@ func decidePiBridge(f piBridgeFacts) piBridgeDecision {
 			if f.Liveness.State == piBridgeLivenessAbsent && f.ProcessStatus == piBridgeProcessAlive {
 				return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "bridge_absent"}
 			}
-			if active.ClaimLost || (f.Liveness.State == piBridgeLivenessStale && f.Liveness.Age >= wakePiBridgeStaleRelease) {
+			reaffirmedQueued := liveVerified &&
+				f.Liveness.QueuedDoorbell != nil &&
+				f.Liveness.QueuedDoorbell.Attempt == active.AttemptID &&
+				!piBridgeClaimSuperseded(active.Req, f.Liveness)
+			if (!reaffirmedQueued && active.ClaimLost) || (f.Liveness.State == piBridgeLivenessStale && f.Liveness.Age >= wakePiBridgeStaleRelease) {
 				return piBridgeDecision{action: piBridgeActionRetireLostClaim}
 			}
 			return piBridgeDecision{action: piBridgeActionPresentClaim}
@@ -458,6 +471,10 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Doorbell          bool            `json:"doorbell"`
 		BridgeRevision    int             `json:"bridge_revision"`
 		Upgrade           json.RawMessage `json:"upgrade"`
+		QueuedDoorbell    *struct {
+			Attempt    string `json:"attempt"`
+			EnqueuedAt string `json:"enqueued_at"`
+		} `json:"queued_doorbell"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
@@ -504,6 +521,14 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		return out
 	}
 	out.State = piBridgeLivenessLive
+	if rec.QueuedDoorbell != nil && wakePiBridgeAttemptShape(rec.QueuedDoorbell.Attempt) {
+		if enqueuedAt, err := time.Parse(time.RFC3339Nano, rec.QueuedDoorbell.EnqueuedAt); err == nil && !enqueuedAt.After(now.Add(wakeDialogRecheck)) {
+			out.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{
+				Attempt:    rec.QueuedDoorbell.Attempt,
+				EnqueuedAt: enqueuedAt.UTC(),
+			}
+		}
+	}
 	return out
 }
 
@@ -1471,6 +1496,27 @@ func keepWakePiBridgeTurnFile(file string, now time.Time) bool {
 		return false
 	}
 	return now.Before(turn.UpdatedAt.Add(wakePiBridgeAskHold))
+}
+
+func readWakePiBridgeAcceptedAt(doorbellDir, attemptID string, now time.Time) (time.Time, bool) {
+	data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".result.json"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var res struct {
+		Protocol string `json:"protocol"`
+		Accepted bool   `json:"accepted"`
+		Attempt  string `json:"attempt"`
+		At       string `json:"at"`
+	}
+	if json.Unmarshal(data, &res) != nil || res.Protocol != wakePiBridgeProtocol || res.Attempt != attemptID || !res.Accepted {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, res.At)
+	if err != nil || at.After(now.Add(wakeDialogRecheck)) {
+		return time.Time{}, false
+	}
+	return at.UTC(), true
 }
 
 // readWakePiBridgeTurnFile reads one turn attestation file.

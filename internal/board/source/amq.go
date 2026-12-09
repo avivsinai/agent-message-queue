@@ -382,26 +382,27 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				EligibleCount          int     `json:"eligible_count"`
 				PassiveCount           int     `json:"passive_count"`
 				// Pointer: missing key distinguishes "amq without this field, fall back to the union age" from "amq with this field, no eligible mail yet".
-				OldestEligibleUnreadAgeSeconds *float64               `json:"oldest_eligible_unread_age_seconds"`
-				DLQCount                       int                    `json:"dlq_count"`
-				DLQCountError                  string                 `json:"dlq_count_error"`
-				PresenceStatus                 string                 `json:"presence_status"`
-				HookActivity                   *presence.HookActivity `json:"hook_activity"`
-				PresenceAgeSeconds             float64                `json:"presence_age_seconds"`
-				PresenceSource                 string                 `json:"presence_source"`
-				NotifierStatus                 string                 `json:"notifier_status"`
-				NotifierMode                   string                 `json:"notifier_mode"`
-				NotifierReason                 string                 `json:"notifier_reason"`
-				DoorbellParked                 bool                   `json:"doorbell_parked"`
-				PiBridge                       string                 `json:"pi_bridge"`
-				OldestUnreadAt                 time.Time              `json:"oldest_unread_at"`
-				OldestEligibleUnreadAt         time.Time              `json:"oldest_eligible_unread_at"`
-				PresenceAt                     time.Time              `json:"presence_at"`
-				LastSentAt                     time.Time              `json:"last_sent_at"`
-				LastReadAt                     time.Time              `json:"last_read_at"`
-				LastSentAgeSeconds             *float64               `json:"last_sent_age_seconds"`
-				LastReadAgeSeconds             *float64               `json:"last_read_age_seconds"`
-				Identity                       *identity              `json:"identity"`
+				OldestEligibleUnreadAgeSeconds *float64                `json:"oldest_eligible_unread_age_seconds"`
+				DLQCount                       int                     `json:"dlq_count"`
+				DLQCountError                  string                  `json:"dlq_count_error"`
+				PresenceStatus                 string                  `json:"presence_status"`
+				HookActivity                   *presence.HookActivity  `json:"hook_activity"`
+				PresenceAgeSeconds             float64                 `json:"presence_age_seconds"`
+				PresenceSource                 string                  `json:"presence_source"`
+				NotifierStatus                 string                  `json:"notifier_status"`
+				NotifierMode                   string                  `json:"notifier_mode"`
+				NotifierReason                 string                  `json:"notifier_reason"`
+				DoorbellParked                 bool                    `json:"doorbell_parked"`
+				PiBridge                       string                  `json:"pi_bridge"`
+				DoorbellDelivery               *board.DoorbellDelivery `json:"doorbell_delivery"`
+				OldestUnreadAt                 time.Time               `json:"oldest_unread_at"`
+				OldestEligibleUnreadAt         time.Time               `json:"oldest_eligible_unread_at"`
+				PresenceAt                     time.Time               `json:"presence_at"`
+				LastSentAt                     time.Time               `json:"last_sent_at"`
+				LastReadAt                     time.Time               `json:"last_read_at"`
+				LastSentAgeSeconds             *float64                `json:"last_sent_age_seconds"`
+				LastReadAgeSeconds             *float64                `json:"last_read_age_seconds"`
+				Identity                       *identity               `json:"identity"`
 				Dialog                         *struct {
 					State      string  `json:"state"`
 					OpenedAt   string  `json:"opened_at"`
@@ -481,6 +482,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			NotifierReason:                 a.NotifierReason,
 			DoorbellParked:                 a.DoorbellParked,
 			PiBridge:                       a.PiBridge,
+			DoorbellDelivery:               a.DoorbellDelivery,
 			OldestUnreadAt:                 a.OldestUnreadAt,
 			OldestEligibleUnreadAt:         oldestEligibleAt,
 			PresenceAt:                     a.PresenceAt,

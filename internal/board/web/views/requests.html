@@ -2,7 +2,7 @@
 <section class="view view-requests" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
   <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages.</p></div>
   <label class="search">Search Requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
-  {{template "coverage" .Coverage}}
+  {{template "coverage" (coverageArgs .Coverage ($.HasView "sources"))}}
   <div class="request-summary">
     <label class="older-toggle"><input type="checkbox" id="include-older"{{if .IncludeOlder}} checked{{end}}> Include older than 14 days</label>
     <details class="request-counting"><summary>How this is counted</summary><div class="detail-content">

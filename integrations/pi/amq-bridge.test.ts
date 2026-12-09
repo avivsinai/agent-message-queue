@@ -2155,6 +2155,8 @@ test("the doorbell is claimed, shown once as the visible custom message, and acc
 			details: { attempt: "attempt-1", generation: h.generation() },
 		});
 		assert.deepEqual(h.customSent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+		// Idle submissions route through pi's start path, not its busy followUp queue.
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell, undefined);
 		// The acceptance result exists only after the matching message_start.
 		assert.equal(fs.existsSync(path.join(h.dir, "doorbell", "attempt-1.result.json")), false);
 		await h.emit("message_start", doorbellMessageStart("attempt-1", h.generation()));
@@ -2246,6 +2248,9 @@ test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generat
 		});
 		assert.deepEqual(h.customSent[0].options, { triggerTurn: true, deliverAs: "followUp" });
 		assert.deepEqual(h.sent, []);
+		const liveAfterQueue = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(liveAfterQueue.queued_doorbell?.attempt, "attempt-busy-1");
+		assert.ok(Number.isFinite(Date.parse(String(liveAfterQueue.queued_doorbell?.enqueued_at))));
 
 		// A second cohort while the first doorbell is still queued and not
 		// started adds nothing: refused as already queued, zero second sendMessage.
@@ -2254,6 +2259,8 @@ test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generat
 		assert.equal(doorbellDecision(h, "attempt-busy-2")?.decision, "refused");
 		assert.match(String(doorbellDecision(h, "attempt-busy-2")?.reason), /queued/i);
 		assert.equal(h.customSent.length, 1);
+		const liveAfterRefusal = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.deepEqual(liveAfterRefusal.queued_doorbell, liveAfterQueue.queued_doorbell);
 
 		// Acceptance arrives when pi starts the queued custom message; turn
 		// attestation begins running and the queued slot clears.
@@ -2262,6 +2269,8 @@ test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generat
 		assert.equal(res1.accepted, true);
 		const turn1 = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-busy-1.turn.json"), "utf8"));
 		assert.equal(turn1.phase, "running");
+		const liveAfterStart = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(liveAfterStart.queued_doorbell, undefined);
 
 		// Now that attempt-busy-1 has started (still busy in its turn), a new
 		// cohort can queue one follow-up doorbell; when its message_start fires
@@ -2290,12 +2299,14 @@ test("hgwz: an aborted run clears a queued doorbell that never started", async (
 		await h.waitFor(() => doorbellDecision(h, "attempt-abort-1") !== null);
 		assert.equal(doorbellDecision(h, "attempt-abort-1")?.decision, "claimed");
 		assert.equal(h.customSent.length, 1);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell?.attempt, "attempt-abort-1");
 
 		h.state.idle = true;
 		h.state.pending = false;
 		await h.emit("agent_settled", { aborted: true });
 		const res = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-abort-1.result.json"), "utf8"));
 		assert.equal(res.accepted, false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell, undefined);
 
 		// A fresh ask can now be claimed and queued.
 		h.state.idle = false;

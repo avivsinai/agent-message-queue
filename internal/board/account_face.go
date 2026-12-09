@@ -57,11 +57,17 @@ func (r trailingModelRow) figure(w Usage) string {
 	case "":
 		return "cost by kind unavailable"
 	default:
-		return costFigure(w) + costOrMore(w)
+		return textCostRowForKind(r.kind, w, false)
 	}
 }
 
 func setKindShares(rows []pageCostRow, usageRows []Usage, kinds []usage.AccountKind) {
+	usageRows = append([]Usage(nil), usageRows...)
+	for i := range usageRows {
+		if i < len(kinds) && usesListPrice(kinds[i]) {
+			usageRows[i] = listPriceUsage(usageRows[i])
+		}
+	}
 	totals := map[usage.AccountKind]float64{}
 	for i := range rows {
 		if i >= len(usageRows) || kinds[i] == "" || kinds[i] == usage.KindInternal || usageRows[i].CostUSD == nil {
@@ -294,7 +300,7 @@ func writeTypedBreakdown(b *strings.Builder, u *UsageView) {
 			if a.Kind == usage.KindInternal {
 				fmt.Fprintf(&seats, "    %s %s: %s\n", label, wk.Handle, tokenFigure([]Usage{w}))
 			} else {
-				fmt.Fprintf(&seats, "    %s %s: %s · %s%s\n", label, wk.Handle, kindPhrase(a.Kind), costFigure(w), costOrMore(w))
+				fmt.Fprintf(&seats, "    %s %s: %s\n", label, wk.Handle, textCostRowForKind(a.Kind, w, true))
 			}
 		}
 		if a.Kind == usage.KindInternal && a.OtherSessions > 0 {

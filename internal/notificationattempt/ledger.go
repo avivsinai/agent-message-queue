@@ -118,6 +118,29 @@ type Record struct {
 // Attempt is the joined view of a prepared record and its optional result,
 // used by trace and doctor. State is derived from the ordered lifecycle for a
 // v2 attempt, or from the v1 result outcome for a legacy attempt.
+// RFC3339Nano permits variable fractional precision: raw text order is not
+// time order when a timestamp omits trailing fractional zeros. Sorted paths
+// receive validated timestamps; retain the historical text comparison for
+// any unvalidated caller rather than inventing a time from invalid evidence.
+func compareNotificationTimestamps(left, right string) int {
+	if left == right {
+		return 0
+	}
+	leftTime, leftErr := time.Parse(time.RFC3339Nano, left)
+	rightTime, rightErr := time.Parse(time.RFC3339Nano, right)
+	if leftErr != nil || rightErr != nil {
+		return strings.Compare(left, right)
+	}
+	switch {
+	case leftTime.Before(rightTime):
+		return -1
+	case rightTime.Before(leftTime):
+		return 1
+	default:
+		return 0
+	}
+}
+
 type Attempt struct {
 	State    string   `json:"state"`
 	Prepared Record   `json:"prepared"`
@@ -565,7 +588,14 @@ func ListDeliveryRoot(root *fsq.DeliveryRoot, agent, messageID string) ([]Attemp
 	preparedByAttempt := make(map[string]Record)
 	legacyResultByAttempt := make(map[string]Record)
 	lifecycleByAttempt := make(map[string][]Record)
-	for _, rec := range records {
+	// The append-only log supplies the tie-breaker between equal timestamps.
+	// A stable sort of map-derived attempts alone would preserve map order,
+	// not the ledger's delivery order.
+	journalOrder := make(map[string]int, len(records))
+	for i, rec := range records {
+		if _, seen := journalOrder[rec.AttemptID]; !seen {
+			journalOrder[rec.AttemptID] = i
+		}
 		switch rec.Phase {
 		case PhaseResult:
 			if rec.State != "" {
@@ -630,7 +660,10 @@ func ListDeliveryRoot(root *fsq.DeliveryRoot, agent, messageID string) ([]Attemp
 		attempts = append(attempts, attempt)
 	}
 	sort.SliceStable(attempts, func(i, j int) bool {
-		return attempts[i].Prepared.RecordedAt < attempts[j].Prepared.RecordedAt
+		if order := compareNotificationTimestamps(attempts[i].Prepared.RecordedAt, attempts[j].Prepared.RecordedAt); order != 0 {
+			return order < 0
+		}
+		return journalOrder[attempts[i].Prepared.AttemptID] < journalOrder[attempts[j].Prepared.AttemptID]
 	})
 	return attempts, nil
 }
@@ -830,10 +863,10 @@ type compactedAttempt struct {
 
 func sortCompactedNewestFirst(attempts []compactedAttempt) {
 	sort.SliceStable(attempts, func(i, j int) bool {
-		if attempts[i].latestTime == attempts[j].latestTime {
+		if compareNotificationTimestamps(attempts[i].latestTime, attempts[j].latestTime) == 0 {
 			return attempts[i].id < attempts[j].id
 		}
-		return attempts[i].latestTime > attempts[j].latestTime
+		return compareNotificationTimestamps(attempts[i].latestTime, attempts[j].latestTime) > 0
 	})
 }
 
@@ -933,7 +966,7 @@ func compactAttempt(id string, records []Record) (compactedAttempt, error) {
 
 	latestTime := ""
 	for _, record := range ordered {
-		if record.RecordedAt > latestTime {
+		if compareNotificationTimestamps(latestTime, record.RecordedAt) < 0 {
 			latestTime = record.RecordedAt
 		}
 	}

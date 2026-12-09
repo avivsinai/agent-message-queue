@@ -121,6 +121,7 @@ type opsAgent struct {
 	NotifierReason       string                   `json:"notifier_reason,omitempty"`
 	DoorbellParked       bool                     `json:"doorbell_parked,omitempty"`
 	PiBridge             string                   `json:"pi_bridge,omitempty"`
+	DoorbellDelivery     *wakeDoorbellDelivery    `json:"doorbell_delivery,omitempty"`
 	DoorbellAttempts     uint                     `json:"doorbell_attempts,omitempty"`
 	NotificationAttempts []opsNotificationAttempt `json:"notification_attempts,omitempty"`
 	// Dialog is the seat's harness dialog state, read through the wake's
@@ -357,6 +358,8 @@ func runOpsChecksWithSchema(
 					Code: "pi_bridge_unloaded", Status: "warn",
 					Message: fmt.Sprintf("Agent %s: the pi bridge is not loaded since %s; new mail is typed in the terminal once per mail group and not repeated. Remedy: %s", handle, live.Age.Round(time.Second), remedy),
 				})
+			} else {
+				agent.DoorbellDelivery = inspectOpsPiBridgeDelivery(root, handle, now)
 			}
 		}
 		agent.Dialog = opsAgentDialogFor(&agent, root, handle, now)

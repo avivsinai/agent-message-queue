@@ -9,8 +9,13 @@ a crash cannot turn that gap into permission to spawn a duplicate layout.
 Run `amq launch resume --all --dry-run` to preview saved layouts. Run
 `amq launch resume --all` to start the eligible sessions. Both forms accept
 `--json`, and `amq session list --json` reports reboot eligibility for named
-sessions in the selected base. Each session uses its normal resume policy
-and requires a trusted launch plan.
+sessions in the selected base. To start only one current-project session, run
+`amq launch resume --session NAME --if-generation NONCE` with the eligible
+generation from `session list --json`; a changed or ineligible binding exits 6
+without creating a layout. On `outside_session_pin` or
+`outside_selected_root`, the command emits that session's row first and exits 5
+(`context mismatch`). Each session uses its normal resume policy and requires a
+trusted launch plan.
 
 Each session confirms its launch declaration independently. Confirmation covers
 the generated fresh and resume commands for the declared seats. Editing the
@@ -389,11 +394,16 @@ managed process is still running, launch names the seat and PID and asks you to
 retry after the process exits. If a bound terminal is still present and its
 recorded holder has exited:
 
-- For a Claude Code or Pi seat whose foreground job and other tty processes
-  form one idle shell ancestry, AMQ sends Ctrl-C and resumes that seat in its
-  existing pane without changing its terminal UUID or binding. A busy or
-  unprovable tty returns `action_required` (exit `6`) naming the seat,
-  terminal, and foreground process and receives no key input.
+- For a Claude Code or Pi seat whose sole foreground process is a top-level
+  login shell (`argv[0]` starting with `-`, either directly or under `login`)
+  with no descendant jobs on the tty (detached non-foreground prompt helpers
+  are tolerated), AMQ sends Ctrl-C and resumes that seat in its existing pane
+  without changing its terminal UUID or binding. A busy or unprovable tty
+  returns `action_required` (exit `6`) naming the seat, terminal, and
+  foreground process and receives no key input. Known limitation: a builtin
+  that the login shell itself runs at its prompt (for example `read`) is
+  indistinguishable from an idle prompt; in-pane recovery and replace send
+  Ctrl-C first.
 - For any other provider (such as Codex), AMQ returns `action_required` (exit
   `6`, `ghostty_seat_recovery_unsupported`) naming the handle, window,
   terminal, exited PID, and provider, sends no key input, and prints the
