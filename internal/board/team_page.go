@@ -248,7 +248,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 			fmt.Fprintf(b, "    %s\n", strings.Join(parts, " · "))
 		}
 		if len(session.Conversation.Messages) == 0 {
-			b.WriteString("  No messages yet between the lead, the team lead and the coders.\n")
+			b.WriteString("  No messages yet for this team.\n")
 		} else {
 			fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", teamCountLabel(len(session.Conversation.Messages), "message"), teamCountLabel(len(session.Conversation.Threads), "AMQ thread"))
 		}

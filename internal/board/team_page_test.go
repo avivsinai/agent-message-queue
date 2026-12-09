@@ -145,7 +145,7 @@ func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "No messages yet between the lead, the team lead and the coders.") {
+	if !strings.Contains(out.String(), "No messages yet for this team.") {
 		t.Error("the reference empty conversation text is missing")
 	}
 	for _, unwanted := range []string{"No direct messages recorded for these declared team connections.", "No declared seats."} {
@@ -163,7 +163,7 @@ func TestTeamTextOmitsMissingRecordFacts(t *testing.T) {
 	}}
 	var out strings.Builder
 	writeTeam(&out, page)
-	for _, fragment := range []string{"no team lead declared", "No messages yet between the lead, the team lead and the coders.", "Mission: not in the team record", "The first message from the lead,", "First verified instruction", "The lead has sent the team lead no message yet.", "Last report: none yet"} {
+	for _, fragment := range []string{"no team lead declared", "No messages yet for this team.", "Mission: not in the team record", "The first message from the lead,", "First verified instruction", "The lead has sent the team lead no message yet.", "Last report: none yet"} {
 		if !strings.Contains(out.String(), fragment) {
 			t.Errorf("text Team lacks %q", fragment)
 		}

@@ -36,7 +36,7 @@
       <section class="team-thread" aria-label="Conversation">
         <div class="team-chat" aria-label="Messages" tabindex="0" data-team-chat="{{$team.ID}}">
           <div class="team-stream">
-            <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else}}No messages yet between the lead, the team lead and the coders.{{end}}</p>
+            <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else}}No messages yet for this team.{{end}}</p>
             {{range $team.Conversation.Threads}}{{if .Cut}}<p class="team-intro">Only the newest {{.Read}} messages between {{index .Between 0}} and {{index .Between 1}} are shown.</p>{{end}}{{end}}
             {{range teamTimeline $team.Conversation}}
             {{with .Message}}<article class="team-msg">
