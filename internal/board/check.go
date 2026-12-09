@@ -120,6 +120,7 @@ type Problem struct {
 	seatNudge        string
 	idleSeats        []Participant
 	requester        Participant
+	ownerSession     string
 	review           *radarPR
 	ambiguousSession bool
 }
@@ -415,9 +416,10 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), overdueAge(now.Sub(ask.NewsBy))
 		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
-			Text:      fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
-			summary:   fmt.Sprintf("%s · %s · %s", owner, wait, subject),
-			requester: ask.From}
+			Text:         fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
+			summary:      fmt.Sprintf("%s · %s · %s", owner, wait, subject),
+			requester:    ask.From,
+			ownerSession: ask.Owner.Session}
 		if !ask.Human {
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
 		}
@@ -618,10 +620,11 @@ func handleActiveElsewhere(stations []Station, st Station, window time.Duration,
 }
 
 func overdueAge(d time.Duration) string {
-	if d < time.Minute {
-		d = time.Minute
+	mins := int(d / time.Minute)
+	if mins < 1 {
+		mins = 1
 	}
-	return "overdue " + age(d)
+	return fmt.Sprintf("overdue %d min", mins)
 }
 
 // ownerWithdrawalAction copies the command for the permitted project owner.

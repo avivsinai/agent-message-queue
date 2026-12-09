@@ -322,9 +322,14 @@ func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
 
 // newsOverdueRecipients drops any recipient who is the request's local sender
 // (already notified by AMQ's --news-within follow-up timer) and keeps
-// named-session news notices scoped to the routed session.
+// named-session news notices (including human-owed deadlines) scoped to the
+// routed session.
 func (plan NotifyPlan) newsOverdueRecipients(problem Problem) []string {
-	if problem.Session != "" && problem.Session != plan.Session && (problem.requester.Project != "" || problem.requester.Session != plan.Session) {
+	ownerSession := problem.ownerSession
+	if ownerSession == "" {
+		ownerSession = problem.Session
+	}
+	if ownerSession != "" && ownerSession != plan.Session && (problem.requester.Project != "" || problem.requester.Session != plan.Session) {
 		return nil
 	}
 	var out []string

@@ -1042,6 +1042,53 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 			t.Fatalf("calls = %+v, want only peer request with overdue 7 min", r.calls)
 		}
 	})
+
+	// Review finding on PR #2086: preserve owner session for human news_overdue
+	// routing (s2 requester + s2 user stays out of s1) and format overdue
+	// durations >= 60m directly in minutes ("overdue 61 min").
+	t.Run("foreign human session skipped and hour-plus overdue stays in minutes", func(t *testing.T) {
+		store := noticeStore(t)
+		plan, r := noticeTestPlan(t, store)
+		plan.Recipients = []string{"lead"}
+		model := Model{
+			Generation: 1,
+			Schema:     Schema,
+			Asks: []Ask{
+				{
+					Key:     "/base#foreign-human",
+					Kind:    "question",
+					Subject: "Foreign owner question",
+					From:    Participant{Session: "s2", Handle: "requester"},
+					Owner:   Participant{Session: "s2", Handle: reservedHuman},
+					Human:   true,
+					Opened:  now.Add(-2 * time.Hour),
+					NewsBy:  now.Add(-61 * time.Minute),
+				},
+				{
+					Key:     "/base#local-61m",
+					Kind:    "todo",
+					Subject: "Hour-plus local deadline",
+					From:    Participant{Session: "s1", Handle: "peer"},
+					Owner:   Participant{Session: "s1", Handle: "worker"},
+					Opened:  now.Add(-2 * time.Hour),
+					NewsBy:  now.Add(-61 * time.Minute),
+				},
+			},
+		}
+		plan.Projected = func(_ Snapshot, at time.Time) Model {
+			model.PublishedAt, model.GeneratedAt = at, at
+			return model
+		}
+		plan.Now = func() time.Time { return now }
+
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify failed: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+		}
+		if len(r.calls) != 1 || r.calls[0].argv[5] != "lead" || !strings.Contains(r.calls[0].body, "Hour-plus local deadline") || !strings.Contains(r.calls[0].body, "overdue 61 min") {
+			t.Fatalf("calls = %+v, want only local request with overdue 61 min (no s2 human notice)", r.calls)
+		}
+	})
 }
 
 // agent-message-queue-noly (defect 4): seat notices for another session must
