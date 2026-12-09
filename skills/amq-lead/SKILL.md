@@ -41,7 +41,7 @@ Lead, after each review of a delivered task: send one message labelled `task:<id
 `{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}`.
 
 ```sh
-amq send --to <lead> --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
+amq send --to <worker> --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
 ```
 
 - verdict: pass = accepted as delivered; fix = sent back; takeover = you finished it yourself.
