@@ -758,6 +758,93 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	}
 }
 
+// agent-message-queue-p9dr: both seats stopped for a gateway outage and
+// waited until the lead mailed them. The floor retries an eligible connection
+// error, then stops when the seat's next turn clears it.
+func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	state := requestSnapshot()
+	state.Generation, state.PublishedAt = 1, time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
+	seat := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}}
+	var now time.Time
+	stop := ModelStop{SessionID: "seat", At: time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC), Detail: "502 no connection", Retry: true}
+	plan.Published = &state
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		m := Model{
+			Generation: 1, PublishedAt: at, GeneratedAt: at,
+			Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{seat}}},
+		}
+		attachUsage(&m)
+		for i := range m.Roster[0].Agents {
+			m.Roster[0].Agents[i].modelStop = stop
+			m.Roster[0].Agents[i].modelError = stop.Detail
+		}
+		buildFloor(&m, at, DefaultConfig(), at, "")
+		return m
+	}
+	plan.Now = func() time.Time { return now }
+	now = stop.At
+	for i, delay := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+		now = now.Add(delay)
+		report := Notify(context.Background(), plan)
+		if report.NoticeErr != nil || len(r.calls) != i+2 {
+			t.Fatalf("retry %d: calls=%d lead=%d noticeErr=%v err=%v problems=%#v", i+1, len(r.calls)-1, 1, report.NoticeErr, report.Err, report.Problems)
+		}
+		// The next transcript reaches a later failed assistant event. Its new
+		// timestamp must not reset this same conversation's growing backoff.
+		stop.At = now
+		retry := r.calls[len(r.calls)-1]
+		if retry.argv[5] != "worker" || retry.argv[1] != "send" || !strings.Contains(retry.body, "Continue your current work") || slices.Contains(retry.argv, "--notify") {
+			t.Fatalf("retry argv/body = %#v %q", retry.argv, retry.body)
+		}
+		before := len(r.calls)
+		Notify(context.Background(), plan)
+		if len(r.calls) != before {
+			t.Fatal("an early pass retried before the next backoff due time")
+		}
+	}
+	plan.Recipients = []string{"alt"}
+	Notify(context.Background(), plan) // prune the one-time lead notice.
+	stop = ModelStop{}
+	now = now.Add(30 * time.Minute)
+	before := len(r.calls)
+	Notify(context.Background(), plan)
+	if len(r.calls) != before {
+		t.Fatal("a completed next turn did not stop the retries")
+	}
+	// A conversation replacement starts a new retry lifecycle.
+	stop = ModelStop{SessionID: "replacement", At: now.Add(-time.Minute), Detail: "503 service unavailable", Retry: true}
+	now = now.Add(time.Minute)
+	Notify(context.Background(), plan)
+	if len(r.calls) != before+2 || r.calls[len(r.calls)-2].argv[5] != "alt" || r.calls[len(r.calls)-1].argv[5] != "worker" {
+		t.Fatalf("replacement conversation did not start the lead notice and its own retry lifecycle: %#v", r.calls[before:])
+	}
+}
+
+func TestNotifyDoesNotRetryAuthenticationOrQuotaModelErrors(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
+	plan.Now = func() time.Time { return now }
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{PublishedAt: at, GeneratedAt: at, Stations: []Station{{
+			Session: "s1", Handle: "worker", Counted: true, State: StationModelError,
+			StateWhy:  "403: API key quota exceeded; check plan and billing details",
+			ModelStop: ModelStop{SessionID: "seat", At: now.Add(-2 * time.Minute), Detail: "403: API key quota exceeded", Retry: false},
+		}}}
+	}
+	now = now.Add(32 * time.Minute)
+	Notify(context.Background(), plan)
+	if len(r.calls) != 1 || r.calls[0].argv[5] != "lead" {
+		t.Fatalf("non-retryable error sent a wake: %#v", r.calls)
+	}
+}
+
 // agent-message-queue-xkwc: floor seat_model_error notice must not dump every
 // open request into the message body, and its inspect command must stay scoped
 // to the stopped seat's session even when the lead is in another session.

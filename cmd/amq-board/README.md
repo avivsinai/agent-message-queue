@@ -492,8 +492,15 @@ It has no editing controls and no live, staging or release batch.
 - `seat_model_error`: the last event in the ready Pi seat's session file is an
   assistant model error. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
-  turn clears the stop, and an open prompt takes precedence. The notice lists
-  known open requests for that session and handle, the seat's last direct
+  turn clears the stop, and an open prompt takes precedence. A connection,
+  timeout, or upstream 408/5xx failure receives automatic ordinary-wake retries
+  after 2, 4, 8, and 16 minutes, then every 30 minutes. The retry schedule
+  persists per session, seat, and conversation across later failed assistant
+  events. A queued or running doorbell holds the next floor retry; a completed
+  turn, a terminal auth/quota/content error, or a conversation change clears it.
+  Retrying sends one status message through `amq send`; it never restarts or
+  reconfigures the harness. The floor notice says when these retries are on.
+  The notice lists known open requests for that session and handle, the seat's last direct
   status on each, and its assigned cards. Inspection commands read the request
   or card. Partial source coverage leaves additional assignments unknown.
   A provider error alone does not identify which request failed or prove that
@@ -572,6 +579,12 @@ the existing recipients; for `idle_seat_ready_work` and `ready_queue_low`, liste
 that pass. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
+
+Eligible model-connection retries use label `model-retry` and the ordinary
+wake default. Their schedules live in `extensions/board/model-retries.json`
+under the notification lock; the file holds only seat, conversation, count,
+and last-sent time. Sending records the attempt after `amq send` succeeds.
+A crash between send and record may repeat one attempt.
 
 PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
 `pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and

@@ -183,6 +183,9 @@ type Station struct {
 	// only when another state rule won; the may_wait_on_prompt state reads
 	// it when nothing else applies.
 	DialogMay string `json:"dialog_may,omitempty"`
+	// ModelStop holds the exact stopped assistant event and its retry class.
+	ModelStop ModelStop `json:"model_stop,omitzero"`
+
 	// lastReadAt and eligibleArrived keep the seat's drain and oldest
 	// wake-eligible unread timestamps for silence checks without changing JSON.
 	lastReadAt      time.Time
@@ -514,6 +517,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	}
 
 	if a.modelError != "" {
+		st.ModelStop = a.modelStop
 		st.State, st.StateWhy = StationModelError, a.modelError+"; retry or pick another model in the seat"
 		return st
 	}
