@@ -475,14 +475,24 @@ for the v1 storage and validation contract.
 
 ## Roadmap
 
-Open **More → Roadmap** for a separate read-only table. Each project area is
-one row. Its columns are `Done`, `PR open`, `Being built`, `Waiting on you`,
-`Not started`, then `Failed` and any other in-use piece state. Piece order is
-preserved within a cell, with waits or the newest PR ref below the title.
+Open **More → Roadmap** for a separate table of project areas and pieces by
+state. Each project area is one row. Its columns are `Done`, `PR open`,
+`Being built`, `Waiting on you`, `Not started`, then `Failed` and any other
+in-use piece state. Piece order is preserved within a cell, with waits or the
+newest PR ref below the title.
 
 Use `amq-board --view roadmap` for text or add `--json` for the same typed
 record set. The table scrolls horizontally when a small viewport needs it.
-It has no editing controls and no live, staging or release batch.
+It shows no live, staging or release batch.
+
+On a live served page (`amq-board serve`), both **Roadmap** and **Projects**
+also show ready and in-progress beads with owner dispatch controls: **Assign**
+(roster seat picker and optional brief), **Move** (seat and reason), and
+**Finish** (PR number or disposition and reason). Each runs the allowlisted
+`amq dispatch assign|move|finish` command as `--me user` with no shell through
+the shared owner-action runner and displays any typed refusal verbatim. AMQ's
+`dispatch` authority rules remain the sole authority; static exports stay
+read-only.
 
 ## Check the floor
 
@@ -824,20 +834,23 @@ Named-session plates keep
 their copy-only send commands; no session field can turn
 the form into a cross-session or fanout send.
 
-Each form attempt carries an `A-<8 hex UTC creation minute>-<12 hex random
-digits>` action id. Before dispatch, the
+Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`,
+`dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an
+`A-<8 hex UTC creation minute>-<12 hex random
+digits>` action id and runs through one typed allowlisted runner as `--me user`
+with no shell. Before execution, the
 board atomically reserves `<board>/owner-actions/<id>.json` (mode `0600`)
 under the owner action lock with a request fingerprint. An identical retry
-replays the saved message id and recipients without sending; a different
-request with the same id is refused. A reservation whose delivery is
-uncertain is indeterminate and refuses another send, including after a
-crash between reservation and dispatch. Unknown delivery never becomes
-an automatic retry. The file holds no message text. Completed attempt
+replays the saved terminal result without running again; a different
+request with the same id is refused. A reservation whose outcome is
+uncertain stays pending/indeterminate and refuses another execution, including
+after a crash between reservation and dispatch. Unknown outcome never becomes
+an automatic retry. The file holds no message or brief text. Completed attempt
 records expire with the history prune; pending and unreadable records
-remain so retention cannot hide an uncertain delivery. An action id carries
+remain so retention cannot hide an uncertain execution. An action id carries
 its creation minute. Once retention could have removed its record, a missing
 record is refused with a thread-check command instead of allowing a second
-send; a still-present saved result can always replay. An id from a future
+execution; a still-present saved result can always replay. An id from a future
 minute is refused before dispatch.
 
 Text and HTML withhold request bodies; `--json` and the served

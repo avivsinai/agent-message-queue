@@ -16,7 +16,7 @@ func ownerSendStoreActionID(suffix string) string {
 func TestOwnerSendActionExpiresAfterRetention(t *testing.T) {
 	now := time.Now().UTC()
 	old := fmt.Sprintf("A-%08x-0123456789ab", now.Add(-prunedIDHorizon-time.Hour).Unix()/60)
-	if !OwnerSendActionExpired(old, now) || OwnerSendActionExpired(ownerSendStoreActionID("0123456789ab"), now) {
+	if !OwnerActionExpired(old, now) || OwnerActionExpired(ownerSendStoreActionID("0123456789ab"), now) {
 		t.Fatal("expired and current action ids are not distinguished at the retention horizon")
 	}
 }
@@ -24,15 +24,15 @@ func TestOwnerSendActionExpiresAfterRetention(t *testing.T) {
 func TestOwnerSendPruneKeepsIndeterminateRecords(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
 	sent := AnswerRequest{Action: ActionSendHandle, ActionID: ownerSendStoreActionID("0123456789ab"), Handle: "worker", Kind: "todo", Text: "sent"}
-	if _, replay, err := store.ReserveOwnerSend(sent); err != nil || replay {
+	if _, replay, err := store.ReserveOwnerAction(sent, OwnerActionPending); err != nil || replay {
 		t.Fatalf("reserve sent: %v %v", replay, err)
 	}
-	if err := store.CompleteOwnerSend(sent, AnswerResult{ID: "message-1", Recipient: "worker", Thread: "p2p/user__worker", ActionID: sent.ActionID}); err != nil {
+	if err := store.CommitOwnerAction(sent, OwnerActionPending, OwnerSendSent, AnswerResult{ID: "message-1", Recipient: "worker", Thread: "p2p/user__worker", ActionID: sent.ActionID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	pending := sent
 	pending.ActionID, pending.Text = ownerSendStoreActionID("aaaaaaaaaaaa"), "perhaps sent"
-	if _, replay, err := store.ReserveOwnerSend(pending); err != nil || replay {
+	if _, replay, err := store.ReserveOwnerAction(pending, OwnerActionPending); err != nil || replay {
 		t.Fatalf("reserve pending: %v %v", replay, err)
 	}
 	old := time.Now().Add(-prunedIDHorizon - time.Hour)
@@ -68,10 +68,10 @@ func TestOwnerSendPruneKeepsIndeterminateRecords(t *testing.T) {
 func TestOwnerSendPruneSkipsLinkedDirectory(t *testing.T) {
 	outside := Store{Dir: t.TempDir()}
 	q := AnswerRequest{Action: ActionSendHandle, ActionID: ownerSendStoreActionID("0123456789ab"), Handle: "worker", Kind: "todo", Text: "sent"}
-	if _, replay, err := outside.ReserveOwnerSend(q); err != nil || replay {
+	if _, replay, err := outside.ReserveOwnerAction(q, OwnerActionPending); err != nil || replay {
 		t.Fatalf("reserve sent record: %v %v", replay, err)
 	}
-	if err := outside.CompleteOwnerSend(q, AnswerResult{ID: "message-1", Recipient: "worker", Thread: "p2p/user__worker", ActionID: q.ActionID}); err != nil {
+	if err := outside.CommitOwnerAction(q, OwnerActionPending, OwnerSendSent, AnswerResult{ID: "message-1", Recipient: "worker", Thread: "p2p/user__worker", ActionID: q.ActionID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(outside.Dir, "owner-actions", q.ActionID+".json")

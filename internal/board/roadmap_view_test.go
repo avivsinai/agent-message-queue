@@ -52,7 +52,7 @@ func TestRoadmapHTMLUsesSourceAreasAndPieces(t *testing.T) {
 	model.Projects.Projects[0].Pieces = append(model.Projects.Projects[0].Pieces, completed)
 	html := roadmapSection(t, model)
 	for _, wanted := range []string{
-		"Pieces by state, one row per area.", "To move a piece, tell the lead; nothing here is edited by hand.",
+		"Pieces by state, one row per area.", "Assign ready work or move and finish active items below as the owner.",
 		"Public &lt;examples&gt;", "repo core · lane DOCS", "no repo · no lane", "core-team",
 		"#3 Prepare the example package", "waits on #2, T1", "example.docs#101",
 		`href="https://example.invalid/pull/102" title="Open example.docs#102"`,
@@ -81,7 +81,7 @@ func TestRoadmapHTMLUsesSourceAreasAndPieces(t *testing.T) {
 	if first, second := strings.Index(html, "#1 Publish reference docs"), strings.Index(html, "#7 Second finished example"); first < 0 || second < first {
 		t.Fatal("piece order changed inside the done cell")
 	}
-	for _, unwanted := range []string{"Owner:", "Next step", "Opened at", "Closed at", "<form", "data-action=", `scope="col">Open</th>`, `scope="col">Closed</th>`, "Public <examples>"} {
+	for _, unwanted := range []string{"tell the lead", "Owner:", "Next step", "Opened at", "Closed at", "<form", "data-action=", `scope="col">Open</th>`, `scope="col">Closed</th>`, "Public <examples>"} {
 		if strings.Contains(html, unwanted) {
 			t.Errorf("Roadmap HTML exposes %q", unwanted)
 		}
