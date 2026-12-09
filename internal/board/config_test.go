@@ -107,6 +107,43 @@ func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
 	}
 }
 
+// Review of PR #2034: refused project values must preserve the complete
+// page selection inherited from the user file.
+func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, project string
+		keys          []string
+	}{
+		{name: "unlisted landing", project: `{"landing_view":"flow"}`, keys: []string{"landing_view"}},
+		{name: "unknown landing", project: `{"landing_view":"mystery"}`, keys: []string{"landing_view"}},
+		{name: "compound change", project: `{"pages":["decisions"],"landing_view":"mystery"}`, keys: []string{"pages", "landing_view"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			userPath := filepath.Join(dir, "user.json")
+			projectPath := filepath.Join(dir, "project.json")
+			if err := os.WriteFile(userPath, []byte(`{"pages":["home"],"landing_view":"home"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(projectPath, []byte(tc.project), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(userPath, projectPath)
+			if len(warnings) != len(tc.keys) {
+				t.Fatalf("warnings = %v, want %d", warnings, len(tc.keys))
+			}
+			for _, key := range tc.keys {
+				if !strings.Contains(strings.Join(warnings, "\n"), `"`+key+`"`) {
+					t.Errorf("warnings = %v, want key %s", warnings, key)
+				}
+			}
+			if strings.Join(cfg.Board.Pages, ",") != "home" || cfg.Board.LandingView != "home" {
+				t.Fatalf("user selection was not preserved: %+v", cfg.Board)
+			}
+		})
+	}
+}
+
 func oneBadKeyChecks(key string) func(t *testing.T, cfg FileConfig, warnings []string) {
 	return func(t *testing.T, cfg FileConfig, warnings []string) {
 		if len(warnings) != 1 || !strings.Contains(warnings[0], `"`+key+`"`) {

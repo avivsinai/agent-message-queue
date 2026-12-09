@@ -687,9 +687,11 @@ under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
 `top` and `sidebar`; the browser's saved Navigation choice takes precedence.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
-links to unrendered sections. The HTML selection
-does not limit `--view`, selected text, or selected JSON; those machine faces
-keep every registered view, including CLI-only IDs. Without these keys, the
+links to unrendered sections. `pages` is a display and navigation filter,
+not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
+full snapshot. The HTML selection does not limit `--view`, selected text, or
+selected JSON; those machine faces keep every registered view, including
+CLI-only IDs. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation.
