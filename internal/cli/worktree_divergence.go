@@ -185,7 +185,7 @@ func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
 }
 
 func gitDiagnosticEnv() []string {
-	return fsq.StableGitEnvironment(os.Environ(), false)
+	return fsq.StableGitEnvironment(os.Environ())
 }
 
 func pathWithin(parent, child string) bool {

@@ -692,6 +692,13 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		if digest != snapshot.PlanDigest {
 			return changedApplyPlanError(snapshot, plan)
 		}
+		for _, participant := range snapshot.Participants {
+			if participant.Runnable && participant.Worktree != nil {
+				if err := validatePreparedWorktree(plan, participant.Handle, *participant.Worktree); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}
 	if choice := decisions[ActionTrustConfirmation]; choice == "trust_exact_subject" {
@@ -734,6 +741,23 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		}
 	}
 	return request, nil
+}
+
+func validatePreparedWorktree(plan Plan, handle string, approved WorktreePlan) error {
+	for _, agent := range plan.Agents {
+		if agent.Handle != handle {
+			continue
+		}
+		actual := agent.Worktree
+		if actual == nil || actual.Path != approved.Path || actual.Action != approved.Action {
+			return worktreeError("worktree_state_changed", "worktree %q changed after Apply authorization", approved.Path)
+		}
+		if actual.BaseCommit != approved.BaseCommit {
+			return worktreeError("worktree_base_changed", "worktree %q no longer targets the prepared creation commit", approved.Path)
+		}
+		return nil
+	}
+	return worktreeError("worktree_state_changed", "authorized worktree %q is missing from the launch plan", approved.Path)
 }
 
 func changedApplyPlanError(snapshot PrepareResult, plan Plan) error {

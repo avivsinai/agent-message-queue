@@ -42,6 +42,8 @@ root without a discovery record must be resumed from its project.
 
 A per-seat Git worktree has a separate registry boundary. A cancellation lets an already-authorized `git worktree add` finish, instead of killing Git between registry and checkout writes. Later checks still stop on that cancellation; prepare again to inspect the result. When an interrupted add leaves a locked worktree, later Prepare calls refuse it and preserve its lock reason and local evidence. A lock is not healthy reuse. Inspect it and explicitly unlock or remove it before preparing again; AMQ does not repair, reset, or unlock it.
 
+Creation does not fetch missing promised objects. Require a local object set before Apply, or handle `worktree_fetch_required` by fetching outside AMQ and preparing again. A failed fetch or partial checkout is not promoted to healthy reuse. Its path, locks and owner work remain preserved for inspection.
+
 The journal is a private, mode-0600 recovery transaction. It binds the canonical
 project and session-root paths, session name, backend profile, host and backend
 instance identities, roster digest, semantic plan digest, launch nonce, and

@@ -150,6 +150,48 @@ func worktreeTrustPlan(plan WorktreePlan) (string, error) {
 	return launchPlan.SemanticDigest()
 }
 
+func TestWorktreeApplyRefusesBaseMovedBetweenAuthorizationAndCreation(t *testing.T) {
+	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
+	declaration := &WorktreeDeclaration{Path: ".worktrees/coder", Base: "HEAD"}
+	fixture := newInternalPrepareFixture(t)
+	fixture.request.Target.ProjectRoot = repo.dir
+	fixture.request.Participants[0].Cwd = ""
+	fixture.request.Participants[0].Worktree = declaration
+	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	store, err := OpenSessionTrustStore(t.TempDir(), repo.dir, "", fixture.request.Target.SessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := PrepareDependencies{
+		Backends: map[string]Backend{"test": backend}, Preferences: []string{"test"}, TrustStore: store,
+		AdapterFor:   func(provider, executable string) HarnessAdapter { return prepareTestAdapter{provider: provider} },
+		HostIdentity: "host:test",
+	}
+	prepared, err := Prepare(context.Background(), fixture.request, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ApplyRequest{Prepare: fixture.request, SubjectDigest: prepared.SubjectDigest}
+	for _, action := range prepared.RequiredActions {
+		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
+	}
+	beforeApplyReconcileForTest = func() {
+		if err := os.WriteFile(filepath.Join(repo.dir, "unseen.txt"), []byte("not approved\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		repo.run(t, "add", "unseen.txt")
+		repo.run(t, "commit", "--quiet", "-m", "advance after authorization")
+	}
+	t.Cleanup(func() { beforeApplyReconcileForTest = nil })
+	result, err := Apply(context.Background(), request, ApplyDependencies{PrepareDependencies: deps})
+	if err != nil || result.Outcome == ApplyOutcomeApplied || backend.creates != 0 {
+		t.Fatalf("Apply accepted an unreviewed creation commit: result = %+v, creates = %d, err = %v", result, backend.creates, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo.dir, ".worktrees", "coder")); !os.IsNotExist(err) {
+		t.Fatalf("refusal created a worktree: %v", err)
+	}
+}
+
 func TestWorktreeCreationRechecksMovedBase(t *testing.T) {
 	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
 	declared := &WorktreeDeclaration{Path: ".worktrees/coder", Base: "HEAD"}

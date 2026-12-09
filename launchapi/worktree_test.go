@@ -28,7 +28,7 @@ func TestPublicPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 				t.Helper()
 				cmd := exec.Command("git", args...)
 				cmd.Dir = dir
-				cmd.Env = fsq.StableGitEnvironment(os.Environ(), true)
+				cmd.Env = fsq.StableGitEnvironment(os.Environ())
 				cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
 				if output, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git %v: %v\n%s", args, err, output)
