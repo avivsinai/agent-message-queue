@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func TestOwnerSendActionExpiresAfterRetention(t *testing.T) {
 }
 
 func TestOwnerSendPruneKeepsIndeterminateRecords(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
+	store, projectID := acquisitionTestStore(t)
 	sent := AnswerRequest{Action: ActionSendHandle, ActionID: ownerSendStoreActionID("0123456789ab"), Handle: "worker", Kind: "todo", Text: "sent"}
 	if _, replay, err := store.ReserveOwnerSend(sent); err != nil || replay {
 		t.Fatalf("reserve sent: %v %v", replay, err)
@@ -49,7 +50,11 @@ func TestOwnerSendPruneKeepsIndeterminateRecords(t *testing.T) {
 	if err := os.Chtimes(corrupt, old, old); err != nil {
 		t.Fatal(err)
 	}
-	store.pruneOwnerActions(time.Now())
+	// Review #2006: this ordinary small publication must invoke the journal's
+	// own age-based cleanup, without unrelated history crossing a limit.
+	if _, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: acquisitionTestInput(t.TempDir(), time.Now().UTC())}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(store.Dir, "owner-actions", sent.ActionID+".json")); !os.IsNotExist(err) {
 		t.Fatalf("old completed attempt was not pruned: %v", err)
 	}

@@ -402,7 +402,10 @@
       if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }
       if (!text.value.trim()) { report("Enter a message.", true); return; }
       if (new TextEncoder().encode(text.value).length > Number(form.dataset.ownerSendMaxBytes)) { report("The message exceeds " + form.dataset.ownerSendLimit + ".", true); return; }
-      if (Date.now() - confirmedAt > freshnessWindow * 1000) { report("Update the published board before sending. Your draft and action id are preserved.", true); return; }
+      var savedAttempt = validActionId(form.dataset.actionId) && form.dataset.draft !== undefined && form.dataset.draft === signature(form);
+      // An unchanged saved attempt may look up its result after staleness.
+      // The server still enforces freshness before a new delivery.
+      if (!savedAttempt && Date.now() - confirmedAt > freshnessWindow * 1000) { report("Update the published board before sending. Your draft and action id are preserved.", true); return; }
       form.dataset.busy = "true";
       form.dataset.actionId = form.dataset.actionId || "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
       form.dataset.draft = signature(form);

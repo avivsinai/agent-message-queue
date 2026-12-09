@@ -639,8 +639,10 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		if err != nil {
 			return err
 		}
+		// Completed owner-send records have their own age-based cleanup.
+		// Snapshot or evidence history size must not hold them indefinitely.
+		s.pruneOwnerActions(state.PublishedAt)
 		if len(data) > snapshotLimit-snapshotReserve && state.pruneHistory(len(data)-pruneTarget, nil) {
-			s.pruneOwnerActions(state.PublishedAt)
 			if data, err = snapshotBytes(&state); err != nil {
 				return err
 			}
@@ -1207,15 +1209,13 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			// pending, its removal comes first and nothing more is pruned.
 			var over evidenceBoundError
 			if len(state.RetiredEvidence) == 0 && errors.As(err, &over) {
-				if state.pruneHistory(int(over.excess), func(m Message) int {
+				state.pruneHistory(int(over.excess), func(m Message) int {
 					info, err := os.Stat(filepath.Join(s.Dir, "evidence", m.EvidenceHash+".json"))
 					if err != nil {
 						return 0
 					}
 					return int(info.Size())
-				}) {
-					s.pruneOwnerActions(state.PublishedAt)
-				}
+				})
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
