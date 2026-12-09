@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -86,5 +88,27 @@ func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
 	var entries []thread.Entry
 	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 || entries[0].Body == "Do not choose between leads" {
 		t.Fatalf("lead delivery = %+v, %v", entries, err)
+	}
+}
+
+func TestOwnerSendLeadDeclaredOnlyInNamedSession(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
+	publishFixtureLaunchRole(t, f, "worker", "lead")
+	base, session := roster.Read(f.store.BaseRoot), roster.Read(f.rootDir)
+	if base.Err != nil || slices.Contains(base.Agents, "worker") || session.Err != nil || !slices.Contains(session.Agents, "worker") {
+		t.Fatalf("worker must be declared only in the session: base %+v, session %+v", base, session)
+	}
+
+	// Review of PR #2056: a named-session lead need not be declared in the base.
+	request := strings.Replace(ownerSendBody("A-000000000053", "Close when all seats have exited"), `"kind"`, `"session":"source","kind"`, 1)
+	response := f.serve(f.request(request))
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != 200 || result.ID == "" || result.Recipient != "worker" {
+		t.Fatalf("session-only lead delivery = HTTP %d, result %+v, error %v", response.Code, result, err)
+	}
+	raw := f.run("thread", "--root", f.rootDir, "--id", "p2p/user__worker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 {
+		t.Fatalf("session-only delivery = %+v, %v", entries, err)
 	}
 }

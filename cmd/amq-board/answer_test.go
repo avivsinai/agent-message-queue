@@ -82,7 +82,24 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		}
 		return out
 	}
-	f.run("init", "--root", base, "--agents", "asker,user,worker")
+	sourceOnlyWorker := scenario == "session_only_roster"
+	agents := "asker,user,worker"
+	if sourceOnlyWorker {
+		agents = "asker,user"
+	}
+	f.run("init", "--root", base, "--agents", agents)
+	if sourceOnlyWorker {
+		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, ".amq"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		declaration := []byte(`{"schema":1,"agents":[{"handle":"asker","adapter":"pi","command":["pi"]},{"handle":"worker","adapter":"pi","command":["pi"]}]}`)
+		if err := os.WriteFile(filepath.Join(dir, ".amq", "launch.json"), declaration, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.rootDir = filepath.Join(base, "source")
 	if baseMode {
 		f.rootDir = base
