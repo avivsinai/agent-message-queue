@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	stdhtml "html"
 	"regexp"
@@ -157,7 +158,7 @@ func TestPageSetOmitsFlowHistoryLinks(t *testing.T) {
 // target page is not rendered.
 func TestPageSetOmitsInboxAttentionArrow(t *testing.T) {
 	m := Model{Config: Config{Pages: []string{"flow"}}, Inbox: Inbox{Items: make([]OwnerItem, 1)}}
-	var out strings.Builder
+	var out bytes.Buffer
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
