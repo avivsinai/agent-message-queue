@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.235.0](https://github.com/avivsinai/agent-message-queue/compare/v0.234.0...v0.235.0) (2026-12-09)
+
+
+### Features
+
+* **board:** radar PR transitions and pending releases ([#2008](https://github.com/avivsinai/agent-message-queue/issues/2008)) ([b764732](https://github.com/avivsinai/agent-message-queue/commit/b764732d20aab30ae9ac8a1d90fef10d42789e5e))
+* **board:** refine page appearance ([#1980](https://github.com/avivsinai/agent-message-queue/issues/1980)) ([e4112bb](https://github.com/avivsinai/agent-message-queue/commit/e4112bb2a35a4bdea876568304e1ad0210d5f49f))
+* **cleanup:** keep pinned messages and standing orders ([#1984](https://github.com/avivsinai/agent-message-queue/issues/1984)) ([389088c](https://github.com/avivsinai/agent-message-queue/commit/389088c20f0c4034c77c89f071b2bf425d7e7a3b))
+* **launch:** add amq launch seat replace for retained tmux panes ([#2002](https://github.com/avivsinai/agent-message-queue/issues/2002)) ([a5ef9c2](https://github.com/avivsinai/agent-message-queue/commit/a5ef9c2cee2a1d792c19586809e965b2b15c87be))
+* **launch:** add declaration-first amq launch seat remove on tmux ([#2009](https://github.com/avivsinai/agent-message-queue/issues/2009)) ([a8f5f90](https://github.com/avivsinai/agent-message-queue/commit/a8f5f90a9ad1c987841954eaa5ba97d4913f0910))
+* **launch:** add opt-in input on resume ([#1979](https://github.com/avivsinai/agent-message-queue/issues/1979)) ([a10184f](https://github.com/avivsinai/agent-message-queue/commit/a10184f1308c6d93c05d7103d453c907fbae05d6))
+* **launch:** support vanished tmux panes in amq launch seat replace ([#2003](https://github.com/avivsinai/agent-message-queue/issues/2003)) ([d8e89cb](https://github.com/avivsinai/agent-message-queue/commit/d8e89cb45d5ce296db54b58c22b07156401cace0))
+
+
+### Bug Fixes
+
+* **board:** match owner replies to their direct parent ([#1988](https://github.com/avivsinai/agent-message-queue/issues/1988)) ([a9364a6](https://github.com/avivsinai/agent-message-queue/commit/a9364a6e89b7eebe562999349567c31bf67c74c2))
+* **board:** prevent seat-pinned owner answers ([#1978](https://github.com/avivsinai/agent-message-queue/issues/1978)) ([85565a3](https://github.com/avivsinai/agent-message-queue/commit/85565a3c9a63b13a8792511f1866a0597b04496b))
+* **board:** read pi prompts behind a live bridge ([#1999](https://github.com/avivsinai/agent-message-queue/issues/1999)) ([90cff72](https://github.com/avivsinai/agent-message-queue/commit/90cff727c249fb31ebb6a7d1f168fd57211b1501))
+* **launch:** resolve close root symlinks ([#2005](https://github.com/avivsinai/agent-message-queue/issues/2005)) ([a60d12f](https://github.com/avivsinai/agent-message-queue/commit/a60d12f4ec01c97a89d43bf2926e23c2f728f5f9))
+
 ## [0.234.0](https://github.com/avivsinai/agent-message-queue/compare/v0.233.0...v0.234.0) (2026-12-09)
 
 
