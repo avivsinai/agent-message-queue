@@ -478,7 +478,10 @@ and decide how to act on the orders.
   Claude Code reads percent-left windows from the owner-wired terminal status line;
   when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
-  and has ready work assigned, past `ready_grace` (default 15 m).
+  and has ready work assigned, past `ready_grace` (default 15 m). A linked
+  open PR places the work in review, or in progress for a draft. For an
+  assignment naming only a handle, recent activity in any of its sessions
+  counts toward the grace period.
 - `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
   no unread wake-eligible mail, no in-progress or ready card, and no open
   `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
@@ -486,8 +489,9 @@ and decide how to act on the orders.
   `beads` source) while at least one live seat sits idle with no active card
   or open `todo` or `review_request`.
 - `in_progress_not_worked`: a card has been in progress longer than
-  `liveness_window` and its owner's last observed work is older. Sent
-  and read mail are not work.
+  `liveness_window`. The owner has measured usage and shows no activity
+  during that window. Sent mail and read receipts count as activity. For
+  a handle-only assignment, the check includes all sessions of that handle.
 - `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a
   person must answer. The prompt markers are the Claude Code and
   agy permission and question dialogs, the Codex permission requests,
