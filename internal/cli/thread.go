@@ -109,6 +109,12 @@ func runThread(args []string) error {
 		if subject == "" {
 			subject = "(no subject)"
 		}
+		// The plain collection has no occurrence metadata. Presentation of
+		// this decision uses the same verified sender rule as reduction.
+		entry.Occurrences = []thread.Occurrence{{Agent: entry.From, Dir: fsq.MailboxOutboxSent}}
+		if withdrawal, ok := thread.OwnerWithdrawalFrom(&entry); ok {
+			subject = "withdrawn by owner for " + withdrawal.Requester + ": " + withdrawal.Reason
+		}
 		if err := writeStdout("%s  %s  %s\n", entry.Created, entry.From, subject); err != nil {
 			return err
 		}

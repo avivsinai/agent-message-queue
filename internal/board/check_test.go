@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestCheck(t *testing.T) {
@@ -850,6 +851,83 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 			t.Fatalf("ClaimBeadDB(%q) = %+v, want refused", badDB, a)
 		}
 	}
+}
+
+func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
+	now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
+	root := "/work/.agent-mail/s1"
+	ask := requestMessage("orphan", "todo", "p2p/alpha__beta", "alpha", []string{"beta"}, "s1", now.Add(-24*time.Hour))
+	ask.Root = root
+	ask.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta"}}}
+	withdraw := requestMessage("withdraw", "decision", ask.Thread, "user", []string{"beta"}, "s1", now, ask.ID)
+	withdraw.Root = root
+	withdraw.Context = map[string]any{"settled_for": "alpha", "settlement_reason": "both seats retired"}
+	withdraw.Labels = []string{"settled-through"}
+	withdraw.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"beta", "user"}}}
+	snap := Snapshot{
+		Schema: SnapshotSchema, Generation: 1, PublishedAt: now,
+		Messages: map[string]Message{ask.Key: ask},
+		Tasks:    map[string]Task{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
+		Input: Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}}, {Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: root}}}, Roster: []RosterEntry{{Session: "s1", Handle: "beta", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now.Add(-2 * time.Hour)}}}}}},
+	}
+	problems, err := Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	// Reproduction: o7s6 found both-sides-retired silent rows repeating on
+	// every board check with no owner action capable of withdrawing them.
+	want := "withdraw (owner): amq thread settle --me user --requester alpha --thread p2p/alpha__beta --owed-by beta --older-than 0 --reason '<reason>'"
+	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.HasSuffix(problems[0].Text, want) {
+		t.Fatalf("pre-withdrawal silent row/action = %+v; %v", problems, err)
+	}
+	snap.Messages[withdraw.Key] = withdraw
+	problems, err = Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range problems {
+		if problem.Kind == ProblemSeatSilentOnWork {
+			t.Fatalf("owner withdrawal left a silent row: %+v", problems)
+		}
+	}
+	// agy review of o7s6: a human sibling on this same opener is neither
+	// closed nor acknowledged by beta's withdrawal, and a same-named owner
+	// in another session does not constitute the addressed participant.
+	humanAsk := ask
+	humanAsk.ID = "orphan-human"
+	humanAsk.Key = "/base#" + humanAsk.ID
+	humanAsk.To = []string{"beta", "user"}
+	humanAsk.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta", "user"}}}
+
+	// A same-project owner withdrawal delivered to beta@s2 cannot close
+	// alpha@s1's beta or human obligations on the shared opener.
+	foreign := withdraw
+	foreign.ID = "foreign-withdrawal"
+	foreign.Key = "/base#" + foreign.ID
+	foreign.Refs = []string{humanAsk.ID}
+	foreign.ReplyTo = "user@s1"
+	foreign.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "user"}}, {Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
+	foreignEntry := obligationEntry(foreign, "")
+	rows := thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), foreignEntry}, time.Time{}, nil).Obligations
+	if len(rows) != 2 || rows[0].Closed || rows[0].State != thread.StatePending || rows[0].Last != nil || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+		t.Fatalf("cross-session delivery changed scope or activity: %+v", rows)
+	}
+
+	// Same-session beta withdrawal closes beta, but user stays pending with
+	// unchanged Last, as agy found on the sibling addressee of this opener.
+	localWithdraw := withdraw
+	localWithdraw.Refs = []string{humanAsk.ID}
+	localWithdraw.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"beta", "user"}}}
+	rows = thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), obligationEntry(localWithdraw, "")}, time.Time{}, nil).Obligations
+	if len(rows) != 2 || !rows[0].Closed || rows[0].Owner.Handle != "beta" || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+		t.Fatalf("human sibling changed on beta withdrawal: %+v", rows)
+	}
+	// A separately scoped namesake recipient is never selected on handle
+	// alone. Here the original ask retains its own direct reference.
+	localWithdraw.Refs = []string{ask.ID}
+	localWithdraw.Copies = []MessageCopy{{Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
+	rows = thread.ReduceObligations(nil, []thread.Entry{obligationEntry(ask, ""), obligationEntry(localWithdraw, "")}, time.Time{}, nil).Obligations
+	if len(rows) != 1 || rows[0].Closed || rows[0].State != thread.StatePending || rows[0].Last != nil {
+		t.Fatalf("unaddressed withdrawal settled namesake: %+v", rows)
+	}
+
 }
 
 func TestCheckSeatSilentOnWork(t *testing.T) {
