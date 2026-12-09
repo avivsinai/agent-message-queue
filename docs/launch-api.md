@@ -734,7 +734,10 @@ stdout is the machine contract; stderr is for people and is not parseable.
 `amq session resume <session> --dry-run` use the committed project
 declaration. They perform planning and read-only admission checks, then print
 the plan, including each seat's argv and conversation identity. Add `--json`
-for a single machine-readable result that includes the same plan.
+for a single machine-readable result that includes the same plan. A valid
+preview reports `would_create`, `would_attach`, or `would_recover`, according
+to the selected backend, existing binding and launch journal. Preview never
+focuses a terminal or applies recovery.
 
 Dry-run exits before acquiring the session lease or writing trust,
 journals, tickets, conversation records or backend state. It creates no

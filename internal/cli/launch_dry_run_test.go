@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -82,6 +83,84 @@ func TestLaunchDryRunDoesNotWriteOrCreate(t *testing.T) {
 	if textErr != nil || !strings.Contains(textStdout, "Launch plan (dry-run,") ||
 		!strings.Contains(textStdout, `"/usr/bin/true"`) {
 		t.Fatalf("text dry-run omitted the plan: %v, %s", textErr, textStdout)
+	}
+}
+
+func TestSessionResumeDryRunDoesNotWriteOrCreate(t *testing.T) {
+	project, state := launchCLIFixture(t, "collab")
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	rootIdentity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, rootIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := launch.AcquireLease(deliveryRoot, nativeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	record := launch.ConversationRecord{
+		Version: launch.ConversationVersion, Handle: "claude", State: launch.CaptureReady, LaunchNonce: nativeID,
+		Identity: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: nativeID},
+		ExecutionEvidence: &launch.ConversationExecutionEvidence{
+			Backend: "commands", Profile: launch.CommandsProfile().Identity(), Outcome: launch.OutcomeCreated, LaunchNonce: nativeID, ConversationID: nativeID,
+		},
+	}
+	if err := launch.WriteConversation(deliveryRoot, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := deliveryRoot.Close(); err != nil {
+		t.Fatal(err)
+	}
+	untrustedStdout, _, untrustedErr := captureEnvOutput(t, func() error {
+		return runSession([]string{"resume", "collab", "--dry-run", "--json"})
+	})
+	if GetExitCode(untrustedErr) != ExitActionRequired {
+		t.Fatalf("prepare session resume trust: %v", untrustedErr)
+	}
+	var untrusted launch.ReconcileResult
+	if err := json.Unmarshal([]byte(untrustedStdout), &untrusted); err != nil {
+		t.Fatal(err)
+	}
+	projectRoot, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustStore, err := launch.OpenSessionTrustStore(state, projectRoot, "", sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trustStore.Replace(launch.TrustRecord{SemanticDigest: untrusted.SemanticDigest}); err != nil {
+		t.Fatal(err)
+	}
+	rootBefore := snapshotLaunchTree(t, root)
+	stateBefore := snapshotLaunchTree(t, state)
+	stdout, _, runErr := captureEnvOutput(t, func() error {
+		return runSession([]string{"resume", "collab", "--dry-run", "--json"})
+	})
+	var result launch.ReconcileResult
+	if runErr != nil || json.Unmarshal([]byte(stdout), &result) != nil ||
+		result.AggregateCode != ExitSuccess || result.Outcome != launch.OutcomeWouldCreate || result.Plan == nil {
+		t.Fatalf("session resume dry-run: %v, %s", runErr, stdout)
+	}
+	if after := snapshotLaunchTree(t, root); !reflect.DeepEqual(after, rootBefore) {
+		t.Fatalf("session resume changed session state: before=%v after=%v", rootBefore, after)
+	}
+	if after := snapshotLaunchTree(t, state); !reflect.DeepEqual(after, stateBefore) {
+		t.Fatalf("session resume changed trust state: before=%v after=%v", stateBefore, after)
 	}
 }
 

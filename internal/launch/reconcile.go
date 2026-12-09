@@ -364,11 +364,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 
 	if request.DryRun {
 		result.AggregateCode = aggregateReconcileCode(result.Agents)
-		result.Outcome = OutcomeWouldCreate
-		if result.AggregateCode != 0 {
-			result.Outcome = OutcomeActionRequired
-			result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
-		}
+		reconcileDryRunAdmission(request, journal, hasJournal, nonce, planned, &result)
 		return result, nil
 	}
 	if preview {
