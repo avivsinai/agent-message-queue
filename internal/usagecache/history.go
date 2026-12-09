@@ -99,11 +99,14 @@ func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
 	return s.save(historyIndexFile, maxHistoryIndex, index)
 }
 
+var historyIndexLink = os.Link
+
 func (s *HistoryStore) SetAsideIndex() error {
-	// Preserve the corrupt source through a link, so even an oversized index
-	// needs no size-dependent full read. SaveIndex then atomically replaces
-	// the original with the durable pending checkpoint. There is no interval
-	// in which readers can observe a missing index.
+	// Preserve the corrupt source through a link, or a stream copy when the
+	// filesystem does not support links. Neither path applies the record cap
+	// or buffers the complete file. SaveIndex then atomically replaces the
+	// original with the durable pending checkpoint. There is no interval in
+	// which readers can observe a missing index.
 	file, err := os.Open(filepath.Join(s.dir, historyIndexFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -119,24 +122,35 @@ func (s *HistoryStore) SetAsideIndex() error {
 		_ = file.Close()
 		return err
 	}
-	if err := file.Close(); err != nil {
-		return err
-	}
+	defer func() { _ = file.Close() }()
 	staged, err := os.CreateTemp(s.dir, "."+historyIndexFile+".unreadable.tmp-*")
 	if err != nil {
 		return err
 	}
 	stagedPath := staged.Name()
-	if err := staged.Close(); err != nil {
-		_ = os.Remove(stagedPath)
-		return err
-	}
+	defer func() { _ = staged.Close() }()
 	defer func() { _ = os.Remove(stagedPath) }()
 	if err := os.Remove(stagedPath); err != nil {
 		return err
 	}
-	if err := os.Link(filepath.Join(s.dir, historyIndexFile), stagedPath); err != nil {
-		return fmt.Errorf("preserve corrupt history index: %w", err)
+	if err := historyIndexLink(filepath.Join(s.dir, historyIndexFile), stagedPath); err != nil {
+		// A failed link leaves its destination absent. Recreate the reserved
+		// path without truncating an unexpected entry.
+		_ = staged.Close()
+		fallback, openErr := os.OpenFile(stagedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if openErr != nil {
+			return fmt.Errorf("create corrupt history index backup: %w", openErr)
+		}
+		staged = fallback
+		if _, err := io.Copy(staged, file); err != nil {
+			return fmt.Errorf("copy corrupt history index: %w", err)
+		}
+		if err := staged.Sync(); err != nil {
+			return fmt.Errorf("sync corrupt history index backup: %w", err)
+		}
+	}
+	if err := staged.Close(); err != nil {
+		return err
 	}
 	if err := os.Rename(stagedPath, filepath.Join(s.dir, historyIndexFile+".unreadable")); err != nil {
 		return fmt.Errorf("preserve corrupt history index backup: %w", err)
