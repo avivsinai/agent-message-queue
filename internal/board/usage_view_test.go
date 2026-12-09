@@ -644,7 +644,7 @@ func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
 	}
 	st := m.Stations[0]
 	const detail = "HTTP 503: circuit breakers open?; retry or pick another model in the seat"
-	if strings.ToLower(st.State.Title()) != "stopped: model error" || st.OldestUnreadAgeSeconds != 3600 || st.StateWhy != detail || len(problems) != 1 || problems[0].Text != "s1/worker stopped: model error: "+detail {
+	if strings.ToLower(st.State.Title()) != "stopped: model error" || st.OldestUnreadAgeSeconds != 3600 || st.StateWhy != detail || len(problems) != 1 || !strings.HasPrefix(problems[0].Text, "s1/worker stopped: model error: "+detail) {
 		t.Fatalf("floor %q %q, problems %+v", st.State.Title(), st.StateWhy, problems)
 	}
 	seat.Dialog = &RosterDialog{State: "open"}
@@ -676,4 +676,44 @@ func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
 	if len(m.Stations) != 1 || strings.ToLower(m.Stations[0].State.Title()) == "stopped: model error" || len(problems) != 0 {
 		t.Fatalf("after retry: %+v, %+v", m.Stations, problems)
 	}
+}
+
+// The model-error notice reads the stopped seat's open work from the
+// notification snapshot, which omits the full Requests view.
+func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
+	now := requestNow
+	first := requestMessage("first", "todo", "work", "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+	second := requestMessage("second", "review_request", "review", "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+	other := requestMessage("other-seat", "todo", "work", "lead", []string{"worker"}, "s2", now.Add(-time.Hour))
+	update := requestMessage("update", "status", "work", "worker", []string{"lead"}, "s1", now, "first")
+	update.Body = "Parser is ready."
+	snap := requestSnapshot(first, second, other, update)
+	snap.Generation, snap.PublishedAt = 1, now
+	amq := &snap.Input.Results[0].Result
+	amq.AMQ.Sessions = []SessionInfo{{Name: "s1"}, {Name: "s2"}}
+	amq.AMQ.Conversations = []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", SessionFile: "transcript", State: "ready"}}
+	amq.Roster = []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}, {Session: "s2", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}}
+	snap.Usage = &UsageView{ModelStops: map[string]usage.PiModelStop{"transcript": {SessionID: "seat", Detail: "HTTP 503"}}}
+	snap.Tasks["card-1"] = Task{ID: "card-1", Title: "Assigned work", Authority: "beads:card-1", Fact: Item{State: StateActive, Owner: Owner{Kind: OwnerAgent, Session: "s1", Handle: "worker"}}}
+	cfg := DefaultConfig()
+	m := snap.ProjectCheck(cfg, now, Freshness{})
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		if p.Kind != ProblemSeatModelError {
+			continue
+		}
+		for _, want := range []string{"s1/worker", "Known open requests (2)", "/base#first", "/base#second", "Parser is ready.", "amq thread --root /base/s1 --agents worker --id work --message-ids first,update", "amq-board catalogue --task card-1", "Additional assignments unknown"} {
+			if !strings.Contains(p.Text, want) {
+				t.Errorf("missing %q in %s", want, p.Text)
+			}
+		}
+		if strings.Contains(p.Text, "other-seat") {
+			t.Fatalf("included another session's assignment: %s", p.Text)
+		}
+		return
+	}
+	t.Fatalf("missing model-error problem: %+v", problems)
 }

@@ -9,8 +9,13 @@ a crash cannot turn that gap into permission to spawn a duplicate layout.
 Run `amq launch resume --all --dry-run` to preview saved layouts. Run
 `amq launch resume --all` to start the eligible sessions. Both forms accept
 `--json`, and `amq session list --json` reports reboot eligibility for named
-sessions in the selected base. Each session uses its normal resume policy
-and requires a trusted launch plan.
+sessions in the selected base. To start only one current-project session, run
+`amq launch resume --session NAME --if-generation NONCE` with the eligible
+generation from `session list --json`; a changed or ineligible binding exits 6
+without creating a layout. On `outside_session_pin` or
+`outside_selected_root`, the command emits that session's row first and exits 5
+(`context mismatch`). Each session uses its normal resume policy and requires a
+trusted launch plan.
 
 Each session confirms its launch declaration independently. Confirmation covers
 the generated fresh and resume commands for the declared seats. Editing the
