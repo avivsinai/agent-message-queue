@@ -152,7 +152,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 		return
 	}
 	for _, session := range view.Sessions {
-		fmt.Fprintf(b, "\n%s (/team#%s)\n", session.Name, session.ID)
+		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
 		b.WriteString("  Mission: not in the team record\n")
 		if session.Mission != nil {

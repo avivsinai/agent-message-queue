@@ -346,12 +346,6 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		// A fragment is not sent in HTTP requests. The redirect has no
-		// fragment, so the browser retains #team--session on this alias.
-		if token != "" && r.Method == http.MethodGet && r.URL.EscapedPath() == "/team" && r.URL.RawQuery == "" && !r.URL.ForceQuery {
-			http.Redirect(w, r, "/"+token+"/team", http.StatusTemporaryRedirect)
-			return
-		}
 		seg, rest, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		if subtle.ConstantTimeCompare([]byte(seg), []byte(token)) != 1 {
 			http.NotFound(w, r)
