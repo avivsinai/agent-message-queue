@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -34,9 +33,6 @@ const (
 	handoffUncertain  = "delivered, not confirmed"
 	handoffCheckFirst = "check it with amq trace before you send it again; a rerun sends it again"
 )
-
-// commitIDPattern is a full object id: SHA-1 or SHA-256, lowercase hex.
-var commitIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // handoffLeg is one message of a hand-off and what the run did with it.
 type handoffLeg struct {
@@ -156,7 +152,7 @@ func runHandoff(args []string) error {
 		return UsageError("--to takes exactly one reviewer (got %d)", len(reviewers))
 	}
 	commit := strings.TrimSpace(*commitFlag)
-	if !commitIDPattern.MatchString(commit) {
+	if !format.IsValidCommitOID(commit) {
 		return UsageError("--commit must be a full commit id: 40 or 64 lowercase hex characters")
 	}
 	if *followUpFlag < 0 {
@@ -256,7 +252,7 @@ func runHandoff(args []string) error {
 		handoffData["request"] = request
 		handoffData["requester"] = h.requesterLabel
 	}
-	reviewContextData := map[string]any{"handoff": handoffData}
+	reviewContextData := map[string]any{format.HandoffKey: handoffData}
 	if bead != "" {
 		handoffData["bead"] = bead
 		reviewContextData[format.TaskRefKey] = bead

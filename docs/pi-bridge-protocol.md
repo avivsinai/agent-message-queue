@@ -300,8 +300,13 @@ a granted task's tool calls; it is absent when the extension cannot (see
 [Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell:
 true` (revision 7) says that the extension serves the wake doorbell exchange
 (below). The wake checks the surface and the live bridge process before it asks
-the recorded generation. `session_file` (revision 8, optional) is the
-absolute path pi's session manager reports for the current session's `.jsonl`
+the recorded generation. The extension advertises `doorbell: true` only when
+pi has an active model. Session start uses `ctx.model`; `model_select` updates
+the record and opens the doorbell. Before that, the bridge does not claim a
+request and the live-process wake holds as `bridge_not_ready`, without typing
+or recording a presentation, then rechecks after the model becomes ready. `session_file`
+(revision 8, optional) is the absolute path pi's session manager reports for the
+current session's `.jsonl`
 file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
 
@@ -605,17 +610,37 @@ runs with.
   A revision-9 bridge claims the doorbell for its generation even while pi is
   busy and queues it through pi's `sendMessage` API with
   `{ triggerTurn: true, deliverAs: "followUp" }`, keeping the editor empty.
+  After `sendMessage` succeeds without starting immediately, the bridge
+  publishes an optional generation-scoped `queued_doorbell` object
+  (`{ "attempt": "<attempt>", "enqueued_at": "<RFC 3339>" }`) in
+  `bridge.liveness` and refreshes liveness immediately when it clears.
 - **One queued doorbell per generation.** The extension tracks at most one
   queued, not-yet-started doorbell for the current generation. If another
   cohort's ask arrives while a doorbell of this generation is already queued
   and has not emitted its matching `message_start`, the bridge writes
   `{"decision":"refused","reason":"doorbell already queued"}` without calling
-  `sendMessage` again; the wake holds without typing. The queued slot clears on
-  the matching `message_start` (which also closes any earlier open doorbell
-  turn attestation as `ended` before writing `running` for the new attempt), on
+  `sendMessage` again; the wake holds without typing. The queued slot (and
+  `queued_doorbell` in `bridge.liveness`) clears on the matching
+  `message_start` (which also closes any earlier open doorbell turn
+  attestation as `ended` before writing `running` for the new attempt), on
   a synchronous `sendMessage` throw, on session shutdown or displacement, or
   when pi aborts or settles idle with no pending messages without starting the
   queued doorbell (publishing `accepted: false`).
+- **Positive delivery inspection.** While `bridge.liveness` is fresh and live
+  for the verified process and wake owner, `amq wake check` and
+  `amq doctor --ops` expose generation-bound `doorbell_delivery` evidence
+  separately from uncertain holds: `queued` (`queued behind current turn`)
+  only with direct queue evidence (`queued_doorbell` in `bridge.liveness`,
+  published only after a busy `sendMessage` enqueue succeeds and carrying
+  `enqueued_at`; a freshly reaffirmed `queued_doorbell` also keeps the queued
+  attempt alive across long turns past the 10-minute unconfirmed-claim ask
+  hold), `claimed` (`claimed, start unobserved`, dated by `oldest_unread`)
+  for weaker unconfirmed claims without matching `queued_doorbell` (including
+  idle submissions before `message_start` and older bridges), and
+  `turn_running` (`doorbell turn running`) while a matching
+  `doorbell/<attempt>.turn.json` attestation is running. A displaced
+  generation, dropped follow-up, stale heartbeat, or unrelated cohort never
+  keeps a positive queue indication.
 - **Mailbox and owner.** An ownerless wake asks the live bridge serving its
   root and handle and logs `branch=bridge_by_mailbox`. A wake with a recorded
   owner verifies that process's identity before asking the bridge.

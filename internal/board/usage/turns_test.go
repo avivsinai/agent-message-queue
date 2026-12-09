@@ -130,11 +130,18 @@ func TestTurnsAreDelimitedByTypedPrompts(t *testing.T) {
 			if tr.Owner.Turns != tc.ownerGot || tr.Doorbell.Turns != tc.doorGot {
 				t.Fatalf("owner/doorbell turns = %d/%d, want %d/%d", tr.Owner.Turns, tr.Doorbell.Turns, tc.ownerGot, tc.doorGot)
 			}
-			if tr.Doorbell.Cost == nil || *tr.Doorbell.Cost != tc.doorCost {
-				t.Fatalf("doorbell cost = %v, want %v", tr.Doorbell.Cost, tc.doorCost)
-			}
-			if tr.Owner.Cost == nil || *tr.Owner.Cost != tc.ownerCost {
-				t.Fatalf("owner cost = %v, want %v", tr.Owner.Cost, tc.ownerCost)
+			if tc.harness == Pi {
+				// The table prices terra independently of its recorded costs.
+				if tr.Doorbell.Cost == nil || *tr.Doorbell.Cost != tc.doorCost || tr.Doorbell.CostKind != "catalog estimate" || tr.Doorbell.ListPrice == nil || *tr.Doorbell.ListPrice != 0.000035 || tr.Doorbell.ListPriceKind != ListPrice || tr.Doorbell.Unpriced != 0 {
+					t.Fatalf("doorbell native/table figures = %+v, want %v/0.000035", tr.Doorbell.Counts, tc.doorCost)
+				}
+				if tr.Owner.Cost == nil || *tr.Owner.Cost != tc.ownerCost || tr.Owner.CostKind != "catalog estimate" || tr.Owner.ListPrice == nil || *tr.Owner.ListPrice != 0.00035 || tr.Owner.ListPriceKind != ListPrice || tr.Owner.Unpriced != 0 {
+					t.Fatalf("owner native/table figures = %+v, want %v/0.00035", tr.Owner.Counts, tc.ownerCost)
+				}
+			} else {
+				if tr.Doorbell.Cost == nil || *tr.Doorbell.Cost != tc.doorCost || tr.Owner.Cost == nil || *tr.Owner.Cost != tc.ownerCost {
+					t.Fatalf("doorbell/owner table costs = %v/%v, want %v/%v", tr.Doorbell.Cost, tr.Owner.Cost, tc.doorCost, tc.ownerCost)
+				}
 			}
 		})
 	}

@@ -368,6 +368,15 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget) (s
 			resource = rexBlockPrefix + ticket.RexSeat.Block
 		}
 	}
+	if ticket.CmuxSeat != nil {
+		layout = ticket.CmuxSeat.Layout
+		if ticket.CmuxSeat.Surface != "" {
+			resource = cmuxSurfacePrefix + ticket.CmuxSeat.Surface
+		}
+		if wsID, _, wErr := parseCmuxWorkspaceResource(b); wErr == nil && ticket.CmuxSeat.Workspace != "" && ticket.CmuxSeat.Workspace != wsID {
+			return "ticket_unverified", fmt.Errorf("execution cmux workspace differs for %s", t.Handle)
+		}
+	}
 	if layout != b.LaunchNonce || !strings.EqualFold(resource, t.Resource) {
 		return "ticket_unverified", fmt.Errorf("execution generation differs for %s", t.Handle)
 	}

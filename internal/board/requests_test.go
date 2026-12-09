@@ -274,3 +274,216 @@ func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
 		t.Fatalf("unresolved task was presented for settlement: %+v", r)
 	}
 }
+
+func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testing.T) {
+	ask := requestMessage("ask-1", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	ask.Context = map[string]any{format.TaskRefKey: "bead-1"}
+
+	// Older partial status from worker must not overwrite the newer one.
+	older := requestMessage("prog-old", "status", "work", "worker", []string{"lead"}, "s1", requestNow.Add(-45*time.Minute), "ask-1")
+	older.Body = "Started slice 1."
+
+	// Latest nonclosing partial status from worker directly referencing ask-1.
+	newer := requestMessage("prog-new", "status", "work", "worker", []string{"lead"}, "s1", requestNow.Add(-15*time.Minute), "ask-1")
+	newer.Body = "Slice 1 merged, slice 2 awaits review."
+
+	// Same-thread chatter from another seat (even referencing ask-1) must not overwrite worker's progress.
+	chatter := requestMessage("chatter", "status", "work", "bystander", []string{"lead"}, "s1", requestNow.Add(-5*time.Minute), "ask-1")
+	chatter.Body = "Unrelated bystander chatter."
+
+	// A reply to a different opener in the same thread must not overwrite ask-1's progress.
+	otherAsk := requestMessage("ask-2", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-90*time.Minute))
+	otherAsk.Context = map[string]any{format.TaskRefKey: "unbound-bead"}
+	otherReply := requestMessage("prog-other", "status", "work", "worker", []string{"lead"}, "s1", requestNow.Add(-2*time.Minute), "ask-2")
+	otherReply.Body = "" // empty body exercises local read-action fallback
+
+	s := requestSnapshot(ask, older, newer, chatter, otherAsk, otherReply)
+	// Closed bead beside an open request must show both facts.
+	s.Tasks["bead-1"] = Task{
+		ID: "bead-1", Title: "Ship handback", Authority: "beads:bead-1",
+		Fact: Item{State: StateDone, UpdatedAt: requestNow},
+	}
+
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	var req1, req2 *Request
+	for i := range m.Requests.Recent {
+		switch m.Requests.Recent[i].Message.ID {
+		case "ask-1":
+			req1 = &m.Requests.Recent[i]
+		case "ask-2":
+			req2 = &m.Requests.Recent[i]
+		}
+	}
+	if req1 == nil || req2 == nil {
+		t.Fatalf("recent requests = %+v, want ask-1 and ask-2", m.Requests.Recent)
+	}
+	// Partial status leaves ask-1 open and selects prog-new (not prog-old, chatter, or prog-other).
+	if !req1.Open {
+		t.Fatal("partial status closed ask-1; want Open=true")
+	}
+	prog1 := req1.Recipients[0].LatestProgress
+	if prog1 == nil || prog1.MessageID != "prog-new" || prog1.Seat != (Participant{Session: "s1", Handle: "worker"}) || prog1.Summary != "Slice 1 merged, slice 2 awaits review." || prog1.Created.IsZero() {
+		t.Fatalf("ask-1 latest_progress = %+v", prog1)
+	}
+	if len(req1.Tasks) != 1 || req1.Tasks[0].TaskID != "bead-1" || req1.Tasks[0].State != StateDone {
+		t.Fatalf("ask-1 tasks = %+v, want bound closed bead-1", req1.Tasks)
+	}
+	// ask-2 references an unbound bead (not in s.Tasks) and has an empty-body partial status -> read action fallback.
+	if !req2.Open || len(req2.Tasks) != 0 {
+		t.Fatalf("ask-2 open=%v tasks=%+v, want open with no fabricated unbound task", req2.Open, req2.Tasks)
+	}
+	prog2 := req2.Recipients[0].LatestProgress
+	if prog2 == nil || prog2.MessageID != "prog-other" || prog2.Summary != "" || prog2.Read == nil || !strings.Contains(prog2.Read.Command, "amq thread") {
+		t.Fatalf("ask-2 latest_progress = %+v, want read action fallback when summary is empty", prog2)
+	}
+
+	text, page := renderFaces(t, m, "requests")
+	for _, want := range []string{
+		"obligation open",
+		"Ship handback (bead-1): context.task_ref, recorded done",
+		"worker in s1",
+		"Slice 1 merged, slice 2 awaits review.",
+		prog2.Read.Command,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("HTML Requests lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		"obligation open · task bead-1 (recorded done)",
+		"latest status · worker in s1 · 15 min ago: Slice 1 merged, slice 2 awaits review.",
+		"latest status · worker in s1 · 2 min ago · " + prog2.Read.Command,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text Requests lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(page, "Started slice 1.") || strings.Contains(page, "Unrelated bystander chatter.") || strings.Contains(page, "unbound-bead") {
+		t.Errorf("HTML Requests leaked older status, bystander chatter, or unbound bead")
+	}
+
+	// Closing status closes the obligation and is not reported as a partial handback.
+	doneReply := requestMessage("done-1", "status", "work", "worker", []string{"lead"}, "s1", requestNow.Add(-1*time.Minute), "ask-1")
+	doneReply.Labels = []string{"done"}
+	doneReply.Body = "All slices finished."
+	sClosed := requestSnapshot(ask, doneReply)
+	sClosed.Tasks["bead-1"] = s.Tasks["bead-1"]
+	mClosed := sClosed.Project(DefaultConfig(), requestNow, "test")
+	if mClosed.Requests.Recent[0].Open || mClosed.Requests.Recent[0].Recipients[0].LatestProgress != nil {
+		t.Fatalf("closing status = open:%v progress:%+v, want closed and no partial progress", mClosed.Requests.Recent[0].Open, mClosed.Requests.Recent[0].Recipients[0].LatestProgress)
+	}
+
+	// Incomplete reads preserve unknown source state.
+	sIncomplete := requestSnapshot(ask, newer)
+	sIncomplete.Input.Results = []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, AMQ: &AMQContext{Project: "proj"}}},
+		{Name: "amq-history", Result: Result{Status: StatusOK, Coverage: Coverage{Truncated: 1, Detail: "capped at 100"}}},
+		{Name: "beads", Result: Result{Status: StatusUnavailable, ReadFailed: true}},
+	}
+	sIncomplete.Tasks["bead-1"] = Task{ID: "bead-1", Title: "Ship handback", Authority: "beads:bead-1", Fact: Item{UpdatedAt: requestNow}}
+	mIncomplete := sIncomplete.Project(DefaultConfig(), requestNow, "test")
+	if mIncomplete.Requests.Coverage.Complete {
+		t.Fatal("incomplete amq-history read reported Coverage.Complete=true")
+	}
+	incText, incPage := renderFaces(t, mIncomplete, "requests")
+	if !strings.Contains(incPage, "recorded unknown") || !strings.Contains(incPage, "partly read") || !strings.Contains(incPage, "read failed") {
+		t.Errorf("incomplete HTML Requests did not preserve unknown source state")
+	}
+	if !strings.Contains(incText, "task bead-1 (recorded unknown)") {
+		t.Errorf("incomplete text Requests lacks recorded unknown:\n%s", incText)
+	}
+
+	// Review finding (agent-message-queue-4x4f): an expired request outside
+	// obligation_max_age with only a partial status must never claim closure.
+	cfgShort := DefaultConfig()
+	cfgShort.ObligationMaxAge = "30m"
+	mExpired := s.Project(cfgShort, requestNow, "test")
+	var expReq *Request
+	for i := range mExpired.Requests.Recent {
+		if mExpired.Requests.Recent[i].Message.ID == "ask-1" {
+			expReq = &mExpired.Requests.Recent[i]
+			break
+		}
+	}
+	if expReq == nil || expReq.Open || expReq.ObligationState != ObligationExpired {
+		t.Fatalf("expired partial request = %+v, want Open=false ObligationState=%q", expReq, ObligationExpired)
+	}
+	expText, expPage := renderFaces(t, mExpired, "requests")
+	if strings.Contains(expPage, "obligation closed") || strings.Contains(expText, "obligation closed") {
+		t.Fatalf("expired partial request falsely claimed obligation closed:\n%s", expText)
+	}
+	if !strings.Contains(expPage, "obligation out of window") || !strings.Contains(expText, "obligation out of window") {
+		t.Fatalf("expired partial request did not report out of window:\n%s", expText)
+	}
+
+	// Review finding (agent-message-queue-4x4f): an empty-body status whose
+	// thread cannot use non-consuming `amq thread` (e.g. leading `-`) must never
+	// emit a consuming `amq read` command; report unavailable instead.
+	dashAsk := requestMessage("ask-dash", "todo", "-work", "lead", []string{"worker"}, "s1", requestNow.Add(-10*time.Minute))
+	dashReply := requestMessage("prog-dash", "status", "-work", "worker", []string{"lead"}, "s1", requestNow.Add(-5*time.Minute), "ask-dash")
+	dashReply.Body = ""
+	mDash := requestSnapshot(dashAsk, dashReply).Project(DefaultConfig(), requestNow, "test")
+	dashProg := mDash.Requests.Recent[0].Recipients[0].LatestProgress
+	if dashProg == nil || dashProg.Read != nil {
+		t.Fatalf("unsafe-thread empty handback = %+v, want nil Read (never consuming amq read)", dashProg)
+	}
+	dashText, dashPage := renderFaces(t, mDash, "requests")
+	if strings.Contains(dashPage, "amq read") || strings.Contains(dashText, "amq read") {
+		t.Fatalf("unsafe-thread handback emitted consuming amq read:\n%s", dashText)
+	}
+	if !strings.Contains(dashPage, "summary and local read unavailable") || !strings.Contains(dashText, "summary and local read unavailable") {
+		t.Fatalf("unsafe-thread empty handback did not report unavailable:\n%s", dashText)
+	}
+}
+
+func TestRequestDeviationShowsAssigneeSubject(t *testing.T) {
+	ask := requestMessage("ask", "todo", "work", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
+	reply := requestMessage("progress", "status", "work", "worker", []string{"lead"}, "s1", requestNow, ask.ID)
+	reply.Labels = []string{"deviation"}
+	reply.Subject = "Using the checked-in fixture"
+	m := requestSnapshot(ask, reply).Project(DefaultConfig(), requestNow, "test")
+	r := m.Requests.Recent[0]
+	p := r.Recipients[0].LatestProgress
+	if !r.Open || p == nil || !p.Deviation || p.Summary != reply.Subject {
+		t.Fatalf("open=%v progress=%+v", r.Open, p)
+	}
+	text, page := renderFaces(t, m, "requests")
+	for _, face := range []string{text, page} {
+		if !strings.Contains(face, "deviated: "+reply.Subject) {
+			t.Fatalf("missing deviation reason: %s", face)
+		}
+	}
+}
+
+func TestRequestShowsReplacementInAnotherThread(t *testing.T) {
+	a := requestMessage("original", "todo", "old", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	b := requestMessage("successor", "todo", "new", "lead", []string{"other"}, "s1", requestNow.Add(-time.Hour))
+	settle := requestMessage("marker", "decision", "old", "lead", []string{"worker"}, "s1", requestNow, a.ID)
+	settle.Labels = []string{"settled-through"}
+	settle.Notify = format.NotifyPassive
+	settle.Context = map[string]any{"superseded_by": b.ID, "settlement_reason": "work moved"}
+	m := requestSnapshot(a, b, settle).Project(DefaultConfig(), requestNow, "test")
+	var original, successor *Request
+	for i := range m.Requests.Recent {
+		r := &m.Requests.Recent[i]
+		switch r.Message.ID {
+		case a.ID:
+			original = r
+		case b.ID:
+			successor = r
+		}
+	}
+	if original == nil || original.Open || successor == nil || !successor.Open {
+		t.Fatalf("unexpected requests: %+v", m.Requests.Recent)
+	}
+	ref := original.ReplacedBy
+	if ref == nil || ref.ID != b.ID || ref.Subject != b.Subject || ref.Read == nil || !strings.Contains(ref.Read.Command, "--id "+b.Thread) {
+		t.Fatalf("original replacement = %+v", ref)
+	}
+	text, page := renderFaces(t, m, "requests")
+	for _, face := range []string{text, page} {
+		if !strings.Contains(face, "replaced by "+b.ID) {
+			t.Fatalf("missing replacement: %s", face)
+		}
+	}
+}

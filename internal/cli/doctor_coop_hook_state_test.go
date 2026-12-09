@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,29 @@ func TestDoctorCoopHookChecks(t *testing.T) {
 				t.Fatalf("got %+v, want %s containing %q", check, tt.status, want)
 			}
 		})
+	}
+}
+
+func TestDoctorChecksInstalledSeatStatusHooks(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte("coop hook seat-status"), []byte("coop hook old-status"))
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := findDoctorCheck(t, doctorCoopHooksChecks("", ""), "Claude co-op hooks")
+	if check.Status != "warn" || !strings.Contains(check.Message, "seat-status") || !strings.Contains(check.Message, "not the entry") {
+		t.Fatalf("doctor ignored broken status hooks: %+v", check)
 	}
 }

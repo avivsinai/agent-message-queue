@@ -204,9 +204,12 @@ type PlanRequest struct {
 	// canonicalized and physically identified. Committed project config keeps
 	// the historical project-contained rule.
 	AllowExternalCwd bool
-	LaunchNonce      string
-	Named            bool
-	ResumePolicy     ResumePolicy
+	// Worktree ties a not-yet-created cwd to the inspected creation plan.
+	// Other working-directory checks keep their existing behavior.
+	Worktree     *WorktreePlan
+	LaunchNonce  string
+	Named        bool
+	ResumePolicy ResumePolicy
 	// Command is the committed command, executable first. An adapter that
 	// is not selected by its executable (acp) plans from it.
 	Command       []string
@@ -592,6 +595,23 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 }
 
 func validatePlanWorkingDirectory(request PlanRequest) error {
+	if request.Worktree != nil && request.Worktree.Action == WorktreeCreate {
+		if err := request.Worktree.Validate(request.Cwd); err != nil {
+			return err
+		}
+		if request.AllowExternalCwd {
+			return nil
+		}
+		projectRoot, err := resolvedPath(request.ProjectRoot)
+		if err != nil {
+			return fmt.Errorf("resolve project root: %w", err)
+		}
+		worktreePath, err := resolvedPath(request.Worktree.Path)
+		if err != nil || !pathWithin(worktreePath, projectRoot) {
+			return fmt.Errorf("planned worktree must be inside the project")
+		}
+		return nil
+	}
 	if !request.AllowExternalCwd {
 		return validateWorkingDirectory(request.Cwd, request.ProjectRoot)
 	}

@@ -369,7 +369,7 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	liveHTML := live.String()
-	if !strings.Contains(liveHTML, "Answers you choose here are sent as you. Nothing else is run by this page.") {
+	if !strings.Contains(liveHTML, "Answers and messages you choose here are sent as you. Nothing else is run by this page.") {
 		t.Error("the live footer does not say what the served page sends")
 	}
 	if !strings.Contains(html, "Commands are copied, never run by this page.") {
@@ -391,6 +391,9 @@ func TestHTMLNavigationChoiceAndLayout(t *testing.T) {
 	}
 	if !strings.Contains(html, `<label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>`) {
 		t.Error("both navigation choices must sit in the More menu")
+	}
+	if strings.Contains(html, `<summary>Settings</summary>`) || strings.Contains(html, `class="sidebar-owner"`) {
+		t.Error("default navigation gained configured-page chrome")
 	}
 	brand := html[strings.Index(html, `<header class="mast-band">`):strings.Index(html, `</header>`)]
 	if !strings.Contains(brand, `class="brand"`) || !strings.Contains(brand, `<rect width="16" height="16" rx="3"`) {
@@ -462,7 +465,7 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		"2 items wait on you, 1 blocks work.",
 		"stuck waits on a prompt",
 		"may still show a prompt (ui_prompt)",
-		"amq wake check --me stuck --session s1 --json",
+		"amq wake check --me stuck --session s1 --json --locate-seat",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox view lacks %q", want)

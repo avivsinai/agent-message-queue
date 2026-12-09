@@ -27,6 +27,8 @@ type InputRunner interface {
 // Published may hold a just-committed snapshot; Notify uses it only while the
 // committed snapshot and journal still match.
 type NotifyPlan struct {
+	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
+	AfterServiceGap bool
 	Sender, Session string
 	Recipients      []string
 	Roster          []RosterEntry
@@ -148,6 +150,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		if plan.Now != nil {
 			now = plan.Now()
 		}
+		canPrune := !stale
+		active := map[string]bool{}
 		var failures []error
 		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
 			if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
@@ -161,9 +165,38 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return plan.Store.writeDelivered(delivered)
 		}
 		for _, problem := range problems {
+			if problem.Kind == ProblemSourceFailed {
+				// A failed source can hide an ongoing incident for this pass.
+				canPrune = false
+			}
 			incident := problem.Incident()
 			if incident == "" {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
+			}
+			active[incident] = true
+			if plan.AfterServiceGap {
+				switch problem.Kind {
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
+					continue
+				}
+			}
+			if problem.Kind == ProblemPRUnreviewed {
+				// Incomplete review evidence can withhold dispatch while the same
+				// head still needs its earlier reservation reconciled.
+				active["review_request/"+incident] = true
+			}
+			if pr := problem.review; pr != nil {
+				if reviewer := plan.reviewRecipient(report.Model, pr.repo); reviewer != "" {
+					pair := plan.deliveredPair("review_request/"+incident, reviewer)
+					if err := plan.deliverReview(ctx, state, *pr, reviewer, pair, delivered, now); err == nil {
+						continue
+					} else {
+						failures = append(failures, err)
+						problem.Text += ". Check the review thread before dispatching again."
+					}
+				} else {
+					problem.Text += ". Designated reviewer unavailable; lead action needed."
+				}
 			}
 			recipients, seatTargeted := plan.Recipients, false
 			switch problem.Kind {
@@ -218,12 +251,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
-		if !stale {
+		if canPrune {
 			changed := false
-			active := map[string]bool{}
-			for _, p := range problems {
-				active[p.Incident()] = true
-			}
+
 			for entry := range delivered {
 				if entry.Session == plan.Session && !active[entry.Incident] {
 					delete(delivered, entry)

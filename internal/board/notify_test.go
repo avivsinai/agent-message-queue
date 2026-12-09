@@ -687,19 +687,28 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	now := time.Date(2026, time.December, 8, 21, 30, 0, 0, time.UTC)
 	st := Station{
 		Session: "s1", Handle: "builder", State: StationQuiet, Counted: true,
-		EvidenceAt: now.Add(-45 * time.Minute),
-		lastReadAt: now.Add(-45 * time.Minute),
+		EvidenceAt: now.Add(-48 * time.Minute),
+		lastReadAt: now.Add(-48 * time.Minute),
 		Wake:       StationWake{Live: true},
 	}
 	model := Model{
 		Schema:   Schema,
-		openWork: []openWorkAsk{{Key: "k-1", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-45 * time.Minute)}},
+		openWork: []openWorkAsk{{Key: "k-1", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
 		Stations: []Station{st},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
 		model.PublishedAt, model.GeneratedAt = at, at
 		return model
 	}
+
+	// rqu8: after a service gap the floor gives the quiet seat one live pass.
+	plan.Now = func() time.Time { return now.Add(-time.Minute) }
+	plan.AfterServiceGap = true
+	afterGap := Notify(context.Background(), plan)
+	if afterGap.Err != nil || afterGap.NoticeErr != nil || len(r.calls) != 0 {
+		t.Fatalf("first pass after gap: sends=%d err=%v noticeErr=%v", len(r.calls), afterGap.Err, afterGap.NoticeErr)
+	}
+	plan.AfterServiceGap = false
 
 	// First pass nudges the silent seat directly once.
 	plan.Now = func() time.Time { return now }
@@ -730,5 +739,20 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	}
 	if !strings.Contains(r.calls[1].body, "s1/builder holds open todo") {
 		t.Fatalf("lead escalation body = %q", r.calls[1].body)
+	}
+
+	// yviz: a failed AMQ read hid the silent seat for one pass and the
+	// next successful pass delivered its original nudge a second time.
+	model.Stations = nil
+	model.Sources = []SourceView{{Name: "amq", ReadFailed: true}}
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSourceFailed || len(r.calls) != 3 {
+		t.Fatalf("source failure pass: %+v, calls=%+v", report.Problems, r.calls)
+	}
+	model.Stations = []Station{st}
+	model.Sources = nil
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
+		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
 	}
 }

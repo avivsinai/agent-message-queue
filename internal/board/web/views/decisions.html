@@ -1,0 +1,19 @@
+{{with .Data}}
+<section class="view view-decisions" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="request-note">{{.Total}} retained decision records; newest {{len .Records}} shown. Answers and overrules stay in the Inbox. One-way choices wait there as questions.</p></div></div>
+  <div class="work-list">{{range .Records}}
+  <article class="strip decision-row">
+    <div class="item-main">
+      <div class="owner-head"><h2 class="title">{{.Title}}</h2><span class="nav-count item-state">{{.StateLabel}}</span></div>
+      <div class="item-meta">{{if .DoorLabel}}<span>{{.DoorLabel}}</span>{{end}}<span>decided by {{.From}}</span>{{if .TimeLabel}}<time datetime="{{.Created}}">{{.TimeLabel}}</time>{{end}}</div>
+      <p class="prose">{{.Excerpt}}</p>
+      {{if ne .Excerpt .FullText}}<details class="item-details"><summary>Full chosen text</summary><div class="detail-content"><p class="prose">{{.FullText}}</p></div></details>{{end}}
+      {{if .AnsweredAt}}<p class="decided-line">Owner response <time datetime="{{.AnsweredAt}}">{{.ResponseTime}}</time>.</p>{{end}}
+      <p class="decided-line">{{if .Refs}}Refs: {{range $i, $ref := .Refs}}{{if $i}}, {{end}}<span class="token">{{$ref}}</span>{{end}}{{else}}No recorded refs.{{end}}</p>
+      {{if and .InboxAnchor ($.HasView "inbox")}}<p><a href="#{{.InboxAnchor}}">Open its decision in the Inbox</a>.</p>{{end}}
+    </div>
+  </article>{{else}}
+  <div class="empty"><h2>No decisions recorded.</h2><p>Retained decision messages appear here, including those older than the Inbox window.</p></div>{{end}}
+  </div>
+</section>
+{{end}}

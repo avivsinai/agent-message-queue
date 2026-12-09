@@ -10,7 +10,9 @@ Agent Message Queue (AMQ) is a daemon-free, file-based message bus for local
 coding agents. Maildir-style `tmp -> new -> cur` delivery gives crash-safe
 messages without a database or server. AMQ owns messaging, threads, routing,
 receipts, handoff state, and operational diagnosis. Orchestrators own
-worktrees, dependency scheduling, task decomposition, and PR landing.
+dependency scheduling, task decomposition, and PR landing. The optional factory
+layer covers seat worktrees, one-way action policy, and the fleet board. It
+builds on the bus.
 
 - **Unix-like tools.** Small commands compose through files, exit codes, and
   JSON. There is no daemon or broker, and AMQ never owns another tool's
@@ -72,20 +74,17 @@ Formatting and lint require the Go toolchain pinned in `go.mod` and the
 
 ## Architecture
 
-One line per package group (`internal/archtest` enforces layering on the import
-graph: only `cmd/amq` links `internal/cli`, and `internal/remote` does not link
-`internal/acp`):
+Dependencies point inward. The [factory layer ADR](docs/adr-factory-layer.md)
+defines the boundaries. `internal/archtest` lists every module package and
+checks production imports across build targets.
 
-```text
-cmd/                    amq (CLI), amq-board (fleet snapshot), amq-remote & amq-owner-sign (remote sessions), amq-bridge (cross-host courier), amq-acp (preview ACP v2), amq-keepalive (macOS wake supervisor)
-core queue              internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode}
-CLI & routing           internal/{cli,route,sessionguard,agentidentity,agyidentity,claudeidentity,codexidentity,execidentity,writerlock}
-wake & terminal         internal/{harness,dialogguard,desktopnotice,notificationattempt,wakecmd,wakelock,terminalrelay,hookfile,selfupgrade,update,semver}
-launch & supervision    internal/{launch,codexlaunch,keepalive,loginservice}
-fleet board & usage     internal/{board,dirwatch,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
-companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm}
-layering & test         internal/{archtest,testenv}
-```
+| Layer | Responsibility and packages |
+| --- | --- |
+| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity}`. Imports stay within the bus. |
+| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, and usage reporting. Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Factory | Fleet projection in `internal/board/...` and orchestration in `internal/swarm`. The factory may use the runtime and bus. |
+| Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
+| Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
 Mailbox layout:
 
@@ -238,6 +237,18 @@ regression test fails on pre-fix code before shipping.
   message-derived payloads are sanitized.
 - Preserve uncertain ownership or filesystem state; never add a force path that
   guesses at process, target, generation, or owner identity.
+
+## Merge and Release Authority
+
+The reviewer of a fleet or contributor PR squash-merges it after GO on its
+unchanged head with required checks green, then reports the user-visible result
+to the builder. A changed head requires review again; disagreement or
+owner-visible risk returns to the lead. This applies to locally assigned seats
+and outside contributions alike. An AMQ verdict and a GitHub review retain
+their own provenance. Release handling is separate: the release owner verifies
+a release PR's release-only file list, version metadata, and green CI before
+landing, publication, and Homebrew verification; extra files use ordinary
+review. See docs/release.md.
 
 ## Commit, Doc, and Skill Conventions
 

@@ -109,6 +109,14 @@ func boardSyncLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
+func boardServeLog(stderr *os.File) io.Writer {
+	path := outputFilePath(stderr)
+	if !strings.HasSuffix(path, "/extensions/board/serve.log") {
+		return stderr
+	}
+	return loginservice.LogSink(path, stderr)
+}
+
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
@@ -294,6 +302,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
 	acquisition.Messages, acquisition.Evidence = messages, evidence
 	acquisition.AnswerReceipts = answerReceipts
+	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
 	}

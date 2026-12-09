@@ -215,17 +215,22 @@ type pageStation struct {
 	SetupNoteID string
 	// StaleAsOf qualifies last-known plate facts with the publication age.
 	// It is never a claim that the seat is currently in this state.
-	StaleAsOf                                       string
-	Handle, Session, Harness                        string
-	Now, NowStage, NowMore, Shared                  string
-	Says, Status, OlderNotes, Inbox, Activity, Wake string
-	Foot, ActivitySource                            string
-	May                                             string
-	WakePresence                                    bool
-	Limit, LimitNote, Spend                         string
-	Work                                            []string
-	SharedN                                         int
-	Action                                          *Action
+	StaleAsOf                                                               string
+	Handle, Session, Harness                                                string
+	Now, NowStage, NowMore, Shared                                          string
+	Says, Status, HookLine, DoorbellLine, OlderNotes, Inbox, Activity, Wake string
+	Foot, ActivitySource                                                    string
+	May                                                                     string
+	WakePresence                                                            bool
+	Limit, LimitNote, Spend                                                 string
+	Work                                                                    []string
+	SharedN                                                                 int
+	Action                                                                  *Action
+	InspectAction                                                           *Action
+	OwnerSendSession                                                        string
+	// OwnerSend authorizes only base-root handles. Named-session plates retain
+	// MessageAgent's copy-only command through Action.
+	OwnerSend bool
 }
 
 func sourceDisplayName(name string) string {
@@ -367,9 +372,9 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		ps := pageStation{
 			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
-			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness,
+			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness, OwnerSendSession: st.Session,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
-			Says: sum.Says, Status: sum.Status, OlderNotes: sum.Older, Inbox: sum.Inbox,
+			Says: sum.Says, Status: sum.Status, HookLine: sum.HookLine, DoorbellLine: sum.DoorbellLine, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: st.Wake.line(st.Wake.Reason), May: sum.May,
 			LimitNote: sum.Limit, Spend: sum.Spend,
 		}
@@ -398,8 +403,14 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			}
 			ps.Work = append(ps.Work, c.Stage.Title()+": "+title)
 		}
-		if a, ok := MessageAgent(st.Session, st.Handle); ok {
+		if a, ok := MessageAgent(m.BaseRoot, st.Session, st.Handle); ok {
 			ps.Action = &a
+			ps.OwnerSend = st.Session == "" && st.Handle != reservedHuman
+		}
+		if sum.DoorbellLine != "" {
+			if a, ok := WakeCheck(st.Session, st.Handle); ok {
+				ps.InspectAction = &a
+			}
 		}
 		last := &f.Sessions[len(f.Sessions)-1]
 		last.Stations = append(last.Stations, ps)

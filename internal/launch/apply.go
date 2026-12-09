@@ -348,8 +348,14 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		}
 		return applyPostCommitFailure(prepared, prepared, request, root, reconciled, "post_commit_prepare_failed", err), nil
 	}
-	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction && !authorizedIdentitiesEqual(prepared, finalPrepared) {
-		return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
+	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction {
+		expected, err := identitiesAfterPreparedWorktrees(prepared)
+		if err != nil {
+			return applyPostCommitFailure(prepared, finalPrepared, request, root, reconciled, "post_commit_evidence_failed", err), nil
+		}
+		if !authorizedIdentitiesEqual(expected, finalPrepared) {
+			return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
+		}
 	}
 	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
@@ -632,6 +638,11 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			Wrapper:     cloneConsultedExecutable(participant.Wrapper),
 			CwdIdentity: participant.CwdIdentity,
 		}
+		if participant.Worktree != nil {
+			identity := authorizedIdentities[participant.Handle]
+			identity.WorktreePath = participant.Worktree.Path
+			authorizedIdentities[participant.Handle] = identity
+		}
 	}
 	for _, participant := range runnable {
 		adapter := dependencies.AdapterFor(participant.Provider, participant.Executable)
@@ -649,7 +660,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		named := participant.Execution.Named
 		config.Agents = append(config.Agents, ProjectAgentConfig{
 			Handle: participant.Handle, Adapter: key, Command: command, Env: cloneEnv(participant.EnvOverlay),
-			Named: &named, Cwd: participant.Cwd, ResumePolicy: participant.ResumePolicy, InitialInput: initial, Wrapper: cloneWrapper(participant.Wrapper),
+			Named: &named, Cwd: participant.Cwd, Worktree: cloneWorktreeDeclaration(participant.Worktree), ResumePolicy: participant.ResumePolicy, InitialInput: initial, Wrapper: cloneWrapper(participant.Wrapper),
 		})
 		adapters[key] = adapter
 		executionOptions[participant.Handle] = *clonePrepareExecutionOptions(&participant.Execution)
@@ -680,6 +691,13 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		}
 		if digest != snapshot.PlanDigest {
 			return changedApplyPlanError(snapshot, plan)
+		}
+		for _, participant := range snapshot.Participants {
+			if participant.Runnable && participant.Worktree != nil {
+				if err := validatePreparedWorktree(plan, participant.Handle, *participant.Worktree); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	}
@@ -725,6 +743,23 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 	return request, nil
 }
 
+func validatePreparedWorktree(plan Plan, handle string, approved WorktreePlan) error {
+	for _, agent := range plan.Agents {
+		if agent.Handle != handle {
+			continue
+		}
+		actual := agent.Worktree
+		if actual == nil || actual.Path != approved.Path || actual.Action != approved.Action {
+			return worktreeError("worktree_state_changed", "worktree %q changed after Apply authorization", approved.Path)
+		}
+		if actual.BaseCommit != approved.BaseCommit {
+			return worktreeError("worktree_base_changed", "worktree %q no longer targets the prepared creation commit", approved.Path)
+		}
+		return nil
+	}
+	return worktreeError("worktree_state_changed", "authorized worktree %q is missing from the launch plan", approved.Path)
+}
+
 func changedApplyPlanError(snapshot PrepareResult, plan Plan) error {
 	for _, previous := range snapshot.Participants {
 		if previous.Provider != CodexProvider || previous.Command == nil {
@@ -743,6 +778,22 @@ func changedApplyPlanError(snapshot PrepareResult, plan Plan) error {
 		}
 	}
 	return fmt.Errorf("the launch plan changed after Apply authorization; prepare the launch again")
+}
+
+func identitiesAfterPreparedWorktrees(prepared PrepareResult) (PrepareResult, error) {
+	prepared.Participants = slices.Clone(prepared.Participants)
+	for i := range prepared.Participants {
+		participant := &prepared.Participants[i]
+		if participant.Worktree == nil || participant.Worktree.Action != WorktreeCreate || participant.CwdIdentity != "" {
+			continue
+		}
+		identity, err := fsq.StableTreeIdentity(participant.Worktree.Path)
+		if err != nil {
+			return PrepareResult{}, fmt.Errorf("identify created worktree: %w", err)
+		}
+		participant.CwdIdentity = identity
+	}
+	return prepared, nil
 }
 
 func authorizedIdentitiesEqual(first, second PrepareResult) bool {

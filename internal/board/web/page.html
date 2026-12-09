@@ -10,28 +10,31 @@
 <link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>
-<body data-default-view="{{.DefaultView}}" data-navigation="top">
+<body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}">
 <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <header class="mast-band"><div class="mast">
-  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
+  <div class="mast-id"><a class="brand" href="#view-{{.BrandView}}"><svg width="30" height="30" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}>{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
-  {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}"><a href="#view-floor">{{.Health}}</a></p>{{end}}
+  {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}">{{if .HasView "floor"}}<a href="#view-floor">{{.Health}}</a>{{else}}{{.Health}}{{end}}</p>{{end}}
 </div></header>
 <div class="shell">
 <div class="sidebar">
-<nav class="navigation" aria-label="Board views">
-  {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}
-  <details class="secondary-nav"><summary>More</summary><div>
+{{if .PageSet}}<div class="sidebar-brand"><a class="brand" href="#view-{{.BrandView}}"><svg width="30" height="30" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
+<div class="sidebar-meta"><span>Snapshot <time datetime="{{.Generated}}">{{.Clock}}</time><span id="sidebar-page-age" class="current-only"></span>{{if .Health}}<span class="current-only"> · {{.Health}}</span>{{end}}</span>{{if .Live}}<span id="sidebar-live-state" class="live-state" aria-live="polite"></span><button type="button" id="sidebar-refresh">Refresh</button>{{end}}</div>
+{{end}}<nav class="navigation" aria-label="Board views">{{if .NewTeamHook}}{{template "nav-new-team" .}}{{end}}
+  {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}{{if .TeamsHook}}{{template "nav-teams" .}}{{end}}
+  <details class="secondary-nav{{if .PageSet}} settings-nav{{end}}"><summary>{{if .PageSet}}Settings{{else}}More{{end}}</summary><div>
+
     {{range .SecondaryNav}}{{template "nav-link" .}}{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>
   </div></details>
-</nav>
+</nav>{{if .PageSet}}{{template "nav-owner" .}}{{end}}
 </div>
 <div class="workspace">
 <main id="content">
@@ -39,7 +42,7 @@
 {{end}}
 {{define "page-end"}}</main>
 </div>
-<footer>AMQ {{.Version}}<span>{{if .Live}}Answers you choose here are sent as you. Nothing else is run by this page.{{else}}Commands are copied, never run by this page.{{end}}</span></footer>
+<footer>AMQ {{.Version}}<span>{{if .Live}}Answers and messages you choose here are sent as you. Nothing else is run by this page.{{else}}Commands are copied, never run by this page.{{end}}</span></footer>
 </div>
 <datalist id="board-tasks">{{range .TaskChoices}}<option value="{{.Label}}" data-task-id="{{.ID}}">{{.Title}}</option>{{end}}</datalist>
 <p class="sr-only" id="announce" aria-live="polite"></p>
@@ -48,13 +51,11 @@
 </body>
 </html>
 {{end}}
-{{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}} waiting"{{end}}>{{template "nav-icon" .ID}}{{.Title}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
-{{define "nav-icon"}}
-{{if eq . "inbox"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h3.5l1 2h3l1-2H14M3.5 3h9L14 9v4H2V9z"/></svg>
-{{else if eq . "flow"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 4h7M2 8h12M2 12h9"/></svg>
-{{else if eq . "floor"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 13V9M6 13V5M10 13V7M14 13V3"/></svg>
-{{else if eq . "cost"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2a6 6 0 1 0 6 6H8z"/></svg>{{end}}
-{{end}}
+{{define "nav-new-team"}}{{end}}
+{{define "nav-teams"}}{{end}}
+{{define "nav-owner"}}<div class="sidebar-owner"><span class="owner-avatar" aria-hidden="true">O</span><span class="owner-name">Owner</span></div>{{end}}
+{{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{end}}"{{end}}>{{if .PageSet}}<span class="nav-label">{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}</span>{{else}}{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}{{end}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
+
 {{define "strip"}}
 <article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">
   <div class="item-main">
@@ -111,7 +112,10 @@
     <h3 class="title" id="{{.ID}}">{{template "title" .}}</h3>
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
-    <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
+    {{with .ReplacedBy}}<p>replaced by {{.ID}} · {{.Subject}}{{with .Read}} · <code>{{.Command}}</code>{{end}}</p>{{end}}
+    {{if .Progress}}<ul class="request-progress" aria-label="Latest progress">{{range .Progress}}<li><strong>{{.Seat}}</strong> · {{if .TimeAt}}<time datetime="{{.TimeAt}}">{{.Time}}</time>{{else}}{{.Time}}{{end}}{{if .Deviation}} · deviated: {{.Summary}}{{else if .Summary}}: {{.Summary}}{{else}}{{if .Read}} · <code>{{.Read.Command}}</code>{{else}} · summary and local read unavailable{{end}}{{end}}</li>{{end}}</ul>{{end}}
+    {{if .Tasks}}<ul class="request-tasks" aria-label="Bound tasks">{{range .Tasks}}<li>{{.}}</li>{{end}}</ul>{{end}}
+    <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .Obligation}}<span class="item-state">{{.Obligation}}</span>{{end}}<span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
   </div>
   {{if .Full}}<div class="item-action">{{with .Read}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy thread command</button>{{end}}</div>
@@ -164,7 +168,7 @@
 {{define "title"}}{{if .Prefix}}<span class="cc">{{.Prefix}}</span> {{end}}{{.Title}}{{end}}
 {{define "owners"}}{{range $i, $o := .}}{{if $i}}, {{end}}{{if $o.Unmapped}}<span class="sr-only">not mapped: </span>{{end}}{{$o.Name}}{{end}}{{end}}
 {{define "coverage-body"}}{{if .}}{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{else}}<p>Every source the board reads was read in full.</p>{{end}}{{end}}
-{{define "coverage"}}{{if .}}<details class="coverage"><summary><span class="coverage-word">Incomplete coverage:</span> {{range $i, $g := .}}{{if $i}}, {{end}}<span class="gap"><span class="gap-name">{{$g.Name}}</span> {{$g.Status}}</span>{{end}}</summary><div class="coverage-body">{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}<p><a href="#view-sources">Sources</a> says why.</p></div></details>{{end}}{{end}}
+{{define "coverage"}}{{if .Gaps}}<details class="coverage"><summary><span class="coverage-word">Incomplete coverage:</span> {{range $i, $g := .Gaps}}{{if $i}}, {{end}}<span class="gap"><span class="gap-name">{{$g.Name}}</span> {{$g.Status}}</span>{{end}}</summary><div class="coverage-body">{{range .Gaps}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .Gaps.NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{if .SourcesLink}}<p><a href="#view-sources">Sources</a> says why.</p>{{end}}</div></details>{{end}}{{end}}
 {{define "crew"}}
   <section class="crew"><h2>{{.Name}}</h2>{{if .Agents}}<ul class="crew-list">{{range .Agents}}
   <li class="agent"><div class="agent-heading"><strong>{{.Handle}}</strong><span>{{if .Human}}Owner{{else if eq .Liveness "live"}}Wake running{{else if eq .Liveness "recent"}}Recent presence{{else}}No recent presence{{end}}{{if .Invalid}} · invalid mailbox{{end}}</span></div>

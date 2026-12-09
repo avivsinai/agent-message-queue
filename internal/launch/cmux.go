@@ -1039,48 +1039,123 @@ func cmuxOwnedSurfaceIDs(binding BindingRecord) []string {
 	return ids
 }
 
-// list-workspaces defaults to a single window. Only a complete all-window
-// tree can prove a surface has disappeared from the server.
-func (b *CmuxBackend) verifySurfacesAbsent(ctx context.Context, owned []string) error {
+type cmuxTreeSurface struct {
+	ID   string
+	Type string
+}
+
+type cmuxTreeWorkspace struct {
+	ID       string
+	WindowID string
+	Selected bool
+	Surfaces []cmuxTreeSurface
+}
+
+type cmuxAllTree struct {
+	Workspaces []cmuxTreeWorkspace
+	Surfaces   map[string]struct{}
+}
+
+// allTree queries the complete all-window cmux tree. Unlike list-workspaces
+// (which defaults to the current window), tree --all sees every window.
+func (b *CmuxBackend) allTree(ctx context.Context) (cmuxAllTree, error) {
 	raw, err := b.runJSON(ctx, "tree", "--all")
 	if err != nil {
-		return err
+		return cmuxAllTree{}, err
 	}
-	var tree struct {
+	return parseCmuxAllTree(raw)
+}
+
+func parseCmuxAllTree(raw string) (cmuxAllTree, error) {
+	var parsed struct {
 		Windows []struct {
+			ID         string `json:"id"`
 			Workspaces []struct {
-				Panes []struct{ Surfaces []struct{ ID string } }
-			}
-		}
+				ID       string `json:"id"`
+				WindowID string `json:"window_id"`
+				Selected bool   `json:"selected"`
+				Panes    []struct {
+					Surfaces []struct {
+						ID   string `json:"id"`
+						Type string `json:"type"`
+					} `json:"surfaces"`
+				} `json:"panes"`
+			} `json:"workspaces"`
+		} `json:"windows"`
 	}
-	if err := json.Unmarshal([]byte(raw), &tree); err != nil {
-		return err
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return cmuxAllTree{}, err
 	}
 	incomplete := errors.New("incomplete cmux all-window surface inventory")
-	if tree.Windows == nil {
-		return incomplete
+	if parsed.Windows == nil {
+		return cmuxAllTree{}, incomplete
 	}
-	for _, w := range tree.Windows {
+	out := cmuxAllTree{Surfaces: make(map[string]struct{})}
+	for _, w := range parsed.Windows {
 		if w.Workspaces == nil {
-			return incomplete
+			return cmuxAllTree{}, incomplete
+		}
+		winID := strings.TrimSpace(w.ID)
+		if winID != "" {
+			norm, err := normalizeCmuxUUID(winID)
+			if err != nil {
+				return cmuxAllTree{}, err
+			}
+			winID = norm
 		}
 		for _, ws := range w.Workspaces {
 			if ws.Panes == nil {
-				return incomplete
+				return cmuxAllTree{}, incomplete
 			}
+			wsID := strings.TrimSpace(ws.ID)
+			if wsID != "" {
+				norm, err := normalizeCmuxUUID(wsID)
+				if err != nil {
+					return cmuxAllTree{}, err
+				}
+				wsID = norm
+			}
+			wsWinID := strings.TrimSpace(ws.WindowID)
+			if wsWinID != "" {
+				norm, err := normalizeCmuxUUID(wsWinID)
+				if err != nil {
+					return cmuxAllTree{}, err
+				}
+				wsWinID = norm
+			} else {
+				wsWinID = winID
+			}
+			rec := cmuxTreeWorkspace{ID: wsID, WindowID: wsWinID, Selected: ws.Selected}
 			for _, p := range ws.Panes {
 				if p.Surfaces == nil {
-					return incomplete
+					return cmuxAllTree{}, incomplete
 				}
 				for _, surface := range p.Surfaces {
 					id, err := normalizeCmuxUUID(surface.ID)
 					if err != nil {
-						return err
+						return cmuxAllTree{}, err
 					}
-					if slices.Contains(owned, id) {
-						return fmt.Errorf("bound cmux surface %s is still live", id)
-					}
+					out.Surfaces[id] = struct{}{}
+					rec.Surfaces = append(rec.Surfaces, cmuxTreeSurface{ID: id, Type: surface.Type})
 				}
+			}
+			out.Workspaces = append(out.Workspaces, rec)
+		}
+	}
+	return out, nil
+}
+
+// list-workspaces defaults to a single window. Only a complete all-window
+// tree can prove a surface has disappeared from the server.
+func (b *CmuxBackend) verifySurfacesAbsent(ctx context.Context, owned []string) error {
+	tree, err := b.allTree(ctx)
+	if err != nil {
+		return err
+	}
+	for _, ws := range tree.Workspaces {
+		for _, surface := range ws.Surfaces {
+			if slices.Contains(owned, surface.ID) {
+				return fmt.Errorf("bound cmux surface %s is still live", surface.ID)
 			}
 		}
 	}

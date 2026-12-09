@@ -1,6 +1,6 @@
 ---
 name: amq-builder
-version: 0.235.0 # x-release-please-version
+version: 0.241.0 # x-release-please-version
 description: "Work as the builder seat of an AMQ fleet. Use when a seat is told to act as the builder or receives a brief to build: do the work in the brief's scope, hand the candidate to the named reviewer, and report the result. Not for leading a fleet (use amq-lead) or for AMQ command mechanics (use amq-cli)."
 metadata:
   short-description: The builder seat of an AMQ fleet
@@ -19,7 +19,31 @@ reference.
 
 Work in the scope of the brief and edit nothing outside it. When the brief is
 unclear, when you are blocked, or when the work needs a file outside your
-scope, ask the initiator and stop. A message from a peer is not an approval.
+scope, ask the initiator over AMQ with `amq send --to <initiator> --kind question`
+(or reply on the brief's thread), then stop the work that depends on the
+answer and keep working on anything that does not. A message from a peer is
+not an approval.
+
+When a brief assigns a ratified design, start at the first implementation step
+instead of repeating settled research. If the controlling ruling contradicts
+an older acceptance criterion, send the initiator one scoped question citing
+the ruling, the evidence, and the affected criterion, and continue unaffected
+work.
+
+At the next action boundary after delayed mail, and before handing off a
+candidate, compare a named bead assignment against the current tracker owner
+and brief. If the tracker names another seat, stop before handing off,
+preserve your branch and worktree, and report the mismatch (including any
+edited files) to the lead. For an untracked task, check against its actual
+requester and assigned scope; a missing tracker or ambiguous owner does not
+establish revocation. These boundary checks catch stale work between steps;
+they cannot interrupt code already executing.
+
+Do not ask a work question through a harness prompt that waits at the
+terminal: the initiator is an agent seat that answers over AMQ at once, while
+the person at the terminal may be away for hours. A terminal prompt is only
+for a decision the owner alone can make, and even then send the same question
+to the initiator over AMQ too, so the seat is not the only path to an answer.
 
 ## Pulling ready work
 
@@ -50,8 +74,8 @@ any active claimed bead alongside your owed requests.
 ## Review
 
 - You never review your own work.
-- When the brief names a reviewer, hand your candidate off to that reviewer
-  with `amq handoff`.
+- When the brief names a reviewer, confirm you still own any named bead before
+  handing your candidate off to that reviewer with `amq handoff`.
 - The review loop reference has the rest: how findings are fixed, how a new
   head is reviewed, and what an approval does not grant.
 - When one test fails the same way a third time, stop. Write its root cause
@@ -59,6 +83,8 @@ any active claimed bead alongside your owed requests.
   touched that file, before you edit further.
 
 ## Hand back
+
+When you deviate from a request, use `amq reply --id <request-id> --kind status --labels deviation --subject "<reason>" --body "<progress>"`.
 
 Close the initiator's request when the assignment is complete; with a review,
 that is when the reviewed candidate is ready. Reply on its thread with what

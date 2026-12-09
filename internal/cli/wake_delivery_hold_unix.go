@@ -76,6 +76,8 @@ func inspectWakeHolds(root, handle string, now time.Time, view wakeHoldView) wak
 			if out.delivery == nil || (ph.AgeSeconds != nil && (out.delivery.AgeSeconds == nil || *ph.AgeSeconds > *out.delivery.AgeSeconds)) {
 				out.delivery = ph
 			}
+		} else {
+			out.doorbell = inspectWakePiBridgeDelivery(root, handle, now)
 		}
 	}
 	out.startupWarning = !seat.live
@@ -147,6 +149,12 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 		Release:   "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
 		Remedy:    "Run in that seat: amq drain --me " + handle + " --for-turn",
 	}
+	if dec.branch == "bridge_not_ready" {
+		h.Event = "bridge_not_ready"
+		h.Cause = piBridgeUncertainHoldNotice(handle, dec.branch)
+		h.Release = "Selecting a model in pi or restarting the seat releases this hold."
+		h.Remedy = "Select a model in pi. AMQ wake rechecks the bridge automatically."
+	}
 	if dec.branch == "bridge_busy" {
 		h.Event = "bridge_busy"
 		h.Cause = wakePiBridgeLegacyBusyReason
@@ -158,6 +166,163 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 		h.OpenedAt = since.UTC().Format(time.RFC3339Nano)
 	}
 	return &h
+}
+
+func inspectOpsPiBridgeDelivery(root, handle string, now time.Time) *wakeDoorbellDelivery {
+	if inspectWakePiBridgeHold(root, handle, now) != nil {
+		return nil
+	}
+	return inspectWakePiBridgeDelivery(root, handle, now)
+}
+
+// inspectWakePiBridgeDelivery reports positive, generation-bound pi-bridge
+// delivery evidence without weakening uncertain holds. A stale heartbeat,
+// displaced generation, failed owner proof, dropped follow-up, or unrelated
+// cohort never produces a positive indication.
+func inspectWakePiBridgeDelivery(root, handle string, now time.Time) *wakeDoorbellDelivery {
+	lock := inspectWakeLock(canonicalWakeRoot(root), handle)
+	owner := lock.Lock.Owner
+	live := inspectWakePiBridgeLiveness(root, handle, now)
+	if live.State != piBridgeLivenessLive {
+		return nil
+	}
+	proc := piBridgeProcessID{PID: live.PID, ProcessStart: live.ProcessStart}
+	if status, _ := inspectPiBridgeProcessAlive(proc); status != piBridgeProcessAlive {
+		return nil
+	}
+	if owner != nil && piBridgeOwnerProofCheck(proc, owner) != nil {
+		return nil
+	}
+	doorbellDir := filepath.Join(fsq.AgentBase(root, handle), "extensions", "pi-bridge", "doorbell")
+	entries, err := os.ReadDir(doorbellDir)
+	if err != nil {
+		return nil
+	}
+	inspectCmd := "amq wake check --me " + handle
+	unread, _ := unreadInboxTimes(root, handle)
+	cohortOldestUnread := func(attemptID string) (time.Time, bool) {
+		ids, err := readWakePiBridgeCohort(doorbellDir, attemptID)
+		if err != nil || len(ids) == 0 {
+			return time.Time{}, false
+		}
+		var oldest time.Time
+		for _, id := range ids {
+			if at, ok := unread[id]; ok && (oldest.IsZero() || at.Before(oldest)) {
+				oldest = at
+			}
+		}
+		return oldest, !oldest.IsZero()
+	}
+	pendingClaim := func(attemptID string, reaffirmedQueued bool) (*piBridgeAskSnapshot, time.Time, bool) {
+		req := readWakePiBridgeRequest(doorbellDir, attemptID)
+		if req.Attempt != attemptID || req.Generation != live.Generation || req.PID != live.PID || piBridgeClaimSuperseded(req, live) {
+			return nil, time.Time{}, false
+		}
+		snap := readPiBridgeAskSnapshot(doorbellDir, attemptID, now)
+		if snap.Decision != "claimed" || snap.HasResult || (!reaffirmedQueued && snap.ClaimLost) {
+			return nil, time.Time{}, false
+		}
+		oldest, ok := cohortOldestUnread(attemptID)
+		if !ok {
+			return nil, time.Time{}, false
+		}
+		return snap, oldest, true
+	}
+	if len(unread) > 0 {
+		if live.QueuedDoorbell != nil {
+			if _, _, ok := pendingClaim(live.QueuedDoorbell.Attempt, true); ok {
+				age := max(int64(now.Sub(live.QueuedDoorbell.EnqueuedAt).Seconds()), 0)
+				return &wakeDoorbellDelivery{
+					State:      "queued",
+					AttemptID:  live.QueuedDoorbell.Attempt,
+					Generation: live.Generation,
+					ObservedAt: live.QueuedDoorbell.EnqueuedAt.UTC().Format(time.RFC3339Nano),
+					AgeSource:  "enqueued",
+					AgeSeconds: &age,
+					Summary:    "queued behind current turn",
+					Inspect:    inspectCmd,
+				}
+			}
+		}
+		var newestClaim *piBridgeAskSnapshot
+		var newestClaimOldest time.Time
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".json") ||
+				strings.HasSuffix(name, ".decision.json") ||
+				strings.HasSuffix(name, ".result.json") ||
+				strings.HasSuffix(name, ".cohort.json") ||
+				strings.HasSuffix(name, ".turn.json") {
+				continue
+			}
+			id := strings.TrimSuffix(name, ".json")
+			if !wakePiBridgeAttemptShape(id) {
+				continue
+			}
+			snap, oldest, ok := pendingClaim(id, false)
+			if !ok {
+				continue
+			}
+			if newestClaim == nil || newerPiBridgeAttempt(id, newestClaim.AttemptID) {
+				newestClaim = snap
+				newestClaimOldest = oldest
+			}
+		}
+		if newestClaim != nil {
+			d := &wakeDoorbellDelivery{
+				State:      "claimed",
+				AttemptID:  newestClaim.AttemptID,
+				Generation: live.Generation,
+				Summary:    "claimed, start unobserved",
+				Inspect:    inspectCmd,
+			}
+			if !newestClaimOldest.IsZero() && !newestClaimOldest.After(now.Add(wakeDialogRecheck)) {
+				age := max(int64(now.Sub(newestClaimOldest).Seconds()), 0)
+				d.ObservedAt = newestClaimOldest.UTC().Format(time.RFC3339Nano)
+				d.AgeSource = "oldest_unread"
+				d.AgeSeconds = &age
+			}
+			return d
+		}
+	}
+	var runningTurn *wakePiBridgeTurnState
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".turn.json") {
+			continue
+		}
+		turn, err := readWakePiBridgeTurnFile(filepath.Join(doorbellDir, name))
+		if err != nil || turn == nil || turn.Phase != "running" {
+			continue
+		}
+		if turn.Generation != live.Generation || turn.PID != live.PID || !now.Before(turn.UpdatedAt.Add(wakePiBridgeAskHold)) {
+			continue
+		}
+		if req := readWakePiBridgeRequest(doorbellDir, turn.Attempt); req.Attempt != "" && piBridgeClaimSuperseded(req, live) {
+			continue
+		}
+		if runningTurn == nil || turn.UpdatedAt.After(runningTurn.UpdatedAt) ||
+			(turn.UpdatedAt.Equal(runningTurn.UpdatedAt) && newerPiBridgeAttempt(turn.Attempt, runningTurn.Attempt)) {
+			runningTurn = turn
+		}
+	}
+	if runningTurn != nil {
+		d := &wakeDoorbellDelivery{
+			State:      "turn_running",
+			AttemptID:  runningTurn.Attempt,
+			Generation: live.Generation,
+			Summary:    "doorbell turn running",
+			Inspect:    inspectCmd,
+		}
+		if startedAt, ok := readWakePiBridgeAcceptedAt(doorbellDir, runningTurn.Attempt, now); ok {
+			age := max(int64(now.Sub(startedAt).Seconds()), 0)
+			d.ObservedAt = startedAt.UTC().Format(time.RFC3339Nano)
+			d.AgeSource = "started"
+			d.AgeSeconds = &age
+		}
+		return d
+	}
+	return nil
 }
 
 func unreadInboxTimes(root, handle string) (map[string]time.Time, time.Time) {

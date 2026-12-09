@@ -352,7 +352,7 @@ func TestRemoveSeatPreflightRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := f.binding
-		b.Backend = LauncherGhostty
+		b.Backend = LauncherCommands
 		if err := WriteBinding(f.req.Root, lease, b); err != nil {
 			t.Fatal(err)
 		}

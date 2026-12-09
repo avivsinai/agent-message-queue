@@ -2,13 +2,51 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
+
+func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
+	record := board.Message{
+		ID: "untitled", Key: "/base#untitled", Kind: format.KindDecision,
+		From: "lead", Created: "2026-11-01T12:00:00Z",
+		Body: "Choice without a subject",
+		Context: map[string]any{"decision": map[string]any{
+			"decided": "Keep the behavior", "door": format.DoorTwoWay,
+			"options": []any{map[string]any{"label": "Keep the behavior"}, map[string]any{"label": "Change it"}},
+		}},
+	}
+	state := board.Snapshot{Messages: map[string]board.Message{record.Key: record}}
+	var out strings.Builder
+	if err := writeSelection(t.Context(), &out, state, board.Model{}, "decisions", "", true); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Decisions struct {
+			Total   int `json:"total"`
+			Records []struct {
+				Subject string `json:"subject"`
+				Text    string `json:"text"`
+			} `json:"records"`
+		} `json:"decisions"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Decisions.Total != 1 || len(got.Decisions.Records) != 1 {
+		t.Fatalf("decisions wrapper = %s", out.String())
+	}
+	row := got.Decisions.Records[0]
+	if row.Subject != "" || row.Text != "Keep the behavior" {
+		t.Fatalf("machine-facing subject or text changed: %+v", row)
+	}
+}
 
 func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -21,6 +59,14 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		Sources:  []board.SourceView{{Name: "git", Status: board.StatusDegraded}},
 		Stations: []board.Station{},
 		Inbox:    board.Inbox{Items: []board.OwnerItem{{ID: "question", Title: "Choose retry", Kind: "question", Summary: "Select one policy", Since: now}}},
+	}
+	m.Projects = &board.ProjectSet{SchemaVersion: 1, State: "ready", ErrorCodes: []string{}, Teams: []board.ProjectTeam{}, Projects: []board.Project{{ProjectRecord: board.ProjectRecord{
+		SchemaVersion: 1, Key: "alpha", Title: "Public documentation", Status: "paused", Recorded: true, UpdatedAt: now.Format(time.RFC3339),
+		Areas: []board.ProjectArea{}, Pieces: []board.ProjectPiece{}, Tasks: []board.ProjectTask{},
+	}}}}
+	m.Projects.StateLabels = map[string]string{
+		"being_built": "being built", "done": "done", "failed": "failed",
+		"not_started": "not started", "waiting_on_you": "waiting on you", "with_reviewers": "PR open",
 	}
 	m.Columns = []board.ColumnView{{Title: "Work", Cards: []board.Card{card}}}
 	m.Dormant = []board.DormantMailboxes{{Session: "work", Count: 1}}
@@ -42,20 +88,21 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		{"floor", "\n== Floor ==", "\n== Work (", "stations dormant_mailboxes"},
 		{"cost", "usage: fleet ", "\n== Inbox ==", "usage"},
 		{"requests", "\n== Requests (", "\n== Roster ==", "requests"},
+		{"projects", "Paused. No pieces yet", "\n== History ==", "projects"},
 		{"history", "\n== History ==", "\n== Flow ==", "historical"},
 		{"sources", "sources: ", "usage: fleet ", "sources"},
 		{"next", "\n== Next ==", "\n== Flow ==", "next cards"},
 	} {
 		t.Run(tc.view, func(t *testing.T) {
 			var out strings.Builder
-			if err := writeSelection(&out, board.Snapshot{}, m, tc.view, "", false); err != nil {
+			if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, tc.view, "", false); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.HasPrefix(out.String(), "STALE") || !strings.Contains(out.String(), tc.start) || strings.Contains(out.String(), tc.end) {
 				t.Fatalf("wrong section for %s: %s", tc.view, out.String())
 			}
 			out.Reset()
-			if err := writeSelection(&out, board.Snapshot{}, m, tc.view, "", true); err != nil {
+			if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, tc.view, "", true); err != nil {
 				t.Fatal(err)
 			}
 			var got map[string]json.RawMessage
@@ -92,10 +139,21 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 					if err := json.Unmarshal(val, &summary); err != nil || summary.Recent != 1 || strings.Contains(string(val), "body excluded from summary") {
 						t.Errorf("requests = %s", val)
 					}
+				case "projects":
+					var selected, full any
+					if err := json.Unmarshal(val, &selected); err != nil {
+						t.Fatal(err)
+					}
+					if err := json.Unmarshal(model[key], &full); err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(selected, full) {
+						t.Errorf("selected projects differ: selected=%s full=%s", val, model[key])
+					}
 				default:
 					normalized, err := json.Marshal(val)
 					if err != nil || string(normalized) != string(model[key]) {
-						t.Errorf("selected %s differs from full JSON", key)
+						t.Errorf("selected %s differs from full JSON: selected=%s full=%s", key, val, model[key])
 					}
 				}
 			}
@@ -117,7 +175,7 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			var out strings.Builder
-			err := writeSelection(&out, board.Snapshot{}, m, "", tc.query, true)
+			err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", tc.query, true)
 			if tc.want == "" {
 				if exitcode.GetExitCode(err) != exitcode.ExitNotFound || out.Len() != 0 {
 					t.Fatalf("missing task: output %q, err %v", out.String(), err)
@@ -140,7 +198,7 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 		other, _ := board.GitHubRepoRef("example/another", 1664)
 		m.Historical = append(m.Historical, board.Card{ID: "historical-pr", Refs: []board.Ref{other}})
 		var out strings.Builder
-		err := writeSelection(&out, board.Snapshot{}, m, "", "#1664", true)
+		err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", "#1664", true)
 		if exitcode.GetExitCode(err) != exitcode.ExitUsage || !strings.Contains(err.Error(), forge.String()) || !strings.Contains(err.Error(), "historical-pr") || out.Len() != 0 {
 			t.Fatalf("ambiguous match returned %q, %v", out.String(), err)
 		}
@@ -148,7 +206,7 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 	t.Run("stale redirect", func(t *testing.T) {
 		m.Stale = true
 		var out strings.Builder
-		if err := writeSelection(&out, board.Snapshot{}, m, "", "old", false); err != nil {
+		if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", "old", false); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasPrefix(out.String(), board.StalenessText(m)+"\nRedirected ") {

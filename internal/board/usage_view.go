@@ -26,12 +26,18 @@ type Usage struct {
 	CacheWrite int64     `json:"cache_write"`
 	Out        int64     `json:"output"`
 	Fresh      int64     `json:"fresh"`
-	CostUSD    *float64  `json:"cost_usd,omitempty"`
-	CostKind   string    `json:"cost_kind,omitempty"`
-	// Unpriced is the tokens with no cost behind CostUSD: no recorded cost
-	// and no price for their model. A cost beside it is partial.
-	Unpriced int64     `json:"unpriced_tokens,omitzero"`
-	AsOf     time.Time `json:"as_of,omitzero"`
+	// CostUSD preserves the harness-supplied amount and kind when present,
+	// or the established table-derived amount otherwise.
+	CostUSD  *float64 `json:"cost_usd,omitempty"`
+	CostKind string   `json:"cost_kind,omitempty"`
+	// ListPriceUSD is always the independent table-derived comparison figure.
+	ListPriceUSD  *float64 `json:"list_price_usd,omitempty"`
+	ListPriceKind string   `json:"list_price_kind,omitempty"`
+	// Unpriced retains the native unresolved-cost meaning. The separate
+	// list-price count also includes recorded events with no table row.
+	Unpriced          int64     `json:"unpriced_tokens,omitzero"`
+	ListPriceUnpriced int64     `json:"list_price_unpriced_tokens,omitempty"`
+	AsOf              time.Time `json:"as_of,omitzero"`
 	// Partial means some session files were not read: the figures are
 	// "at least".
 	Partial bool `json:"partial"`
@@ -50,8 +56,10 @@ type Usage struct {
 // harness account, its limits, its mapped workers and its other sessions in
 // this project.
 type UsageView struct {
-	Fleet    []Usage        `json:"fleet"`
-	Accounts []AccountUsage `json:"accounts"`
+	// ModelStops are current Pi transcript facts for ready conversations.
+	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
+	Fleet      []Usage                      `json:"fleet"`
+	Accounts   []AccountUsage               `json:"accounts"`
 	// FleetByKind splits Fleet by account kind over the same trailing
 	// windows; the rows of all kinds sum to Fleet. An account with no
 	// kind counts as unknown.
@@ -99,6 +107,11 @@ type SeatTurns struct {
 	// DoorbellMedian is the median cost of one doorbell turn, over the
 	// turns whose responses have a price.
 	DoorbellMedian *float64 `json:"doorbell_median_cost,omitempty"`
+	// These additive fields carry the public comparison. The fields above
+	// retain their original native-cost meanings.
+	DoorbellListPriceCost   *float64 `json:"doorbell_list_price_cost,omitempty"`
+	OwnerListPriceCost      *float64 `json:"owner_list_price_cost,omitempty"`
+	DoorbellListPriceMedian *float64 `json:"doorbell_list_price_median_cost,omitempty"`
 	// PromptsSince is the oldest prompt read for the seat in the window.
 	PromptsSince time.Time `json:"prompts_since,omitzero"`
 	// UnmeasuredSessions is how many of the seat's sessions spent but
@@ -108,10 +121,25 @@ type SeatTurns struct {
 	// UnmeasuredHarness names the harness of an unmeasured session, for
 	// the coverage note when no seat can carry it.
 	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
-	// DoorbellUnpriced, OwnerUnpriced carry unpriced-token totals per class;
-	// a mixed turn has both dollars and unpriced and is not an "all" share.
+	// DoorbellUnpriced and OwnerUnpriced retain native unresolved-cost counts.
 	DoorbellUnpriced int64 `json:"doorbell_unpriced_tokens,omitzero"`
 	OwnerUnpriced    int64 `json:"owner_unpriced_tokens,omitzero"`
+	// The list-price counts qualify public turn figures and their shares.
+	DoorbellListPriceUnpriced int64 `json:"doorbell_list_price_unpriced_tokens,omitempty"`
+	OwnerListPriceUnpriced    int64 `json:"owner_list_price_unpriced_tokens,omitempty"`
+}
+
+// listPriceUnpriced keeps pre-list-price snapshots compatible. In current
+// data, public unpriced tokens are a superset of native unpriced tokens.
+func (st SeatTurns) listPriceUnpriced() int64 {
+	doorbell, owner := st.DoorbellListPriceUnpriced, st.OwnerListPriceUnpriced
+	if doorbell == 0 {
+		doorbell = st.DoorbellUnpriced
+	}
+	if owner == 0 {
+		owner = st.OwnerUnpriced
+	}
+	return doorbell + owner
 }
 
 // ModelUsage is the spend of one model in each window. Model "" is the
@@ -230,6 +258,16 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
+	for _, c := range m.Conversations {
+		stop, ok := r.PiModelStops[c.SessionFile]
+		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {
+			continue
+		}
+		if view.ModelStops == nil {
+			view.ModelStops = make(map[string]usage.PiModelStop)
+		}
+		view.ModelStops[c.SessionFile] = stop
+	}
 	trailing := trailingWindows(r.Now)
 	fleetModels := modelSums{}
 	// Fleet is the per-kind sums summed over every account. Each kind's
@@ -389,6 +427,12 @@ func attachUsage(m *Model) {
 	view := *m.Usage
 	view.Accounts = slices.Clone(view.Accounts)
 	m.Usage = &view
+	stopped := make(map[usage.RosterKey]string)
+	for _, c := range m.Conversations {
+		if stop, ok := view.ModelStops[c.SessionFile]; ok && c.State == "ready" && c.Provider == usage.Pi && c.ID == stop.SessionID {
+			stopped[usage.RosterKey{Session: c.Session, Handle: c.Handle}] = stop.Detail
+		}
+	}
 	perWorker := map[usage.RosterKey][]Usage{}
 	type accountLimit struct {
 		limit  *usage.Limit
@@ -430,6 +474,7 @@ func attachUsage(m *Model) {
 			for j := range agents {
 				a := &agents[j]
 				key := usage.RosterKey{Session: a.Session, Handle: a.Handle}
+				a.modelError = stopped[key]
 				a.Usage, a.LimitReached, a.AccountActiveAt = perWorker[key], reached[key].limit, reached[key].active
 			}
 		}
@@ -585,7 +630,8 @@ func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown s
 	return Usage{
 		Window: w.name, WindowFrom: w.from.UTC(), WindowTo: w.to.UTC(), Label: w.label,
 		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite, Out: c.Out, Fresh: c.Fresh(),
-		CostUSD: c.Cost, CostKind: c.CostKind, Unpriced: c.Unpriced, AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
+		CostUSD: c.Cost, CostKind: c.CostKind, ListPriceUSD: c.ListPrice, ListPriceKind: c.ListPriceKind,
+		Unpriced: c.Unpriced, ListPriceUnpriced: c.ListPriceUnpricedTokens(), AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
 	}
 }
 
@@ -686,6 +732,7 @@ func sumUsage(a, b []Usage) []Usage {
 		x.Out += y.Out
 		x.Fresh += y.Fresh
 		x.Unpriced += y.Unpriced
+		x.ListPriceUnpriced += y.ListPriceUnpriced
 		if y.CostUSD != nil {
 			sum := *y.CostUSD
 			if x.CostUSD != nil {
@@ -696,6 +743,18 @@ func sumUsage(a, b []Usage) []Usage {
 				x.CostKind = "mixed estimates and billed"
 			} else {
 				x.CostKind = y.CostKind
+			}
+		}
+		if y.ListPriceUSD != nil {
+			sum := *y.ListPriceUSD
+			if x.ListPriceUSD != nil {
+				sum += *x.ListPriceUSD
+			}
+			x.ListPriceUSD = &sum
+			if x.ListPriceKind != y.ListPriceKind && x.ListPriceKind != "" {
+				x.ListPriceKind = "mixed estimates and billed"
+			} else {
+				x.ListPriceKind = y.ListPriceKind
 			}
 		}
 		x.AsOf = later(x.AsOf, y.AsOf)
@@ -757,17 +816,20 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 		if unmeasured[key] {
 			st.Unmeasured, st.UnmeasuredHarness = 1, harness[key]
 		}
-		if t.Doorbell.Cost != nil {
-			st.DoorbellCost = t.Doorbell.Cost
-		}
-		if t.Owner.Cost != nil {
-			st.OwnerCost = t.Owner.Cost
-		}
+		st.DoorbellCost = t.Doorbell.Cost
+		st.OwnerCost = t.Owner.Cost
+		st.DoorbellListPriceCost = t.Doorbell.ListPriceValue()
+		st.OwnerListPriceCost = t.Owner.ListPriceValue()
 		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
 			st.DoorbellMedian = &m
 		}
+		if m, ok := t.Doorbell.ListPriceMedian(t.DoorbellTurns); ok {
+			st.DoorbellListPriceMedian = &m
+		}
 		st.DoorbellUnpriced = t.Doorbell.Unpriced
 		st.OwnerUnpriced = t.Owner.Unpriced
+		st.DoorbellListPriceUnpriced = t.Doorbell.ListPriceUnpricedTokens()
+		st.OwnerListPriceUnpriced = t.Owner.ListPriceUnpricedTokens()
 		out = append(out, st)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

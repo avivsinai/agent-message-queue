@@ -128,6 +128,9 @@ type Snapshot struct {
 	// FactsDigest identifies the source facts and effective projection
 	// configuration; its algorithm version guards old-marker compatibility.
 	FactsDigest string `json:"facts_digest,omitempty"`
+	// ProjectsDigest identifies companion metadata for cache invalidation.
+	// No companion project record is part of the board snapshot.
+	ProjectsDigest string `json:"projects_digest,omitempty"`
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
 	newBase     bool
@@ -215,6 +218,7 @@ type Acquisition struct {
 	// usage read off; see Snapshot.UsageState.
 	UsageState     string
 	Messages       []Message
+	ProjectsDigest string `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
 	Evidence       [][]byte
 }
@@ -639,6 +643,9 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		if err != nil {
 			return err
 		}
+		// Completed owner-send records have their own age-based cleanup.
+		// Snapshot or evidence history size must not hold them indefinitely.
+		s.pruneOwnerActions(state.PublishedAt)
 		if len(data) > snapshotLimit-snapshotReserve && state.pruneHistory(len(data)-pruneTarget, nil) {
 			if data, err = snapshotBytes(&state); err != nil {
 				return err
@@ -1131,7 +1138,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// expires, commit runs, mergePublishedUsage returns next, and the next
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
@@ -1350,6 +1357,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			state.AnswerReceipts = a.AnswerReceipts
 		}
 		state.FactsDigest = digest
+		state.ProjectsDigest = a.ProjectsDigest
 		state.observeMessages(time.Now().UTC())
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
@@ -1630,6 +1638,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
+	m.BaseRoot = s.BaseRoot
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage
@@ -1828,8 +1837,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
+	attachCardReviewVerdicts(&m)
 	addRadarFlowCards(&m, now)
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
+	s.attachOpenReviews(&m)
+	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	}

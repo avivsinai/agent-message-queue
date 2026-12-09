@@ -33,7 +33,7 @@ const coopHookBeadTimeout = 2 * time.Second
 
 func runCoopHook(args []string) error {
 	fs := flag.NewFlagSet("coop hook", flag.ContinueOnError)
-	usage := usageWithFlags(fs, "amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop",
+	usage := usageWithFlags(fs, "amq coop hook session-start|pre-compact|stop|prompt|seat-status|wait|codex-wait|codex-prompt|codex-stop",
 		"Hook receivers for the co-op hooks; amq coop install-hooks installs them.",
 		"They read AM_ME, AM_ROOT and the session pin from the environment, or the",
 		"identity amq coop join bound to the session, and never read .amqrc. They exit",
@@ -61,6 +61,8 @@ func runCoopHook(args []string) error {
 		"",
 		"prompt: on UserPromptSubmit, adds a line of context when unread mail waits;",
 		"prints nothing for the wake's own doorbell.",
+		"",
+		"seat-status applies Claude lifecycle events to opt-in seat presence.",
 		"",
 		"wait rings a supported Claude Code session when it owns the doorbell.",
 		"Desktop sessions support it by default. Terminal sessions enable it with",
@@ -90,7 +92,7 @@ func runCoopHook(args []string) error {
 		return nil
 	}
 	if fs.NArg() != 1 {
-		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
+		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, seat-status, wait, codex-wait, codex-prompt, codex-stop")
 	}
 	switch fs.Arg(0) {
 	case "session-start":
@@ -101,6 +103,8 @@ func runCoopHook(args []string) error {
 		return writeCoopStop(os.Stdin, os.Stdout)
 	case "prompt":
 		return writeCoopPrompt(os.Stdin, os.Stdout)
+	case "seat-status":
+		return writeClaudeSeatStatus(os.Stdin)
 	case "wait":
 		return runCoopWait(context.Background())
 	case "codex-wait":
@@ -110,7 +114,7 @@ func runCoopHook(args []string) error {
 	case "codex-stop":
 		return runCoopStopCodex(os.Stdin, os.Stdout)
 	default:
-		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
+		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, seat-status, wait, codex-wait, codex-prompt, codex-stop")
 	}
 }
 

@@ -52,7 +52,7 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 	key := f.store.BaseRoot + "#" + id
 	s := publish()
 	m := s.Project(board.DefaultConfig(), time.Now(), "test")
-	view, err := board.SelectView("orders", s, &m, false)
+	view, err := board.SelectView(t.Context(), "orders", s, &m, false)
 	if err != nil {
 		t.Fatal(err)
 	}

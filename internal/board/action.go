@@ -216,12 +216,20 @@ func answerRoute(o *ObligationFacts, peers map[string]bool) ([]string, string) {
 	return route, ""
 }
 
-// MessageAgent builds a send to one agent of a session of this project.
-func MessageAgent(session, handle string) (Action, bool) {
-	if !validHandle(session) || !validHandle(handle) {
+// MessageAgent builds a send to one agent of a session or the base root.
+func MessageAgent(baseRoot, session, handle string) (Action, bool) {
+	if !validHandle(handle) || (session != "" && !validHandle(session)) ||
+		(session == "" && (!filepath.IsAbs(baseRoot) || hasControl(baseRoot))) {
 		return Action{}, false
 	}
-	return newAction("message "+handle, "amq", "send", "--session", session, "--me", reservedHuman, "--to", handle, "--body", "-"), true
+	argv := []string{"amq", "send"}
+	if session != "" {
+		argv = append(argv, "--session", session)
+	} else {
+		argv = append(argv, "--root", filepath.Clean(baseRoot))
+	}
+	argv = append(argv, "--me", reservedHuman, "--to", handle, "--body", "-")
+	return newAction("message "+handle, argv...), true
 }
 
 // ReadOwnerMail builds the drain of the owner's unread mail in one session,
@@ -248,7 +256,7 @@ func WakeCheck(session, handle string) (Action, bool) {
 	if !validHandle(session) || !validHandle(handle) {
 		return Action{}, false
 	}
-	return newAction("wake check", "amq", "wake", "check", "--me", handle, "--session", session, "--json"), true
+	return newAction("wake check", "amq", "wake", "check", "--me", handle, "--session", session, "--json", "--locate-seat"), true
 }
 
 var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)

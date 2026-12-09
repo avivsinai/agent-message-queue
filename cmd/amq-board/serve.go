@@ -24,9 +24,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"golang.org/x/term"
 )
 
-const serveUsage = `Usage: amq-board serve [--no-self-upgrade]
+const serveUsage = `Usage: amq-board serve [--session <name>] [--no-self-upgrade]
 
 Serve the published board on 127.0.0.1. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
@@ -37,9 +38,11 @@ The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
+	log := boardServeLog(os.Stderr)
+	flags.SetOutput(log)
+	session := sessionFlag(flags, "resolve the board in this AMQ session")
 	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
-	flags.Usage = func() { fmt.Fprint(os.Stderr, serveUsage) }
+	flags.Usage = func() { _, _ = fmt.Fprint(log, serveUsage) }
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -47,11 +50,11 @@ func runServe(args []string) int {
 		return exitUsage
 	}
 	if flags.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		_, _ = fmt.Fprintf(log, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return exitUsage
 	}
 	if err := boardRunFromStore(version); err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: keeps running from the installed image:", err)
+		_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 	}
 	// The inherited descriptor is consumed here regardless of later routing,
 	// ownership or adoption failures. It must never leak to answer actions.
@@ -68,30 +71,30 @@ func runServe(args []string) int {
 	}()
 	dir, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logf := func(format string, a ...any) {
-		fmt.Fprintf(os.Stderr, "amq-board: "+format+"\n", a...)
+		_, _ = fmt.Fprintf(log, "amq-board: "+format+"\n", a...)
 	}
 
 	env := newEnv(dir, execRunner{})
 	amq, err := env.LookPath("amq")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: installed amq unavailable")
+		_, _ = fmt.Fprintln(log, "amq-board: installed amq unavailable")
 		return exitGeneral
 	}
 	env.Run = execRunner{amqExe: amq}
-	store, pinned, err := resolveBoardContext(ctx, env)
+	store, pinned, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	initial, err := store.ReadView(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	store.ProjectID = initial.ProjectID
@@ -107,7 +110,7 @@ func runServe(args []string) int {
 	}
 	live.WriteToken, err = randomToken()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board: could not initialize action authority")
+		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
@@ -119,7 +122,7 @@ func runServe(args []string) int {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
 	}
 	// Self-refresh adoption (R6): when the previous image left a descriptor
@@ -168,7 +171,7 @@ func runServe(args []string) int {
 		secret, err = randomToken()
 		if err != nil {
 			_ = ln.Close()
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			_, _ = fmt.Fprintln(log, "amq-board:", err)
 			return exitGeneral
 		}
 	}
@@ -180,8 +183,14 @@ func runServe(args []string) int {
 		ReadTimeout:       20 * time.Second,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	fmt.Printf("amq-board: serving http://%s/%s/\n", host, secret)
-	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken}
+	output := log
+	if log == os.Stderr {
+		// Direct runs print the discovery URL on stdout; the login unit sends
+		// it through the same bounded log as every other serve message.
+		output = os.Stdout
+	}
+	_, _ = fmt.Fprint(output, serveAnnouncement(host, secret, serveRecordPath(), term.IsTerminal(int(os.Stdout.Fd()))))
+	record := serveRecord{URL: "http://" + host, Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
 	if holder, herr := launch.HolderOf(pid); herr == nil {
 		record.ProcessStart = holder.ProcessStart
 	}
@@ -223,13 +232,13 @@ loop:
 		case <-ctx.Done():
 			break loop
 		case err := <-served:
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			_, _ = fmt.Fprintln(log, "amq-board:", err)
 			code = exitGeneral
 			break loop
 		case <-firstCleanTick.C:
 			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
 			if stopServing {
-				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				_, _ = fmt.Fprintln(log, "amq-board:", err)
 				code = exitGeneral
 				break loop
 			}
@@ -243,7 +252,7 @@ loop:
 		case <-ticker.C:
 			idle, stopServing, err := cleanServeObservation(ctx, served, admitted)
 			if stopServing {
-				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				_, _ = fmt.Fprintln(log, "amq-board:", err)
 				code = exitGeneral
 				break loop
 			}
@@ -305,12 +314,21 @@ func cleanServeObservation(ctx context.Context, served <-chan error, admitted *s
 // serveFile is the discovery record of a running serve, below ~/.amq.
 const serveFile = "serve.json"
 
+func serveRecordPath() string {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "board", serveFile)
+}
+
 // serveRecord is what a local client needs to read a running serve:
 // URL/<token>/model.json. The record is stale when PID is not alive.
 //
 // ProcessStart and WriteToken are present ONLY in serve.<pid>.json — they
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
-// them from serve.json, which keeps its current discovery shape.
+// them from serve.json. StoreDigest scopes a status URL to one resolved store;
+// older records without it remain readable but never supply a status URL.
 type serveRecord struct {
 	URL          string    `json:"url"`
 	Token        string    `json:"token"`
@@ -318,6 +336,7 @@ type serveRecord struct {
 	StartedAt    time.Time `json:"started_at"`
 	ProcessStart string    `json:"process_start,omitempty"`
 	WriteToken   string    `json:"write_token,omitempty"`
+	StoreDigest  string    `json:"store_digest,omitempty"`
 }
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
@@ -342,7 +361,7 @@ func withServeLock(fn func(dir string) error) error {
 func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
 // publicServeRecord is the discovery-only view of a serveRecord: it
-// carries URL, Token (the URL secret), PID and StartedAt, but never the
+// carries URL, Token (the URL secret), PID, StartedAt and StoreDigest, but never the
 // sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
 // writers of serve.json — writeServeFile on initial publication and
 // removeServeFile when the pointer has to move to a younger live serve
@@ -394,6 +413,24 @@ func readServeRecord(path string) (serveRecord, bool) {
 	return r, err == nil && json.Unmarshal(data, &r) == nil
 }
 
+// serveRecordForStore reads only the manager PID's sealed record for one
+// resolved store. Another live serve cannot hide or replace the service URL.
+func serveRecordForStore(digest string, pid int) (serveRecord, string, bool) {
+	if digest == "" {
+		return serveRecord{}, "", false
+	}
+	home, err := amqhome.Dir()
+	if err != nil {
+		return serveRecord{}, "", false
+	}
+	dir := filepath.Join(home, "board")
+	r, ok := readServeRecord(filepath.Join(dir, ownServeFile(pid)))
+	if !ok || r.StoreDigest != digest || r.PID != pid || !pidAlive(pid) {
+		return serveRecord{}, "", false
+	}
+	return r, filepath.Join(dir, serveFile), true
+}
+
 // removeServeFile removes this serve's own record. serve.json is removed only
 // while it still names pid, and then it is replaced by the newest record of
 // another serve that is still alive, so stopping one serve does not hide
@@ -441,6 +478,13 @@ func removeServeUpgradeFiles(dir string, pid int) {
 	state, lock := boardServeStatePaths(dir, pid)
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
+}
+
+func serveAnnouncement(host, secret, recordPath string, terminal bool) string {
+	if terminal {
+		return fmt.Sprintf("amq-board: serving http://%s/%s/\n", host, secret)
+	}
+	return fmt.Sprintf("amq-board: serving http://%s; token URL in %s\n", host, recordPath)
 }
 
 // randomToken is 128 random bits, hex encoded.

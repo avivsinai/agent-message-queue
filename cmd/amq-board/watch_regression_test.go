@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestFirstFloorCheckFollowsTheFirstAcquisition(t *testing.T) {
 	newState := state
 	newState.Generation = 2
 	first := make(chan int, 1)
-	s.floor = &floorNotifier{report: func(_ context.Context, state board.Snapshot, _ error) (board.NotifyReport, error) {
+	s.floor = &floorNotifier{report: func(_ context.Context, state board.Snapshot, _ error, _ bool) (board.NotifyReport, error) {
 		select {
 		case first <- int(state.Generation):
 		default:
@@ -81,4 +82,46 @@ func TestFirstFloorCheckFollowsTheFirstAcquisition(t *testing.T) {
 		t.Fatalf("the first floor check read generation %d before acquisition", got)
 	}
 	<-done
+}
+
+// rqu8: the first floor tick after sleep used stale seat and source observations.
+func TestFloorReacquiresAfterGapAndRetriesNextMinute(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	state.PublishedAt = now
+	s.run.held = state
+	s.now = func() time.Time { return now }
+	acquisitions := 0
+	s.acquire = func(context.Context) (board.Snapshot, error) {
+		acquisitions++
+		return state, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var deferred []bool
+	s.floor = &floorNotifier{report: func(_ context.Context, _ board.Snapshot, _ error, afterGap bool) (board.NotifyReport, error) {
+		deferred = append(deferred, afterGap)
+		return board.NotifyReport{Evaluated: true}, nil
+	}}
+	s.timer = func(delay time.Duration) (<-chan time.Time, func()) {
+		switch len(deferred) {
+		case 1:
+			now = now.Add(45 * time.Minute)
+		case 2:
+			if delay != time.Minute {
+				t.Fatalf("retry delay = %s", delay)
+			}
+			now = now.Add(delay)
+		default:
+			cancel()
+			return nil, func() {}
+		}
+		tick := make(chan time.Time, 1)
+		tick <- now
+		return tick, func() {}
+	}
+	s.await(ctx)
+	if acquisitions != 3 || !slices.Equal(deferred, []bool{false, true, false}) {
+		t.Fatalf("source reads = %d, floor deferrals = %v", acquisitions, deferred)
+	}
 }

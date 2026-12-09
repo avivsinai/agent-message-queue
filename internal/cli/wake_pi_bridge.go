@@ -75,8 +75,17 @@ const (
 	piBridgeLivenessStale        wakePiBridgeLivenessState = "stale"
 	piBridgeLivenessUnreadable   wakePiBridgeLivenessState = "unreadable"
 	piBridgeLivenessIncompatible wakePiBridgeLivenessState = "incompatible"
+	piBridgeLivenessNotReady     wakePiBridgeLivenessState = "not_ready"
 	piBridgeLivenessLive         wakePiBridgeLivenessState = "live"
 )
+
+// wakePiBridgeQueuedDoorbell is the generation-scoped queue attestation that
+// bridge.liveness publishes after pi.sendMessage(..., {deliverAs: "followUp"})
+// succeeds while pi is busy and before the matching message_start fires.
+type wakePiBridgeQueuedDoorbell struct {
+	Attempt    string
+	EnqueuedAt time.Time
+}
 
 // wakePiBridgeLiveness is the part of bridge.liveness the doorbell needs.
 type wakePiBridgeLiveness struct {
@@ -90,6 +99,7 @@ type wakePiBridgeLiveness struct {
 	Age            time.Duration
 	Detail         string
 	Upgrade        string
+	QueuedDoorbell *wakePiBridgeQueuedDoorbell
 }
 
 // piBridgeProcessID names the process a bridge record or doorbell ask belongs to.
@@ -248,7 +258,11 @@ func decidePiBridge(f piBridgeFacts) piBridgeDecision {
 			if f.Liveness.State == piBridgeLivenessAbsent && f.ProcessStatus == piBridgeProcessAlive {
 				return piBridgeDecision{action: piBridgeActionUncertainHold, branch: "bridge_absent"}
 			}
-			if active.ClaimLost || (f.Liveness.State == piBridgeLivenessStale && f.Liveness.Age >= wakePiBridgeStaleRelease) {
+			reaffirmedQueued := liveVerified &&
+				f.Liveness.QueuedDoorbell != nil &&
+				f.Liveness.QueuedDoorbell.Attempt == active.AttemptID &&
+				!piBridgeClaimSuperseded(active.Req, f.Liveness)
+			if (!reaffirmedQueued && active.ClaimLost) || (f.Liveness.State == piBridgeLivenessStale && f.Liveness.Age >= wakePiBridgeStaleRelease) {
 				return piBridgeDecision{action: piBridgeActionRetireLostClaim}
 			}
 			return piBridgeDecision{action: piBridgeActionPresentClaim}
@@ -457,6 +471,10 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Doorbell          bool            `json:"doorbell"`
 		BridgeRevision    int             `json:"bridge_revision"`
 		Upgrade           json.RawMessage `json:"upgrade"`
+		QueuedDoorbell    *struct {
+			Attempt    string `json:"attempt"`
+			EnqueuedAt string `json:"enqueued_at"`
+		} `json:"queued_doorbell"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
@@ -482,7 +500,12 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		out.Detail = "bridge shut down (live=false)"
 		return out
 	}
-	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" || !rec.Doorbell {
+	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" {
+		out.State = piBridgeLivenessIncompatible
+		out.Detail = "bridge lacks tui doorbell capability"
+		return out
+	}
+	if !rec.Doorbell && rec.BridgeRevision < wakePiBridgeBusyRevision {
 		out.State = piBridgeLivenessIncompatible
 		out.Detail = "bridge lacks tui doorbell capability"
 		return out
@@ -492,7 +515,20 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		out.Detail = fmt.Sprintf("heartbeat stale (%s)", age.Round(time.Millisecond))
 		return out
 	}
+	if !rec.Doorbell {
+		out.State = piBridgeLivenessNotReady
+		out.Detail = "pi has no active model yet"
+		return out
+	}
 	out.State = piBridgeLivenessLive
+	if rec.QueuedDoorbell != nil && wakePiBridgeAttemptShape(rec.QueuedDoorbell.Attempt) {
+		if enqueuedAt, err := time.Parse(time.RFC3339Nano, rec.QueuedDoorbell.EnqueuedAt); err == nil && !enqueuedAt.After(now.Add(wakeDialogRecheck)) {
+			out.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{
+				Attempt:    rec.QueuedDoorbell.Attempt,
+				EnqueuedAt: enqueuedAt.UTC(),
+			}
+		}
+	}
 	return out
 }
 
@@ -1106,17 +1142,24 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 
 // Uncertain or legacy-busy holds use the shared attention ladder, which
 // is paced independently of log transitions.
-func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time) error {
+func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, holdCause string) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 	persistWakeDoorbellStatusBestEffort(cfg)
 	cause := wakeDialogHoldCause{
 		marker: true,
 		noticeReason: func() string {
-			return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + cfg.me + " --for-turn."
+			return piBridgeUncertainHoldNotice(cfg.me, holdCause)
 		},
 	}
 	return presentWakeDialogHold(cfg, output, len(files), cause, false)
+}
+
+func piBridgeUncertainHoldNotice(me, holdCause string) string {
+	if holdCause == "bridge_not_ready" {
+		return "pi has no active model yet; select a model in pi to release this hold"
+	}
+	return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for
@@ -1453,6 +1496,27 @@ func keepWakePiBridgeTurnFile(file string, now time.Time) bool {
 		return false
 	}
 	return now.Before(turn.UpdatedAt.Add(wakePiBridgeAskHold))
+}
+
+func readWakePiBridgeAcceptedAt(doorbellDir, attemptID string, now time.Time) (time.Time, bool) {
+	data, err := os.ReadFile(filepath.Join(doorbellDir, attemptID+".result.json"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var res struct {
+		Protocol string `json:"protocol"`
+		Accepted bool   `json:"accepted"`
+		Attempt  string `json:"attempt"`
+		At       string `json:"at"`
+	}
+	if json.Unmarshal(data, &res) != nil || res.Protocol != wakePiBridgeProtocol || res.Attempt != attemptID || !res.Accepted {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, res.At)
+	if err != nil || at.After(now.Add(wakeDialogRecheck)) {
+		return time.Time{}, false
+	}
+	return at.UTC(), true
 }
 
 // readWakePiBridgeTurnFile reads one turn attestation file.

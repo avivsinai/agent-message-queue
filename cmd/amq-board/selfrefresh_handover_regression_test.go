@@ -17,10 +17,13 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -75,52 +78,101 @@ func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
 }
 
 // TestInheritedListenerTwoSurvivingHandsDoNotGrowFDCount is lead #3's
-// explicit budget test: the number of open file descriptors must not
-// grow across two in-process hand-overs when each adoption retires its
-// owner. A runtime.GC sweep flods finalizers so leaked *os.File objects
-// cannot hide behind garbage-collection timing.
+// explicit budget test: listening TCP socket descriptors must not grow across
+// two in-process hand-overs when each adoption retires its inherited raw FD.
+// Regression for agent-message-queue-1iy5 (CI run 48288576055): counting every
+// /dev/fd entry picked up unrelated runtime descriptors (such as Go's lazy
+// netpoll epoll/eventfd handles on Linux); asserting on listening socket
+// descriptors with unowned raw FDs isolates real listener leaks.
 func TestInheritedListenerTwoSurvivingHandsDoNotGrowFDCount(t *testing.T) {
-	before := openDescriptorCount(t)
+	before := openListenerDescriptors(t)
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
-		original, err := tcp.(*net.TCPListener).File()
+	for range 2 {
+		dupFile, err := tcp.(*net.TCPListener).File()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := clearCloseOnExec(original); err != nil {
+		rawFD, err := syscall.Dup(int(dupFile.Fd()))
+		_ = dupFile.Close()
+		if err != nil {
 			t.Fatal(err)
 		}
-		adopted, err := inheritServeListener([]string{serveRefreshEnvName + "=" + fdString(original) + " " + tcp.Addr().String()})
+		adopted, err := inheritServeListener([]string{serveRefreshEnvName + "=" + itoa(rawFD) + " " + tcp.Addr().String()})
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = adopted.Close()
-		_ = original.Close()
 	}
 	_ = tcp.Close()
-	runtime.GC()
-	after := openDescriptorCount(t)
-	if before != after {
-		t.Fatalf("descriptors grew across two hand-overs: before=%d after=%d", before, after)
+	after := openListenerDescriptors(t)
+	if !maps.Equal(before, after) {
+		t.Fatalf("listener descriptors changed across two hand-overs: before=%v after=%v", before, after)
 	}
 }
 
-// openDescriptorCount counts entries in /dev/fd (Darwin/Linux equivalent
-// exposed by the runtime), which is the cheapest portable way to count
-// my own fds without running `lsof` or a child process.
-func openDescriptorCount(t *testing.T) int {
+// openListenerDescriptors lists listening TCP socket descriptors owned by this
+// process without running lsof or a child process. On Linux it inspects
+// /proc/self/fd link targets and filters to socket:[...] entries before probing
+// socket options; on Darwin it inspects /dev/fd directly.
+func openListenerDescriptors(t *testing.T) map[int]string {
 	t.Helper()
-	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		entries, err := os.ReadDir("/dev/fd")
-		if err == nil {
-			return len(entries)
+	dir := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		dir = "/proc/self/fd"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Skipf("platform cannot list %s: %v", dir, err)
+	}
+	listeners := make(map[int]string)
+	for _, entry := range entries {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil || fd < 3 {
+			continue
+		}
+		target := ""
+		if runtime.GOOS == "linux" {
+			link, err := os.Readlink(filepath.Join(dir, entry.Name()))
+			if err != nil || !strings.HasPrefix(link, "socket:[") {
+				continue
+			}
+			target = link
+		}
+		soType, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
+		if err != nil || soType != syscall.SOCK_STREAM {
+			continue
+		}
+		listening, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN)
+		if err != nil || listening == 0 {
+			continue
+		}
+		sa, err := syscall.Getsockname(fd)
+		if err != nil {
+			continue
+		}
+		addr := listenerSockaddrString(sa)
+		if addr == "" {
+			continue
+		}
+		if target != "" {
+			listeners[fd] = target + " " + addr
+		} else {
+			listeners[fd] = addr
 		}
 	}
-	t.Skip("platform has no /dev/fd listing; cannot count descriptors")
-	return 0
+	return listeners
 }
 
-var _ = filepath.Separator
+func listenerSockaddrString(sa syscall.Sockaddr) string {
+	switch a := sa.(type) {
+	case *syscall.SockaddrInet4:
+		return net.JoinHostPort(net.IP(a.Addr[:]).String(), strconv.Itoa(a.Port))
+	case *syscall.SockaddrInet6:
+		return net.JoinHostPort(net.IP(a.Addr[:]).String(), strconv.Itoa(a.Port))
+	default:
+		return ""
+	}
+}

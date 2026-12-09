@@ -48,8 +48,8 @@ const (
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
 	// ProblemPRUnreviewed means no review has been requested or submitted
 	// for over an hour, regardless of the PR's GitHub author.
-	ProblemPRUnreviewed      ProblemKind = "pr_unreviewed"
-	ProblemUnreleasedCommits ProblemKind = "unreleased_commits"
+	ProblemPRUnreviewed   ProblemKind = "pr_unreviewed"
+	ProblemSeatModelError ProblemKind = "seat_model_error"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
@@ -62,7 +62,7 @@ const (
 func (p Problem) Incident() string {
 	parts := []string{string(p.Kind)}
 	switch p.Kind {
-	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
+	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
@@ -82,8 +82,6 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
-	case ProblemUnreleasedCommits:
-		parts = append(parts, p.Source, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
 	case ProblemBoardStale, ProblemReadyQueueLow:
@@ -118,6 +116,7 @@ type Problem struct {
 	claimCommand     string
 	seatNudge        string
 	idleHandles      []string
+	review           *radarPR
 	ambiguousSession bool
 }
 
@@ -239,6 +238,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			}
 		}
 		switch st.State {
+		case StationModelError:
+			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy + modelErrorAssignments(m, st, cards)})
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
 		case StationLimit:
@@ -274,19 +275,20 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 				title := card.Title
 				switch card.Stage {
 				case StageReady:
-					if st.WorkMeasured && !hasStarted && st.readyNeglected(*card, readyGrace, now) {
-						added := add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in that time: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), title))
+					if !hasStarted && st.readyNeglected(*card, m.Stations, readyGrace, now) {
+						added := add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in the past %s: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), age(readyGrace), title))
 						if added != nil {
 							added.readyTitle, added.readyWait = title, now.Sub(st.readySince(*card))
 						}
 					}
 				case StageInProgress:
-					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow {
-						add(st, ProblemNotWorked, id, fmt.Sprintf("%s is in progress for %s, and its owner %s shows no work for %s (%s)", title, age(now.Sub(card.StageSince)), seat, age(now.Sub(st.WorkActivity)), st.StateWhy))
+					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow &&
+						!st.cardOwnerActive(*card, m.Stations, cfg.LivenessWindow, now) {
+						add(st, ProblemNotWorked, id, fmt.Sprintf("%s is in progress for %s, and its owner %s shows no activity in the past %s (%s)", title, age(now.Sub(card.StageSince)), seat, age(cfg.LivenessWindow), st.StateWhy))
 					}
 				}
 			}
-			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) {
+			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
 				idleSeats = append(idleSeats, st)
 				if !seenIdleLabel[seat] {
 					seenIdleLabel[seat] = true
@@ -299,6 +301,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			}
 		}
 		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
+			silent.Text += ownerWithdrawalAction(silent.Request, m.openWork)
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
 					added.seatNudge = silent.seatNudge
@@ -415,7 +418,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		problems = append(problems, problem)
 	}
-	problems = append(problems, radarProblems(m, now)...)
+	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
@@ -435,7 +438,7 @@ func problemSeverity(k ProblemKind) int {
 		return 3
 	case ProblemSeatWaitsOnDialog:
 		return 4
-	case ProblemSeatAtLimit:
+	case ProblemSeatAtLimit, ProblemSeatModelError:
 		return 5
 	case ProblemAccountNearCap:
 		return 6
@@ -463,8 +466,6 @@ func problemSeverity(k ProblemKind) int {
 		return 17
 	case ProblemPRUnreviewed:
 		return 18
-	case ProblemUnreleasedCommits:
-		return 19
 	default:
 		return 20
 	}
@@ -596,7 +597,7 @@ func expiredBeadLease(st Station, cards map[string]*Card, now time.Time) (*Card,
 	return best, bestExp
 }
 
-func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.Time) bool {
+func handleActiveElsewhere(stations []Station, st Station, window time.Duration, now time.Time) bool {
 	for _, other := range stations {
 		if other.Handle != st.Handle || other.Session == st.Session {
 			continue
@@ -604,16 +605,29 @@ func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.
 		if other.State == StationWorking {
 			return true
 		}
-		if latest := seatLatestEvidence(other); !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
+		if latest := seatLatestEvidence(other); !latest.IsZero() && now.Sub(latest) <= window {
 			return true
 		}
 	}
 	return false
 }
 
+// ownerWithdrawalAction copies the command for the permitted project owner.
+// Silence selects the advice only; the withdrawal itself is named for the
+// original requester. The board does not infer that the seat is dead or run
+// any obligation action on its own.
+func ownerWithdrawalAction(key string, asks []openWorkAsk) string {
+	for _, ask := range asks {
+		if ask.Key == key && ask.Thread != "" && ask.Requester != "" {
+			return "; withdraw (owner): " + Quote([]string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
+		}
+	}
+	return ""
+}
+
 func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) (Problem, bool) {
 	switch st.State {
-	case StationDialog, StationLimit, StationStalled:
+	case StationDialog, StationModelError, StationLimit, StationStalled:
 		return Problem{}, false
 	case StationUnknown:
 		if !st.Counted {
@@ -622,7 +636,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 	}
 	workAsks := openWorkForSeat(m, st)
 	expiredCard, leaseExp := expiredBeadLease(st, cards, now)
-	if expiredCard != nil && st.HandleSessions > 0 && handleActiveElsewhere(m.Stations, st, cfg, now) {
+	if expiredCard != nil && st.HandleSessions > 0 && handleActiveElsewhere(m.Stations, st, cfg.LivenessWindow, now) {
 		expiredCard, leaseExp = nil, time.Time{}
 	}
 	if len(workAsks) == 0 && expiredCard == nil {

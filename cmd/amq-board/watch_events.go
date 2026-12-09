@@ -95,6 +95,15 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 	if err := addRoot(state.BaseRoot, ""); err != nil {
 		return answer, err
 	}
+	// The optional Projects companion uses the same canonical base. An unsafe
+	// or absent companion directory refuses only Projects; its parent remains
+	// sufficient to discover an eventual real directory without stopping watch.
+	projectDir := filepath.Join(canonical, board.ProjectDirectory)
+	if err := addExisting(projectDir); err != nil {
+		if err := addExisting(filepath.Dir(projectDir)); err != nil {
+			return answer, err
+		}
+	}
 	// Session membership is a child of the base queue. Watching the parent
 	// discovers a newly named session before its first mail arrives.
 	addExact(canonical)
@@ -254,7 +263,6 @@ type eventScheduler struct {
 	mailboxFacts map[string]mailboxFacts
 	timing       watchTiming
 	mailboxes    map[string]bool
-	lastPass     time.Time
 	nextPass     time.Time
 	nextFloor    time.Time
 	// refresh is non-nil only when --watch is active. At the end of each
@@ -383,12 +391,15 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		s.closeWatch()
 		return err
 	}
-	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
-	if err != nil {
+	// Request setup can create extension parents. Do it before collecting
+	// paths so ordinary setup does not reopen the watch after the first pass
+	// and disturb the baseline used for events from that pass.
+	if err := os.MkdirAll(filepath.Join(s.run.store.Dir, refreshRequestDir), 0o700); err != nil {
 		s.closeWatch()
 		return err
 	}
-	if err := os.MkdirAll(dirs.Requests, 0o700); err != nil {
+	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
+	if err != nil {
 		s.closeWatch()
 		return err
 	}
@@ -461,17 +472,30 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	if err := s.rebuild(s.run.held); err != nil {
 		s.failCause(err.Error())
 	}
+	// A restarted service only has the prior source pass, which normally runs
+	// less frequently than the floor. After the first tick use the floor cadence.
+	var lastFloor time.Time
+	interval := watchSlowPass
+	if s.floor != nil {
+		lastFloor = s.run.held.SourceObservedAt(s.run.store.Freshness())
+	}
+	afterFloorGap := func(now time.Time) bool {
+		// Wall time includes system sleep even on clocks whose monotonic time pauses.
+		return !lastFloor.IsZero() && now.UTC().Sub(lastFloor.UTC()) >= 3*interval
+	}
 	var lastErr string
 	for {
 		now := s.now()
-		if !s.nextFloor.After(now) {
+		afterGap := afterFloorGap(now)
+		acquire := afterGap || !s.nextPass.After(now) || s.timing.ready(now)
+		if !acquire && !s.nextFloor.After(now) {
 			if s.floor != nil {
-				s.floor.pass(ctx, s.run.held, nil)
+				s.floor.pass(ctx, s.run.held, nil, false)
+				lastFloor, interval = s.now(), watchFloorGap
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}
-		if !s.nextPass.After(now) || s.timing.ready(now) {
-			s.lastPass = now
+		if acquire {
 			event := s.timing.pending
 			beforePass := s.readAllMailboxFacts()
 			state, err := s.acquire(ctx)
@@ -492,7 +516,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				}
 			}
 			if s.floor != nil {
-				s.floor.pass(ctx, state, err)
+				afterGap = afterGap || afterFloorGap(s.now())
+				s.floor.pass(ctx, state, err, afterGap)
+				lastFloor, interval = s.now(), watchFloorGap
 			}
 			if event {
 				s.timing.lastEventPass = now
@@ -510,6 +536,10 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.history(ctx)
 			}
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
+			if afterGap {
+				// Retry sources before the next floor evaluation after a gap.
+				s.nextPass = s.nextFloor
+			}
 			if err == nil {
 				if err := s.rebuild(state); err != nil {
 					s.failCause(err.Error())

@@ -336,6 +336,19 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 			t.Errorf("text lacks %q:\n%s", want, b.String())
 		}
 	}
+
+	// Review of this change: the text fleet note must use list-price
+	// coverage, not recorded coverage.
+	m := twoModelUsage(t)
+	for i := range m.Usage.Fleet {
+		m.Usage.Fleet[i].Unpriced = 0
+		m.Usage.Fleet[i].ListPriceUnpriced = 42_000_000
+	}
+	b.Reset()
+	writeUsage(&b, m)
+	if want := "7 d $58.00 · 42.0M tokens of an unpriced model not counted"; !strings.Contains(b.String(), want) {
+		t.Errorf("text lacks list-price coverage %q:\n%s", want, b.String())
+	}
 }
 
 // x36b.14: a seat whose model has no price reads "not priced" with its
@@ -410,8 +423,8 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 	page := buildCostPage(m.Usage, now)
-	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "$1.25 provider-billed" {
-		t.Fatalf("Cost seats = %+v, want worker $1.25 provider-billed", page.Seats)
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens) · recorded $1.25 provider-billed" {
+		t.Fatalf("Cost seats = %+v, want separate list-price and recorded figures", page.Seats)
 	}
 
 	// Unsupported pi header version (including an object holding arbitrary text)
@@ -558,8 +571,8 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 		}}}},
 		SeatTurns: []SeatTurns{{
 			Session: "amit-pi5", Handle: "amit-pi5",
-			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellMedian: cost(0.015),
-			OwnerTurns: 4, OwnerCost: cost(0.6), PromptsSince: since,
+			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellListPriceCost: cost(0.2), DoorbellMedian: cost(0.015), DoorbellListPriceMedian: cost(0.015),
+			OwnerTurns: 4, OwnerCost: cost(0.6), OwnerListPriceCost: cost(0.6), PromptsSince: since,
 		}},
 		TurnCoverage: []string{usage.Pi},
 	}
@@ -596,4 +609,124 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "Claude Code") {
 		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
 	}
+}
+
+// A Pi seat with queued mail stopped on a provider 503. The floor reported
+// only silence until someone read the last assistant message (agent-message-queue-pafg).
+func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
+	now := time.Date(2026, 12, 9, 7, 41, 0, 0, time.UTC)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "seat.jsonl")
+	const header = `{"type":"session","version":3,"id":"seat","cwd":"/work/demo"}`
+	const failed = `{"type":"message","id":"m1","parentId":"u1","timestamp":"2026-12-09T07:40:00Z","message":{"role":"assistant","content":[],"usage":{"input":0,"output":0},"stopReason":"error","errorMessage":"HTTP 503: circuit breakers open\u001b\nprovider trace"}}`
+	if err := os.WriteFile(file, []byte(header+"\n"+failed+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listed := filepath.Join(dir, "agent", "sessions", "--work-demo--", "seat.jsonl")
+	if err := os.MkdirAll(filepath.Dir(listed), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(file, listed); err != nil {
+		t.Fatal(err)
+	}
+	convs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", State: "ready", SessionFile: file}}
+	mapping := UsageMapping(convs)
+	seat := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", UnreadCount: 1, OldestUnreadAt: now.Add(-time.Hour)}}
+	reader := new(usage.Reader)
+	read := func() (Model, []Problem) {
+		t.Helper()
+		report := reader.Read(usage.Config{Homes: map[string][]string{usage.Pi: {dir}}, SessionFiles: UsageSessionFiles(convs)}, now, []string{"/work/demo"}, mapping)
+		m := WithUsage(Model{
+			Generation: 1, PublishedAt: now, GeneratedAt: now, Conversations: convs,
+			Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{seat}}},
+		}, report, mapping)
+		cfg := DefaultConfig()
+		buildFloor(&m, now, cfg, now, "")
+		problems, err := Check(m, cfg, now)
+		if err != nil {
+			t.Fatalf("floor = %+v, check error = %v", m.Stations, err)
+		}
+		return m, problems
+	}
+	m, problems := read()
+	if len(m.Stations) != 1 {
+		t.Fatalf("floor = %+v", m.Stations)
+	}
+	st := m.Stations[0]
+	const detail = "HTTP 503: circuit breakers open?; retry or pick another model in the seat"
+	if strings.ToLower(st.State.Title()) != "stopped: model error" || st.OldestUnreadAgeSeconds != 3600 || st.StateWhy != detail || len(problems) != 1 || !strings.HasPrefix(problems[0].Text, "s1/worker stopped: model error: "+detail) {
+		t.Fatalf("floor %q %q, problems %+v", st.State.Title(), st.StateWhy, problems)
+	}
+	seat.Dialog = &RosterDialog{State: "open"}
+	if waiting, _ := read(); len(waiting.Stations) != 1 || waiting.Stations[0].State != StationDialog {
+		t.Fatalf("open prompt: %+v", waiting.Stations)
+	}
+	seat.Dialog = nil
+	seat.PresenceSource = ""
+	seat.UnreadCount = 0
+	now = now.Add(48 * time.Hour)
+	if closed, problems := read(); len(closed.Stations) != 0 || len(problems) != 0 {
+		t.Fatalf("closed seat: %+v, %+v", closed.Stations, problems)
+	}
+	now = now.Add(-48 * time.Hour)
+	seat.PresenceSource = "notifier_live"
+	const next = `{"type":"message","id":"u2","timestamp":"2026-12-09T07:41:00Z","message":{"role":"user","content":"retry"}}`
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(next + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, problems = read()
+	if len(m.Stations) != 1 || strings.ToLower(m.Stations[0].State.Title()) == "stopped: model error" || len(problems) != 0 {
+		t.Fatalf("after retry: %+v, %+v", m.Stations, problems)
+	}
+}
+
+// The model-error notice reads the stopped seat's open work from the
+// notification snapshot, which omits the full Requests view.
+func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
+	now := requestNow
+	first := requestMessage("first", "todo", "work", "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+	second := requestMessage("second", "review_request", "review", "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+	other := requestMessage("other-seat", "todo", "work", "lead", []string{"worker"}, "s2", now.Add(-time.Hour))
+	update := requestMessage("update", "status", "work", "worker", []string{"lead"}, "s1", now, "first")
+	update.Body = "Parser is ready."
+	snap := requestSnapshot(first, second, other, update)
+	snap.Generation, snap.PublishedAt = 1, now
+	amq := &snap.Input.Results[0].Result
+	amq.AMQ.Sessions = []SessionInfo{{Name: "s1"}, {Name: "s2"}}
+	amq.AMQ.Conversations = []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", SessionFile: "transcript", State: "ready"}}
+	amq.Roster = []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}, {Session: "s2", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}}
+	snap.Usage = &UsageView{ModelStops: map[string]usage.PiModelStop{"transcript": {SessionID: "seat", Detail: "HTTP 503"}}}
+	snap.Tasks["card-1"] = Task{ID: "card-1", Title: "Assigned work", Authority: "beads:card-1", Fact: Item{State: StateActive, Owner: Owner{Kind: OwnerAgent, Session: "s1", Handle: "worker"}}}
+	cfg := DefaultConfig()
+	m := snap.ProjectCheck(cfg, now, Freshness{})
+	problems, err := Check(m, cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		if p.Kind != ProblemSeatModelError {
+			continue
+		}
+		for _, want := range []string{"s1/worker", "Known open requests (2)", "/base#first", "/base#second", "Parser is ready.", "amq thread --root /base/s1 --agents worker --id work --message-ids first,update", "amq-board catalogue --task card-1", "Additional assignments unknown"} {
+			if !strings.Contains(p.Text, want) {
+				t.Errorf("missing %q in %s", want, p.Text)
+			}
+		}
+		if strings.Contains(p.Text, "other-seat") {
+			t.Fatalf("included another session's assignment: %s", p.Text)
+		}
+		return
+	}
+	t.Fatalf("missing model-error problem: %+v", problems)
 }

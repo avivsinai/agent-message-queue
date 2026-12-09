@@ -126,6 +126,26 @@ func TestRedHasHeadFailureAndBeadBuilder(t *testing.T) {
 	}
 }
 
+// 02mv: the floor asked the lead to find a reviewer while a live seat
+// already held an open AMQ review request for the linked pull request.
+func TestLinkedPullRequestWithOpenFleetReview(t *testing.T) {
+	now := radarNow
+	ask := requestMessage("gate", "review_request", "review", "builder", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+	s := requestSnapshot(ask)
+	pr := radarCard("1234567890123456789012345678901234567890", "", "SUCCESS").Items[0]
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateActive}
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead, Attachments: []string{ask.Key}}}
+	s.Input.Results = []NamedResult{
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}},
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: "/base/s1"}}}, Roster: []RosterEntry{{Session: "s1", Handle: "reviewer", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}}}},
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if len(radarProblemsOf(t, ProblemPRUnreviewed, m)) != 0 || len(radarProblemsOf(t, ProblemPRGreenNeedsApproval, m)) != 1 || len(radarProblemsOf(t, ProblemPRReadyToMerge, m)) != 0 {
+		t.Fatalf("open review request should suppress reviewer search and preserve missing approval: %+v", radarProblems(m, DefaultConfig(), now))
+	}
+}
+
 func TestOldUnreviewedOpenPRReachesAllFaces(t *testing.T) {
 	c := radarCard("1234567890123456789012345678901234567890", "", "SUCCESS")
 	c.Related, c.Authority = nil, ""
@@ -170,16 +190,21 @@ func TestOldUnreviewedOpenPRReachesAllFaces(t *testing.T) {
 	}
 }
 
-func TestUnreleasedReachesNextAndFlowFaces(t *testing.T) {
+// A single merge triggered a release notice two minutes later (lz76).
+func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 	c := radarCard("", "", "")
 	c.Items[0].Evidence = append(c.Items[0].Evidence,
-		Evidence{Field: "mergedAt", Value: radarNow.Add(-2 * time.Hour).Format(time.RFC3339)},
+		Evidence{Field: "mergedAt", Value: radarNow.Add(-2 * time.Minute).Format(time.RFC3339)},
 		Evidence{Field: "latest_release", Value: "v1.0.0@" + radarNow.Add(-24*time.Hour).Format(time.RFC3339)})
 	m := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: radarNow, PublishedAt: radarNow,
 		Historical: []Card{c}, Flow: []StageView{{ID: StageShipped}}, Stations: []Station{{Session: "s1", Handle: "amit"}}}
 	addRadarFlowCards(&m, radarNow)
-	if len(m.Unreleased) != 1 || m.Unreleased[0].Count != 1 || len(m.Next) != 1 || m.Next[0].Command != "scripts/release.sh" {
+	if len(m.Unreleased) != 1 || m.Unreleased[0].Count != 1 || len(m.Next) != 0 {
 		t.Fatalf("unreleased=%+v next=%+v", m.Unreleased, m.Next)
+	}
+	problems, err := Check(m, m.Config, radarNow)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("notifying check for one merged PR = %+v, %v", problems, err)
 	}
 	if nextViewFields(m)["unreleased"] == nil || flowViewFields(m)["unreleased"] == nil {
 		t.Fatal("JSON view lost the release summary")
@@ -194,9 +219,14 @@ func TestUnreleasedReachesNextAndFlowFaces(t *testing.T) {
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"scripts/release.sh", "v1.0.0", "1 merged PR"} {
-		if !strings.Contains(next.String(), want) || !strings.Contains(flow.String(), want) || !strings.Contains(html.String(), want) {
-			t.Errorf("release faces miss %q", want)
+	for name, face := range map[string]string{"next": next.String(), "flow": flow.String(), "page": html.String()} {
+		for _, want := range []string{"2 min ago", "v1.0.0", "1 merged PR"} {
+			if !strings.Contains(face, want) {
+				t.Errorf("%s misses %q", name, want)
+			}
+		}
+		if strings.Contains(face, "scripts/release.sh") {
+			t.Errorf("%s prompted for a release", name)
 		}
 	}
 }

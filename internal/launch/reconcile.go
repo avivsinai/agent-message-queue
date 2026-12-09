@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 const LauncherAuto = "auto"
@@ -74,9 +76,12 @@ type ReconcileRequest struct {
 	AllowFreshFallback   bool
 	RebootGeneration     string // Revalidate this prior-boot layout under the session lease before creating.
 	ResumeOnly           bool
-	Rebind               bool
-	HostIdentity         string
-	CrashHook            func(string) error
+	// DryRun performs planning and read-only validation without leases,
+	// trust writes, journals, tickets, or backend creation.
+	DryRun       bool
+	Rebind       bool
+	HostIdentity string
+	CrashHook    func(string) error
 	// TrustDeclaration covers the generated fresh and resume carriers of a project launch.
 	TrustDeclaration bool
 	// HeldLease lets Apply retain session authority across its lease-held
@@ -109,9 +114,10 @@ type ReconcileRequest struct {
 }
 
 type AuthorizedParticipantIdentity struct {
-	Executable  *ConsultedExecutable
-	Wrapper     *ConsultedExecutable
-	CwdIdentity string
+	Executable   *ConsultedExecutable
+	Wrapper      *ConsultedExecutable
+	CwdIdentity  string
+	WorktreePath string
 }
 
 type AgentReconcileResult struct {
@@ -160,6 +166,7 @@ type RecoveryReport struct {
 
 type plannedAgent struct {
 	plan            AgentPlan
+	launch          *agentidentity.LaunchFacts
 	record          ConversationRecord
 	write           bool
 	index           int
@@ -262,6 +269,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, nil
 		}
 		if intent := journal.seatIntent(); intent != nil {
+			if request.DryRun {
+				result.Reason, result.Remedy = intent.unfinished(journal, request.Root)
+				result.AggregateCode, result.Outcome = 6, OutcomeActionRequired
+				return result, nil
+			}
 			return intent.settle(request, journal, result), nil
 		}
 		if err := journal.ValidateRequest(request); err != nil {
@@ -333,6 +345,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	if request.DryRun {
+		request.ConfirmTrust = nil
+		request.ConfirmRebind = nil
+	}
 	trusted, reason, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
 		markPlannedAgents(&result, planned, 6, reason)
@@ -351,6 +367,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 
+	if request.DryRun {
+		result.AggregateCode = aggregateReconcileCode(result.Agents)
+		if err := reconcileDryRunAdmission(request, journal, hasJournal, nonce, planned, &result); err != nil {
+			return result, err
+		}
+		return result, nil
+	}
 	if preview {
 		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
@@ -452,7 +475,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		journal = current
 		if journal.JoinBinding != nil {
-			if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
+			var classification ReconcileResult
+			backendName, backend, detect, _, _, err = classifyJournalRecovery(request, journal, binding, hasBinding, &classification)
+			if err != nil {
+				return result, err
+			}
+			if classification.Outcome == OutcomeActionRequired {
+				result.Outcome, result.Reason = classification.Outcome, classification.Reason
+				result.AggregateCode = 6
+				return result, nil
+			}
+			if classification.Outcome == OutcomeCreated {
 				// The join's binding is already published; only the journal
 				// is left to retire.
 				outcomeReported = true
@@ -463,28 +496,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
-			if !hasBinding || !reflect.DeepEqual(*journal.JoinBinding, binding) {
-				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_binding_conflict"
-				return result, nil
-			}
 			copied := *journal.JoinBinding
 			joinBinding = &copied
-			backendName = journal.Backend
-			backend = request.Backends[backendName]
-			if backend == nil {
-				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "journaled_launcher_not_available"
-				return result, nil
-			}
-			detect = backend.Detect()
-			if err := detect.Validate(); err != nil {
-				return result, err
-			}
-			if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
-				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
-				return result, nil
-			}
 		} else {
-			backendName, backend, detect, create, recoveredCreate, err = recoverJournal(request, journal, binding, hasBinding, &result)
+			backendName, backend, detect, create, recoveredCreate, err = classifyJournalRecovery(request, journal, binding, hasBinding, &result)
 			outcomeReported = recoveredCreate
 			if err != nil {
 				return result, err
@@ -495,10 +510,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, nil
 			}
 			if hasBinding && journalMatchesBinding(journal, binding) {
-				if journal.Phase != JournalCreated {
-					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_incomplete"
-					return result, nil
-				}
 				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
@@ -614,6 +625,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 
 	if !recoveredCreate {
+		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
+			return result, err
+		}
 		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || tmuxJoinJournal) {
 			journal, err = NewLaunchJournal(request, backendName, detect, plan, planDigest, nonce, plannedAgentResults(result.Agents, planned), plannedConversations(planned), time.Now())
 			if err != nil {
@@ -841,6 +855,9 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 			return nil, fmt.Errorf("launch journal handle %q has no result", plan.Handle)
 		}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
+			if cfg.Worktree != nil {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, err)
+			}
 			result.Agents[resultIndex].Code = 6
 			result.Agents[resultIndex].ConversationDisposition = DispositionActionRequired
 			result.Agents[resultIndex].Reason = "authorized_identity_changed"
@@ -869,14 +886,41 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		write := journal.Agents[resultIndex].ConversationDisposition != DispositionResumed &&
 			!slices.Contains(journal.JoinKept, plan.Handle)
 		planned[i] = plannedAgent{
-			plan: plan, record: journal.Conversations[i], write: write, index: resultIndex,
+			plan: plan, launch: launchFactsForDeclaration(cfg), record: journal.Conversations[i], write: write, index: resultIndex,
 			adapter: adapter, providerVersion: journal.Conversations[i].ProviderVersion,
 		}
 	}
 	return planned, nil
 }
 
-func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
+// classifyJournalRecovery performs the read-only admission for whole-layout
+// and join journals. It writes only this invocation's result. The apply path
+// owns the subsequent commit, clear or create; a preview stops here.
+func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
+	if journal.JoinBinding != nil {
+		if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
+			result.Outcome = OutcomeCreated
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		if !hasBinding || !reflect.DeepEqual(*journal.JoinBinding, binding) {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		backend := request.Backends[journal.Backend]
+		if backend == nil {
+			result.Outcome, result.Reason = OutcomeActionRequired, "journaled_launcher_not_available"
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		detect := backend.Detect()
+		if err := detect.Validate(); err != nil {
+			return journal.Backend, backend, detect, CreateResult{}, false, err
+		}
+		if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
+			return journal.Backend, backend, detect, CreateResult{}, false, nil
+		}
+		return journal.Backend, backend, detect, CreateResult{}, false, nil
+	}
 	requested := strings.TrimSpace(request.Launcher)
 	if requested != "" && requested != LauncherAuto && requested != journal.Backend {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_backend_conflict"
@@ -902,6 +946,8 @@ func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding Bin
 	if hasBinding {
 		if !journalMatchesBinding(journal, binding) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
+		} else if journal.Phase != JournalCreated {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_incomplete"
 		}
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
@@ -1105,7 +1151,7 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ProviderExecutable: provider, AMQExecutable: amqPath,
 		TargetArgv: agent.plan.Argv, DynamicArgv: agent.plan.DynamicArgv, TargetEnv: agent.plan.EnvOverlay,
 		InitialInput: agent.plan.InitialInput, Execution: agent.plan.Execution,
-		CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper),
+		CallerContext: cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(agent.plan.Wrapper), Launch: agent.launch,
 	}
 	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
 		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
@@ -1241,6 +1287,21 @@ func verifyAuthorizedParticipantIdentity(request ReconcileRequest, cfg ProjectAg
 	} else if !filepath.IsAbs(cwd) {
 		cwd = filepath.Join(request.ProjectRoot, cwd)
 	}
+	if expected.WorktreePath != "" {
+		candidate, err := cfg.Worktree.PathIn(request.ProjectRoot)
+		if err != nil {
+			return err
+		}
+		if candidate != expected.WorktreePath {
+			return worktreeError("worktree_state_changed", "worktree declaration changed")
+		}
+		cwd = expected.WorktreePath
+		if expected.CwdIdentity == "" {
+			// A planned creation has no directory identity yet. Apply rechecks
+			// the path and creation commit before Git creates that exact cwd.
+			return nil
+		}
+	}
 	resolvedCwd, err := resolvedPath(cwd)
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
@@ -1260,6 +1321,9 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 	for _, cfg := range request.Config.Agents {
 		item := AgentReconcileResult{Handle: cfg.Handle}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
+			if cfg.Worktree != nil {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, err)
+			}
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "authorized_identity_changed"
 			result.Agents = append(result.Agents, item)
 			continue
@@ -1296,19 +1360,15 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		cwd := cfg.Cwd
-		if strings.TrimSpace(cwd) == "" {
-			cwd = request.ProjectRoot
-		} else if !filepath.IsAbs(cwd) {
-			cwd = filepath.Join(request.ProjectRoot, cwd)
-		}
-		resolvedCwd, resolveErr := resolvedPath(cwd)
+		cwd, plannedWorktree, resolveErr := resolveSeatWorkdir(request.Context, request.ProjectRoot, cfg.Cwd, cfg.Worktree)
 		if resolveErr != nil {
+			if workspace.ErrorCode(resolveErr) != "" {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, resolveErr)
+			}
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, "working_directory_unavailable"
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		cwd = resolvedCwd
 		policy := cfg.ResumePolicy
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
@@ -1320,7 +1380,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
-			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs,
+			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
@@ -1464,9 +1524,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)
+		agentPlan.Worktree = cloneWorktreePlan(plannedWorktree)
 		item.ConversationDisposition, item.Reason = disposition, planReason
 		item.TerminalOnlyReason, item.ApprovalReviewer = agentPlan.TerminalOnlyReason, agentPlan.ApprovalReviewer
 		result.Agents = append(result.Agents, item)
+		launch := launchFactsForDeclaration(cfg)
 		record := ConversationRecord{
 			Version: ConversationVersion, Handle: cfg.Handle, State: CapturePending,
 			ProviderVersion: capabilities.ProviderVersion, LaunchNonce: nonce,
@@ -1475,7 +1537,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			record = conversation
 		}
 		planned = append(planned, plannedAgent{
-			plan: agentPlan, record: record, write: disposition != DispositionResumed,
+			plan: agentPlan, launch: launch, record: record, write: disposition != DispositionResumed,
 			index: len(result.Agents) - 1, adapter: adapter, providerVersion: capabilities.ProviderVersion,
 		})
 	}

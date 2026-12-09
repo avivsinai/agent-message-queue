@@ -169,6 +169,26 @@ func (u Unit) Running() error {
 	return Run("systemctl", "--user", "is-active", "--quiet", u.Name)
 }
 
+// ProcessID reports the manager-owned process for this exact unit. Unknown,
+// stopped, or malformed process information is never treated as a match.
+func (u Unit) ProcessID() (int, bool) {
+	if runtime.GOOS == "darwin" {
+		out, err := RunOutput("launchctl", "print", u.launchdTarget())
+		if err != nil {
+			return 0, false
+		}
+		state, rawPID := launchdStateAndPID(out)
+		pid, parseErr := strconv.Atoi(rawPID)
+		return pid, state == "running" && parseErr == nil && pid > 0
+	}
+	out, err := RunOutput("systemctl", "--user", "show", u.Name, "--property=MainPID", "--value")
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(out))
+	return pid, err == nil && pid > 0
+}
+
 // Remove removes the unit file, and on Linux the enable link and the reload
 // that makes the manager forget both. It does not stop the service; call
 // Unload first.

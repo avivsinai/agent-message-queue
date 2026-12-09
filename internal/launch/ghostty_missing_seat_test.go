@@ -337,7 +337,7 @@ func (f *ghosttyRecoveryFixture) useIdleShell(t *testing.T, rows string) {
 func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
 	f.markSeatProcessExited(t, "first")
-	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
 
 	before := f.binding(t)
 	beforeOps := len(f.fake.ops())
@@ -446,7 +446,7 @@ func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 func TestGhosttyReconcileRefusesExitedSeatInBusyPane(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
 	f.markSeatProcessExited(t, "first")
-	f.useIdleShell(t, "500 1 500 700\n600 500 600 700\n700 600 700 700\n701 700 700 700\n")
+	f.useIdleShell(t, "500 1 500 700 /usr/bin/login\n600 500 600 700 -/bin/zsh\n700 600 700 700 claude\n701 700 700 700 /opt/homebrew/bin/amq\n")
 	before := f.binding(t)
 	beforeTicket, err := LoadExecutionTicket(f.request.Root, "first")
 	if err != nil {
@@ -491,7 +491,7 @@ func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
 	f.request.OnLive = map[string]string{"first": OnLiveKeep, "neighbor": OnLiveKeep}
 	f.markSeatProcessExited(t, "first")
-	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
 	before := f.binding(t)
 	got, err := Reconcile(f.request)
 	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
@@ -509,7 +509,7 @@ func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
 	}
 
 	mixed := newGhosttyRecoveryFixture(t, "first", "second")
-	mixed.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	mixed.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
 	mixed.markSeatProcessExited(t, "first")
 	mixed.markSeatProcessExited(t, "second")
 	mixed.closeSeatTerminal(t, "second")
@@ -520,7 +520,7 @@ func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
 
 	// slm2 review: refusing the second seat attributed its error to the recovered first seat.
 	partial := newGhosttyRecoveryFixture(t, "first", "second", "third")
-	partial.useIdleShell(t, "9999 1 9999 9999\n")
+	partial.useIdleShell(t, "9999 1 9999 9999 -zsh\n")
 	for _, handle := range []string{"first", "second", "third"} {
 		partial.markSeatProcessExited(t, handle)
 	}
@@ -547,7 +547,7 @@ func TestGhosttyInPaneRecoveryRetainsKeptPeers(t *testing.T) {
 func TestGhosttyInPaneRecoveryRequiresRuntimeEvidence(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "first", "neighbor")
 	f.markSeatProcessExited(t, "first")
-	f.useIdleShell(t, "399327 1 399327 9999\n9999 399327 9999 9999\n")
+	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
 	original := f.request.CheckSeatRuntime
 	f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if ticket.Handle == "first" && state == SeatExited {
@@ -562,6 +562,88 @@ func TestGhosttyInPaneRecoveryRequiresRuntimeEvidence(t *testing.T) {
 	}
 	if len(f.dispatched) != 0 || !reflect.DeepEqual(f.binding(t), before) {
 		t.Fatal("mutation despite provider inability")
+	}
+}
+
+// u2h6: Ghostty replace/remove previously refused idle panes holding detached
+// prompt helpers (gitstatusd + ppid=1 zsh helpers), and accepted single-process
+// foreground jobs (login -> -zsh -> sleep or direct -zsh -> sleep) because the
+// old check only verified len(ancestry) == len(processes).
+func TestGhosttyPaneForeground(t *testing.T) {
+	const (
+		loginIdle = "51761 51757 51761 51901 /usr/bin/login\n" +
+			"51901 51761 51901 51901 -/bin/zsh\n"
+		directIdle       = "99752 99751 99752 99752 -zsh\n"
+		gitstatusOnLogin = "51761 51757 51761 81428 /usr/bin/login\n" +
+			"81428 51761 81428 81428 -/bin/zsh\n" +
+			"81442 1 81441 81428 -zsh\n" +
+			"81443 1 81441 81428 -zsh\n" +
+			"81444 81442 81441 81428 gitstatusd-darwin-arm64\n" +
+			"81445 81443 81441 81428 sleep\n"
+		gitstatusOnDirect = "81428 81427 81428 81428 -zsh\n" +
+			"81442 1 81441 81428 -zsh\n" +
+			"81443 1 81441 81428 -zsh\n" +
+			"81444 81442 81441 81428 gitstatusd-darwin-arm64\n"
+		userBgJob = "81452 81427 81452 81452 -zsh\n" +
+			"81497 1 81496 81452 -zsh\n" +
+			"81499 81497 81496 81452 gitstatusd-darwin-arm64\n" +
+			"81506 81452 81506 81452 sleep\n"
+		userStoppedJob = "81590 81427 81590 81590 -zsh\n" +
+			"81607 1 81606 81590 -zsh\n" +
+			"81617 81590 81617 81590 sleep\n"
+		userBgPipeline = "81636 81427 81636 81636 -zsh\n" +
+			"81650 1 81649 81636 -zsh\n" +
+			"81689 81636 81689 81636 sleep\n" +
+			"81690 81636 81689 81636 cat\n"
+		fgSingleDepth3 = "51761 51757 51761 81576 /usr/bin/login\n" +
+			"81517 51761 81517 81576 -/bin/zsh\n" +
+			"81576 81517 81576 81576 sleep\n"
+		fgSingleDepth2 = "81517 81427 81517 81576 -zsh\n" +
+			"81576 81517 81576 81576 sleep\n"
+		// Review regressions (codex-lead u2h6 rounds 1 & 2): exec'ing a
+		// non-shell binary or a shell script ("/bin/zsh -f job.zsh") in place
+		// keeps ancestry depth 1 or 2 with no leading "-" login-shell marker
+		// and must refuse.
+		fgExecDirect      = "31819 31777 31819 31819 /bin/sleep\n"
+		fgExecLogin       = "51761 51757 51761 31819 /usr/bin/login\n31819 51761 31819 31819 /bin/sleep\n"
+		fgExecShellJob    = " 6672  6657  6672 6672 /bin/zsh\n"
+		fgMultiWithSpaces = "51761 51757 51761 66542 /usr/bin/login\n" +
+			"51901 51761 51901 66542 -/bin/zsh\n" +
+			"66542 51901 66542 66542 claude\n" +
+			"66598 66542 66542 66542 npm exec chrome-devtools-mcp --autoConnect\n"
+	)
+	for _, tc := range []struct {
+		name    string
+		rows    string
+		wantPID int
+		wantErr string
+	}{
+		{"idle login zsh", loginIdle, 51901, ""},
+		{"idle direct zsh", directIdle, 99752, ""},
+		{"idle login zsh with gitstatus helpers", gitstatusOnLogin, 81428, ""},
+		{"idle direct zsh with gitstatus helpers", gitstatusOnDirect, 81428, ""},
+		{"user background job", userBgJob, 81452, "another job or shell is active"},
+		{"user stopped job", userStoppedJob, 81590, "another job or shell is active"},
+		{"user background pipeline", userBgPipeline, 81636, "another job or shell is active"},
+		{"foreground job depth 3 under login", fgSingleDepth3, 81576, "foreground job is active"},
+		{"foreground job depth 2 under direct zsh", fgSingleDepth2, 81576, "foreground job is active"},
+		{"exec non-shell in place direct", fgExecDirect, 31819, "foreground process is not a login shell"},
+		{"exec non-shell in place under login", fgExecLogin, 31819, "foreground process is not a login shell"},
+		{"exec shell script in place", fgExecShellJob, 6672, "foreground process is not a login shell"},
+		{"foreground multi-process job with spaces in comm", fgMultiWithSpaces, 66542, "multiple foreground processes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ghosttyPaneForeground(tc.rows)
+			if tc.wantErr == "" {
+				if err != nil || got != tc.wantPID {
+					t.Fatalf("ghosttyPaneForeground = (%d, %v), want (%d, nil)", got, err, tc.wantPID)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ghosttyPaneForeground = (%d, %v), want error containing %q", got, err, tc.wantErr)
+			}
+		})
 	}
 }
 

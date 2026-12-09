@@ -228,6 +228,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -dry-run
+        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
@@ -731,6 +733,8 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -verdict string
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
@@ -1357,7 +1361,7 @@ Options:
 ```text
 $ amq launch resume --help
 Usage:
-  amq launch resume --all [--dry-run] [--json]
+  amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
 Reopen sessions whose saved terminals are all absent after a proven host reboot.
 Unindexed pre-upgrade roots outside the current project are undiscoverable.
@@ -1367,8 +1371,12 @@ Options:
         Inspect all registered launch roots and current-project sessions
   -dry-run
         Report eligibility without launching sessions
+  -if-generation string
+        Require this exact prior-boot binding generation with --session
   -json
         Emit per-session results
+  -session string
+        Inspect one current-project session with --if-generation
 ```
 
 ## amq launch seat
@@ -1383,8 +1391,8 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
-  replace  Replace one exited seat (tmux or rex) with a fresh conversation.
-  remove   Remove one exited, undeclared seat (tmux or rex) from the running layout.
+  replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
+  remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
 
 ## amq thread open
@@ -1462,9 +1470,14 @@ Options:
 ```text
 $ amq thread settle --help
 Usage:
-  amq thread settle --older-than <dur> [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me <h>] [--root <path>]
+  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>]
 
-Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Only the requester of those obligations can settle them. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
+Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
+Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
+Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
+This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
+Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.
+Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.
 
 Options:
   -dry-run
@@ -1479,10 +1492,16 @@ Options:
 
   -owed-by string
         Restrict to these owner handles
+  -reason string
+        Reason for a withdrawal or replacement
+  -requester string
+        Withdraw this requester's asks; requires --me user
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+  -superseded-by string
+        Newer request replacing the selected request
   -thread string
         Restrict to one thread id
 ```
@@ -1495,6 +1514,8 @@ Usage:
   amq presence set --me <agent> --status <status> [options]
 
 Options:
+  -from-hook
+        Report harness activity separately from status and note
   -json
         Emit JSON output
   -me string
@@ -1503,6 +1524,8 @@ Options:
         Optional note
   -root string
         Root directory for the queue (default ".agent-mail")
+  -serving-generation string
+        Require this live pi bridge generation with --from-hook
   -status string
         Status string
   -strict
@@ -1657,6 +1680,8 @@ Options:
         Emit JSON output
   -json-schema int
         JSON schema version: 1 or 2 (requires --json) (default 1)
+  -locate-seat
+        Verify the managed terminal pane for this seat using live inventory
   -me string
         Agent handle (or AM_ME)
   -root string
@@ -2121,7 +2146,7 @@ handle after this one ended and came back, that session keeps it.
 ```text
 $ amq coop install-hooks --help
 Usage:
-  amq coop install-hooks [--dry-run] [--harness claude|codex]
+  amq coop install-hooks [--dry-run] [--harness claude|codex] [--seat-status]
 
 Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 ~/.claude/settings.json), or with --harness codex the wait, attended-stop
@@ -2144,6 +2169,9 @@ after 7 days without a turn; the next turn starts it again.
 The hooks run only in sessions that take part: sessions with AM_ME set, which
 amq coop exec and amq launch set, and sessions bound with amq coop join.
 Other Claude Code sessions start no amq.
+With --seat-status, separate Claude hooks record running and idle in presence
+hook_activity. They do not change the manual status, note or last_seen heartbeat.
+Without --seat-status the installed entries are unchanged.
 
 With --harness codex, the wait hook runs on SessionStart and Stop as an async
 Codex hook and is the doorbell of a chat bound with amq coop join: it queues
@@ -2166,6 +2194,8 @@ Options:
         Print the hooks without changing the settings file
   -harness string
         claude, or codex for the hooks of a joined Codex chat (default "claude")
+  -seat-status
+        Also report Claude seat status through AMQ presence
 ```
 
 ## amq coop uninstall-hooks
@@ -2173,16 +2203,19 @@ Options:
 ```text
 $ amq coop uninstall-hooks --help
 Usage:
-  amq coop uninstall-hooks [--harness claude|codex]
+  amq coop uninstall-hooks [--harness claude|codex] [--seat-status]
 
-Remove the co-op hooks (AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries) from
+Remove the co-op hooks (AMQ_COOP_HOOK, AMQ_COOP_STOP_HOOK and AMQ_SEAT_STATUS_HOOK entries) from
 $CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json), or with
 --harness codex from $CODEX_HOME/hooks.json.
-Other settings and hooks are not changed.
+Other settings and hooks are not changed. With --seat-status only the activity chain
+is removed. Existing hook chains and empty arrays are preserved.
 
 Options:
   -harness string
         claude, or codex (default "claude")
+  -seat-status
+        Remove only Claude seat-status hooks
 ```
 
 ## amq coop hook
@@ -2190,7 +2223,7 @@ Options:
 ```text
 $ amq coop hook --help
 Usage:
-  amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop
+  amq coop hook session-start|pre-compact|stop|prompt|seat-status|wait|codex-wait|codex-prompt|codex-stop
 
 Hook receivers for the co-op hooks; amq coop install-hooks installs them.
 They read AM_ME, AM_ROOT and the session pin from the environment, or the
@@ -2219,6 +2252,8 @@ context conflicts or the mailbox cannot be read.
 
 prompt: on UserPromptSubmit, adds a line of context when unread mail waits;
 prints nothing for the wake's own doorbell.
+
+seat-status applies Claude lifecycle events to opt-in seat presence.
 
 wait rings a supported Claude Code session when it owns the doorbell.
 Desktop sessions support it by default. Terminal sessions enable it with
@@ -2596,6 +2631,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -dry-run
+        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
@@ -2720,7 +2757,7 @@ $ amq launch seat replace --help
 Usage:
   amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux or rex) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
@@ -2752,7 +2789,7 @@ $ amq launch seat remove --help
 Usage:
   amq launch seat remove (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--dry-run] [--if-generation TOKEN] [--json]
 
-Remove one exited seat (tmux or rex) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.
+Remove one exited seat (tmux, rex, ghostty, or cmux) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.
 Remove the handle from .amq/launch.json first; seat remove refuses while it is still declared.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 

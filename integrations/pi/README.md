@@ -44,6 +44,29 @@ it is active it creates
 `<AM_ROOT>/agents/<handle>/extensions/pi-bridge/` and keeps
 `bridge.liveness` fresh while the session runs.
 
+## Report seat status
+
+Opt in to `presence.hook_activity` in the environment that starts pi:
+
+```bash
+AMQ_SEAT_STATUS=1 amq coop exec --me pi-main pi
+```
+
+The extension reports hook activity `running` at `agent_start` and `idle` at
+`agent_settled` and session start. The nested record has its own state,
+observation time and session id. It never changes the manual status, note or
+`last_seen` heartbeat. Only the serving bridge
+generation reports it; a waiting pi writes nothing. Each queued write records
+its captured source generation and the CLI re-reads `bridge.liveness` inside
+the presence lock. Readers compare the saved source with the current bridge,
+so a handoff during a write cannot show the old generation as current. On the
+board, fresh activity has its own freshness-bounded line and never makes a
+seat Working. Waiting on a
+prompt remains the dialog guard's job.
+
+Reporting is limited to pi's terminal UI (`ctx.mode === "tui"`). In RPC and
+other nonterminal modes, reporting makes no status call and shows no warning.
+
 ## Embed in a host application
 
 A host application that runs pi with its own identity or prompt queue loads
@@ -55,6 +78,8 @@ the default export:
   `sendUserMessage`. The host reports `started` and then exactly one terminal
   outcome for each request it is handed.
 - `upgrade` is the remedy `amq-remote` shows when the bridge is too old.
+- `seatStatus: true` enables the same running and idle presence reports as
+  `AMQ_SEAT_STATUS=1` for the plain extension, in a TUI session only.
 
 The contract is [the protocol's Embedding section](../../docs/pi-bridge-protocol.md#embedding).
 
@@ -92,6 +117,11 @@ wake holds its doorbell instead of typing into pi. It removes the marker
 when the session starts after the trust answer, when pi stops waiting on a
 prompt, and at every session shutdown. The guard runs only when this
 extension is loaded.
+
+The bridge advertises its wake doorbell only after pi has an active model.
+Before that, the wake holds without typing and the bridge does not claim a
+doorbell. Model selection opens the exchange; a restored session uses the
+model already present at session start.
 
 ## Declare the target
 

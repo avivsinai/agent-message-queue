@@ -46,7 +46,9 @@ silently refreshed.
 
 `retro` refuses old input and exits 1; `check` exits 6 on floor problems.
 A `source_failed` problem means the applicable source's `read_failed` fact
-is true for this pass; the source's name is the incident identity.
+is true for this pass; the source's name is the incident identity. The
+notifier retains prior delivery records through a failed source read, so
+recovery does not resend notices for ongoing incidents.
 
 ## Selectors
 
@@ -60,6 +62,7 @@ is true for this pass; the source's name is the incident identity.
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
 | `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
+| `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
@@ -173,6 +176,23 @@ window passes.
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
+## Decisions
+
+Open **More → Decisions** for the read-only history, or run
+`amq-board --view decisions`.
+
+Decisions lists retained `kind: decision` records, including two-way
+and one-way records that are not eligible for the Inbox window. It excludes
+standing orders and their withdrawals, which belong to Orders, and replies
+that inherit `kind: decision` without decision context. Current
+one-way choices wait in the Inbox as questions. An `Overrule: choose` todo
+from the owner marks its direct-parent record `overruled`; another owner
+reply marks it `answered_by_owner`; an owner-authored record is
+`decided_by_owner`, and other records are `decided_without_owner`.
+The view is read-only and links to the existing Inbox answer and overrule
+cards. Web and text bound chosen text to 280 characters; JSON retains the
+full chosen text and bounded 50 newest records alongside the integer total.
+
 ## Floor
 
 The Floor is one plate per agent seat of the AMQ roster. A seat shows
@@ -188,9 +208,10 @@ one group labelled "base root" and follow the same Floor rules as named
 sessions. In a project that also has named sessions, base-root mailboxes
 appear as a group in the Quiet part of the Floor; remove a stale one with
 `amq cleanup --mailbox <handle> --root <base root>`. Reply,
-Drain, Wake-check and Message actions are not offered on these plates:
-they route through `--session`, which cannot name the base root, so the
-action builder fails closed.
+Drain and Wake-check actions are not offered on these plates: they route
+through `--session`, which cannot name the base root. Message is the sole
+exception for one base-roster handle: the owner form sends a `todo` or
+`question` with literal stdin text and an explicitly pinned `--root`.
 
 The state is the first that matches:
 
@@ -235,12 +256,19 @@ measured fact; the board sets no threshold.
 
 A limit read before later activity shows as "limit reported N ago;
 active since" (or "the account was active since"); a limit with no
-reset time shows only when it was read. The board records harness,
+reset time shows only when it was read. The board records managed launch `role`, `cwd` and `model`, harness,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
 The Floor wake line shows `bridge not loaded` when doctor reports an
-unloaded pi bridge for new mail.
+unloaded pi bridge for new mail. When doctor reports positive,
+generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
+`queued behind current turn`, `claimed, start unobserved`, or
+`doorbell turn running` with the measured age source (`enqueued`,
+`oldest unread`, or `started`) and a read-only `amq wake check` inspection
+action for named sessions; an otherwise quiet seat with a proven `queued` or
+`turn_running` doorbell is not offered for idle work, while dialog,
+model-error, and limit states retain their precedence.
 
 ## Cost
 
@@ -281,7 +309,23 @@ legacy overlap cannot be established, the model retains the unpriced tokens.
 The account detail reports `N usage events with unresolved request cost`.
 Cache writes Claude Code and pi record
 as 1-hour writes are priced at `cache_write_1h`; the rest at
-`cache_write`. A cost pi recorded keeps its own kind. The override
+`cache_write`. A cost pi recorded keeps its own kind in
+`cost_usd` and `cost_kind`, unchanged. `list_price_usd` and
+`list_price_kind` carry the independent public table figure for every
+priced event, including pi events with a recorded amount. Estimated
+model and seat rows show the public figure separately; metered figures
+keep the recorded amount. Roster chips retain one recorded-cost figure.
+Fleet list-price totals, their shares and turn figures use only the public
+table pair. `unpriced_tokens`, `doorbell_unpriced_tokens`, and
+`owner_unpriced_tokens` retain their native unresolved-cost meaning.
+`list_price_unpriced_tokens` counts tokens without a table row even when a
+recorded amount exists; the prefixed `doorbell_` and `owner_` variants carry
+the same public coverage for turns and shares. `doorbell_list_price_cost`,
+`owner_list_price_cost`, and `doorbell_list_price_median_cost` supplement the
+existing native turn fields. Public turn figures and their shares use these
+fields and the public unpriced counts; metered figures retain native costs
+and counts. A recorded amount never suppresses a table lookup or substitutes
+for a missing price. The override
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
@@ -300,7 +344,8 @@ Percentages are rounded to whole numbers. A balance without a reported
 limit or reset appears on its own. A past reset stays in
 account detail as a historical reading.
 Tokens of a model with no price are never priced at zero; the
-figure that leaves them out says so (`unpriced_tokens` in JSON). A
+figure that leaves them out says so through the public and native counts
+above. A
 plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
@@ -364,6 +409,18 @@ A direct reply is a message whose last ref is the request, sent by a
 recipient. Later thread activity is secondary context. Neither means
 answered or finished.
 
+When a scoped recipient sends a nonclosing `status` directly referencing the
+request, Requests shows that recipient's latest partial handback
+(`latest_progress` in JSON: source seat, time, and the safe summary or a
+non-consuming local read command when available) beside the bound task's
+recorded tracker state and the obligation state (`open`, `closed`,
+`out of window`, or `unknown`). A partial status leaves an open request open,
+and an older update, another seat's same-thread chatter, a closing status, or
+an unbound bead never overwrites it. Expired requests outside
+`obligation_max_age` never claim closure, a closed bead beside an open request
+shows both facts, and incomplete history or tracker reads preserve unknown
+source state.
+
 A recipient's scope comes from the AMQ record (`reply_to`,
 `reply_project`, and `amq thread list` per copy root). The board never
 guesses a session from a bare handle.
@@ -391,11 +448,45 @@ ID. The live board sends these messages to the owner's base mailbox with
 passive delivery in the `standing-orders` thread. Agents can read the view
 and decide how to act on the orders.
 
+## Projects
+
+Open **More → Projects** for read-only project cards with areas, piece chips,
+lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
+when one exists. Team tags link only when the Team view exists.
+
+Use `amq-board --view projects` for source-shaped text, or add `--json`
+for the typed record set. The command does not mutate project records.
+
+The companion stores records beside the board's **base root** in
+`extensions/projects`. The board does not infer these projects from tasks,
+mail, routing, or session names. Records include title, status, lead lane,
+optional order, recorded state, areas, pieces, PRs, waits, tasks, and
+`updated_at` normalized to UTC. Projects sort by order, then key. Piece array
+order is retained. Separate team records join through `repo_key == repo`.
+
+The machine view supplies `schema_version`, `state`, `state_labels`,
+`projects`, `teams`, `teams_recorded`, and `error_codes` under its `projects`
+field. Healthy reads allocate their record arrays, including empty ones. An
+absent optional directory is `empty`; a complete directory with no records is
+`ready`. Record-local failures retain their key and a stable error code beside
+healthy records. Readiness errors never expose raw filesystem errors or paths,
+and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
+for the v1 storage and validation contract.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
 `amq-board sync`:
 
+- `seat_model_error`: the last event in the ready Pi seat's session file is an
+  assistant model error. The floor and check show the first line (up to 120
+  characters) and the remedy `retry or pick another model in the seat`. A new
+  turn clears the stop, and an open prompt takes precedence. The notice lists
+  known open requests for that session and handle, the seat's last direct
+  status on each, and its assigned cards. Inspection commands read the request
+  or card. Partial source coverage leaves additional assignments unknown.
+  A provider error alone does not identify which request failed or prove that
+  the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
@@ -414,7 +505,10 @@ and decide how to act on the orders.
   Claude Code reads percent-left windows from the owner-wired terminal status line;
   when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
-  and has ready work assigned, past `ready_grace` (default 15 m).
+  and has ready work assigned, past `ready_grace` (default 15 m). A linked
+  open PR places the work in review, or in progress for a draft. For an
+  assignment naming only a handle, recent activity in any of its sessions
+  counts toward the grace period.
 - `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
   no unread wake-eligible mail, no in-progress or ready card, and no open
   `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
@@ -422,8 +516,9 @@ and decide how to act on the orders.
   `beads` source) while at least one live seat sits idle with no active card
   or open `todo` or `review_request`.
 - `in_progress_not_worked`: a card has been in progress longer than
-  `liveness_window` and its owner's last observed work is older. Sent
-  and read mail are not work.
+  `liveness_window`. The owner has measured usage and shows no activity
+  during that window. Sent mail and read receipts count as activity. For
+  a handle-only assignment, the check includes all sessions of that handle.
 - `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a
   person must answer. The prompt markers are the Claude Code and
   agy permission and question dialogs, the Codex permission requests,
@@ -481,15 +576,39 @@ the builder, not the forge login. The builder gets the first notice, with
 lead escalation after the usual grace. An unmapped author or unlinked PR
 stays with the configured lead. `pr_unreviewed` flags every open non-draft
 PR whose created time is over an hour old and whose review-request and
-submitted-review counts are both zero, regardless of author.
+submitted-review counts are both zero, unless a live AMQ seat holds an open
+review request for the linked PR. The handoff can name the PR directly, or
+the request can be attached to a task with a single open PR. The card shows
+the AMQ request separately from the GitHub approval decision.
 
-`unreleased_commits` counts bounded, known default-branch merges newer than
-GitHub's published `latestRelease`, excluding release-branch-only work. It
-shows the repository's existing `scripts/release.sh` entry point in Next
-and Shipped Flow cards. Check contexts use one bound of 50 nodes and merged
-history one bound of 100 nodes; more items are not proof of a failed check
-or an unreleased commit. AMQ shows advice only. Neither AMQ nor its board
-merges, tags, releases, or starts one of those operations.
+To request reviews for unassigned contributor PRs, set a route in the user's
+`~/.amq/board.json` (one lowercase repository name per entry):
+
+```json
+{"forges":{"github":{"review_routes":{"example/project":"team/reviewer"}}}}
+```
+
+Run the normal notifying check or watch in session `team`. A plain check is
+read-only. A fresh, non-draft contributor PR with no review requests or
+submitted reviews by someone other than the author becomes eligible after one hour. A push following an older
+submitted review is eligible as soon as the new head is observed. Each
+`review_request` names the full commit, the PR and any previous candidate.
+An existing review of the current head suppresses dispatch. The source reads
+the latest 20 reviews; a cut result without a matching head leaves the
+decision with the lead. A missing, unavailable or ambiguous reviewer also
+leaves a floor notice for the lead. Project files cannot redirect reviews.
+
+The notifier serializes requests and records a reservation before sending.
+After an interrupted send it reconciles the reviewer's inbox, including
+drained messages. If delivery cannot be established, inspect the named
+review thread before assigning the work manually. This route only sends
+AMQ mail. It requires neither a forge review assignment nor a forge write.
+
+Next and Shipped show one unreleased summary per repository with the count
+of known default-branch merges since GitHub's latest published release, its
+tag, and the age of the oldest such merge. The release owner chooses when
+to release. Check contexts cover up to 50 nodes and merged history covers
+up to 100 nodes.
 
 Delivered pairs are scoped by incident, recipient and that root's
 session, under the board directory. Each successful send records its time;
@@ -615,6 +734,34 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
+The optional `pages`, `landing_view`, and `nav_layout` keys control the view
+registry. For example,
+`{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`
+renders only those three HTML pages, in that flat navigation order, and
+lands on Home. Every listed HTML page is primary, even when it normally sits
+under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
+`top` and `sidebar`; the browser's saved Navigation choice takes precedence.
+`pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
+CLI-only IDs are refused with a key-specific warning. The page emits no
+links to unrendered sections. `pages` is a display and navigation filter,
+not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
+full snapshot. The HTML selection does not limit `--view`, selected text, or
+selected JSON; those machine faces keep every registered view, including
+CLI-only IDs. Without these keys, the
+registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+Decisions, and Standing orders show their waiting, open, total, and active
+counts in the navigation. Every configured page has an icon, and the
+Appearance and Navigation controls sit in a collapsed Settings item below
+the page list. Desktop configured sidebars use a sticky full-height tinted
+column. The page list scrolls without moving the static Owner footer. The
+project name is the main sidebar title and wraps instead of truncating; AMQ
+is its small product label. Snapshot status sits inside the column, Settings stays above Owner, and
+rows have end-aligned counts. The stale banner stays full width above both
+columns, and the sidebar uses the remaining viewport height.
+Home omits text that names an unlisted Floor view. A view can provide one of
+the named `nav-new-team` or `nav-teams` template hooks; these templates
+render nothing until such a view is registered.
+
 Codex plan limits use its installed app-server interface and the
 existing bounded collector cache; Claude Code and pi publish no
 pre-limit figures. `amq presence set` and `amq presence list` read
@@ -626,8 +773,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Requests,
-History and Sources under More. Home summarizes the first owner items,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
@@ -656,6 +803,31 @@ duplicate. Two concurrent legacy publications that interrupt one sync
 commit leave the failing command printing
 `another writer published during this commit; run the command again`;
 no publication is lost.
+
+A base-roster seat's Floor plate also has a Message form. Message sends
+`todo`; Request sends `question`, with text limited to 64 KiB. The server
+revalidates the recipient in the current roster and always dispatches
+`amq send` as `user` from the authenticated base root. It requires an
+owner-unpinned serve process, under the same guard as browser answers.
+Named-session plates keep
+their copy-only send commands; no session field can turn
+the form into a cross-session or fanout send.
+
+Each form attempt carries an `A-<8 hex UTC creation minute>-<12 hex random
+digits>` action id. Before dispatch, the
+board atomically reserves `<board>/owner-actions/<id>.json` (mode `0600`)
+under the owner action lock with a request fingerprint. An identical retry
+replays the saved message id and recipients without sending; a different
+request with the same id is refused. A reservation whose delivery is
+uncertain is indeterminate and refuses another send, including after a
+crash between reservation and dispatch. Unknown delivery never becomes
+an automatic retry. The file holds no message text. Completed attempt
+records expire with the history prune; pending and unreadable records
+remain so retention cannot hide an uncertain delivery. An action id carries
+its creation minute. Once retention could have removed its record, a missing
+record is refused with a thread-check command instead of allowing a second
+send; a still-present saved result can always replay. An id from a future
+minute is refused before dispatch.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.
@@ -718,36 +890,72 @@ from the project directory to react to directory events and send floor notices.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
+amq-board service install --session review --serve  # also start the page
 amq-board service status --json
 amq-board service uninstall
 ```
+
+From the project directory, `amq-board service status` shows the configured
+reviewer route for each repository in the board's GitHub scope. JSON lists
+these under `review_routes`. The diagnostic checks the watch's store,
+working directory, session, notice settings and running state. A missing
+service leaves an externally supervised notifier unverified. To enable notices,
+substitute registered lead and observer handles in the displayed install
+command. The observer must be distinct from the reviewer. Initial contributor
+review requires a PR older than one hour. A new head after a prior review
+can qualify earlier. A running notifier alone does not establish eligibility
+or delivery for a particular PR.
 
 Omit both notice flags to publish without sending notices. Install starts
 `amq-board sync --watch` and configures it to start at login. If macOS has no
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits
 of its path's SHA-256 digest; reinstalling from another directory using the
 same store replaces the service and updates its working directory.
+Before changing a login unit, install verifies the full published history.
+Large histories can take longer than a board view's ten-second read budget.
+Interrupting this verification leaves the login unit untouched.
 Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
 
-- On macOS the agent is `~/Library/LaunchAgents/io.github.avivsinai.amq-board.HASH.plist`.
-  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
-  and watch output, with one rotated copy. Each file holds at most 1 MiB.
-- On Linux the unit is `$XDG_CONFIG_HOME/systemd/user/amq-board-HASH.service`.
-  The default configuration directory is `~/.config`. Read the log with
-  `journalctl --user -u amq-board-HASH.service`.
+`--serve` installs a second unit running `amq-board serve` with the same
+working directory and session. A plain reinstall refreshes an existing
+second unit without enabling a missing one; only `--serve=false` removes it.
+Uninstall removes both units. Each process
+start chooses a new loopback port and token. Run `amq-board service status`
+for the current URL. Install JSON carries `store_digest`; direct serve prints
+the token URL only on a terminal. Service and piped output name the mode-0600
+serve discovery record instead. Self-upgrade keeps the existing URL through
+its listener handover.
 
-Status reports whether the installed unit is current, stale or missing,
+- On macOS the agents end in `amq-board.HASH.plist` and
+  `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
+  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
+  and watch output; the page uses `serve.log` beside it. Each has one rotated
+  copy and holds at most 1 MiB.
+- On Linux the units end in `amq-board-HASH.service` and
+  `amq-board-HASH-serve.service` under `$XDG_CONFIG_HOME/systemd/user/`.
+  The default configuration directory is `~/.config`. Read the logs with
+  `journalctl --user -u amq-board-HASH.service -u amq-board-HASH-serve.service`.
+
+Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Status and uninstall work after the board store is removed.
+and observer. Text status prints the token URL only after resolving the
+project store, matching its digest to the record and manager-owned PID, and
+verifying process-start identity. The address must be exactly
+`http://127.0.0.1:<port>`, with a numeric port from 1 to 65535 and no user info,
+path, query or fragment. An unresolved store withholds the URL. Otherwise,
+status names the expanded discovery path. JSON never prints that token and
+carries `store_digest`. Status and uninstall work after the board store is
+removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
+Serve log files are removed the same way.
 
 After upgrading the binary, rerun the install command with the desired notice
-flags to restart the service on the new version. The first text look names an
+flags and `--serve` choice to restart the service on the new version. The first text look names an
 older publisher and tells you to restart the watch or reinstall the service.
 
 ## Publication and recovery

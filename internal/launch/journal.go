@@ -175,7 +175,7 @@ func (s *SeatOpIntent) validate(j LaunchJournal) error {
 		if !validDigest(s.TrustDigest) {
 			return fmt.Errorf("mutated seat operation requires a valid trust digest")
 		}
-		if strings.TrimSpace(s.NewResource) == "" || s.NewResource == s.OldResource {
+		if strings.TrimSpace(s.NewResource) == "" || (s.NewResource == s.OldResource && j.Backend != LauncherGhostty) {
 			return fmt.Errorf("mutated seat operation requires a distinct new resource")
 		}
 		if s.CandidateBinding == nil {

@@ -185,11 +185,16 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 		return r
 	}
 
-	if binding.Backend == LauncherRex {
+	switch binding.Backend {
+	case LauncherRex:
 		return removeRexSeat(req, binding, r)
-	}
-	if binding.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove currently supports tmux and rex (bound backend is %s)", binding.Backend))
+	case LauncherGhostty:
+		return removeGhosttySeat(req, binding, r)
+	case LauncherCMux:
+		return removeCmuxSeat(req, binding, r)
+	case LauncherTMux:
+	default:
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove currently supports tmux, rex, ghostty, and cmux (bound backend is %s)", binding.Backend))
 		return r
 	}
 	tmuxBackend, err := resolveTmuxSeatBackend(req.Backends, binding)
@@ -563,11 +568,16 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 		}
 	}
 
-	if op.Baseline.Backend == LauncherRex {
+	switch op.Baseline.Backend {
+	case LauncherRex:
 		return recoverRemoveRexSeatOp(req, journal, curBinding, cand, isPublished, r)
-	}
-	if op.Baseline.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove currently supports tmux and rex (bound backend is %s)", op.Baseline.Backend))
+	case LauncherGhostty:
+		return recoverRemoveGhosttySeatOp(req, journal, curBinding, cand, isPublished, r)
+	case LauncherCMux:
+		return recoverRemoveCmuxSeatOp(req, journal, curBinding, cand, isPublished, r)
+	case LauncherTMux:
+	default:
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove currently supports tmux, rex, ghostty, and cmux (bound backend is %s)", op.Baseline.Backend))
 		return r
 	}
 	tmuxBackend, err := resolveTmuxSeatBackend(req.Backends, op.Baseline)

@@ -13,6 +13,13 @@ const Schema = "amq/board/v3"
 
 // Config holds the board's display settings.
 type Config struct {
+	// Pages is the ordered set of HTML views. Empty keeps every registered view.
+	Pages []string
+	// LandingView is the initial HTML view. Empty selects the first primary view.
+	LandingView string
+	// NavLayout is "top" or "sidebar". Empty selects "top".
+	NavLayout    string
+	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string
 	LivenessWindow   time.Duration
@@ -65,6 +72,9 @@ type Input struct {
 
 // Model is the board: what every face renders.
 type Model struct {
+	// BaseRoot pins a copy command to the authenticated queue, never the
+	// shell where its reader happens to run.
+	BaseRoot    string               `json:"-"`
 	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
 	Redirects   map[string]string    `json:"redirects"`
 	Historical  []Card               `json:"historical"`
@@ -82,7 +92,8 @@ type Model struct {
 	Asks []Ask `json:"asks"`
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
-	openWork []openWorkAsk
+	openWork     []openWorkAsk
+	requestedPRs map[string]bool // Linked PR refs with an open AMQ request held by a live seat.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -98,18 +109,24 @@ type Model struct {
 	AnsweredDoors map[string]bool `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
+	// Decisions are retained decision records, including older and one-way
+	// records that never appear among the Inbox's overrule actions.
+	Decisions DecisionView `json:"decisions"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
-	Orders      []StandingOrder `json:"orders"`
-	Requests    RequestView     `json:"requests"`
-	GeneratedAt time.Time       `json:"generated_at"`
-	Version     string          `json:"version"`
-	Dir         string          `json:"dir"`
-	Project     string          `json:"project,omitempty"`
-	Sessions    []string        `json:"sessions"`
-	Sources     []SourceView    `json:"sources"`
-	Columns     []ColumnView    `json:"columns"`
-	Next        []NextAction    `json:"next"`
+	Orders   []StandingOrder `json:"orders"`
+	Requests RequestView     `json:"requests"`
+	// Projects is optional companion data attached by a bound store after
+	// the pure snapshot projection. It is never inferred from queue messages.
+	Projects    *ProjectSet  `json:"projects,omitempty"`
+	GeneratedAt time.Time    `json:"generated_at"`
+	Version     string       `json:"version"`
+	Dir         string       `json:"dir"`
+	Project     string       `json:"project,omitempty"`
+	Sessions    []string     `json:"sessions"`
+	Sources     []SourceView `json:"sources"`
+	Columns     []ColumnView `json:"columns"`
+	Next        []NextAction `json:"next"`
 	// Unreleased is one summary per repository, shared by Next and Flow.
 	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
 	Gates      []Gate              `json:"operator_gates"`
@@ -212,7 +229,8 @@ type Card struct {
 	// Link order: "PR #1664 ● CI
 	// green", "Issue #1660". The tracker item IS the card and speaks in
 	// its own title; only its forge members speak here.
-	Facts []string `json:"facts,omitempty"`
+	Facts          []string        `json:"facts,omitempty"`
+	ReviewVerdicts []ReviewVerdict `json:"review_verdicts,omitempty"`
 	// Epic is the card's parent epic when its bead carries one (bead
 	// an epic is not a card; the child
 	// says "Part of: <title> (<d> of <t> done)".
@@ -270,6 +288,7 @@ type RosterSession struct {
 
 // RosterAgent is one chip.
 type RosterAgent struct {
+	modelError string
 	RosterEntry
 	Liveness    string  `json:"liveness,omitempty"`
 	Obligations int     `json:"obligations"`
@@ -412,6 +431,7 @@ func Build(in Input) Model {
 	// The publish path strips forge items before Build and stages again in
 	// Project, which replaces this one.
 	buildFlow(&m, nil, in, observed)
+	attachCardReviewVerdicts(&m)
 	return m
 }
 
@@ -557,7 +577,7 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		}
 		add(ShowThread(sessionPaths[o.OwnerSession], o.Thread))
 		if it.Owner.Kind == OwnerAgent && it.Owner.Session != "" {
-			add(MessageAgent(it.Owner.Session, it.Owner.Handle))
+			add(MessageAgent(sessionPaths[it.Owner.Session], it.Owner.Session, it.Owner.Handle))
 		}
 	}
 	for _, it := range items {
@@ -694,7 +714,7 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 					a.Liveness = "recent"
 				}
 				if e.ValidHandle {
-					if act, ok := MessageAgent(e.Session, e.Handle); ok {
+					if act, ok := MessageAgent(ctx.BaseRoot, e.Session, e.Handle); ok {
 						a.Action = &act
 					}
 				}

@@ -1,0 +1,42 @@
+package launch
+
+import (
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+)
+
+func launchFactsForDeclaration(decl ProjectAgentConfig) *agentidentity.LaunchFacts {
+	facts := &agentidentity.LaunchFacts{Role: decl.Role}
+	if decl.Wrapper == nil && decl.Adapter != ACPProvider {
+		facts.Model = declaredModelValue(decl.Command)
+	}
+	// Omitting empty facts keeps an ordinary ticket readable by older AMQ.
+	if facts.Role == "" && facts.Model == "" {
+		return nil
+	}
+	return facts
+}
+
+// declaredModelValue reads only the provider command from the declaration.
+// Provider-added flags, wrappers, and initial input cannot supply this fact.
+func declaredModelValue(command []string) string {
+	model := ""
+	for i := 1; i < len(command); i++ {
+		if command[i] == "--" {
+			break
+		}
+		if command[i] == "--model" {
+			model = ""
+			if i+1 < len(command) {
+				model = command[i+1]
+				i++
+			}
+			continue
+		}
+		if value, ok := strings.CutPrefix(command[i], "--model="); ok {
+			model = value
+		}
+	}
+	return model
+}

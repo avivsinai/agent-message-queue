@@ -66,6 +66,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
+	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
 	planFlag := fs.String("plan", "", "Public LaunchIntentV1 file, or - for stdin")
 	prepareFlag := fs.Bool("prepare", false, "Prepare the public launch intent without mutation (requires --plan or --request, and --json)")
 	applyFlag := fs.String("apply", "", "Public ApplyRequestV1 file, or - for stdin (requires --json)")
@@ -92,6 +93,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		return nil
 	}
 	publicMode := flagWasVisited(fs, "plan") || flagWasVisited(fs, "prepare") || flagWasVisited(fs, "apply") || flagWasVisited(fs, "placement") || flagWasVisited(fs, "request")
+	if publicMode && *dryRunFlag {
+		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
+	}
 	if publicMode {
 		if options.resumeOnly {
 			return UsageError("session resume does not accept --plan, --prepare, --apply, or --request")
@@ -182,6 +186,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
+	request.DryRun = *dryRunFlag
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
@@ -217,6 +222,15 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
+	}
+	if *dryRunFlag && !common.JSON && result.Plan != nil {
+		data, err := json.MarshalIndent(trustPlanWithRoles(*result.Plan, cfg), "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeStdout("Launch plan (dry-run, %s):\n%s\n", result.SemanticDigest, data); err != nil {
+			return err
+		}
 	}
 	if err := outputLaunchResult(common.JSON, result); err != nil {
 		return err
@@ -376,6 +390,10 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 // launchCLIError keeps uncertain native acquisition actionable at every
 // public launch entry point rather than converting it into a generic failure.
 func launchCLIError(err error) error {
+	var worktreeErr *launch.WorktreeError
+	if errors.As(err, &worktreeErr) {
+		return ActionRequiredError("%s", err)
+	}
 	if errors.Is(err, launch.ErrCodexAcquisitionUncertain) || errors.Is(err, launch.ErrCodexExecutionRecoveryRequired) ||
 		errors.Is(err, launch.ErrCodexConversationProvenance) {
 		return ActionRequiredError("%s", err)

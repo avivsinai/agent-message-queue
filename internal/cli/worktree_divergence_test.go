@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 func TestDoctorOpsWarnsWhenPeerPresenceIsFresherInSameSessionOtherWorktree(t *testing.T) {
@@ -81,32 +81,10 @@ func createGitWorktreeFixture(t *testing.T) (primary, linked string) {
 	return primary, linked
 }
 
-// gitRepoSelectionEnv lists the variables through which an enclosing git
-// process — a pre-push hook running `make ci`, most commonly — redirects git
-// away from the `-C` target. A leaked GIT_DIR pointed every fixture command
-// at the enclosing repository itself, committing fixture content onto real
-// branches and re-initializing the real repo as bare. Mirrors the unset list
-// in scripts/smoke-test.sh. The contract here is direct repo-selection
-// isolation only; scrubbing git's full local environment (config injection,
-// grafts, shallow files) is the generated pre-push hook's job.
-var gitRepoSelectionEnv = []string{
-	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-	"GIT_COMMON_DIR", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-}
-
+// gitEnvForTest uses the same boundary as repository diagnostics. Explicit
+// fixture authors and commit dates are appended by the fixture that needs them.
 func gitEnvForTest() []string {
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		// GIT_CONFIG_NOSYSTEM is filtered too: git honors the first
-		// occurrence, so an inherited empty value would defeat the "=1"
-		// appended below.
-		if slices.Contains(gitRepoSelectionEnv, name) || name == "GIT_CONFIG_NOSYSTEM" {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return append(env, "GIT_CONFIG_NOSYSTEM=1")
+	return workspace.StableGitEnvironment(os.Environ())
 }
 
 func runGitForTest(t *testing.T, dir string, args ...string) {

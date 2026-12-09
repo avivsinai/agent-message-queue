@@ -138,12 +138,40 @@ type Counts struct {
 	// CacheWrite1h is the part of CacheWrite the harness recorded as
 	// 1-hour cache writes.
 	CacheWrite1h int64
-	// Cost is set only when the harness reported a cost for the event.
+	// Cost is the harness-reported amount when present, or the established
+	// table-derived amount otherwise. Kind follows the selected figure.
 	Cost     *float64
 	CostKind string
-	// Unpriced is the tokens of events with no cost: no recorded cost and
-	// no price for their model.
+	// ListPrice is the independent table-derived public comparison figure.
+	ListPrice     *float64
+	ListPriceKind string
+	// Unpriced retains its native meaning: tokens with neither a recorded
+	// cost nor a table price.
 	Unpriced int64
+	// ListPriceUnpriced tokens have no table price, independently of any
+	// recorded amount.
+	ListPriceUnpriced int64
+}
+
+// ListPriceValue returns the table comparison independently of a raw pi
+// cost. Its CostKind fallback accepts legacy computed figures only.
+func (c Counts) ListPriceValue() *float64 {
+	if c.ListPrice != nil {
+		return c.ListPrice
+	}
+	if c.CostKind == "" || c.CostKind == ListPrice {
+		return c.Cost
+	}
+	return nil
+}
+
+// ListPriceUnpricedTokens preserves the legacy untagged count when the new
+// count is absent. A recorded-cost kind must not supply a table-price count.
+func (c Counts) ListPriceUnpricedTokens() int64 {
+	if c.ListPriceUnpriced == 0 && (c.CostKind == "" || c.CostKind == ListPrice) {
+		return c.Unpriced
+	}
+	return c.ListPriceUnpriced
 }
 
 // Fresh is the headline figure: uncached input, cache writes and output.
@@ -313,9 +341,11 @@ func (a Account) Partial() bool {
 
 // Report is one run of every reader.
 type Report struct {
-	Now      time.Time
-	Accounts []Account
-	Declared map[string]AccountConfig
+	// PiModelStops contains only files read to a final assistant error.
+	PiModelStops map[string]PiModelStop
+	Now          time.Time
+	Accounts     []Account
+	Declared     map[string]AccountConfig
 	// PricesAsOf dates the price table the costs were computed with.
 	PricesAsOf string
 }
@@ -379,6 +409,8 @@ type file struct {
 	info     os.FileInfo
 	opened   *os.File
 	recorded bool
+	// recordedPaths are the validated Pi conversation paths for this physical file.
+	recordedPaths []string
 }
 
 // open returns fl's pre-opened descriptor when present, otherwise opens
@@ -491,11 +523,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		first, configuredHomes := -1, 0
 		fallback := -1
 		var candidates []home
-		type source struct {
-			paths    map[string]bool
-			existing []os.FileInfo
-		}
-		sources := map[int]*source{}
+		sources := map[int]map[string]int{}
 		for i := range homes {
 			if homes[i].harness != harness {
 				continue
@@ -505,18 +533,17 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			}
 			candidates = append(candidates, homes[i])
 			configuredHomes++
-			s := &source{paths: map[string]bool{}}
-			for _, f := range homes[i].files {
-				s.paths[filepath.Clean(f.path)] = true
-				s.existing = append(s.existing, f.info)
+			paths := make(map[string]int, len(homes[i].files))
+			for j, f := range homes[i].files {
+				paths[filepath.Clean(f.path)] = j
 			}
-			sources[i] = s
+			sources[i] = paths
 		}
 		independent := func() int {
 			if fallback < 0 {
 				homes = append(homes, home{harness: harness, first: func(string) bool { return false }})
 				fallback = len(homes) - 1
-				sources[fallback] = &source{paths: map[string]bool{}}
+				sources[fallback] = make(map[string]int)
 			}
 			return fallback
 		}
@@ -568,8 +595,16 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			// Physical deduplication precedes routing: a supplemental
 			// alias of a listed file must not move its counted usage.
 			deduplicated := false
-			for _, s := range sources {
-				if s.paths[p] || sameFileIn(info, s.existing) {
+			for i, paths := range sources {
+				j, found := paths[p]
+				if !found {
+					j = slices.IndexFunc(homes[i].files, func(f file) bool { return os.SameFile(info, f.info) })
+				}
+				if j >= 0 {
+					if harness == Pi {
+						listed := &homes[i].files[j]
+						listed.recordedPaths = append(listed.recordedPaths, p)
+					}
 					deduplicated = true
 					break
 				}
@@ -581,10 +616,12 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 				continue
 			}
 			i := target(p)
-			s := sources[i]
-			s.paths[p] = true
-			s.existing = append(s.existing, info)
-			homes[i].files = append(homes[i].files, file{path: p, mtime: info.ModTime(), info: info, opened: f, recorded: true})
+			sources[i][p] = len(homes[i].files)
+			fl := file{path: p, mtime: info.ModTime(), info: info, opened: f, recorded: true}
+			if harness == Pi {
+				fl.recordedPaths = []string{p}
+			}
+			homes[i].files = append(homes[i].files, fl)
 		}
 	}
 	if reader != nil {
@@ -616,11 +653,12 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 	deadline := start.Add(cfg.BudgetWall)
 	bytesLeft := cfg.BudgetBytes
 	accounts := make([]Account, len(homes))
+	stops := make(map[string]PiModelStop)
 	for k, i := range order {
 		h, left := homes[i], len(order)-k
 		b := &budget{deadline: share(deadline, left), bytes: bytesLeft / int64(left), clock: clock}
 		given := b.bytes
-		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, reader)
+		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, reader, stops)
 		cfg.Prices.normalizeSessions(acct.Sessions)
 		for i := range acct.Sessions {
 			s := &acct.Sessions[i]
@@ -642,10 +680,10 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
-	return Report{Now: now, Accounts: accounts, Declared: cfg.Accounts, PricesAsOf: cfg.Prices.AsOf}
+	return Report{Now: now, PiModelStops: stops, Accounts: accounts, Declared: cfg.Accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
-func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, reader *Reader) Account {
+func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, reader *Reader, stops map[string]PiModelStop) Account {
 	key := AccountKey(harness, "", home, "")
 	acct := Account{Key: key, Harness: harness, Home: home}
 	acct.Files = len(files)
@@ -678,7 +716,7 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	case Codex:
 		readCodex(&acct, files, now, eligible, b, reader.codex)
 	case Pi:
-		readPi(&acct, files, now, eligible, b, reader.pi)
+		readPi(&acct, files, now, eligible, b, reader.pi, stops)
 	}
 	acct.ListedIDs = fileIDs(harness, files)
 	acct.Listed = true
@@ -863,15 +901,6 @@ func sameDirectory(a, b string) bool {
 	}
 	bi, err := os.Stat(b)
 	return err == nil && os.SameFile(ai, bi)
-}
-
-func sameFileIn(info os.FileInfo, list []os.FileInfo) bool {
-	for _, other := range list {
-		if os.SameFile(info, other) {
-			return true
-		}
-	}
-	return false
 }
 
 // withDetail says what an account's totals miss.
@@ -1280,13 +1309,22 @@ type TurnClass struct {
 	Counts
 }
 
-// Median is the median cost of one turn of the class, over the turns with
-// a price; ok is false when none has one.
+// Median keeps the native-cost meaning: harness cost when reported, or
+// the established table-derived amount otherwise.
 func (c TurnClass) Median(turns []Turn) (float64, bool) {
+	return medianTurnCost(turns, func(t Counts) *float64 { return t.Cost })
+}
+
+// ListPriceMedian uses only the independent public comparison figure.
+func (c TurnClass) ListPriceMedian(turns []Turn) (float64, bool) {
+	return medianTurnCost(turns, Counts.ListPriceValue)
+}
+
+func medianTurnCost(turns []Turn, value func(Counts) *float64) (float64, bool) {
 	var priced []float64
 	for _, t := range turns {
-		if t.Cost != nil {
-			priced = append(priced, *t.Cost)
+		if cost := value(t.Counts); cost != nil {
+			priced = append(priced, *cost)
 		}
 	}
 	if len(priced) == 0 {
@@ -1307,6 +1345,7 @@ func add(a, b Counts) Counts {
 	a.CacheWrite1h += b.CacheWrite1h
 	a.Out += b.Out
 	a.Unpriced += b.Unpriced
+	a.ListPriceUnpriced += b.ListPriceUnpriced
 	if b.Cost != nil {
 		sum := *b.Cost
 		if a.Cost != nil {
@@ -1314,6 +1353,14 @@ func add(a, b Counts) Counts {
 		}
 		a.Cost = &sum
 		a.CostKind = mergeKind(a.CostKind, b.CostKind)
+	}
+	if b.ListPrice != nil {
+		sum := *b.ListPrice
+		if a.ListPrice != nil {
+			sum += *a.ListPrice
+		}
+		a.ListPrice = &sum
+		a.ListPriceKind = mergeKind(a.ListPriceKind, b.ListPriceKind)
 	}
 	return a
 }

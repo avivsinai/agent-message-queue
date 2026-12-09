@@ -63,7 +63,7 @@ structured identity controls how source records are grouped.
 - Flow shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
-  only when the task records it as the same work. Needs you is a flag on
+  when the tracker links the PR or the PR carries a matching Bead trailer. Needs you is a flag on
   cards, not a stage. Each card says what it is (its record's "In plain
   words:" line), who owns it ("you" for the native human label, the agent's
   handle for an assignee, "no owner yet" for neither), and whether it can be
@@ -113,10 +113,10 @@ structured identity controls how source records are grouped.
 
 ## Brand Commitments
 
-- Home, Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
+- Inbox, Home, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Requests, Standing orders, History, and Sources sit under More; Agents and
+  limits. Decisions, Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

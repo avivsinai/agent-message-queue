@@ -109,37 +109,55 @@ func TestHistoryJournalCorruptionIsTyped(t *testing.T) {
 }
 
 func TestHistoryRecoveryRetainsValidRecords(t *testing.T) {
-	store, err := newHistoryStore(filepath.Join(t.TempDir(), "history"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := historyFixtureRecord("/work/pruned.jsonl")
-	record.File.Missing = true
-	if err := store.SaveRecord(record); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store.dir, historyIndexFile), []byte("corrupt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.LoadIndex(); err == nil {
-		t.Fatal("corrupt index was accepted")
-	}
-	if err := store.SetAsideIndex(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(store.dir, historyIndexFile+".unreadable")); err != nil {
-		t.Fatalf("recovery copy is missing: %v", err)
-	}
-	budget := int64(maxHistoryIndex)
-	records, after, _, _, _, err := store.RecoverRecords(context.Background(), "", &budget, nil)
-	file, kept := records[record.Path]
-	if err != nil || len(records) != 1 || !kept || !file.Missing || file.RecordSize == 0 || after != "" {
-		t.Fatalf("recovered records = %+v, %v", records, err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	records, after, _, _, _, err = store.RecoverRecords(ctx, "", &budget, nil)
-	if !errors.Is(err, context.Canceled) || len(records) != 0 || after != "" {
-		t.Fatalf("canceled recovery decoded records: records=%d after=%q err=%v", len(records), after, err)
+	for _, withLinkFailure := range []bool{false, true} {
+		t.Run(map[bool]string{false: "hard link", true: "stream copy"}[withLinkFailure], func(t *testing.T) {
+			store, err := newHistoryStore(filepath.Join(t.TempDir(), "history"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := historyFixtureRecord("/work/pruned.jsonl")
+			record.File.Missing = true
+			if err := store.SaveRecord(record); err != nil {
+				t.Fatal(err)
+			}
+			corrupt := []byte("corrupt")
+			if err := os.WriteFile(filepath.Join(store.dir, historyIndexFile), corrupt, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.LoadIndex(); err == nil {
+				t.Fatal("corrupt index was accepted")
+			}
+			linkCalls := 0
+			if withLinkFailure {
+				original := historyIndexLink
+				historyIndexLink = func(_, _ string) error {
+					linkCalls++
+					return errors.New("links are unavailable")
+				}
+				defer func() { historyIndexLink = original }()
+			}
+			if err := store.SetAsideIndex(); err != nil {
+				t.Fatal(err)
+			}
+			if withLinkFailure && linkCalls != 1 {
+				t.Fatalf("filesystem link attempts = %d, want one", linkCalls)
+			}
+			backup, err := os.ReadFile(filepath.Join(store.dir, historyIndexFile+".unreadable"))
+			if err != nil || !reflect.DeepEqual(backup, corrupt) {
+				t.Fatalf("recovery backup = %q, %v; want %q", backup, err, corrupt)
+			}
+			budget := int64(maxHistoryIndex)
+			records, after, _, _, _, err := store.RecoverRecords(context.Background(), "", &budget, nil)
+			file, kept := records[record.Path]
+			if err != nil || len(records) != 1 || !kept || !file.Missing || file.RecordSize == 0 || after != "" {
+				t.Fatalf("recovered records = %+v, %v", records, err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			records, after, _, _, _, err = store.RecoverRecords(ctx, "", &budget, nil)
+			if !errors.Is(err, context.Canceled) || len(records) != 0 || after != "" {
+				t.Fatalf("canceled recovery decoded records: records=%d after=%q err=%v", len(records), after, err)
+			}
+		})
 	}
 }

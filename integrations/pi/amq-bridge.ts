@@ -127,6 +127,10 @@ export type AmqBridgeOptions = {
 	// upgrade is the host's own remedy for an owner whose bridge is too
 	// old, published in liveness. Default: none.
 	upgrade?: string;
+	// seatStatus writes running and idle to presence hook_activity in a TUI
+	// session only. It never changes the manual status, note or last_seen
+	// heartbeat. In another mode it reports nothing. Default: false.
+	seatStatus?: boolean;
 };
 
 // AmqDialog is a prompt an extension shows in its own terminal UI and also
@@ -153,6 +157,9 @@ type Bridge = {
 	generation: string;
 	processStart?: string;
 	surface: string;
+	// ready is true only after pi has an active model. Until then the wake
+	// must hold its doorbell instead of starting a session that cannot run it.
+	ready: boolean;
 	timers: ReturnType<typeof setInterval>[];
 	handled: Set<string>;
 	// pending holds each listed ref not handled yet, with its request's
@@ -188,7 +195,7 @@ type Bridge = {
 	// done holds the attempts decided or seen expired so a poll never
 	// re-examines them, and turn is the accepted attempt whose model turn is
 	// running, mirrored to its turn attestation file the wake reads.
-	doorbell: { claimed: Map<string, number>; queued: { attempt: string; queuedAt: number } | null; done: Set<string>; turn: string; agentEnded: boolean };
+	doorbell: { claimed: Map<string, number>; queued: { attempt: string; queuedAt: number; enqueued: boolean } | null; done: Set<string>; turn: string; agentEnded: boolean };
 	ownerNotice: { shown: boolean };
 	displaced: (b: Bridge) => void;
 	// sessionId is pi's own session id; "" disables activity records.
@@ -468,7 +475,7 @@ async function gate(pi: ExtensionAPI, event: ToolCall, ctx: ExtensionContext): P
 }
 
 export default function amqPiBridge(pi: ExtensionAPI): void {
-	registerAmqBridge(pi);
+	registerAmqBridge(pi, { seatStatus: process.env.AMQ_SEAT_STATUS === "1" });
 }
 
 // registerAmqBridge registers the bridge on pi. A host application passes
@@ -560,6 +567,26 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// session's once it started, else what the identity source gives
 	// without a session.
 	const who = (): AmqIdentity | undefined => (session ? session.identity : resolveIdentity(options, undefined));
+	// Opt-in activity writes retain event order and belong to the serving
+	// bridge generation. A waiting or displaced pi never writes owner activity.
+	let seatStatusWrites = Promise.resolve();
+	const reportSeatStatus = (status: "running" | "idle", ctx: ExtensionContext): Promise<void> => {
+		if (!options.seatStatus || ctx.mode !== "tui" || !serving()) return seatStatusWrites;
+		const identity = who();
+		if (!identity) return seatStatusWrites;
+		const owner = bridge;
+		const generation = owner?.generation;
+		seatStatusWrites = seatStatusWrites.then(async () => {
+			if (!serving() || bridge !== owner || !generation) return;
+			try {
+				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--serving-generation", generation, "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
+				if (r.code !== 0) throw new Error(`amq exited ${r.code}: ${r.stderr.trim()}`);
+			} catch (err) {
+				ctx.ui.notify(`AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");
+			}
+		});
+		return seatStatusWrites;
+	};
 	// serving reports whether this pi may hold the wake doorbell and show Buzz
 	// dialogs for its mailbox: only the owning bridge may, never a pi that
 	// another live bridge holds off. Before the session starts, a pi serves
@@ -633,6 +660,15 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 	});
 
+	pi.on("agent_start", (_event, ctx) => reportSeatStatus("running", ctx));
+	pi.on("agent_settled", (_event, ctx) => reportSeatStatus("idle", ctx));
+	pi.on("model_select", (_event, ctx) => {
+		if (!bridge || !owns(bridge)) return;
+		bridge.ready = Boolean(ctx.model);
+		writeLiveness(bridge, true);
+		scanSafely(pi, bridge);
+	});
+
 	pi.on("session_start", (_event, ctx) => {
 		openPrompts = 0;
 		outerPrompt = null;
@@ -656,6 +692,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			const cause = root && !path.isAbsolute(root) ? `AM_ROOT (${root}) is not an absolute path` : "AM_ROOT and AM_ME are not set to a valid AMQ identity";
 			notify(ctx, `amq-bridge inactive: ${cause}. Run pi under \`amq coop exec\` to make it reachable by amq-remote.`);
 		}
+		return reportSeatStatus("idle", ctx);
 	});
 
 	pi.on("session_shutdown", (event) => {
@@ -728,6 +765,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 						dm.content === DOORBELL_LINE
 					) {
 						b.doorbell.claimed.delete(attempt);
+						const wasQueued = b.doorbell.queued?.attempt === attempt && b.doorbell.queued.enqueued;
 						if (b.doorbell.queued?.attempt === attempt) b.doorbell.queued = null;
 						b.doorbell.done.add(attempt);
 						// A followUp doorbell queued during an earlier doorbell turn
@@ -740,6 +778,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 						b.doorbell.agentEnded = false;
 						writeDoorbellTurn(b, attempt, "running");
 						publishDoorbellResult(b.dir, attempt, { accepted: true });
+						if (wasQueued && owns(b)) writeLiveness(b, true);
 						return;
 					}
 				}
@@ -816,10 +855,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 		if (b?.doorbell.queued && event.aborted && !b.ctx.hasPendingMessages()) {
 			const dropped = b.doorbell.queued.attempt;
+			const wasQueued = b.doorbell.queued.enqueued;
 			b.doorbell.queued = null;
 			b.doorbell.claimed.delete(dropped);
 			b.doorbell.done.add(dropped);
 			publishDoorbellResult(b.dir, dropped, { accepted: false, reason: "pi aborted before starting the queued doorbell" });
+			if (wasQueued && owns(b)) writeLiveness(b, true);
 		}
 		const f = active();
 		// A settle before the request started belongs to other work. It is
@@ -963,6 +1004,9 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		generation,
 		processStart: readProcessStart(),
 		surface: ctx.mode,
+		// Restore emits no model_select; an already selected model is the
+		// session-start readiness proof.
+		ready: Boolean(ctx.model),
 		timers: [],
 		handled: new Set(),
 		pending: new Map(),
@@ -1113,16 +1157,19 @@ function scanSafely(pi: ExtensionAPI, b: Bridge): void {
 // boundary: shutdown drops the pending claims and a claimed attempt without
 // acceptance waits for the wake's deadline, like any claim the bridge lost.
 function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
+	if (!b.ready) return;
 	const dir = path.join(b.dir, "doorbell");
 	// If a queued followUp doorbell was dropped (e.g. run aborted or settled
 	// idle with nothing pending past START_GRACE_MS), clear the slot and
 	// publish a failed result so the generation is not wedged.
 	if (b.doorbell.queued && !b.deliver && Date.now() - b.doorbell.queued.queuedAt > START_GRACE_MS && b.ctx.isIdle() && !b.ctx.hasPendingMessages()) {
 		const dropped = b.doorbell.queued.attempt;
+		const wasQueued = b.doorbell.queued.enqueued;
 		b.doorbell.queued = null;
 		b.doorbell.claimed.delete(dropped);
 		b.doorbell.done.add(dropped);
 		publishDoorbellResult(b.dir, dropped, { accepted: false, reason: "pi is idle and never started the queued doorbell" });
+		if (wasQueued && owns(b)) writeLiveness(b, true);
 	}
 	let names: string[];
 	try {
@@ -1158,7 +1205,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 			if (decision.decision === "claimed" && decision.generation === b.generation && !exists(path.join(dir, `${attempt}.result.json`))) {
 				const now = Date.now();
 				b.doorbell.claimed.set(attempt, now); // claimed by an earlier poll of this runtime
-				if (!b.doorbell.queued) b.doorbell.queued = { attempt, queuedAt: now };
+				if (!b.doorbell.queued) b.doorbell.queued = { attempt, queuedAt: now, enqueued: false };
 			} else {
 				b.doorbell.done.add(attempt); // withdrawn, refused, completed, or another generation's
 			}
@@ -1183,9 +1230,10 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 			continue;
 		}
 		if (!writeDoorbellDecision(b, attempt, { decision: "claimed" })) continue; // the wake withdrew first
+		const wasBusy = !b.ctx.isIdle();
 		const now = Date.now();
 		b.doorbell.claimed.set(attempt, now);
-		b.doorbell.queued = { attempt, queuedAt: now };
+		b.doorbell.queued = { attempt, queuedAt: now, enqueued: false };
 		try {
 			pi.sendMessage(
 				{ customType: "amq-doorbell", content: DOORBELL_LINE, display: true, details: { attempt, generation: b.generation } },
@@ -1201,6 +1249,11 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 			b.doorbell.claimed.delete(attempt);
 			b.doorbell.done.add(attempt);
 			publishDoorbellResult(b.dir, attempt, { accepted: false, reason: `sendMessage: ${String(err)}` });
+			continue;
+		}
+		if (wasBusy && b.doorbell.queued?.attempt === attempt) {
+			b.doorbell.queued = { attempt, queuedAt: Date.now(), enqueued: true };
+			if (owns(b)) writeLiveness(b, true);
 		}
 	}
 }
@@ -1707,9 +1760,13 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		surface: b.surface,
 		session_generation: b.generation,
 		bridge_revision: BRIDGE_REVISION,
-		// The wake doorbell exchange exists in this revision; a reader that
-		// wants it still checks surface and the owner process itself.
-		doorbell: true,
+		// A live process is not ready for a doorbell before pi has a model.
+		// The wake holds in that state and retries after this becomes true.
+		doorbell: b.ready,
+		queued_doorbell:
+			live && b.doorbell.queued?.enqueued
+				? { attempt: b.doorbell.queued.attempt, enqueued_at: new Date(b.doorbell.queued.queuedAt).toISOString() }
+				: undefined,
 		gate: gates(b) || undefined,
 		session_id: sessionIdOf(b.ctx) || undefined,
 		session_file: sessionFileOf(b.ctx) || undefined,

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +95,7 @@ func TestServeFileIsWrittenPrivateAndRemovedOnShutdown(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	want := serveRecord{URL: "http://127.0.0.1:4242", Token: "abc123", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)}
+	want := serveRecord{URL: "http://127.0.0.1:4242", Token: "abc123", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC), StoreDigest: "store-hash"}
 
 	if err := writeServeFile(want); err != nil {
 		t.Fatal(err)
@@ -148,5 +149,31 @@ func TestStoppingOneServeKeepsAnotherDiscoverable(t *testing.T) {
 	got, ok := readServeRecord(filepath.Join(home, ".amq", "board", "serve.json"))
 	if !ok || got != first {
 		t.Fatalf("serve.json = %+v (%v), want %+v", got, ok, first)
+	}
+}
+
+func TestServeAnnouncementWithholdsTokenOffTerminal(t *testing.T) {
+	const host, secret, record = "127.0.0.1:1234", "open-secret", "/private/board/serve.json"
+	terminal := serveAnnouncement(host, secret, record, true)
+	if !strings.Contains(terminal, "http://"+host+"/"+secret+"/") {
+		t.Fatalf("terminal announcement = %q", terminal)
+	}
+	nonTerminal := serveAnnouncement(host, secret, record, false)
+	if !strings.Contains(nonTerminal, host) || !strings.Contains(nonTerminal, record) || strings.Contains(nonTerminal, secret) {
+		t.Fatalf("non-terminal announcement = %q", nonTerminal)
+	}
+}
+
+func TestServeRecordCarriesStoreDigest(t *testing.T) {
+	raw, err := json.Marshal(serveRecord{StoreDigest: "01234567"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["store_digest"] != "01234567" {
+		t.Fatalf("serve record = %s", raw)
 	}
 }

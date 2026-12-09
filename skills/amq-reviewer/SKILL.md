@@ -1,6 +1,6 @@
 ---
 name: amq-reviewer
-version: 0.235.0 # x-release-please-version
+version: 0.241.0 # x-release-please-version
 description: "Work as the reviewer seat of an AMQ fleet. Use when a seat is told to act as the reviewer or receives a review request or a builder's hand-off: review a change it did not build and return findings to the seat that asked. Not for leading a fleet (use amq-lead) or for AMQ command mechanics (use amq-cli)."
 metadata:
   short-description: The reviewer seat of an AMQ fleet
@@ -40,5 +40,14 @@ with a review response to that request.
 
 - The review loop reference says what a response carries, when a reviewer
   may change the candidate, and what an approval does not grant.
+- Consult the host project's merge-authority rule. Only if it explicitly
+  delegates landing to its exact-head reviewer may you squash-merge a fleet or
+  contributor PR after GO on its unchanged head and green required checks;
+  report the result to the builder. Otherwise return your verdict to the
+  authorized merger. A changed head returns to review first.
+- Reviewer disagreement or owner-visible risk returns to the lead. An AMQ
+  verdict and a GitHub review have distinct provenance; neither grants write
+  authority the project did not delegate. Release PRs follow the host project's
+  release policy.
 - Send no acknowledgement, start status, or ETA unless the requester asks for
   one.
