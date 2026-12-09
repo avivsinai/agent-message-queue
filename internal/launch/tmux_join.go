@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func (b *TmuxBackend) joinExistingSession(req CreateRequest, detect DetectResult) (CreateResult, error) {
@@ -156,4 +158,76 @@ func (b *TmuxBackend) joinDelta(ctx context.Context, binding BindingRecord, sess
 	}
 	return JoinDelta{Handle: handle, SessionID: sessionID, SessionName: name, SessionNonce: nonce,
 		Epoch: parseTmuxEpoch(binding), WindowID: windowID, PaneID: paneID}, nil
+}
+
+// InspectOwnedTmuxPane revalidates a recorded pane anchor before a join delta
+// is durable. It reads tmux metadata only. No live matching marked pane means
+// no self-owned proof. A mismatch or uncertain process state is an error.
+func InspectOwnedTmuxPane(ctx context.Context, root *fsq.DeliveryRoot, ticket ExecutionTicket) (*TmuxSeatProcess, error) {
+	return NewTmuxBackend("tmux").inspectOwnedTmuxPane(ctx, root, ticket)
+}
+
+func (b *TmuxBackend) inspectOwnedTmuxPane(ctx context.Context, root *fsq.DeliveryRoot, ticket ExecutionTicket) (*TmuxSeatProcess, error) {
+	if root == nil || ticket.TmuxPane == nil || ticket.Backend != LauncherTMux {
+		return nil, nil
+	}
+	binding, err := LoadBinding(root)
+	if err != nil {
+		return nil, err
+	}
+	if binding.Backend != LauncherTMux || ticket.TmuxPane.LayoutNonce != binding.LaunchNonce {
+		return nil, fmt.Errorf("recorded pane layout does not match the live binding")
+	}
+	sessionID, name, err := parseTmuxSessionResource(binding)
+	if err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := b.validateJoinSession(ctx, binding, sessionID, name); err != nil {
+		return nil, err
+	}
+	resources, err := b.liveResources(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	var selected *JoinDelta
+	for _, resource := range resources {
+		if resource.Agent != ticket.Handle {
+			continue
+		}
+		if _, pane := parseTmuxPaneResource(resource.OpaqueID); !pane {
+			continue
+		}
+		if selected != nil {
+			return nil, fmt.Errorf("more than one marked pane claims seat %s", ticket.Handle)
+		}
+		delta, err := b.joinDelta(ctx, binding, sessionID, name, binding.LaunchNonce, ticket.Handle, resource)
+		if err != nil {
+			return nil, err
+		}
+		selected = &delta
+	}
+	if selected == nil {
+		return nil, nil
+	}
+	anchor := *ticket.TmuxPane
+	if selected.SessionID != anchor.Session || selected.WindowID != anchor.Window || selected.PaneID != anchor.Pane ||
+		selected.SessionNonce != anchor.LayoutNonce {
+		return nil, fmt.Errorf("marked pane identity differs from the execution anchor")
+	}
+	view, err := b.paneInspection(ctx, selected.PaneID)
+	if err != nil {
+		return nil, err
+	}
+	if view.dead || view.handle != ticket.Handle || view.layout != binding.LaunchNonce || view.generation != ticket.LaunchNonce ||
+		view.session != anchor.Session || view.window != anchor.Window || view.pane != anchor.Pane ||
+		view.serverPID <= 0 || view.panePID != anchor.PaneProcess.PID {
+		return nil, fmt.Errorf("live marked pane identity differs from the execution anchor")
+	}
+	if state, reason := InspectHolder(anchor.PaneProcess); state != LeaseValid {
+		return nil, fmt.Errorf("recorded pane process is not live and exact: state=%s (%s)", state, reason)
+	}
+	return &anchor, nil
 }

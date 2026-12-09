@@ -93,7 +93,8 @@ type Model struct {
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
 	openWork     []openWorkAsk
-	requestedPRs map[string]bool // Linked PR refs with an open AMQ request held by a live seat.
+	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
+	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an

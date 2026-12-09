@@ -51,6 +51,7 @@ type threadSettleEntryJSON struct {
 func runThreadSettle(args []string) error {
 	fs := flag.NewFlagSet("thread settle", flag.ContinueOnError)
 	common := addCommonFlags(fs)
+	staleResolvedFlag := fs.Bool("stale-resolved", false, "Close requests whose bound tracker work is already done or merged")
 	olderThanFlag := fs.String("older-than", "", "")
 	owedByFlag := fs.String("owed-by", "", "Restrict to these owner handles")
 	threadFlag := fs.String("thread", "", "Restrict to one thread id")
@@ -60,8 +61,9 @@ func runThreadSettle(args []string) error {
 	reasonFlag := fs.String("reason", "", "Reason for a withdrawal or replacement")
 	jsonSchemaFlag := fs.Int("json-schema", 0, "JSON schema 1")
 	// --me is provided by addCommonFlags.
-	fsUsage := usageWithFlags(fs, "amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>]",
-		"Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.",
+	fsUsage := usageWithFlags(fs, "amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]",
+		"With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.",
+		"Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.",
 		"Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.",
 		"Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].",
 		"This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.",
@@ -92,6 +94,12 @@ func runThreadSettle(args []string) error {
 		if *olderThanFlag == "" {
 			*olderThanFlag = "0"
 		}
+	}
+	if *staleResolvedFlag {
+		if *olderThanFlag != "" || *threadFlag != "" || *requesterFlag != "" || replacing || strings.TrimSpace(*reasonFlag) != "" || *jsonSchemaFlag != 0 {
+			return UsageError("--stale-resolved cannot be combined with --older-than, --thread, --requester, --superseded-by, --reason or --json-schema")
+		}
+		return runStaleResolvedSettlements(common, *owedByFlag, *dryRunFlag)
 	}
 	if strings.TrimSpace(*olderThanFlag) == "" {
 		return UsageError("--older-than is required; 0 means every open request")

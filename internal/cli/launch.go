@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
 	"golang.org/x/term"
 )
 
@@ -429,6 +430,9 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		TrustStore:       trust,
 		TrustDeclaration: true,
 		HostIdentity:     host,
+		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
+			launch.ClaudeProvider: remoteadoption.NewClaude(),
+		},
 	}
 	return request, nil
 }
