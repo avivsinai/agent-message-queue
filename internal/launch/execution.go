@@ -719,6 +719,53 @@ func RemoveExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle, nonce s
 	return root.Remove(filepath.Join(executionDirectory, handle+".json"))
 }
 
+// ErrTicketChanged reports that an execution ticket drifted from its preflight
+// snapshot before retirement.
+var ErrTicketChanged = errors.New("execution ticket changed")
+
+// RetireRemovedSeatTicket atomically unlinks executions/<handle>.json for an
+// exited, globally absent removed seat after verifying exact identity match
+// against the preflight-observed expected ticket. Preserves evidence blobs and
+// conversations/<handle>.json untouched, and skips cleanly when absent.
+func RetireRemovedSeatTicket(root *fsq.DeliveryRoot, lease *Lease, handle string, expected *ExecutionTicket) (bool, error) {
+	if err := lease.authorizeWrite(root); err != nil {
+		return false, err
+	}
+	if !lease.holdsHandle(handle) {
+		return false, fmt.Errorf("launch lease does not hold handle %q", handle)
+	}
+	current, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if expected == nil {
+		return false, fmt.Errorf("%w: unexpected execution ticket appeared for %s", ErrTicketChanged, handle)
+	}
+	if current.Provider == CodexProvider && current.PreSpawnAcquire && current.State != ExecutionAcknowledged {
+		return false, fmt.Errorf("codex pre-spawn acquisition is still in progress for %s", handle)
+	}
+	if !removedSeatTicketMatches(current, *expected) {
+		return false, fmt.Errorf("%w: execution ticket for %s drifted before retirement", ErrTicketChanged, handle)
+	}
+	if err := root.Remove(filepath.Join(executionDirectory, handle+".json")); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func removedSeatTicketMatches(current, expected ExecutionTicket) bool {
+	return current.Handle == expected.Handle &&
+		current.LaunchNonce == expected.LaunchNonce &&
+		current.State == expected.State &&
+		current.Provider == expected.Provider &&
+		current.SeatLayoutNonce == expected.SeatLayoutNonce &&
+		current.SeatResource == expected.SeatResource &&
+		reflect.DeepEqual(current.TmuxPane, expected.TmuxPane)
+}
+
 // CompareAndSwapExecutionTicket changes one ticket state while the caller's
 // live lease and handle lock exclude competing launch/reconcile operations.
 func CompareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle string, expected ExecutionState, next ExecutionState, reason string) (ExecutionTicket, error) {

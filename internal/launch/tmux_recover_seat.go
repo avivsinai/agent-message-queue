@@ -646,7 +646,19 @@ func (e *seatPaneStateChangedError) Error() string { return e.detail }
 // closeDeadSeatPane closes only the positively identified dead target pane in
 // one server-side tmux if-shell check, leaving all sibling panes untouched.
 func (b *TmuxBackend) closeDeadSeatPane(ctx context.Context, v tmuxSeatView, handle string) error {
-	if !v.dead || !validUUID(v.generation) || !validUUID(v.layout) || fsq.ValidateHandle(handle) != nil || v.handle != handle || !tmuxPaneID(v.pane) {
+	if !validUUID(v.generation) {
+		return fmt.Errorf("invalid dead seat pane identity")
+	}
+	return b.closeDeadSeatPaneAllowEmptyGeneration(ctx, v, handle)
+}
+
+// closeDeadSeatPaneAllowEmptyGeneration closes a positively identified dead
+// target pane for seat remove, enforcing unconditional #{pane_dead} and exact
+// server, container, layout, handle, dead-time, and generation predicates
+// (allowing an empty @amq_seat_generation when the pane came from a default
+// remain-on-exit-off launch retained externally).
+func (b *TmuxBackend) closeDeadSeatPaneAllowEmptyGeneration(ctx context.Context, v tmuxSeatView, handle string) error {
+	if !v.dead || !validUUID(v.layout) || (v.generation != "" && !validUUID(v.generation)) || fsq.ValidateHandle(handle) != nil || v.handle != handle || !tmuxPaneID(v.pane) {
 		return fmt.Errorf("invalid dead seat pane identity")
 	}
 	guard := "#{pane_dead}"
