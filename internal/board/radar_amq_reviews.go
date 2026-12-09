@@ -24,18 +24,19 @@ func (a amqSeatVerdict) newerThan(b amqSeatVerdict) bool {
 	return a.responseID > b.responseID
 }
 
-// amqPRReview summarizes non-author AMQ review_response observations for one
-// open pull request. AMQ verdicts keep their own provenance and never forge
-// GitHub merge approval.
+// amqPRReview summarizes non-author AMQ review_response observations bound to
+// an open pull request's current head SHA. AMQ verdicts keep their own
+// provenance and never forge GitHub merge approval.
 type amqPRReview struct {
-	reviewed     bool
 	reviewedHead bool
 	bySeat       map[Participant]amqSeatVerdict
 }
 
 func (r *amqPRReview) recordHeadVerdict(seat Participant, v amqSeatVerdict) {
-	r.reviewed = true
 	r.reviewedHead = true
+	if v.verdict == "" {
+		return
+	}
 	if r.bySeat == nil {
 		r.bySeat = map[Participant]amqSeatVerdict{}
 	}
@@ -57,7 +58,6 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 	id := strings.ToLower(fmt.Sprintf("github.com/%s#%d", pr.repo, pr.number))
 	out := amqPRReview{}
 	if stored, ok := m.reviewedPRs[id]; ok {
-		out.reviewed = stored.reviewed
 		out.reviewedHead = stored.reviewedHead
 		if len(stored.bySeat) > 0 {
 			out.bySeat = make(map[Participant]amqSeatVerdict, len(stored.bySeat))
@@ -73,7 +73,6 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 		if pr.builder.Handle != "" && v.Seat.Handle == pr.builder.Handle && (pr.builder.Session == "" || pr.builder.Session == v.Seat.Session) {
 			continue
 		}
-		out.reviewed = true
 		if !v.Historical && v.Commit != "" && strings.EqualFold(v.Commit, pr.head) {
 			out.recordHeadVerdict(v.Seat, amqSeatVerdict{
 				verdict:    v.Verdict,
@@ -205,15 +204,15 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			if pr.builder.Handle != "" && msg.From == pr.builder.Handle && (pr.builder.Session == "" || pr.builder.Session == msg.Session) {
 				continue
 			}
-			rec := reviewed[refID]
-			rec.reviewed = true
-			if reviewCommitMatchesHead(commit, pr.head) {
-				rec.recordHeadVerdict(seat, amqSeatVerdict{
-					verdict:    verdict,
-					created:    created,
-					responseID: msg.ID,
-				})
+			if !reviewCommitMatchesHead(commit, pr.head) {
+				continue
 			}
+			rec := reviewed[refID]
+			rec.recordHeadVerdict(seat, amqSeatVerdict{
+				verdict:    verdict,
+				created:    created,
+				responseID: msg.ID,
+			})
 			reviewed[refID] = rec
 		}
 	}
@@ -419,10 +418,7 @@ func hasWordPrefix(s, word string) bool {
 }
 
 func reviewCommitMatchesHead(commit, head string) bool {
-	if commit == "" {
-		return true
-	}
-	if head == "" {
+	if commit == "" || head == "" {
 		return false
 	}
 	commit = strings.ToLower(commit)

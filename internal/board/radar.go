@@ -301,7 +301,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
 		amqRev := amqPRReviewFor(m, pr)
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
-		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewed
+		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && (old || pr.previousReview != ""):

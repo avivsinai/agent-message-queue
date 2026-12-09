@@ -470,10 +470,34 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
 		}
 
-		// Pushing a new head clears the prior head's changes_requested hold.
+		// Pushing a new head clears the prior head's changes_requested hold and
+		// restores pr_unreviewed for the unreviewed replacement head.
 		mNew := buildSnapshot(headB, req, resp).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNew); len(got) != 1 {
 			t.Fatalf("new head after changes requested: got=%+v, want 1 pr_green_needs_approval", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNew); len(got) != 1 {
+			t.Fatalf("new head after historical hold: got=%+v, want 1 pr_unreviewed", got)
+		}
+
+		// A review_response with no commit evidence on either message does not
+		// block replacement heads.
+		headless := resp
+		headless.Body = "HOLD until fixed."
+		mHeadless := buildSnapshot(headB, req, headless).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mHeadless); len(got) != 1 {
+			t.Fatalf("headless hold blocked replacement head: got=%+v, want 1 pr_green_needs_approval", got)
+		}
+
+		// A later review_response with only a progress note (no verdict) does
+		// not clear the same reviewer's hold on the same head.
+		note := resp
+		note.ID, note.Key = "resp-2088-note", "s1#resp-2088-note"
+		note.Body = "I will check again on " + headA
+		note.Created = now.Add(-10 * time.Minute).Format(time.RFC3339)
+		mNote := buildSnapshot(headA, req, resp, note).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNote); len(got) != 0 {
+			t.Fatalf("later non-verdict note cleared hold: got=%+v", got)
 		}
 	})
 
