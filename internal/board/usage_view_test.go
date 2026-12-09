@@ -336,6 +336,19 @@ func TestTextPrintsTheCostBlock(t *testing.T) {
 			t.Errorf("text lacks %q:\n%s", want, b.String())
 		}
 	}
+
+	// Review of this change: the text fleet note must use list-price
+	// coverage, not recorded coverage.
+	m := twoModelUsage(t)
+	for i := range m.Usage.Fleet {
+		m.Usage.Fleet[i].Unpriced = 0
+		m.Usage.Fleet[i].ListPriceUnpriced = 42_000_000
+	}
+	b.Reset()
+	writeUsage(&b, m)
+	if want := "7 d $58.00 · 42.0M tokens of an unpriced model not counted"; !strings.Contains(b.String(), want) {
+		t.Errorf("text lacks list-price coverage %q:\n%s", want, b.String())
+	}
 }
 
 // x36b.14: a seat whose model has no price reads "not priced" with its
