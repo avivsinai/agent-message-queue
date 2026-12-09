@@ -18,8 +18,17 @@ The workspace package is a tool available to the outer layers. It owns Git
 worktree operations, including the read-only queries used for diagnostics.
 It can use bus primitives such as filesystem identity. The board may query
 the repository through its read-only runner and display workspace facts
-from launch state. The workspace package owns tree mutation. The orchestrator
-or lead seat owns task decomposition, scheduling, and PR landing.
+from launch state. The workspace package owns tree mutation. The factory assigns work items to seats through `amq dispatch`. Decomposition,
+priority, and PR landing belong to the lead seat or orchestrator.
+
+## Dispatch and the tracker
+
+Dispatch is the factory’s first write into an external tracker. It updates an optional
+Beads card on assignment, reassignment, and completion. Use `--tracker none`
+for a brief without a card. The board reads tracker and pull request state.
+Dispatch uses the same GitHub source to verify a merged pull request. The
+retained item thread supplies assignment history. After mailbox cleanup removes
+the evidence, dispatch sees the item as unassigned.
 
 ## Workspace boundary for launch
 

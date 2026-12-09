@@ -1,0 +1,421 @@
+// Package dispatch coordinates local assignments using the item's retained AMQ thread.
+package dispatch
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+type Request struct {
+	Action, Item, Actor, To string
+	Subject, Body           string
+	Reason, Disposition     string
+	PR                      int
+	Root                    thread.ScanRoot
+}
+
+type Message struct {
+	To, Kind, Ref string
+	Subject, Body string
+	Label, Notify string
+	Context       map[string]any
+}
+
+type Result struct {
+	Item         string `json:"task_ref"`
+	Thread       string `json:"thread"`
+	Tracker      string `json:"tracker"`
+	Opener       string `json:"opener_id,omitempty"`
+	Settlement   string `json:"settle_id,omitempty"`
+	Notice       string `json:"notice_id,omitempty"`
+	BusClosed    bool   `json:"bus_closed"`
+	BusCommitted bool   `json:"bus_committed"`
+	FailedLeg    string `json:"failed_leg,omitempty"`
+	Error        string `json:"error,omitempty"`
+	TrackerError string `json:"tracker_error,omitempty"`
+	Assignee     string `json:"assignee,omitempty"`
+}
+
+type Card struct {
+	ID, Title, Description string
+	Status, Assignee       string
+	ExternalRef            string `json:"external_ref"`
+}
+type Tracker interface {
+	Resolve(item string) (*Card, error)
+	Assign(id, seat string) error
+	Close(id, reason string) error
+}
+
+type Services struct {
+	Tracker     Tracker
+	PullRequest func(item, externalRef string, number int) (source.DispatchPR, error)
+	Send        func(threadID string, msg Message) (string, error)
+}
+
+type history struct {
+	requests []*thread.Obligation
+	messages []thread.Entry
+}
+
+func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
+	roots := []thread.ScanRoot{root}
+	scan, err := thread.CollectAll(roots, time.Time{}, nil, nil)
+	if err != nil {
+		return history{}, err
+	}
+	var h history
+	for _, e := range scan.Entries {
+		if e.Thread == threadID {
+			h.messages = append(h.messages, e)
+		}
+	}
+	red := thread.ReduceObligations(roots, h.messages, time.Time{}, nil)
+	for _, ob := range red.Obligations {
+		if ob.Opener.Kind != format.KindTodo {
+			continue
+		}
+		ref, ok, err := format.ParseTaskRef(ob.Opener.Context)
+		if err != nil || !ok || ref != item || ob.Opener.ContextError != "" || len(ob.Opener.To) != 1 ||
+			ob.Owner.Session != root.Session || ob.Owner.Project != "" || ob.Requester.Session != root.Session || ob.Requester.Project != "" {
+			return h, exitcode.ActionRequiredError("conflicting request %s in reserved thread %s", ob.Opener.ID, threadID)
+		}
+		h.requests = append(h.requests, ob)
+	}
+	slices.SortFunc(h.requests, func(a, b *thread.Obligation) int {
+		if c := a.Opener.RawTime.Compare(b.Opener.RawTime); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Opener.ID, b.Opener.ID)
+	})
+	return h, nil
+}
+
+// notice finds a direct local status for this leg, including drained inbox copies.
+func (h history) notice(ref, from, to, label, subject string) string {
+	for _, e := range h.messages {
+		if e.Kind != format.KindStatus || e.ReplyProject != "" || e.ReplyTo != "" || !slices.Equal(e.To, []string{to}) {
+			continue
+		}
+		if (from == "" || from == e.From) && (subject == "" || subject == e.Subject) &&
+			len(e.Refs) > 0 && e.Refs[len(e.Refs)-1] == ref && slices.Contains(e.Labels, label) {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+func originalBody(e *thread.Entry) (string, error) {
+	for _, copy := range e.Occurrences {
+		m, err := format.ReadMessageFile(copy.Path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if m.Header.ID != e.ID {
+			return "", fmt.Errorf("request changed at %s", copy.Path)
+		}
+		return m.Body, nil
+	}
+	return "", fmt.Errorf("original brief for %s is unavailable", e.ID)
+}
+
+type operation struct {
+	Request
+	Services
+	Result *Result
+	h      history
+	card   *Card
+}
+
+func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(r.Item)))
+	result := Result{Item: r.Item, Thread: "work/" + key, Tracker: "none"}
+	f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), key+".lock", 0600)
+	if err != nil {
+		return result, err
+	}
+	defer func() { _ = f.Close() }()
+	err = fsq.WithExclusiveFileLock(f, func() error {
+		if err := fs.VerifyBase(); err != nil {
+			return err
+		}
+		h, err := loadHistory(r.Root, result.Thread, r.Item)
+		if err != nil {
+			return err
+		}
+		o := operation{Request: r, Services: svc, Result: &result, h: h}
+		if svc.Tracker != nil {
+			o.card, err = svc.Tracker.Resolve(r.Item)
+			if err != nil {
+				return err
+			}
+			if o.card != nil {
+				result.Tracker = "beads"
+			}
+		}
+		switch r.Action {
+		case "assign":
+			err = o.assign()
+		case "move":
+			err = o.move()
+		case "finish":
+			err = o.finish()
+		default:
+			return exitcode.UsageError("unknown dispatch action %q", r.Action)
+		}
+		if err != nil || o.card == nil {
+			return err
+		}
+		if err := fs.VerifyBase(); err != nil {
+			return err
+		}
+		if r.Action == "finish" {
+			if o.card.Status != "closed" {
+				err = svc.Tracker.Close(o.card.ID, o.Reason)
+			}
+		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
+			err = svc.Tracker.Assign(o.card.ID, r.To)
+		}
+		if err != nil {
+			result.FailedLeg = "tracker"
+			result.TrackerError = err.Error()
+		}
+		return err
+	})
+	if err != nil {
+		result.Error = err.Error()
+	}
+	return result, err
+}
+
+func (o *operation) send(leg string, m Message, target *string) error {
+	id, err := o.Send(o.Result.Thread, m)
+	if err != nil {
+		o.Result.FailedLeg = leg
+	}
+	if id != "" {
+		*target = id
+		o.Result.BusCommitted = true
+	}
+	return err
+}
+
+func (o *operation) todo() error {
+	if strings.TrimSpace(o.Body) == "" {
+		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
+	}
+	if o.Subject == "" {
+		o.Subject = o.Item
+	}
+	o.Result.Assignee = o.To
+	return o.send("todo", Message{
+		Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
+		Context: map[string]any{format.TaskRefKey: o.Item},
+	}, &o.Result.Opener)
+}
+
+func (o *operation) assign() error {
+	var existing *thread.Obligation
+	for _, ob := range o.h.requests {
+		if !ob.Open() {
+			continue
+		}
+		if existing != nil {
+			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+		}
+		if ob.Owner.Handle != o.To {
+			return exitcode.UsageError("already assigned to %s; use dispatch move", ob.Owner.Handle)
+		}
+		existing = ob
+	}
+	if existing != nil {
+		o.Result.Opener = existing.Opener.ID
+		o.Result.Assignee = o.To
+		o.Result.BusCommitted = true
+		return nil
+	}
+	if o.card != nil {
+		if o.Body == "" {
+			o.Body = o.card.Description
+		}
+		if o.Subject == "" {
+			o.Subject = o.card.Title
+		}
+	}
+	return o.todo()
+}
+
+func (o *operation) move() error {
+	var old, next *thread.Obligation
+	for _, ob := range o.h.requests {
+		if !ob.Open() {
+			continue
+		}
+		if ob.Requester.Handle != o.Actor {
+			return exitcode.UsageError("only the original requester %s may move this item", ob.Requester.Handle)
+		}
+		if ob.Owner.Handle == o.To {
+			if next != nil {
+				return exitcode.ActionRequiredError("multiple destination requests")
+			}
+			next = ob
+		} else {
+			if old != nil {
+				return exitcode.ActionRequiredError("multiple open originals")
+			}
+			old = ob
+		}
+	}
+	// The new assignee can finish before the requester retries the move.
+	if next == nil && old != nil && len(o.h.requests) > 0 {
+		last := o.h.requests[len(o.h.requests)-1]
+		if last.Closed && last.Owner.Handle == o.To && thread.ValidSuccessor(old.Opener, last.Opener) {
+			next = last
+		}
+	}
+	if next != nil {
+		o.Result.Opener = next.Opener.ID
+		o.Result.BusCommitted = true
+		if old == nil {
+			for _, ob := range o.h.requests {
+				if id, reason := thread.ReplacementID(ob.Opener, ob.ClosedBy); id == next.Opener.ID && thread.ValidSuccessor(ob.Opener, next.Opener) {
+					old = ob
+					o.Result.Settlement = ob.ClosedBy.ID
+					o.Reason = reason
+					break
+				}
+			}
+		} else if !thread.ValidSuccessor(old.Opener, next.Opener) {
+			return exitcode.ActionRequiredError("destination request does not follow the original")
+		}
+	}
+	if old == nil {
+		return exitcode.UsageError("move requires an existing assignment to a different seat")
+	}
+	if next == nil {
+		if o.Body == "" {
+			var err error
+			o.Body, err = originalBody(old.Opener)
+			if err != nil {
+				return err
+			}
+		}
+		o.Subject = old.Opener.Subject
+		if !time.Now().After(old.Opener.RawTime) {
+			return exitcode.ActionRequiredError("original request is ahead of the local clock")
+		}
+		if err := o.todo(); err != nil {
+			return err
+		}
+	}
+	o.Result.Assignee = o.To
+	m := Message{
+		To: old.Owner.Handle, Ref: old.Opener.ID, Kind: format.KindDecision,
+		Label: thread.SettledThrough, Notify: format.NotifyPassive, Subject: "Reassigned to " + o.To, Body: o.Reason,
+		Context: map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason},
+	}
+	if o.Result.Settlement == "" {
+		if err := o.send("settle", m, &o.Result.Settlement); err != nil {
+			return err
+		}
+	}
+	o.Result.Notice = o.h.notice(m.Ref, o.Actor, m.To, "moved", "")
+	if o.Result.Notice != "" {
+		return nil
+	}
+	return o.send("stop_notice", Message{
+		To: m.To, Ref: m.Ref, Kind: format.KindStatus, Label: "moved", Notify: format.NotifyWake,
+		Subject: m.Subject, Body: "Stop work on this assignment. " + o.Reason,
+	}, &o.Result.Notice)
+}
+
+func (o *operation) finish() error {
+	if len(o.h.requests) == 0 {
+		return exitcode.UsageError("no retained assignment for %s", o.Item)
+	}
+	current := o.h.requests[len(o.h.requests)-1]
+	if successor, _ := thread.ReplacementID(current.Opener, current.ClosedBy); successor != "" {
+		return exitcode.ActionRequiredError("latest assignment was replaced by %s; inspect %s", successor, o.Result.Thread)
+	}
+	for _, ob := range o.h.requests[:len(o.h.requests)-1] {
+		if ob.Open() {
+			return exitcode.ActionRequiredError("an earlier assignment is still open; complete dispatch move first")
+		}
+	}
+	seat, requester := current.Owner.Handle, current.Requester.Handle
+	if o.Actor == seat {
+		return exitcode.UsageError("assignees cannot finish their own item")
+	}
+	authorized := o.Actor == requester || o.Actor == thread.HumanHandle
+	if o.Disposition != "" && !authorized {
+		return exitcode.UsageError("a disposition requires the original requester or user")
+	}
+	external := ""
+	if o.card != nil {
+		external = o.card.ExternalRef
+	}
+	var pr source.DispatchPR
+	if o.Disposition == "" || o.Disposition == "done" {
+		var err error
+		pr, err = o.PullRequest(o.Item, external, o.PR)
+		if err != nil {
+			return err
+		}
+		if o.Disposition == "done" && pr.Number != 0 {
+			return exitcode.UsageError("a linked PR exists; use the merged PR or an abandonment disposition")
+		}
+		if o.Disposition == "" {
+			if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
+				return fmt.Errorf("finish requires a verified merged PR and merge commit")
+			}
+			o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
+		}
+	}
+	o.Result.Opener = current.Opener.ID
+	o.Result.Assignee = seat
+	o.Result.BusClosed = current.Closed
+	if !current.Closed && !current.Open() {
+		return exitcode.ActionRequiredError("assignment state is unresolved")
+	}
+	if current.Closed {
+		o.Result.BusCommitted = true
+		return nil
+	}
+	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive}
+	if !authorized {
+		m.Kind = format.KindStatus
+		m.To = requester
+		m.Notify = format.NotifyWake
+		o.Result.Notice = o.h.notice(m.Ref, "", requester, m.Label, m.Subject)
+		if o.Result.Notice != "" {
+			o.Result.BusCommitted = true
+			return nil
+		}
+		return o.send("completion_notice", m, &o.Result.Notice)
+	}
+	if o.Disposition == "withdrawn" || o.Disposition == "wontfix" {
+		m.Label = "withdrawn"
+	}
+	if o.Actor != requester {
+		m.Label = thread.SettledThrough
+		m.Context = map[string]any{thread.SettledForContextKey: requester, "settlement_reason": o.Reason}
+	}
+	err := o.send("settle", m, &o.Result.Settlement)
+	o.Result.BusClosed = o.Result.Settlement != ""
+	return err
+}
