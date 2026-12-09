@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -184,19 +185,7 @@ func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
 }
 
 func gitDiagnosticEnv() []string {
-	blocked := map[string]struct{}{
-		"GIT_COMMON_DIR": {},
-		"GIT_DIR":        {},
-		"GIT_WORK_TREE":  {},
-	}
-	env := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		if _, skip := blocked[key]; !skip {
-			env = append(env, entry)
-		}
-	}
-	return env
+	return fsq.StableGitEnvironment(os.Environ(), false)
 }
 
 func pathWithin(parent, child string) bool {

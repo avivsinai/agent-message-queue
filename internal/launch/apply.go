@@ -348,8 +348,14 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		}
 		return applyPostCommitFailure(prepared, prepared, request, root, reconciled, "post_commit_prepare_failed", err), nil
 	}
-	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction && !authorizedIdentitiesEqual(prepared, finalPrepared) {
-		return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
+	if reconciled.AggregateCode == 0 && reconciled.Outcome != "" && reconciled.Outcome != OutcomeNoAction {
+		expected, err := identitiesAfterPreparedWorktrees(prepared)
+		if err != nil {
+			return applyPostCommitFailure(prepared, finalPrepared, request, root, reconciled, "post_commit_evidence_failed", err), nil
+		}
+		if !authorizedIdentitiesEqual(expected, finalPrepared) {
+			return classifyApplyMutation(applyActionResult(finalPrepared, "subject_changed"), root), nil
+		}
 	}
 	result = applyReconciledResult(prepared, finalPrepared, request, reconciled)
 	classified := classifyApplyMutation(result, root)
@@ -632,6 +638,11 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 			Wrapper:     cloneConsultedExecutable(participant.Wrapper),
 			CwdIdentity: participant.CwdIdentity,
 		}
+		if participant.Worktree != nil {
+			identity := authorizedIdentities[participant.Handle]
+			identity.WorktreePath = participant.Worktree.Path
+			authorizedIdentities[participant.Handle] = identity
+		}
 	}
 	for _, participant := range runnable {
 		adapter := dependencies.AdapterFor(participant.Provider, participant.Executable)
@@ -743,6 +754,21 @@ func changedApplyPlanError(snapshot PrepareResult, plan Plan) error {
 		}
 	}
 	return fmt.Errorf("the launch plan changed after Apply authorization; prepare the launch again")
+}
+
+func identitiesAfterPreparedWorktrees(prepared PrepareResult) (PrepareResult, error) {
+	for i := range prepared.Participants {
+		participant := &prepared.Participants[i]
+		if participant.Worktree == nil || participant.Worktree.Action != WorktreeCreate || participant.CwdIdentity != "" {
+			continue
+		}
+		identity, err := fsq.StableTreeIdentity(participant.Worktree.Path)
+		if err != nil {
+			return PrepareResult{}, fmt.Errorf("identify created worktree: %w", err)
+		}
+		participant.CwdIdentity = identity
+	}
+	return prepared, nil
 }
 
 func authorizedIdentitiesEqual(first, second PrepareResult) bool {

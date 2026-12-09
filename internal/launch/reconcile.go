@@ -109,9 +109,10 @@ type ReconcileRequest struct {
 }
 
 type AuthorizedParticipantIdentity struct {
-	Executable  *ConsultedExecutable
-	Wrapper     *ConsultedExecutable
-	CwdIdentity string
+	Executable   *ConsultedExecutable
+	Wrapper      *ConsultedExecutable
+	CwdIdentity  string
+	WorktreePath string
 }
 
 type AgentReconcileResult struct {
@@ -1244,6 +1245,22 @@ func verifyAuthorizedParticipantIdentity(request ReconcileRequest, cfg ProjectAg
 	} else if !filepath.IsAbs(cwd) {
 		cwd = filepath.Join(request.ProjectRoot, cwd)
 	}
+	if expected.WorktreePath != "" {
+		declared, err := validateWorktreeDeclaration(cfg.Worktree)
+		if err != nil {
+			return fmt.Errorf("worktree declaration changed: %w", err)
+		}
+		_, candidate, err := canonicalWorktreePath(request.ProjectRoot, declared)
+		if err != nil || candidate != expected.WorktreePath {
+			return fmt.Errorf("worktree declaration changed")
+		}
+		cwd = expected.WorktreePath
+		if expected.CwdIdentity == "" {
+			// A planned creation has no directory identity yet. Apply rechecks
+			// the path and creation commit before Git creates that exact cwd.
+			return nil
+		}
+	}
 	resolvedCwd, err := resolvedPath(cwd)
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
@@ -1320,7 +1337,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
-			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs,
+			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
