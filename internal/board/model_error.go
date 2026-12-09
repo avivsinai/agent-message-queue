@@ -49,6 +49,18 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 	}
 }
 
+// modelErrorNoticeBody keeps the floor notice to two lines: the stop line
+// and the open-request count with one inspect command. Check JSON retains
+// the full per-request detail in Problem.Text.
+func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
+	work := openWorkForSeat(m, st)
+	summary := fmt.Sprintf("Open requests: %d", len(work))
+	if validHandle(st.Handle) {
+		summary += "; inspect: " + Quote([]string{"amq", "thread", "open", "--owed-by", st.Handle})
+	}
+	return clean(stopLine) + "\n" + summary
+}
+
 func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 	var b strings.Builder
 	work := openWorkForSeat(m, st)

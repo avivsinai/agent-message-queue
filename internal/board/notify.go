@@ -304,6 +304,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 		return errors.New("floor notice runner does not support stdin")
 	}
 	text := problem.Text
+	if problem.noticeText != "" {
+		text = problem.noticeText
+	}
 	if seatTargeted {
 		switch problem.Kind {
 		case ProblemPRCIFailed:
