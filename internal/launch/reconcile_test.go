@@ -383,6 +383,50 @@ func (b *reconcileBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	return result, nil
 }
 
+// agent-message-queue-8x8e / installed acceptance on 2026-12-09 reported an ended
+// confirmation reader as an unreadable trust store.
+func TestReconcileTrustConfirmationUnavailable(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		unreadable bool
+		want       string
+	}{
+		{name: "confirmation EOF", want: "trust_confirmation_unavailable"},
+		{name: "trust store unreadable", unreadable: true, want: "trust_state_unreadable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := reconcileFixture(t, &reconcileBackend{name: "test", inspect: InspectAbsent})
+			req.ConfirmTrust = func(Plan, string) (bool, error) {
+				t.Fatal("confirmation was offered despite an unreadable trust store")
+				return false, nil
+			}
+			if test.unreadable {
+				if err := os.MkdirAll(req.TrustStore.dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(req.TrustStore.Path(), []byte("not json\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				req.ConfirmTrust = func(Plan, string) (bool, error) { return false, errors.New("read launch confirmation: EOF") }
+			}
+			result, err := Reconcile(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.AggregateCode != 6 || len(result.Agents) != 1 || result.Agents[0].Reason != test.want {
+				t.Fatalf("result = %#v, want per-seat reason %s", result, test.want)
+			}
+			if test.unreadable && result.Remedy != "" {
+				t.Fatalf("unreadable remedy = %q", result.Remedy)
+			}
+			if !test.unreadable && !strings.Contains(result.Remedy, "from a terminal") {
+				t.Fatalf("confirmation remedy = %q", result.Remedy)
+			}
+		})
+	}
+}
+
 func reconcileFixture(t *testing.T, backend Backend) ReconcileRequest {
 	t.Helper()
 	project := t.TempDir()

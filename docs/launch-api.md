@@ -523,6 +523,10 @@ and `rex`.
   (`untrusted_config_digest`) until the plan is trusted (structured
   `--apply ... --json` callers can instead pass an explicit
   `trust_exact_subject` decision for the prepared subject without a terminal).
+  If a terminal is present but reading its confirmation fails or reaches EOF,
+  the agent reason is `trust_confirmation_unavailable` and the remedy names
+  the same two confirmation routes. An unreadable trust store instead keeps
+  `trust_state_unreadable`; it never falls through to the confirmation prompt.
 
 In the project declaration (`.amq/launch.json`), the optional top-level boolean
 `recover_exited_seats` defaults to false. Enabling it retains new tmux panes after exit. An explicit launch checks them
