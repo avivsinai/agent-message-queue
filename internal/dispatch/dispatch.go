@@ -19,11 +19,11 @@ import (
 )
 
 type Request struct {
-	Action, Item, Actor, To string
-	Subject, Body           string
-	Reason, Disposition     string
-	PR                      int
-	Root                    thread.ScanRoot
+	Action, Item, Actor, To   string
+	Subject, Body             string
+	Reason, Disposition, Head string
+	PR                        int
+	Root                      thread.ScanRoot
 }
 
 type Message struct {
@@ -34,18 +34,19 @@ type Message struct {
 }
 
 type Result struct {
-	Item         string `json:"task_ref"`
-	Thread       string `json:"thread"`
-	Tracker      string `json:"tracker"`
-	Opener       string `json:"opener_id,omitempty"`
-	Settlement   string `json:"settle_id,omitempty"`
-	Notice       string `json:"notice_id,omitempty"`
-	BusClosed    bool   `json:"bus_closed"`
-	BusCommitted bool   `json:"bus_committed"`
-	FailedLeg    string `json:"failed_leg,omitempty"`
-	Error        string `json:"error,omitempty"`
-	TrackerError string `json:"tracker_error,omitempty"`
-	Assignee     string `json:"assignee,omitempty"`
+	Landing      *LandingResult `json:"landing,omitempty"`
+	Item         string         `json:"task_ref"`
+	Thread       string         `json:"thread"`
+	Tracker      string         `json:"tracker"`
+	Opener       string         `json:"opener_id,omitempty"`
+	Settlement   string         `json:"settle_id,omitempty"`
+	Notice       string         `json:"notice_id,omitempty"`
+	BusClosed    bool           `json:"bus_closed"`
+	BusCommitted bool           `json:"bus_committed"`
+	FailedLeg    string         `json:"failed_leg,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	TrackerError string         `json:"tracker_error,omitempty"`
+	Assignee     string         `json:"assignee,omitempty"`
 }
 
 type Card struct {
@@ -60,14 +61,18 @@ type Tracker interface {
 }
 
 type Services struct {
-	Tracker     Tracker
-	PullRequest func(item, externalRef string, number int) (source.DispatchPR, error)
-	Send        func(threadID string, msg Message) (string, error)
+	CheckLanding func(source.DispatchPR) error
+	Merge        func(source.DispatchPR) error
+	Sync         func(source.DispatchPR) error
+	Tracker      Tracker
+	PullRequest  func(item, externalRef string, number int) (source.DispatchPR, error)
+	Send         func(threadID string, msg Message) (string, error)
 }
 
 type history struct {
 	requests []*thread.Obligation
 	messages []thread.Entry
+	reviews  []thread.Entry
 }
 
 func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
@@ -78,6 +83,9 @@ func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
 	}
 	var h history
 	for _, e := range scan.Entries {
+		if e.Kind == format.KindReviewRequest || e.Kind == format.KindReviewResponse {
+			h.reviews = append(h.reviews, e)
+		}
 		if e.Thread == threadID {
 			h.messages = append(h.messages, e)
 		}
@@ -175,6 +183,8 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			err = o.move()
 		case "finish":
 			err = o.finish()
+		case "land":
+			err = o.land()
 		default:
 			return exitcode.UsageError("unknown dispatch action %q", r.Action)
 		}
@@ -184,9 +194,14 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		if err := fs.VerifyBase(); err != nil {
 			return err
 		}
-		if r.Action == "finish" {
+		if r.Action == "finish" || r.Action == "land" {
 			if o.card.Status != "closed" {
-				err = svc.Tracker.Close(o.card.ID, o.Reason)
+				reason := o.Reason
+				if o.Disposition != "" {
+					reason = o.Disposition + ": " + reason
+				}
+				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
+				err = svc.Tracker.Close(o.card.ID, reason)
 			}
 		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
@@ -197,6 +212,9 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		}
 		return err
 	})
+	if err == nil && result.Landing != nil {
+		result.Landing.Finished = true
+	}
 	if err != nil {
 		result.Error = err.Error()
 	}
@@ -344,23 +362,32 @@ func (o *operation) move() error {
 	}, &o.Result.Notice)
 }
 
-func (o *operation) finish() error {
+func (o *operation) finishAssignment() (*thread.Obligation, error) {
 	if len(o.h.requests) == 0 {
-		return exitcode.UsageError("no retained assignment for %s", o.Item)
+		return nil, exitcode.UsageError("no retained assignment for %s", o.Item)
 	}
 	current := o.h.requests[len(o.h.requests)-1]
 	if successor, _ := thread.ReplacementID(current.Opener, current.ClosedBy); successor != "" {
-		return exitcode.ActionRequiredError("latest assignment was replaced by %s; inspect %s", successor, o.Result.Thread)
+		return nil, exitcode.ActionRequiredError("latest assignment was replaced by %s; inspect %s", successor, o.Result.Thread)
 	}
 	for _, ob := range o.h.requests[:len(o.h.requests)-1] {
 		if ob.Open() {
-			return exitcode.ActionRequiredError("an earlier assignment is still open; complete dispatch move first")
+			return nil, exitcode.ActionRequiredError("an earlier assignment is still open; complete dispatch move first")
 		}
 	}
-	seat, requester := current.Owner.Handle, current.Requester.Handle
+	seat := current.Owner.Handle
 	if o.Actor == seat {
-		return exitcode.UsageError("assignees cannot finish their own item")
+		return nil, exitcode.UsageError("assignees cannot finish their own item")
 	}
+	return current, nil
+}
+
+func (o *operation) finish() error {
+	current, err := o.finishAssignment()
+	if err != nil {
+		return err
+	}
+	seat, requester := current.Owner.Handle, current.Requester.Handle
 	authorized := o.Actor == requester || o.Actor == thread.HumanHandle
 	if o.Disposition != "" && !authorized {
 		return exitcode.UsageError("a disposition requires the original requester or user")
@@ -415,7 +442,7 @@ func (o *operation) finish() error {
 		m.Label = thread.SettledThrough
 		m.Context = map[string]any{thread.SettledForContextKey: requester, "settlement_reason": o.Reason}
 	}
-	err := o.send("settle", m, &o.Result.Settlement)
+	err = o.send("settle", m, &o.Result.Settlement)
 	o.Result.BusClosed = o.Result.Settlement != ""
 	return err
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -205,5 +206,54 @@ func TestDrainForTurnCountsWhatIsLeftAfterAnotherReaderClaims(t *testing.T) {
 	}
 	if got.Count != 1 || got.Drained[0].ID != "u1" || got.Remaining != (forTurnRemaining{}) {
 		t.Fatalf("result = %s", out)
+	}
+}
+
+func TestTurnShowsElapsedTimeAndNextDeadlineForOwedRequests(t *testing.T) {
+	root := forTurnMailbox(t, t.TempDir(), nil)
+	now := time.Now().UTC().Truncate(time.Minute)
+	asked := now.Add(-47 * time.Minute)
+	due := asked.Add(time.Hour)
+	for _, h := range []format.Header{
+		{ID: "with-clock", Subject: "Review patch", NewsBy: due.Format(time.RFC3339)},
+		{ID: "untimed", Subject: "Update docs"},
+		{ID: "expired", Subject: "Old request", Created: asked.AddDate(0, -1, 0).Format(time.RFC3339)},
+	} {
+		h.Schema = 1
+		h.Kind = format.KindTodo
+		h.From = "bob"
+		h.To = []string{"alice"}
+		h.Thread = "work/" + h.ID
+		if h.Created == "" {
+			h.Created = asked.Format(time.RFC3339)
+		}
+		data, err := (format.Message{Header: h, Body: "Brief"}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := deliverToInboxForTest(t, root, "alice", h.ID+".md", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Review regression: a malformed file in another seat must not break a healthy drain.
+	if err := os.WriteFile(filepath.Join(root, "agents", "bob", "inbox", "cur", "bad.md"), []byte("no header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := captureEnvOutput(t, func() error { return runDrain([]string{"--root", root, "--me", "alice", "--for-turn", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got drainForTurnResult
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Owed) != 2 || got.Owed[0].DueAt == nil || !got.Owed[0].DueAt.Equal(due) || !got.Owed[0].AskedAt.Equal(asked) || got.Owed[1].DueAt != nil {
+		t.Fatalf("owed = %+v", got.Owed)
+	}
+	// The next turn has no new mail, but both requests are still owed.
+	out, _, err = captureEnvOutput(t, func() error { return outputForTurn(false, "alice", nil, nil, forTurnRemaining{}, got.Owed, now) })
+	want := "owed: Review patch to bob · asked 47m ago · news due in 13m\nowed: Update docs to bob · asked 47m ago\n"
+	if err != nil || out != want {
+		t.Fatalf("empty turn = %q, %v; want %q", out, err, want)
 	}
 }

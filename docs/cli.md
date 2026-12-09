@@ -49,6 +49,7 @@ options not repeated here.
 - [amq presence list](#amq-presence-list)
 - [amq dispatch assign](#amq-dispatch-assign)
 - [amq dispatch move](#amq-dispatch-move)
+- [amq dispatch land](#amq-dispatch-land)
 - [amq dispatch finish](#amq-dispatch-finish)
 - [amq dlq list](#amq-dlq-list)
 - [amq dlq read](#amq-dlq-read)
@@ -115,7 +116,7 @@ Commands:
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
-  dispatch     Assign, move, or finish a local work item
+  dispatch     Assign, move, land, or finish a local work item
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
@@ -627,7 +628,7 @@ passive or not, gets its drained receipt.
 
 Options:
   -for-turn
-        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, and the remaining counts
+        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, and clocks for up to five requests owed
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -include-body
@@ -755,6 +756,7 @@ amq dispatch - Manage assignments in one local queue. The current project suppli
 Subcommands:
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
+  land    Squash-merge the reviewed head, sync the shared checkout, and finish
   finish  Close a work item on verified merge or explicit disposition
 
 Use "amq dispatch <subcommand> --help" for details.
@@ -1578,7 +1580,7 @@ $ amq dispatch assign --help
 Usage:
   amq dispatch assign <work-item> [options]
 
-Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -1611,7 +1613,7 @@ $ amq dispatch move --help
 Usage:
   amq dispatch move <work-item> [options]
 
-Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -1637,6 +1639,33 @@ Options:
         auto, beads, or none (default "auto")
 ```
 
+## amq dispatch land
+
+```text
+$ amq dispatch land --help
+Usage:
+  amq dispatch land <work-item> [options]
+
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -head string
+        Full reviewed commit ID
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -pr int
+        Associated pull request number
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
 ## amq dispatch finish
 
 ```text
@@ -1644,7 +1673,7 @@ $ amq dispatch finish --help
 Usage:
   amq dispatch finish <work-item> [options]
 
-Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
 Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
 
 Options:
@@ -2346,10 +2375,9 @@ identity amq coop join bound to the session, and never read .amqrc. They exit
 used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
-the agent's handle, session and peers, its unread count, the command that
-lists requests still owed an answer (amq thread open --owed-by <handle>),
-and whether a wake
-rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
+the agent's handle, session and peers, unread count, up to five owed request
+clocks, the command for all open requests, and whether a wake rings this
+terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
 

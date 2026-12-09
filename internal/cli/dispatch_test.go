@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -17,7 +18,7 @@ import (
 func dispatchResult(t *testing.T, root string, run func([]string) ([]byte, error), args ...string) dispatch.Result {
 	t.Helper()
 	args = append(args, "--root", root, "--json")
-	out, stderr, err := captureEnvOutput(t, func() error { return dispatchWithTools(args, run) })
+	out, stderr, err := captureEnvOutput(t, func() error { return dispatchWithTools(args, run, syncSharedPR) })
 	if err != nil {
 		t.Fatalf("dispatch %s: %v (%s; %s)", args[0], err, out, stderr)
 	}
@@ -124,6 +125,13 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		case slices.Contains(argv, "list"):
 			return []byte(`[{"id":"work-123","status":"` + status + `","assignee":"seat","external_ref":"gh-7"}]`), nil
 		case argv[1] == "close":
+			// A tracker enforces its own actor/assignee check on third-party finishes.
+			if !slices.Contains(argv, "--force") {
+				return nil, fmt.Errorf("cannot close work-123: assignee is seat; reclaim or use --force")
+			}
+			if len(argv) != 6 || argv[4] != "--reason" || !strings.Contains(argv[5], "finished by reviewer") || !strings.Contains(argv[5], "example/project#7") || !strings.Contains(argv[5], oid) {
+				return nil, fmt.Errorf("close missing verified finisher or evidence: %q", argv)
+			}
 			closes++
 			status = "closed"
 			return nil, nil
@@ -135,8 +143,23 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	finish := func(actor string) dispatch.Result {
 		return dispatchResult(t, root, run, "finish", "work-123", "--me", actor, "--tracker", "beads")
 	}
+	// A failed tracker write leaves the bus leg committed. Retrying must
+	// reuse the first completion notice and finish only the outstanding leg.
+	failedRun := func(argv []string) ([]byte, error) {
+		if argv[0] == "bd" && argv[1] == "close" {
+			return nil, fmt.Errorf("tracker unavailable")
+		}
+		return run(argv)
+	}
+	out, _, firstErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"finish", "work-123", "--me", "reviewer", "--tracker", "beads", "--root", root, "--json"}, failedRun, syncSharedPR)
+	})
+	var first dispatch.Result
+	if firstErr == nil || json.Unmarshal([]byte(out), &first) != nil || !first.BusCommitted || first.Notice == "" || first.FailedLeg != "tracker" {
+		t.Fatalf("first finish = %s, %v", out, firstErr)
+	}
 	reviewer, retry := finish("reviewer"), finish("reviewer")
-	if reviewer.BusClosed || reviewer.Notice == "" || retry.Notice != reviewer.Notice {
+	if reviewer.BusClosed || reviewer.Notice != first.Notice || retry.Notice != reviewer.Notice || reviewer.FailedLeg != "" {
 		t.Fatalf("reviewer %+v, retry %+v", reviewer, retry)
 	}
 	n, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "lead"), reviewer.Notice+".md"))
@@ -150,5 +173,52 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	again := finish("lead")
 	if !owner.BusClosed || !again.BusClosed || owner.Settlement == "" || again.Settlement != "" || closes != 1 {
 		t.Fatalf("requester %+v, retry %+v, card closes=%d", owner, again, closes)
+	}
+}
+
+func TestDispatchLandMergesReviewedHeadAndFinishesAfterSync(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
+	const head = "1111111111111111111111111111111111111111"
+	const merged = "2222222222222222222222222222222222222222"
+	assigned := dispatchResult(t, root, dispatchTool, "assign", "item", "--me", "lead", "--to", "builder", "--body", "Build", "--tracker", "none")
+	review := runSendJSONForTest(t, "--root", root, "--me", "reviewer", "--to", "builder", "--thread", assigned.Thread, "--kind", "review_response", "--body", "GO "+head, "--json")["id"]
+	state := "OPEN"
+	var steps []string
+	run := func(args []string) ([]byte, error) {
+		switch {
+		case args[0] == "git":
+			return []byte("https://github.com/example/project"), nil
+		case args[1] == "api":
+			return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"OPEN","baseRefName":"main","headRefOid":"` + head + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+		case args[2] == "view":
+			return []byte(`{"number":7,"state":"` + state + `","headRefOid":"` + head + `","baseRefName":"main","mergeCommit":{"oid":"` + merged + `"}}`), nil
+		case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", head}):
+			state = "MERGED"
+			steps = append(steps, "merge")
+			return nil, nil
+		default:
+			return nil, fmt.Errorf("unexpected command %v", args)
+		}
+	}
+	sync := func(pr source.DispatchPR) error {
+		if pr.Commit != merged || pr.Base != "main" || pr.Repo != "example/project" {
+			t.Fatalf("sync %+v", pr)
+		}
+		steps = append(steps, "sync")
+		return nil
+	}
+	out, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)
+	})
+	if err != nil {
+		t.Fatalf("land: %v: %s", err, out)
+	}
+	var result dispatch.Result
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	got := result.Landing
+	if got == nil || got.Review != review || !got.Evidence || !got.Merged || !got.Synced || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(steps, []string{"merge", "sync"}) {
+		t.Fatalf("steps %v, result %+v, landing %+v", steps, result, got)
 	}
 }

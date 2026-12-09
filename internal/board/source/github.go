@@ -848,6 +848,7 @@ func httpsGitHubURL(u string) string {
 type ghFailedCheck struct{ name, url string }
 
 type ghStatusContext struct {
+	IsRequired                   *bool
 	Name, DetailsURL, Conclusion string
 	Context, TargetURL, State    string
 	StartedAt, CreatedAt         time.Time

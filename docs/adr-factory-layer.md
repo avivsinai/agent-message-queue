@@ -18,8 +18,10 @@ The workspace package is a tool available to the outer layers. It owns Git
 worktree operations, including the read-only queries used for diagnostics.
 It can use bus primitives such as filesystem identity. The board may query
 the repository through its read-only runner and display workspace facts
-from launch state. The workspace package owns tree mutation. The factory assigns work items to seats through `amq dispatch`. Decomposition,
-priority, and PR landing belong to the lead seat or orchestrator.
+from launch state. The workspace package owns tree mutation. The factory assigns work items to seats through `amq dispatch`.
+The lead or authorized reviewer initiates PR landing through
+`amq dispatch land`. AMQ never merges on its own. Decomposition and
+priority belong to the lead seat or orchestrator.
 
 ## Dispatch and the tracker
 
@@ -29,6 +31,18 @@ for a brief without a card. The board reads tracker and pull request state.
 Dispatch uses the same GitHub source to verify a merged pull request. The
 retained item thread supplies assignment history. After mailbox cleanup removes
 the evidence, dispatch sees the item as unassigned.
+
+A local seat other than the builder can run
+`amq dispatch land <item> --pr <number> --head <full-commit> --json`.
+Its independent review response belongs to the item thread or answers a
+builder handoff for that item. Use a structured verdict, a first line of
+`GO <full-commit>`, or a `go` label on a handoff for that exact commit.
+A later hold or changes request on the head requires the reviewer to clear it.
+After a base change, landing waits ten seconds and checks the evidence again
+before its single retry. The result records the merge even when a dirty or
+diverged shared checkout prevents the fast-forward. Once the authorized seat
+resolves that checkout and verifies the merge, `dispatch finish` records
+completion.
 
 ## Workspace boundary for launch
 

@@ -65,9 +65,17 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
+			s.AttachRemovableWorktrees(ctx, m)
+			return nil
+		},
 		text: func(b *strings.Builder, m Model) { writeFloor(b, m, m.GeneratedAt, false) },
 		fields: func(m Model) map[string]any {
-			return map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
+			out := map[string]any{"stations": m.Stations, "dormant_mailboxes": m.Dormant}
+			if len(m.RemovableWorktrees) > 0 {
+				out["removable_worktrees"] = m.RemovableWorktrees
+			}
+			return out
 		},
 	},
 	{

@@ -41,10 +41,9 @@ func runCoopHook(args []string) error {
 		"used is a context mismatch (exit 5), as for every command.",
 		"",
 		"session-start prints the co-op preamble as SessionStart additionalContext:",
-		"the agent's handle, session and peers, its unread count, the command that",
-		"lists requests still owed an answer (amq thread open --owed-by <handle>),",
-		"and whether a wake",
-		"rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin",
+		"the agent's handle, session and peers, unread count, up to five owed request",
+		"clocks, the command for all open requests, and whether a wake rings this",
+		"terminal. Without AM_ME or an absolute AM_ROOT, with a session pin",
 		"that does not match AM_ROOT, or when the mailbox does not exist, it prints",
 		"nothing.",
 		"",
@@ -149,6 +148,19 @@ func coopHookContext() (root, me, session string, err error) {
 	return root, me, pin.Session, nil
 }
 
+func coopHookOwed(root, me, session string, now time.Time) ([]owedRequest, error) {
+	id, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	r, err := fsq.OpenDeliveryRoot(root, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	return turnOwed(r, me, session, now)
+}
+
 func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	root, me, session, err := coopHookContext()
 	if err != nil || root == "" || me == "" {
@@ -177,6 +189,12 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		fmt.Fprintf(&b, "\nInbox: %d unread. Run amq drain --for-turn.", unread)
 	}
 	b.WriteString("\nRequests still owed an answer: amq thread open --owed-by " + me + ".")
+	if owed, err := coopHookOwed(root, me, session, now); err != nil {
+		fmt.Fprintf(&b, "\nCould not read request clocks: %s", sanitizeForTTY(err.Error()))
+	} else if len(owed) > 0 {
+		b.WriteByte('\n')
+		b.WriteString(strings.TrimSuffix(owedRequestLines(owed, now), "\n"))
+	}
 	if claimed := coopHookClaimedBeads(me); len(claimed) > 0 {
 		if len(claimed) == 1 {
 			fmt.Fprintf(&b, "\nActive claimed bead: %s (bd show %s; renew lease with bd --actor %s heartbeat %s).", claimed[0], claimed[0], me, claimed[0])

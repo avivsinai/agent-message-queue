@@ -53,6 +53,6 @@ func (b Beads) Assign(item, seat string) error {
 	return err
 }
 func (b Beads) Close(item, reason string) error {
-	_, err := b.Run([]string{"bd", "close", item, "--reason", reason})
+	_, err := b.Run([]string{"bd", "close", item, "--force", "--reason", reason})
 	return err
 }

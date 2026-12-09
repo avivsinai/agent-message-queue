@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,12 +16,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 func dispatchTool(argv []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if argv[0] == "git" {
+		cmd.Env = workspace.StableGitEnvironment(os.Environ())
+	}
 	cmd.WaitDelay = time.Second
 	raw, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -34,16 +39,16 @@ func dispatchTool(argv []string) ([]byte, error) {
 }
 
 func runDispatch(args []string) error {
-	return dispatchWithTools(args, dispatchTool)
+	return dispatchWithTools(args, dispatchTool, syncSharedPR)
 }
 
-func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error {
+func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR func(source.DispatchPR) error) error {
 
 	if len(args) == 0 || isHelp(args[0]) {
 		return printGroupUsage(findCommand("dispatch"))
 	}
 	action := args[0]
-	if action != "assign" && action != "move" && action != "finish" {
+	if action != "assign" && action != "move" && action != "finish" && action != "land" {
 		return formatUnknownSubcommand("dispatch", action)
 	}
 	fs := flag.NewFlagSet("dispatch "+action, flag.ContinueOnError)
@@ -51,7 +56,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 	r := dispatch.Request{Action: action}
 	var body string
 	var follow, news time.Duration
-	if action != "finish" {
+	if action == "assign" || action == "move" {
 		fs.StringVar(&r.To, "to", "", "Local assignee")
 		fs.StringVar(&body, "body", "", "Brief text, @file, or - for stdin")
 		fs.DurationVar(&follow, "follow-up", 0, followUpHelp)
@@ -60,16 +65,21 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 	if action == "assign" {
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
 	}
-	if action != "assign" {
+	if action == "move" || action == "finish" {
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
 	}
-	if action == "finish" {
+	if action == "land" {
+		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID")
+	}
+	if action == "finish" || action == "land" {
 		fs.IntVar(&r.PR, "pr", 0, "Associated pull request number")
+	}
+	if action == "finish" {
 		fs.StringVar(&r.Disposition, "disposition", "", "done, wontfix, or withdrawn")
 	}
 	tracker := fs.String("tracker", "auto", "auto, beads, or none")
 	help := usageWithFlags(fs, "amq dispatch "+action+" <work-item> [options]",
-		"Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.",
+		"Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.",
 		"Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.")
 	args = args[1:]
 	if len(args) == 0 {
@@ -86,6 +96,9 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: r.Item}); err != nil {
 		return UsageError("%v", err)
 	}
+	if action == "land" && (r.PR <= 0 || !format.IsValidCommitOID(r.Head)) {
+		return UsageError("land requires --pr <number> and --head <full commit id>")
+	}
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
@@ -97,7 +110,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 	if pinned := defaultMe(); pinned != "" && pinned != r.Actor {
 		return ContextMismatchError("dispatch actor does not match AM_ME")
 	}
-	if action != "finish" {
+	if action == "assign" || action == "move" {
 		if err := fsq.ValidateHandle(r.To); err != nil {
 			return UsageError("--to: %v", err)
 		}
@@ -126,6 +139,14 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 	svc := dispatch.Services{PullRequest: func(item, ref string, n int) (source.DispatchPR, error) {
 		return source.ReadDispatchPR(run, item, ref, n)
 	}}
+	if action == "land" {
+		svc.CheckLanding = func(pr source.DispatchPR) error { return source.ReadLandingChecks(run, pr) }
+		svc.Merge = func(pr source.DispatchPR) error {
+			_, err := run([]string{"gh", "pr", "merge", strconv.Itoa(pr.Number), "--repo", pr.Repo, "--squash", "--match-head-commit", pr.Head})
+			return err
+		}
+		svc.Sync = syncPR
+	}
 	switch *tracker {
 	case "beads":
 		svc.Tracker = dispatch.Beads{Run: run, Required: true}
@@ -153,6 +174,11 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 	}
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
+		if action == "land" {
+			if err := checkLandingProject(auth.deliveryRoot); err != nil {
+				return err
+			}
+		}
 		if body != "" {
 			r.Body, err = readBody(body, false)
 			if err != nil {
@@ -167,13 +193,55 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error)) error 
 			return errors.Join(err, writeJSON(os.Stdout, res))
 		}
 		if err != nil {
+			if res.Landing != nil && res.Landing.Merged {
+				return fmt.Errorf("PR #%d merged; %s failed: %w", r.PR, res.FailedLeg, err)
+			}
 			return err
+		}
+		if action == "land" {
+			return writeStdout("%s: merged #%d at %s, synced shared checkout and recorded finish (request closed=%t).\n", sanitizeForTTY(r.Item), r.PR, res.Landing.Commit, res.BusClosed)
 		}
 		if action == "finish" {
 			return writeStdout("%s: finish recorded; request closed=%t. Worktree cleanup belongs to %s.\n", sanitizeForTTY(r.Item), res.BusClosed, res.Assignee)
 		}
 		return writeStdout("%s: assigned to %s (request %s, tracker %s)\n", sanitizeForTTY(r.Item), res.Assignee, res.Opener, res.Tracker)
 	})
+}
+
+// A managed queue can be pinned while the seat changes directory. Bind the
+// tracker and GitHub origin selected by cwd to the queue's configured project.
+func checkLandingProject(root string) error {
+	rc, err := findAmqrcForRoot(root)
+	if errors.Is(err, errAmqrcNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rc.Dir == "" {
+		return nil
+	}
+	if _, inGit := gitWorktreeRootFrom(rc.Dir); !inGit {
+		return nil
+	}
+	project, err := workspace.List(rc.Dir)
+	if err != nil {
+		return err
+	}
+	current, err := workspace.List(".")
+	if err != nil {
+		return err
+	}
+	if len(current) == 0 || len(project) == 0 || current[0] != project[0] {
+		return fmt.Errorf("current repository differs from the assignment queue project at %s", rc.Dir)
+	}
+	return nil
+}
+
+func syncSharedPR(pr source.DispatchPR) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	return workspace.SyncMerged(ctx, ".", pr.Origin, pr.Base, pr.Commit)
 }
 
 func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.Duration, threadID string, msg dispatch.Message) (string, error) {

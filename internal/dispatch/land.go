@@ -1,0 +1,195 @@
+package dispatch
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+type LandingResult struct {
+	Head     string `json:"head"`
+	Review   string `json:"review_id,omitempty"`
+	Evidence bool   `json:"evidence_verified"`
+	Merged   bool   `json:"merged"`
+	Commit   string `json:"merge_commit,omitempty"`
+	Synced   bool   `json:"synced"`
+	Finished bool   `json:"finished"`
+}
+
+func (o *operation) land() error {
+	steps := &LandingResult{Head: o.Head}
+	o.Result.Landing = steps
+	o.Result.FailedLeg = "evidence"
+	assignment, err := o.finishAssignment()
+	if err != nil {
+		return fmt.Errorf("landing assignment: %s", err)
+	}
+
+	o.Result.Opener = assignment.Opener.ID
+	o.Result.Assignee = assignment.Owner.Handle
+	external := ""
+	if o.card != nil {
+		external = o.card.ExternalRef
+	}
+	var reviewed source.DispatchPR
+	verify := func() error {
+		steps.Evidence = false
+		o.Result.FailedLeg = "evidence"
+		pr, err := o.PullRequest(o.Item, external, o.PR)
+		if err != nil {
+			return err
+		}
+		if pr.Number != o.PR || pr.State != "OPEN" || pr.Head != o.Head {
+			return fmt.Errorf("PR #%d is not open at %s", o.PR, o.Head)
+		}
+		if err := o.CheckLanding(pr); err != nil {
+			return err
+		}
+		currentHistory, err := loadHistory(o.Root, o.Result.Thread, o.Item)
+		if err != nil {
+			return err
+		}
+		o.h = currentHistory
+		current, err := o.finishAssignment()
+		if err != nil {
+			return fmt.Errorf("landing assignment: %s", err)
+		}
+		if current.Opener.ID != assignment.Opener.ID {
+			return fmt.Errorf("assignment changed during landing")
+		}
+		if current.Closed && (current.ClosedBy == nil || current.ClosedBy.From != current.Owner.Handle || !slices.Contains(current.ClosedBy.Labels, "done")) {
+			return fmt.Errorf("cannot land a settled or withdrawn assignment")
+		}
+		steps.Review, err = o.h.approval(o.Result.Thread, o.Item, o.Head, assignment)
+		if err != nil {
+			return err
+		}
+		steps.Evidence = true
+		reviewed = pr
+		return nil
+	}
+	merge := func() error {
+		o.Result.FailedLeg = "merge"
+		return o.Merge(reviewed)
+	}
+	if err := mergeWithBaseRetry(verify, merge, time.Sleep); err != nil {
+		return err
+	}
+	steps.Merged = true
+	o.Result.FailedLeg = "verify_merge"
+	pr, err := o.PullRequest(o.Item, external, o.PR)
+	if err != nil {
+		return err
+	}
+	if pr.Repo != reviewed.Repo || pr.Base != reviewed.Base || pr.Origin != reviewed.Origin || pr.Number != o.PR || pr.State != "MERGED" || pr.Head != o.Head || !format.IsValidCommitOID(pr.Commit) {
+		return fmt.Errorf("cannot verify exact landed merge")
+	}
+	steps.Commit = pr.Commit
+	o.Result.FailedLeg = "sync"
+	if err := o.Sync(pr); err != nil {
+		return err
+	}
+	steps.Synced = true
+	o.Result.FailedLeg = "finish"
+	if err := o.finish(); err != nil {
+		return err
+	}
+	o.Result.FailedLeg = ""
+	return nil
+}
+
+func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) error {
+	for attempt := 0; ; attempt++ {
+		if err := verify(); err != nil {
+			return err
+		}
+		err := merge()
+		if attempt != 0 || err == nil || !strings.Contains(err.Error(), "Base branch was modified") {
+			return err
+		}
+		wait(10 * time.Second)
+	}
+}
+
+// A handoff may use the builder/reviewer thread instead of the item thread.
+// Bind its response to its addressed reviewer, current assignment and exact head.
+func (h history) approval(itemThread, item, head string, assignment *thread.Obligation) (string, error) {
+	requests := map[string]thread.Entry{}
+	verdicts := map[string]string{}
+	for _, e := range h.reviews {
+		if e.RawTime.Before(assignment.Opener.RawTime) || e.ContextError != "" || e.FromProject != "" || e.ReplyProject != "" || e.ReplyTo != "" {
+			continue
+		}
+		if e.Kind == format.KindReviewRequest {
+			task, _, err := format.ParseTaskRef(e.Context)
+			if err == nil && (e.Thread == itemThread || task == item) && e.From == assignment.Owner.Handle {
+				requests[e.ID] = e
+			}
+			continue
+		}
+		if e.From == assignment.Owner.Handle {
+			continue
+		}
+		bound := false
+		if len(e.Refs) > 0 {
+			req, ok := requests[e.Refs[len(e.Refs)-1]]
+			if ok && e.Thread == req.Thread && slices.Contains(req.To, e.From) && slices.Contains(e.To, req.From) {
+				commit, present, err := format.ParseHandoffCommit(req.Context)
+				if err != nil || present && commit != head {
+					continue
+				}
+				bound = present
+			} else if e.Thread != itemThread {
+				continue
+			}
+		} else if e.Thread != itemThread {
+			continue
+		}
+		verdict, present, err := format.ParseReviewVerdict(e.Context)
+		if err != nil {
+			return "", err
+		}
+		if present {
+			if verdict.Commit != head {
+				continue
+			}
+			if verdict.Verdict == format.ReviewVerdictGo {
+				verdicts[e.From] = e.ID
+			} else {
+				verdicts[e.From] = ""
+			}
+			continue
+		}
+		body, err := originalBody(&e)
+		if err != nil {
+			return "", err
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+		first = strings.TrimSpace(first)
+		labelled := slices.ContainsFunc(e.Labels, func(s string) bool { return strings.EqualFold(s, "go") })
+		goHead := first == "GO "+head || first == "GO on "+head || first == "GO: "+head
+		if goHead || (labelled && (first == head || bound)) || (bound && first == "GO") {
+			verdicts[e.From] = e.ID
+		} else if bound || strings.Contains(first, head) {
+			verdicts[e.From] = ""
+		}
+	}
+	approval := ""
+	for _, id := range verdicts {
+		if id == "" {
+			return "", fmt.Errorf("outstanding reviewer disagreement on %s", head)
+		}
+		if id > approval {
+			approval = id
+		}
+	}
+	if approval == "" {
+		return "", fmt.Errorf("missing independent GO review for %s on %s", item, head)
+	}
+	return approval, nil
+}

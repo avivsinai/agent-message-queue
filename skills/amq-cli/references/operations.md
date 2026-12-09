@@ -506,9 +506,16 @@ A plain drain selects messages in filename order, not priority order. Check
 `amq list --new --limit 1` for remaining mail after a full batch, and handle
 any drain error before continuing. A full batch is not proof the inbox is empty;
 urgent bypasses the wake hold, not the drain limit. `--for-turn` writes `drained`,
-`passive`, `count`, and `remaining` in JSON; `passive` fields are `id`, `from`,
+`passive`, `count`, `remaining`, and `owed` in JSON; `passive` fields are `id`, `from`,
 `thread`, `kind`, `priority`, `subject`, `refs`, `labels`, `preview`, `truncated`,
 and `read`. Keep continuation bounded so backlog does not crowd the model context.
+
+Even with no new mail, a turn shows up to five requests the seat owes within
+the default 14-day obligation window. Each
+shows its age and nearest outstanding news or reply deadline. Overdue requests
+come first, then approaching deadlines, then the newest undated requests.
+SessionStart shows the same clocks. In JSON each owed request includes
+`asked_at` and a nullable `due_at`.
 
 For completion batches, partial results, and changed-state notices, see
 [Send useful handoffs](../SKILL.md#send-useful-handoffs).
