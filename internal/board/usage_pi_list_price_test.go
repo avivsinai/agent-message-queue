@@ -100,4 +100,16 @@ func TestPiRecordedCostAlsoGetsTablePrice(t *testing.T) {
 	if got := costRowForKind(usage.KindUnknown, partial, true); got != "$100.00 or more · recorded $1.00 catalog estimate" {
 		t.Errorf("lower bound must follow list price before recorded cost: %q", got)
 	}
+	// Review of PR #2029: an HTML model row marks its lower bound once.
+	models := []ModelUsage{{Model: "fixture-model", Harness: usage.Pi, Usage: []Usage{partial}}}
+	untyped := buildCostPage(&UsageView{Fleet: []Usage{partial}, FleetModels: models}, now)
+	metered := buildCostPage(&UsageView{Fleet: []Usage{partial}, FleetByKind: []FleetKind{{
+		Kind: usage.KindMetered, Usage: []Usage{partial}, Models: models,
+	}}}, now)
+	if len(untyped.Models) != 1 || untyped.Models[0].Cost != "$100.00 or more · recorded $1.00 catalog estimate" || untyped.Models[0].OrMore {
+		t.Errorf("partial untyped model row = %+v, want one bound in the list-price figure", untyped.Models)
+	}
+	if len(metered.Models) != 1 || metered.Models[0].Cost != "$1.00 catalog estimate" || !metered.Models[0].OrMore {
+		t.Errorf("partial metered model row = %+v, want the native figure and its bound marker", metered.Models)
+	}
 }

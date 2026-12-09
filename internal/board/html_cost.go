@@ -170,13 +170,13 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			row.Harness += " · " + kindPhrase(mu.kind)
 			if mu.kind == usage.KindMetered {
 				row.Cost = clean(costRowForKind(mu.kind, w, false))
-				row.OrMore = w.Partial && w.CostUSD != nil && !hasRecordedCost(w)
+				row.OrMore = w.Partial && w.CostUSD != nil
 			} else {
 				row.Cost = clean(mu.figure(w))
 			}
 		} else {
 			row.Cost = clean(costRowForKind(usage.KindUnknown, w, false))
-			row.OrMore = w.Partial && w.CostUSD != nil
+			row.OrMore = w.Partial && w.CostUSD != nil && !hasRecordedCost(w)
 		}
 		models = append(models, w)
 		modelKinds = append(modelKinds, mu.kind)
