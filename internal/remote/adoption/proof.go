@@ -37,6 +37,9 @@ type claudeSourceProof struct {
 	Identity           launch.Identity       `json:"identity"`
 }
 
+// Capture's second registry read is a named fault-injection seam.
+var claudeSessionOfProcess = remoteclaude.SessionOfProcess
+
 // RecordClaudeSource records live interactive-source authority during an
 // existing identity bind. It does not claim or launch the conversation.
 func RecordClaudeSource(root *fsq.DeliveryRoot, identity launch.Identity, configDir, nativeID string, holder launch.HolderIdentity) error {
@@ -62,7 +65,7 @@ func RecordClaudeSource(root *fsq.DeliveryRoot, identity launch.Identity, config
 	if err != nil {
 		return fmt.Errorf("source process start is unverified: %w", err)
 	}
-	session, err := remoteclaude.SessionOfProcess(configDir, holder.PID, started)
+	session, err := claudeSessionOfProcess(configDir, holder.PID, started)
 	if err != nil || session.ID != nativeID || session.Cwd != owners[0].Session.Cwd {
 		return fmt.Errorf("claude registry owner changed during capture")
 	}

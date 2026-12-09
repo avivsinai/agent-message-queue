@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	remoteclaude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
 func TestRecordClaudeSourceRejectsInvalidLiveEvidence(t *testing.T) {
@@ -36,6 +38,14 @@ func TestRecordClaudeSourceRejectsInvalidLiveEvidence(t *testing.T) {
 			writeClaudeFixtureJSON(f.t, f.registryPath, map[string]any{
 				"pid": f.holder.PID, "sessionId": fixtureNativeID, "cwd": f.workspace, "kind": "interactive", "updatedAt": 1,
 			})
+			return RecordClaudeSource(f.root, f.identity, f.configDir, fixtureNativeID, f.holder)
+		}},
+		{name: "registry session changes during capture", want: "registry owner changed during capture", capture: func(f *claudeFixture) error {
+			original := claudeSessionOfProcess
+			claudeSessionOfProcess = func(string, int, time.Time) (remoteclaude.Session, error) {
+				return remoteclaude.Session{ID: fixtureOtherID, Cwd: f.workspace, Transcript: f.transcriptPath}, nil
+			}
+			f.t.Cleanup(func() { claudeSessionOfProcess = original })
 			return RecordClaudeSource(f.root, f.identity, f.configDir, fixtureNativeID, f.holder)
 		}},
 		{name: "different owner PID", want: "exact PID", capture: func(f *claudeFixture) error {
