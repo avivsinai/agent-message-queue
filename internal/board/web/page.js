@@ -316,6 +316,14 @@
   var freshnessNode = document.getElementById("freshness-window");
   // No bound from the server means no client timer: the page must not guess one.
   var freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
+  function syncStaleOffset() {
+    var height = sidebarAgeNode && staleNode && !staleNode.hidden ? staleNode.getBoundingClientRect().height : 0;
+    root.style.setProperty("--snapshot-offset", height + "px");
+  }
+  if (staleNode && sidebarAgeNode) {
+    window.addEventListener("resize", syncStaleOffset);
+    if ("ResizeObserver" in window) { new ResizeObserver(syncStaleOffset).observe(staleNode); }
+  }
   function ageText(milliseconds) {
     var seconds = Math.floor(milliseconds / 1000);
     if (seconds < 60) { return seconds + "s"; }
@@ -338,8 +346,9 @@
     if (!staleNode) { return; }
     staleNode.hidden = !old;
     staleNode.textContent = old ? "STALE: published " + ageText(publishedSeconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
+    syncStaleOffset();
   }
-  tick(); window.setInterval(tick, 30000);
+  syncStaleOffset(); tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
   var orders = document.getElementById("view-orders");
   if (orders && orders.dataset.writeToken) {

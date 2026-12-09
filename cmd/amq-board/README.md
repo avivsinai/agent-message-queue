@@ -721,10 +721,11 @@ Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
 Appearance and Navigation controls sit in a collapsed Settings item below
 the page list. Desktop configured sidebars use a sticky full-height tinted
-column. The page list scrolls without moving the static Owner footer, and
-project names stay on one line with overflow shown as an ellipsis. The brand
-and snapshot status sit inside the column, Settings stays above Owner, and
-rows have end-aligned counts. The stale banner stays above workspace content.
+column. The page list scrolls without moving the static Owner footer. The
+project name is the main sidebar title and wraps instead of truncating; AMQ
+is its small product label. Snapshot status sits inside the column, Settings stays above Owner, and
+rows have end-aligned counts. The stale banner stays full width above both
+columns, and the sidebar uses the remaining viewport height.
 Home omits text that names an unlisted Floor view. A view can provide one of
 the named `nav-new-team` or `nav-teams` template hooks; these templates
 render nothing until such a view is registered.

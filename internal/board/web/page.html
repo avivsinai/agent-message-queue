@@ -11,7 +11,7 @@
 <style>{{.CSS}}</style>
 </head>
 <body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}">
-{{if not .PageSet}}<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>{{end}}
+<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <header class="mast-band"><div class="mast">
@@ -37,8 +37,7 @@
 </nav>{{if .PageSet}}{{template "nav-owner" .}}{{end}}
 </div>
 <div class="workspace">
-{{if .PageSet}}<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
-{{end}}<main id="content">
+<main id="content">
 {{if .AnswerNotice}}<p class="answer-note" data-answer-notice>{{.AnswerNotice}}</p>{{end}}
 {{end}}
 {{define "page-end"}}</main>

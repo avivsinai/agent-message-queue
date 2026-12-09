@@ -264,8 +264,27 @@ func TestHomeOmitsHiddenFloorText(t *testing.T) {
 	if strings.Contains(out.String(), "Last-known seat evidence is on Floor") {
 		t.Error("Home names Floor outside the configured page set")
 	}
-	if !strings.Contains(out.String(), "<div class=\"workspace\">\n<p class=\"snapshot-stale") {
-		t.Error("configured stale banner must stay inside the workspace, beside the sticky sidebar")
+	html := out.String()
+	stale := strings.Index(html, `<p class="snapshot-stale`)
+	for _, marker := range []string{`<header class="mast-band">`, `<div class="shell">`} {
+		if at := strings.Index(html, marker); stale < 0 || at < 0 || stale > at {
+			t.Errorf("configured stale banner must precede %s", marker)
+		}
+	}
+}
+
+// Regression: a configured Home hid Fleet data when no Floor page was available.
+func TestHomeKeepsFleetFactsWithoutFloor(t *testing.T) {
+	m := healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	m.Config.Pages = []string{"home"}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, fleet, _ := strings.Cut(out.String(), `id="home-floor"`)
+	fleet, _, _ = strings.Cut(fleet, "</section>")
+	if !strings.Contains(fleet, "1 stalled") || strings.Contains(fleet, `class="item-meta current-only"`) {
+		t.Errorf("Home hid its recorded Fleet facts with Floor unavailable: %s", fleet)
 	}
 }
 
