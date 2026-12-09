@@ -203,7 +203,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
 				err = svc.Tracker.Close(o.card.ID, reason)
 			}
-		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
+		} else if o.card.Status != "closed" && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
 		}
 		if err != nil {
@@ -304,6 +304,24 @@ func (o *operation) move() error {
 		last := o.h.requests[len(o.h.requests)-1]
 		if last.Closed && last.Owner.Handle == o.To && thread.ValidSuccessor(old.Opener, last.Opener) {
 			next = last
+		}
+	}
+	// A completed move whose new assignee has already replied done can still
+	// be retried (for example, to recover a failed stop notice or tracker write).
+	if next == nil && old == nil && len(o.h.requests) > 0 {
+		last := o.h.requests[len(o.h.requests)-1]
+		if last.Closed && last.Owner.Handle == o.To {
+			if successor, _ := thread.ReplacementID(last.Opener, last.ClosedBy); successor == "" {
+				for _, ob := range o.h.requests[:len(o.h.requests)-1] {
+					if id, _ := thread.ReplacementID(ob.Opener, ob.ClosedBy); id == last.Opener.ID && thread.ValidSuccessor(ob.Opener, last.Opener) {
+						if (ob.Requester.Handle != o.Actor || last.Requester.Handle != o.Actor) && o.Actor != thread.HumanHandle {
+							return exitcode.UsageError("only the original requester %s or %s may move this item", ob.Requester.Handle, thread.HumanHandle)
+						}
+						next = last
+						break
+					}
+				}
+			}
 		}
 	}
 	if next != nil {

@@ -205,6 +205,28 @@ func TestDispatchOwnerMovesLeadAssignedItemAndRetriesIdempotently(t *testing.T) 
 	if resumed.Opener != b2 || resumed.Settlement == "" || resumed.Notice == "" {
 		t.Fatalf("resumed owner move = %+v, want opener %s", resumed, b2)
 	}
+
+	// Retry after the new assignee already replied done must reuse the
+	// completed move's IDs and recover a failed tracker update while still
+	// refusing unauthorized actors and later moves to other seats.
+	if err := runReply([]string{"--root", root, "--me", "second", "--id", moved.Opener, "--kind", "status", "--labels", "done", "--body", "Work complete"}); err != nil {
+		t.Fatal(err)
+	}
+	assignee = "first" // simulate a tracker update that failed before retry
+	afterDone := dispatchResult(t, root, run, moveArgs...)
+	if afterDone.Opener != moved.Opener || afterDone.Settlement != moved.Settlement || afterDone.Notice != moved.Notice || assignee != "second" {
+		t.Fatalf("retry after done = %+v (assignee=%q), want same IDs as %+v and assignee=second", afterDone, assignee, moved)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"move", "work-iaof", "--me", "other", "--to", "second", "--reason", "unauthorized", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+	}); err == nil {
+		t.Fatal("unauthorized actor retried completed move, want refusal")
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"move", "work-iaof", "--me", "user", "--to", "other", "--reason", "wrong target", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+	}); err == nil {
+		t.Fatal("move to third seat after completion succeeded, want refusal")
+	}
 	_ = assigned
 }
 

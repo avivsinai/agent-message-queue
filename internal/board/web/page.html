@@ -233,6 +233,7 @@
         {{if $item.Summary}}<p class="dispatch-summary">{{$item.Summary}}</p>{{end}}
         {{if $.WriteToken}}
         {{if $item.SessionKnown}}
+        {{if $item.MoveNotice}}<p class="dispatch-meta">{{$item.MoveNotice}}</p>{{end}}
         <div class="dispatch-controls">
           {{if $item.MoveSeats}}
           <details class="dispatch-action item-details">
@@ -245,9 +246,10 @@
               <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
             </form>
           </details>
-          {{else}}
+          {{else if not $item.MoveNotice}}
           <p class="dispatch-meta">Move unavailable: no other seats in this assignment session.</p>
           {{end}}
+          {{if $item.AllowFinish}}
           <details class="dispatch-action item-details">
             <summary>Finish</summary>
             <form class="dispatch-form" data-dispatch-form="dispatch.finish" data-item="{{$item.ID}}" data-session="{{$item.Session}}">
@@ -259,6 +261,7 @@
               <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
             </form>
           </details>
+          {{end}}
         </div>
         {{else}}
         <p class="dispatch-meta">{{$item.UnavailableReason}}</p>
