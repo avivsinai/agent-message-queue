@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -145,3 +147,21 @@ func TestInstalledIdentityResolvesTheSibling(t *testing.T) {
 }
 
 func inodeOf(info os.FileInfo) uint64 { id, _ := statIdentity(info); return id.Inode }
+
+// Regression (7agy): a missing inspection tool retains its cause so doctor
+// can name the dependency and PATH check rather than suggest a blind retry.
+func TestLsofMissingKeepsNotFoundCause(t *testing.T) {
+	orig := lsofCLI
+	t.Cleanup(func() { lsofCLI = orig })
+	lsofCLI = func(ctx context.Context, pid int) ([]byte, error) {
+		return nil, &exec.Error{Name: "lsof", Err: exec.ErrNotFound}
+	}
+	_, err := processIdentityOS(context.Background(), 111)
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("missing lsof error = %v, want exec.ErrNotFound preserved", err)
+	}
+	notes := staleACPNotes([]staleProbe{{PID: 111, Reason: err.Error()}}, "/opt/homebrew/bin/amq-acp")
+	if len(notes) != 1 || !strings.Contains(notes[0].Detail, "lsof is not available") || !strings.Contains(notes[0].Remedy, "/usr/sbin") || strings.Contains(notes[0].Remedy, "Re-run") {
+		t.Fatalf("missing lsof note = %+v", notes)
+	}
+}
