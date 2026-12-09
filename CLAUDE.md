@@ -99,6 +99,12 @@ Mailbox layout:
   issue tracker this repository uses; a bead is one work item with an id like
   `agent-message-queue-abcd`, and the board links a pull request to its bead via
   the bead's `external_ref: gh-N` or the PR's `Bead: <id>` trailer.
+- **Dispatch** records each work item on a local `work/<key>` thread before it
+  updates the linked tracker card. A seat other than the assignee can finish
+  against a verified merged PR. A seat other than the requester or `user`
+  needs a PR linked to the item. Only the requester or `user` can finish by
+  disposition. `land` requires an AMQ review GO for the exact head and green
+  required checks. See [Work items](COOP.md#work-items).
 - **Atomic delivery & format**: writers create and sync in `tmp`, then rename
   into `new`; readers scan `new` and `cur`. Messages are JSON frontmatter,
   `---`, and Markdown body; P2P threads use `p2p/<lower>__<higher>`.
@@ -178,6 +184,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor` |
+| Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
 | Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages) |

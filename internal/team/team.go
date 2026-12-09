@@ -127,7 +127,7 @@ func readRecord(teams *fsq.DeliveryRoot, name string) (Record, error) {
 		return Record{}, err
 	}
 	if len(data) > maxRecordBytes {
-		return Record{}, errors.New("team record exceeds 256 KiB")
+		return Record{}, fmt.Errorf("%w: team record exceeds 256 KiB", ErrRecordUnreadable)
 	}
 	record, err := decodeRecord(data)
 	if err != nil {
@@ -246,7 +246,7 @@ func openBaseRoot(path string) (*fsq.DeliveryRoot, error) {
 		return nil, fmt.Errorf("unknown AMQ base root %s", path)
 	}
 	if base != "" {
-		return nil, fmt.Errorf("root must be a base root, not session root %s", base)
+		return nil, fmt.Errorf("root %s must be a base root, not a session root under %s", path, base)
 	}
 	return openQueueRoot(path)
 }
