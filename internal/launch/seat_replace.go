@@ -57,6 +57,8 @@ type SeatReplaceTarget struct {
 	StopSeam                string `json:"stop_seam,omitempty"`
 	StopState               string `json:"stop_state,omitempty"`
 	WakeState               string `json:"wake_state,omitempty"`
+	Ticket                  string `json:"ticket,omitempty"`
+	Conversation            string `json:"conversation,omitempty"`
 	ConversationDisposition string `json:"conversation_disposition,omitempty"`
 	Mailbox                 string `json:"mailbox"`
 }
@@ -211,11 +213,25 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasJournal {
-		if journal.SeatOp == nil || journal.SeatOp.Operation != SeatOpReplace || journal.SeatOp.Handle != req.Handle || journal.SeatOp.Phase != SeatOpPhaseSettlingAbsent {
+		if journal.SeatOp == nil || journal.SeatOp.Operation != SeatOpReplace || journal.SeatOp.Handle != req.Handle {
 			r.refuse("launch_journal_unresolved", "resolve the existing launch recovery journal before replacing a seat")
 			return r
 		}
-		return resumeSettlingAbsentSeatOp(req, journal, r)
+		switch journal.SeatOp.Phase {
+		case SeatOpPhaseSettlingAbsent:
+			if journal.SeatOp.Baseline.Backend == LauncherRex {
+				return resumeRexSettlingAbsentSeatOp(req, journal, r)
+			}
+			return resumeSettlingAbsentSeatOp(req, journal, r)
+		case SeatOpPhaseIntent, SeatOpPhaseMutated:
+			if journal.SeatOp.Baseline.Backend == LauncherRex {
+				return resumeRexSeatReplace(req, journal, r)
+			}
+			return resumePathBSeatReplace(req, journal, r)
+		default:
+			r.refuse("launch_journal_unresolved", "resolve the existing launch recovery journal before replacing a seat")
+			return r
+		}
 	}
 
 	// Load binding and validate generation CAS before acquiring mutation locks.
@@ -238,9 +254,11 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 
-	// Slice 1 supports tmux only.
+	if binding.Backend == LauncherRex {
+		return replaceRexSeat(req, binding, r)
+	}
 	if binding.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace Slice 1 supports tmux only (bound backend is %s)", binding.Backend))
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace currently supports tmux and rex (bound backend is %s)", binding.Backend))
 		return r
 	}
 	tmuxBackend, ok := req.Backends[LauncherTMux].(*TmuxBackend)
@@ -330,10 +348,26 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	// Inspect target pane and surviving siblings in tmux.
 	view, viewErr := tmuxBackend.seatView(req.Context, paneID)
 	if viewErr != nil {
-		if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, binding, paneID); absErr == nil && !moved {
-			r.refuse("seat_terminal_absent", fmt.Sprintf("pane %s for %s is absent; Slice 1 requires a retained dead tmux pane (remain-on-exit on)", paneID, req.Handle))
+		moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, binding, paneID)
+		if absErr == nil && !moved {
+			if sessionID, sessionName, sessErr := parseTmuxSessionResource(binding); sessErr == nil {
+				return replaceAbsentTmuxSeat(req, tmuxBackend, binding, sessionID, sessionName, targetRes, paneID, priorTicket, hasPriorTicket, r)
+			}
+			r.refuse("seat_terminal_absent", fmt.Sprintf("pane %s for %s is absent and layout is not a session-owned tmux layout; run amq launch or amq launch close", paneID, req.Handle))
 			return r
-		} else if absErr == nil && moved {
+		}
+		if absErr == nil && moved {
+			if pv, pErr := tmuxBackend.paneInspection(req.Context, paneID); pErr == nil &&
+				pv.handle == req.Handle && pv.layout == binding.LaunchNonce && strconv.Itoa(pv.serverPID) == parseTmuxEpoch(binding) && !pv.dead {
+				reason := "seat_live_or_unverified"
+				if req.Stop && hasPriorTicket {
+					reason = StopLiveSeatReason(priorTicket.Provider)
+				}
+				r.Target.StopSeam = "none"
+				r.Target.StopState = "still_running"
+				r.refuse(reason, fmt.Sprintf("exit seat %s gracefully before running amq launch seat replace", req.Handle))
+				return r
+			}
 			r.refuse("seat_leaf_moved", fmt.Sprintf("pane %s for %s is live outside its bound layout or not retained", paneID, req.Handle))
 			return r
 		}
@@ -544,26 +578,9 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Anti-TOCTOU re-read of .amq/launch.json, digest, trust, and executable identities.
-	reloadedCfg := req.Config
-	if req.ReloadConfig != nil {
-		reloadedCfg, err = req.ReloadConfig()
-		if err != nil {
-			r.refuse("launch_authority_changed", fmt.Sprintf("re-read .amq/launch.json: %v", err))
-			return r
-		}
-	}
-	reloadedAMQ, err := resolveLaunchAMQExecutable(req.AMQPath, req.ProjectRoot)
-	if err != nil {
-		r.refuse("launch_authority_changed", err.Error())
-		return r
-	}
-	_, targetPlanned, reloadedDigest, reloadedSnapshot, _, reloadErr := buildSeatReplaceFreshPlan(req, reloadedCfg, reloadedAMQ, seatNonce)
-	if reloadErr != nil || reloadedDigest != freshDigest || !reflect.DeepEqual(reloadedSnapshot, authSnapshot) {
-		r.refuse("launch_authority_changed", "launch declaration or executable identities changed before apply; retry")
-		return r
-	}
-	if okTrusted, tCheckErr := isSeatReplaceDigestTrusted(req.TrustStore, reloadedDigest); tCheckErr != nil || !okTrusted {
-		r.refuse("untrusted_config_digest", "trust record changed before apply; retry")
+	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot)
+	if authErr != nil {
+		r.refuse(authReason, authErr.Error())
 		return r
 	}
 
@@ -1222,14 +1239,45 @@ func validateSettlingAbsentBinding(wantGen string, op *SeatOpIntent, curBinding 
 	}
 }
 
+func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest string, authSnapshot seatAuthSnapshot) (ProjectConfig, plannedAgent, string, string, error) {
+	reloadedCfg := req.Config
+	if req.ReloadConfig != nil {
+		var err error
+		reloadedCfg, err = req.ReloadConfig()
+		if err != nil {
+			return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", fmt.Errorf("re-read .amq/launch.json: %w", err)
+		}
+	}
+	reloadedAMQ, err := resolveLaunchAMQExecutable(req.AMQPath, req.ProjectRoot)
+	if err != nil {
+		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", err
+	}
+	_, targetPlanned, reloadedDigest, reloadedSnapshot, _, reloadErr := buildSeatReplaceFreshPlan(req, reloadedCfg, reloadedAMQ, seatNonce)
+	if reloadErr != nil || reloadedDigest != freshDigest || !reflect.DeepEqual(reloadedSnapshot, authSnapshot) {
+		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", errors.New("launch declaration or executable identities changed before apply; retry")
+	}
+	if okTrusted, tCheckErr := isSeatReplaceDigestTrusted(req.TrustStore, reloadedDigest); tCheckErr != nil || !okTrusted {
+		return ProjectConfig{}, plannedAgent{}, "", "untrusted_config_digest", errors.New("trust record changed before apply; retry")
+	}
+	return reloadedCfg, targetPlanned, reloadedAMQ, "", nil
+}
+
+func settlingTargetResource(op *SeatOpIntent) string {
+	if op.NewResource != "" {
+		return op.NewResource
+	}
+	return op.OldResource
+}
+
 func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	settlement := op.Settlement
+	targetRes := settlingTargetResource(op)
 	r.setBackend(op.Baseline.Backend)
 	r.setBindingGenerations(op.Baseline)
 	r.SeatGeneration = op.SeatNonce
 	r.Target.PreviousResource = op.OldResource
-	r.Target.Resource = op.OldResource
+	r.Target.Resource = targetRes
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
 
 	// Accept live binding.json matching Baseline, *SettledBinding (!BindingAbsent),
@@ -1253,9 +1301,9 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		r.refuse("backend_unverified", err.Error())
 		return r
 	}
-	paneID, ok := parseTmuxPaneResource(op.OldResource)
+	paneID, ok := parseTmuxPaneResource(targetRes)
 	if !ok {
-		r.refuse("invalid_bound_resource", fmt.Sprintf("invalid resource %q in settlement journal", op.OldResource))
+		r.refuse("invalid_bound_resource", fmt.Sprintf("invalid resource %q in settlement journal", targetRes))
 		return r
 	}
 
@@ -1317,7 +1365,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 			}
 		}
 		var ok bool
-		stopPlan, stopTargets, ok = preflightTargetVacancyOrStop(req, op.Baseline, op.Handle, op.OldResource, op.PriorTicket, &r)
+		stopPlan, stopTargets, ok = preflightTargetVacancyOrStop(req, op.Baseline, op.Handle, targetRes, op.PriorTicket, &r)
 		if !ok {
 			return r
 		}
@@ -1405,7 +1453,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 				return r
 			}
 		} else {
-			if _, _, ok := preflightTargetVacancyOrStop(req, liveJournal.SeatOp.Baseline, liveJournal.SeatOp.Handle, liveJournal.SeatOp.OldResource, liveJournal.SeatOp.PriorTicket, &r); !ok {
+			if _, _, ok := preflightTargetVacancyOrStop(req, liveJournal.SeatOp.Baseline, liveJournal.SeatOp.Handle, settlingTargetResource(liveJournal.SeatOp), liveJournal.SeatOp.PriorTicket, &r); !ok {
 				return r
 			}
 		}
@@ -1416,7 +1464,8 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, lease *Lease, journal LaunchJournal, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	settlement := op.Settlement
-	paneID, _ := parseTmuxPaneResource(op.OldResource)
+	targetRes := settlingTargetResource(op)
+	paneID, _ := parseTmuxPaneResource(targetRes)
 
 	// Step 2: Close ONLY the positively verified vacant dead target pane if still present.
 	if view, vErr := tmuxBackend.seatView(req.Context, paneID); vErr == nil {
@@ -1439,6 +1488,14 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 	if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, op.Baseline, paneID); absErr != nil || moved {
 		r.refuse("seat_close_unconfirmed", fmt.Sprintf("pane %s is not confirmed globally absent", paneID))
 		return r
+	}
+	if op.NewResource != "" && op.OldResource != "" && op.OldResource != op.NewResource {
+		if oldPaneID, ok := parseTmuxPaneResource(op.OldResource); ok {
+			if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(req.Context, op.Baseline, oldPaneID); absErr != nil || moved {
+				r.refuse("seat_close_unconfirmed", fmt.Sprintf("old pane %s is not confirmed globally absent", oldPaneID))
+				return r
+			}
+		}
 	}
 	if err := callCrashHook(req.CrashHook, "seat_settling_pane_closed"); err != nil {
 		r.refuse("crash_injected", err.Error())
@@ -1578,8 +1635,12 @@ func verifySettlingAbsentArtifactsAdmissible(root *fsq.DeliveryRoot, op *SeatOpI
 	if err != nil {
 		return err
 	}
-	if hasTicket && (ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionPending) {
-		return fmt.Errorf("ticket for %s is in state %q (nonce %s), not unprogressed pending", op.Handle, ticket.State, ticket.LaunchNonce)
+	if hasTicket {
+		stagedPending := ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionPending
+		exactPrior := op.PriorTicket != nil && reflect.DeepEqual(ticket, *op.PriorTicket)
+		if !stagedPending && !exactPrior {
+			return fmt.Errorf("ticket for %s is in state %q (nonce %s), not unprogressed pending or exact prior snapshot", op.Handle, ticket.State, ticket.LaunchNonce)
+		}
 	}
 	conv, hasConv, err := loadOptionalConversation(root, op.Handle)
 	if err != nil {
@@ -1848,7 +1909,7 @@ func verifyCallerOutsideBoundSeats(root *fsq.DeliveryRoot, binding BindingRecord
 		}
 		for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
 			if holder != nil && RunsUnderProcess(*holder) {
-				return fmt.Errorf("run amq launch seat replace from outside the target session (caller is inside seat %s)", h)
+				return fmt.Errorf("run amq launch seat from outside the target session (caller is inside seat %s)", h)
 			}
 		}
 	}
@@ -1866,6 +1927,20 @@ func validateSeatTicketForBinding(root *fsq.DeliveryRoot, b BindingRecord, targe
 	if ticket.TmuxPane != nil {
 		layout = ticket.TmuxPane.LayoutNonce
 		resource = tmuxPaneResource(ticket.TmuxPane.Pane)
+	} else if ticket.RexSeat != nil {
+		layout = ticket.RexSeat.Layout
+		if ticket.RexSeat.Block != "" {
+			resource = rexBlockPrefix + ticket.RexSeat.Block
+		}
+		if winID, _, wErr := parseRexWindowResource(b); wErr == nil && ticket.RexSeat.Window != "" && ticket.RexSeat.Window != winID {
+			return fmt.Errorf("execution rex window differs for %s", target.Agent)
+		}
+		if ticket.RexSeat.Instance != "" && rexInstancePrefix+ticket.RexSeat.Instance != b.InstanceIdentity && !rexRestoredSeat(b, ticket) {
+			return fmt.Errorf("execution rex server generation differs for %s", target.Agent)
+		}
+	} else if ticket.SeatLayoutNonce != "" {
+		layout = ticket.SeatLayoutNonce
+		resource = ticket.SeatResource
 	}
 	if layout != b.LaunchNonce || !strings.EqualFold(resource, target.OpaqueID) {
 		return fmt.Errorf("execution layout generation or resource differs for %s", target.Agent)

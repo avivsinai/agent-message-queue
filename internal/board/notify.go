@@ -167,6 +167,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			recipients, seatTargeted := plan.Recipients, false
 			switch problem.Kind {
+			case ProblemPRCIFailed:
+				// An external contributor's unmapped login is not a mailbox.
+				// The normal recipient check falls back to the configured lead.
+				if problem.Handle != "" {
+					recipients, seatTargeted = plan.readySeatRecipients(problem)
+				}
 			case ProblemReadyNotBegun, ProblemSeatSilentOnWork:
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
 			case ProblemIdleSeatReadyWork:
@@ -270,6 +276,10 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	text := problem.Text
 	if seatTargeted {
 		switch problem.Kind {
+		case ProblemPRCIFailed:
+			// The mapped builder, not a guessed external account, receives
+			// this current-head failure with its concrete check and URL.
+			text = problem.Text
 		case ProblemIdleSeatReadyWork:
 			text = fmt.Sprintf("You are idle and ready work is waiting: %s. Claim it with `%s`, or tell the lead in one line why not.", cleanTitle(problem.readyTitle), problem.claimCommand)
 		case ProblemSeatSilentOnWork:

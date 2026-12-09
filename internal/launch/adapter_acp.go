@@ -104,6 +104,9 @@ func (adapter *ACPAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	if request.InitialInput != nil {
 		return AgentPlan{}, fmt.Errorf("initial input is unsupported for an acp seat")
 	}
+	if request.ResumeInput != nil {
+		return AgentPlan{}, fmt.Errorf("resume input is unsupported for an acp seat")
+	}
 	if adapter.host == "" {
 		return AgentPlan{}, fmt.Errorf("%s is not validated for this project", acpHostCommand)
 	}

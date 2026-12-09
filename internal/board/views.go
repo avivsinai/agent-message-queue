@@ -202,7 +202,11 @@ func flowViewFields(m Model) map[string]any {
 	for _, stage := range m.Flow {
 		ids = append(ids, stage.CardIDs...)
 	}
-	return map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	fields := map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	if len(m.Unreleased) > 0 {
+		fields["unreleased"] = m.Unreleased
+	}
+	return fields
 }
 
 func nextViewFields(m Model) map[string]any {
@@ -210,5 +214,9 @@ func nextViewFields(m Model) map[string]any {
 	for _, next := range m.Next {
 		ids = append(ids, next.CardID)
 	}
-	return map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+	fields := map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+	if len(m.Unreleased) > 0 {
+		fields["unreleased"] = m.Unreleased
+	}
+	return fields
 }

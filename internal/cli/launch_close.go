@@ -110,11 +110,12 @@ func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, er
 	base = absPath(resolveRoot(base))
 	target := filepath.Join(base, session)
 	if explicitRoot != "" {
-		actual := absPath(resolveRoot(explicitRoot))
-		if actual == base {
+		actual, realBase := canonicalDiagnosticPath(explicitRoot), canonicalDiagnosticPath(base)
+		realTarget := filepath.Join(realBase, session)
+		if actual == base || actual == realBase {
 			return nil, UsageError("--root must select a named session")
 		}
-		if actual != target {
+		if actual != target && actual != realTarget {
 			return nil, ContextMismatchError("session root %s is outside project base %s", actual, base)
 		}
 	}
