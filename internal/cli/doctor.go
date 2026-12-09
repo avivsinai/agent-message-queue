@@ -52,6 +52,8 @@ func runDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonFlag := fs.Bool("json", false, "Output as JSON")
 	jsonSchemaFlag := addJSONSchemaFlag(fs)
+	factsFlag := fs.Bool("facts", false, "With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path")
+	allSessionsFlag := fs.Bool("all-sessions", false, "Include canonical sessions and the base queue in the facts view")
 	opsFlag := fs.Bool("ops", false, "Include runtime operational checks")
 	fixWakeLocksFlag := fs.Bool("fix-wake-locks", false, "Remove stale wake lock files (implies --ops)")
 	fixMailboxesFlag := fs.Bool("fix-mailboxes", false, "Create missing required directories for configured mailboxes")
@@ -107,6 +109,23 @@ func runDoctor(args []string) error {
 	}
 	if err := validateJSONSchemaFlag(fs, *jsonFlag, *jsonSchemaFlag); err != nil {
 		return err
+	}
+	if *factsFlag || *allSessionsFlag {
+		if !*factsFlag || !*allSessionsFlag || !*jsonFlag {
+			return UsageError("the facts view requires --facts --all-sessions --json")
+		}
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "facts", "all-sessions", "json":
+			default:
+				conflict = f.Name
+			}
+		})
+		if conflict != "" {
+			return UsageError("--facts cannot be combined with --%s", conflict)
+		}
+		return writeDoctorFacts()
 	}
 	if (*dryRunFlag || *yesFlag) && !*migrateHomeFlag {
 		return UsageError("--dry-run and --yes require --migrate-home")

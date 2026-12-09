@@ -1270,10 +1270,14 @@ pass. A rerun finishes an interrupted move.
 --json requires --dry-run or --yes.
 
 Options:
+  -all-sessions
+        Include canonical sessions and the base queue in the facts view
   -base-root string
         Config-authority root for an explicit session --root
   -dry-run
         With --migrate-home, show the move without changing anything
+  -facts
+        With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path
   -fix-mailboxes
         Create missing required directories for configured mailboxes
   -fix-wake-locks
