@@ -76,6 +76,8 @@ type ReconcileRequest struct {
 	Rebind               bool
 	HostIdentity         string
 	CrashHook            func(string) error
+	// TrustDeclaration covers the generated fresh and resume carriers of a project launch.
+	TrustDeclaration bool
 	// HeldLease lets Apply retain session authority across its lease-held
 	// re-Prepare, roster provisioning, and the existing reconciliation crash
 	// contract. Reconcile validates but never releases a caller-owned lease.
@@ -210,6 +212,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	request.AMQPath = amqExecutable
+	if request.TrustDeclaration && request.AuthorizedAMQ == nil {
+		path, identity, err := canonicalFile(amqExecutable)
+		if err != nil {
+			return result, err
+		}
+		request.AuthorizedAMQ = &PreparedExecutable{Path: path, Identity: identity}
+	}
 	if !authorizedAMQUnchanged(request.AuthorizedAMQ, amqExecutable) {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "authorized_identity_changed"
 		return result, nil
@@ -308,12 +317,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, err
 		}
 	}
-	trustDigest, err := ExecutionTrustDigestWithAuthority(plan, request.Session, request.Root, request.TrustAuthorityDigest)
+	trust, err := request.planTrust(plan)
 	if err != nil {
 		return result, err
 	}
-	result.Plan, result.SemanticDigest = &plan, trustDigest
-	trusted, err := ensurePlanTrust(request, plan, trustDigest)
+	result.Plan, result.SemanticDigest = &plan, trust.current
+	trusted, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
 		markPlannedAgents(&result, planned, 6, "trust_state_unreadable")
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
@@ -1473,11 +1482,11 @@ func withAdapterExecution(cfg ProjectConfig, adapters map[string]HarnessAdapter,
 	return out
 }
 
-func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, error) {
+func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, error) {
 	if request.TrustStore == nil {
 		return false, nil
 	}
-	_, trusted, err := request.TrustStore.LoadForDigest(digest)
+	_, trusted, err := request.TrustStore.loadForDigests(trust.current, trust.exact)
 	if err != nil {
 		return false, err
 	}
@@ -1487,11 +1496,11 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, 
 	if request.ConfirmTrust == nil {
 		return false, nil
 	}
-	confirmed, err := request.ConfirmTrust(plan, digest)
+	confirmed, err := request.ConfirmTrust(plan, trust.current)
 	if err != nil || !confirmed {
 		return false, err
 	}
-	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: digest})
+	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
 func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

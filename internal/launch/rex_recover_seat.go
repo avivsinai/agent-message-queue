@@ -939,11 +939,11 @@ func rexRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectResult
 	if prior, err := result.Plan.SemanticDigest(); err != nil || authorized != prior {
 		return target, LaunchJournal{}, seatRefusal(handle, "authorized resume plan changed", err)
 	}
-	digest, err := ExecutionTrustDigestWithAuthority(plan, r.Session, r.Root, r.TrustAuthorityDigest)
-	if err != nil || digest != result.SemanticDigest {
+	trust, err := r.planTrust(plan)
+	if err != nil || trust.current != result.SemanticDigest {
 		return target, LaunchJournal{}, seatRefusal(handle, "launch authority changed", err)
 	}
-	if _, trusted, err := r.TrustStore.LoadForDigest(digest); err != nil || !trusted {
+	if _, trusted, err := r.TrustStore.loadForDigests(trust.current, trust.exact); err != nil || !trusted {
 		return target, LaunchJournal{}, seatRefusal(handle, "launch plan is no longer trusted", err)
 	}
 	j, err := NewLaunchJournal(r, LauncherRex, detect, plan, authorized, nonce, plannedAgentResults(staged.Agents, agents), plannedConversations(agents), time.Now())

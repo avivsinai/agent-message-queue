@@ -226,7 +226,7 @@ Options:
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
   -fresh
-        Start fresh conversations for this launch
+        Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
         Emit JSON output
   -launcher string
@@ -2563,7 +2563,7 @@ Options:
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
   -fresh
-        Start fresh conversations for this launch
+        Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
         Emit JSON output
   -launcher string

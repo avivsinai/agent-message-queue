@@ -19,6 +19,14 @@ const executionTrustDigestVersion = 1
 // distinguish a selector-free launch after default_session changes. An empty
 // authorityDigest keeps the pre-authority digest.
 func ExecutionTrustDigestWithAuthority(plan Plan, session string, root *fsq.DeliveryRoot, authorityDigest string) (string, error) {
+	planDigest, err := plan.TrustSemanticDigest()
+	if err != nil {
+		return "", err
+	}
+	return pinnedTrustDigest(planDigest, session, root, authorityDigest)
+}
+
+func pinnedTrustDigest(planDigest, session string, root *fsq.DeliveryRoot, authorityDigest string) (string, error) {
 	if !canonicalSessionPattern.MatchString(session) || strings.HasPrefix(session, "-") {
 		return "", fmt.Errorf("invalid trust session %q", session)
 	}
@@ -26,10 +34,6 @@ func ExecutionTrustDigestWithAuthority(plan Plan, session string, root *fsq.Deli
 		return "", fmt.Errorf("missing pinned session root")
 	}
 	if err := root.VerifyBase(); err != nil {
-		return "", err
-	}
-	planDigest, err := plan.TrustSemanticDigest()
-	if err != nil {
 		return "", err
 	}
 	rootPath, err := filepath.Abs(root.Base())

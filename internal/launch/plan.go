@@ -286,6 +286,20 @@ func (p Plan) semanticDigest(allowEmpty, trustProjection bool) (string, error) {
 	if err := p.validateForDigest(allowEmpty); err != nil {
 		return "", err
 	}
+	agents := p.staticAgents(trustProjection)
+	canonical, err := json.Marshal(struct {
+		RecoverExitedSeats bool              `json:"recover_exited_seats,omitempty"`
+		Version            int               `json:"version"`
+		Agents             []staticAgentPlan `json:"agents"`
+	}{RecoverExitedSeats: p.RecoverExitedSeats, Version: p.Version, Agents: agents})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 	agents := make([]staticAgentPlan, len(p.Agents))
 	for i, agent := range p.Agents {
 		argv := make([]canonicalArgument, len(agent.Argv))
@@ -311,16 +325,7 @@ func (p Plan) semanticDigest(allowEmpty, trustProjection bool) (string, error) {
 		}
 	}
 	slices.SortFunc(agents, func(a, b staticAgentPlan) int { return strings.Compare(a.Handle, b.Handle) })
-	canonical, err := json.Marshal(struct {
-		RecoverExitedSeats bool              `json:"recover_exited_seats,omitempty"`
-		Version            int               `json:"version"`
-		Agents             []staticAgentPlan `json:"agents"`
-	}{RecoverExitedSeats: p.RecoverExitedSeats, Version: p.Version, Agents: agents})
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(canonical)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return agents
 }
 
 func canonicalPlanExecution(options *PrepareExecutionOptions) *PrepareExecutionOptions {
