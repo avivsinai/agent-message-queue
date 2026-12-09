@@ -1652,9 +1652,6 @@ func recordAttachIdentity(stderr io.Writer, root, handle, kind string) {
 		return
 	}
 	record := agentidentity.New(handle, harness.Lookup(kind).Name, "", time.Now())
-	if previous, err := agentidentity.Read(root, handle); err == nil && previous.Harness == record.Harness {
-		record.Launch = previous.Launch
-	}
 	err := func() error {
 		identity, err := fsq.SnapshotDeliveryRoot(root)
 		if err != nil {
@@ -1667,6 +1664,11 @@ func recordAttachIdentity(stderr io.Writer, root, handle, kind string) {
 		defer func() { _ = deliveryRoot.Close() }()
 		if err := sessionguard.VerifyEnvPinOn(deliveryRoot); err != nil {
 			return err
+		}
+		// Read prior facts only through the authorized capability. An
+		// ambient path may name a different root by this point.
+		if previous, err := agentidentity.ReadPinned(deliveryRoot, handle); err == nil && previous.Harness == record.Harness {
+			record.Launch = previous.Launch
 		}
 		return agentidentity.Publish(deliveryRoot, record)
 	}()

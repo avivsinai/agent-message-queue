@@ -1495,6 +1495,8 @@ Usage:
   amq presence set --me <agent> --status <status> [options]
 
 Options:
+  -from-hook
+        Report harness activity separately from status and note
   -json
         Emit JSON output
   -me string
@@ -1503,6 +1505,8 @@ Options:
         Optional note
   -root string
         Root directory for the queue (default ".agent-mail")
+  -serving-generation string
+        Require this live pi bridge generation with --from-hook
   -status string
         Status string
   -strict
@@ -2121,7 +2125,7 @@ handle after this one ended and came back, that session keeps it.
 ```text
 $ amq coop install-hooks --help
 Usage:
-  amq coop install-hooks [--dry-run] [--harness claude|codex]
+  amq coop install-hooks [--dry-run] [--harness claude|codex] [--seat-status]
 
 Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default
 ~/.claude/settings.json), or with --harness codex the wait, attended-stop
@@ -2144,6 +2148,9 @@ after 7 days without a turn; the next turn starts it again.
 The hooks run only in sessions that take part: sessions with AM_ME set, which
 amq coop exec and amq launch set, and sessions bound with amq coop join.
 Other Claude Code sessions start no amq.
+With --seat-status, separate Claude hooks record running and idle in presence
+hook_activity. They do not change the manual status, note or last_seen heartbeat.
+Without --seat-status the installed entries are unchanged.
 
 With --harness codex, the wait hook runs on SessionStart and Stop as an async
 Codex hook and is the doorbell of a chat bound with amq coop join: it queues
@@ -2166,6 +2173,8 @@ Options:
         Print the hooks without changing the settings file
   -harness string
         claude, or codex for the hooks of a joined Codex chat (default "claude")
+  -seat-status
+        Also report Claude seat status through AMQ presence
 ```
 
 ## amq coop uninstall-hooks
@@ -2173,16 +2182,19 @@ Options:
 ```text
 $ amq coop uninstall-hooks --help
 Usage:
-  amq coop uninstall-hooks [--harness claude|codex]
+  amq coop uninstall-hooks [--harness claude|codex] [--seat-status]
 
-Remove the co-op hooks (AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries) from
+Remove the co-op hooks (AMQ_COOP_HOOK, AMQ_COOP_STOP_HOOK and AMQ_SEAT_STATUS_HOOK entries) from
 $CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json), or with
 --harness codex from $CODEX_HOME/hooks.json.
-Other settings and hooks are not changed.
+Other settings and hooks are not changed. With --seat-status only the activity chain
+is removed. Existing hook chains and empty arrays are preserved.
 
 Options:
   -harness string
         claude, or codex (default "claude")
+  -seat-status
+        Remove only Claude seat-status hooks
 ```
 
 ## amq coop hook
@@ -2190,7 +2202,7 @@ Options:
 ```text
 $ amq coop hook --help
 Usage:
-  amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop
+  amq coop hook session-start|pre-compact|stop|prompt|seat-status|wait|codex-wait|codex-prompt|codex-stop
 
 Hook receivers for the co-op hooks; amq coop install-hooks installs them.
 They read AM_ME, AM_ROOT and the session pin from the environment, or the
@@ -2219,6 +2231,8 @@ context conflicts or the mailbox cannot be read.
 
 prompt: on UserPromptSubmit, adds a line of context when unread mail waits;
 prints nothing for the wake's own doorbell.
+
+seat-status applies Claude lifecycle events to opt-in seat presence.
 
 wait rings a supported Claude Code session when it owns the doorbell.
 Desktop sessions support it by default. Terminal sessions enable it with

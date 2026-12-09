@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
 // StationState is a seat's state on the Floor. The board cannot see a
@@ -20,6 +21,7 @@ import (
 type StationState string
 
 const (
+	StationModelError  StationState = "model_error"
 	StationLimit       StationState = "limit_reached"
 	StationStalled     StationState = "stalled"
 	StationWorking     StationState = "working"
@@ -46,7 +48,7 @@ const (
 // that say the seat reads nothing (Off, Not measured, Quiet, Unknown);
 // a Limit reached, a Stalled or a Working seat keeps its state and the
 // may note stays in its plate notes.
-var StationStates = []StationState{StationDialog, StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationDialogMay, StationUnknown}
+var StationStates = []StationState{StationDialog, StationModelError, StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationDialogMay, StationUnknown}
 
 // Title is the state word.
 func (s StationState) Title() string {
@@ -55,6 +57,8 @@ func (s StationState) Title() string {
 		return "Waits on a prompt"
 	case StationDialogMay:
 		return "May wait on a prompt"
+	case StationModelError:
+		return "Stopped: model error"
 	case StationLimit:
 		return "Limit reached"
 	case StationStalled:
@@ -82,7 +86,7 @@ func (s StationState) Glyph() string {
 		return "◇"
 	case StationLimit:
 		return "■"
-	case StationStalled:
+	case StationModelError, StationStalled:
 		return "▲"
 	case StationWorking:
 		return "●"
@@ -112,8 +116,9 @@ type Station struct {
 	// status: self-reports, quoted, never facts. The published station
 	// keeps the seat's own text whatever its age; what the plate shows and
 	// when it hides it are page decisions (summarizeStation).
-	Says   string `json:"says,omitempty"`
-	Status string `json:"status,omitempty"`
+	Says         string                 `json:"says,omitempty"`
+	Status       string                 `json:"status,omitempty"`
+	HookActivity *presence.HookActivity `json:"hook_activity,omitempty"`
 	// StatusAgeSeconds is how long ago the status was set, dated from
 	// when AMQ was read; absent when the record carries no age.
 	StatusAgeSeconds float64 `json:"status_age_seconds,omitempty"`
@@ -410,6 +415,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			st.StatusAgeSeconds = ageFromTime(now, a.PresenceAt, a.PresenceAgeSeconds)
 		}
 	}
+	st.HookActivity = a.HookActivity
 	st.olderStatus = olderStatus(a.PresenceStatus)
 	st.olderSays = olderNote(a.Note, a.NoteAt, now, FreshnessWindow(cfg))
 	if st.olderSays != "" {
@@ -465,6 +471,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			}
 		}
 	}
+
 	// Rule 3 reads the newest usage record alone.
 	workRecent := st.WorkMeasured && !st.WorkActivity.IsZero() && now.Sub(st.WorkActivity) < cfg.LivenessWindow
 	// Rule 4 reads every fact with a time: usage, sent mail, read receipt.
@@ -501,6 +508,11 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
 	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
 		st.State = stationDormant
+		return st
+	}
+
+	if a.modelError != "" {
+		st.State, st.StateWhy = StationModelError, a.modelError+"; retry or pick another model in the seat"
 		return st
 	}
 
@@ -949,7 +961,7 @@ func floorCounts(m Model) (states []string, dormant string) {
 // stationSummary is what a station shows on every face. Every value is
 // cleaned for display.
 type stationSummary struct {
-	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, Older, Limit, Spend string
+	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, HookLine, Older, Limit, Spend string
 	// May is the seat's may-wait note from an unconfirmed prompt marker
 	// that another state rule outranked: the plate shows it in its notes.
 	May string
@@ -962,17 +974,40 @@ func stationPlateID(session, handle string) string {
 	return "station-" + base64.RawURLEncoding.EncodeToString(hash[:12])
 }
 
+func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFor time.Duration) (current, older string) {
+	if activity == nil {
+		return "", ""
+	}
+	observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
+	if err != nil || activity.State != "running" && activity.State != "idle" || observed.After(now.Add(time.Minute)) {
+		return "", ""
+	}
+	line := activity.State
+	if now.Sub(observed) >= freshFor {
+		return "", "hook " + line + " last observed " + age(now.Sub(observed)) + " ago"
+	}
+	line += ", " + age(now.Sub(observed)) + " ago"
+	if activity.BackgroundActive {
+		line += "; background active"
+	}
+	return line, ""
+}
+
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {
 	s := stationSummary{Harness: clean(harnessName(st.Harness)), Now: "no owned work", Says: cleanTitle(st.Says), Limit: clean(st.LimitNote)}
 	// A status is never shown as current: the presence record has no set
 	// time for its text, so its only age would be the heartbeat's. Every
 	// status reads through the Older notes as "set at an unknown time",
 	// once, on every face.
-	s.Status = ""
+	var olderActivity string
+	s.HookLine, olderActivity = hookActivitySummary(st.HookActivity, now, FreshnessWindow(cfg))
 	// What the plate hides joins the side sheet under Older notes: a note
 	// past the freshness window, and every status (the presence record has
 	// no set time for its text, so a status is never shown as current).
 	var older []string
+	if olderActivity != "" {
+		older = append(older, olderActivity)
+	}
 	if st.olderStatus != "" {
 		older = append(older, "status “"+cleanTitle(st.olderStatus)+"”")
 	}

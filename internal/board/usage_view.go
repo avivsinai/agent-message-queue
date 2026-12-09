@@ -50,8 +50,10 @@ type Usage struct {
 // harness account, its limits, its mapped workers and its other sessions in
 // this project.
 type UsageView struct {
-	Fleet    []Usage        `json:"fleet"`
-	Accounts []AccountUsage `json:"accounts"`
+	// ModelStops are current Pi transcript facts for ready conversations.
+	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
+	Fleet      []Usage                      `json:"fleet"`
+	Accounts   []AccountUsage               `json:"accounts"`
 	// FleetByKind splits Fleet by account kind over the same trailing
 	// windows; the rows of all kinds sum to Fleet. An account with no
 	// kind counts as unknown.
@@ -230,6 +232,16 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
+	for _, c := range m.Conversations {
+		stop, ok := r.PiModelStops[c.SessionFile]
+		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {
+			continue
+		}
+		if view.ModelStops == nil {
+			view.ModelStops = make(map[string]usage.PiModelStop)
+		}
+		view.ModelStops[c.SessionFile] = stop
+	}
 	trailing := trailingWindows(r.Now)
 	fleetModels := modelSums{}
 	// Fleet is the per-kind sums summed over every account. Each kind's
@@ -389,6 +401,12 @@ func attachUsage(m *Model) {
 	view := *m.Usage
 	view.Accounts = slices.Clone(view.Accounts)
 	m.Usage = &view
+	stopped := make(map[usage.RosterKey]string)
+	for _, c := range m.Conversations {
+		if stop, ok := view.ModelStops[c.SessionFile]; ok && c.State == "ready" && c.Provider == usage.Pi && c.ID == stop.SessionID {
+			stopped[usage.RosterKey{Session: c.Session, Handle: c.Handle}] = stop.Detail
+		}
+	}
 	perWorker := map[usage.RosterKey][]Usage{}
 	type accountLimit struct {
 		limit  *usage.Limit
@@ -430,6 +448,7 @@ func attachUsage(m *Model) {
 			for j := range agents {
 				a := &agents[j]
 				key := usage.RosterKey{Session: a.Session, Handle: a.Handle}
+				a.modelError = stopped[key]
 				a.Usage, a.LimitReached, a.AccountActiveAt = perWorker[key], reached[key].limit, reached[key].active
 			}
 		}

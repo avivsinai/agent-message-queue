@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
@@ -85,6 +86,13 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 		} else {
 			path = claude.SettingsPath(home)
 			want = coopHooks(bin, claudeidentity.SessionsDir(home))
+			installed, err := seatStatusHooksInstalled(home)
+			if err != nil {
+				pathErr = errors.Join(pathErr, err)
+			} else if installed {
+				version, known := dialogguard.InstalledClaudeVersion()
+				want = append(want, coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, known)...)
+			}
 		}
 		check := doctorCheck{Name: label, Status: "warn"}
 		if err := errors.Join(homeErr, binErr, pathErr); err != nil {

@@ -38,7 +38,10 @@ func managedInvocation(ticket launch.ExecutionTicket) harness.Invocation {
 		facts.Role = ticket.Launch.Role
 		facts.Model = ticket.Launch.Model
 	}
-	inv := harness.Invocation{Harness: launch.HarnessForProvider(ticket.Provider), Launch: &facts}
+	inv := harness.Invocation{Harness: launch.HarnessForProvider(ticket.Provider)}
+	if facts != (agentidentity.LaunchFacts{}) {
+		inv.Launch = &facts
+	}
 	providerIndex := 0
 	if ticket.Wrapper != nil {
 		inv.Wrapper = harness.WrapperName(ticket.Wrapper.Executable)

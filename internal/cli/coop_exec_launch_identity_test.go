@@ -20,4 +20,7 @@ func TestManagedInvocationCarriesDeclaredLaunchIdentity(t *testing.T) {
 	if plain.Launch == nil || plain.Launch.Cwd != "/work/plain" || plain.Launch.Role != "" || plain.Launch.Model != "" {
 		t.Fatalf("plain managed seat launch facts = %+v, want only cwd", plain.Launch)
 	}
+	if empty := managedInvocation(launch.ExecutionTicket{}); empty.Launch != nil {
+		t.Fatalf("empty managed invocation facts = %+v, want no launch object", empty.Launch)
+	}
 }

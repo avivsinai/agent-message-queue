@@ -2,6 +2,7 @@ package agentidentity
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func TestParseDropsWrongTypeLaunchFacts(t *testing.T) {
@@ -71,5 +73,132 @@ func TestPublishReplacesAndNeverCreatesAMailbox(t *testing.T) {
 	got, err = Parse(encoded, "reviewer")
 	if err != nil || got.Harness != second.Harness || got.Launch == nil || got.Launch.Model != "" || got.Launch.Role != "coder" {
 		t.Fatalf("invalid display facts changed the identity: %+v, err=%v", got, err)
+	}
+}
+
+// PR #2004 review: prior launch facts must come from the root
+// authenticated by the attach writer, not the same path after a root swap.
+func TestReadPinnedRefusesAChangedRootAfterAuthorization(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "session1")
+	decoy := t.TempDir()
+	for _, dir := range []string{root, decoy} {
+		if err := fsq.EnsureAgentDirs(dir, "claude"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish := func(dir, cwd, model string) {
+		t.Helper()
+		identity, err := fsq.SnapshotDeliveryRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliveryRoot, err := fsq.OpenDeliveryRoot(dir, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := New("claude", "pi", "", time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC))
+		record.Launch = &LaunchFacts{Role: "lead", Cwd: cwd, Model: model}
+		if err := Publish(deliveryRoot, record); err != nil {
+			_ = deliveryRoot.Close()
+			t.Fatal(err)
+		}
+		if err := deliveryRoot.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(root, "/authorized", "provider/model:good")
+	publish(decoy, "/unverified", "provider/model:wrong")
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sessionguard.EnvRoot, root)
+	t.Setenv(sessionguard.EnvBaseRoot, base)
+	t.Setenv(sessionguard.EnvSession, "session1")
+	t.Setenv(sessionguard.EnvRootID, rootID)
+	t.Setenv(sessionguard.EnvBaseRootID, baseID)
+	// Open and pin before changing the ambient path. The read must stay
+	// bound to this root even if the path now names another mailbox.
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	if err := sessionguard.VerifyEnvPinOn(deliveryRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+".authorized"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(decoy, root); err != nil {
+		t.Fatal(err)
+	}
+	untrusted, err := Read(root, "claude")
+	if err != nil || untrusted.Launch == nil || untrusted.Launch.Model != "provider/model:wrong" {
+		t.Fatalf("root-swap control = %+v, launch=%+v, err=%v; want the decoy facts", untrusted, untrusted.Launch, err)
+	}
+	pinned, err := ReadPinned(deliveryRoot, "claude")
+	if !errors.Is(err, fsq.ErrDeliveryRootChanged) {
+		t.Fatalf("pinned facts = %+v, err=%v; want a changed-root refusal, not the decoy facts", pinned, err)
+	}
+}
+
+// PR #2004 review: parse-and-discard sanitized only a copy, so Publish could
+// write invalid or unreadably large raw bytes.
+func TestPublishSanitizesAndBoundsRecord(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	record := New("reviewer", "pi", "", time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC))
+	record.Launch = &LaunchFacts{Role: "coder", Cwd: "/work/team", Model: strings.Repeat("m", maxRecordBytes*2)}
+	if err := Publish(deliveryRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPinned(deliveryRoot, record.Handle)
+	if err != nil || got.Launch == nil || got.Launch.Role != "coder" || got.Launch.Cwd != "/work/team" || got.Launch.Model != "" {
+		t.Fatalf("published sanitized record = %+v, err=%v", got, err)
+	}
+	info, err := os.Stat(Path(root, record.Handle))
+	if err != nil || info.Size() > maxRecordBytes {
+		t.Fatalf("published size = %d, err=%v", info.Size(), err)
+	}
+	record.Launch = &LaunchFacts{Model: strings.Repeat("m", maxRecordBytes*2)}
+	if err := Publish(deliveryRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Read(root, record.Handle)
+	if err != nil || got.Launch != nil {
+		t.Fatalf("empty sanitized launch = %+v, err=%v; want omitted", got.Launch, err)
+	}
+	before, err := os.ReadFile(Path(root, record.Handle))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.UserAlias = strings.Repeat("a", maxRecordBytes*2)
+	if err := Publish(deliveryRoot, record); err == nil || !strings.Contains(err.Error(), FileName) {
+		t.Fatalf("oversized record publication error = %v", err)
+	}
+	after, err := os.ReadFile(Path(root, record.Handle))
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("oversized refused record changed the mailbox: err=%v", err)
 	}
 }

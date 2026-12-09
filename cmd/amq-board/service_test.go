@@ -13,7 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
@@ -469,6 +472,302 @@ func TestServiceStatusDoesNotCreateAMQHome(t *testing.T) {
 	if err != nil || len(count) != 1 {
 		t.Fatalf("route lookups = %q, error %v; want one", count, err)
 	}
+}
+
+func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	project := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(project)
+	t.Setenv("HOME", project)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(project, "tmp"))
+	run, _ := watchFixture(t)
+	route := boardContext{Root: run.store.BaseRoot, RootID: run.store.BaseRootID, BaseRoot: run.store.BaseRoot, BaseRootID: run.store.BaseRootID, Session: "sample", Project: project, Me: "owner"}
+	rawRoute, err := json.Marshal(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(project, "amq-board")
+	for path, body := range map[string]string{
+		exe:                           "",
+		filepath.Join(project, "amq"): "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", project)
+	previousExe, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() {
+		serviceExecutable, loginservice.Run, loginservice.RunOutput = previousExe, previousRun, previousOutput
+	})
+	serviceExecutable = func() (string, error) { return exe, nil }
+	servicePID := os.Getpid()
+	loginservice.Run = func(string, ...string) error { return nil }
+	loginservice.RunOutput = func(string, ...string) (string, error) {
+		if runtime.GOOS == "darwin" {
+			return fmt.Sprintf("\tstate = running\n\tpid = %d\n", servicePID), nil
+		}
+		return fmt.Sprintf("%d\n", servicePID), nil
+	}
+	u := boardServeUnit(storeDigest(run.store.Dir))
+	configureServe(&u, project, exe, "sample", filepath.Join(run.store.Dir, "serve.log"))
+	content, err := u.Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := u.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := storeDigest(run.store.Dir)
+	owner, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skipf("process-start identity is unavailable: %v", err)
+	}
+	record := serveRecord{URL: "http://127.0.0.1:4242", Token: strings.Repeat("a", 32), PID: owner.PID, ProcessStart: owner.ProcessStart, StoreDigest: digest}
+	write := func() {
+		t.Helper()
+		if err := writeServeFile(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspect := func() serveServiceState {
+		t.Helper()
+		st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if err := os.RemoveAll(filepath.Join(project, ".amq")); err != nil {
+		t.Fatal(err)
+	}
+	if st := inspect(); st.URL != "" {
+		t.Fatalf("URL without a discovery record = %q", st.URL)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".amq")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("serve status created AMQ home: %v", err)
+	}
+	write()
+	st := inspect()
+	wantURL := record.URL + "/" + record.Token + "/"
+	if st.State != "current" || !st.Running || st.URL != wantURL {
+		t.Fatalf("serve status = %+v, want current URL %q", st, wantURL)
+	}
+	if err := os.WriteFile(path, append(content, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st = inspect(); st.State != "stale" || st.URL != wantURL {
+		t.Fatalf("stale serve status = %+v", st)
+	}
+
+	record.StoreDigest = strings.Repeat("b", 64)
+	write()
+	if st = inspect(); st.URL != "" {
+		t.Fatalf("wrong-store URL = %q", st.URL)
+	}
+	record.StoreDigest, record.PID = digest, 99999999
+	write()
+	if st = inspect(); st.URL != "" {
+		t.Fatalf("dead-process URL = %q", st.URL)
+	}
+
+	record.PID = owner.PID
+	write()
+	status := func(asJSON bool) string {
+		t.Helper()
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout := os.Stdout
+		os.Stdout = write
+		code := runServiceStatus(asJSON)
+		os.Stdout = stdout
+		_ = write.Close()
+		output, err := io.ReadAll(read)
+		_ = read.Close()
+		if err != nil || code != 0 {
+			t.Fatalf("status code=%d, error=%v", code, err)
+		}
+		return string(output)
+	}
+	if text := status(false); !strings.Contains(text, wantURL) {
+		t.Fatalf("text status lacks URL: %s", text)
+	}
+	jsonText := status(true)
+	if strings.Contains(jsonText, record.Token) || !strings.Contains(jsonText, `"store_digest":"`+digest+`"`) {
+		t.Fatalf("JSON status exposes a token or lacks its store digest: %s", jsonText)
+	}
+
+	t.Run("requested_store_mismatch", func(t *testing.T) {
+		previousStore := filepath.Join(project, "previous-store", "extensions", "board")
+		previous := boardServeUnit(storeDigest(previousStore))
+		configureServe(&previous, project, exe, "sample", filepath.Join(previousStore, "serve.log"))
+		previousPath, err := previous.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousRaw, err := previous.Content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(previousPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(previousPath, previousRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Remove(path)
+			_ = os.Remove(previousPath)
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Error(err)
+			}
+			record.StoreDigest = digest
+			record.PID = owner.PID
+			record.ProcessStart = owner.ProcessStart
+		})
+		record.StoreDigest = storeDigest(previousStore)
+		write()
+		st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.URL != "" {
+			t.Fatalf("another store supplied a URL: %q", st.URL)
+		}
+		if st.Reason != "installed for another board store" {
+			t.Fatalf("missing requested-store mismatch: %+v", st)
+		}
+		if out := status(false); strings.Contains(out, wantURL) {
+			t.Fatalf("text status supplied another store's URL: %s", out)
+		}
+
+		previousWatch := boardServiceUnit(storeDigest(previousStore))
+		configureWatch(&previousWatch, project, exe, "sample", "", "floor", filepath.Join(previousStore, "watch.log"))
+		previousWatchPath, err := previousWatch.Path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousWatchRaw, err := previousWatch.Content()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(previousWatchPath, previousWatchRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(previousWatchPath) })
+		if out := status(false); strings.Contains(out, wantURL) {
+			t.Fatalf("previous watch and page supplied the old store's URL: %s", out)
+		}
+	})
+
+	t.Run("manager_process_mismatch", func(t *testing.T) {
+		t.Cleanup(func() { servicePID = owner.PID })
+		servicePID = 73
+		write()
+		if st := inspect(); st.URL != "" {
+			t.Fatalf("another live serve replaced the manager-owned URL: %q", st.URL)
+		}
+	})
+	for _, tc := range []struct{ name, start string }{{"missing", ""}, {"wrong", owner.ProcessStart + "-older"}} {
+		t.Run("process_start_"+tc.name, func(t *testing.T) {
+			record.ProcessStart = tc.start
+			write()
+			if st := inspect(); st.URL != "" {
+				t.Fatalf("unknown or stale process identity supplied URL %q", st.URL)
+			}
+		})
+	}
+	record.ProcessStart = owner.ProcessStart
+	for _, tc := range []struct{ name, rawURL string }{
+		{"nonnumeric_port", "http://127.0.0.1:feedback"},
+		{"out_of_range_port", "http://127.0.0.1:65536"},
+		{"wrong_scheme", "https://127.0.0.1:4242"},
+		{"wrong_host", "http://203.0.113.1:4242"},
+		{"userinfo", "http://user@127.0.0.1:4242"},
+		{"path", "http://127.0.0.1:4242/health"},
+		{"query", "http://127.0.0.1:4242?from=another-serve"},
+		{"fragment", "http://127.0.0.1:4242#another-serve"},
+	} {
+		t.Run("url_"+tc.name, func(t *testing.T) {
+			record.URL = tc.rawURL
+			write()
+			if st := inspect(); st.URL != "" {
+				t.Fatalf("malformed discovery address was offered: %q", st.URL)
+			}
+		})
+	}
+	record.URL = "http://127.0.0.1:4242"
+	write()
+	if st := inspect(); st.URL != wantURL {
+		t.Fatalf("valid store, process and URL were rejected: %+v", st)
+	}
+
+	t.Run("newer_other_record_does_not_hide_service", func(t *testing.T) {
+		other, err := launch.HolderOf(os.Getppid())
+		if err != nil {
+			t.Skipf("a second live process identity is unavailable: %v", err)
+		}
+		otherRecord := record
+		otherRecord.PID = other.PID
+		otherRecord.ProcessStart = other.ProcessStart
+		otherRecord.StartedAt = time.Unix(1, 0).UTC()
+		otherRecord.URL = "http://127.0.0.1:4243"
+		otherRecord.Token = strings.Repeat("b", 32)
+		home, err := amqhome.Dir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPath := filepath.Join(home, "board", ownServeFile(other.PID))
+		raw, err := json.Marshal(otherRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(otherPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st := inspect(); st.URL != wantURL {
+			t.Fatalf("newer record for another process hid manager URL: %+v", st)
+		}
+	})
+
+	// PR #1975 review: an unresolved project store never authenticates a URL.
+	t.Run("unresolved_project_store", func(t *testing.T) {
+		amqPath := filepath.Join(project, "amq")
+		valid, err := os.ReadFile(amqPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(amqPath, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(amqPath, valid, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		out := status(false)
+		if strings.Contains(out, "Board URL:") {
+			t.Fatalf("unresolved project store supplied a URL: %s", out)
+		}
+		if !strings.Contains(out, "Page service ") || !strings.Contains(out, "requested store is unresolved") {
+			t.Fatalf("installed service diagnosis was lost: %s", out)
+		}
+	})
 }
 
 // Service preflight uses its own PATH and preserves session resolution errors.
