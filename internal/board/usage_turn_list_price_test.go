@@ -10,8 +10,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
-// Builder review of Pi O2: recorded/native turn fields changed meaning, and
-// public figures used native unpriced counts and totals for their shares.
+// Review of this change: recorded turn fields changed meaning, and public
+// figures used native unpriced counts and totals for their shares.
 func TestRecordedCostFacesKeepNativeTurnsAndUsePublicCoverage(t *testing.T) {
 	one, two, table, nativeTotal, tableTotal := 1.0, 2.0, 100.0, 3.0, 200.0
 	key := usage.RosterKey{Session: "demo", Handle: "worker"}
