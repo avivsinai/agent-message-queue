@@ -120,6 +120,9 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 				Sources:  []SourceView{{Name: "beads", Status: StatusOK}},
 				Stations: []Station{{Session: tc.session, Handle: "own-seat", State: StationQuiet, WorkMeasured: true, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}},
 			}
+			if tc.session == "s2" {
+				model.Stations = append([]Station{{Session: "s1", Handle: "own-seat", State: StationWorking, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}}, model.Stations...)
+			}
 			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
 			unfiltered, err := Check(model, plan.Config, model.GeneratedAt)
 			if err != nil || len(unfiltered) != 1 || unfiltered[0].Kind != ProblemReadyQueueLow {

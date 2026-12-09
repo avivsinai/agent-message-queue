@@ -115,7 +115,7 @@ type Problem struct {
 	readyWait        time.Duration
 	claimCommand     string
 	seatNudge        string
-	idleHandles      []string
+	idleSeats        []Participant
 	review           *radarPR
 	ambiguousSession bool
 }
@@ -211,9 +211,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	readyBeads := unassignedReadyBeads(m)
 	var idleSeats []Station
 	var idleLabels []string
-	var idleHandles []string
 	seenIdleLabel := map[string]bool{}
-	seenIdleHandle := map[string]bool{}
 	for _, st := range m.Stations {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
@@ -294,10 +292,6 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					seenIdleLabel[seat] = true
 					idleLabels = append(idleLabels, seat)
 				}
-				if !seenIdleHandle[st.Handle] {
-					seenIdleHandle[st.Handle] = true
-					idleHandles = append(idleHandles, st.Handle)
-				}
 			}
 		}
 		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
@@ -328,15 +322,14 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)
-			slices.Sort(idleHandles)
 			verb := "is"
 			if len(idleLabels) > 1 {
 				verb = "are"
 			}
 			problems = append(problems, Problem{
-				Kind:        ProblemReadyQueueLow,
-				Text:        fmt.Sprintf("no unassigned ready beads remain while %s %s idle with no active card or open todo", strings.Join(idleLabels, ", "), verb),
-				idleHandles: idleHandles,
+				Kind:      ProblemReadyQueueLow,
+				Text:      fmt.Sprintf("no unassigned ready beads remain while %s %s idle with no active card or open todo", strings.Join(idleLabels, ", "), verb),
+				idleSeats: idleSeatParticipants(idleSeats),
 			})
 		}
 	}
@@ -805,5 +798,13 @@ func unassignedReadyBeads(m Model) []Card {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	return out
+}
+
+func idleSeatParticipants(seats []Station) []Participant {
+	out := make([]Participant, 0, len(seats))
+	for _, seat := range seats {
+		out = append(out, Participant{Session: seat.Session, Handle: seat.Handle})
+	}
 	return out
 }
