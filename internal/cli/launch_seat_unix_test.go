@@ -259,3 +259,50 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 		t.Fatal("default tmux fresh SeatReplacement accepted wake owned by a different exec")
 	}
 }
+
+// Regression (codex-lead review of c55493c7, finding 4): fresh seat operations
+// and exited-seat vacancy checks must not reject non-ResumeProven providers
+// such as Codex on Rex before inspecting holder and wake evidence.
+func TestCheckFreshSeatRuntimeRexCodex(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	exitedTicket := launch.ExecutionTicket{
+		Handle:      "coder",
+		Backend:     launch.LauncherRex,
+		Provider:    launch.CodexProvider,
+		SessionRoot: root,
+		State:       launch.ExecutionAcknowledged,
+	}
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatExited); err != nil {
+		t.Fatalf("checkManagedSeatRuntime exited Codex on Rex with no wake: %v", err)
+	}
+	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatExited); err != nil {
+		t.Fatalf("checkFreshSeatRuntime exited Codex on Rex with no wake: %v", err)
+	}
+	// Saved-conversation resume (checkManagedSeatRuntime SeatReplacement) still refuses Codex.
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatReplacement); err == nil {
+		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex on Rex")
+	}
+	// Fresh seat replacement with wake disabled and live holder passes checkFreshSeatRuntime
+	// without requiring ResumeProven, while still refusing missing holders.
+	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatReplacement); err == nil {
+		t.Fatal("checkFreshSeatRuntime SeatReplacement unexpectedly allowed missing exec holder")
+	}
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveCodex := exitedTicket
+	liveCodex.Backend = launch.LauncherTMux
+	liveCodex.RecoverExitedSeat = true
+	liveCodex.TmuxPane = &launch.TmuxSeatProcess{Exec: self}
+	liveCodex.Execution = &launch.PrepareExecutionOptions{WakeMode: "disabled"}
+	if wake, err := checkFreshSeatRuntime(liveCodex, launch.SeatReplacement); err != nil || wake != "disabled" {
+		t.Fatalf("checkFreshSeatRuntime live Codex wake-disabled = %q, %v", wake, err)
+	}
+	if _, err := checkManagedSeatRuntime(liveCodex, launch.SeatReplacement); err == nil {
+		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex")
+	}
+}

@@ -102,6 +102,7 @@ type SeatOpIntent struct {
 	Settlement        *SeatOpSettlement   `json:"settlement,omitempty"`
 	TrustDigest       string              `json:"trust_digest,omitempty"`
 	Dispatched        bool                `json:"dispatched,omitempty"`
+	OldStillOpen      bool                `json:"old_still_open,omitempty"`
 }
 
 // SeatOpSettlement records the exact chosen outcome before the first mutation
@@ -152,6 +153,9 @@ func (s *SeatOpIntent) validate(j LaunchJournal) error {
 		if err := s.PriorConversation.Validate(); err != nil {
 			return fmt.Errorf("seat operation prior conversation: %w", err)
 		}
+	}
+	if s.OldStillOpen && (s.Operation != SeatOpReplace || s.Phase != SeatOpPhaseMutated || j.Backend != LauncherRex) {
+		return fmt.Errorf("old_still_open is only valid on mutated Rex seat replace journals")
 	}
 	if s.Operation == SeatOpRemove {
 		return s.validateRemove(j)

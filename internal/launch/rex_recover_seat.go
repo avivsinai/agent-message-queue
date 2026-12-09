@@ -1117,7 +1117,23 @@ func verifyRexDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error {
 		return err
 	}
 	seat := ticket.RexSeat
-	if ticket.State != ExecutionPending || j.RexSeat == nil || j.CandidateBinding == nil || j.LaunchNonce != ticket.LaunchNonce ||
+	if ticket.State != ExecutionPending || j.LaunchNonce != ticket.LaunchNonce {
+		return errors.New("rex ticket differs from pending seat recovery")
+	}
+	if j.SeatOp != nil && j.SeatOp.Operation == SeatOpReplace && j.SeatOp.Phase == SeatOpPhaseMutated &&
+		j.SeatOp.Handle == ticket.Handle && j.SeatOp.SeatNonce == ticket.LaunchNonce &&
+		j.SeatOp.CandidateBinding != nil && !j.SeatOp.OldStillOpen &&
+		j.SeatOp.Baseline.LaunchNonce == seat.Layout {
+		if _, pane, err := rexSeatIndex(*j.SeatOp.CandidateBinding, ticket.Handle); err != nil || pane != seat.Block {
+			return errors.New("rex pane differs from pending seat replace")
+		}
+		base, err := LoadBinding(root)
+		if err != nil || !reflect.DeepEqual(base, j.SeatOp.Baseline) {
+			return errors.New("original Rex binding changed before dispatch")
+		}
+		return nil
+	}
+	if j.RexSeat == nil || j.CandidateBinding == nil ||
 		j.RexSeat.Handle != ticket.Handle || j.RexSeat.Baseline.LaunchNonce != seat.Layout {
 		return errors.New("rex ticket differs from pending seat recovery")
 	}

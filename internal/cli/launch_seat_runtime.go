@@ -13,22 +13,33 @@ import (
 )
 
 // checkManagedSeatRuntime joins the wake and provider's independent reports
-// to the exact exec. A launch record alone describes the requested session.
+// to the exact exec for managed launch resume and neighbor checks.
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+	return checkSeatRuntime(ticket, state, true)
+}
+
+// checkFreshSeatRuntime verifies holder and wake evidence for fresh seat
+// operations (amq launch seat replace/remove) without requiring saved-
+// conversation resume proof.
+func checkFreshSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+	return checkSeatRuntime(ticket, state, false)
+}
+
+func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState, verifyResumedConversation bool) (string, error) {
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
-	replacement := state == launch.SeatExited || state == launch.SeatReplacement
+	resumingReplacement := verifyResumedConversation && state == launch.SeatReplacement
 	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
-	if replacement && !defaultTmux && !launch.ResumeProven(ticket.Provider) {
+	if resumingReplacement && !defaultTmux && !launch.ResumeProven(ticket.Provider) {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
 	holder := ticket.SeatExecHolder()
 	if holder == nil {
-		if !defaultTmux {
-			return "", fmt.Errorf("seat has no recorded exec holder")
-		}
 		if exited {
 			return checkDefaultTmuxExitedRuntime(ticket)
+		}
+		if !defaultTmux {
+			return "", fmt.Errorf("seat has no recorded exec holder")
 		}
 		resolved, err := defaultTmuxLiveExecHolder(ticket)
 		if err != nil {
@@ -42,7 +53,7 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRun
 		return "", nil
 	}
 	wake := ""
-	wakeDisabled := !exited && defaultTmux && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
+	wakeDisabled := !exited && (defaultTmux || !verifyResumedConversation) && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
 	if wakeDisabled {
 		if observation.Exists || observation.Status != wakeLockMissing {
 			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect amq wake check --me %s", handle)
@@ -74,10 +85,10 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRun
 		}
 		wake = fmt.Sprintf("%s/%d/%s", lock.Generation, lock.PID, lock.ProcessStart)
 	}
-	// A neighbor supplies its original process, record and wake. Only a
-	// resumed replacement must establish that it resumed the requested ID;
-	// Path B fresh replacements have no prior conversation ID to resume.
-	if !replacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProven(ticket.Provider))) {
+	// A neighbor or fresh seat replacement verifies holder and wake evidence.
+	// Only a resumed replacement must establish that it resumed the requested ID;
+	// fresh replacements have no prior conversation ID to resume.
+	if !resumingReplacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProven(ticket.Provider))) {
 		return wake, nil
 	}
 	var id string
