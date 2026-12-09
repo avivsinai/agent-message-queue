@@ -10,7 +10,7 @@ import (
 )
 
 // TestSync_EventsSignatureStableWhenUnchanged is the regression test for
-// amit3/agy's "1s reconnect thrash loop" finding: an enabled link must not
+// builder/reviewer's "1s reconnect thrash loop" finding: an enabled link must not
 // be torn down and recreated by sync() on every tick when its events block
 // has not changed.
 func TestSync_EventsSignatureStableWhenUnchanged(t *testing.T) {
@@ -68,7 +68,7 @@ func TestSync_OnlineLinkWithEventsIsNotRestartedAcrossTicks(t *testing.T) {
 	}
 }
 
-// TestLinkEventsList_JSONFlagIsNotRedefined is the regression test for agy's
+// TestLinkEventsList_JSONFlagIsNotRedefined is the regression test for review's
 // "flag redefined: json" panic on `amq-remote link events list --json`.
 // addCommon already registers --json via the probe; the handler must not
 // register it a second time.

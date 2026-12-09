@@ -1,6 +1,6 @@
 package main
 
-// Regression tests for the real serve refresh transition (ttue, amit7 NO-GO
+// Regression tests for the real serve refresh transition (ttue, reviewer NO-GO
 // d179e9d3). They call stepBoardServeRefresh with real TCP/HTTP admission,
 // not an assertion about a copied condition. Replace is injected at the
 // existing Controller boundary and never execs a child.

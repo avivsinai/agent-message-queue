@@ -171,7 +171,7 @@ func TestOldUnreviewedOpenPRReachesAllFaces(t *testing.T) {
 				return
 			}
 			m := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: radarNow, PublishedAt: radarNow,
-				Stations: []Station{{Session: "s1", Handle: "amit"}}, Forge: []Card{tc}}
+				Stations: []Station{{Session: "s1", Handle: "builder"}}, Forge: []Card{tc}}
 			var text, html bytes.Buffer
 			if err := WriteText(&text, m); err != nil {
 				t.Fatal(err)
@@ -199,7 +199,7 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 		Evidence{Field: "mergedAt", Value: radarNow.Add(-2 * time.Minute).Format(time.RFC3339)},
 		Evidence{Field: "latest_release", Value: "v1.0.0@" + radarNow.Add(-24*time.Hour).Format(time.RFC3339)})
 	m := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: radarNow, PublishedAt: radarNow,
-		Historical: []Card{c}, Flow: []StageView{{ID: StageShipped}}, Stations: []Station{{Session: "s1", Handle: "amit"}}}
+		Historical: []Card{c}, Flow: []StageView{{ID: StageShipped}}, Stations: []Station{{Session: "s1", Handle: "builder"}}}
 	addRadarFlowCards(&m, radarNow)
 	if len(m.Unreleased) != 1 || m.Unreleased[0].Count != 1 || len(m.Next) != 0 {
 		t.Fatalf("unreleased=%+v next=%+v", m.Unreleased, m.Next)
