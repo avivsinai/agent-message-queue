@@ -456,21 +456,22 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 
 // serviceState is the state of one project's login service.
 type serviceState struct {
-	State       string // missing, current or stale
-	Reason      string
-	Fix         string
-	Dir         string
-	Path        string
-	Exe         string
-	Version     string
-	Notice      string
-	LogPath     string
-	Session     string
-	Running     bool
-	Notify      string
-	As          string
-	StoreDigest string
-	Serve       serveServiceState
+	State                string // missing, current or stale
+	Reason               string
+	Fix                  string
+	Dir                  string
+	Path                 string
+	Exe                  string
+	Version              string
+	Notice               string
+	LogPath              string
+	Session              string
+	Running              bool
+	Notify               string
+	As                   string
+	StoreDigest          string
+	requestedStoreDigest string
+	Serve                serveServiceState
 }
 
 type serveServiceState struct {
@@ -485,7 +486,7 @@ func runServiceStatus(asJSON bool) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
-	st.Serve, err = inspectBoardServeForStore(execRunner{}, st.StoreDigest)
+	st.Serve, err = inspectBoardServeForStore(execRunner{}, st.requestedStoreDigest)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
@@ -594,10 +595,11 @@ func boardBinaryVersion(runner board.Runner, dir, exe string) string {
 }
 
 type boardInstallation struct {
-	unit       loginservice.Unit
-	path       string
-	file       loginservice.Installed
-	otherStore bool
+	unit                 loginservice.Unit
+	path                 string
+	file                 loginservice.Installed
+	otherStore           bool
+	requestedStoreDigest string // Resolved project store, not a predecessor in cwd.
 }
 
 func readBoardInstallation(u loginservice.Unit) (boardInstallation, error) {
@@ -629,16 +631,19 @@ func locateBoardUnit(dir string, serve bool) (boardInstallation, error) {
 	if err == nil {
 		info, err := os.Lstat(store.Dir)
 		if err == nil && info.IsDir() {
-			current, err := readBoardInstallation(unitForDigest(storeDigest(store.Dir)))
+			requested := storeDigest(store.Dir)
+			current, err := readBoardInstallation(unitForDigest(requested))
 			if err != nil {
 				return boardInstallation{}, err
 			}
+			current.requestedStoreDigest = requested
 			prior, err := scan(dir, current.path)
 			if err != nil {
 				return boardInstallation{}, err
 			}
 			if prior.file.Owned {
 				prior.otherStore = true
+				prior.requestedStoreDigest = requested
 				return prior, nil
 			}
 			return current, nil
@@ -717,7 +722,10 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	}
 	installation, err := locateBoardService(dir)
 	u, path, inst := installation.unit, installation.path, installation.file
-	st := serviceState{Dir: dir, Path: path, State: "missing", StoreDigest: strings.TrimPrefix(u.Marker, boardUnitMarker)}
+	st := serviceState{
+		Dir: dir, Path: path, State: "missing", StoreDigest: strings.TrimPrefix(u.Marker, boardUnitMarker),
+		requestedStoreDigest: installation.requestedStoreDigest,
+	}
 	if err != nil {
 		return st, err
 	}
@@ -823,12 +831,16 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		// Keep the watch's requested store, not a predecessor found in cwd.
 		recordStore = digest
 	}
-	record, recordPath, ok := serveRecordForStore(recordStore)
-	if recordPath != "" {
-		st.Record = recordPath
-	}
-	if ok && st.Running && boardServeProcessMatches(u, record) {
-		st.URL = boardServeStatusURL(record)
+	if st.Running {
+		if pid, ok := u.ProcessID(); ok {
+			record, recordPath, found := serveRecordForStore(recordStore, pid)
+			if recordPath != "" {
+				st.Record = recordPath
+			}
+			if found && boardServeProcessMatches(u, record) {
+				st.URL = boardServeStatusURL(record)
+			}
+		}
 	}
 	exe, _, err := boardStableExecutable()
 	if err != nil {

@@ -413,28 +413,19 @@ func readServeRecord(path string) (serveRecord, bool) {
 	return r, err == nil && json.Unmarshal(data, &r) == nil
 }
 
-// serveRecordForStore finds the newest live record for one store. Older
-// records without a store digest never qualify; status neither deletes them
-// nor guesses from the global discovery pointer, which may name another store.
-func serveRecordForStore(digest string) (serveRecord, string, bool) {
+// serveRecordForStore reads only the manager PID's sealed record for one
+// store. Another live serve cannot hide or replace the service's URL.
+func serveRecordForStore(digest string, pid int) (serveRecord, string, bool) {
 	home, err := amqhome.Dir()
 	if err != nil {
 		return serveRecord{}, "", false
 	}
 	dir := filepath.Join(home, "board")
-	matches, _ := filepath.Glob(filepath.Join(dir, "serve.*.json"))
-	var newest serveRecord
-	found := false
-	for _, path := range matches {
-		r, ok := readServeRecord(path)
-		if !ok || r.StoreDigest != digest || !pidAlive(r.PID) || path != filepath.Join(dir, ownServeFile(r.PID)) {
-			continue
-		}
-		if !found || r.StartedAt.After(newest.StartedAt) {
-			newest, found = r, true
-		}
+	r, ok := readServeRecord(filepath.Join(dir, ownServeFile(pid)))
+	if !ok || r.StoreDigest != digest || r.PID != pid || !pidAlive(pid) {
+		return serveRecord{}, "", false
 	}
-	return newest, filepath.Join(dir, serveFile), found
+	return r, filepath.Join(dir, serveFile), true
 }
 
 // removeServeFile removes this serve's own record. serve.json is removed only

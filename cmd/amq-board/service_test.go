@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
@@ -601,6 +603,16 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			_ = os.Remove(path)
+			_ = os.Remove(previousPath)
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Error(err)
+			}
+			record.StoreDigest = digest
+			record.PID = owner.PID
+			record.ProcessStart = owner.ProcessStart
+		})
 		record.StoreDigest = storeDigest(previousStore)
 		write()
 		st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
@@ -616,22 +628,33 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		if out := status(false); strings.Contains(out, wantURL) {
 			t.Fatalf("text status supplied another store's URL: %s", out)
 		}
-		if err := os.Remove(previousPath); err != nil {
+
+		previousWatch := boardServiceUnit(storeDigest(previousStore))
+		configureWatch(&previousWatch, project, exe, "sample", "", "floor", filepath.Join(previousStore, "watch.log"))
+		previousWatchPath, err := previousWatch.Path()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, content, 0o600); err != nil {
+		previousWatchRaw, err := previousWatch.Content()
+		if err != nil {
 			t.Fatal(err)
 		}
-		record.StoreDigest = digest
+		if err := os.WriteFile(previousWatchPath, previousWatchRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(previousWatchPath) })
+		if out := status(false); strings.Contains(out, wantURL) {
+			t.Fatalf("previous watch and page supplied the old store's URL: %s", out)
+		}
 	})
 
 	t.Run("manager_process_mismatch", func(t *testing.T) {
+		t.Cleanup(func() { servicePID = owner.PID })
 		servicePID = 73
 		write()
 		if st := inspect(); st.URL != "" {
 			t.Fatalf("another live serve replaced the manager-owned URL: %q", st.URL)
 		}
-		servicePID = owner.PID
 	})
 	for _, tc := range []struct{ name, start string }{{"missing", ""}, {"wrong", owner.ProcessStart + "-older"}} {
 		t.Run("process_start_"+tc.name, func(t *testing.T) {
@@ -666,6 +689,34 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 	if st := inspect(); st.URL != wantURL {
 		t.Fatalf("valid store, process and URL were rejected: %+v", st)
 	}
+
+	t.Run("newer_other_record_does_not_hide_service", func(t *testing.T) {
+		other, err := launch.HolderOf(os.Getppid())
+		if err != nil {
+			t.Skipf("a second live process identity is unavailable: %v", err)
+		}
+		otherRecord := record
+		otherRecord.PID = other.PID
+		otherRecord.ProcessStart = other.ProcessStart
+		otherRecord.StartedAt = time.Unix(1, 0).UTC()
+		otherRecord.URL = "http://127.0.0.1:4243"
+		otherRecord.Token = strings.Repeat("b", 32)
+		home, err := amqhome.Dir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPath := filepath.Join(home, "board", ownServeFile(other.PID))
+		raw, err := json.Marshal(otherRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(otherPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st := inspect(); st.URL != wantURL {
+			t.Fatalf("newer record for another process hid manager URL: %+v", st)
+		}
+	})
 }
 
 // Service preflight uses its own PATH and preserves session resolution errors.
