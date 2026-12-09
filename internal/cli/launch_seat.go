@@ -23,7 +23,7 @@ func runLaunchSeat(args []string) error {
 			"Manage one seat of a running managed launch without restarting surviving sibling seats.",
 			"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).")
 		usage()
-		_ = writeStdout("\nSubcommands:\n  replace  Replace one exited retained tmux seat with a fresh conversation.\n")
+		_ = writeStdout("\nSubcommands:\n  replace  Replace one exited tmux seat with a fresh conversation.\n")
 		if len(args) == 0 {
 			return UsageError("launch seat requires a subcommand: replace")
 		}
@@ -50,7 +50,7 @@ func runLaunchSeatReplace(args []string) error {
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
 		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
-		"Replace one exited retained tmux seat with a fresh conversation without touching surviving sibling seats. Run from outside the target session.",
+		"Replace one exited tmux seat (retained pane or vanished pane in a session-owned layout) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.",
 		"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).",
 		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.")
 

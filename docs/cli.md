@@ -257,7 +257,7 @@ Options:
 Subcommands:
   close  Close a vacant managed layout and release its binding.
   resume  Reopen eligible layouts after a reboot.
-  seat  Replace one exited retained tmux seat of a managed launch.
+  seat  Replace one exited tmux seat of a managed launch.
 ```
 
 ## amq send
@@ -1378,7 +1378,7 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
-  replace  Replace one exited retained tmux seat with a fresh conversation.
+  replace  Replace one exited tmux seat with a fresh conversation.
 ```
 
 ## amq thread open
@@ -2714,7 +2714,7 @@ $ amq launch seat replace --help
 Usage:
   amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited retained tmux seat with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Replace one exited tmux seat (retained pane or vanished pane in a session-owned layout) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
