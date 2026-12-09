@@ -44,21 +44,26 @@ type HistoryFile struct {
 }
 
 // HistoryRecovery is the last processed record filename during an index
-// rebuild. Its presence marks an incomplete, non-public file set.
+// rebuild. Retry requests one complete pass to retry read failures.
 type HistoryRecovery struct {
 	After string `json:"after,omitempty"`
+	Retry bool   `json:"retry,omitempty"`
 }
 
 // HistoryIndex is the durable file set and revision. Pending means records
 // may be newer than their index entries and recovery must reconcile them. A
 // pending or recovering index is not a complete snapshot for a history view.
 type HistoryIndex struct {
-	Schema   int                    `json:"schema"`
-	Revision uint64                 `json:"revision"`
-	More     bool                   `json:"more,omitempty"`
-	Pending  bool                   `json:"pending,omitempty"`
-	Files    map[string]HistoryFile `json:"files"`
-	Recovery *HistoryRecovery       `json:"recovery,omitempty"`
+	Schema   int    `json:"schema"`
+	Revision uint64 `json:"revision"`
+	More     bool   `json:"more,omitempty"`
+	Pending  bool   `json:"pending,omitempty"`
+	// Full marks a readable, capacity-limited subset. Its count covers
+	// retained records and discovered transcripts omitted from Files.
+	Full           bool                   `json:"full,omitempty"`
+	UnindexedFiles int                    `json:"unindexed_files,omitempty"`
+	Files          map[string]HistoryFile `json:"files"`
+	Recovery       *HistoryRecovery       `json:"recovery,omitempty"`
 }
 
 // HistoryRow is one deduped response. Counts are input, output, cache read,
@@ -100,11 +105,15 @@ type HistoryPersistence interface {
 	SaveRecord(HistoryRecord) error
 	StatRecord(path string) (size, mtimeNS int64, err error)
 	SetAsideRecord(path string) error
+	// CountUnindexedRecords reads only record filenames, not record bodies.
+	CountUnindexedRecords(ctx context.Context, indexed map[string]HistoryFile) (int, error)
 	// RecoverRecords processes sorted records after a durable cursor and
 	// charges their encoded reads to the caller's remaining byte budget.
-	// The returned cursor is a checkpoint candidate. An empty cursor means
-	// that all records were examined. The caller durably commits the batch.
-	RecoverRecords(ctx context.Context, after string, budget *int64) (map[string]HistoryFile, string, error)
+	// A non-nil indexed map skips other filenames without opening them.
+	// An empty cursor means that all eligible records were examined. Retry
+	// requests one complete pass after advancing past read failures. The
+	// caller durably commits the batch.
+	RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, next string, retry bool, err error)
 }
 
 // HistoryProvider supplies history state separate from plan facts.

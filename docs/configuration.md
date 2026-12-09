@@ -154,8 +154,9 @@ remote snapshot. Transcript history lives under `history-v1/`:
   per-transcript records hold compact response keys, attribution, and counts,
   not message text. Each record is capped at 128 MiB. Both read and write
   enforce these caps. A write that would exceed one is refused before replacing
-  the last readable file. Invalid files read from disk move aside under one
-  `.unreadable` name.
+  the last readable file. Normally loaded invalid files move aside under one
+  `.unreadable` name. Index rebuilding skips an invalid retained record rather
+  than including it as usable history.
 - A history pass has its own deadline and byte budget (512 MiB by default).
   It checks the deadline between line chunks and recovery records. Record and
   recovery reads count against its byte budget. A tiny pass can advance one
@@ -164,16 +165,27 @@ remote snapshot. Transcript history lives under `history-v1/`:
   larger line is skipped through its next newline, without advancing further
   after the deadline. Unverified row and file format versions stay in the
   records with an explicit count.
-- Index recovery processes sorted records in bounded batches. A committed
-  batch stores its file metadata and last processed record filename, so the
-  next pass resumes after that checkpoint. `Pending` remains set until the
-  rebuilt index is complete, and reading that incomplete state returns a
-  typed pending error. Ordinary record writes use the same pending protocol.
+- Setting aside a corrupt index immediately publishes an empty pending
+  checkpoint before reading any recovered record. Index recovery processes
+  sorted records in bounded batches. A committed batch stores its file
+  metadata and last processed record filename, so the next pass resumes after
+  that checkpoint. A non-corruption read error is counted, advances past that
+  file, and requests a full retry after the remaining records are recovered.
+  `Pending` remains set until the rebuilt index is complete, and reading that
+  incomplete state returns a typed pending error. Ordinary record writes use
+  the same pending protocol.
 - An oversized record keeps its last valid cursor and reports a write failure;
-  other files can continue while the global index and budgets fit. If the
-  global index cannot fit, its last readable checkpoint and `Pending` state
-  remain intact and the failure continues to be reported. Limits never cause
-  silent deletion of valid history or bypass the configured budgets.
+  other files can continue while the global index and budgets fit. An index
+  write reserves a small amount of room for its capacity marker. If the global
+  index cannot fit, it commits a readable, capacity-limited subset with
+  `full=true`, `unindexed_files` set, and `pending` cleared. For space, a path
+  can be omitted from the index and included in that count; its retained
+  record body is never deleted. Known indexed paths can still append within
+  their record limits, but new paths are not admitted while the index is full.
+  Recovery then considers only indexed paths. Capacity checks count omitted
+  records and discovered transcripts from filenames and metadata without
+  re-reading their bodies. Limits never silently delete valid history or
+  bypass the configured budgets.
 - This is a machine-local, full-history archive: valid records, including
   those for transcripts no longer present, are retained indefinitely. There
   is no total on-disk cap or automatic eviction. Per-file and per-index limits

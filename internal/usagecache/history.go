@@ -170,15 +170,50 @@ func (s *HistoryStore) SetAsideRecord(path string) error {
 	return s.setAside(historyRecordName(path))
 }
 
+// CountUnindexedRecords counts record files outside the indexed file set.
+// It deliberately reads no record bodies, so a capacity checkpoint needs no
+// data budget and repeated full-history checks do not re-read retained rows.
+func historyRecordNames(indexed map[string]HistoryFile) map[string]bool {
+	names := make(map[string]bool, len(indexed))
+	for path := range indexed {
+		names[historyRecordName(path)] = true
+	}
+	return names
+}
+
+func (s *HistoryStore) CountUnindexedRecords(ctx context.Context, indexed map[string]HistoryFile) (int, error) {
+	names := historyRecordNames(indexed)
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == historyIndexFile || name == historyJournal || strings.Contains(name, ".unreadable") || names[name] {
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
 // RecoverRecords returns one bounded batch of valid retained records.
 // os.ReadDir sorts entries, so a completed batch has a stable resume cursor.
-func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget *int64) (map[string]HistoryFile, string, error) {
+func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (map[string]HistoryFile, string, bool, error) {
+	var indexedNames map[string]bool
+	if indexed != nil {
+		indexedNames = historyRecordNames(indexed)
+	}
 	if budget == nil {
-		return nil, after, errors.New("history recovery requires a byte budget")
+		return nil, after, false, errors.New("history recovery requires a byte budget")
 	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil, after, err
+		return nil, after, false, err
 	}
 	out := make(map[string]HistoryFile)
 	processed := false
@@ -188,44 +223,48 @@ func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget 
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return out, after, err
+			return out, after, false, err
+		}
+		if indexedNames != nil && !indexedNames[name] {
+			after = name
+			continue
 		}
 		if processed && *budget <= 0 {
-			return out, after, nil
+			return out, after, false, nil
 		}
 		// One bounded record can exceed a tiny budget, but must advance.
 		processed = true
 		info, err := entry.Info()
 		if err != nil {
-			return out, after, err
+			return out, name, true, nil
 		}
 		*budget -= min(info.Size(), maxHistoryRecord+1)
 		var record HistoryRecord
 		if _, err := s.loadContext(ctx, name, maxHistoryRecord, &record); err != nil {
 			if ctx.Err() != nil {
-				return out, after, ctx.Err()
+				return out, after, false, ctx.Err()
 			}
 			if !errors.Is(err, edge.ErrCorrupt) {
-				return out, after, err
+				return out, name, true, nil
 			}
 			after = name
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return out, after, err
-		}
-		info, err = entry.Info()
-		if err != nil {
-			return out, after, err
+			return out, after, false, err
 		}
 		after = name
+		info, err = entry.Info()
+		if err != nil {
+			return out, after, true, nil
+		}
 		if historyRecordName(record.Path) != name || validateHistoryRecord(record, record.Path) != nil {
 			continue
 		}
 		record.File.RecordSize, record.File.RecordMtimeNS = info.Size(), info.ModTime().UnixNano()
 		out[record.Path] = record.File
 	}
-	return out, "", nil
+	return out, "", false, nil
 }
 
 // setAside preserves an invalid file under one bounded recovery name.
@@ -281,14 +320,22 @@ func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64
 	return true, nil
 }
 
+// Keep room for the durable full/capacity marker before an ordinary index
+// reaches the physical read limit. The reserve is metadata, not source data.
+const historyIndexCapacityReserve = 1 << 10
+
 func (s *HistoryStore) save(name string, limit int64, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	payload := append(data, '\n')
-	if int64(len(payload)) > limit {
-		return fmt.Errorf("%s: %w: %d encoded bytes exceed %d", name, edge.ErrHistoryLimit, len(payload), limit)
+	reserve := int64(0)
+	if index, ok := value.(HistoryIndex); name == historyIndexFile && ok && !index.Full {
+		reserve = historyIndexCapacityReserve
+	}
+	if int64(len(payload))+reserve > limit {
+		return fmt.Errorf("%s: %w: %d encoded bytes plus %d capacity reserve exceed %d", name, edge.ErrHistoryLimit, len(payload), reserve, limit)
 	}
 	_, err = fsq.WriteStateFile(s.dir, name, payload, 0600)
 	return err
