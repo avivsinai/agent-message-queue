@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -31,6 +32,9 @@ type HistoryMergeStats struct {
 	Elapsed  time.Duration
 	CacheHit bool
 	Rows     int
+	// Pending means the index is not ready. Show the last good buckets when
+	// CacheHit is true, otherwise show collecting instead of an empty total.
+	Pending bool
 }
 
 // HistoryMerge is a machine-wide merged view of retained local records.
@@ -66,6 +70,9 @@ type historySelection struct {
 // equal-time tie goes to the greater path, independent of disk insertion order.
 func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 	index, err := m.store.LoadIndex()
+	if errors.Is(err, edge.ErrHistoryPending) {
+		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: m.buckets != nil, Rows: m.rows, Pending: true}}, nil
+	}
 	if err != nil {
 		return HistoryMerge{}, err
 	}

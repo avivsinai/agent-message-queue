@@ -2,6 +2,7 @@ package usage
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -102,6 +103,48 @@ func TestHistoryMergePricesEachResponse(t *testing.T) {
 	}
 	if len(merged.Buckets) != 1 || merged.Buckets[0].Counts.Cost == nil || *merged.Buckets[0].Counts.Cost != 6 {
 		t.Fatalf("hour bucket priced after aggregation or used recorded cost: %+v", merged.Buckets)
+	}
+}
+
+func TestHistoryMergePendingKeepsLastGoodResult(t *testing.T) {
+	store := historyTestStore(t)
+	record := mergeRecord("/work/a.jsonl", "claude", "session", "claude-sonnet-4-6", 42, time.Now().UnixNano(), 20)
+	if err := store.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	index := usagecache.HistoryIndex{Revision: 1, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}
+	if err := store.SaveIndex(index); err != nil {
+		t.Fatal(err)
+	}
+	merger := NewHistoryMerger(store)
+	before, err := merger.Merge(shipped)
+	if err != nil || len(before.Buckets) != 1 {
+		t.Fatalf("initial merge = %#v, err=%v", before, err)
+	}
+	index.Pending = true
+	if err := store.SaveIndex(index); err != nil {
+		t.Fatal(err)
+	}
+	got, err := merger.Merge(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Stats.Pending || !got.Stats.CacheHit || !reflect.DeepEqual(got.Buckets, before.Buckets) || got.Stats.Rows != before.Stats.Rows {
+		t.Fatalf("pending merge = %#v, before = %#v", got, before)
+	}
+}
+
+func TestHistoryMergePendingWithoutCacheReportsCollecting(t *testing.T) {
+	store := historyTestStore(t)
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Pending: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewHistoryMerger(store).Merge(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Stats.Pending || got.Stats.CacheHit || len(got.Buckets) != 0 {
+		t.Fatalf("pending merge without cache = %#v; must report collecting", got)
 	}
 }
 
