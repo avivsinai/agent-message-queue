@@ -48,6 +48,7 @@ syntax comes from the [generated CLI reference](cli.md).
 ## Understand the design
 
 - **Routing:** [session routing and guard decisions](session-routing.md#session-guard).
+- **Reviews:** [reviewer verdict field specification](review-verdict.md).
 - **Launch:** [recovery and ownership](launch-recovery.md).
 - **Wake:** [state invariants](wake-state-invariants.md),
   [lifecycle protocol](wake-lifecycle.md),
