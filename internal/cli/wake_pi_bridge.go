@@ -75,6 +75,7 @@ const (
 	piBridgeLivenessStale        wakePiBridgeLivenessState = "stale"
 	piBridgeLivenessUnreadable   wakePiBridgeLivenessState = "unreadable"
 	piBridgeLivenessIncompatible wakePiBridgeLivenessState = "incompatible"
+	piBridgeLivenessNotReady     wakePiBridgeLivenessState = "not_ready"
 	piBridgeLivenessLive         wakePiBridgeLivenessState = "live"
 )
 
@@ -482,9 +483,19 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		out.Detail = "bridge shut down (live=false)"
 		return out
 	}
-	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" || !rec.Doorbell {
+	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" {
 		out.State = piBridgeLivenessIncompatible
 		out.Detail = "bridge lacks tui doorbell capability"
+		return out
+	}
+	if !rec.Doorbell {
+		if rec.BridgeRevision >= wakePiBridgeBusyRevision {
+			out.State = piBridgeLivenessNotReady
+			out.Detail = "pi has no active model yet"
+		} else {
+			out.State = piBridgeLivenessIncompatible
+			out.Detail = "bridge lacks tui doorbell capability"
+		}
 		return out
 	}
 	if age > wakePiBridgeHeartbeatMaxAge {

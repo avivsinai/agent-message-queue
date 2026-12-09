@@ -157,6 +157,9 @@ type Bridge = {
 	generation: string;
 	processStart?: string;
 	surface: string;
+	// ready is true only after pi has an active model. Until then the wake
+	// must hold its doorbell instead of starting a session that cannot run it.
+	ready: boolean;
 	timers: ReturnType<typeof setInterval>[];
 	handled: Set<string>;
 	// pending holds each listed ref not handled yet, with its request's
@@ -659,6 +662,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 
 	pi.on("agent_start", (_event, ctx) => reportSeatStatus("running", ctx));
 	pi.on("agent_settled", (_event, ctx) => reportSeatStatus("idle", ctx));
+	pi.on("model_select", (_event, ctx) => {
+		if (!bridge || !owns(bridge)) return;
+		bridge.ready = Boolean(ctx.model);
+		writeLiveness(bridge, true);
+		scanSafely(pi, bridge);
+	});
 
 	pi.on("session_start", (_event, ctx) => {
 		openPrompts = 0;
@@ -991,6 +1000,9 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		generation,
 		processStart: readProcessStart(),
 		surface: ctx.mode,
+		// Restore emits no model_select; an already selected model is the
+		// session-start readiness proof.
+		ready: Boolean(ctx.model),
 		timers: [],
 		handled: new Set(),
 		pending: new Map(),
@@ -1141,6 +1153,7 @@ function scanSafely(pi: ExtensionAPI, b: Bridge): void {
 // boundary: shutdown drops the pending claims and a claimed attempt without
 // acceptance waits for the wake's deadline, like any claim the bridge lost.
 function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
+	if (!b.ready) return;
 	const dir = path.join(b.dir, "doorbell");
 	// If a queued followUp doorbell was dropped (e.g. run aborted or settled
 	// idle with nothing pending past START_GRACE_MS), clear the slot and
@@ -1735,9 +1748,9 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		surface: b.surface,
 		session_generation: b.generation,
 		bridge_revision: BRIDGE_REVISION,
-		// The wake doorbell exchange exists in this revision; a reader that
-		// wants it still checks surface and the owner process itself.
-		doorbell: true,
+		// A live process is not ready for a doorbell before pi has a model.
+		// The wake holds in that state and retries after this becomes true.
+		doorbell: b.ready,
 		gate: gates(b) || undefined,
 		session_id: sessionIdOf(b.ctx) || undefined,
 		session_file: sessionFileOf(b.ctx) || undefined,

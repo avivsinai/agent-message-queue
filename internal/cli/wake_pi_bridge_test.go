@@ -14,6 +14,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -402,6 +403,52 @@ func TestWakePiBridgeNoCapableBridgeTakesTodaysPath(t *testing.T) {
 			t.Fatalf("owner proof failure typed into terminal: %q", got)
 		}
 	})
+}
+
+// Field regression: a startup bridge without an active model must not offer
+// a doorbell into a pi session that cannot start its turn yet.
+func TestWakePiBridgeStartupReadinessTransition(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.piBridgeLivenessRead = nil // inspect the real on-disk capability record
+	dir := filepath.Join(h.root, "agents", h.cfg.me, "extensions", "pi-bridge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "bridge.liveness")
+	record := func(doorbell bool) {
+		t.Helper()
+		body := []byte(fmt.Sprintf(`{"protocol":%q,"live":true,"pid":4242,"surface":"tui","session_generation":"startup","bridge_revision":9,"doorbell":%t}`, wakePiBridgeProtocol, doorbell))
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, h.now, h.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(false)
+	ids := append([]string(nil), h.cfg.cohortIDs...)
+	facts := h.cfg.piBridgeDoorbellFacts(ids, h.now)
+	if got := decidePiBridge(facts); got.branch != "bridge_not_ready" {
+		t.Fatalf("startup decision branch = %q, want bridge_not_ready (action=%v)", got.branch, got.action)
+	}
+	h.deliverPending()
+	h.deliver()
+	if names := h.publishedRequests(); len(names) != 0 {
+		t.Fatalf("startup bridge requests published before model readiness: %v", names)
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("startup bridge typed before model readiness: %q", got)
+	}
+
+	record(true)
+	h.advance(wakeDialogRecheck)
+	h.deliver()
+	if names := h.publishedRequests(); len(names) != 1 {
+		t.Fatalf("model-ready bridge requests = %v, want one", names)
+	}
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("model-ready bridge typed instead of using its exchange: %q", got)
+	}
 }
 
 // TestWakePiBridgeClaimPresentsWithoutSubmitOnly: a claimed attempt types

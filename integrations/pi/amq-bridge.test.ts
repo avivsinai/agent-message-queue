@@ -135,6 +135,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	const ctx = {
 		mode: "tui",
 		hasUI: true,
+		model: { provider: "test", id: "model" } as { provider: string; id: string } | undefined,
 		signal: undefined as AbortSignal | undefined,
 		ui: {
 			notify(message: string) {
@@ -2081,6 +2082,62 @@ function doorbellMessageStart(attempt: string, generation: string, content = DOO
 		message: { role, customType: "amq-doorbell", content, display: true, details: { attempt, generation } },
 	};
 }
+
+// Field regression: a wake claimed its first doorbell before pi had selected
+// a model, and recorded presentation although no turn could start.
+test("the first doorbell stays closed until pi has a model", async () => {
+	const h = harness();
+	h.ctx.model = undefined;
+	await h.start();
+	try {
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).doorbell, false);
+		doorbell(h, "attempt-startup");
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		assert.equal(doorbellDecision(h, "attempt-startup"), null);
+		assert.deepEqual(h.customSent, []);
+		assert.deepEqual(h.sent, []);
+
+		h.ctx.model = { provider: "test", id: "model" };
+		await h.emit("model_select", { model: h.ctx.model, previousModel: undefined, source: "set" });
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).doorbell, true);
+		await h.waitFor(() => doorbellDecision(h, "attempt-startup") !== null);
+		assert.equal(doorbellDecision(h, "attempt-startup")?.decision, "claimed");
+		assert.equal(h.customSent.length, 1);
+		await h.emit("message_start", doorbellMessageStart("attempt-startup", h.generation()));
+		const result = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-startup.result.json"), "utf8"));
+		assert.equal(result.accepted, true);
+	} finally {
+		await h.done();
+	}
+});
+
+// Regression from review of the readiness gate: a displaced pi must not
+// overwrite the replacement owner's liveness when its model changes.
+test("a displaced pi model change cannot overwrite the new owner", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const replacement = {
+			protocol: "amq:pi-bridge:v1",
+			live: true,
+			at: new Date().toISOString(),
+			pid: 4242,
+			surface: "tui",
+			session_generation: "replacement-generation",
+			bridge_revision: 9,
+			doorbell: true,
+		};
+		const file = path.join(h.dir, "bridge.liveness");
+		fs.writeFileSync(file, JSON.stringify(replacement));
+		h.ctx.model = { provider: "test", id: "changed-model" };
+		await h.emit("model_select", { model: h.ctx.model, previousModel: undefined, source: "set" });
+		const current = JSON.parse(fs.readFileSync(file, "utf8"));
+		assert.equal(current.session_generation, "replacement-generation");
+		assert.match(h.notices.join("\n"), /no longer serves Buzz requests/);
+	} finally {
+		await h.done();
+	}
+});
 
 test("the doorbell is claimed, shown once as the visible custom message, and accepted by its message_start", async () => {
 	const h = harness();
