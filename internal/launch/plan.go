@@ -136,6 +136,9 @@ func validateWorktreePlan(worktree *WorktreePlan, cwd string) error {
 	if !filepath.IsAbs(worktree.Path) || filepath.Clean(worktree.Path) != worktree.Path || worktree.Path != cwd {
 		return fmt.Errorf("worktree path must be its clean absolute cwd")
 	}
+	if err := validateWorktreeBase(worktree.DeclaredBase); err != nil {
+		return err
+	}
 	if worktree.Facts != nil && !validWorktreeCommit(worktree.Facts.Commit) {
 		return fmt.Errorf("worktree HEAD is not a full commit")
 	}
@@ -303,7 +306,7 @@ func canonicalWorktreePlan(worktree *WorktreePlan) *staticWorktreePlan {
 	if worktree == nil {
 		return nil
 	}
-	return &staticWorktreePlan{Path: worktree.Path, Action: worktree.Action, BaseRef: worktree.BaseRef, BaseCommit: worktree.BaseCommit, BaseCommitUTC: worktree.BaseCommitUTC}
+	return &staticWorktreePlan{Path: worktree.Path, BaseRef: worktree.DeclaredBase}
 }
 
 func cloneWorktreePlan(worktree *WorktreePlan) *WorktreePlan {

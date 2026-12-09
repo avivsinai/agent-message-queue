@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 type worktreeTestRepo struct {
@@ -31,7 +33,8 @@ func (r worktreeTestRepo) run(t *testing.T, args ...string) string {
 func newWorktreeTestRepo(t *testing.T, dir string) worktreeTestRepo {
 	t.Helper()
 	home := t.TempDir()
-	env := append(os.Environ(), "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
+	env := fsq.StableGitEnvironment(os.Environ(), true)
+	env = append(env, "HOME="+home, "GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
 	cmd := exec.Command("git", "init", "--quiet", "--initial-branch=main", dir)
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {

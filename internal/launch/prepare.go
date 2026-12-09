@@ -1232,7 +1232,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	execution.Named = execution.Named && subjectSchema == SubjectSchemaV2 && supportsManagedPlanNaming(participant.Provider)
 	base := PlanRequest{
 		Handle: participant.Handle, Session: state.target.Session, ProjectRoot: state.target.ProjectRoot, SessionRoot: state.target.SessionRoot,
-		AMQExecutable: dependencies.AMQPath, Cwd: cwd, AllowExternalCwd: true,
+		AMQExecutable: dependencies.AMQPath, Cwd: cwd, AllowExternalCwd: true, Worktree: cloneWorktreePlan(worktree),
 		LaunchNonce: preparePlaceholderUUID, Named: execution.Named, ResumePolicy: participant.ResumePolicy,
 		CommittedArgs: slices.Clone(participant.Args), BypassArgs: slices.Clone(participant.BypassArgs), EnvOverlay: cloneEnv(participant.EnvOverlay),
 		Wrapper: cloneWrapper(participant.Wrapper),
