@@ -6,10 +6,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 const gitDiagnosticTimeout = 2 * time.Second
@@ -50,8 +51,19 @@ func List(cwd string) ([]string, error) {
 func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitDiagnosticTimeout)
 	defer cancel()
-	cmdArgs := append([]string{"-C", cwd}, args...)
-	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = StableGitEnvironment(os.Environ())
-	return cmd.Output()
+	dir, err := filepath.Abs(cwd)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	// Guard the whole checkout. The separator preserves trailing spaces in
+	// directory names when the route walker trims its input.
+	root, ok := (route.Walker{}).GitBoundary(dir + string(filepath.Separator))
+	if !ok {
+		root = dir
+	}
+	return runWorktreeGit(ctx, root, append([]string{"-C", dir}, args...)...)
 }
