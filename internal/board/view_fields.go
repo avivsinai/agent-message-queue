@@ -8,6 +8,7 @@ type viewCard struct {
 	Stage     Stage     `json:"stage"`
 	Owners    []Owner   `json:"owners"`
 	WaitsOn   []Owner   `json:"waits_on"`
+	Actions   []Action  `json:"actions,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -17,7 +18,7 @@ func namedCards(m Model, ids []string) []viewCard {
 	out := make([]viewCard, 0, len(ids))
 	for _, id := range ids {
 		if c, ok := cards[id]; ok {
-			out = append(out, viewCard{ID: c.ID, Title: c.Title, Stage: c.Stage, Owners: c.Owners, WaitsOn: c.WaitsOn, UpdatedAt: c.UpdatedAt})
+			out = append(out, viewCard{ID: c.ID, Title: c.Title, Stage: c.Stage, Owners: c.Owners, WaitsOn: c.WaitsOn, Actions: c.Actions, UpdatedAt: c.UpdatedAt})
 			delete(cards, id)
 		}
 	}

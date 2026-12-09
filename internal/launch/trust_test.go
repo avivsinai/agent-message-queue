@@ -91,6 +91,30 @@ func TestTrustStoreScopesExplicitBaseRoots(t *testing.T) {
 	}
 }
 
+func TestSessionTrustReadsTheLegacyGrantUntilItsFirstConfirmation(t *testing.T) {
+	legacy, project := trustFixture(t)
+	old, current := testDigest('a'), testDigest('b')
+	if err := legacy.Replace(TrustRecord{SemanticDigest: old}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := OpenSessionTrustStore(legacy.stateDir, project, "", filepath.Join(project, "group"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := session.LoadForDigest(old); err != nil || !ok {
+		t.Fatalf("legacy grant unavailable: found=%v, err=%v", ok, err)
+	}
+	if err := session.Replace(TrustRecord{SemanticDigest: current}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := session.LoadForDigest(old); err != nil || ok {
+		t.Fatalf("superseded grant: found=%v, err=%v", ok, err)
+	}
+	if _, ok, err := legacy.LoadForDigest(old); err != nil || !ok {
+		t.Fatalf("legacy grant changed: found=%v, err=%v", ok, err)
+	}
+}
+
 func TestTrustLoadFailsClosed(t *testing.T) {
 	store, _ := trustFixture(t)
 	if err := os.MkdirAll(filepath.Dir(store.Path()), 0o700); err != nil {

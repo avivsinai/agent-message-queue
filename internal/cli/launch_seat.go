@@ -1,0 +1,340 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+func runLaunchSeat(args []string) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fs := flag.NewFlagSet("launch seat", flag.ContinueOnError)
+		usage := usageWithFlags(fs, "amq launch seat <subcommand> [options]",
+			"Manage one seat of a running managed launch without restarting surviving sibling seats.",
+			"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).")
+		usage()
+		_ = writeStdout("\nSubcommands:\n  replace  Replace one exited retained tmux seat with a fresh conversation.\n")
+		if len(args) == 0 {
+			return UsageError("launch seat requires a subcommand: replace")
+		}
+		return nil
+	}
+	switch args[0] {
+	case "replace":
+		return runLaunchSeatReplace(args[1:])
+	default:
+		return UsageError("unknown launch seat subcommand %q (expected: replace)", args[0])
+	}
+}
+
+func runLaunchSeatReplace(args []string) error {
+	fs := flag.NewFlagSet("launch seat replace", flag.ContinueOnError)
+	session := fs.String("session", "", "Existing session under the current project")
+	root := fs.String("root", "", "Existing named session root under the current project")
+	handle := fs.String("handle", "", "Bound agent handle to replace")
+	dry := fs.Bool("dry-run", false, "Inspect without locking, retiring wakes, or mutating terminals")
+	stop := fs.Bool("stop", false, "Retire or recover a leftover wake on an already-exited seat before replacing")
+	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
+	abandonFailed := fs.Bool("abandon-failed", false, "Settle an unresolved unprogressed dead replacement pane for this handle only")
+	nonce := fs.String("if-generation", "", "Require this exact binding generation")
+	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
+	usage := usageWithFlags(fs,
+		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
+		"Replace one exited retained tmux seat with a fresh conversation without touching surviving sibling seats. Run from outside the target session.",
+		"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).",
+		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.")
+
+	handled, err := parseFlags(fs, args, func() {})
+	if handled {
+		usage()
+		return err
+	}
+	if err == nil && fs.NArg() != 0 {
+		err = UsageError("launch seat replace takes no positional arguments")
+	}
+	if err == nil && (flagWasVisited(fs, "root") == flagWasVisited(fs, "session") || flagWasVisited(fs, "if-generation") && strings.TrimSpace(*nonce) == "") {
+		err = UsageError("select exactly one of --session or --root and supply a nonblank value for --if-generation when used")
+	}
+	if err == nil && flagWasVisited(fs, "wait") && !*stop {
+		err = UsageError("--wait requires --stop")
+	}
+	if err == nil && *stop && (*wait < launch.MinCloseStopWait || *wait > launch.MaxCloseStopWait) {
+		err = UsageError("--wait must be between 1s and 120s")
+	}
+	if err == nil {
+		if hErr := fsq.ValidateHandle(strings.TrimSpace(*handle)); hErr != nil {
+			err = UsageError("invalid --handle: %v", hErr)
+		}
+	}
+	if *root != "" {
+		*session = filepath.Base(filepath.Clean(*root))
+	}
+	if err == nil {
+		if nameErr := validateSessionName(*session); nameErr != nil {
+			err = UsageError("invalid session: %v", nameErr)
+		}
+	}
+
+	result := launch.SeatReplaceResult{
+		Schema:            launch.SeatSchema,
+		Operation:         launch.SeatOpReplace,
+		Session:           *session,
+		Handle:            strings.TrimSpace(*handle),
+		DryRun:            *dry,
+		Binding:           "retained",
+		SiblingsUntouched: []string{},
+		Target: launch.SeatReplaceTarget{
+			Handle:  strings.TrimSpace(*handle),
+			Mailbox: "preserved",
+		},
+	}
+	if *stop {
+		result.Stop = true
+		result.WaitSeconds = wait.Seconds()
+	}
+
+	emitJSON := *jsonOut || err != nil && !flagWasVisited(fs, "json") && (slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
+	if err == nil {
+		var res launch.SeatReplaceResult
+		res, err = executeLaunchSeatReplace(*session, *root, strings.TrimSpace(*handle), *nonce, *dry, *stop, *wait, *abandonFailed, emitJSON)
+		if err == nil {
+			result = res
+		}
+	}
+	if err != nil {
+		code := GetExitCode(err)
+		result.ExitCode, result.Outcome = code, "error"
+		result.ActionRequired = code == ExitActionRequired
+		result.Reason = map[int]string{
+			ExitUsage:           "invalid_invocation",
+			ExitNotFound:        "session_not_found",
+			ExitContextMismatch: "context_mismatch",
+			ExitActionRequired:  "action_required",
+			ExitError:           "local_error",
+		}[code]
+		if result.Reason == "" {
+			result.Reason = "local_error"
+		}
+		why := err.Error()
+		result.Remedy = &why
+	}
+
+	if emitJSON {
+		if wErr := writeJSON(os.Stdout, result); wErr != nil {
+			return wErr
+		}
+	} else if result.ExitCode == ExitSuccess {
+		return writeStdoutLine(result.Outcome)
+	}
+	if result.ExitCode != ExitSuccess {
+		why := result.Reason
+		if result.Remedy != nil {
+			why += ": " + *result.Remedy
+		}
+		return WithExitCode(result.ExitCode, errors.New(why))
+	}
+	return nil
+}
+
+func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, dry, stop bool, wait time.Duration, abandonFailed, jsonMode bool) (launch.SeatReplaceResult, error) {
+	pinned, err := openLaunchCloseSession(session, explicitRoot)
+	if err != nil {
+		return launch.SeatReplaceResult{}, err
+	}
+	defer func() { _ = pinned.Close() }()
+
+	// Independent caller check: refuse if caller is inside the target session.
+	if callerInTargetSession(session, pinned.Base()) {
+		r := launch.SeatReplaceResult{
+			Schema:            launch.SeatSchema,
+			Operation:         launch.SeatOpReplace,
+			Session:           session,
+			Handle:            handle,
+			DryRun:            dry,
+			Outcome:           "action_required",
+			Reason:            "caller_in_target_session",
+			ExitCode:          ExitActionRequired,
+			ActionRequired:    true,
+			Binding:           "retained",
+			SiblingsUntouched: []string{},
+			Target:            launch.SeatReplaceTarget{Handle: handle, Mailbox: "preserved"},
+		}
+		remedy := "run amq launch seat replace from outside the target session"
+		r.Remedy = &remedy
+		return r, nil
+	}
+
+	declPath, present, err := findProjectLaunchJSONPath()
+	if err != nil {
+		return launch.SeatReplaceResult{}, err
+	}
+	var projectRoot string
+	var cfg launch.ProjectConfig
+	var adapters map[string]launch.HarnessAdapter
+	if present {
+		projectRoot = filepath.Dir(filepath.Dir(declPath))
+		data, readErr := os.ReadFile(declPath)
+		if readErr != nil {
+			if !abandonFailed {
+				return launch.SeatReplaceResult{}, fmt.Errorf("read %s: %w", declPath, readErr)
+			}
+		} else {
+			cfg, err = launch.ParseProjectConfig(declPath, data)
+			if err != nil && !abandonFailed {
+				return launch.SeatReplaceResult{}, fmt.Errorf("parse %s: %w", declPath, err)
+			}
+			if err == nil {
+				adapters, err = launchAdapters(cfg)
+				if err != nil {
+					return launch.SeatReplaceResult{}, WithExitCode(ExitUsage, err)
+				}
+			}
+		}
+	} else {
+		if !abandonFailed {
+			return launch.SeatReplaceResult{}, NotFoundError("launch declaration .amq/launch.json not found")
+		}
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			projectRoot = wd
+		}
+	}
+	stateDir, err := launchStateDir()
+	if err != nil {
+		return launch.SeatReplaceResult{}, err
+	}
+	trust, err := launch.OpenSessionTrustStore(stateDir, projectRoot, "", pinned.Base())
+	if err != nil {
+		return launch.SeatReplaceResult{}, ActionRequiredError("open launch trust store: %v", err)
+	}
+	host, _ := launchHostname()
+
+	req := launch.SeatReplaceRequest{
+		ProjectRoot: projectRoot,
+		Session:     session,
+		Handle:      handle,
+		AMQPath:     launchAMQPath(),
+		Root:        pinned,
+		Config:      cfg,
+		ReloadConfig: func() (launch.ProjectConfig, error) {
+			if !present {
+				return launch.ProjectConfig{}, NotFoundError("launch declaration .amq/launch.json not found")
+			}
+			data, rErr := os.ReadFile(declPath)
+			if rErr != nil {
+				return launch.ProjectConfig{}, rErr
+			}
+			return launch.ParseProjectConfig(declPath, data)
+		},
+		Adapters:      adapters,
+		Backends:      launchBackends(),
+		TrustStore:    trust,
+		HostIdentity:  host,
+		Generation:    generation,
+		DryRun:        dry,
+		Stop:          stop,
+		Wait:          wait,
+		AbandonFailed: abandonFailed,
+		CheckCaller:   checkSeatReplaceCaller,
+		CheckTargetVacant: func(root *fsq.DeliveryRoot, targetHandle string) (string, error) {
+			return checkSeatReplaceTargetVacant(root, targetHandle, stop)
+		},
+		PlanStopSeats:    planStopCloseSeats,
+		CheckSeatRuntime: checkManagedSeatRuntime,
+	}
+	if !dry && !jsonMode && launchIsTerminal() {
+		reader := launchInput()
+		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			data, mErr := json.MarshalIndent(plan, "", "  ")
+			if mErr != nil {
+				return false, mErr
+			}
+			if wErr := writeStdout("Launch plan (%s):\n%s\n", digest, data); wErr != nil {
+				return false, wErr
+			}
+			return setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
+		}
+	}
+	return launch.ReplaceSeat(req), nil
+}
+
+func callerInTargetSession(session, pinnedSessionRoot string) bool {
+	if strings.TrimSpace(os.Getenv(envSession)) == session {
+		return true
+	}
+	if pin, err := loadSessionPin(); err == nil && pin.Present && pin.Session == session {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv(envMe)) != "" {
+		if ambient := strings.TrimSpace(os.Getenv(envRoot)); ambient != "" {
+			if absPath(resolveRoot(ambient)) == absPath(resolveRoot(pinnedSessionRoot)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkSeatReplaceCaller(root *fsq.DeliveryRoot, _ []string) (string, error) {
+	entries, err := execidentity.List()
+	if err != nil {
+		return "runtime_unverified", err
+	}
+	rootID := deliveryRootIdentityToken(root)
+	if rootID == "" {
+		return "runtime_unverified", errors.New("session identity is unavailable")
+	}
+	for _, entry := range entries {
+		record := entry.Record
+		if !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+			continue
+		}
+		if launch.RunsUnderProcess(record.Holder) {
+			return "caller_in_target_session", fmt.Errorf("run amq launch seat replace from outside the target session (caller is inside seat %s)", record.Me)
+		}
+	}
+	return "", nil
+}
+
+func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string, stop bool) (string, error) {
+	if !stop {
+		wake := inspectWakeLock(root.Base(), targetHandle)
+		if (wake.Exists || wake.Status != wakeLockMissing) && !wakeLockStaleFromProcessExamination(wake) {
+			return "wake_active_or_unverified", fmt.Errorf("inspect amq wake check --me %s: wake is %s (or pass --stop to retire a leftover wake)", targetHandle, wake.Status)
+		}
+	}
+	entries, err := execidentity.List()
+	if err != nil {
+		return "runtime_unverified", err
+	}
+	rootID := deliveryRootIdentityToken(root)
+	if rootID == "" {
+		return "runtime_unverified", errors.New("session identity is unavailable")
+	}
+	for _, entry := range entries {
+		record := entry.Record
+		if record.Me != targetHandle || !fsq.SamePersistedTreeIdentity(rootID, record.RootID) {
+			continue
+		}
+		if !stop {
+			state, why := launch.InspectHolder(record.Holder)
+			if state == launch.LeaseStale {
+				continue
+			}
+			if state == launch.LeaseValid {
+				return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s before replacing: %s", targetHandle, why)
+			}
+			return "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified: %s", targetHandle, why)
+		}
+	}
+	return "", nil
+}

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -43,6 +44,25 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 	allowRawOrphan bool,
 	requestedTarget *wakeTarget,
 ) (bool, error) {
+	return terminateAndRemoveOrphanedWakeLockInDirWithRawConsentContext(
+		context.Background(),
+		agentDir,
+		inspection,
+		allowRawOrphan,
+		requestedTarget,
+	)
+}
+
+func terminateAndRemoveOrphanedWakeLockInDirWithRawConsentContext(
+	ctx context.Context,
+	agentDir *wakeAgentDir,
+	inspection wakeLockInspection,
+	allowRawOrphan bool,
+	requestedTarget *wakeTarget,
+) (bool, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, withWakeDiagnostic(ctx.Err(), inspection.Root, inspection.Agent)
+	}
 	var locked wakeLockInspection
 	pidfd := -1
 	provenGone := false
@@ -123,7 +143,8 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 			inspection.Agent,
 		)
 	}
-	attempted, err := terminateWakePidfdWithAuthorization(
+	attempted, err := terminateWakePidfdWithAuthorizationContext(
+		ctx,
 		agentDir,
 		locked,
 		requestedTarget,
@@ -131,7 +152,7 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 		pidfd,
 	)
 	if err != nil {
-		if !attempted || errors.Is(err, errWakeTerminationAuthorizationLost) {
+		if !attempted || errors.Is(err, errWakeTerminationAuthorizationLost) || errors.Is(err, errWakeStopOutcomeIndeterminate) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return false, withWakeDiagnostic(err, inspection.Root, inspection.Agent)
 		}
 		removed, resolveErr := resolveMissingWakeLockAfterTerminationInDir(agentDir, locked, err)
@@ -227,7 +248,8 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 	return true, nil
 }
 
-func terminateWakePidfdWithAuthorization(
+func terminateWakePidfdWithAuthorizationContext(
+	ctx context.Context,
 	agentDir *wakeAgentDir,
 	expected wakeLockInspection,
 	requestedTarget *wakeTarget,
@@ -236,6 +258,9 @@ func terminateWakePidfdWithAuthorization(
 ) (bool, error) {
 	attempted := false
 	send := func(signal unix.Signal) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		signalName := wakeSignalName(signal)
 		return withWakeMutationScopeOrRetainedDirNoWait(agentDir, allowMissingGuard, func(scope *wakeMutationScope) error {
 			dirfd, scopedAgentDir, err := scope.location()
@@ -286,17 +311,22 @@ func terminateWakePidfdWithAuthorization(
 			return err
 		})
 	}
-	err := terminateWakePidfdWithSignalAuthorization(pidfd, send)
+	err := terminateWakePidfdWithSignalAuthorizationContext(ctx, pidfd, send)
 	return attempted, withWakeDiagnostic(err, expected.Root, expected.Agent)
 }
 
-func terminateAuthoritativeWakePidfdWithAuthorization(
+func terminateAuthoritativeWakePidfdWithAuthorizationContext(
+	ctx context.Context,
 	agentDir *wakeAgentDir,
 	expected wakeLockInspection,
 	auth wakeOwnerReleaseAuthorization,
 	pidfd int,
 ) error {
 	send := func(signal unix.Signal) error {
+		guardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+		if err != nil {
+			return err
+		}
 		signalName := wakeSignalName(signal)
 		if expected.Lock.Owner == nil {
 			return fmt.Errorf("authoritative wake owner is missing before %s", signalName)
@@ -307,7 +337,7 @@ func terminateAuthoritativeWakePidfdWithAuthorization(
 		}
 		sendErr := withWakeMutationScopeInDir(
 			agentDir,
-			wakeGuardExistingNoWait,
+			guardOpts,
 			func(scope *wakeMutationScope) error {
 				dirfd, scopedAgentDir, err := scope.location()
 				if err != nil {
@@ -349,7 +379,7 @@ func terminateAuthoritativeWakePidfdWithAuthorization(
 		return errors.Join(sendErr, closeErr)
 	}
 	return withWakeDiagnostic(
-		terminateWakePidfdWithSignalAuthorization(pidfd, send),
+		terminateWakePidfdWithSignalAuthorizationContext(ctx, pidfd, send),
 		expected.Root,
 		expected.Agent,
 	)
@@ -401,22 +431,43 @@ func terminateWakePidfdWithSignalAuthorization(
 	pidfd int,
 	send func(unix.Signal) error,
 ) error {
+	return terminateWakePidfdWithSignalAuthorizationContext(context.Background(), pidfd, send)
+}
+
+func terminateWakePidfdWithSignalAuthorizationContext(
+	ctx context.Context,
+	pidfd int,
+	send func(unix.Signal) error,
+) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err := send(unix.SIGTERM); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
 		}
 		return err
 	}
-	exited, err := linuxPidfdPoll(pidfd, wakeTerminateGrace)
+	grace, err := wakeContextTimeout(ctx, wakeTerminateGrace)
 	if err != nil {
-		return fmt.Errorf("poll pidfd after SIGTERM: %w", err)
+		return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+	}
+	exited, err := linuxPidfdPoll(pidfd, grace)
+	if err != nil {
+		return fmt.Errorf("%w: poll pidfd after SIGTERM: %w", errWakeStopOutcomeIndeterminate, err)
 	}
 	if exited {
 		return nil
 	}
+	if _, err := wakeContextTimeout(ctx, wakeTerminateKillConfirm); err != nil {
+		return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+	}
 	if err := send(unix.SIGKILL); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
 		}
 		if errors.Is(err, errWakeTerminationAuthorizationLost) {
 			// The lock we authorized against is gone or re-generated AFTER
@@ -428,22 +479,36 @@ func terminateWakePidfdWithSignalAuthorization(
 			// the retire succeeded and nothing else is signaled. Only a process that is
 			// still alive with its lock gone is genuinely ambiguous, and that
 			// keeps the refusal.
-			exited, pollErr := linuxPidfdPoll(pidfd, wakeTerminateGracefulExitConfirm)
+			confirm, confirmErr := wakeContextTimeout(ctx, wakeTerminateGracefulExitConfirm)
+			if confirmErr != nil {
+				return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, confirmErr)
+			}
+			exited, pollErr := linuxPidfdPoll(pidfd, confirm)
 			if pollErr != nil {
-				return fmt.Errorf("poll pidfd after lost authorization: %w", pollErr)
+				return fmt.Errorf("%w: poll pidfd after lost authorization: %w", errWakeStopOutcomeIndeterminate, pollErr)
 			}
 			if exited {
 				return nil
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, ctx.Err())
 			}
 			return err
 		}
 		return err
 	}
-	exited, err = linuxPidfdPoll(pidfd, wakeTerminateKillConfirm)
+	killConfirm, err := wakeContextTimeout(ctx, wakeTerminateKillConfirm)
 	if err != nil {
-		return fmt.Errorf("poll pidfd after SIGKILL: %w", err)
+		return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, err)
+	}
+	exited, err = linuxPidfdPoll(pidfd, killConfirm)
+	if err != nil {
+		return fmt.Errorf("%w: poll pidfd after SIGKILL: %w", errWakeStopOutcomeIndeterminate, err)
 	}
 	if !exited {
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", errWakeStopOutcomeIndeterminate, ctx.Err())
+		}
 		return fmt.Errorf("wake process still alive after SIGKILL")
 	}
 	return nil

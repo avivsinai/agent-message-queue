@@ -579,3 +579,101 @@ func TestNotifyReadyDeduplicatedStationKeepsPriorCard(t *testing.T) {
 		}
 	}
 }
+
+func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
+	claim, _ := ClaimBead("demo-r2", map[string]string{"demo-r2": "open"})
+	card := Card{
+		ID:      "bead:demo-r2",
+		Title:   "Ship pull loop",
+		Column:  ColumnUnclaimed,
+		Stage:   StageBacklog,
+		Items:   []Item{{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-r2"}, State: StateOpenUnowned}},
+		Actions: []Action{claim},
+	}
+	model := Model{
+		Schema:  Schema,
+		Sources: []SourceView{{Name: "beads", Status: StatusOK}},
+		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
+		Stations: []Station{
+			{Session: "s1", Handle: "lead", State: StationQuiet, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
+		},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("first pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if r.calls[0].argv[5] != "builder" || !strings.Contains(r.calls[0].body, "bd --actor builder update demo-r2 --claim") || strings.Contains(r.calls[0].body, "bd ready") {
+		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
+	}
+	// After ReadyGrace with no claim, escalate once to the lead.
+	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
+		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+}
+
+func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 8, 21, 30, 0, 0, time.UTC)
+	st := Station{
+		Session: "s1", Handle: "builder", State: StationQuiet, Counted: true,
+		EvidenceAt: now.Add(-45 * time.Minute),
+		lastReadAt: now.Add(-45 * time.Minute),
+		Wake:       StationWake{Live: true},
+	}
+	model := Model{
+		Schema:   Schema,
+		openWork: []openWorkAsk{{Key: "k-1", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-45 * time.Minute)}},
+		Stations: []Station{st},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+
+	// First pass nudges the silent seat directly once.
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("first pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if r.calls[0].argv[5] != "builder" || !strings.Contains(r.calls[0].body, "Finish silence check") {
+		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
+	}
+
+	// While the nudge sits unread in the seat's inbox before ReadyGrace,
+	// silence stays active without re-nudging or escalating early.
+	model.Stations[0].Unread = 1
+	model.Stations[0].Eligible = 1
+	model.Stations[0].eligibleArrived = now
+	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace - time.Minute) }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("mid-grace pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+
+	// Once ReadyGrace passes with the seat still silent, escalate once to lead.
+	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
+		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if !strings.Contains(r.calls[1].body, "s1/builder holds open todo") {
+		t.Fatalf("lead escalation body = %q", r.calls[1].body)
+	}
+}

@@ -1501,6 +1501,10 @@ func awaitWakeAttentionFrom(
 	}
 }
 
+// Pending raw input uses a real per-message deadline: submit-only must occur
+// after five wall-clock seconds without retyping the payload or settling state.
+// Observe the actual terminal/filesystem timer boundary rather than weakening
+// it with a test deadline or changing production delivery timing.
 func TestRunWakeLoopRetriesPendingDoorbellWithSubmitOnlyNudge(t *testing.T) {
 	root := secureTempDirForTest(t)
 	ensureCoopWakeMailboxForTest(t, root, "codex")

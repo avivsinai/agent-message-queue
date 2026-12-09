@@ -168,6 +168,8 @@ func (f *rexRecoveryFixture) editTicket(t *testing.T, handle string, edit func(*
 	}
 }
 
+// TestRexLaunchRecoversExitedSeats keeps these rows serial: PrepareExecution
+// reads the wrapper's pane from the process-wide REX_BLOCK environment.
 func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

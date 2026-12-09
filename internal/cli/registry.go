@@ -239,7 +239,7 @@ var usageExitCodes = []string{
 	"  2  Usage error",
 	"  3  Not found",
 	"  4  Timeout",
-	"  5  Context mismatch",
+	"  5  Context mismatch (pinned root or AM_ME)",
 	"  6  Action required",
 }
 

@@ -87,10 +87,12 @@ const (
 	OutcomeCommandsEmitted Outcome = "commands_emitted"
 	OutcomeActionRequired  Outcome = "action_required"
 	OutcomeUnsupported     Outcome = "unsupported"
+	OutcomeWouldCreate     Outcome = "would_create"
 	OutcomeNoAction        Outcome = "no_action"
 	OutcomeAttached        Outcome = "attached"
 	OutcomeRecovered       Outcome = "recovered"
 	OutcomeClosed          Outcome = "closed"
+	OutcomeWouldClose      Outcome = "would_close"
 )
 
 type InspectStatus string
@@ -234,10 +236,6 @@ type InspectResult struct {
 	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
 	// ghosttyUnbound names observed terminals without attributing ownership.
 	ghosttyUnbound []string
-	// nameLookupFailed retains the identity precondition bypassed when a
-	// recorded display name no longer resolves. A later Close cannot use
-	// that lookup failure as permission to enter pane cleanup.
-	nameLookupFailed bool
 }
 
 // GhosttySeatEvidence identifies a bound seat that is absent from Ghostty's
@@ -248,13 +246,23 @@ type GhosttySeatEvidence struct {
 }
 
 type CloseRequest struct {
+	vacant  *vacantClose
 	Binding BindingRecord
 	Root    *fsq.DeliveryRoot
 }
 
 type CloseResult struct {
-	Outcome Outcome `json:"outcome"`
-	Reason  string  `json:"reason,omitempty"`
+	Planned []string `json:"planned,omitempty"`
+	Outcome Outcome  `json:"outcome"`
+	Reason  string   `json:"reason,omitempty"`
+	// Closed lists individually acknowledged calls. Outcome also covers the
+	// final, backend-wide absence check.
+	Refused []string `json:"refused,omitempty"`
+	Closed  []string `json:"closed,omitempty"`
+	Absent  []string `json:"absent,omitempty"`
+	// Uncertain identifies a call whose effect could not be confirmed.
+	Uncertain    []string `json:"uncertain,omitempty"`
+	NotAttempted []string `json:"not_attempted,omitempty"`
 }
 
 type FocusRequest struct {

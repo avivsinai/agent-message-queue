@@ -312,6 +312,38 @@
   }
   tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
+  var orders = document.getElementById("view-orders");
+  if (orders && orders.dataset.writeToken) {
+    orders.querySelectorAll("form").forEach(function (form) { form.hidden = false; });
+    orders.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      var form = event.target;
+      var button = form.querySelector("button");
+      var status = form.querySelector('[role="status"]');
+      if (button.disabled) { return; }
+      if (Date.now() - confirmedAt > freshnessWindow * 1000) { status.textContent = "Update the board before changing standing orders."; return; }
+      var add = form.hasAttribute("data-add-order");
+      var payload = add ? {action: "add-order", text: form.elements.text.value} :
+        {action: "withdraw-order", item: form.dataset.withdrawOrder};
+      button.disabled = true;
+      status.textContent = "Sending…";
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": orders.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json();
+        if (response.ok && reply.id) {
+          status.textContent = add ? "Order added." : "Order withdrawn.";
+          if (add) { form.reset(); button.disabled = false; }
+        } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+          status.textContent = reply.reason;
+          button.disabled = false;
+        } else {
+          status.textContent = "Delivery unconfirmed. Check the standing-orders thread before retrying.";
+        }
+      } catch (_) {
+        status.textContent = "Delivery unconfirmed. Check the standing-orders thread before retrying.";
+      }
+    });
+  }
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
     var rows = inbox.querySelectorAll("[data-question], [data-overrule]");
