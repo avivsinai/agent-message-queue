@@ -75,7 +75,7 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 }
 
 func TestDispatchMoveTransfersHeldCard(t *testing.T) {
-	for _, holder := range []string{"predecessor", "third seat"} {
+	for _, holder := range []string{"predecessor", "third seat", "unheld"} {
 		t.Run(holder, func(t *testing.T) {
 			root := initializedSendMailboxRoot(t, "lead", "first", "second", "third")
 			assignee, status := "", "open"
@@ -103,6 +103,9 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				}
 			}
 			dispatchResult(t, root, run, "assign", "work-6enc", "--me", "lead", "--to", "first", "--body", "Ship.", "--tracker", "beads")
+			if holder == "unheld" {
+				assignee = ""
+			}
 			if holder == "third seat" {
 				// The report names a foreign holder, not the predecessor. The
 				// read-compare must refuse before committing bus transfer legs.
@@ -111,13 +114,19 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 			args := []string{"move", "work-6enc", "--me", "lead", "--to", "second", "--reason", "rebalance", "--tracker", "beads", "--root", root, "--json"}
 			out, _, err := captureEnvOutput(t, func() error { return dispatchWithTools(args, run, syncSharedPR) })
 			if holder == "third seat" {
-				if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "held by third") || len(updates) != 1 {
-					t.Fatalf("third holder: output=%q err=%v updates=%v", out, err, updates)
+				var result dispatch.Result
+				entries, _ := os.ReadDir(fsq.AgentInboxNew(root, "second"))
+				if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "held by third") || len(updates) != 1 || json.Unmarshal([]byte(out), &result) != nil || result.BusCommitted || len(entries) != 0 {
+					t.Fatalf("third holder: output=%q err=%v updates=%v destination=%d", out, err, updates, len(entries))
 				}
 				return
 			}
 			if err != nil || len(updates) != 2 || !slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" {
-				t.Fatalf("predecessor holder: output=%q err=%v updates=%v assignee=%q", out, err, updates, assignee)
+				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
+			}
+			dispatchResult(t, root, run, args...)
+			if len(updates) != 2 {
+				t.Fatalf("%s replay: calls=%v", holder, updates)
 			}
 		})
 	}

@@ -215,14 +215,12 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				err = svc.Tracker.Close(o.card.ID, reason)
 			}
 		} else if o.moveFrom != "" {
-			if o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
+			if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
 				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
-			} else if (!o.completedMoveReplay || o.card.Status == "closed") && (o.card.Assignee == r.To && o.card.Status == "in_progress" || o.card.Status == "closed") {
-				// A complete move's coherent tracker card needs no retry.
-			} else {
+			} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
 				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
 			}
-		} else if r.Action != "move" && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
+		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
 		}
 		if err != nil {
@@ -338,6 +336,12 @@ func (o *operation) move() error {
 		if ob != old && ob != next && ob.Open() {
 			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
 		}
+	}
+	if o.card != nil && next == nil && o.card.Assignee != "" && o.card.Assignee != o.To && o.card.Assignee != old.Owner.Handle {
+		return exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, old.Owner.Handle, o.To)
+	}
+	if o.card != nil && next == nil && o.card.Assignee != "" && o.card.Assignee != o.To && o.card.Assignee != old.Owner.Handle {
+		return exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, old.Owner.Handle, o.To)
 	}
 	if next == nil && !old.Open() {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
