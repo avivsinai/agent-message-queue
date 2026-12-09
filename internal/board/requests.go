@@ -338,11 +338,7 @@ func (x requestIndex) request(key string, now time.Time) Request {
 		rec := RequestRecipient{Handle: handle, Scoped: scoped, DirectReplies: []string{}}
 		if scoped {
 			rec.Session = session
-			for _, reply := range x.lastRef[m.Namespace+"#"+m.ID] {
-				if p, ok := x.senderOfKey(reply); ok && p == rec.participant() {
-					rec.DirectReplies = append(rec.DirectReplies, reply)
-				}
-			}
+			rec.DirectReplies = x.directReplies(m, rec.participant())
 			rec.Verdict = x.resolveRecipientVerdict(m, r.Sender, rec)
 			rec.LatestProgress = x.resolveRecipientProgress(m, rec)
 		}
@@ -824,6 +820,16 @@ func requestFacts(r Request) []requestFact {
 		out = append(out, requestFact{"unknown", "no recipient recorded"})
 	}
 	return out
+}
+
+func (x requestIndex) directReplies(opener Message, sender Participant) []string {
+	keys := []string{}
+	for _, key := range x.lastRef[opener.Namespace+"#"+opener.ID] {
+		if p, ok := x.senderOfKey(key); ok && p == sender {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // resolveRecipientProgress selects the latest nonclosing status reply from rec
