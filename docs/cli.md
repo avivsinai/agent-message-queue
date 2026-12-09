@@ -227,6 +227,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -dry-run
+        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
@@ -2590,6 +2592,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -dry-run
+        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json

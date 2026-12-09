@@ -73,9 +73,12 @@ type ReconcileRequest struct {
 	AllowFreshFallback   bool
 	RebootGeneration     string // Revalidate this prior-boot layout under the session lease before creating.
 	ResumeOnly           bool
-	Rebind               bool
-	HostIdentity         string
-	CrashHook            func(string) error
+	// DryRun performs planning and read-only validation without leases,
+	// trust writes, journals, tickets, or backend creation.
+	DryRun       bool
+	Rebind       bool
+	HostIdentity string
+	CrashHook    func(string) error
 	// TrustDeclaration covers the generated fresh and resume carriers of a project launch.
 	TrustDeclaration bool
 	// HeldLease lets Apply retain session authority across its lease-held
@@ -330,6 +333,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	if request.DryRun {
+		request.ConfirmTrust = nil
+	}
 	trusted, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
 		markPlannedAgents(&result, planned, 6, "trust_state_unreadable")
@@ -345,6 +351,15 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 
+	if request.DryRun {
+		result.AggregateCode = aggregateReconcileCode(result.Agents)
+		result.Outcome = OutcomeWouldCreate
+		if result.AggregateCode != 0 {
+			result.Outcome = OutcomeActionRequired
+			result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
+		}
+		return result, nil
+	}
 	if preview {
 		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
