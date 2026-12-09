@@ -185,8 +185,11 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 		return r
 	}
 
+	if binding.Backend == LauncherRex {
+		return removeRexSeat(req, binding, r)
+	}
 	if binding.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove Slice 2 supports tmux only (bound backend is %s)", binding.Backend))
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove currently supports tmux and rex (bound backend is %s)", binding.Backend))
 		return r
 	}
 	tmuxBackend, err := resolveTmuxSeatBackend(req.Backends, binding)
@@ -560,8 +563,11 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 		}
 	}
 
+	if op.Baseline.Backend == LauncherRex {
+		return recoverRemoveRexSeatOp(req, journal, curBinding, cand, isPublished, r)
+	}
 	if op.Baseline.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove Slice 2 supports tmux only (bound backend is %s)", op.Baseline.Backend))
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat remove currently supports tmux and rex (bound backend is %s)", op.Baseline.Backend))
 		return r
 	}
 	tmuxBackend, err := resolveTmuxSeatBackend(req.Backends, op.Baseline)

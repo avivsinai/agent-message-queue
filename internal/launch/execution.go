@@ -960,7 +960,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, err
 		}
 	}
-	if ticket.RecoverExitedSeat || (ticket.Backend == LauncherTMux && activeSeatOpReplaceMatches(root, ticket.Handle, ticket.LaunchNonce)) {
+	if ticket.Backend == LauncherTMux && (ticket.RecoverExitedSeat || activeSeatOpReplaceMatches(root, ticket.Handle, ticket.LaunchNonce)) {
 		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
 			return ticket, err
 		}
