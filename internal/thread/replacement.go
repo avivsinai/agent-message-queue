@@ -16,7 +16,17 @@ func ValidSuccessor(opener, successor *Entry) bool {
 		OpensObligation(opener.Kind, opener.Labels) && OpensObligation(successor.Kind, successor.Labels) &&
 		!opener.RawTime.IsZero() && successor.RawTime.After(opener.RawTime) &&
 		len(opener.Occurrences) > 0 && len(successor.Occurrences) > 0 &&
-		opener.From == successor.From && senderOf(opener) == senderOf(successor)
+		validSuccessorSender(opener, successor)
+}
+
+func validSuccessorSender(opener, successor *Entry) bool {
+	orig, next := senderOf(opener), senderOf(successor)
+	if opener.From == successor.From && orig == next {
+		return true
+	}
+	return orig.Project == "" && next.Project == "" &&
+		orig.Session == next.Session &&
+		successor.From == HumanHandle && next.Handle == HumanHandle
 }
 
 // ReplacementID returns the successor named by a direct settlement from the

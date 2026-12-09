@@ -487,3 +487,26 @@ func TestRequestShowsReplacementInAnotherThread(t *testing.T) {
 		}
 	}
 }
+
+// agent-message-queue-iaof: an owner move settles the lead's opener via
+// settled_for and supersedes it with user's successor todo; the board must
+// show that replacement lineage.
+func TestRequestShowsOwnerReplacement(t *testing.T) {
+	a := requestMessage("original", "todo", "work/item", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	b := requestMessage("successor", "todo", "work/item", "user", []string{"other"}, "s1", requestNow.Add(-time.Hour))
+	settle := requestMessage("marker", "decision", "work/item", "user", []string{"worker"}, "s1", requestNow, a.ID)
+	settle.Labels = []string{"settled-through"}
+	settle.Notify = format.NotifyPassive
+	settle.Context = map[string]any{"settled_for": "lead", "superseded_by": b.ID, "settlement_reason": "owner moved work"}
+	m := requestSnapshot(a, b, settle).Project(DefaultConfig(), requestNow, "test")
+	var original *Request
+	for i := range m.Requests.Recent {
+		if m.Requests.Recent[i].Message.ID == a.ID {
+			original = &m.Requests.Recent[i]
+			break
+		}
+	}
+	if original == nil || original.Open || original.ReplacedBy == nil || original.ReplacedBy.ID != b.ID {
+		t.Fatalf("owner-replaced original = %+v, want closed with ReplacedBy=%s", original, b.ID)
+	}
+}
