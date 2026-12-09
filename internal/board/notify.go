@@ -27,6 +27,8 @@ type InputRunner interface {
 // Published may hold a just-committed snapshot; Notify uses it only while the
 // committed snapshot and journal still match.
 type NotifyPlan struct {
+	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
+	AfterServiceGap bool
 	Sender, Session string
 	Recipients      []string
 	Roster          []RosterEntry
@@ -172,6 +174,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
+			if plan.AfterServiceGap {
+				switch problem.Kind {
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
+					continue
+				}
+			}
 			if problem.Kind == ProblemPRUnreviewed {
 				// Incomplete review evidence can withhold dispatch while the same
 				// head still needs its earlier reservation reconciled.
