@@ -9,6 +9,8 @@ import (
 )
 
 func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
+	_, provider := testExecutable(t, "claude")
+	t.Setenv("PATH", filepath.Dir(provider)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, test := range []struct {
 		name  string
 		reuse bool
