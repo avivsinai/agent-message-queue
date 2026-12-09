@@ -57,6 +57,7 @@ func (intent LaunchIntentV1) Validate() error {
 		return fmt.Errorf("launch intent requires at least one participant")
 	}
 	seen := make(map[string]struct{}, len(intent.Participants))
+	worktreePaths := make(map[string]struct{})
 	for i, participant := range intent.Participants {
 		if err := participant.validate(); err != nil {
 			return fmt.Errorf("participants[%d]: %w", i, err)
@@ -65,6 +66,12 @@ func (intent LaunchIntentV1) Validate() error {
 			return fmt.Errorf("duplicate participant handle %q", participant.Handle)
 		}
 		seen[participant.Handle] = struct{}{}
+		if participant.Worktree != nil {
+			if _, exists := worktreePaths[participant.Worktree.Path]; exists {
+				return fmt.Errorf("participants[%d]: duplicate worktree path %q", i, participant.Worktree.Path)
+			}
+			worktreePaths[participant.Worktree.Path] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -74,7 +81,7 @@ func (participant ParticipantV1) validate() error {
 		return fmt.Errorf("invalid handle: %w", err)
 	}
 	if !participant.Runnable {
-		if participant.Executable != "" || participant.Args != nil || participant.Cwd != nil ||
+		if participant.Executable != "" || participant.Args != nil || participant.Cwd != nil || participant.Worktree != nil ||
 			participant.Wrapper != nil || participant.InitialInput != nil || participant.EnvOverlay != nil || participant.ResumePolicy != "" ||
 			participant.Execution != nil || participant.OnLive != "" {
 			return fmt.Errorf("non-runnable participant %q must be handle-only", participant.Handle)
@@ -89,11 +96,21 @@ func (participant ParticipantV1) validate() error {
 			return fmt.Errorf("runnable participant %q wrapper: %w", participant.Handle, err)
 		}
 	}
-	if participant.Cwd == nil {
-		return fmt.Errorf("runnable participant %q requires cwd", participant.Handle)
+	if participant.Cwd == nil && participant.Worktree == nil {
+		return fmt.Errorf("runnable participant %q requires cwd or worktree", participant.Handle)
 	}
-	if err := participant.Cwd.validate(); err != nil {
-		return fmt.Errorf("runnable participant %q cwd: %w", participant.Handle, err)
+	if participant.Cwd != nil && participant.Worktree != nil {
+		return fmt.Errorf("runnable participant %q cannot declare both cwd and worktree", participant.Handle)
+	}
+	if participant.Worktree != nil {
+		if err := toInternalWorktree(participant.Worktree).Validate(); err != nil {
+			return fmt.Errorf("runnable participant %q worktree: %w", participant.Handle, err)
+		}
+	}
+	if participant.Cwd != nil {
+		if err := participant.Cwd.validate(); err != nil {
+			return fmt.Errorf("runnable participant %q cwd: %w", participant.Handle, err)
+		}
 	}
 	switch participant.ResumePolicy {
 	case ResumePolicyResume, ResumePolicyFresh, ResumePolicyDisabled:
@@ -230,15 +247,28 @@ func requireLaunchIntentFields(data []byte) error {
 			return fmt.Errorf("participants[%d] non-runnable participant must contain exactly handle and runnable", i)
 		}
 		if runnable {
-			for _, required := range []string{"executable", "cwd", "resume_policy", "execution"} {
+			for _, required := range []string{"executable", "resume_policy", "execution"} {
 				if fields[required] == nil {
 					return fmt.Errorf("participants[%d] requires %s", i, required)
 				}
 			}
-			if err := requireObjectFields(fields["cwd"], fmt.Sprintf("participants[%d].cwd", i), "kind", "path"); err != nil {
-				return err
+			if fields["cwd"] == nil && fields["worktree"] == nil {
+				return fmt.Errorf("participants[%d] requires cwd or worktree", i)
 			}
-			for _, optional := range []string{"args", "wrapper", "env_overlay", "on_live"} {
+			if fields["cwd"] != nil && fields["worktree"] != nil {
+				return fmt.Errorf("participants[%d] cannot declare both cwd and worktree", i)
+			}
+			if fields["worktree"] != nil {
+				if err := requireObjectFields(fields["worktree"], fmt.Sprintf("participants[%d].worktree", i), "path"); err != nil {
+					return err
+				}
+			}
+			if fields["cwd"] != nil {
+				if err := requireObjectFields(fields["cwd"], fmt.Sprintf("participants[%d].cwd", i), "kind", "path"); err != nil {
+					return err
+				}
+			}
+			for _, optional := range []string{"args", "wrapper", "env_overlay", "on_live", "worktree"} {
 				if err := rejectExplicitNull(fields, optional, fmt.Sprintf("participants[%d]", i)); err != nil {
 					return err
 				}

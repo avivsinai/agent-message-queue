@@ -52,6 +52,7 @@ type ProjectAgentConfig struct {
 	Named            *bool                `json:"named,omitempty"`
 	Env              map[string]string    `json:"env,omitempty"`
 	Cwd              string               `json:"cwd,omitempty"`
+	Worktree         *WorktreeDeclaration `json:"worktree,omitempty"`
 	ResumePolicy     ResumePolicy         `json:"resume_policy,omitempty"`
 	InitialInput     *InitialInputRequest `json:"initial_input,omitempty"`
 	ResumeInput      *InitialInputRequest `json:"resume_input,omitempty"`
@@ -177,6 +178,7 @@ func (cfg ProjectConfig) Validate() error {
 		return fmt.Errorf("launch config requires at least one agent")
 	}
 	seen := make(map[string]struct{}, len(cfg.Agents))
+	worktreePaths := make(map[string]struct{})
 	for i, agent := range cfg.Agents {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
@@ -185,6 +187,16 @@ func (cfg ProjectConfig) Validate() error {
 			return fmt.Errorf("duplicate agent handle %q", agent.Handle)
 		}
 		seen[agent.Handle] = struct{}{}
+		if agent.Worktree != nil {
+			path := agent.Worktree.Path
+			if err := agent.Worktree.Validate(); err != nil {
+				return fmt.Errorf("agent %q: %w", agent.Handle, err)
+			}
+			if _, exists := worktreePaths[path]; exists {
+				return fmt.Errorf("agent %q: %w", agent.Handle, worktreeError("worktree_path_duplicate", "worktree path %q is declared more than once", path))
+			}
+			worktreePaths[path] = struct{}{}
+		}
 		if err := agent.validateExecution(); err != nil {
 			// The fields that failed come from the role file, so the repair
 			// belongs there.
@@ -199,6 +211,9 @@ func (cfg ProjectConfig) Validate() error {
 
 // validateExecution checks the fields that a seat entry or its role supplies.
 func (agent ProjectAgentConfig) validateExecution() error {
+	if agent.Worktree != nil && strings.TrimSpace(agent.Cwd) != "" {
+		return worktreeError("worktree_conflicts_with_cwd", "agent %q cannot declare both worktree and cwd", agent.Handle)
+	}
 	if agent.Adapter == "" {
 		return fmt.Errorf("agent %q has no adapter", agent.Handle)
 	}

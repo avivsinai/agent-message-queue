@@ -74,6 +74,7 @@ type AgentPlan struct {
 	Argv               []string          `json:"argv"`
 	EnvOverlay         map[string]string `json:"env_overlay,omitempty"`
 	Cwd                string            `json:"cwd"`
+	Worktree           *WorktreePlan     `json:"worktree,omitempty"`
 	AdapterMode        AdapterMode       `json:"adapter_mode"`
 	ResumePolicy       ResumePolicy      `json:"resume_policy"`
 	LaunchNonce        string            `json:"launch_nonce,omitempty"`
@@ -107,6 +108,7 @@ func (p Plan) Validate() error {
 		return fmt.Errorf("launch plan has no agents")
 	}
 	seen := make(map[string]struct{}, len(p.Agents))
+	seenWorktrees := make(map[string]struct{})
 	for i, agent := range p.Agents {
 		if err := agent.validate(); err != nil {
 			return fmt.Errorf("agents[%d]: %w", i, err)
@@ -115,6 +117,12 @@ func (p Plan) Validate() error {
 			return fmt.Errorf("duplicate agent handle %q", agent.Handle)
 		}
 		seen[agent.Handle] = struct{}{}
+		if agent.Worktree != nil {
+			if _, duplicate := seenWorktrees[agent.Worktree.Path]; duplicate {
+				return fmt.Errorf("duplicate worktree path %q", agent.Worktree.Path)
+			}
+			seenWorktrees[agent.Worktree.Path] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -128,6 +136,9 @@ func (a AgentPlan) validate() error {
 	}
 	if strings.TrimSpace(a.Cwd) == "" {
 		return fmt.Errorf("cwd is required")
+	}
+	if err := a.Worktree.Validate(a.Cwd); err != nil {
+		return err
 	}
 	switch a.AdapterMode {
 	case AdapterModeMint, AdapterModeCapture, AdapterModeUnsupported:
@@ -244,12 +255,45 @@ type staticAgentPlan struct {
 	Argv            []canonicalArgument      `json:"argv"`
 	EnvOverlay      map[string]string        `json:"env_overlay,omitempty"`
 	Cwd             string                   `json:"cwd"`
+	Worktree        *staticWorktreePlan      `json:"worktree,omitempty"`
 	AdapterMode     AdapterMode              `json:"adapter_mode"`
 	ResumePolicy    ResumePolicy             `json:"resume_policy"`
 	PreSpawnAcquire bool                     `json:"pre_spawn_acquire,omitempty"`
 	Execution       *PrepareExecutionOptions `json:"execution,omitempty"`
 	InitialInput    *canonicalInitialInput   `json:"initial_input,omitempty"`
 	Wrapper         *Wrapper                 `json:"wrapper,omitempty"`
+}
+
+type staticWorktreePlan struct {
+	Path    string `json:"path"`
+	BaseRef string `json:"base_ref,omitempty"`
+}
+
+func canonicalWorktreePlan(worktree *WorktreePlan) *staticWorktreePlan {
+	if worktree == nil {
+		return nil
+	}
+	return &staticWorktreePlan{Path: worktree.Path, BaseRef: worktree.DeclaredBase}
+}
+
+func cloneWorktreePlan(worktree *WorktreePlan) *WorktreePlan {
+	if worktree == nil {
+		return nil
+	}
+	cloned := *worktree
+	if worktree.Facts != nil {
+		facts := *worktree.Facts
+		cloned.Facts = &facts
+	}
+	return &cloned
+}
+
+func cloneWorktreeDeclaration(declaration *WorktreeDeclaration) *WorktreeDeclaration {
+	if declaration == nil {
+		return nil
+	}
+	cloned := *declaration
+	return &cloned
 }
 
 type canonicalInitialInput struct {
@@ -319,7 +363,7 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 		}
 		agents[i] = staticAgentPlan{
 			Handle: agent.Handle, Argv: argv, EnvOverlay: agent.EnvOverlay,
-			Cwd: agent.Cwd, AdapterMode: agent.AdapterMode, ResumePolicy: agent.ResumePolicy,
+			Cwd: agent.Cwd, Worktree: canonicalWorktreePlan(agent.Worktree), AdapterMode: agent.AdapterMode, ResumePolicy: agent.ResumePolicy,
 			PreSpawnAcquire: agent.PreSpawnAcquire, Execution: canonicalPlanExecution(agent.Execution),
 			InitialInput: initial, Wrapper: cloneWrapper(agent.Wrapper),
 		}

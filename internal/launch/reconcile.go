@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 const LauncherAuto = "auto"
@@ -113,9 +114,10 @@ type ReconcileRequest struct {
 }
 
 type AuthorizedParticipantIdentity struct {
-	Executable  *ConsultedExecutable
-	Wrapper     *ConsultedExecutable
-	CwdIdentity string
+	Executable   *ConsultedExecutable
+	Wrapper      *ConsultedExecutable
+	CwdIdentity  string
+	WorktreePath string
 }
 
 type AgentReconcileResult struct {
@@ -623,6 +625,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 
 	if !recoveredCreate {
+		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
+			return result, err
+		}
 		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || tmuxJoinJournal) {
 			journal, err = NewLaunchJournal(request, backendName, detect, plan, planDigest, nonce, plannedAgentResults(result.Agents, planned), plannedConversations(planned), time.Now())
 			if err != nil {
@@ -850,6 +855,9 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 			return nil, fmt.Errorf("launch journal handle %q has no result", plan.Handle)
 		}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
+			if cfg.Worktree != nil {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, err)
+			}
 			result.Agents[resultIndex].Code = 6
 			result.Agents[resultIndex].ConversationDisposition = DispositionActionRequired
 			result.Agents[resultIndex].Reason = "authorized_identity_changed"
@@ -1279,6 +1287,21 @@ func verifyAuthorizedParticipantIdentity(request ReconcileRequest, cfg ProjectAg
 	} else if !filepath.IsAbs(cwd) {
 		cwd = filepath.Join(request.ProjectRoot, cwd)
 	}
+	if expected.WorktreePath != "" {
+		candidate, err := cfg.Worktree.PathIn(request.ProjectRoot)
+		if err != nil {
+			return err
+		}
+		if candidate != expected.WorktreePath {
+			return worktreeError("worktree_state_changed", "worktree declaration changed")
+		}
+		cwd = expected.WorktreePath
+		if expected.CwdIdentity == "" {
+			// A planned creation has no directory identity yet. Apply rechecks
+			// the path and creation commit before Git creates that exact cwd.
+			return nil
+		}
+	}
 	resolvedCwd, err := resolvedPath(cwd)
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
@@ -1298,6 +1321,9 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 	for _, cfg := range request.Config.Agents {
 		item := AgentReconcileResult{Handle: cfg.Handle}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
+			if cfg.Worktree != nil {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, err)
+			}
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "authorized_identity_changed"
 			result.Agents = append(result.Agents, item)
 			continue
@@ -1334,19 +1360,15 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		cwd := cfg.Cwd
-		if strings.TrimSpace(cwd) == "" {
-			cwd = request.ProjectRoot
-		} else if !filepath.IsAbs(cwd) {
-			cwd = filepath.Join(request.ProjectRoot, cwd)
-		}
-		resolvedCwd, resolveErr := resolvedPath(cwd)
+		cwd, plannedWorktree, resolveErr := resolveSeatWorkdir(request.Context, request.ProjectRoot, cfg.Cwd, cfg.Worktree)
 		if resolveErr != nil {
+			if workspace.ErrorCode(resolveErr) != "" {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, resolveErr)
+			}
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, "working_directory_unavailable"
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		cwd = resolvedCwd
 		policy := cfg.ResumePolicy
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
@@ -1358,7 +1380,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
-			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs,
+			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)
@@ -1502,6 +1524,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)
+		agentPlan.Worktree = cloneWorktreePlan(plannedWorktree)
 		item.ConversationDisposition, item.Reason = disposition, planReason
 		item.TerminalOnlyReason, item.ApprovalReviewer = agentPlan.TerminalOnlyReason, agentPlan.ApprovalReviewer
 		result.Agents = append(result.Agents, item)
