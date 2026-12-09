@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -23,6 +24,20 @@ type execIdentity struct {
 	// Path is the executable's name as the system reports it for a running
 	// process; "" when it is not known. It is not part of the identity.
 	Path string
+}
+
+// lsofMissing retains the absent-tool cause behind the stored probe
+// reason. Empty output and timeouts remain different unknown identities.
+type lsofMissing struct{ err error }
+
+func (e lsofMissing) Error() string { return "lsof is not available: " + e.err.Error() }
+func (e lsofMissing) Unwrap() error { return e.err }
+
+func newLsofMissing(err error) error {
+	if !errors.Is(err, exec.ErrNotFound) {
+		return nil
+	}
+	return lsofMissing{err: err}
 }
 
 // acpProcess is one running amq-acp candidate with its launch name.
@@ -199,11 +214,15 @@ func staleACPNotes(probes []staleProbe, path string) []boundaryFailure {
 		for i, pid := range pids {
 			parts[i] = strconv.Itoa(pid)
 		}
+		remedy := "Re-run doctor"
+		if strings.HasPrefix(reason, "lsof is not available:") {
+			remedy = "Make lsof available and check PATH (normally includes /usr/sbin on macOS), then run `command -v lsof` and re-run doctor"
+		}
 		notes = append(notes, boundaryFailure{
 			Boundary: "stale_harness",
 			Subject:  "pid(s) " + strings.Join(parts, ", "),
 			Detail:   fmt.Sprintf("could not check amq-acp pid(s) %s: %s", strings.Join(parts, ", "), reason),
-			Remedy:   "Re-run doctor",
+			Remedy:   remedy,
 		})
 	}
 	return notes

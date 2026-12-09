@@ -51,8 +51,14 @@ func (r txtRecord) strict() (execIdentity, error) {
 // unknown. Never fall through to the second record, never guess.
 func processIdentityOS(ctx context.Context, pid int) (execIdentity, error) {
 	raw, err := lsofCLI(ctx, pid)
-	if err != nil || len(raw) == 0 {
-		return execIdentity{}, fmt.Errorf("no lsof txt record (lsof unavailable or timed out)")
+	if err != nil {
+		if missing := newLsofMissing(err); missing != nil {
+			return execIdentity{}, missing
+		}
+		return execIdentity{}, fmt.Errorf("lsof could not read the process: %w", err)
+	}
+	if len(raw) == 0 {
+		return execIdentity{}, errors.New("no lsof txt record")
 	}
 	var first, cur txtRecord
 	inRecord := false // a txt record is open
