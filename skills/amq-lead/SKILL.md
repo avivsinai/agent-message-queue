@@ -85,6 +85,13 @@ schedule; AMQ starts no turn.
    users can absorb. Present related decisions together for review, with a
    separate answer for each approval and prompt notice when one blocks work.
 
+To land a dispatched item when authorized, run
+`amq dispatch land <item> --pr <number> --head <full-commit> --json`.
+It verifies the independent AMQ review and GitHub checks, squash-merges,
+fast-forwards the clean shared checkout on the default branch, and finishes
+the item. If sync fails after merge, resolve the reported checkout state,
+fast-forward to the verified merge, then use finish.
+
 For a merged PR, run `amq dispatch finish <item> --pr <number>`. A reviewer
 can finish for the tracker. When its JSON reports `bus_closed: false`, the
 requester or owner runs finish to close the open request. For completed work
