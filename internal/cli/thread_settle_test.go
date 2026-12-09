@@ -103,8 +103,13 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 	}
 	// Exactly beta was selected: gamma keeps its sibling ask and the
 	// separate human-owned question remains open in its original scope.
-	if errout != "" || len(remaining.Obligations) != 2 || remaining.Obligations[0].OwedBy.Handle != "gamma" || remaining.Obligations[1].OwedBy.Handle != "user" {
+	if errout != "" || len(remaining.Obligations) != 3 || remaining.Obligations[0].OwedBy.Handle != "gamma" || remaining.Obligations[1].OwedBy.Handle != "user" || remaining.Obligations[2].OwedBy.Handle != "user" {
 		t.Fatalf("withdrawal did not settle exactly the addressed pair: %s; stderr: %s", stdout, errout)
+	}
+	for _, ob := range remaining.Obligations {
+		if ob.State == "acknowledged" || ob.LastActivity != nil {
+			t.Fatalf("unselected sibling changed on withdrawal: %+v", ob)
+		}
 	}
 	// Ordinary user requests settle without --requester or --reason.
 	userRoot, _ := buildSettleFixture(t)
@@ -233,7 +238,7 @@ func buildOwnerWithdrawalFixture(t *testing.T) (string, []testOpener) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message.Header.To = []string{"beta", "gamma"}
+	message.Header.To = []string{"beta", "gamma", "user"}
 	message.Header.Kind = format.KindQuestion
 	raw, err = message.Marshal()
 	if err != nil {
