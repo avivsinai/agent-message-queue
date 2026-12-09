@@ -59,7 +59,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	common := addCommonFlags(fs)
 	sessionFlag := fs.String("session", options.session, "Named session to launch or resume")
 	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend (auto or commands)")
-	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch")
+	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.")
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
@@ -191,7 +191,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			if err := writeStdout("Launch plan (%s):\n%s\n", digest, data); err != nil {
 				return false, err
 			}
-			return setupConfirm(reader, "Trust and execute this plan?")
+			return setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
 		}
 		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool) (launch.RebindDisposition, bool, error) {
 			defaultDisposition := string(launch.RebindClose)
@@ -392,7 +392,7 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 	if err != nil {
 		return launch.ReconcileRequest{}, err
 	}
-	trust, err := launch.OpenTrustStore(stateDir, projectRoot)
+	trust, err := launch.OpenSessionTrustStore(stateDir, projectRoot, "", deliveryRoot.Base())
 	if err != nil {
 		return launch.ReconcileRequest{}, ActionRequiredError("open launch trust store: %v", err)
 	}
@@ -405,8 +405,9 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Preferences: local.LauncherPreference,
 		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
-		TrustStore:   trust,
-		HostIdentity: host,
+		TrustStore:       trust,
+		TrustDeclaration: true,
+		HostIdentity:     host,
 	}
 	return request, nil
 }

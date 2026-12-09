@@ -40,9 +40,24 @@ func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResu
 	}}, nil
 }
 
+// Use the real generated Claude carriers without spawning a provider for detection.
+type rebootClaudeAdapter struct{ *launch.ClaudeAdapter }
+
+func (rebootClaudeAdapter) Capabilities(context.Context) launch.AdapterCapabilities {
+	return launch.AdapterCapabilities{Provider: launch.ClaudeProvider, Mode: launch.AdapterModeMint, Available: true, Fresh: true, Resume: true, ProviderVersion: "test"}
+}
+
 func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	one, _ := launchCLIFixture(t, "first")
-	two, _ := launchCLIFixture(t, "second", "closed", "legacy", "untrusted")
+	two, _ := launchCLIFixture(t, "second", "closed", "legacy", "untrusted", "sibling")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+	}
 	backend := &rebootFixtureBackend{}
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 	prepare := func(project, session, boot string) {
@@ -97,23 +112,18 @@ func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 		if err := lease.Release(); err != nil {
 			t.Fatal(err)
 		}
-		if boot == "" {
-			return
-		}
-		req.ResumeOnly = true
-		req.ConfirmTrust = nil
-		plan, err := launch.Reconcile(req)
-		if err != nil || plan.Reason != "untrusted_config_digest" {
-			t.Fatalf("resume trust subject: %+v, %v", plan, err)
-		}
-		if err := req.TrustStore.Replace(launch.TrustRecord{SemanticDigest: plan.SemanticDigest}); err != nil {
-			t.Fatal(err)
+		if session == "untrusted" {
+			if err := os.Remove(req.TrustStore.Path()); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	const priorBoot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
 	prepare(one, "first", priorBoot)
 	prepare(two, "legacy", "")
 	prepare(two, "untrusted", priorBoot)
+	// A trust confirmation in the same project used to displace the first session.
+	prepare(two, "sibling", priorBoot)
 	prepare(two, "second", priorBoot)
 	seedCreates := backend.created
 	for _, dry := range []bool{true, false} {
@@ -141,12 +151,12 @@ func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 				t.Fatal(r)
 			}
 		}
-		if len(status) != 5 || status["first"] != want || status["second"] != want || status["closed"] != "skipped" || status["legacy"] != "action_required" {
+		if len(status) != 6 || status["sibling"] != want || status["first"] != want || status["second"] != want || status["closed"] != "skipped" || status["legacy"] != "action_required" {
 			t.Fatalf("dry=%t: %s", dry, out)
 		}
 		expected := seedCreates
 		if !dry {
-			expected += 2
+			expected += 3
 		}
 		if backend.created != expected {
 			t.Fatalf("created %d layouts, want %d", backend.created, expected)
