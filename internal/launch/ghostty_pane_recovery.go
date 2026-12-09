@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,33 +30,60 @@ func (e *ghosttyPaneBusyError) remedy() string {
 
 type terminalProcess struct {
 	pid, ppid, pgid int
+	comm            string
 }
 
-// ghosttyPaneForeground proves that one foreground process owns the tty and
-// every other process on it belongs to that process's ancestry. Process names
-// do not decide whether an idle process may receive a command line.
+// ghosttyLoginShell reports whether a ps comm value (argv[0]) carries the
+// single leading "-" convention of a login shell (e.g. "-/bin/zsh" under
+// /usr/bin/login or "-zsh" direct). Programs started via exec (such as
+// "/bin/zsh -f job.zsh" or "/bin/sleep") have no leading "-" and refuse.
+func ghosttyLoginShell(comm string) bool {
+	rest, ok := strings.CutPrefix(comm, "-")
+	return ok && rest != "" && !strings.HasPrefix(rest, "-") && !strings.HasSuffix(rest, "/")
+}
+
+// ghosttyPaneForeground proves that the pane's top-level login shell is the
+// sole foreground process on the tty and owns no active jobs or child shells.
+// Detached non-foreground subtrees whose ancestry exits the tty without
+// reaching the login shell (such as prompt helpers reparented to pid 1) are
+// tolerated without a daemon-name allowlist.
 func ghosttyPaneForeground(raw string) (int, error) {
 	processes := map[int]terminalProcess{}
 	foreground := 0
+	tpgid := 0
 	for _, line := range strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' }) {
-		fields := strings.Fields(line)
-		if len(fields) != 4 {
-			return foreground, errors.New("invalid terminal process row")
+		rest := strings.TrimSpace(line)
+		if rest == "" {
+			continue
 		}
 		var ids [4]int
-		for i, field := range fields {
-			id, err := strconv.Atoi(field)
+		for i := range ids {
+			sp := strings.IndexAny(rest, " \t")
+			if sp < 0 {
+				return foreground, errors.New("invalid terminal process row")
+			}
+			id, err := strconv.Atoi(rest[:sp])
 			if err != nil || id <= 0 && i != 1 {
 				return foreground, errors.New("invalid terminal process id")
 			}
 			ids[i] = id
+			rest = strings.TrimLeft(rest[sp:], " \t")
+		}
+		comm := strings.TrimSpace(rest)
+		if comm == "" {
+			return foreground, errors.New("invalid terminal process row")
 		}
 		if _, duplicate := processes[ids[0]]; duplicate {
 			return ids[0], errors.New("duplicate terminal process id")
 		}
-		processes[ids[0]] = terminalProcess{ids[0], ids[1], ids[2]}
+		processes[ids[0]] = terminalProcess{ids[0], ids[1], ids[2], comm}
 		if ids[3] <= 0 {
 			return ids[0], errors.New("foreground process group is unavailable")
+		}
+		if tpgid == 0 {
+			tpgid = ids[3]
+		} else if ids[3] != tpgid {
+			return foreground, errors.New("foreground process group changed")
 		}
 		if ids[2] == ids[3] {
 			if foreground != 0 {
@@ -67,20 +95,51 @@ func ghosttyPaneForeground(raw string) (int, error) {
 	if foreground == 0 {
 		return 0, errors.New("foreground process is absent")
 	}
-	seen := map[int]bool{}
+	ancestry := map[int]bool{}
+	root := 0
 	for pid := foreground; pid > 0; {
-		if seen[pid] {
+		if ancestry[pid] {
 			return foreground, errors.New("terminal ancestry is cyclic")
 		}
 		p, present := processes[pid]
 		if !present {
 			break
 		}
-		seen[pid] = true
+		ancestry[pid] = true
+		root = pid
 		pid = p.ppid
 	}
-	if len(seen) != len(processes) {
-		return foreground, errors.New("another job or shell is active")
+	switch len(ancestry) {
+	case 1:
+	case 2:
+		if filepath.Base(processes[root].comm) != "login" {
+			return foreground, errors.New("foreground job is active")
+		}
+	default:
+		return foreground, errors.New("foreground job is active")
+	}
+	if !ghosttyLoginShell(processes[foreground].comm) {
+		return foreground, errors.New("foreground process is not a login shell")
+	}
+	for pid, proc := range processes {
+		if ancestry[pid] {
+			continue
+		}
+		visited := map[int]bool{pid: true}
+		for parent := proc.ppid; parent > 0; {
+			if ancestry[parent] {
+				return foreground, errors.New("another job or shell is active")
+			}
+			if visited[parent] {
+				return foreground, errors.New("terminal ancestry is cyclic")
+			}
+			next, present := processes[parent]
+			if !present {
+				break
+			}
+			visited[parent] = true
+			parent = next.ppid
+		}
 	}
 	return foreground, nil
 }

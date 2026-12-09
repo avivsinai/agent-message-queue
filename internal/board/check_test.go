@@ -772,6 +772,18 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		t.Fatalf("seat with open todo raised %+v", problems)
 	}
 
+	// An otherwise quiet seat with a proven queued doorbell turn is not offered for idle work.
+	checkModel.openWork = nil
+	checkModel.Stations[0].DoorbellDelivery = &DoorbellDelivery{State: "queued", AttemptID: "doorbell-abc-1", Generation: "gen-1"}
+	problems, err = Check(checkModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("quiet seat with proven queued doorbell raised %+v", problems)
+	}
+	checkModel.Stations[0].DoorbellDelivery = nil
+
 	// Zero unassigned ready beads while a live seat is idle raises ready_queue_low.
 	snap.Tasks = map[string]Task{}
 	emptyModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})

@@ -252,6 +252,7 @@ type RosterEntry struct {
 	NotifierReason                 string                 `json:"notifier_reason,omitempty"`
 	DoorbellParked                 bool                   `json:"doorbell_parked,omitempty"`
 	PiBridge                       string                 `json:"pi_bridge,omitempty"`
+	DoorbellDelivery               *DoorbellDelivery      `json:"doorbell_delivery,omitempty"`
 	OldestUnreadAt                 time.Time              `json:"oldest_unread_at,omitzero"`
 	OldestEligibleUnreadAt         time.Time              `json:"oldest_eligible_unread_at,omitzero"`
 	PresenceAt                     time.Time              `json:"presence_at,omitzero"`
@@ -286,6 +287,19 @@ type RosterEntry struct {
 	Note string `json:"note,omitempty"`
 	// NoteAt dates the note itself, never the wake's LastSeen update.
 	NoteAt string `json:"note_at,omitempty"`
+}
+
+// DoorbellDelivery is positive, generation-bound pi-bridge doorbell delivery
+// evidence reported by amq doctor --ops. State is "queued", "claimed", or
+// "turn_running".
+type DoorbellDelivery struct {
+	State      string `json:"state"`
+	AttemptID  string `json:"attempt_id,omitempty"`
+	Generation string `json:"generation,omitempty"`
+	ObservedAt string `json:"observed_at,omitempty"`
+	AgeSource  string `json:"age_source,omitempty"`
+	AgeSeconds *int64 `json:"age_seconds,omitempty"`
+	Inspect    string `json:"inspect,omitempty"`
 }
 
 // RosterDialog is one seat's prompt-dialog facts from doctor --ops.

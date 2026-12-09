@@ -138,12 +138,40 @@ type Counts struct {
 	// CacheWrite1h is the part of CacheWrite the harness recorded as
 	// 1-hour cache writes.
 	CacheWrite1h int64
-	// Cost is set only when the harness reported a cost for the event.
+	// Cost is the harness-reported amount when present, or the established
+	// table-derived amount otherwise. Kind follows the selected figure.
 	Cost     *float64
 	CostKind string
-	// Unpriced is the tokens of events with no cost: no recorded cost and
-	// no price for their model.
+	// ListPrice is the independent table-derived public comparison figure.
+	ListPrice     *float64
+	ListPriceKind string
+	// Unpriced retains its native meaning: tokens with neither a recorded
+	// cost nor a table price.
 	Unpriced int64
+	// ListPriceUnpriced tokens have no table price, independently of any
+	// recorded amount.
+	ListPriceUnpriced int64
+}
+
+// ListPriceValue returns the table comparison independently of a raw pi
+// cost. Its CostKind fallback accepts legacy computed figures only.
+func (c Counts) ListPriceValue() *float64 {
+	if c.ListPrice != nil {
+		return c.ListPrice
+	}
+	if c.CostKind == "" || c.CostKind == ListPrice {
+		return c.Cost
+	}
+	return nil
+}
+
+// ListPriceUnpricedTokens preserves the legacy untagged count when the new
+// count is absent. A recorded-cost kind must not supply a table-price count.
+func (c Counts) ListPriceUnpricedTokens() int64 {
+	if c.ListPriceUnpriced == 0 && (c.CostKind == "" || c.CostKind == ListPrice) {
+		return c.Unpriced
+	}
+	return c.ListPriceUnpriced
 }
 
 // Fresh is the headline figure: uncached input, cache writes and output.
@@ -1281,13 +1309,22 @@ type TurnClass struct {
 	Counts
 }
 
-// Median is the median cost of one turn of the class, over the turns with
-// a price; ok is false when none has one.
+// Median keeps the native-cost meaning: harness cost when reported, or
+// the established table-derived amount otherwise.
 func (c TurnClass) Median(turns []Turn) (float64, bool) {
+	return medianTurnCost(turns, func(t Counts) *float64 { return t.Cost })
+}
+
+// ListPriceMedian uses only the independent public comparison figure.
+func (c TurnClass) ListPriceMedian(turns []Turn) (float64, bool) {
+	return medianTurnCost(turns, Counts.ListPriceValue)
+}
+
+func medianTurnCost(turns []Turn, value func(Counts) *float64) (float64, bool) {
 	var priced []float64
 	for _, t := range turns {
-		if t.Cost != nil {
-			priced = append(priced, *t.Cost)
+		if cost := value(t.Counts); cost != nil {
+			priced = append(priced, *cost)
 		}
 	}
 	if len(priced) == 0 {
@@ -1308,6 +1345,7 @@ func add(a, b Counts) Counts {
 	a.CacheWrite1h += b.CacheWrite1h
 	a.Out += b.Out
 	a.Unpriced += b.Unpriced
+	a.ListPriceUnpriced += b.ListPriceUnpriced
 	if b.Cost != nil {
 		sum := *b.Cost
 		if a.Cost != nil {
@@ -1315,6 +1353,14 @@ func add(a, b Counts) Counts {
 		}
 		a.Cost = &sum
 		a.CostKind = mergeKind(a.CostKind, b.CostKind)
+	}
+	if b.ListPrice != nil {
+		sum := *b.ListPrice
+		if a.ListPrice != nil {
+			sum += *a.ListPrice
+		}
+		a.ListPrice = &sum
+		a.ListPriceKind = mergeKind(a.ListPriceKind, b.ListPriceKind)
 	}
 	return a
 }

@@ -52,14 +52,27 @@ type pageRequestGroup struct {
 // recipient stays compact, so the page does not grow with answered history.
 // ReplyBy reads "reply by 16:01 (in 11 min)" in the viewer's local time,
 // or "(overdue 20 min)" in warning ink once the time has passed.
+// pageRequestProgress is one scoped recipient's latest nonclosing status reply
+// on a request row.
+type pageRequestProgress struct {
+	Seat      string
+	MessageID string
+	Time      string
+	TimeAt    string
+	Summary   string
+	Read      *Action
+}
+
 type pageRequest struct {
 	Full                                       bool
 	ID, Key, MessageID, Kind, Title, From, To  string
+	Obligation                                 string
 	Prefix, Summary                            string
 	Age, AgeAt, Deadline                       string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
 	Overdue                                    bool
 	Facts                                      []requestFact
+	Progress                                   []pageRequestProgress
 	Tasks, Mentions                            []string
 	Read                                       *Action
 	Actions                                    []Action
@@ -84,7 +97,23 @@ func buildRequestsPage(m Model, now time.Time) pageRequests {
 		if v.Coverage.Detail != "" {
 			gap = clean(v.Coverage.Detail) + "; " + gap
 		}
-		p.Coverage = pageGaps{{Name: "amq-history", Status: "partly read", Gap: gap}}
+		p.Coverage = append(p.Coverage, pageGap{Name: "amq-history", Status: "partly read", Gap: gap})
+	}
+	for _, src := range m.Sources {
+		if src.Name != "beads" {
+			continue
+		}
+		if src.ReadFailed || src.Status == StatusDegraded || src.Status == StatusUnavailable || src.Coverage.Partial() {
+			status := "partly read"
+			if src.ReadFailed || src.Status == StatusUnavailable {
+				status = "read failed"
+			}
+			gap := "bound task state may be incomplete or unknown; see Sources"
+			if src.Coverage.Detail != "" {
+				gap = clean(src.Coverage.Detail) + "; " + gap
+			}
+			p.Coverage = append(p.Coverage, pageGap{Name: "beads", Status: status, Gap: gap})
+		}
 	}
 	named := askTasks(m.Columns)
 	rows := func(rs []Request, bay string) []pageRequest {
@@ -131,9 +160,24 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 	row := olderRow(r, now)
 	sum := sha256.Sum256([]byte(msg.Key))
 	row.ID = "req-" + bay + "-" + base64.RawURLEncoding.EncodeToString(sum[:12])
+	row.Obligation = formatObligationState(r)
 	row.Full = r.NoDirectReply
 	for _, rec := range r.Recipients {
 		row.Full = row.Full || !rec.Scoped
+		if prog := rec.LatestProgress; prog != nil {
+			when, whenAt := "time unknown", ""
+			if !prog.Created.IsZero() {
+				when, whenAt = age(now.Sub(prog.Created))+" ago", prog.Created.UTC().Format(time.RFC3339)
+			}
+			row.Progress = append(row.Progress, pageRequestProgress{
+				Seat:      clean(participantLabel(prog.Seat)),
+				MessageID: clean(prog.MessageID),
+				Time:      when,
+				TimeAt:    whenAt,
+				Summary:   clean(prog.Summary),
+				Read:      prog.Read,
+			})
+		}
 	}
 	// The deadline words are said once, on the meta line; the fact list
 	// holds the observations only.
@@ -141,12 +185,9 @@ func requestRow(r Request, bay string, named map[string][]Card, now time.Time) p
 		row.Facts = append(row.Facts, requestFact{f.State, clean(f.Text)})
 	}
 	for _, t := range r.Tasks {
-		state := "recorded " + string(t.State)
-		if t.Cancelled {
-			state = "owner-cancelled"
-		}
-		row.Tasks = append(row.Tasks, cleanTitle(t.Title)+" ("+clean(t.TaskID)+"): "+t.Binding+", "+clean(state))
+		row.Tasks = append(row.Tasks, cleanTitle(t.Title)+" ("+clean(t.TaskID)+"): "+t.Binding+", "+clean(formatRequestTaskState(t)))
 	}
+	row.Full = row.Full || ((r.Open || r.ObligationState == ObligationExpired || r.ObligationState == ObligationUnknown) && (len(row.Progress) > 0 || len(row.Tasks) > 0))
 	for _, card := range named[msg.Key] {
 		row.Mentions = append(row.Mentions, "“"+cleanTitle(card.Title)+"” ("+clean(card.ID)+")")
 	}

@@ -18,7 +18,7 @@ func TestMixedUnpricedAlertTurnWithholdsCompleteShare(t *testing.T) {
 		Accounts: []AccountUsage{{Key: "claude:/home/.claude", Harness: usage.Claude,
 			Workers: []WorkerUsage{{Session: "session-1", Handle: "seat-1", Usage: []Usage{{Window: usage.Window7d, CostUSD: &cost}}}}}},
 		SeatTurns: []SeatTurns{{Session: "session-1", Handle: "seat-1",
-			DoorbellTurns: 2, DoorbellCost: &cost, OwnerUnpriced: 12, DoorbellMedian: &cost}},
+			DoorbellTurns: 2, DoorbellCost: &cost, DoorbellListPriceCost: &cost, OwnerUnpriced: 12, DoorbellMedian: &cost, DoorbellListPriceMedian: &cost}},
 	}
 	p := buildCostPage(view, now)
 	if len(p.Turns) != 1 || !p.Turns[0].OrMore || p.Turns[0].Share != "" || p.TurnsTotal == nil || !p.TurnsTotal.OrMore {

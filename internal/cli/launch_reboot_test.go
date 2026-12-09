@@ -17,21 +17,28 @@ import (
 // conversation planning, binding publication, and batch dispatch are real.
 type rebootFixtureBackend struct {
 	launch.Commands
-	created int
+	created         int
+	conversationIDs []string
+	inspect         launch.InspectStatus
 }
 
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
 	profile := launch.TmuxProfile()
 	return launch.DetectResult{Available: true, Profile: profile, Effective: profile.Capabilities, HostIdentity: "host:test", InstanceIdentity: "socket:test"}
 }
-func (*rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectResult, error) {
-	return launch.InspectResult{Status: launch.InspectAbsent}, nil
+func (b *rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectResult, error) {
+	status := b.inspect
+	if status == "" {
+		status = launch.InspectAbsent
+	}
+	return launch.InspectResult{Status: status}, nil
 }
 func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
 	return nil
 }
 func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResult, error) {
 	b.created++
+	b.conversationIDs = append(b.conversationIDs, r.Plan.Agents[0].ConversationID)
 	d := b.Detect()
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: d.Profile.Identity(), Binding: launch.BindingRecord{
 		Version: launch.BindingVersion, Backend: launch.LauncherTMux, LaunchNonce: r.Plan.Agents[0].LaunchNonce,
@@ -47,6 +54,199 @@ func (rebootClaudeAdapter) Capabilities(context.Context) launch.AdapterCapabilit
 	return launch.AdapterCapabilities{Provider: launch.ClaudeProvider, Mode: launch.AdapterModeMint, Available: true, Fresh: true, Resume: true, ProviderVersion: "test"}
 }
 
+func prepareRebootSession(t *testing.T, project, session, boot string) (generation, conversationID string) {
+	t.Helper()
+	t.Chdir(project)
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, defaultCoopRoot, session)
+	id, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	req, err := sessionLaunchRequest(project, session, root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Launcher = launch.LauncherTMux
+	req.ConfirmTrust = func(launch.Plan, string) (bool, error) { return true, nil }
+	first, err := launch.Reconcile(req)
+	if err != nil || first.Outcome != launch.OutcomeCreated {
+		t.Fatalf("seed %s: %+v, %v", session, first, err)
+	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !launch.IsBootUUID(binding.BootID) {
+		t.Skip("host lacks comparable boot UUID")
+	}
+	generation = binding.EffectiveGeneration()
+	lease, err := launch.AcquireLease(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if boot != "current" {
+		binding.BootID = boot
+	}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	record := launch.ConversationRecord{Version: launch.ConversationVersion, Handle: "claude", State: launch.CaptureReady, LaunchNonce: binding.LaunchNonce, Identity: launch.ConversationIdentity{Provider: "claude", ID: binding.LaunchNonce}, ExecutionEvidence: &launch.ConversationExecutionEvidence{Backend: binding.Backend, Profile: binding.Profile, Outcome: launch.OutcomeCreated, LaunchNonce: binding.LaunchNonce, ConversationID: binding.LaunchNonce}}
+	if err := launch.WriteConversation(root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if session == "untrusted" {
+		if err := os.Remove(req.TrustStore.Path()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return generation, binding.LaunchNonce
+}
+
+func TestLaunchResumeSessionRequiresExactGeneration(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		changedGeneration bool
+		sameBoot          bool
+	}{
+		{name: "happy path"},
+		{name: "changed generation", changedGeneration: true},
+		{name: "same boot absence keeps its reason", sameBoot: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab", "other")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			boot := "f1421125-ef57-4914-b4e9-4bf2d1d08950"
+			if test.sameBoot {
+				boot = "current"
+			}
+			generation, conversationID := prepareRebootSession(t, project, "collab", boot)
+			requested := generation
+			if test.changedGeneration {
+				requested = "changed-generation"
+			}
+			created := backend.created
+			out, _, err := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"resume", "--session", "collab", "--if-generation", requested, "--json"})
+			})
+			var report struct{ Sessions []resumeRow }
+			if json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+				t.Fatalf("output = %q, error = %v", out, err)
+			}
+			row := report.Sessions[0]
+			if test.changedGeneration || test.sameBoot {
+				wantReason := "binding_changed"
+				if test.sameBoot {
+					// Review of this change: the exact generation does not hide a same-boot refusal.
+					wantReason = "layout_absent_same_boot"
+				}
+				if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != wantReason || backend.created != created {
+					t.Fatalf("refusal = %+v, creates = %d, error = %v, want reason %q", row, backend.created, err, wantReason)
+				}
+				return
+			}
+			if err != nil || row.Status != "started" || backend.created != created+1 {
+				t.Fatalf("resume = %+v, creates = %d, error = %v", row, backend.created, err)
+			}
+			if got := backend.conversationIDs[len(backend.conversationIDs)-1]; got != conversationID {
+				t.Fatalf("resumed conversation = %q, want saved %q", got, conversationID)
+			}
+		})
+	}
+}
+
+// Review of PR #2022: a targeted skip must not report success.
+func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
+	for _, test := range []struct {
+		name, reason string
+		prepare      bool
+	}{
+		{name: "layout already present", reason: "layout_present", prepare: true},
+		{name: "closed session", reason: "no_binding"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			generation := "generation"
+			if test.prepare {
+				generation, _ = prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+				backend.inspect = launch.InspectPresent
+			}
+			created := backend.created
+			out, _, err := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"resume", "--session", "collab", "--if-generation", generation, "--json"})
+			})
+			var report struct{ Sessions []resumeRow }
+			if json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+				t.Fatalf("output = %q, error = %v", out, err)
+			}
+			row := report.Sessions[0]
+			if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != test.reason || row.Remedy == "" || backend.created != created {
+				t.Fatalf("targeted skip = %+v, creates = %d, error = %v", row, backend.created, err)
+			}
+		})
+	}
+}
+
+// Review of PR #2022: a targeted pin mismatch is a context error, not a
+// recovery refusal.
+func TestLaunchResumeSessionContextMismatchExits5(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab", "other")
+	t.Setenv(envBaseRoot, filepath.Join(project, defaultCoopRoot))
+	t.Setenv(envSession, "collab")
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"resume", "--session", "other", "--if-generation", "generation", "--json"})
+	})
+	var report struct{ Sessions []resumeRow }
+	if json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("output = %q, error = %v", out, err)
+	}
+	row := report.Sessions[0]
+	if GetExitCode(err) != ExitContextMismatch || row.Status != "action_required" || row.Reason != "outside_session_pin" || row.Remedy == "" {
+		t.Fatalf("context mismatch = %+v, error = %v, want exit %d", row, err, ExitContextMismatch)
+	}
+}
+
+// Review of this change: an explicit session never expands to duplicate roots.
+func TestSelectLaunchResumeRootRejectsDuplicates(t *testing.T) {
+	_, err := selectLaunchResumeRoot([]launch.LaunchRoot{{Session: "collab", Root: "/one"}, {Session: "collab", Root: "/two"}}, "collab")
+	if GetExitCode(err) != ExitUsage || err == nil || err.Error() != "session collab is declared by more than one root" {
+		t.Fatalf("duplicate root error = %v, exit = %d", err, GetExitCode(err))
+	}
+}
+
 func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	one, _ := launchCLIFixture(t, "first")
 	two, _ := launchCLIFixture(t, "second", "closed", "legacy", "untrusted", "sibling")
@@ -60,71 +260,13 @@ func TestLaunchResumeAllReopensPreviousBootSessions(t *testing.T) {
 	}
 	backend := &rebootFixtureBackend{}
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
-	prepare := func(project, session, boot string) {
-		t.Helper()
-		t.Chdir(project)
-		cfg, _, err := loadProjectLaunchConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(project, defaultCoopRoot, session)
-		id, err := fsq.SnapshotDeliveryRoot(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		root, err := fsq.OpenDeliveryRoot(path, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = root.Close() }()
-		req, err := sessionLaunchRequest(project, session, root, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Launcher = launch.LauncherTMux
-		req.ConfirmTrust = func(launch.Plan, string) (bool, error) { return true, nil }
-		first, err := launch.Reconcile(req)
-		if err != nil || first.Outcome != launch.OutcomeCreated {
-			t.Fatalf("seed %s: %+v, %v", session, first, err)
-		}
-		binding, err := launch.LoadBinding(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !launch.IsBootUUID(binding.BootID) {
-			t.Skip("host lacks comparable boot UUID")
-		}
-		lease, err := launch.AcquireLease(root, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := lease.LockHandles("claude"); err != nil {
-			t.Fatal(err)
-		}
-		binding.BootID = boot
-		if err := launch.WriteBinding(root, lease, binding); err != nil {
-			t.Fatal(err)
-		}
-		record := launch.ConversationRecord{Version: launch.ConversationVersion, Handle: "claude", State: launch.CaptureReady, LaunchNonce: binding.LaunchNonce, Identity: launch.ConversationIdentity{Provider: "claude", ID: binding.LaunchNonce}, ExecutionEvidence: &launch.ConversationExecutionEvidence{Backend: binding.Backend, Profile: binding.Profile, Outcome: launch.OutcomeCreated, LaunchNonce: binding.LaunchNonce, ConversationID: binding.LaunchNonce}}
-		if err := launch.WriteConversation(root, lease, record); err != nil {
-			t.Fatal(err)
-		}
-		if err := lease.Release(); err != nil {
-			t.Fatal(err)
-		}
-		if session == "untrusted" {
-			if err := os.Remove(req.TrustStore.Path()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	const priorBoot = "f1421125-ef57-4914-b4e9-4bf2d1d08950"
-	prepare(one, "first", priorBoot)
-	prepare(two, "legacy", "")
-	prepare(two, "untrusted", priorBoot)
+	prepareRebootSession(t, one, "first", priorBoot)
+	prepareRebootSession(t, two, "legacy", "")
+	prepareRebootSession(t, two, "untrusted", priorBoot)
 	// A trust confirmation in the same project used to displace the first session.
-	prepare(two, "sibling", priorBoot)
-	prepare(two, "second", priorBoot)
+	prepareRebootSession(t, two, "sibling", priorBoot)
+	prepareRebootSession(t, two, "second", priorBoot)
 	seedCreates := backend.created
 	for _, dry := range []bool{true, false} {
 		args := []string{"resume", "--all", "--json"}

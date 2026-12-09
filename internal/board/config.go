@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // ConfigFile is the board configuration's name, under ~/.amq for the user
@@ -70,6 +72,9 @@ func DefaultFileConfig() FileConfig {
 }
 
 type rawConfig struct {
+	Pages       *[]string `json:"pages"`
+	LandingView *string   `json:"landing_view"`
+	NavLayout   *string   `json:"nav_layout"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -98,10 +103,11 @@ type rawConfig struct {
 }
 
 type rawGitHub struct {
-	Repos                    []string `json:"repos"`
-	TTL                      *string  `json:"ttl"`
-	TokenOnce                *bool    `json:"token_once"`
-	ReadyToMergeWaitsOnHuman *bool    `json:"ready_to_merge_waits_on_human"`
+	ReviewRoutes             map[string]string `json:"review_routes"`
+	Repos                    []string          `json:"repos"`
+	TTL                      *string           `json:"ttl"`
+	TokenOnce                *bool             `json:"token_once"`
+	ReadyToMergeWaitsOnHuman *bool             `json:"ready_to_merge_waits_on_human"`
 }
 
 type rawProvider struct {
@@ -208,6 +214,17 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		}
 	}
 	applyShared(cfg, raw, path, warn)
+	if g := githubOf(raw); g != nil && g.ReviewRoutes != nil {
+		cfg.Board.ReviewRoutes = make(map[string]string)
+		for repo, route := range g.ReviewRoutes {
+			session, handle, ok := strings.Cut(route, "/")
+			if !repoSlugRe.MatchString(repo) || repo != strings.ToLower(repo) || !ok || fsq.ValidateHandle(session) != nil || fsq.ValidateHandle(handle) != nil || handle == "user" {
+				warn("%s: invalid forges.github.review_routes entry %q: expected lowercase owner/repo and session/reviewer", path, repo)
+				continue
+			}
+			cfg.Board.ReviewRoutes[repo] = route
+		}
+	}
 	if g := githubOf(raw); g != nil && g.TokenOnce != nil {
 		cfg.TokenOnce = *g.TokenOnce
 	}
@@ -258,6 +275,9 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 		warn("%s: identities may be set only in the user file; ignored", path)
 	}
 	if g := githubOf(raw); g != nil {
+		if g.ReviewRoutes != nil {
+			warn("%s: forges.github.review_routes may be set only in the user file; ignored", path)
+		}
 		if g.TokenOnce != nil {
 			warn("%s: forges.github.token_once may be set only in the user file; ignored", path)
 		}
@@ -284,6 +304,36 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	landingFitsPages := false
+	if raw.Pages != nil && raw.LandingView != nil {
+		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
+	}
+	if raw.Pages != nil {
+		err := validatePages(*raw.Pages)
+		if err == nil && (raw.LandingView == nil || !landingFitsPages) && cfg.Board.LandingView != "" && !slices.Contains(*raw.Pages, cfg.Board.LandingView) {
+			err = fmt.Errorf("does not include landing_view %q", cfg.Board.LandingView)
+		}
+		if err != nil {
+			warn("%s: key %q: %v; this key ignored", path, "pages", err)
+		} else {
+			cfg.Board.Pages = append([]string(nil), (*raw.Pages)...)
+		}
+	}
+	if raw.LandingView != nil {
+		if err := validateLandingView(cfg.Board.Pages, *raw.LandingView); err != nil {
+			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
+		} else {
+			cfg.Board.LandingView = *raw.LandingView
+		}
+	}
+	if raw.NavLayout != nil {
+		switch *raw.NavLayout {
+		case "top", "sidebar":
+			cfg.Board.NavLayout = *raw.NavLayout
+		default:
+			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
+		}
+	}
 	setDuration := func(name string, v *string, dst *time.Duration) {
 		if v == nil {
 			return
@@ -337,6 +387,41 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.ReadyToMergeWaitsH = *g.ReadyToMergeWaitsOnHuman
 		}
 	}
+}
+
+func validatePages(pages []string) error {
+	if len(pages) == 0 {
+		return errors.New("must name at least one view")
+	}
+	seen := map[string]bool{}
+	for i, id := range pages {
+		if seen[id] {
+			return fmt.Errorf("entry %d repeats view %q", i, id)
+		}
+		seen[id] = true
+		v, err := boardViews.lookup(id)
+		if err != nil {
+			return fmt.Errorf("entry %d: %w", i, err)
+		}
+		if v.nav == cliOnly {
+			return fmt.Errorf("entry %d: view %q has no HTML page", i, id)
+		}
+	}
+	return nil
+}
+
+func validateLandingView(pages []string, id string) error {
+	v, err := boardViews.lookup(id)
+	if err != nil {
+		return err
+	}
+	if v.nav == cliOnly {
+		return fmt.Errorf("view %q has no HTML page", id)
+	}
+	if len(pages) > 0 && !slices.Contains(pages, id) {
+		return fmt.Errorf("view %q is not listed in pages", id)
+	}
+	return nil
 }
 
 func githubOf(raw rawConfig) *rawGitHub {

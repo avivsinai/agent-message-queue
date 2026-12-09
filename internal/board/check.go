@@ -48,9 +48,8 @@ const (
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
 	// ProblemPRUnreviewed means no review has been requested or submitted
 	// for over an hour, regardless of the PR's GitHub author.
-	ProblemPRUnreviewed      ProblemKind = "pr_unreviewed"
-	ProblemUnreleasedCommits ProblemKind = "unreleased_commits"
-	ProblemSeatModelError    ProblemKind = "seat_model_error"
+	ProblemPRUnreviewed   ProblemKind = "pr_unreviewed"
+	ProblemSeatModelError ProblemKind = "seat_model_error"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
@@ -83,8 +82,6 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
-	case ProblemUnreleasedCommits:
-		parts = append(parts, p.Source, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
 	case ProblemBoardStale, ProblemReadyQueueLow:
@@ -119,6 +116,7 @@ type Problem struct {
 	claimCommand     string
 	seatNudge        string
 	idleHandles      []string
+	review           *radarPR
 	ambiguousSession bool
 }
 
@@ -241,7 +239,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		switch st.State {
 		case StationModelError:
-			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy})
+			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy + modelErrorAssignments(m, st, cards)})
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
 		case StationLimit:
@@ -289,7 +287,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					}
 				}
 			}
-			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) {
+			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
 				idleSeats = append(idleSeats, st)
 				if !seenIdleLabel[seat] {
 					seenIdleLabel[seat] = true
@@ -418,7 +416,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		problems = append(problems, problem)
 	}
-	problems = append(problems, radarProblems(m, now)...)
+	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
@@ -466,8 +464,6 @@ func problemSeverity(k ProblemKind) int {
 		return 17
 	case ProblemPRUnreviewed:
 		return 18
-	case ProblemUnreleasedCommits:
-		return 19
 	default:
 		return 20
 	}

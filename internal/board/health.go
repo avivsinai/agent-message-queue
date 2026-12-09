@@ -109,8 +109,6 @@ func problemLabel(k ProblemKind) string {
 		return "PR CI failed"
 	case ProblemPRUnreviewed:
 		return "PR unreviewed"
-	case ProblemUnreleasedCommits:
-		return "Unreleased commits"
 	}
 	return string(k)
 }

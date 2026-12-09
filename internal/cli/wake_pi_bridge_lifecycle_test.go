@@ -815,3 +815,248 @@ func TestStaleClaimHoldUsesHeartbeatAge(t *testing.T) {
 		t.Fatalf("delivery hold=%t and inspection hold=%t; want both", h.cfg.piBridgeHoldActive, seen)
 	}
 }
+
+func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Pi
+	h.cfg.me = "pi"
+	if err := fsq.EnsureAgentDirs(h.root, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runInit([]string{"--root", h.root, "--agents", "alice,pi"}); err != nil {
+		t.Fatal(err)
+	}
+	h.now = time.Now().UTC().Truncate(time.Second)
+	dir := filepath.Join(h.root, "agents", "pi", "extensions", "pi-bridge")
+	doorbellDir := filepath.Join(dir, "doorbell")
+	if err := os.MkdirAll(doorbellDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{
+			PID:        pid,
+			Running:    pid == 4242,
+			StartToken: "4242.000000000",
+			BootID:     "11111111-1111-1111-1111-111111111111",
+			Executable: "amq",
+		}
+	})
+	writeWakeLockForTest(t, h.root, "pi", wakeLock{
+		PID:          4242,
+		TTY:          "/dev/ttys001",
+		Started:      h.now.Format(time.RFC3339),
+		ProcessStart: "4242.000000000",
+		BootID:       "11111111-1111-1111-1111-111111111111",
+		Executable:   "amq",
+		WakeMode:     wakeInjectModePaste,
+		Generation:   "pi-gen",
+	})
+
+	writeMail := func(id string, at time.Time) {
+		path := filepath.Join(fsq.AgentInboxNew(h.root, "pi"), id+".md")
+		if err := os.WriteFile(path, []byte("mail"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLiveness := func(gen string, at time.Time, queuedAttempt string, enqueuedAt time.Time) {
+		rec := map[string]any{
+			"protocol": wakePiBridgeProtocol, "live": true, "at": at.Format(time.RFC3339Nano),
+			"pid": 4242, "process_start": "4242.000000000", "surface": "tui",
+			"session_generation": gen, "bridge_revision": 9, "doorbell": true,
+		}
+		if queuedAttempt != "" {
+			rec["queued_doorbell"] = map[string]any{
+				"attempt":     queuedAttempt,
+				"enqueued_at": enqueuedAt.Format(time.RFC3339Nano),
+			}
+		}
+		raw, _ := json.Marshal(rec)
+		path := filepath.Join(dir, "bridge.liveness")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAsk := func(ids []string, gen, decision, reason string, at time.Time) string {
+		id := wakePiBridgeAttemptID(ids, at)
+		req := wakePiBridgeRequest{
+			Protocol: wakePiBridgeProtocol, Op: "doorbell", Attempt: id,
+			Generation: gen, PID: 4242, ProcessStart: "4242.000000000",
+			Deadline: at.Add(wakePiBridgeDecisionDeadline).Format(time.RFC3339Nano), BridgeRevision: 9,
+		}
+		for name, v := range map[string]any{
+			id + ".json":          req,
+			id + ".cohort.json":   wakePiBridgeCohort{Protocol: wakePiBridgeProtocol, Attempt: id, MessageIDs: ids},
+			id + ".decision.json": wakePiBridgeDecision{Protocol: wakePiBridgeProtocol, Attempt: id, Decision: decision, Reason: reason},
+		} {
+			raw, _ := json.Marshal(v)
+			if err := os.WriteFile(filepath.Join(doorbellDir, name), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+
+	unreadAt := h.now.Add(-5 * time.Minute)
+	enqueuedAt := h.now.Add(-2 * time.Minute)
+	writeMail("msg-1", unreadAt)
+	attemptA := writeAsk([]string{"msg-1"}, "gen-1", "claimed", "", enqueuedAt)
+
+	// Older bridge without queued_doorbell: weaker evidence ("claimed, start unobserved") dated by oldest unread,
+	// even if a later ask (same or disjoint cohort) is refused "doorbell already queued".
+	writeLiveness("gen-1", h.now, "", time.Time{})
+	writeMail("msg-other", unreadAt)
+	writeAsk([]string{"msg-other"}, "gen-1", "refused", "doorbell already queued", h.now.Add(-time.Minute))
+	claimed := inspectWakeHolds(h.root, "pi", h.now, recipientHoldView).doorbell
+	if claimed == nil || claimed.State != "claimed" || claimed.Summary != "claimed, start unobserved" || claimed.AgeSource != "oldest_unread" || claimed.AgeSeconds == nil || *claimed.AgeSeconds != 300 {
+		t.Fatalf("claimed without direct queue proof = %+v", claimed)
+	}
+	_ = os.Remove(filepath.Join(fsq.AgentInboxNew(h.root, "pi"), "msg-other.md"))
+
+	// Direct queue evidence published in bridge.liveness after enqueue succeeds + second wake refused "already queued": one queued doorbell dated by enqueue time.
+	writeLiveness("gen-1", h.now, attemptA, enqueuedAt)
+	writeAsk([]string{"msg-1"}, "gen-1", "refused", "doorbell already queued", h.now.Add(-time.Minute))
+	queued := inspectWakeHolds(h.root, "pi", h.now, recipientHoldView).doorbell
+	if queued == nil || queued.State != "queued" || queued.AttemptID != attemptA || queued.Summary != "queued behind current turn" || queued.AgeSource != "enqueued" || queued.AgeSeconds == nil || *queued.AgeSeconds != 120 || queued.Inspect != "amq wake check --me pi" {
+		t.Fatalf("queued doorbell = %+v", queued)
+	}
+	ops := runOpsChecksWithSchema(h.root, "test", false, 1)
+	var piOps *opsAgent
+	for i := range ops.Agents {
+		if ops.Agents[i].Handle == "pi" {
+			piOps = &ops.Agents[i]
+		}
+	}
+	if piOps == nil || piOps.DoorbellDelivery == nil || piOps.DoorbellDelivery.State != "queued" || piOps.DoorbellDelivery.AttemptID != attemptA || piOps.DoorbellDelivery.AgeSource != "enqueued" {
+		t.Fatalf("doctor ops doorbell_delivery = %+v", piOps)
+	}
+	checkOut, err := captureStdout(t, func() error {
+		return runWakeCheck([]string{"--root", h.root, "--me", "pi", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("wake check --json failed: %v", err)
+	}
+	var checkDoc struct {
+		DeliveryHold     *wakeDeliveryHold     `json:"delivery_hold"`
+		DoorbellDelivery *wakeDoorbellDelivery `json:"doorbell_delivery"`
+	}
+	if err := json.Unmarshal([]byte(checkOut), &checkDoc); err != nil {
+		t.Fatalf("decode wake check: %v\n%s", err, checkOut)
+	}
+	if checkDoc.DeliveryHold != nil || checkDoc.DoorbellDelivery == nil || checkDoc.DoorbellDelivery.State != "queued" || checkDoc.DoorbellDelivery.AttemptID != attemptA {
+		t.Fatalf("wake check = %+v", checkDoc)
+	}
+
+	// Long turn (53 minutes) with fresh bridge.liveness reaffirming queued_doorbell:
+	// stays queued (not retired, not bridge_uncertain) in inspectWakeHolds, wake check, doctor, and the wake loop.
+	if existing, err := os.ReadDir(doorbellDir); err == nil {
+		for _, e := range existing {
+			_ = os.Remove(filepath.Join(doorbellDir, e.Name()))
+		}
+	}
+	longEnqueued := h.now.Add(-53 * time.Minute)
+	longAttempt := writeAsk([]string{"msg-1"}, "gen-1", "claimed", "", longEnqueued)
+	writeLiveness("gen-1", h.now, longAttempt, longEnqueued)
+	longInsp := inspectWakeHolds(h.root, "pi", h.now, recipientHoldView)
+	if longInsp.delivery != nil || longInsp.doorbell == nil || longInsp.doorbell.State != "queued" || longInsp.doorbell.AttemptID != longAttempt || longInsp.doorbell.AgeSource != "enqueued" || longInsp.doorbell.AgeSeconds == nil || *longInsp.doorbell.AgeSeconds != 53*60 {
+		t.Fatalf("53m reaffirmed queue inspectWakeHolds = delivery=%+v doorbell=%+v", longInsp.delivery, longInsp.doorbell)
+	}
+	longOps := runOpsChecksWithSchema(h.root, "test", false, 1)
+	var piLongOps *opsAgent
+	for i := range longOps.Agents {
+		if longOps.Agents[i].Handle == "pi" {
+			piLongOps = &longOps.Agents[i]
+		}
+	}
+	if piLongOps == nil || piLongOps.DoorbellDelivery == nil || piLongOps.DoorbellDelivery.State != "queued" || piLongOps.DoorbellDelivery.AttemptID != longAttempt {
+		t.Fatalf("53m doctor ops = %+v", piLongOps)
+	}
+	longCheckOut, err := captureStdout(t, func() error {
+		return runWakeCheck([]string{"--root", h.root, "--me", "pi", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("53m wake check --json failed: %v", err)
+	}
+	var longCheckDoc struct {
+		DeliveryHold     *wakeDeliveryHold     `json:"delivery_hold"`
+		DoorbellDelivery *wakeDoorbellDelivery `json:"doorbell_delivery"`
+	}
+	if err := json.Unmarshal([]byte(longCheckOut), &longCheckDoc); err != nil {
+		t.Fatalf("decode 53m wake check: %v", err)
+	}
+	if longCheckDoc.DeliveryHold != nil || longCheckDoc.DoorbellDelivery == nil || longCheckDoc.DoorbellDelivery.State != "queued" || longCheckDoc.DoorbellDelivery.AttemptID != longAttempt {
+		t.Fatalf("53m wake check = %+v", longCheckDoc)
+	}
+	// Actual wake loop keeps the 53m reaffirmed attempt without retiring it or flagging uncertain.
+	h.cfg.piBridgeLivenessRead = nil
+	h.cfg.cohortIDs = []string{"msg-1"}
+	h.cfg.piBridgeAttemptsProcessed = map[string]bool{longAttempt: true}
+	h.cfg.piBridgeCadenceDone = map[string]bool{longAttempt: true}
+	longRes := h.cfg.runPiBridgeDoorbellAttempt(wakePayload{})
+	if longRes.outcome != wakePiBridgeBusyHold {
+		t.Fatalf("53m wake loop outcome = %v (%+v), want wakePiBridgeBusyHold", longRes.outcome, longRes)
+	}
+	if _, err := os.Stat(filepath.Join(doorbellDir, longAttempt+".json")); err != nil {
+		t.Fatalf("53m wake loop retired reaffirmed attempt: %v", err)
+	}
+	// Removing queued_doorbell from liveness restores 10m unconfirmed-claim uncertainty.
+	writeLiveness("gen-1", h.now, "", time.Time{})
+	unconfirmedInsp := inspectWakeHolds(h.root, "pi", h.now, recipientHoldView)
+	if unconfirmedInsp.delivery == nil || unconfirmedInsp.doorbell != nil {
+		t.Fatalf("53m unconfirmed claim inspectWakeHolds = delivery=%+v doorbell=%+v; want uncertain hold", unconfirmedInsp.delivery, unconfirmedInsp.doorbell)
+	}
+	attemptA = longAttempt
+	enqueuedAt = longEnqueued
+
+	// Displaced generation cannot keep positive queue indication.
+	writeLiveness("gen-2", h.now, attemptA, enqueuedAt)
+	if got := inspectWakePiBridgeDelivery(h.root, "pi", h.now); got != nil {
+		t.Fatalf("displaced generation kept positive indication: %+v", got)
+	}
+
+	// Stale heartbeat cannot keep positive queue indication.
+	writeLiveness("gen-1", h.now.Add(-8*time.Second), attemptA, enqueuedAt)
+	if got := inspectWakePiBridgeDelivery(h.root, "pi", h.now); got != nil {
+		t.Fatalf("stale heartbeat kept positive indication: %+v", got)
+	}
+
+	// Unrelated cohort (msg-1 drained, only msg-2 unread) cannot keep positive queue indication.
+	writeLiveness("gen-1", h.now, attemptA, enqueuedAt)
+	_ = os.Remove(filepath.Join(fsq.AgentInboxNew(h.root, "pi"), "msg-1.md"))
+	writeMail("msg-2", h.now.Add(-time.Minute))
+	if got := inspectWakePiBridgeDelivery(h.root, "pi", h.now); got != nil {
+		t.Fatalf("unrelated cohort kept positive indication: %+v", got)
+	}
+	writeMail("msg-1", unreadAt)
+
+	// Matching message_start ends the pending queued indication and transitions to turn_running.
+	startedAt := h.now.Add(-30 * time.Second)
+	resRaw, _ := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "accepted": true, "attempt": attemptA, "at": startedAt.Format(time.RFC3339Nano)})
+	if err := os.WriteFile(filepath.Join(doorbellDir, attemptA+".result.json"), resRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turnRaw, _ := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "attempt": attemptA, "phase": "running", "generation": "gen-1", "pid": 4242, "updatedAt": h.now.Format(time.RFC3339Nano)})
+	if err := os.WriteFile(filepath.Join(doorbellDir, attemptA+".turn.json"), turnRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeLiveness("gen-1", h.now, "", time.Time{})
+	running := inspectWakePiBridgeDelivery(h.root, "pi", h.now)
+	if running == nil || running.State != "turn_running" || running.Summary != "doorbell turn running" || running.AgeSource != "started" || running.AgeSeconds == nil || *running.AgeSeconds != 30 {
+		t.Fatalf("running doorbell turn = %+v", running)
+	}
+
+	// Dropped follow-up (accepted: false, no running turn) leaves no positive indication even if the second wake's refusal lingers.
+	_ = os.Remove(filepath.Join(doorbellDir, attemptA+".turn.json"))
+	dropRaw, _ := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "accepted": false, "attempt": attemptA, "reason": "pi aborted before starting the queued doorbell", "at": h.now.Format(time.RFC3339Nano)})
+	if err := os.WriteFile(filepath.Join(doorbellDir, attemptA+".result.json"), dropRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectWakePiBridgeDelivery(h.root, "pi", h.now); got != nil {
+		t.Fatalf("dropped follow-up kept positive indication: %+v", got)
+	}
+}

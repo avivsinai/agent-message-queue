@@ -401,13 +401,16 @@ func writeNext(b *strings.Builder, m Model) {
 				break
 			}
 			title := byID[next.CardID].Title
-			if next.Command != "" {
-				title = next.Command
-			}
 			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(title))
 			if cmd := nextCopyCommand(byID[next.CardID]); cmd != "" {
 				fmt.Fprintf(b, "    copy command: %s\n", cmd)
 			}
+		}
+	}
+	if len(m.Unreleased) > 0 {
+		b.WriteString("\n== Unreleased ==\n")
+		for _, row := range m.Unreleased {
+			fmt.Fprintf(b, "  %s: %s\n", clean(row.Repo), clean(row.description(m.GeneratedAt)))
 		}
 	}
 }
@@ -694,6 +697,13 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		if f.HookLine != "" {
 			parts = append(parts, "hook: "+f.HookLine)
 		}
+		if f.DoorbellLine != "" {
+			line := "doorbell: " + f.DoorbellLine
+			if inspect, ok := WakeCheck(st.Session, st.Handle); ok {
+				line += " · inspect: " + inspect.Command
+			}
+			parts = append(parts, line)
+		}
 		if f.Status != "" {
 			parts = append(parts, "status “"+f.Status+"”")
 		}
@@ -841,6 +851,7 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 		shown := g.ShownRequests()
 		for _, r := range shown {
 			fmt.Fprintf(b, "    %s\n", requestLine(r, now))
+			writeRequestProgressLines(b, r, now)
 		}
 		if rest := len(g.Requests) - len(shown); rest > 0 {
 			fmt.Fprintf(b, "      %s\n", omittedLine(rest, "request"))
@@ -866,6 +877,40 @@ func requestLine(r Request, now time.Time) string {
 	}
 	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(requestRecipients(r)) + " · " + when
 	return line + requestDeadlineAt(r, now)
+}
+
+// writeRequestProgressLines prints the obligation state, bound tracker states,
+// and each scoped recipient's latest nonclosing status reply when present.
+func writeRequestProgressLines(b *strings.Builder, r Request, now time.Time) {
+	var progress []*RequestProgress
+	for _, rec := range r.Recipients {
+		if rec.LatestProgress != nil {
+			progress = append(progress, rec.LatestProgress)
+		}
+	}
+	if len(progress) == 0 && len(r.Tasks) == 0 {
+		return
+	}
+	parts := []string{formatObligationState(r)}
+	for _, t := range r.Tasks {
+		parts = append(parts, "task "+clean(t.TaskID)+" ("+clean(formatRequestTaskState(t))+")")
+	}
+	fmt.Fprintf(b, "      %s\n", strings.Join(parts, " · "))
+	for _, p := range progress {
+		when := "time unknown"
+		if !p.Created.IsZero() {
+			when = age(now.Sub(p.Created)) + " ago"
+		}
+		line := "latest status · " + clean(participantLabel(p.Seat)) + " · " + when
+		if summary := clean(p.Summary); summary != "" {
+			line += ": " + summary
+		} else if p.Read != nil {
+			line += " · " + p.Read.Command
+		} else {
+			line += " · summary and local read unavailable"
+		}
+		fmt.Fprintf(b, "      %s\n", line)
+	}
 }
 
 // splitRelated separates the requests that name a card from its other
