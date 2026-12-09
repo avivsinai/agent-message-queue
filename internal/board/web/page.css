@@ -89,7 +89,7 @@ main, .mast-gen, footer { font-variant-numeric: tabular-nums; }
 select { color: var(--ink); background: var(--surface); border: 1px solid var(--control); border-radius: .5rem; padding: .5rem 1.75rem .5rem .625rem; }
 .live-state.is-error { color: var(--error); }
 .workspace { padding-bottom: 3rem; }
-/* One bar under the header on every view: the four main destinations and
+/* One bar under the header on every view: the five main destinations and
    the closed More menu; there is no rail. */
 .navigation { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; min-width: 0; margin-bottom: clamp(1.5rem, 3vw, 3rem); border-bottom: 1px solid var(--divider); }
 .navigation a { display: block; min-height: 2.75rem; padding: .6875rem .875rem; color: var(--muted); font-size: .9375rem; line-height: 1.4667; font-weight: 600; text-decoration: none; border-radius: .5rem; }
@@ -175,7 +175,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .request-summary { margin-bottom: 2rem; max-width: 66ch; }
 .request-headline, .view-headline { font-size: 1.125rem; font-weight: 600; line-height: 1.4445; }
 .view-headline, .flow-counts > :first-child, .floor-counts > :first-child, .cost-headline { margin-top: .625rem; max-width: 34ch; font-size: clamp(2.25rem, 3.8vw, 3.75rem); line-height: 1.08; font-weight: 680; letter-spacing: -.04em; }
-:is(.view-inbox, .view-flow, .view-floor, .view-cost) .view-heading h1 { color: var(--muted); font-size: 1.375rem; line-height: 1.35; letter-spacing: -.015em; }
+:is(.view-inbox, .view-decisions, .view-flow, .view-floor, .view-cost) .view-heading h1 { color: var(--muted); font-size: 1.375rem; line-height: 1.35; letter-spacing: -.015em; }
 .inbox-layout { display: grid; gap: clamp(1.5rem, 3vw, 3rem); }
 .inbox-decisions, .inbox-mail { min-width: 0; }
 @media (min-width: 960px) {

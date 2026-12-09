@@ -28,6 +28,7 @@ const (
 type DecisionRecord struct {
 	DecidedRecord
 	MessageID   string
+	Subject     string
 	Text        string
 	Door        string
 	State       string
@@ -79,9 +80,22 @@ func (s Snapshot) FillDecisions(m *Model) error {
 		decision format.Decision
 		at       time.Time
 	}
+	decisionIDs := make(map[string]bool)
+	for _, msg := range s.Messages {
+		if msg.Kind == format.KindDecision {
+			decisionIDs[msg.ID] = true
+			decisionIDs[msg.Key] = true
+			decisionIDs[msg.Namespace+"#"+msg.ID] = true
+		}
+	}
 	all := make([]datedDecision, 0)
 	for _, msg := range s.Messages {
 		if msg.Kind != format.KindDecision {
+			continue
+		}
+		// A normal reply keeps the parent's kind but not its decision context.
+		// Its last ref identifies the decision rather than a new one.
+		if msg.Context[format.DecisionKey] == nil && len(msg.Refs) > 0 && decisionIDs[msg.Refs[len(msg.Refs)-1]] {
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, msg.Created)
@@ -109,7 +123,7 @@ func (s Snapshot) FillDecisions(m *Model) error {
 		state, answeredAt := s.decisionResolution(replies, msg)
 		row := DecisionRecord{
 			DecidedRecord: baseDecidedRecord(msg, decision, summary, item.at),
-			MessageID:     msg.ID, Text: text, Door: decision.Door, State: state,
+			MessageID:     msg.ID, Subject: msg.Subject, Text: text, Door: decision.Door, State: state,
 			Created: msg.Created, Refs: append([]string{}, msg.Refs...), AnsweredAt: answeredAt,
 		}
 		row.InboxAnchor = anchors[msg.Key]

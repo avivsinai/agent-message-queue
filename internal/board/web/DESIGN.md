@@ -139,11 +139,11 @@ The page uses warm paper and white records in light mode, blue-black and graphit
 Inline disclosures reveal context in place. Source-quote line breaks and tabs are preserved where a quote survives; other control characters appear as escapes. Color supports written state: warnings explain missing coverage, and errors identify failed operations. Local font stacks and CSS carry the system without external assets.
 
 **Key Characteristics:**
-- One navigation bar under the header on every view: Inbox, Flow, Floor, Cost, and a closed More menu; there is no navigation rail.
+- One navigation bar under the header on every view: Inbox, Decisions, Flow, Floor, Cost, and a closed More menu; there is no navigation rail.
 - Readable titles, body text, and metadata at distinct sizes.
 - Flat surfaces, fine dividers, and restrained cobalt selection.
 - Native inline disclosures and visible keyboard focus.
-- Four primary destinations, Inbox, Flow, Floor, and Cost; separate destinations under More.
+- Five primary destinations, Inbox, Decisions, Flow, Floor, and Cost; separate destinations under More.
 - Cobalt is reserved for what needs you, links, and navigation; stage tones stay neutral.
 - Stage marks that fill as work advances: an empty circle for Backlog, a quarter, half, and three quarters for Ready, In progress, and In review, a full disc for Shipped, and a square for Blocked.
 - Seat plates group by session, with a written state, evidence and activity. State glyphs accompany their labels.
@@ -169,7 +169,7 @@ White rows sit on warm paper. In dark mode, graphite rows sit on blue-black. Fin
 The type is plain and readable. View headings lead; record titles support scanning; body text explains the reason; metadata supplies context. There is no display type role or condensed label face.
 
 ### Hierarchy
-- The four primary view names use 1.375rem. The lead fact scales from 2.25rem to 3.75rem, with a 1.875rem to 3.125rem scale for the longer Cost sentence.
+- The five primary view names use 1.375rem. The lead fact scales from 2.25rem to 3.75rem, with a 1.875rem to 3.125rem scale for the longer Cost sentence.
 - Title: record titles and section headings.
 - Body: reasons and descriptions, with a repeated maximum line length of 66ch.
 - Metadata: ownership, age, source observations, and field labels.
@@ -207,7 +207,7 @@ Outlined surface buttons use accent text. Hover uses the selected tone, active u
 Search has a visible label, surface fill, control border, and full-size body type. Commands use a readonly, resizable monospace textarea with a minimum height of 4.5rem. Both retain visible focus.
 
 ### Navigation
-Primary destinations are Inbox (the default), Flow, Floor, and Cost, one bar under the header, the same on every view and width. The bar comes before the content in tab order. Requests, Standing orders, History, Sources, and Appearance sit under More, in that order. A removed view leaves nothing behind: its section, its bar link, and every in-page link to it go with it, and a saved view id that no longer exists falls back to Inbox. Inbox carries its count after the word when it is above zero, in accent ink in every state, and its accessible name says the count in words ("Inbox, 2 waiting"). The current destination uses accent ink on the selected tone. Links have a minimum height of 2.75rem. More is a native disclosure that starts closed on every view; it opens with Enter or Space and closes with Esc, which returns focus to its summary, or with a click outside. Disclosure markers are drawn chevrons (a 1.5px stroke that turns when open), not browser triangles.
+Primary destinations are Inbox (the default), Decisions, Flow, Floor, and Cost, one bar under the header, the same on every view and width. The bar comes before the content in tab order. Requests, Standing orders, History, Sources, and Appearance sit under More, in that order. A removed view leaves nothing behind: its section, its bar link, and every in-page link to it go with it, and a saved view id that no longer exists falls back to Inbox. Inbox carries its count after the word when it is above zero, in accent ink in every state, and its accessible name says the count in words ("Inbox, 2 waiting"). The current destination uses accent ink on the selected tone. Links have a minimum height of 2.75rem. More is a native disclosure that starts closed on every view; it opens with Enter or Space and closes with Esc, which returns focus to its summary, or with a click outside. Disclosure markers are drawn chevrons (a 1.5px stroke that turns when open), not browser triangles.
 
 ### Cards / Containers
 A shared list surface groups work records; each row holds a title, a one-sentence summary clamped to two lines when the record has one, the reason, metadata, copy action, and Details. A conventional-commit prefix (feat, fix, and the like) is a quiet monospace chip on the subtle tone before the title, and the rest of the title is sentence-cased. Secondary source and agent lists use the same surface and divider treatment. On Floor, the wake-and-presence disclosure lists sessions with a live wake or recent presence first; the other sessions fold into one closed disclosure after it, "N sessions without recent presence". Empty states remain inside the list surface; search-empty feedback sits outside it.

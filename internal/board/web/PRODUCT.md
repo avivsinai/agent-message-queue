@@ -109,7 +109,7 @@ structured identity controls how source records are grouped.
 
 ## Brand Commitments
 
-- Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
+- Inbox, Decisions, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
   limits. Requests, Standing orders, History, and Sources sit under More; Agents and

@@ -32,6 +32,9 @@ func TestDecisionsClassifyOwnerResponsesAndRecords(t *testing.T) {
 	old := decisionViewMessage("old", requestNow.Add(-48*time.Hour), format.DoorTwoWay)
 	plain := recordEnvelope(requestMessage("plain", format.KindDecision, "work", "lead", nil, "s1", requestNow.Add(-96*time.Hour)))
 	ownerReply := requestMessage("owner-reply", format.KindAnswer, "work", reservedHuman, nil, "s1", requestNow.Add(-time.Minute), "answered")
+	// A reply without --kind inherits kind:decision, but has no decision context.
+	ownerReply.Kind = format.KindDecision
+	ownerReply.Context = nil
 	ordinaryTodo := requestMessage("ordinary-todo", format.KindTodo, "work", reservedHuman, nil, "s1", requestNow.Add(-30*time.Minute), "answered")
 	ordinaryTodo.Body = "Finish the documentation"
 	overrule := requestMessage("owner-todo", format.KindTodo, "work", reservedHuman, nil, "s1", requestNow.Add(-time.Minute), "overruled")
@@ -191,18 +194,20 @@ func TestDecisionsShareCleanTextTimesAndReadOnlyLinks(t *testing.T) {
 		t.Fatalf("JSON did not retain full chosen text: err=%v", err)
 	}
 	var payload struct {
-		Records []struct {
-			ID       string   `json:"id"`
-			Created  string   `json:"created"`
-			Options  []string `json:"options"`
-			NotTaken []string `json:"not_taken"`
-			Refs     []string `json:"refs"`
-		} `json:"records"`
+		Decisions struct {
+			Records []struct {
+				ID       string   `json:"id"`
+				Created  string   `json:"created"`
+				Options  []string `json:"options"`
+				NotTaken []string `json:"not_taken"`
+				Refs     []string `json:"refs"`
+			} `json:"records"`
+		} `json:"decisions"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	got := payload.Records[0]
+	got := payload.Decisions.Records[0]
 	if got.ID != "long" || strings.Contains(got.ID, "/base") || got.Created != record.Created || got.Options == nil || got.NotTaken == nil || got.Refs == nil {
 		t.Fatalf("machine-facing record = %+v", got)
 	}
@@ -243,7 +248,7 @@ func TestDecisionsShareCleanTextTimesAndReadOnlyLinks(t *testing.T) {
 }
 
 func TestDecisionsEmptyJSONHasNonNullRecords(t *testing.T) {
-	records, ok := decisionFields(Model{})["records"].([]viewDecision)
+	records, ok := decisionFields(Model{})["decisions"].(map[string]any)["records"].([]viewDecision)
 	if !ok || records == nil || len(records) != 0 {
 		t.Fatalf("empty records = %#v", records)
 	}

@@ -60,7 +60,7 @@ func viewDecisionRecord(row DecisionRecord) viewDecision {
 		options = append(options, option.Label)
 	}
 	return viewDecision{
-		ID: row.MessageID, Subject: row.Title, From: row.From, Text: row.Text,
+		ID: row.MessageID, Subject: row.Subject, From: row.From, Text: row.Text,
 		Door: row.Door, State: row.State, Created: row.Created,
 		Refs: append([]string{}, row.Refs...), Options: options,
 		NotTaken: append([]string{}, row.NotTaken...), AnsweredAt: row.AnsweredAt,
@@ -76,7 +76,7 @@ func decisionFields(m Model) map[string]any {
 	for _, row := range m.Decisions.Records {
 		rows = append(rows, viewDecisionRecord(row))
 	}
-	return map[string]any{"total": m.Decisions.Total, "records": rows}
+	return map[string]any{"decisions": map[string]any{"total": m.Decisions.Total, "records": rows}}
 }
 
 func requestSummary(v RequestView) map[string]any {
