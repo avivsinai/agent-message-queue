@@ -23,6 +23,20 @@ func decisionViewMessage(id string, at time.Time, door string) Message {
 	return m
 }
 
+func TestDecisionsExcludeStandingOrdersAndWithdrawals(t *testing.T) {
+	order := requestMessage("order", format.KindDecision, "standing-orders", reservedHuman, []string{"lead"}, "", requestNow)
+	order.Labels = []string{StandingOrderLabel}
+	withdrawal := requestMessage("withdrawal", format.KindDecision, "standing-orders", reservedHuman, []string{"lead"}, "", requestNow.Add(time.Minute), "order")
+	withdrawal.Labels = []string{WithdrawOrderLabel}
+	var model Model
+	if err := requestSnapshot(order, withdrawal).FillDecisions(&model); err != nil {
+		t.Fatal(err)
+	}
+	if model.Decisions.Total != 0 || len(model.Decisions.Records) != 0 {
+		t.Fatalf("orders leaked into decision history: %+v", model.Decisions)
+	}
+}
+
 func TestDecisionsClassifyOwnerResponsesAndRecords(t *testing.T) {
 	twoWay := decisionViewMessage("two", requestNow.Add(-time.Hour), format.DoorTwoWay)
 	byOwner := decisionViewMessage("by-owner", requestNow.Add(-90*time.Minute), format.DoorTwoWay)

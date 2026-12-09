@@ -161,8 +161,10 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 ## Decisions
 
-Decisions lists every retained `kind: decision` message, including two-way
-and one-way records that are not eligible for the Inbox window. Current
+Decisions lists retained `kind: decision` records, including two-way
+and one-way records that are not eligible for the Inbox window. It excludes
+standing orders and their withdrawals, which belong to Orders, and replies
+that inherit `kind: decision` without decision context. Current
 one-way choices wait in the Inbox as questions. An `Overrule: choose` todo
 from the owner marks its direct-parent record `overruled`; another owner
 reply marks it `answered_by_owner`; an owner-authored record is

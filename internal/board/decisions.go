@@ -67,7 +67,13 @@ func baseDecidedRecord(m Message, d format.Decision, summary string, created tim
 	return rec
 }
 
-// FillDecisions projects every retained decision, not only the Inbox's
+// isDecisionHistory separates recorded choices from the independent
+// standing-orders view, which owns its authorizing and withdrawal labels.
+func isDecisionHistory(m Message) bool {
+	return m.Kind == format.KindDecision && !slices.Contains(m.Labels, StandingOrderLabel) && !slices.Contains(m.Labels, WithdrawOrderLabel)
+}
+
+// FillDecisions projects decision history, not only the Inbox's
 // agent-to-owner, two-way, time-bounded overrule records. Parsing observes
 // immutable context; it does not turn an old invalid record into an answer.
 func (s Snapshot) FillDecisions(m *Model) error {
@@ -82,7 +88,7 @@ func (s Snapshot) FillDecisions(m *Model) error {
 	}
 	decisionIDs := make(map[string]bool)
 	for _, msg := range s.Messages {
-		if msg.Kind == format.KindDecision {
+		if isDecisionHistory(msg) {
 			decisionIDs[msg.ID] = true
 			decisionIDs[msg.Key] = true
 			decisionIDs[msg.Namespace+"#"+msg.ID] = true
@@ -90,7 +96,7 @@ func (s Snapshot) FillDecisions(m *Model) error {
 	}
 	all := make([]datedDecision, 0)
 	for _, msg := range s.Messages {
-		if msg.Kind != format.KindDecision {
+		if !isDecisionHistory(msg) {
 			continue
 		}
 		// A normal reply keeps the parent's kind but not its decision context.
