@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // serveSnapshot retains decoded facts and a model while their generation,
@@ -27,6 +30,52 @@ type serveSnapshot struct {
 	memo       *board.RequestMemo
 	model      board.Model
 	fresh      board.Freshness
+
+	history            func() (edge.HistoryViewPersistence, error)
+	historyChecked     bool
+	historyStamp       historyViewStamp
+	historySnapshot    *boardusage.HistoryViewSnapshot
+	historyUnavailable bool
+	historyProblem     string
+}
+
+type historyViewStamp struct {
+	present     bool
+	size, mtime int64
+}
+
+func (c *serveSnapshot) currentHistoryView() (edge.HistoryViewPersistence, historyViewStamp, error) {
+	store, err := c.history()
+	if err != nil {
+		return nil, historyViewStamp{}, err
+	}
+	size, mtime, err := store.StatHistoryView()
+	if errors.Is(err, os.ErrNotExist) {
+		return store, historyViewStamp{}, nil
+	}
+	if err != nil {
+		return nil, historyViewStamp{}, err
+	}
+	return store, historyViewStamp{present: true, size: size, mtime: mtime}, nil
+}
+
+func (c *serveSnapshot) historyMatches() bool {
+	if c.history == nil {
+		return true
+	}
+	_, current, err := c.currentHistoryView()
+	return err == nil && c.historyChecked && c.historyStamp == current
+}
+
+func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err error) {
+	if err == nil {
+		c.historyProblem = ""
+		return
+	}
+	if text := err.Error(); text != c.historyProblem {
+		c.historyProblem = text
+		logf("history view not reloaded: %v", err)
+	}
 }
 
 func requestFromServe(cache *serveSnapshot) func(board.Model) error {
@@ -56,7 +105,7 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	defer c.mu.Unlock()
 	at := c.now()
 	fresh := c.store.Freshness()
-	return current == generation && c.fresh == fresh && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg)
+	return current == generation && c.fresh == fresh && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
 }
 
 func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
@@ -66,7 +115,8 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	defer c.mu.Unlock()
 	generation, probeErr := c.store.PublishedGeneration(ctx, &c.probe)
 	fresh := c.store.Freshness()
-	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh {
+	// History uses a separate failure flag, never the plan-facts error.
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && c.historyMatches() {
 		return c.model
 	}
 	state, err := c.state, error(nil)
@@ -98,6 +148,22 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model = c.model // Serve only a previously verified model after a failed refresh.
 		logf("snapshot evidence not revalidated: %v", evidenceErr)
 		err = evidenceErr
+	}
+	if c.history != nil {
+		store, stamp, historyErr := c.currentHistoryView()
+		var snapshot *boardusage.HistoryViewSnapshot
+		if historyErr == nil {
+			snapshot, historyErr = loadHistoryView(store)
+		}
+		// Keep the last verified document when a later read fails. A missing
+		// document without an error remains a distinct, empty reading state.
+		if historyErr == nil {
+			c.historySnapshot = snapshot
+		}
+		c.historyUnavailable = historyErr != nil
+		c.historyChecked = store != nil
+		c.historyStamp = stamp
+		c.reportHistoryProblem(logf, historyErr)
 	}
 	if err != nil {
 		// A degraded answer is not a cached generation. The probe must not

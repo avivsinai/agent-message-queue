@@ -200,6 +200,14 @@ remote snapshot. Transcript history lives under `history-v1/`:
   explicit reset below is how an operator discards this retained history.
 - A one-shot sync does not collect history. Watch passes use the caller's
   history deadline and retain partially completed work before the next pass.
+- Watch validates and atomically publishes `view.json` from the deduplicated
+  history and current effective list prices. Serving reads this bounded,
+  machine-local document after publication and retains its last valid copy
+  when a changed document cannot be read. It uses the document's size and
+  nanosecond modification time to avoid unchanged reads. It never reads
+  transcripts, history indexes, prices, or provider processes for this view.
+  The derived document is not a plan-facts result, project snapshot, or
+  sync/remote payload.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted

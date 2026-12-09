@@ -35,6 +35,10 @@ type HistoryMergeStats struct {
 	// Pending means the index is not ready. Show the last good buckets when
 	// CacheHit is true, otherwise show collecting instead of an empty total.
 	Pending bool
+	// Revision and More describe the durable index behind this result,
+	// including a pending index whose buckets are the last good merge.
+	Revision uint64
+	More     bool
 	// Full marks a readable capacity-limited subset, never a complete zero.
 	Full           bool
 	UnindexedFiles int
@@ -50,13 +54,15 @@ type HistoryMerge struct {
 // complete effective price configuration. Calls on one merger must be
 // serialized, and returned buckets must be treated as read-only.
 type HistoryMerger struct {
-	store     edge.HistoryPersistence
-	revision  uint64
-	priceHash string
-	buckets   []HistoryBucket
-	rows      int
-	full      bool
-	unindexed int
+	store      edge.HistoryPersistence
+	revision   uint64
+	priceHash  string
+	buckets    []HistoryBucket
+	listPrices bool
+	rows       int
+	more       bool
+	full       bool
+	unindexed  int
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -78,9 +84,24 @@ type historySelection struct {
 // Merge resolves one newest row per id before any hour is constructed. An
 // equal-time tie goes to the greater path, independent of disk insertion order.
 func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
+	return m.merge(prices, false)
+}
+
+// MergeListPrices prices every deduplicated response from the effective
+// table. Recorded provider costs and their cost kinds never enter this view.
+func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
+	return m.merge(prices, true)
+}
+
+func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, error) {
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
-		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: m.buckets != nil, Rows: m.rows, Pending: true, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
+		cached := m.buckets != nil && m.listPrices == listPrices
+		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
+		if cached {
+			out.Buckets, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.rows, true
+		}
+		return out, nil
 	}
 	if err != nil {
 		return HistoryMerge{}, err
@@ -89,8 +110,8 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.buckets != nil && m.revision == index.Revision && m.priceHash == priceHash {
-		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Full: m.full, UnindexedFiles: m.unindexed}}, nil
+	if m.buckets != nil && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash {
+		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
 	paths := make([]string, 0, len(index.Files))
@@ -143,7 +164,7 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 			// Keep the same unpriced-token accounting as the live reader.
 			counts.Unpriced = counts.In + counts.CacheRead + counts.CacheWrite + counts.Out
 		} else {
-			if row.hasCost {
+			if row.hasCost && !listPrices {
 				cost := row.cost
 				counts.Cost = &cost
 				switch row.costKind {
@@ -153,13 +174,18 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 					counts.CostKind = "provider-billed"
 				}
 			}
-			counts, _ = prices.price(event{model: model, prompt: row.prompt, Counts: counts})
+			historyCosts := counts
+			if listPrices {
+				historyCosts.Cost, historyCosts.CostKind = nil, ""
+			}
+			counts, _ = prices.price(event{model: model, prompt: row.prompt, Counts: historyCosts})
 		}
 		at := time.Unix(0, row.at).UTC().Truncate(time.Hour)
 		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.subagent), counts.CostKind}, "\x00")
 		bucket := groups[key]
 		if bucket == nil {
 			bucket = &HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: row.subagent, CostKind: counts.CostKind}
+			bucket.Counts.CostKind = counts.CostKind
 			groups[key] = bucket
 		}
 		bucket.Prompt += row.prompt
@@ -196,9 +222,9 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 		}
 		return false
 	})
-	m.revision, m.priceHash, m.buckets, m.rows = index.Revision, priceHash, buckets, len(selected)
-	m.full, m.unindexed = index.Full, index.UnindexedFiles
-	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected), Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
+	m.revision, m.priceHash, m.buckets, m.rows, m.listPrices = index.Revision, priceHash, buckets, len(selected), listPrices
+	m.more, m.full, m.unindexed = index.More, index.Full, index.UnindexedFiles
+	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected), Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {

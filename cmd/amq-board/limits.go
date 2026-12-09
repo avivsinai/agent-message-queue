@@ -73,7 +73,9 @@ func oneShotLimits(ctx context.Context, cfg boardusage.Config) usagefacts.Result
 // serveLimits runs one collection pass per sync --watch acquisition; the
 // mutex serializes passes.
 type serveLimits struct {
-	mu sync.Mutex
+	mu        sync.Mutex
+	historyMu sync.Mutex
+	history   *historyPublisher
 }
 
 func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts.Result {
@@ -90,14 +92,24 @@ func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts
 
 // collectHistory runs after a watch snapshot is published, in the watch
 // loop's normal sequential turn. A failed history pass never blocks facts.
-func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config) {
+func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config) error {
+	if len(cfg.Homes) == 0 {
+		return nil
+	}
 	fx, err := limitsEffects()
 	if err != nil {
-		return
+		return err
 	}
-	req := limitsRequest(cfg, serveLimitsDeadline)
-	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
-	collect.Run(ctx, req, fx)
+	store, err := historyViewStore(fx)
+	if err != nil {
+		return err
+	}
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	if s.history == nil {
+		s.history = &historyPublisher{}
+	}
+	return s.history.publishHistoryView(ctx, cfg, fx, store)
 }
 
 func storeFailure(err error) usagefacts.Result {

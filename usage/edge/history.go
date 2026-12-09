@@ -129,9 +129,63 @@ type HistoryPersistence interface {
 	RecoverUnreadableRecords(ctx context.Context, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, remaining bool, readErrs, deferred int, err error)
 }
 
+// HistoryPass is the last completed local history pass. Counts cover only
+// that pass; FileMissing and other valid retained history stays in the store.
+// ErrorCodes are normalized machine codes, not raw operating-system errors.
+type HistoryPass struct {
+	State                   string    `json:"state"`
+	FilesDiscovered         int       `json:"files_discovered"`
+	FilesRead               int       `json:"files_read"`
+	FilesReused             int       `json:"files_reused"`
+	BytesRead               int64     `json:"bytes_read"`
+	More                    bool      `json:"more"`
+	UnknownVersionResponses int       `json:"unknown_version_responses"`
+	MalformedRows           int       `json:"malformed_rows"`
+	ReadErrors              int       `json:"read_errors,omitempty"`
+	OversizeRecords         int       `json:"oversize_records,omitempty"`
+	StartedAt               time.Time `json:"started_at"`
+	FinishedAt              time.Time `json:"finished_at"`
+	ErrorCodes              []string  `json:"error_codes"`
+}
+
 // HistoryProvider supplies history state separate from plan facts.
 type HistoryProvider interface {
 	History() (HistoryPersistence, error)
+}
+
+// Validate checks the persisted pass invariants. A wall-clock step can put
+// FinishedAt before StartedAt, so ordering is not an integrity condition.
+func (p HistoryPass) Validate() error {
+	if p.State != "complete" && p.State != "partial" && p.State != "failed" {
+		return errors.New("history pass: invalid state")
+	}
+	if p.FilesDiscovered < 0 || p.FilesRead < 0 || p.FilesReused < 0 || p.BytesRead < 0 ||
+		p.UnknownVersionResponses < 0 || p.MalformedRows < 0 || p.ReadErrors < 0 || p.OversizeRecords < 0 {
+		return errors.New("history pass: negative counter")
+	}
+	if p.StartedAt.IsZero() || p.FinishedAt.IsZero() {
+		return errors.New("history pass: missing active interval")
+	}
+	if p.State == "complete" && p.More {
+		return errors.New("history pass: complete pass has remaining work")
+	}
+	for _, code := range p.ErrorCodes {
+		switch code {
+		case "cache_read", "cache_write", "collection_error", "unsupported_version", "malformed", "history_recovered", "merge_error":
+		default:
+			return errors.New("history pass: invalid error code")
+		}
+	}
+	return nil
+}
+
+// HistoryViewPersistence stores the derived local view separately from the
+// source records and index. Implementations bound bytes and use atomic writes.
+type HistoryViewPersistence interface {
+	HistoryPersistence
+	LoadHistoryView() ([]byte, bool, error)
+	SaveHistoryView([]byte) error
+	StatHistoryView() (size, mtimeNS int64, err error)
 }
 
 // HistoryCounts is the existing reader's normalized token accounting.
