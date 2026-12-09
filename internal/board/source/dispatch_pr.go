@@ -13,6 +13,7 @@ import (
 // DispatchPR is fresh evidence for a single pull request, including its merge commit.
 type DispatchPR struct {
 	Number              int
+	Linked              bool // The card reference or the current PR body links the item.
 	Repo, State, Commit string
 	Origin, Head, Base  string
 }
@@ -35,6 +36,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 		}
 		linked = n
 	}
+	cardLinked := linked != 0
 	if requested > 0 && linked > 0 && linked != requested {
 		return result, fmt.Errorf("PR #%d conflicts with the linked PR #%d", requested, linked)
 	}
@@ -97,10 +99,11 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if row.Number != linked || (row.State != "OPEN" && row.State != "CLOSED" && row.State != "MERGED") {
 		return result, fmt.Errorf("unexpected evidence for %s#%d", repo, linked)
 	}
-	if a, b := beadTrailer(row.Body); a != "" && (a != item || b != "") {
+	trailer, other := beadTrailer(row.Body)
+	if trailer != "" && (trailer != item || other != "") {
 		return result, fmt.Errorf("PR #%d names a different or ambiguous item", linked)
 	}
-	result = DispatchPR{Number: linked, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
+	result = DispatchPR{Number: linked, Linked: cardLinked || trailer == item, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
 	if row.State == "MERGED" {
 		if row.MergeCommit == nil || !format.IsValidCommitOID(row.MergeCommit.OID) {
 			return result, fmt.Errorf("missing merge commit for %s#%d", repo, linked)

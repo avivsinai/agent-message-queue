@@ -382,6 +382,19 @@ func (o *operation) finishAssignment() (*thread.Obligation, error) {
 	return current, nil
 }
 
+// Resolve the PR and establish the actor's authority before a merge or completion.
+func (o *operation) assignmentPR(requester string) (source.DispatchPR, error) {
+	external := ""
+	if o.card != nil {
+		external = o.card.ExternalRef
+	}
+	pr, err := o.PullRequest(o.Item, external, o.PR)
+	if err == nil && pr.Number != 0 && !pr.Linked && o.Actor != requester && o.Actor != thread.HumanHandle {
+		return pr, exitcode.ActionRequiredError("PR #%d has no link to %s; link it on the card, add a Bead: %s trailer, or ask the requester to finish", pr.Number, o.Item, o.Item)
+	}
+	return pr, err
+}
+
 func (o *operation) finish() error {
 	current, err := o.finishAssignment()
 	if err != nil {
@@ -392,14 +405,10 @@ func (o *operation) finish() error {
 	if o.Disposition != "" && !authorized {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
-	external := ""
-	if o.card != nil {
-		external = o.card.ExternalRef
-	}
 	var pr source.DispatchPR
 	if o.Disposition == "" || o.Disposition == "done" {
 		var err error
-		pr, err = o.PullRequest(o.Item, external, o.PR)
+		pr, err = o.assignmentPR(requester)
 		if err != nil {
 			return err
 		}
