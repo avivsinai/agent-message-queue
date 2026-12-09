@@ -365,11 +365,11 @@ func (red *Reduction) actOnParent(rec *record) {
 	var acted []*Obligation
 	for _, ob := range rec.parent.lineage {
 		owner, requester := red.roleOf(ob, rec.sender, true)
-		_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
+		_, ownerWithdrawal := ownerWithdraws(ob, msg)
 		if !owner && !requester && !ownerWithdrawal {
 			continue
 		}
-		if !slices.Contains(msg.To, otherParty(ob, owner).Handle) {
+		if !ownerWithdrawal && !slices.Contains(msg.To, otherParty(ob, owner).Handle) {
 			if owner {
 				acknowledge(ob, msg)
 			}
@@ -377,9 +377,10 @@ func (red *Reduction) actOnParent(rec *record) {
 		}
 		act(ob, owner, rec)
 		acted = append(acted, ob)
-		// An owner withdrawal for this requester uses the same anchored
-		// lineage as that requester's own settlement.
-		if (requester && slices.Contains(msg.Labels, SettledThrough)) || (ownerWithdrawal && !owner && !requester) {
+		// A third-party withdrawal follows the requester's own anchored
+		// settlement across earlier asks in the same exact pair. It never
+		// changes a human's ordinary requester authority.
+		if (requester && slices.Contains(msg.Labels, SettledThrough)) || (ownerWithdrawal && !requester) {
 			red.settleThrough(ob, msg)
 		}
 	}
@@ -632,16 +633,9 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 // ownerWithdraws reports that the owner withdrew this request for its
 // original requester. It is not a status. In particular, no generic decision
 // that merely references this thread can close a request on its own.
-func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, bool) {
+func ownerWithdraws(ob *Obligation, msg *Entry) (OwnerWithdrawal, bool) {
 	withdrawal, ok := OwnerWithdrawalFrom(msg)
-	if !ok {
-		return OwnerWithdrawal{}, false
-	}
-	// The CLI selects the exact requester and recipient in its scanned root.
-	// A same-named requester or recipient elsewhere is not this obligation.
-	owner, addressed := recipientOf(rec, ob.Owner.Handle)
-	return withdrawal, ob.Requester.Project == "" && ob.Requester.Session == rec.sender.Session && ob.Requester.Handle == withdrawal.Requester &&
-		slices.Contains(msg.To, ob.Owner.Handle) && ob.Owner.Project == "" && addressed && owner.Session == rec.sender.Session
+	return withdrawal, ok && ob.Requester.Project == "" && ob.Requester.Handle == withdrawal.Requester
 }
 
 // roleOf reports whether sender is the owner or the requester of ob. Through
@@ -675,7 +669,7 @@ func act(ob *Obligation, fromOwner bool, rec *record) {
 	if ob.Closed {
 		return
 	}
-	_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
+	_, ownerWithdrawal := ownerWithdraws(ob, msg)
 	if closesObligation(ob.Opener.Kind, fromOwner, msg) || ownerWithdrawal {
 		ob.Closed = true
 		ob.ClosedBy = msg

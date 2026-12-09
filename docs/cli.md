@@ -1470,7 +1470,7 @@ $ amq thread settle --help
 Usage:
   amq thread settle --older-than <dur> [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>]
 
-Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Without --me user, only your own obligations can settle. With --me user, use --requester and --reason to withdraw that requester's obligations. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
+Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
 This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.

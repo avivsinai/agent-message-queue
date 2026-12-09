@@ -60,7 +60,7 @@ func runThreadSettle(args []string) error {
 	jsonSchemaFlag := fs.Int("json-schema", 0, "JSON schema 1")
 	// --me is provided by addCommonFlags.
 	fsUsage := usageWithFlags(fs, "amq thread settle --older-than <dur> [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>]",
-		"Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Without --me user, only your own obligations can settle. With --me user, use --requester and --reason to withdraw that requester's obligations. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.",
+		"Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.",
 		"Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.",
 		"Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].",
 		"This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.",
@@ -98,15 +98,28 @@ func runThreadSettle(args []string) error {
 		threadMatch = func(t string) bool { return t == *threadFlag }
 	}
 	me := common.Me
+	if err := requireMe(me); err != nil {
+		return err
+	}
+	me, err = normalizeHandle(me)
+	if err != nil {
+		return UsageError("--me: %v", err)
+	}
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
 	requesterHandle := me
-	ownerWithdrawal := me == thread.HumanHandle
+	ownerWithdrawal := me == thread.HumanHandle && *requesterFlag != "" && *requesterFlag != me
 	reason := strings.TrimSpace(*reasonFlag)
+	if *requesterFlag != "" && *requesterFlag != me && me != thread.HumanHandle {
+		return UsageError("--requester other than --me requires --me user")
+	}
 	if ownerWithdrawal {
-		if *requesterFlag == "" {
-			*requesterFlag = me
-		}
 		if err := fsq.ValidateHandle(*requesterFlag); err != nil {
 			return UsageError("owner withdrawal requires --requester: %v", err)
+		}
+		if *threadFlag == "" {
+			return UsageError("owner withdrawal requires --thread")
 		}
 		if len(reason) > 1024 {
 			return UsageError("--reason must not exceed 1024 characters")
@@ -115,12 +128,8 @@ func runThreadSettle(args []string) error {
 			return UsageError("owner withdrawal requires non-empty --reason")
 		}
 		requesterHandle = *requesterFlag
-	} else if *requesterFlag != "" && *requesterFlag != me {
-		return UsageError("--requester other than --me requires --me user")
-	} else if *requesterFlag == "" && reason != "" {
+	} else if reason != "" {
 		return UsageError("--reason requires owner withdrawal with --me user --requester")
-	} else if *requesterFlag != "" && reason == "" {
-		return UsageError("--me user --requester requires non-empty --reason")
 	}
 	root := absPath(resolveRoot(common.Root))
 	if !dirExists(root) {

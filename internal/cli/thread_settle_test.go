@@ -100,10 +100,25 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &remaining); err != nil {
 		t.Fatal(err)
 	}
-	// The owner is also a requester: a withdrawal to beta cannot settle
-	// this separate human-owned question, even in one thread.
-	if errout != "" || len(remaining.Obligations) != 1 || remaining.Obligations[0].OwedBy.Handle != "user" || remaining.Obligations[0].OwedTo.Handle != "alpha" {
-		t.Fatalf("withdrawal affected a human-owned request: %s; stderr: %s", stdout, errout)
+	// Both the beta-owed and the human-owed alpha asks were selected;
+	// the reduction closes them instead of reporting a false settlement.
+	if errout != "" || len(remaining.Obligations) != 0 {
+		t.Fatalf("withdrawal did not settle both selected participants: %s; stderr: %s", stdout, errout)
+	}
+	for _, selfArgs := range [][]string{
+		{"settle", "--root", root, "--me", "user", "--older-than", "0"},
+		{"settle", "--root", root, "--me", "user", "--requester", "user", "--older-than", "0"},
+	} {
+		userOut, userErr := captureOutput(t, func() error { return runThread(selfArgs) })
+		if userOut != "Nothing to settle.\n" || userErr != "" {
+			t.Fatalf("ordinary user self-settlement without owner withdrawal changed: %s; stderr: %s", userOut, userErr)
+		}
+	}
+	stdout, _ = captureOutput(t, func() error {
+		return runThread([]string{"open", "--root", root, "--json", "--max-age", "336h"})
+	})
+	if err := json.Unmarshal([]byte(stdout), &remaining); err != nil || len(remaining.Obligations) != 0 || errout != "" {
+		t.Fatalf("human-owned withdrawal: %s; error=%v; stderr=%s", stdout, err, errout)
 	}
 	stdout, _ = captureOutput(t, func() error {
 		return runThread([]string{"--root", root, "--id", "p2p/alpha__beta", "--agents", "user,beta"})
@@ -130,8 +145,14 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 }
 
 func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
+	t.Setenv("AM_ME", "beta")
+	err := runThread([]string{"settle", "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0", "--reason", "not an owner"})
+	if !strings.Contains(err.Error(), "refusing to act as reserved owner handle") || exitcode.GetExitCode(err) != exitcode.ExitContextMismatch {
+		t.Fatalf("seat bypassed owner identity: %v (exit %d)", err, exitcode.GetExitCode(err))
+	}
+	t.Setenv("AM_ME", "")
 	root, _ := buildOwnerWithdrawalFixture(t)
-	err := runThread([]string{"settle", "--root", root, "--me", "beta", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0"})
+	err = runThread([]string{"settle", "--root", root, "--me", "beta", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0"})
 	if !strings.Contains(err.Error(), "requires --me user") || exitcode.GetExitCode(err) != exitcode.ExitUsage {
 		t.Fatalf("seat could narrow another requester: %v", err)
 	}
