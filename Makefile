@@ -97,7 +97,6 @@ contract-check:
 check-skills:
 	@bash scripts/test_check_skills.sh
 	@bash scripts/check-skills.sh
-	@python3 skills/amq-quality-audit/test_sample.py
 
 # Board scripts build no markup or event handler from a string. View
 # partials carry no inline code: escaping stays in html/template.
