@@ -836,26 +836,30 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	humanAsk.To = []string{"beta", "user"}
 	humanAsk.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta", "user"}}}
 
-	// An ordinary human cross-session delivery cannot close its own human
-	// sibling, and cannot claim owner authority over alpha's beta ask.
+	// An ordinary human cross-session delivery of the shared opener's
+	// withdrawal leaves both scope and the human sibling's activity intact.
 	foreign := withdraw
 	foreign.ID = "foreign-withdrawal"
 	foreign.Key = "/base#" + foreign.ID
+	foreign.Refs = []string{humanAsk.ID}
 	foreign.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "user"}}, {Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
 	rows := thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), obligationEntry(foreign, "")}, time.Time{}, nil).Obligations
 	if len(rows) != 2 || rows[0].Closed || rows[0].State != thread.StatePending || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
 		t.Fatalf("cross-session withdrawal changed another scope: %+v", rows)
 	}
 
-	// A human sibling on the shared opener stays pending with unchanged Last
-	// when user sends a beta-only withdrawal. Exact scope blocks an s1 marker
-	// from withdrawing a same-named s2 recipient, separately.
+	// Same-session beta withdrawal closes beta, but user stays pending with
+	// unchanged Last, as agy found on the sibling addressee of this opener.
 	localWithdraw := withdraw
+	localWithdraw.Refs = []string{humanAsk.ID}
 	localWithdraw.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"beta", "user"}}}
 	rows = thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), obligationEntry(localWithdraw, "")}, time.Time{}, nil).Obligations
-	if len(rows) != 2 || rows[0].Closed || rows[0].State != thread.StatePending || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+	if len(rows) != 2 || !rows[0].Closed || rows[0].Owner.Handle != "beta" || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
 		t.Fatalf("human sibling changed on beta withdrawal: %+v", rows)
 	}
+	// A separately scoped namesake recipient is never selected on handle
+	// alone. Here the original ask retains its own direct reference.
+	localWithdraw.Refs = []string{ask.ID}
 	localWithdraw.Copies = []MessageCopy{{Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
 	rows = thread.ReduceObligations(nil, []thread.Entry{obligationEntry(ask, ""), obligationEntry(localWithdraw, "")}, time.Time{}, nil).Obligations
 	if len(rows) != 1 || rows[0].Closed || rows[0].State != thread.StatePending || rows[0].Last != nil {
