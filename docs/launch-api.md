@@ -408,8 +408,9 @@ reusable part of a seat, kept in one JSON file:
   plan and session-scoped declaration digests, so a standard project launch
   asks once after the edit on its next fresh or resumed launch. Legacy
   exact-plan trust excludes the input text. Adding either carrier also asks
-  once there because it adds an argv slot; later text-only edits keep that
-  grant. Each resume still passes the same argument-form, exact-argv, plan,
+  once in legacy exact-plan trust because it adds an argv slot; later
+  text-only edits keep that grant. Each resume still passes the same
+  argument-form, exact-argv, plan,
   ticket, and wrapper checks.
 - A role that is not found, a name that fails the handle rule, and a file that
   fails the decode or whose `schema` is not `1` are refused. The reason names
