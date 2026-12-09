@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 )
 
 func TestReconcileRejectsProjectProviderBeforeCapabilities(t *testing.T) {
@@ -463,6 +465,68 @@ func writeReconcileBinding(t *testing.T, req ReconcileRequest, backend *reconcil
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBuildReconcilePlanCarriesAndBackfillsLaunchFacts(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		resumed bool
+		role    string
+		model   string
+	}{
+		{name: "fresh with role and model", role: "lead", model: "opus"},
+		{name: "resume backfills facts without role or model", resumed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "test"}
+			req := reconcileFixture(t, backend)
+			if test.resumed {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: "claude", State: CaptureReady, LaunchNonce: testLaunchNonce,
+					Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+					ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+				})
+			}
+			req.Config.Agents[0].Role = test.role
+			if test.model != "" {
+				req.Config.Agents[0].Command = []string{"claude", "--model", test.model}
+			}
+			planned, err := buildReconcilePlan(req, testLaunchNonce, &ReconcileResult{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want *agentidentity.LaunchFacts
+			if test.role != "" || test.model != "" {
+				want = &agentidentity.LaunchFacts{Role: test.role, Model: test.model}
+			}
+			if len(planned) != 1 || !reflect.DeepEqual(planned[0].launch, want) {
+				t.Fatalf("planned launch facts = %+v, want %+v", planned, want)
+			}
+			if planned[0].plan.Cwd == "" {
+				t.Fatalf("managed launch has no existing ticket cwd: %+v", planned[0].plan)
+			}
+			if test.resumed && (planned[0].write || planned[0].record.Identity.ID != testConversationID) {
+				t.Fatalf("launch metadata changed resumed conversation handling: %+v", planned[0])
+			}
+			amqPath, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := plannedExecutionTicket(req, planned[0], amqPath, backend.name, backend.Detect().Profile.Identity())
+			if err != nil || !reflect.DeepEqual(ticket.Launch, want) {
+				t.Fatalf("execution ticket launch = %+v, err = %v", ticket.Launch, err)
+			}
+			journal := LaunchJournal{
+				Plan:          Plan{Agents: []AgentPlan{planned[0].plan}},
+				Agents:        []AgentReconcileResult{{Handle: "claude", ConversationDisposition: DispositionFresh}},
+				Conversations: []ConversationRecord{planned[0].record},
+			}
+			replayed, err := plannedFromJournal(req, journal, &ReconcileResult{})
+			if err != nil || len(replayed) != 1 || !reflect.DeepEqual(replayed[0].launch, want) {
+				t.Fatalf("journal replay launch = %+v, want %+v, err = %v", replayed, want, err)
+			}
+		})
 	}
 }
 

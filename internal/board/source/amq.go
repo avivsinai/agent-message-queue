@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -182,6 +183,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 				if e.Harness == "" && w.Identity != nil {
 					e.Harness = w.Identity.Harness
 				}
+				applyIdentityFacts(&e, w.Identity)
 				counted[e.Handle] = e
 			}
 			if gate != nil && gate.OpenCount > 0 {
@@ -213,6 +215,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			if w.Identity != nil {
 				e.Harness = w.Identity.Harness
 				e.StartedAt = startedAt(w.Identity, c.ObservedAt)
+				applyIdentityFacts(&e, w.Identity)
 			}
 			if w.Active {
 				e.PresenceStatus = "active"
@@ -316,8 +319,18 @@ type whoAgent struct {
 // identity is the harness AMQ recorded for a mailbox (who and doctor
 // --ops).
 type identity struct {
-	Harness    string `json:"harness"`
-	ObservedAt string `json:"observed_at"`
+	Harness    string                     `json:"harness"`
+	Launch     *agentidentity.LaunchFacts `json:"launch"`
+	ObservedAt string                     `json:"observed_at"`
+}
+
+func applyIdentityFacts(entry *board.RosterEntry, identity *identity) {
+	if identity == nil || identity.Launch == nil {
+		return
+	}
+	entry.Role = identity.Launch.Role
+	entry.Cwd = identity.Launch.Cwd
+	entry.Model = identity.Launch.Model
 }
 
 // startedAt is the identity record's observed time: when the seat was
@@ -477,6 +490,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				e.Harness = a.Identity.Harness
 			}
 			e.StartedAt = startedAt(a.Identity, observed)
+			applyIdentityFacts(e, a.Identity)
 		}
 		if a.Dialog != nil {
 			entries[len(entries)-1].Dialog = &board.RosterDialog{

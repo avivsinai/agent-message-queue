@@ -10,8 +10,28 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+func TestExecutionTicketDropsOversizedLaunchModel(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	const nonce = "11111111-1111-4111-8111-111111111111"
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: nonce, Mode: AdapterModeMint,
+		Provider: ClaudeProvider, ConversationID: nonce,
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
+		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
+		TargetArgv: []string{fixture.provider}, TargetEnv: map[string]string{"LANG": "C"},
+		Launch: &agentidentity.LaunchFacts{Role: "coder", Model: strings.Repeat("m", 20000)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.Launch == nil || ticket.Launch.Role != "coder" || ticket.Launch.Model != "" {
+		t.Fatalf("ticket launch facts = %+v, want role but no oversized model", ticket.Launch)
+	}
+}
 
 func TestExecutionTicketRoundTripAndCAS(t *testing.T) {
 	fixture := newExecutionFixture(t)
@@ -36,6 +56,7 @@ func TestExecutionTicketRoundTripAndCAS(t *testing.T) {
 		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
 		TargetArgv:   []string{fixture.provider, "--session-id", lease.LaunchNonce(), "bootstrap"},
 		InitialInput: initialInput,
+		Launch:       &agentidentity.LaunchFacts{Role: "coder", Model: "provider/model:high"},
 		TargetEnv:    map[string]string{"LANG": "C", "NO_COLOR": "1"},
 		Execution:    execution,
 	})
@@ -50,7 +71,8 @@ func TestExecutionTicketRoundTripAndCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	if loaded.State != ExecutionPending || loaded.TargetEnv["LANG"] != "C" || loaded.EnvDigest == "" ||
-		!reflect.DeepEqual(loaded.Execution, execution) || !reflect.DeepEqual(loaded.InitialInput, initialInput) {
+		!reflect.DeepEqual(loaded.Execution, execution) || !reflect.DeepEqual(loaded.InitialInput, initialInput) ||
+		!reflect.DeepEqual(loaded.Launch, ticket.Launch) {
 		t.Fatalf("loaded ticket = %#v", loaded)
 	}
 	loaded, err = CompareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionPending, ExecutionSpawnAttempted, "spawned")

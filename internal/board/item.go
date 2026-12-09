@@ -260,6 +260,12 @@ type RosterEntry struct {
 	// Harness is the harness AMQ recorded for the mailbox's identity; empty
 	// when none is recorded.
 	Harness string `json:"harness,omitempty"`
+	// Role, Cwd and Model are the managed launch declaration facts joined
+	// from the identity record for this exact (session, handle). Empty
+	// means no managed launch supplied them, not a default role or model.
+	Role  string `json:"role,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Dialog is the seat's prompt-dialog state as doctor --ops reported it
 	// (internal/cli's agentDialogState): state open, unconfirmed, none or
 	// not_assessed; OpenedAt dates the earliest waiting prompt marker and

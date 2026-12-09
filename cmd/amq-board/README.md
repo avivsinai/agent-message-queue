@@ -235,7 +235,7 @@ measured fact; the board sets no threshold.
 
 A limit read before later activity shows as "limit reported N ago;
 active since" (or "the account was active since"); a limit with no
-reset time shows only when it was read. The board records harness,
+reset time shows only when it was read. The board records managed launch `role`, `cwd` and `model`, harness,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.

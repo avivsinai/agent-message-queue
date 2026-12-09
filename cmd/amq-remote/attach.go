@@ -1651,6 +1651,10 @@ func recordAttachIdentity(stderr io.Writer, root, handle, kind string) {
 	if root == "" || handle == "" {
 		return
 	}
+	record := agentidentity.New(handle, harness.Lookup(kind).Name, "", time.Now())
+	if previous, err := agentidentity.Read(root, handle); err == nil && previous.Harness == record.Harness {
+		record.Launch = previous.Launch
+	}
 	err := func() error {
 		identity, err := fsq.SnapshotDeliveryRoot(root)
 		if err != nil {
@@ -1664,7 +1668,7 @@ func recordAttachIdentity(stderr io.Writer, root, handle, kind string) {
 		if err := sessionguard.VerifyEnvPinOn(deliveryRoot); err != nil {
 			return err
 		}
-		return agentidentity.Publish(deliveryRoot, agentidentity.New(handle, harness.Lookup(kind).Name, "", time.Now()))
+		return agentidentity.Publish(deliveryRoot, record)
 	}()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "warning: cannot record which harness runs as %s: %v\n", handle, err)
