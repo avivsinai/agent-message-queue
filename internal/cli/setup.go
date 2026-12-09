@@ -631,6 +631,9 @@ func setupSeatFields(agent launch.ProjectAgentConfig) []string {
 	if agent.InitialInput != nil {
 		fields = append(fields, fmt.Sprintf("initial_input %s %q (%s)", agent.InitialInput.Kind, agent.InitialInput.Value, agent.InitialInput.SHA256))
 	}
+	if agent.ResumeInput != nil {
+		fields = append(fields, fmt.Sprintf("resume_input %s %q (%s)", agent.ResumeInput.Kind, agent.ResumeInput.Value, agent.ResumeInput.SHA256))
+	}
 	if agent.Wrapper != nil {
 		fields = append(fields, fmt.Sprintf("wrapper %q", append([]string{agent.Wrapper.Executable}, agent.Wrapper.Args...)))
 	}

@@ -834,7 +834,7 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 		if e.ID == want.OpenerID && e.From == sender && e.Thread == want.Thread {
 			found = true
 		}
-		if e.From == reservedHuman && slices.Contains(e.Refs, want.OpenerID) {
+		if n := len(e.Refs); e.From == reservedHuman && n > 0 && e.Refs[n-1] == want.OpenerID {
 			return errors.New("this decision was already answered")
 		}
 	}

@@ -34,7 +34,7 @@ func TestLaunchSeatReplaceFlagsHelpAndCallerGuard(t *testing.T) {
 		{"missing handle", []string{"seat", "replace", "--session", "demo"}},
 		{"wait without stop", []string{"seat", "replace", "--session", "demo", "--handle", "coder", "--wait", "5s"}},
 		{"blank if-generation", []string{"seat", "replace", "--session", "demo", "--handle", "coder", "--if-generation", " "}},
-		{"unknown subcommand", []string{"seat", "remove", "--session", "demo", "--handle", "coder"}},
+		{"unknown subcommand", []string{"seat", "destroy", "--session", "demo", "--handle", "coder"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := runLaunch(tc.args); GetExitCode(err) != ExitUsage {
@@ -61,6 +61,62 @@ func TestLaunchSeatReplaceFlagsHelpAndCallerGuard(t *testing.T) {
 		t.Fatalf("decode JSON %q: %v", jsonOut, decErr)
 	}
 	if payload.Schema != launch.SeatSchema || payload.Reason != "caller_in_target_session" || payload.ExitCode != ExitActionRequired || !payload.ActionRequired {
+		t.Fatalf("caller_in_target_session JSON = %+v", payload)
+	}
+}
+
+func TestLaunchSeatRemoveFlagsHelpAndCallerGuard(t *testing.T) {
+	// --help carries the required declaration-first contract line.
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "remove", "--help"})
+	})
+	if err != nil {
+		t.Fatalf("launch seat remove --help = %v", err)
+	}
+	for _, want := range []string{
+		"Remove the handle from .amq/launch.json first; seat remove refuses while it is still declared.",
+		"Live seats are refused; exit the seat first",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("--help missing %q:\n%s", want, out)
+		}
+	}
+
+	// Usage validation: --abandon-failed is rejected with exit 2 on seat remove.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"missing handle", []string{"seat", "remove", "--session", "demo"}},
+		{"wait without stop", []string{"seat", "remove", "--session", "demo", "--handle", "coder", "--wait", "5s"}},
+		{"blank if-generation", []string{"seat", "remove", "--session", "demo", "--handle", "coder", "--if-generation", " "}},
+		{"abandon-failed rejected", []string{"seat", "remove", "--session", "demo", "--handle", "coder", "--abandon-failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := runLaunch(tc.args); GetExitCode(err) != ExitUsage {
+				t.Fatalf("runLaunch(%v) exit=%d err=%v, want ExitUsage", tc.args, GetExitCode(err), err)
+			}
+		})
+	}
+
+	// Caller inside target session refuses with exit 6 caller_in_target_session and operation=remove.
+	project, _ := launchCLIFixture(t, "demo")
+	base := filepath.Join(project, defaultCoopRoot)
+	t.Setenv(envSession, "demo")
+	t.Setenv(envBaseRoot, base)
+	t.Setenv(envRoot, filepath.Join(base, "demo"))
+	t.Setenv(envMe, "lead")
+	jsonOut, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "remove", "--session", "demo", "--handle", "coder", "--dry-run", "--json"})
+	})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("caller inside session exit=%d err=%v, want ExitActionRequired (out=%s)", GetExitCode(err), err, jsonOut)
+	}
+	var payload launch.SeatReplaceResult
+	if decErr := json.Unmarshal([]byte(jsonOut), &payload); decErr != nil {
+		t.Fatalf("decode JSON %q: %v", jsonOut, decErr)
+	}
+	if payload.Schema != launch.SeatSchema || payload.Operation != launch.SeatOpRemove || payload.Reason != "caller_in_target_session" || payload.ExitCode != ExitActionRequired || !payload.ActionRequired {
 		t.Fatalf("caller_in_target_session JSON = %+v", payload)
 	}
 }

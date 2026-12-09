@@ -40,8 +40,8 @@ type ProjectConfig struct {
 type ProjectAgentConfig struct {
 	Handle string `json:"handle"`
 	// Role names the role file this seat's command, adapter, env, resume
-	// policy, initial input and wrapper come from. Parsing fills those fields
-	// from the role, RoleFile with the path it was found at, and
+	// policy, initial input, resume input and wrapper come from. Parsing fills
+	// those fields from the role, RoleFile with the path it was found at, and
 	// RoleFileResolved with the file read through a symbolic link when that
 	// file is elsewhere. The seat entry itself sets none of them.
 	Role             string               `json:"role,omitempty"`
@@ -54,6 +54,7 @@ type ProjectAgentConfig struct {
 	Cwd              string               `json:"cwd,omitempty"`
 	ResumePolicy     ResumePolicy         `json:"resume_policy,omitempty"`
 	InitialInput     *InitialInputRequest `json:"initial_input,omitempty"`
+	ResumeInput      *InitialInputRequest `json:"resume_input,omitempty"`
 	Wrapper          *Wrapper             `json:"wrapper,omitempty"`
 }
 
@@ -217,6 +218,14 @@ func (agent ProjectAgentConfig) validateExecution() error {
 			return fmt.Errorf("agent %q initial input is invalid", agent.Handle)
 		}
 	}
+	if agent.ResumeInput != nil {
+		if agent.ResumeInput.Kind != InitialInputArgument {
+			return fmt.Errorf("agent %q resume input kind is unsupported", agent.Handle)
+		}
+		if !validDigest(agent.ResumeInput.SHA256) || strings.ContainsRune(agent.ResumeInput.Value, 0) {
+			return fmt.Errorf("agent %q resume input is invalid", agent.Handle)
+		}
+	}
 	if agent.Wrapper != nil {
 		if err := agent.Wrapper.Validate(); err != nil {
 			return fmt.Errorf("agent %q wrapper: %w", agent.Handle, err)
@@ -224,6 +233,16 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	}
 	if agent.ResumePolicy != ResumeEnabled && agent.ResumePolicy != ResumeFresh && agent.ResumePolicy != ResumeDisabled {
 		return fmt.Errorf("agent %q has invalid resume policy %q", agent.Handle, agent.ResumePolicy)
+	}
+	if agent.ResumeInput != nil && agent.ResumePolicy != ResumeEnabled {
+		return fmt.Errorf("agent %q resume input requires resume_policy %q", agent.Handle, ResumeEnabled)
+	}
+	provider := ProviderForExecutable(agent.Adapter)
+	if provider == "" {
+		provider = agent.Adapter
+	}
+	if agent.ResumeInput != nil && !supportsResumeInput(provider) {
+		return fmt.Errorf("agent %q provider %q does not support resume input", agent.Handle, agent.Adapter)
 	}
 	if agent.Adapter == ACPProvider && agent.ResumePolicy == ResumeEnabled {
 		return fmt.Errorf("agent %q: the ACP host resumes its own session; use resume_policy %q", agent.Handle, ResumeFresh)
@@ -293,7 +312,7 @@ func MarshalProjectConfig(cfg ProjectConfig) ([]byte, error) {
 	for i := range declared.Agents {
 		if agent := &declared.Agents[i]; agent.Role != "" {
 			agent.Adapter, agent.Command, agent.Env, agent.ResumePolicy = "", nil, nil, ""
-			agent.InitialInput, agent.Wrapper = nil, nil
+			agent.InitialInput, agent.ResumeInput, agent.Wrapper = nil, nil, nil
 		}
 	}
 	return marshalConfig(declared)

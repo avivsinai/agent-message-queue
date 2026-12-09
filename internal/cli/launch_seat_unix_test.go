@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -156,5 +158,151 @@ func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
 	}
 	if payload.Reason != "untrusted_config_digest" || payload.ExitCode != ExitActionRequired || !payload.ActionRequired {
 		t.Fatalf("unexpected JSON payload = %+v", payload)
+	}
+}
+
+// Regression (codex-lead review of 988cbbcb, finding 1): default tmux tickets
+// (RecoverExitedSeat=false, TmuxPane=nil) must work through the normal CLI
+// checkManagedSeatRuntime callback using persisted execidentity and wake evidence
+// while preserving independent ownership checks.
+func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convID := "019c5a10-75d8-7eef-8db7-5ee77f70eabc"
+	ticket := launch.ExecutionTicket{
+		Handle:          "coder",
+		Backend:         launch.LauncherTMux,
+		Provider:        launch.ClaudeProvider,
+		SessionRoot:     root,
+		SessionIdentity: rootID,
+		ConversationID:  convID,
+	}
+
+	// SeatExited passes when wake is absent and no live execidentity exists.
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err != nil {
+		t.Fatalf("default tmux SeatExited without wake/exec = %v, want nil", err)
+	}
+	// SeatReplacement fails closed without a verified live exec identity.
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement); err == nil {
+		t.Fatal("default tmux SeatReplacement succeeded without exec identity")
+	}
+
+	// Publish a live execidentity record, matching wake lock, and matching Claude session file.
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUnix, err := launch.ProcessStartUnix(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := execidentity.Publish(execidentity.Record{
+		Harness: launch.ClaudeProvider, Holder: self, StartUnix: startUnix,
+		Root: root, BaseRoot: filepath.Dir(root), Session: "demo",
+		Me: "coder", RootID: rootID, BaseRootID: rootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Live execidentity blocks SeatExited even before wake starts.
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err == nil {
+		t.Fatal("default tmux SeatExited succeeded while execidentity is live")
+	}
+
+	lock := validWakeResumeLockForTest()
+	lock.Agent = "coder"
+	lock.Root = canonicalWakeRoot(root)
+	lock.PID, lock.ProcessStart, lock.BootID = self.PID, self.ProcessStart, self.BootID
+	lock.ResumeOwner.PID, lock.ResumeOwner.ProcessStart, lock.ResumeOwner.BootID = self.PID, self.ProcessStart, self.BootID
+	lock.ControlSocket = wakeControlSocketPath(lock.Root, lock.Agent, lock.Generation)
+	writeWakeLockForTest(t, root, lock.Agent, lock)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: lock.ProcessStart, BootID: lock.BootID, Executable: lock.ImagePath, Args: []string{"amq", "wake", "--root", root, "--me", lock.Agent}}
+	})
+	sessionsDir := filepath.Join(home, ".claude", "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	claudeState := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"procStart":%q,"cwd":%q}`, self.PID, convID, time.Unix(startUnix, 0).UTC().Format("Mon Jan _2 15:04:05 2006"), root)
+	if err := os.WriteFile(filepath.Join(sessionsDir, fmt.Sprintf("%d.json", self.PID)), []byte(claudeState), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if wake, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement); err != nil || wake == "" {
+		t.Fatalf("default tmux SeatReplacement with matching exec/wake/session = %q, %v", wake, err)
+	}
+
+	// Fresh Path B replacements have no ConversationID to resume; matching exec + wake suffices.
+	freshTicket := ticket
+	freshTicket.Mode = launch.AdapterModeCapture
+	freshTicket.ConversationID = ""
+	if wake, err := checkManagedSeatRuntime(freshTicket, launch.SeatReplacement); err != nil || wake == "" {
+		t.Fatalf("default tmux fresh SeatReplacement with matching exec/wake = %q, %v", wake, err)
+	}
+
+	// Mismatched wake owner must be refused even on default tmux tickets.
+	lock.ResumeOwner.PID++
+	writeWakeLockForTest(t, root, lock.Agent, lock)
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement); err == nil {
+		t.Fatal("default tmux SeatReplacement accepted wake owned by a different exec")
+	}
+	if _, err := checkManagedSeatRuntime(freshTicket, launch.SeatReplacement); err == nil {
+		t.Fatal("default tmux fresh SeatReplacement accepted wake owned by a different exec")
+	}
+}
+
+// Regression (codex-lead review of c55493c7, finding 4): fresh seat operations
+// and exited-seat vacancy checks must not reject non-ResumeProven providers
+// such as Codex on Rex before inspecting holder and wake evidence.
+func TestCheckFreshSeatRuntimeRexCodex(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	exitedTicket := launch.ExecutionTicket{
+		Handle:      "coder",
+		Backend:     launch.LauncherRex,
+		Provider:    launch.CodexProvider,
+		SessionRoot: root,
+		State:       launch.ExecutionAcknowledged,
+	}
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatExited); err != nil {
+		t.Fatalf("checkManagedSeatRuntime exited Codex on Rex with no wake: %v", err)
+	}
+	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatExited); err != nil {
+		t.Fatalf("checkFreshSeatRuntime exited Codex on Rex with no wake: %v", err)
+	}
+	// Saved-conversation resume (checkManagedSeatRuntime SeatReplacement) still refuses Codex.
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatReplacement); err == nil {
+		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex on Rex")
+	}
+	// Fresh seat replacement with wake disabled and live holder passes checkFreshSeatRuntime
+	// without requiring ResumeProven, while still refusing missing holders.
+	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatReplacement); err == nil {
+		t.Fatal("checkFreshSeatRuntime SeatReplacement unexpectedly allowed missing exec holder")
+	}
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveCodex := exitedTicket
+	liveCodex.Backend = launch.LauncherTMux
+	liveCodex.RecoverExitedSeat = true
+	liveCodex.TmuxPane = &launch.TmuxSeatProcess{Exec: self}
+	liveCodex.Execution = &launch.PrepareExecutionOptions{WakeMode: "disabled"}
+	if wake, err := checkFreshSeatRuntime(liveCodex, launch.SeatReplacement); err != nil || wake != "disabled" {
+		t.Fatalf("checkFreshSeatRuntime live Codex wake-disabled = %q, %v", wake, err)
+	}
+	if _, err := checkManagedSeatRuntime(liveCodex, launch.SeatReplacement); err == nil {
+		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex")
 	}
 }

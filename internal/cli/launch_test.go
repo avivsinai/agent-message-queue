@@ -224,6 +224,52 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 	}
 }
 
+func TestLaunchCloseAcceptsSymlinkedNamedSessionRoot(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	alias := filepath.Join(t.TempDir(), "project-alias")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(alias, defaultCoopRoot, "collab")
+	pinned, err := openLaunchCloseSession("collab", root)
+	if err != nil {
+		t.Fatalf("symlinked named session root: %v", err)
+	}
+	_ = pinned.Close()
+}
+
+func TestLaunchCloseFromSymlinkPreservesEnvSessionPin(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	alias := filepath.Join(t.TempDir(), "project-alias")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PWD", alias)
+	stdout, _, err := captureEnvOutput(t, func() error { return runEnv([]string{"--session", "collab", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env envOutput
+	if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Root != filepath.Join(alias, defaultCoopRoot, "collab") || env.BaseRoot != filepath.Join(alias, defaultCoopRoot) {
+		t.Fatalf("env did not retain project alias: root=%s base=%s", env.Root, env.BaseRoot)
+	}
+	for key, value := range map[string]string{envRoot: env.Root, envRootID: env.RootID,
+		envBaseRoot: env.BaseRoot, envBaseRootID: env.BaseRootID, envSession: env.SessionName} {
+		t.Setenv(key, value)
+	}
+	pinned, err := openLaunchCloseSession("collab", "")
+	if err != nil {
+		t.Fatalf("env-rooted session selection: %v", err)
+	}
+	_ = pinned.Close()
+}
+
 func TestLaunchCloseAlreadyClosed(t *testing.T) {
 	launchCLIFixture(t, "collab")
 	stdout, _, err := captureEnvOutput(t, func() error {

@@ -75,7 +75,12 @@ type ExecutionTicket struct {
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
 	TmuxPane          *TmuxSeatProcess   `json:"tmux_pane,omitempty"`
-	Version           int                `json:"version"`
+	// SeatLayoutNonce and SeatResource associate a single-seat replacement
+	// ticket with its immutable layout LaunchNonce and bound resource when
+	// no retained TmuxPane anchor was bound.
+	SeatLayoutNonce string `json:"seat_layout_nonce,omitempty"`
+	SeatResource    string `json:"seat_resource,omitempty"`
+	Version         int    `json:"version"`
 
 	Handle             string                     `json:"handle"`
 	LaunchNonce        string                     `json:"launch_nonce"`
@@ -333,11 +338,22 @@ func (ticket ExecutionTicket) Validate() error {
 		}
 	}
 	if ticket.TmuxPane != nil {
-		if !ticket.RecoverExitedSeat {
+		if !ticket.RecoverExitedSeat && ticket.Backend != LauncherTMux {
 			return fmt.Errorf("unexpected tmux seat identity")
 		}
 		if err := ticket.TmuxPane.validate(); err != nil {
 			return err
+		}
+	}
+	if ticket.SeatLayoutNonce != "" || ticket.SeatResource != "" {
+		if ticket.Backend != LauncherTMux || !validUUID(ticket.SeatLayoutNonce) {
+			return fmt.Errorf("invalid seat layout association")
+		}
+		if _, ok := parseTmuxPaneResource(ticket.SeatResource); !ok {
+			return fmt.Errorf("invalid seat resource association")
+		}
+		if ticket.TmuxPane != nil && (ticket.TmuxPane.LayoutNonce != ticket.SeatLayoutNonce || tmuxPaneResource(ticket.TmuxPane.Pane) != ticket.SeatResource) {
+			return fmt.Errorf("seat layout association conflicts with tmux pane anchor")
 		}
 	}
 	if ticket.Mode != AdapterModeMint && ticket.Mode != AdapterModeCapture && ticket.Mode != AdapterModeUnsupported {
@@ -714,6 +730,53 @@ func RemoveExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle, nonce s
 	return root.Remove(filepath.Join(executionDirectory, handle+".json"))
 }
 
+// ErrTicketChanged reports that an execution ticket drifted from its preflight
+// snapshot before retirement.
+var ErrTicketChanged = errors.New("execution ticket changed")
+
+// RetireRemovedSeatTicket atomically unlinks executions/<handle>.json for an
+// exited, globally absent removed seat after verifying exact identity match
+// against the preflight-observed expected ticket. Preserves evidence blobs and
+// conversations/<handle>.json untouched, and skips cleanly when absent.
+func RetireRemovedSeatTicket(root *fsq.DeliveryRoot, lease *Lease, handle string, expected *ExecutionTicket) (bool, error) {
+	if err := lease.authorizeWrite(root); err != nil {
+		return false, err
+	}
+	if !lease.holdsHandle(handle) {
+		return false, fmt.Errorf("launch lease does not hold handle %q", handle)
+	}
+	current, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if expected == nil {
+		return false, fmt.Errorf("%w: unexpected execution ticket appeared for %s", ErrTicketChanged, handle)
+	}
+	if current.Provider == CodexProvider && current.PreSpawnAcquire && current.State != ExecutionAcknowledged {
+		return false, fmt.Errorf("codex pre-spawn acquisition is still in progress for %s", handle)
+	}
+	if !removedSeatTicketMatches(current, *expected) {
+		return false, fmt.Errorf("%w: execution ticket for %s drifted before retirement", ErrTicketChanged, handle)
+	}
+	if err := root.Remove(filepath.Join(executionDirectory, handle+".json")); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func removedSeatTicketMatches(current, expected ExecutionTicket) bool {
+	return current.Handle == expected.Handle &&
+		current.LaunchNonce == expected.LaunchNonce &&
+		current.State == expected.State &&
+		current.Provider == expected.Provider &&
+		current.SeatLayoutNonce == expected.SeatLayoutNonce &&
+		current.SeatResource == expected.SeatResource &&
+		reflect.DeepEqual(current.TmuxPane, expected.TmuxPane)
+}
+
 // CompareAndSwapExecutionTicket changes one ticket state while the caller's
 // live lease and handle lock exclude competing launch/reconcile operations.
 func CompareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle string, expected ExecutionState, next ExecutionState, reason string) (ExecutionTicket, error) {
@@ -908,7 +971,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, err
 		}
 	}
-	if ticket.RecoverExitedSeat {
+	if ticket.Backend == LauncherTMux && (ticket.RecoverExitedSeat || activeSeatOpReplaceMatches(root, ticket.Handle, ticket.LaunchNonce)) {
 		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
 			return ticket, err
 		}
