@@ -227,6 +227,21 @@ func TestDispatchOwnerMovesLeadAssignedItemAndRetriesIdempotently(t *testing.T) 
 	}); err == nil {
 		t.Fatal("move to third seat after completion succeeded, want refusal")
 	}
+
+	// Scoped closed-card exception: replaying a completed move on an already
+	// closed card does not reopen it, whereas a fresh assign on a closed card
+	// still updates the tracker card.
+	status = "closed"
+	beforeClosedReplay := len(assignCalls)
+	_ = dispatchResult(t, root, run, moveArgs...)
+	if len(assignCalls) != beforeClosedReplay || status != "closed" {
+		t.Fatalf("completed move replay reopened closed card: calls=%d status=%q", len(assignCalls), status)
+	}
+	status, assignee = "closed", "first"
+	_ = dispatchResult(t, root, run, "assign", "work-iaof", "--me", "lead", "--to", "second", "--body", "Reassign closed card.", "--tracker", "beads")
+	if status != "in_progress" || assignee != "second" {
+		t.Fatalf("fresh assign on closed card skipped tracker update: status=%q assignee=%q", status, assignee)
+	}
 	_ = assigned
 }
 

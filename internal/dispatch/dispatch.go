@@ -145,9 +145,10 @@ func originalBody(e *thread.Entry) (string, error) {
 type operation struct {
 	Request
 	Services
-	Result *Result
-	h      history
-	card   *Card
+	Result              *Result
+	h                   history
+	card                *Card
+	completedMoveReplay bool
 }
 
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
@@ -203,7 +204,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
 				err = svc.Tracker.Close(o.card.ID, reason)
 			}
-		} else if o.card.Status != "closed" && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
+		} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
 		}
 		if err != nil {
@@ -318,6 +319,7 @@ func (o *operation) move() error {
 							return exitcode.UsageError("only the original requester %s or %s may move this item", ob.Requester.Handle, thread.HumanHandle)
 						}
 						next = last
+						o.completedMoveReplay = true
 						break
 					}
 				}
