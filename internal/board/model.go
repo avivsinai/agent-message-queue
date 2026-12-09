@@ -98,6 +98,9 @@ type Model struct {
 	AnsweredDoors map[string]bool `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
+	// Decisions are retained decision records, including older and one-way
+	// records that never appear among the Inbox's overrule actions.
+	Decisions DecisionView `json:"decisions"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
 	Orders      []StandingOrder `json:"orders"`
