@@ -24,6 +24,7 @@ amq-board serve                     # live view on 127.0.0.1
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--json]  # request history per seat
+amq-board models [--since DUR] [--gate tuner|audit] [--json]  # model quality and gates
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -606,6 +607,27 @@ Use `amq-board --view models` for the same data as text or add `--json` for
 the typed report nested under `models`, with the report schema preserved.
 Empty lists remain `[]`. The HTML view uses the report attached by the
 model-quality collector and states when a snapshot has no report.
+
+`amq-board models --json` emits the report itself (schema `1`). The default
+window is 7 days; `--since` selects another duration. `models --gate tuner`
+exits 0 when a model has at least 30 findings of one miss type and no template
+change is in flight, otherwise it exits 3. The output names the highest-count
+model and miss, preserving report order on a tie. An open `quality-change`
+todo or `quality-proposal` question holds the gate. A `Leave unchanged` answer
+holds the same model and miss for 14 days. `models --gate audit` exits 0 when
+the window has at least 20 delivered tasks, otherwise 3. An incomplete history
+leaves either gate not due.
+
+One open todo labelled `quality-change` tracks the approved template edit. Its
+flat context carries `event`, `model`, `miss`, `template`, `edit`,
+`baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
+and `window_seconds`. The baseline ends exactly at `started`, and the current
+measurement uses `[started, started+window_seconds)`, with no skipped period
+as in retro's calendar-aligned cohorts. The report's `quality_change` shows
+the baseline and current miss rate. Current is unknown until that whole window
+has complete history and at least one delivered task. The keep-or-rollback
+cue appears after 30 post-change tasks or 14 days, whichever comes first.
+The lead decides and closes the todo; the board never edits the template.
 
 ## Check the floor
 
