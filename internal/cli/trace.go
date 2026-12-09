@@ -107,11 +107,17 @@ type traceRouteEvidence struct {
 	FromProject  string   `json:"from_project,omitempty"`
 }
 
+type traceReplacement struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
 type traceRelation struct {
-	MessageID  string           `json:"message_id"`
-	Relation   string           `json:"relation"`
-	Thread     string           `json:"thread,omitempty"`
-	Withdrawal *traceWithdrawal `json:"withdrawal,omitempty"`
+	ReplacedBy *traceReplacement `json:"replaced_by,omitempty"`
+	MessageID  string            `json:"message_id"`
+	Relation   string            `json:"relation"`
+	Thread     string            `json:"thread,omitempty"`
+	Withdrawal *traceWithdrawal  `json:"withdrawal,omitempty"`
 }
 
 type traceLocatedHeader struct {
@@ -682,6 +688,40 @@ func (c *traceCollector) addTarget(located traceLocatedHeader, authority string)
 	}
 }
 
+// entryForReplacement resolves sender scope from observed mailbox copies in
+// this trace's root. A successor may be in a different thread.
+func (c *traceCollector) entryForReplacement(id, session string) *thread.Entry {
+	var found *thread.Entry
+	for _, located := range c.headers {
+		if located.header.ID != id || (located.area != "inbox" && located.area != "outbox") {
+			continue
+		}
+		if found == nil {
+			entry := thread.EntryFromHeader(located.header)
+			found = &entry
+		}
+		dir := fsq.MailboxInboxCur
+		if located.area == "outbox" {
+			dir = fsq.MailboxOutboxSent
+		}
+		found.Occurrences = append(found.Occurrences, thread.Occurrence{Session: session, Agent: located.agent, Dir: dir})
+	}
+	return found
+}
+
+func (c *traceCollector) replacementForTrace(marker format.Header) *traceReplacement {
+	if _, ok := marker.Context[thread.SupersededBy].(string); !ok {
+		return nil
+	}
+	session := threadOpenScanRoot(c.root).Session
+	opener := c.entryForReplacement(c.messageID, session)
+	id, reason := thread.ReplacementID(opener, c.entryForReplacement(marker.ID, session))
+	if id == "" || !thread.ValidSuccessor(opener, c.entryForReplacement(id, session)) {
+		return nil
+	}
+	return &traceReplacement{ID: id, Reason: reason}
+}
+
 func (c *traceCollector) joinHeaders() {
 	targetRefs := map[string]bool{}
 	for _, target := range c.targets {
@@ -733,6 +773,7 @@ func (c *traceCollector) joinHeaders() {
 				Relation:   relation,
 				Thread:     located.header.Thread,
 				Withdrawal: ownerWithdrawalForTrace(located.header),
+				ReplacedBy: c.replacementForTrace(located.header),
 			},
 		})
 	}
@@ -1024,10 +1065,14 @@ func traceEvidenceText(legName string, evidence traceEvidence) string {
 		}
 	case "thread":
 		if evidence.Relation != nil {
+			line := fmt.Sprintf("%s %s", evidence.Relation.Relation, evidence.Relation.MessageID)
 			if withdrawal := evidence.Relation.Withdrawal; withdrawal != nil {
-				return fmt.Sprintf("%s %s: withdrawn by owner for %s: %s", evidence.Relation.Relation, evidence.Relation.MessageID, withdrawal.Requester, withdrawal.Reason)
+				line += fmt.Sprintf(": withdrawn by owner for %s: %s", withdrawal.Requester, sanitizeForTTY(withdrawal.Reason))
 			}
-			return fmt.Sprintf("%s %s", evidence.Relation.Relation, evidence.Relation.MessageID)
+			if next := evidence.Relation.ReplacedBy; next != nil {
+				line += fmt.Sprintf("\n      replaced by %s: %s", sanitizeForTTY(next.ID), sanitizeForTTY(next.Reason))
+			}
+			return line
 		}
 	case "notification":
 		if evidence.Notification != nil {

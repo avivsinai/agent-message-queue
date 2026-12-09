@@ -44,6 +44,7 @@ type Participant struct {
 // recipient referencing the request opener directly. It is a progress handback
 // only: it never closes the request or changes tracker state.
 type RequestProgress struct {
+	Deviation bool        `json:"deviation,omitempty"`
 	MessageID string      `json:"message_id"`
 	Seat      Participant `json:"seat"`
 	Created   time.Time   `json:"created,omitzero"`
@@ -90,8 +91,16 @@ const (
 	ObligationUnknown = "unknown"
 )
 
+// RequestRef identifies the successor request and its local read command.
+type RequestRef struct {
+	ID      string  `json:"id"`
+	Subject string  `json:"subject"`
+	Read    *Action `json:"read,omitempty"`
+}
+
 // Request is one request message and its observed replies.
 type Request struct {
+	ReplacedBy *RequestRef        `json:"replaced_by,omitempty"`
 	Message    Message            `json:"message"`
 	Summary    string             `json:"summary,omitempty"`
 	Age        string             `json:"age"`
@@ -426,6 +435,9 @@ func (x requestIndex) encodedEvidence(key string) []byte {
 func (x requestIndex) digest(r Request) string {
 	m := r.Message
 	extra := []string{m.Key}
+	if r.ReplacedBy != nil {
+		extra = append(extra, x.byID[m.Namespace+"#"+r.ReplacedBy.ID]...)
+	}
 	if n := len(m.Refs); n > 0 {
 		extra = append(extra, x.byID[m.Namespace+"#"+m.Refs[n-1]]...)
 	}
@@ -583,6 +595,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
+		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
 		}
@@ -853,8 +866,13 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 		cand := RequestProgress{
 			MessageID: rm.ID,
 			Seat:      rec.participant(),
-			Summary:   x.s.messageSummary(replyKey),
+			Deviation: slices.Contains(rm.Labels, "deviation"),
 			Read:      progressReadAction(rm),
+		}
+		if cand.Deviation {
+			cand.Summary = rm.Subject
+		} else {
+			cand.Summary = x.s.messageSummary(replyKey)
 		}
 		if dated {
 			cand.Created = rt
@@ -890,6 +908,37 @@ func progressReadAction(rm Message) *Action {
 		return &act
 	}
 	return nil
+}
+
+func (x requestIndex) replacement(r Request, rows []*thread.Obligation) *RequestRef {
+	if r.Sender == nil {
+		return nil
+	}
+	var result *RequestRef
+	for _, ob := range rows {
+		id, _ := thread.ReplacementID(ob.Opener, ob.ClosedBy)
+		if id == "" {
+			continue
+		}
+		keys := x.byID[r.Message.Namespace+"#"+id]
+		if len(keys) != 1 {
+			continue
+		}
+		sender, known := x.senderOfKey(keys[0])
+		if !known || sender != *r.Sender {
+			continue
+		}
+		next := x.s.messageEnvelope(keys[0])
+		entry := obligationEntry(next, x.project)
+		if !thread.ValidSuccessor(ob.Opener, &entry) {
+			continue
+		}
+		if result != nil && result.ID != id {
+			return nil
+		}
+		result = &RequestRef{ID: id, Subject: next.Subject, Read: progressReadAction(next)}
+	}
+	return result
 }
 
 func requestObligationState(r Request, reduced []*thread.Obligation) string {
