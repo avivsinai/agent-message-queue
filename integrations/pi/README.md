@@ -56,7 +56,9 @@ The extension reports hook activity `running` at `agent_start` and `idle` at
 `agent_settled` and session start. The nested record has its own state,
 observation time and session id. It never changes the manual status, note or
 `last_seen` heartbeat. Only the serving bridge
-generation reports it; a waiting pi writes nothing. On the board, fresh activity
+generation reports it; a waiting pi writes nothing. Each queued write carries
+its captured generation, and the CLI re-reads `bridge.liveness` inside the
+presence lock so a replaced generation cannot overwrite newer activity. On the board, fresh activity
 has its own freshness-bounded line and never makes a seat Working. Waiting on a
 prompt remains the dialog guard's job.
 

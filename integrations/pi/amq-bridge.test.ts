@@ -2374,10 +2374,35 @@ test("seat status is opt-in and reports only running and idle", async () => {
 		await h.emit("agent_settled");
 		assert.deepEqual(h.execCalls.map((c) => c.args.at(-1)), ["idle", "running", "idle"]);
 		for (const call of h.execCalls) {
+			assert.ok(call.args.includes("--serving-generation"));
+			assert.equal(call.args[call.args.indexOf("--serving-generation") + 1], h.generation());
+		}
+		for (const call of h.execCalls) {
 			assert.equal(call.command, "amq");
 			assert.equal(call.args.includes("--from-hook"), true);
 			assert.deepEqual(call.options, { timeout: 3000 });
 		}
+	} finally {
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+// Review of generation-bound seat activity: a queued write must name the
+// generation it captured, even if another bridge has already displaced it.
+test("a displaced generation binds its queued seat status to the old authority", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	const h = harness();
+	try {
+		await h.start();
+		const captured = h.generation();
+		const queued = h.emit("agent_start");
+		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: 4242, surface: "tui", session_generation: "replacement", bridge_revision: 9 }));
+		await queued;
+		const call = h.execCalls.at(-1)!;
+		assert.equal(call.args[call.args.indexOf("--serving-generation") + 1], captured);
 	} finally {
 		await h.done();
 		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;

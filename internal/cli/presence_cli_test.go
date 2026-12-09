@@ -1,14 +1,71 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
+
+// A displaced pi can reach its queued write before its local ownership poll:
+// the authoritative liveness generation must decide whether the write lands.
+func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	liveness := filepath.Join(root, "agents", "worker", "extensions", "pi-bridge", "bridge.liveness")
+	setGeneration := func(generation string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(liveness), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(liveness, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(generation, status string) error {
+		_, err := captureEnvStdout(t, func() error {
+			return runPresenceSet([]string{"--root", root, "--me", "worker", "--status", status, "--from-hook", "--serving-generation", generation})
+		})
+		return err
+	}
+	setGeneration("first-generation")
+	if err := report("first-generation", "running"); err != nil {
+		t.Fatal(err)
+	}
+	stored := filepath.Join(root, "agents", "worker", "presence.json")
+	before, err := os.ReadFile(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setGeneration("replacement-generation")
+	if err := report("first-generation", "idle"); exitcode.GetExitCode(err) != exitcode.ExitContextMismatch {
+		t.Fatalf("stale serving generation error = %v, want context mismatch", err)
+	}
+	after, err := os.ReadFile(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatalf("stale generation changed presence:\nbefore %s\nafter %s", before, after)
+	}
+	got, err := presence.Read(root, "worker")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" {
+		t.Fatalf("stale generation overwrote activity: %+v, %v", got.HookActivity, err)
+	}
+}
 
 func TestRunPresenceSetUserListsAsHuman(t *testing.T) {
 	root := t.TempDir()

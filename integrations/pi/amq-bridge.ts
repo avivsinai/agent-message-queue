@@ -571,10 +571,11 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		const identity = who();
 		if (!identity) return seatStatusWrites;
 		const owner = bridge;
+		const generation = owner?.generation;
 		seatStatusWrites = seatStatusWrites.then(async () => {
-			if (!serving() || bridge !== owner) return;
+			if (!serving() || bridge !== owner || !generation) return;
 			try {
-				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
+				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--serving-generation", generation, "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
 				if (r.code !== 0) throw new Error(`amq exited ${r.code}: ${r.stderr.trim()}`);
 			} catch (err) {
 				ctx.ui.notify(`AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");

@@ -1499,6 +1499,8 @@ Options:
         Optional note
   -root string
         Root directory for the queue (default ".agent-mail")
+  -serving-generation string
+        Require this live pi bridge generation with --from-hook
   -status string
         Status string
   -strict

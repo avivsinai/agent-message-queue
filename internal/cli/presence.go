@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -47,6 +48,7 @@ func runPresenceSet(args []string) error {
 	statusFlag := fs.String("status", "", "Status string")
 	noteFlag := fs.String("note", "", "Optional note")
 	fromHook := fs.Bool("from-hook", false, "Report harness activity separately from status and note")
+	servingGeneration := fs.String("serving-generation", "", "Require this live pi bridge generation with --from-hook")
 	usage := usageWithFlags(fs, "amq presence set --me <agent> --status <status> [options]")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -79,11 +81,19 @@ func runPresenceSet(args []string) error {
 	if *fromHook && status != "running" && status != "idle" {
 		return UsageError("--from-hook requires --status running or idle")
 	}
+	if *servingGeneration != "" && !*fromHook {
+		return UsageError("--serving-generation requires --from-hook")
+	}
 	var p presence.Presence
-	if *fromHook {
+	if *servingGeneration != "" {
+		p, err = presence.SetHookActivityForServingGeneration(root, common.Me, status, "", new(bool), true, *servingGeneration)
+	} else if *fromHook {
 		p, err = presence.SetHookActivity(root, common.Me, status, "", new(bool), true)
 	} else {
 		p, err = presence.SetStatus(root, common.Me, status, note)
+	}
+	if errors.Is(err, presence.ErrStaleServingGeneration) {
+		return ContextMismatchError("reported pi bridge no longer serves this mailbox")
 	}
 	if err != nil {
 		return err
