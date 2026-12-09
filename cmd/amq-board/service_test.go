@@ -224,14 +224,97 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 			t.Fatalf("install --serve=%v exited %d", serve, code)
 		}
 	}
+	// Review: a log-path failure must precede page publication or retirement.
+	if runtime.GOOS == "darwin" {
+		for _, prior := range []bool{false, true} {
+			t.Run(fmt.Sprintf("log_directory_prior_%t", prior), func(t *testing.T) {
+				logPath := filepath.Join(run.store.Dir, "serve.log")
+				if err := os.RemoveAll(logPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(logPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				var previousPath string
+				var previousRaw []byte
+				if prior {
+					oldStore := filepath.Join(project, "previous-store", "extensions", "board")
+					oldUnit := boardServeUnit(storeDigest(oldStore))
+					configureServe(&oldUnit, project, exe, "sample", filepath.Join(oldStore, "serve.log"))
+					previousPath, err = oldUnit.Path()
+					if err != nil {
+						t.Fatal(err)
+					}
+					previousRaw, err = oldUnit.Content()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.MkdirAll(filepath.Dir(previousPath), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(previousPath, previousRaw, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					loaded, allowStop = true, true
+				}
+				serviceChoice := true
+				if code := runServiceInstall("sample", nil, "", &serviceChoice, false); code == 0 {
+					t.Fatal("install accepted a directory at the page log path")
+				}
+				installed, err := serveUnit.Installed(servePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if installed.Owned {
+					t.Error("a page unit was installed despite the log-path refusal")
+				}
+				if prior {
+					after, err := os.ReadFile(previousPath)
+					if err != nil || !slices.Equal(previousRaw, after) {
+						t.Errorf("previous unit was retired: %v", err)
+					}
+				}
+				if err := os.Remove(logPath); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		t.Run("linked_log_does_not_change_target", func(t *testing.T) {
+			logPath := filepath.Join(run.store.Dir, "serve.log")
+			target := logPath + ".target"
+			if err := os.WriteFile(target, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, logPath); err != nil {
+				t.Fatal(err)
+			}
+			err := ensureBoardServeLog(logPath)
+			info, statErr := os.Stat(target)
+			if err == nil {
+				t.Error("serve log accepted a symlink")
+			}
+			if statErr != nil || info.Mode().Perm() != 0o644 {
+				t.Errorf("link target was changed: mode=%v err=%v", info.Mode(), statErr)
+			}
+			if err := os.Remove(logPath); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	if err := os.WriteFile(filepath.Join(run.store.Dir, "serve.log"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	install(true)
 	assertServe(true)
 	info, err := os.Stat(filepath.Join(run.store.Dir, "serve.log"))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("serve.log mode = %v, error %v", info.Mode(), err)
+	wantLogMode := os.FileMode(0o644)
+	if runtime.GOOS == "darwin" {
+		wantLogMode = 0o600
+	}
+	if err != nil || info.Mode().Perm() != wantLogMode {
+		t.Fatalf("serve.log mode = %v, want %v, error %v", info.Mode(), wantLogMode, err)
 	}
 	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
 		t.Fatalf("plain reinstall exited %d", code)

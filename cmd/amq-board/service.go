@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
 const (
@@ -87,22 +88,56 @@ func configureServe(u *loginservice.Unit, dir, exe, session, logPath string) {
 	}
 }
 
-func ensureBoardServeLog(path string) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+func ensureBoardServeLog(path string) (err error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("serve log is not a regular file")
+	defer func() {
+		if closeErr := root.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	name := filepath.Base(path)
+	existing, statErr := root.Lstat(name)
+	switch {
+	case statErr == nil && !existing.Mode().IsRegular():
+		return fmt.Errorf("serve log is not a regular file")
+	case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
+		return statErr
 	}
-	if err == nil && info.Mode().Perm() != 0o600 {
-		err = f.Chmod(0o600)
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if errors.Is(statErr, os.ErrNotExist) {
+		flags |= os.O_EXCL
 	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
+	f, err := root.OpenFile(name, flags, 0o600)
+	if err != nil {
+		return err
 	}
-	return err
+	defer func() {
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !opened.Mode().IsRegular() {
+		return fmt.Errorf("serve log is not a regular file")
+	}
+	if existing != nil && !os.SameFile(existing, opened) {
+		return fmt.Errorf("serve log changed while opening")
+	}
+	owner, ownerOK := ownedfile.FileOwnerUID(opened)
+	current, currentOK := ownedfile.CurrentUID()
+	if ownerOK && currentOK && owner != current {
+		return fmt.Errorf("serve log is owned by uid %d, want current uid %d", owner, current)
+	}
+	if opened.Mode().Perm() != 0o600 {
+		return f.Chmod(0o600)
+	}
+	return nil
 }
 
 // serviceExecutable is the running binary, as os.Executable reports it. It
@@ -344,6 +379,12 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitActionRequired
 		}
+		if runtime.GOOS == "darwin" {
+			if err := ensureBoardServeLog(filepath.Join(store.Dir, "serve.log")); err != nil {
+				fmt.Fprintln(os.Stderr, "amq-board:", err)
+				return exitActionRequired
+			}
+		}
 		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(servePath), filepath.Base(servePath), content, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitActionRequired
@@ -353,10 +394,6 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 				fmt.Fprintf(os.Stderr, "amq-board: could not retire %s: %v; retry amq-board service install\n", priorServe.path, err)
 				return exitActionRequired
 			}
-		}
-		if err := ensureBoardServeLog(filepath.Join(store.Dir, "serve.log")); err != nil {
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
-			return exitActionRequired
 		}
 		serveStarted, err = serveUnit.Load(servePath)
 		if err != nil {
