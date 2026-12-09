@@ -16,20 +16,24 @@ import (
 
 type historyReviewStore struct {
 	edge.HistoryPersistence
-	recordLimit            bool
-	indexLimit             bool
-	fullRejects, recoverNs int
-	onRecover              func()
+	recordLimit                bool
+	recoverNs, unindexedChecks int
+	saveIndexNs                int
+	beforeSaveIndex            func(edge.HistoryIndex)
+	onRecover                  func()
 }
 
 func (s *historyReviewStore) SaveIndex(index edge.HistoryIndex) error {
-	if s.indexLimit && !index.Full && len(index.Files) > 0 || index.Full && s.fullRejects > 0 {
-		if index.Full {
-			s.fullRejects--
-		}
-		return edge.ErrHistoryLimit
+	s.saveIndexNs++
+	if s.beforeSaveIndex != nil {
+		s.beforeSaveIndex(index)
 	}
 	return s.HistoryPersistence.SaveIndex(index)
+}
+
+func (s *historyReviewStore) CountUnindexedRecords(ctx context.Context, indexed map[string]edge.HistoryFile) (int, error) {
+	s.unindexedChecks++
+	return s.HistoryPersistence.CountUnindexedRecords(ctx, indexed)
 }
 
 func (s *historyReviewStore) SaveRecord(record edge.HistoryRecord) error {
@@ -39,7 +43,7 @@ func (s *historyReviewStore) SaveRecord(record edge.HistoryRecord) error {
 	return s.HistoryPersistence.SaveRecord(record)
 }
 
-func (s *historyReviewStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]edge.HistoryFile) (map[string]edge.HistoryFile, string, bool, error) {
+func (s *historyReviewStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]edge.HistoryFile) (map[string]edge.HistoryFile, string, bool, int, int, error) {
 	s.recoverNs++
 	if s.onRecover != nil {
 		s.onRecover()
@@ -90,7 +94,20 @@ func TestHistoryCorruptIndexPublishesPendingBeforeRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	store := &historyReviewStore{HistoryPersistence: base, onRecover: cancel}
+	store := &historyReviewStore{HistoryPersistence: base}
+	expectedReadErr := edge.ErrCorrupt
+	store.beforeSaveIndex = func(next edge.HistoryIndex) {
+		_, readErr := store.LoadIndex()
+		if !errors.Is(readErr, expectedReadErr) {
+			t.Errorf("previous index was unavailable before its atomic replacement: %v", readErr)
+		}
+	}
+	store.onRecover = func() {
+		if store.saveIndexNs != 1 {
+			t.Errorf("recovery began after %d index writes, want one", store.saveIndexNs)
+		}
+		cancel()
+	}
 	now := time.Now()
 	_, err := collectHistoryPass(ctx, History{Bytes: 1 << 20}, store, boardusage.NewHistoryDecoder(), func() time.Time { return now }, now.Add(time.Second))
 	if err != nil {
@@ -101,6 +118,7 @@ func TestHistoryCorruptIndexPublishesPendingBeforeRecovery(t *testing.T) {
 		t.Fatalf("recovery checkpoint was not visible: index=%+v, err=%v", index, err)
 	}
 	store.onRecover = nil
+	expectedReadErr = edge.ErrHistoryPending
 	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
 		t.Fatal(err)
 	}
@@ -122,16 +140,18 @@ func TestHistoryCapacityStopsNewPathsAndDoesNotReread(t *testing.T) {
 	home := filepath.Join(dir, "claude")
 	native := func(name string) string { return filepath.Join(home, "projects", "demo", name+".jsonl") }
 	for _, name := range []string{"a", "b", "c"} {
-		if err := base.SaveRecord(historyReviewRecord(native(name))); err != nil {
+		record := historyReviewRecord(native(name))
+		record.File.Cwd = strings.Repeat("x", 11<<20)
+		if err := base.SaveRecord(record); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "usage", "history-v1", "index.json"), []byte("not-json"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store := &historyReviewStore{HistoryPersistence: base, indexLimit: true, fullRejects: 1}
+	store := &historyReviewStore{HistoryPersistence: base}
 	now := time.Now()
-	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+	if _, err := historyReviewPass(t, History{Bytes: 64 << 20}, store, boardusage.NewHistoryDecoder(), now); err != nil {
 		t.Errorf("capacity pass: %v", err)
 	}
 	index, err := store.LoadIndex()
@@ -147,7 +167,7 @@ func TestHistoryCapacityStopsNewPathsAndDoesNotReread(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	config := History{Homes: map[string][]string{"claude": {home}}}
+	config := History{Homes: map[string][]string{"claude": {home}}, Bytes: 64 << 20}
 	before := store.recoverNs
 	stats, err := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
 	if err != nil {
@@ -174,35 +194,6 @@ func TestHistoryCapacityStopsNewPathsAndDoesNotReread(t *testing.T) {
 
 func TestHistoryCapacityUsesMetadataAndKeepsKnownPaths(t *testing.T) {
 	dir, base := historyReviewFixture(t)
-	record := historyReviewRecord("/work/retained.jsonl")
-	record.File.RecordSize, record.File.RecordMtimeNS = 1<<27, 1_000_000_000_000_000_000
-	file := record.File
-	file.Cwd = "x"
-	indexPath := filepath.Join(dir, "usage", "history-v1", "index.json")
-	if err := base.SaveIndex(edge.HistoryIndex{Revision: 1, Pending: true, Recovery: &edge.HistoryRecovery{}, Files: map[string]edge.HistoryFile{record.Path: file}}); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(indexPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	padding := 32<<20 - (1 << 10) - int(info.Size()) - 1
-	if padding <= 0 || padding >= 32<<20 {
-		t.Fatalf("cannot place the index near its capacity: %d", padding)
-	}
-	record.File.Cwd = strings.Repeat("x", padding)
-	if err := base.SaveRecord(record); err != nil {
-		t.Fatal(err)
-	}
-	size, mtime, err := base.StatRecord(record.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record.File.RecordSize, record.File.RecordMtimeNS = size, mtime
-	if err := base.SaveIndex(edge.HistoryIndex{Revision: 1, Pending: true, Recovery: &edge.HistoryRecovery{}, Files: map[string]edge.HistoryFile{record.Path: record.File}}); err != nil {
-		t.Fatal(err)
-	}
-	store := &historyReviewStore{HistoryPersistence: base}
 	home := filepath.Join(dir, "claude")
 	knownPath := filepath.Join(home, "projects", "demo", "known.jsonl")
 	if err := os.MkdirAll(filepath.Dir(knownPath), 0700); err != nil {
@@ -212,6 +203,24 @@ func TestHistoryCapacityUsesMetadataAndKeepsKnownPaths(t *testing.T) {
 	if err := os.WriteFile(knownPath, []byte(header+historyCursorFixture("known")), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Begin at capacity with one indexed native path and one omitted retained record.
+	retained := historyReviewRecord("/work/retained.jsonl")
+	if err := base.SaveRecord(retained); err != nil {
+		t.Fatal(err)
+	}
+	record := historyReviewRecord(knownPath)
+	if err := base.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	size, mtime, err := base.StatRecord(record.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.File.RecordSize, record.File.RecordMtimeNS = size, mtime
+	if err := base.SaveIndex(edge.HistoryIndex{Revision: 1, Full: true, Files: map[string]edge.HistoryFile{record.Path: record.File}}); err != nil {
+		t.Fatal(err)
+	}
+	store := &historyReviewStore{HistoryPersistence: base}
 	now := time.Now()
 	config := History{Homes: map[string][]string{"claude": {home}}, Bytes: 64 << 20}
 	first, err := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
@@ -233,7 +242,7 @@ func TestHistoryCapacityUsesMetadataAndKeepsKnownPaths(t *testing.T) {
 		beforeRevision := index.Revision
 		stats, passErr := historyReviewPass(t, config, store, boardusage.NewHistoryDecoder(), now)
 		index, err = store.LoadIndex()
-		if passErr != nil || err != nil || stats.bytesRead != 0 || store.recoverNs != 1 || index.UnindexedFiles != 2 {
+		if passErr != nil || err != nil || stats.bytesRead != 0 || store.recoverNs != 0 || index.UnindexedFiles != 2 {
 			t.Fatalf("idle capacity pass %d: stats=%+v unindexed=%d err=%v/%v", pass+1, stats, index.UnindexedFiles, passErr, err)
 		}
 		if pass == 0 && index.Revision == beforeRevision {
@@ -269,7 +278,7 @@ func TestHistoryCapacityUsesMetadataAndKeepsKnownPaths(t *testing.T) {
 	if _, found, err := store.LoadRecord(newPath); err != nil || found {
 		t.Fatalf("new path was admitted at capacity: found=%t err=%v", found, err)
 	}
-	kept, found, err := store.LoadRecord(record.Path)
+	kept, found, err := store.LoadRecord(retained.Path)
 	if err != nil || !found || len(kept.Rows) != 1 {
 		t.Fatalf("omitted path lost its retained record: found=%t rows=%d err=%v", found, len(kept.Rows), err)
 	}
@@ -323,12 +332,34 @@ func TestHistoryRecoveryAdvancesAndRetriesReadFailure(t *testing.T) {
 	if index.Recovery == nil || !index.Recovery.Retry || index.Recovery.After != names[1] {
 		t.Fatalf("read failure blocked the recovery cursor: %+v", index)
 	}
-	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	if err != nil {
 		t.Fatal(err)
 	}
 	index, _ = store.LoadIndex()
-	if index.Recovery == nil || index.Recovery.After != "" || index.Recovery.Retry {
-		t.Fatalf("recovery did not schedule the full retry: %+v", index)
+	if err != nil || index.Pending || index.Recovery != nil || !index.RetryRecovery || !index.More {
+		t.Fatalf("complete recovery left more than a deferred marker retry: %+v, %v", index, err)
+	}
+	if stats.errors != 1 {
+		t.Fatalf("the second identical read error was not counted once: %+v", stats)
+	}
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	index, indexErr := store.LoadIndex()
+	if err != nil || indexErr != nil || stats.errors != 0 || index.Pending || index.Recovery != nil || !index.RetryRecovery || !index.More || len(index.Files) != 2 {
+		t.Fatalf("deferred record did not publish usable history: stats=%+v index=%+v err=%v/%v", stats, index, err, indexErr)
+	}
+	markerData, err := os.ReadFile(bad + ".read-failure")
+	if err != nil || !strings.Contains(string(markerData), `"failures":2`) {
+		t.Fatalf("record read failure was not retained: marker=%q err=%v", markerData, err)
+	}
+	deferredRevision := index.Revision
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	index, indexErr = store.LoadIndex()
+	if err != nil || indexErr != nil || stats.errors != 0 || index.Pending || !index.RetryRecovery || !index.More || len(index.Files) != 2 {
+		t.Fatalf("unchanged deferred record was retried: stats=%+v index=%+v err=%v/%v", stats, index, err, indexErr)
+	}
+	if store.recoverNs != 2 || index.Revision != deferredRevision || stats.bytesRead != 0 {
+		t.Fatalf("unchanged marker caused full recovery: recoveries=%d revision=%d bytes=%d", store.recoverNs, index.Revision, stats.bytesRead)
 	}
 	if err := os.Remove(bad); err != nil {
 		t.Fatal(err)
@@ -336,12 +367,25 @@ func TestHistoryRecoveryAdvancesAndRetriesReadFailure(t *testing.T) {
 	if err := os.Rename(good, bad); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+	markerInfo, err := os.Stat(bad)
+	if err != nil {
 		t.Fatal(err)
 	}
-	index, err = store.LoadIndex()
-	if err != nil || index.Pending || len(index.Files) != 3 {
-		t.Fatalf("repaired record did not complete recovery: %+v, %v", index, err)
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	index, indexErr = store.LoadIndex()
+	if err != nil || indexErr != nil || stats.errors != 0 || stats.bytesRead != markerInfo.Size() || index.Pending || !index.RetryRecovery || !index.More || len(index.Files) != 3 || store.recoverNs != 2 {
+		t.Fatalf("repair caused an untargeted read: stats=%+v index=%+v recoveries=%d err=%v/%v", stats, index, store.recoverNs, err, indexErr)
+	}
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	repairedRevision := index.Revision
+	index, indexErr = store.LoadIndex()
+	if err != nil || indexErr != nil || stats.errors != 0 || stats.bytesRead != 0 || index.Pending || index.RetryRecovery || index.More || len(index.Files) != 3 || store.recoverNs != 2 || index.Revision != repairedRevision {
+		t.Fatalf("remaining marker scan did not quiesce: stats=%+v index=%+v recoveries=%d err=%v/%v", stats, index, store.recoverNs, err, indexErr)
+	}
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	index, indexErr = store.LoadIndex()
+	if err != nil || indexErr != nil || stats.bytesRead != 0 || index.RetryRecovery || index.More || store.recoverNs != 2 || index.Revision != repairedRevision {
+		t.Fatalf("quiescent recovery changed state: stats=%+v index=%+v recoveries=%d err=%v/%v", stats, index, store.recoverNs, err, indexErr)
 	}
 }
 

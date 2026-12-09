@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// HistoryIndexLimit is the encoded byte ceiling shared by admission and
+// atomic persistence. Record bodies are not counted against this ceiling.
+const HistoryIndexLimit = 32 << 20
+
 var (
 	// ErrHistoryLimit reports a write that would exceed its own read limit.
 	ErrHistoryLimit = errors.New("history exceeds its encoded-size limit")
@@ -60,10 +64,13 @@ type HistoryIndex struct {
 	Pending  bool   `json:"pending,omitempty"`
 	// Full marks a readable, capacity-limited subset. Its count covers
 	// retained records and discovered transcripts omitted from Files.
-	Full           bool                   `json:"full,omitempty"`
-	UnindexedFiles int                    `json:"unindexed_files,omitempty"`
-	Files          map[string]HistoryFile `json:"files"`
-	Recovery       *HistoryRecovery       `json:"recovery,omitempty"`
+	Full           bool `json:"full,omitempty"`
+	UnindexedFiles int  `json:"unindexed_files,omitempty"`
+	// RetryRecovery retries unreadable records on a later, resumable pass.
+	// More keeps the published view marked partial while they are unreadable.
+	RetryRecovery bool                   `json:"retry_recovery,omitempty"`
+	Files         map[string]HistoryFile `json:"files"`
+	Recovery      *HistoryRecovery       `json:"recovery,omitempty"`
 }
 
 // HistoryRow is one deduped response. Counts are input, output, cache read,
@@ -109,11 +116,17 @@ type HistoryPersistence interface {
 	CountUnindexedRecords(ctx context.Context, indexed map[string]HistoryFile) (int, error)
 	// RecoverRecords processes sorted records after a durable cursor and
 	// charges their encoded reads to the caller's remaining byte budget.
+	// readErrs counts non-corruption record read failures in this pass.
+	// deferred counts records awaiting changed source metadata.
 	// A non-nil indexed map skips other filenames without opening them.
 	// An empty cursor means that all eligible records were examined. Retry
 	// requests one complete pass after advancing past read failures. The
 	// caller durably commits the batch.
-	RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, next string, retry bool, err error)
+	RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, next string, retry bool, readErrs, deferred int, err error)
+	// RecoverUnreadableRecords checks only known read-failure markers.
+	// Unchanged deferred records are not read. One changed record returns
+	// for an index checkpoint before another record is examined.
+	RecoverUnreadableRecords(ctx context.Context, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, remaining bool, readErrs, deferred int, err error)
 }
 
 // HistoryProvider supplies history state separate from plan facts.
