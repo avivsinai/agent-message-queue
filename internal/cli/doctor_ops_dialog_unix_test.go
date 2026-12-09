@@ -174,6 +174,27 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 	}
 	now := time.Now()
 
+	t.Run("a pi prompt with an other identity uses its live bridge", func(t *testing.T) {
+		root := seed(t)
+		// The field seat's discovery record says other; its rev-9 bridge
+		// and this pi select marker are the delivery path that ran.
+		seat(t, root, "pi1", harness.Other)
+		fresh := now.Add(-2 * time.Minute)
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", OpenedAt: fresh.UTC().Format(time.RFC3339)}, fresh)
+		dir := filepath.Join(root, "agents", "pi1", "extensions", "pi-bridge")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		liveness := `{"protocol":"amq:pi-bridge:v1","live":true,"pid":1,"process_start":"field-bridge","session_generation":"g1","surface":"tui","bridge_revision":9,"doorbell":true}`
+		if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), []byte(liveness), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d := dialogOf(t, root, "pi1")
+		if d == nil || d.State != dialogStateOpen || d.Harness != harness.Pi || d.What != "select" || d.OpenedAt == "" || d.AgeSeconds == nil || *d.AgeSeconds < 0 {
+			t.Fatalf("dialog = %+v, want the pi select prompt with its age, not the other identity's Quiet seat", d)
+		}
+	})
+
 	t.Run("a marker three hours old reads unconfirmed", func(t *testing.T) {
 		root := seed(t)
 		guardClaudeOn(t)
