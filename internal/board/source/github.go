@@ -18,7 +18,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v4"
+const GitHubQuerySchema = "amq/board-github/v5"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -323,7 +323,7 @@ const githubPRFields = `number title body url headRefName isDraft mergeable revi
         author { login }
         reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
           nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
-        reviews(first: 1) { totalCount }
+        reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId author { login } commit { oid } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup {
           state
           contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion } ... on StatusContext { context targetUrl state } } }
@@ -497,7 +497,14 @@ type ghPR struct {
 		} `json:"nodes"`
 	} `json:"reviewRequests"`
 	Reviews struct {
-		TotalCount int `json:"totalCount"`
+		TotalCount int                             `json:"totalCount"`
+		PageInfo   *struct{ HasPreviousPage bool } `json:"pageInfo"`
+		Nodes      []struct {
+			State      string
+			Author     *ghLogin
+			DatabaseID int64
+			Commit     struct{ OID string }
+		} `json:"nodes"`
 	} `json:"reviews"`
 	Commits struct {
 		Nodes []struct {
@@ -914,6 +921,49 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	fact("headRefOid", headSHA)
 	fact("reviewRequests", strconv.Itoa(pr.ReviewRequests.TotalCount))
 	fact("submittedReviews", strconv.Itoa(pr.Reviews.TotalCount))
+	reviewState := "unknown"
+	if author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount {
+		reviewState = "unreviewed"
+	}
+	// Nodes arrive oldest first. Positive evidence for this head survives a cut window.
+	var previous, previousURL string
+	for _, review := range pr.Reviews.Nodes {
+		if review.State == "PENDING" || (author != "" && review.Author != nil && strings.EqualFold(review.Author.Login, author)) {
+			continue
+		}
+		if author == "" || review.Author == nil || review.Author.Login == "" {
+			if reviewState != "reviewed" {
+				reviewState = "unknown"
+			}
+			continue
+		}
+		switch review.State {
+		case "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED":
+		default:
+			if reviewState != "reviewed" {
+				reviewState = "unknown"
+			}
+			continue
+		}
+		switch review.Commit.OID {
+		case "":
+			if reviewState != "reviewed" {
+				reviewState = "unknown"
+			}
+		case headSHA:
+			reviewState = "reviewed"
+		default:
+			previous = review.Commit.OID
+			previousURL = ""
+			if review.DatabaseID > 0 && url != "" {
+				previousURL = fmt.Sprintf("%s#pullrequestreview-%d", url, review.DatabaseID)
+			}
+		}
+	}
+	fact("headReview", reviewState)
+	if previous != "" {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "previousReviewCommit", Value: previous, URL: previousURL, At: updated})
+	}
 	fact("mergeable", pr.Mergeable)
 	if failedCheck.name != "" {
 		url, _ := httpsURL(failedCheck.url)
