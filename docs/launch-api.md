@@ -720,7 +720,11 @@ must remain identical. `--keep-conversation` is incompatible with
 `--abandon-failed`. Any missing, pending, invalid, or provider-mismatched saved
 identity, unclassifiable old argv, or non-model change requires action and does
 not write trust, wake state, terminal state, tickets, journals, or
-conversations. Without this opt-in flag, replacement retains the fresh mint,
+conversations. Legacy execution tickets written before `declared_inputs` was
+recorded remain readable for ordinary operations, but `--keep-conversation`
+refuses them when the provider supports both `initial_input` and `resume_input`
+(or for resumed Grok tickets) because equality of the unrecorded prompt cannot
+be established. Without this opt-in flag, replacement retains the fresh mint,
 `CapturePending`, and evidence-promotion behavior.
 
 ## CLI

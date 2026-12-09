@@ -152,6 +152,7 @@ func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *s
 			ProjectRoot: baseReq.ProjectRoot, SessionRoot: baseReq.Root.Base(), Cwd: baseReq.ProjectRoot,
 			ProviderExecutable: providerBin, AMQExecutable: amqPath,
 			TargetArgv: []string{providerBin, "--session-id", convID}, DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}},
+			DeclaredInputs: declaredConversationInputs(nil, nil),
 		})
 		if err != nil {
 			t.Fatal(err)

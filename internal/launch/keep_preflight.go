@@ -112,16 +112,22 @@ func validateKeepConversationInputs(ticket ExecutionTicket, current ProjectAgent
 		}
 		return nil
 	}
-	// Legacy tickets without declared_inputs only prove the input passed to
-	// that execution; refuse if the unproven declared input is non-nil.
-	if ticketUsedResumeInput(ticket) {
-		if !sameConversationInput(ticket.InitialInput, current.ResumeInput) || current.InitialInput != nil {
+	// Legacy tickets without declared_inputs remain readable for ordinary
+	// operations, but cannot prove equality of both supported prompt fields
+	// (including absence), so --keep-conversation refuses them.
+	if supportsResumeInput(ticket.Provider) {
+		return fmt.Errorf("prior execution ticket lacks declared_inputs evidence; cannot verify unchanged prompt/initial_input")
+	}
+	if ticket.Provider == GrokProvider {
+		if ticketUsedResumeInput(ticket) {
+			return fmt.Errorf("prior execution ticket lacks declared_inputs evidence; cannot verify unchanged prompt/initial_input")
+		}
+		if !sameConversationInput(ticket.InitialInput, current.InitialInput) || current.ResumeInput != nil {
 			return fmt.Errorf("prompt/initial_input changed")
 		}
 		return nil
 	}
-	if !sameConversationInput(ticket.InitialInput, current.InitialInput) || current.ResumeInput != nil ||
-		(plan.InitialInput != nil && !sameConversationInput(plan.InitialInput, current.InitialInput)) {
+	if ticket.InitialInput != nil || current.InitialInput != nil || current.ResumeInput != nil || plan.InitialInput != nil {
 		return fmt.Errorf("prompt/initial_input changed")
 	}
 	return nil

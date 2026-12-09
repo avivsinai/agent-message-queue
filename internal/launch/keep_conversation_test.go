@@ -110,7 +110,7 @@ func TestKeepConversationPreflightPreservesWrappedFreshInitialInput(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider, ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv, InitialInput: fresh.InitialInput, TargetEnv: fresh.EnvOverlay, Wrapper: fresh.Wrapper})
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider, ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv, InitialInput: fresh.InitialInput, DeclaredInputs: declaredConversationInputs(input, nil), TargetEnv: fresh.EnvOverlay, Wrapper: fresh.Wrapper})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestKeepConversationPreflightCanonicalizesProviderExecutable(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider, ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv})
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider, ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv, DeclaredInputs: declaredConversationInputs(nil, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,11 +192,11 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 		{name: "fresh codex unchanged initial_input", provider: CodexProvider, oldInput: inputA, newInput: inputA},
 		{name: "fresh codex changed initial_input", provider: CodexProvider, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
 		{name: "fresh codex added resume_input", provider: CodexProvider, oldInput: inputA, oldResume: nil, newInput: inputA, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
-		{name: "fresh codex legacy added resume_input", provider: CodexProvider, legacy: true, oldInput: inputA, oldResume: nil, newInput: inputA, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
+		{name: "fresh codex legacy refuses without declared_inputs", provider: CodexProvider, legacy: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: nil, wantErr: "lacks declared_inputs evidence"},
 		{name: "fresh codex removed resume_input", provider: CodexProvider, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: nil, wantErr: "prompt/initial_input changed"},
 		{name: "resumed codex unchanged inputs", provider: CodexProvider, resumed: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: resumeIn},
 		{name: "resumed codex changed initial_input", provider: CodexProvider, resumed: true, oldInput: inputA, oldResume: resumeIn, newInput: inputB, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
-		{name: "resumed codex legacy with declared initial_input", provider: CodexProvider, resumed: true, legacy: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
+		{name: "resumed codex legacy refuses without declared_inputs", provider: CodexProvider, resumed: true, legacy: true, oldInput: inputA, oldResume: resumeIn, newInput: nil, newResume: resumeIn, wantErr: "lacks declared_inputs evidence"},
 		{name: "fresh codex daemon unchanged initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputA},
 		{name: "fresh codex daemon changed initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
 		{name: "fresh grok unchanged initial_input", provider: GrokProvider, oldInput: inputA, newInput: inputA},
