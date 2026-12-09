@@ -2097,6 +2097,7 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		Config:               cfg,
 		Adapters:             req.Adapters,
 		Fresh:                true,
+		FreshReplaceHandle:   req.Handle,
 		TrustDeclaration:     true,
 		ExecutionOptions:     withAdapterExecution(cfg, req.Adapters, req.ExecutionOptions),
 		CallerContext:        req.CallerContext,
@@ -2112,6 +2113,9 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		reason := firstReconcileReason(res.Agents, 6)
 		if reason == "" {
 			reason = "seat_plan_incomplete"
+		}
+		if res.Remedy != "" {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, reason, fmt.Errorf("could not build complete fresh project plan (%s): %s", reason, res.Remedy)
 		}
 		return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, reason, fmt.Errorf("could not build complete fresh project plan (%s)", reason)
 	}

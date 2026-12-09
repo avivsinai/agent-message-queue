@@ -60,22 +60,26 @@ type ReconcileRequest struct {
 	// Interactive reports that this invocation owns a terminal for a person.
 	// Only the terminal CLI sets it; API and JSON callers leave it false so a
 	// backend does not inherit this process's stdio for an interactive attach.
-	Interactive          bool
-	Root                 *fsq.DeliveryRoot
-	Config               ProjectConfig
-	Launcher             string
-	Preferences          []string
-	Backends             map[string]Backend
-	Adapters             map[string]HarnessAdapter
-	TrustStore           *TrustStore
-	TrustAuthorityDigest string
-	CheckSeatRuntime     func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
-	ConfirmTrust         ConfirmTrustFunc
-	ConfirmRebind        ConfirmRebindFunc
-	Fresh                bool
-	AllowFreshFallback   bool
-	RebootGeneration     string // Revalidate this prior-boot layout under the session lease before creating.
-	ResumeOnly           bool
+	Interactive                  bool
+	Root                         *fsq.DeliveryRoot
+	Config                       ProjectConfig
+	Launcher                     string
+	Preferences                  []string
+	Backends                     map[string]Backend
+	Adapters                     map[string]HarnessAdapter
+	NativeConversationInspectors map[string]NativeConversationInspector
+	TrustStore                   *TrustStore
+	TrustAuthorityDigest         string
+	CheckSeatRuntime             func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
+	ConfirmTrust                 ConfirmTrustFunc
+	ConfirmRebind                ConfirmRebindFunc
+	Fresh                        bool
+	// FreshReplaceHandle scopes declaration conflicts, not backend mutations,
+	// to this seat while building a fresh replacement plan for the whole project.
+	FreshReplaceHandle string
+	AllowFreshFallback bool
+	RebootGeneration   string // Revalidate this prior-boot layout under the session lease before creating.
+	ResumeOnly         bool
 	// DryRun performs planning and read-only validation without leases,
 	// trust writes, journals, tickets, or backend creation.
 	DryRun       bool
@@ -169,6 +173,7 @@ type plannedAgent struct {
 	launch          *agentidentity.LaunchFacts
 	record          ConversationRecord
 	write           bool
+	adopted         bool
 	index           int
 	adapter         HarnessAdapter
 	providerVersion string
@@ -215,6 +220,19 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if err := request.Config.Validate(); err != nil {
 		return result, err
+	}
+	for _, agent := range request.Config.Agents {
+		if agent.AdoptConversation == "" {
+			continue
+		}
+		adapter := request.Adapters[agent.Adapter]
+		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+			result.Agents = append(result.Agents, AgentReconcileResult{
+				Handle: agent.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: NativeAdoptionUnsupported,
+			})
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, NativeAdoptionUnsupported
+			return result, nil
+		}
 	}
 	request.ExecutionOptions = withAdapterExecution(request.Config, request.Adapters, request.ExecutionOptions)
 	amqExecutable, err := resolveLaunchAMQExecutable(request.AMQPath, request.ProjectRoot)
@@ -425,6 +443,19 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err := callCrashHook(request.CrashHook, "lease_acquired"); err != nil {
 		return result, err
 	}
+	if !hasJournal {
+		index, verifyErr := revalidateAdoptedNativeConversations(request.Context, request, planned, "", false)
+		if verifyErr != nil {
+			row := &result.Agents[planned[index].index]
+			row.Code, row.ConversationDisposition, row.Reason = 6, DispositionActionRequired, nativeAdoptionReason(verifyErr)
+			row.DebugDetail = verifyErr.Error()
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, row.Reason
+			if row.Reason == NativeAdoptionTargetOccupied {
+				result.Remedy = nativeAdoptionCause(verifyErr)
+			}
+			return result, nil
+		}
+	}
 
 	binding, hasBinding, err := loadOptionalBinding(request.Root)
 	if err != nil {
@@ -508,6 +539,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				markPlannedAgents(&result, planned, 6, result.Reason)
 				result.AggregateCode = 6
 				return result, nil
+			}
+			if !hasBinding {
+				index, verifyErr := revalidateAdoptedNativeConversations(request.Context, request, planned, journal.LaunchNonce, recoveredCreate)
+				if verifyErr != nil {
+					row := &result.Agents[planned[index].index]
+					row.Code, row.ConversationDisposition, row.Reason = 6, DispositionActionRequired, nativeAdoptionReason(verifyErr)
+					row.DebugDetail = verifyErr.Error()
+					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, row.Reason
+					result.Remedy = fmt.Sprintf("if the selected native conversation is live elsewhere, exit it through its provider-supported seam and retry amq launch with the unchanged declaration: %v", nativeAdoptionCause(verifyErr))
+					return result, nil
+				}
 			}
 			if hasBinding && journalMatchesBinding(journal, binding) {
 				outcomeReported = true
@@ -883,10 +925,12 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
-		write := journal.Agents[resultIndex].ConversationDisposition != DispositionResumed &&
+		adopted := cfg.AdoptConversation != "" && plan.ConversationID == cfg.AdoptConversation &&
+			journal.Conversations[i].State == CapturePending
+		write := (journal.Agents[resultIndex].ConversationDisposition != DispositionResumed || adopted) &&
 			!slices.Contains(journal.JoinKept, plan.Handle)
 		planned[i] = plannedAgent{
-			plan: plan, launch: launchFactsForDeclaration(cfg), record: journal.Conversations[i], write: write, index: resultIndex,
+			plan: plan, launch: launchFactsForDeclaration(cfg), record: journal.Conversations[i], write: write, adopted: adopted, index: resultIndex,
 			adapter: adapter, providerVersion: journal.Conversations[i].ProviderVersion,
 		}
 	}
@@ -1318,6 +1362,7 @@ func verifyAuthorizedParticipantIdentity(request ReconcileRequest, cfg ProjectAg
 
 func buildReconcilePlan(request ReconcileRequest, nonce string, result *ReconcileResult) ([]plannedAgent, error) {
 	planned := make([]plannedAgent, 0, len(request.Config.Agents))
+	nativeSelections := make(map[string]string)
 	for _, cfg := range request.Config.Agents {
 		item := AgentReconcileResult{Handle: cfg.Handle}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
@@ -1333,6 +1378,20 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			item.ConversationDisposition, item.Reason = DispositionUnsupported, "adapter_not_registered"
 			result.Agents = append(result.Agents, item)
 			continue
+		}
+		if cfg.AdoptConversation != "" {
+			key := adapter.Name() + "\x00" + cfg.AdoptConversation
+			if other := nativeSelections[key]; other != "" {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, NativeAdoptionOtherOwner
+				result.Agents = append(result.Agents, item)
+				continue
+			}
+			nativeSelections[key] = cfg.Handle
+			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, NativeAdoptionUnsupported
+				result.Agents = append(result.Agents, item)
+				continue
+			}
 		}
 		if err := ValidateExecutableContainment(cfg.Command[0], request.ProjectRoot, adapter.Name()); err != nil {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, err.Error()
@@ -1417,9 +1476,28 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		}
 		var agentPlan AgentPlan
 		var err error
+		adopted := false
+		unrelatedFreshSeat := request.Fresh && request.FreshReplaceHandle != "" && request.FreshReplaceHandle != cfg.Handle
+		consumedAdoption := cfg.AdoptConversation != "" && hasConversation && conversation.State == CaptureReady &&
+			conversation.Identity == (ConversationIdentity{Provider: adapter.Name(), ID: cfg.AdoptConversation})
 		capabilityRefusal := ""
 		planReason := ""
-		if request.ResumeOnly && !hasConversation {
+		if cfg.AdoptConversation != "" && !consumedAdoption && !unrelatedFreshSeat {
+			if request.Fresh || policy == ResumeFresh || policy == ResumeDisabled {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "adoption_fresh_conflict"
+				result.Remedy = freshNativeDeclarationRemedy(cfg.Handle, conversation, ConversationIdentity{Provider: adapter.Name(), ID: cfg.AdoptConversation})
+				result.Agents = append(result.Agents, item)
+				continue
+			}
+			if !capabilities.Resume {
+				err, capabilityRefusal = errors.New(resumeReason), resumeReason
+			} else {
+				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, request.NativeConversationInspectors)
+				if err == nil {
+					disposition, adopted = DispositionResumed, true
+				}
+			}
+		} else if request.ResumeOnly && !hasConversation {
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, ReasonNoSavedConversation
 			result.Agents = append(result.Agents, item)
 			continue
@@ -1463,6 +1541,19 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
+		if err != nil && cfg.AdoptConversation != "" && !consumedAdoption {
+			reason := nativeAdoptionReason(err)
+			if capabilityRefusal != "" {
+				reason = capabilityRefusal
+			}
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, reason
+			item.DebugDetail = err.Error()
+			if item.Reason == NativeAdoptionTargetOccupied {
+				result.Remedy = nativeAdoptionCause(err)
+			}
+			result.Agents = append(result.Agents, item)
+			continue
+		}
 		if errors.Is(err, ErrCodexConversationProvenance) {
 			capabilityRefusal = err.Error()
 		}
@@ -1485,7 +1576,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 				agentPlan, err = adapter.PlanFresh(base)
 				disposition = DispositionFreshAfterStale
 			}
-		} else if forceFresh || !hasConversation {
+		} else if (forceFresh || !hasConversation) && !adopted {
 			if request.Fresh {
 				base.ResumePolicy = ResumeFresh
 			}
@@ -1533,11 +1624,11 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			Version: ConversationVersion, Handle: cfg.Handle, State: CapturePending,
 			ProviderVersion: capabilities.ProviderVersion, LaunchNonce: nonce,
 		}
-		if disposition == DispositionResumed {
+		if disposition == DispositionResumed && !adopted {
 			record = conversation
 		}
 		planned = append(planned, plannedAgent{
-			plan: agentPlan, launch: launch, record: record, write: disposition != DispositionResumed,
+			plan: agentPlan, launch: launch, record: record, write: adopted || disposition != DispositionResumed, adopted: adopted,
 			index: len(result.Agents) - 1, adapter: adapter, providerVersion: capabilities.ProviderVersion,
 		})
 	}

@@ -1,0 +1,253 @@
+package launch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+const (
+	NativeAdoptionTargetOccupied   = "adoption_target_occupied"
+	NativeAdoptionSourceUnverified = "adoption_source_owner_unverified"
+	NativeAdoptionSourceIncomplete = "adoption_source_incomplete"
+	NativeAdoptionSourceUnreadable = "adoption_source_unreadable"
+	NativeConfigInvalid            = "adoption_config_invalid"
+	NativeAdoptionCwdMismatch      = "adoption_cwd_mismatch"
+	NativeAdoptionOtherOwner       = "adoption_conversation_owned"
+	NativeAdoptionUnsupported      = "adoption_provider_unsupported"
+	NativeAdoptionInvalidID        = "adoption_conversation_invalid"
+)
+
+// NativeConversationRefusalError preserves a stable adoption reason without
+// adding a process exit-code family. A failed proof never permits fresh fallback.
+type NativeConversationRefusalError struct {
+	Code  string
+	Cause error
+}
+
+func (err *NativeConversationRefusalError) Error() string {
+	if err.Cause == nil {
+		return err.Code
+	}
+	return fmt.Sprintf("%s: %v", err.Code, err.Cause)
+}
+func (err *NativeConversationRefusalError) Unwrap() error { return err.Cause }
+
+// NewNativeConversationRefusal constructs a read-only source-proof refusal.
+func NewNativeConversationRefusal(code string, cause error) error {
+	return &NativeConversationRefusalError{Code: code, Cause: cause}
+}
+
+// NativeConversationInspection is the declared destination and selected native
+// conversation. Implementations inspect provider-owned evidence only. They do
+// not launch, signal, or write to a harness, and do not modify AMQ state.
+type NativeConversationInspection struct {
+	Root         *fsq.DeliveryRoot
+	Handle       string
+	Conversation ConversationIdentity
+	ProjectRoot  string
+	Cwd          string
+	CwdIdentity  string
+	LaunchNonce  string
+	// EnvOverlay is the declared target provider environment. Inspectors use
+	// only provider data-directory settings; source environments are never copied.
+	EnvOverlay map[string]string
+}
+
+// NativeConversationInspector verifies ownership and completion of one exited
+// source conversation, and refuses if a current or ambiguous owner remains.
+type NativeConversationInspector interface {
+	InspectNativeConversation(context.Context, NativeConversationInspection) error
+}
+
+func nativeAdoptionCause(err error) string {
+	var refusal *NativeConversationRefusalError
+	if errors.As(err, &refusal) && refusal.Cause != nil {
+		return refusal.Cause.Error()
+	}
+	return err.Error()
+}
+
+func nativeAdoptionReason(err error) string {
+	var refusal *NativeConversationRefusalError
+	if errors.As(err, &refusal) && refusal.Code != "" {
+		return refusal.Code
+	}
+	return NativeAdoptionSourceUnverified
+}
+
+// planAdoptedNativeConversation uses the adapter's ordinary resume plan after
+// provider-owned ownership and completion proof. The synthetic conversation is
+// only planning input; the ordinary ticket/journal/commit path owns persistence.
+func planAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID string, inspectors map[string]NativeConversationInspector) (AgentPlan, error) {
+	if err := verifyAdoptedNativeConversation(ctx, root, adapter, base, nativeID, inspectors); err != nil {
+		return AgentPlan{}, err
+	}
+	return planResume(adapter, root, base, ConversationRecord{Identity: ConversationIdentity{Provider: adapter.Name(), ID: nativeID}})
+}
+
+func verifyAdoptedNativeConversation(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID string, inspectors map[string]NativeConversationInspector) error {
+	return verifyAdoptedNativeConversationRecovery(ctx, root, adapter, base, nativeID, "", false, inspectors)
+}
+
+func verifyAdoptedNativeConversationRecovery(ctx context.Context, root *fsq.DeliveryRoot, adapter HarnessAdapter, base PlanRequest, nativeID, recoveryNonce string, recoveredBackend bool, inspectors map[string]NativeConversationInspector) error {
+	if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+		return NewNativeConversationRefusal(NativeAdoptionUnsupported, fmt.Errorf("provider %q cannot adopt native conversations", adapter.Name()))
+	}
+	identity := ConversationIdentity{Provider: adapter.Name(), ID: nativeID}
+	if err := validateConversation(identity, adapter.Name()); err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionInvalidID, err)
+	}
+	if root == nil {
+		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("a pinned session root is required before adoption"))
+	}
+	record, recordErr := LoadConversation(root, base.Handle)
+	ticket, ticketErr := LoadExecutionTicket(root, base.Handle)
+	ownReplayRecord := errors.Is(recordErr, os.ErrNotExist) || (recordErr == nil &&
+		record.Handle == base.Handle && record.LaunchNonce == recoveryNonce &&
+		((record.State == CapturePending && (record.PiSession == nil || record.PiSession.Requested == nativeID)) ||
+			(record.State == CaptureReady && record.Identity == identity)))
+	ownReplayTicket := errors.Is(ticketErr, os.ErrNotExist) || (ticketErr == nil &&
+		ticket.Handle == base.Handle && ticket.LaunchNonce == recoveryNonce &&
+		ticket.Provider == adapter.Name() && ticket.ConversationID == nativeID)
+	ownReplayClaim := recoveryNonce != "" && recoveryNonce == base.LaunchNonce && ownReplayRecord && ownReplayTicket
+	if recordErr == nil && !ownReplayClaim {
+		if record.State == CapturePending {
+			return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, errors.New(unfinishedNativeClaimRemedy(base.Handle)))
+		}
+		if remedy := staleNativeDeclarationRemedy(base.Handle, record, identity); remedy != "" {
+			return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, errors.New(remedy))
+		}
+		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("seat %s already has a conversation record", base.Handle))
+	} else if recordErr != nil && !errors.Is(recordErr, os.ErrNotExist) {
+		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("inspect seat %s conversation record: %w", base.Handle, recordErr))
+	}
+	if ticketErr == nil && !ownReplayClaim {
+		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("seat %s already has an execution ticket", base.Handle))
+	} else if ticketErr != nil && !errors.Is(ticketErr, os.ErrNotExist) {
+		return NewNativeConversationRefusal(NativeAdoptionTargetOccupied, fmt.Errorf("inspect seat %s execution ticket: %w", base.Handle, ticketErr))
+	}
+	if err := checkNativeConversationOwners(root, base.Handle, identity); err != nil {
+		return err
+	}
+	cwd := base.Cwd
+	if !filepath.IsAbs(cwd) {
+		cwd = filepath.Join(base.ProjectRoot, cwd)
+	}
+	resolvedCwd, err := resolvedPath(cwd)
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionCwdMismatch, fmt.Errorf("resolve the declared seat working directory: %w", err))
+	}
+	cwdIdentity, err := fsq.StableTreeIdentity(resolvedCwd)
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionCwdMismatch, fmt.Errorf("identify the declared seat working directory: %w", err))
+	}
+	if recoveredBackend {
+		return nil
+	}
+	inspector := inspectors[identity.Provider]
+	if inspector == nil {
+		return NewNativeConversationRefusal(NativeAdoptionSourceUnverified, fmt.Errorf("native provider evidence is unavailable for %s", identity.Provider))
+	}
+	return inspector.InspectNativeConversation(ctx, NativeConversationInspection{
+		Root: root, Handle: base.Handle, Conversation: identity,
+		ProjectRoot: base.ProjectRoot, Cwd: resolvedCwd, CwdIdentity: cwdIdentity,
+		LaunchNonce: base.LaunchNonce, EnvOverlay: cloneEnv(base.EnvOverlay),
+	})
+}
+
+// An unfinished target claim must retain its original declaration and journal.
+// Ordinary adoption retry cannot safely create a replacement claim from this state.
+func unfinishedNativeClaimRemedy(handle string) string {
+	return fmt.Sprintf("seat %s has an unacknowledged launch claim. Keep adopt_conversation for %s and its exact native ID. Inspect the original launch journal and provider execution before deliberately abandoning the claim. Automatic recovery without the original journal is unavailable", handle, handle)
+}
+
+// A different ready conversation makes a retained declaration stale. Removing
+// the declaration is deliberate here; it is never rewritten by a launch.
+func staleNativeDeclarationRemedy(handle string, record ConversationRecord, wanted ConversationIdentity) string {
+	if record.State != CaptureReady || record.Identity == wanted {
+		return ""
+	}
+	return fmt.Sprintf("seat %s already has its own conversation; remove adopt_conversation for %s from .amq/launch.json", handle, handle)
+}
+
+// revalidateAdoptedNativeConversations rechecks before the first durable claim.
+// Replay accepts absent claim files only at the journal's nonce. A present
+// claim must match it fully. Reclaim supplies process proof only for its live
+// backend; otherwise replay revalidates the source. Other seats stay checked.
+
+func revalidateAdoptedNativeConversations(ctx context.Context, request ReconcileRequest, planned []plannedAgent, recoveryNonce string, recoveredBackend bool) (int, error) {
+	for i, agent := range planned {
+		if !agent.adopted {
+			continue
+		}
+		base := PlanRequest{
+			Handle: agent.plan.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot,
+			Cwd: agent.plan.Cwd, LaunchNonce: agent.plan.LaunchNonce, EnvOverlay: cloneEnv(agent.plan.EnvOverlay),
+		}
+		if err := verifyAdoptedNativeConversationRecovery(ctx, request.Root, agent.adapter, base, agent.plan.ConversationID, recoveryNonce, recoveredBackend, request.NativeConversationInspectors); err != nil {
+			return i, err
+		}
+	}
+	return -1, nil
+}
+
+func freshNativeDeclarationRemedy(handle string, record ConversationRecord, wanted ConversationIdentity) string {
+	if remedy := staleNativeDeclarationRemedy(handle, record, wanted); remedy != "" {
+		return remedy
+	}
+	if record.State == CapturePending {
+		return fmt.Sprintf("seat %s has an unacknowledged claim. Removing adopt_conversation for %s before a fresh start abandons that claim; a pending adoption without its original journal cannot be retried automatically", handle, handle)
+	}
+	return fmt.Sprintf("remove adopt_conversation for %s from .amq/launch.json before an intentional fresh start", handle)
+}
+
+func checkNativeConversationOwners(root *fsq.DeliveryRoot, handle string, identity ConversationIdentity) error {
+	entries, err := root.ReadDir(conversationDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("list owned conversations: %w", err))
+	}
+	for _, entry := range entries {
+		otherHandle, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || otherHandle == handle {
+			continue
+		}
+		record, err := LoadConversation(root, otherHandle)
+		if err != nil {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("read conversation owner %s: %w", otherHandle, err))
+		}
+		if record.State == CaptureReady && record.Identity == identity {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("seat %s already owns native conversation %s", otherHandle, identity.ID))
+		}
+		if record.State == CapturePending && record.PiSession != nil &&
+			identity.Provider == PiProvider && record.PiSession.Requested == identity.ID {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("seat %s already requested native conversation %s", otherHandle, identity.ID))
+		}
+	}
+	tickets, err := root.ReadDir(executionDirectory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("list execution conversations: %w", err))
+	}
+	for _, entry := range tickets {
+		otherHandle, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || otherHandle == handle {
+			continue
+		}
+		ticket, err := LoadExecutionTicket(root, otherHandle)
+		if err != nil {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("read execution owner %s: %w", otherHandle, err))
+		}
+		if ticket.Provider == identity.Provider && ticket.ConversationID == identity.ID {
+			return NewNativeConversationRefusal(NativeAdoptionOtherOwner, fmt.Errorf("seat %s has an execution ticket for native conversation %s", otherHandle, identity.ID))
+		}
+	}
+	return nil
+}
