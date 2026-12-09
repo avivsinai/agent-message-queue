@@ -468,7 +468,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .is-stale-snapshot p.stale-only { display: block; }
 .is-stale-snapshot .stale-facts { display: block; }
 .is-stale-snapshot .current-only, .is-stale-snapshot .fleet-health, .is-stale-snapshot .current-facts { display: none; }
-.station-limit_reached { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--warning-bg); }
+.station-model_error, .station-limit_reached { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--warning-bg); }
 .station-waits_on_dialog { --tone: var(--accent); --tone-ink: var(--accent); --plate: var(--selected); }
 .station-may_wait_on_prompt { --tone: var(--muted); --tone-ink: var(--muted); }
 .station-stalled { --tone: var(--warning); --tone-ink: var(--warning); --plate: var(--stalled-bg); }
