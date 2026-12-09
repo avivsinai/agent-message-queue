@@ -391,6 +391,65 @@ Each provider owns its conversation identity:
   probe before starting that exact `--conversation` interactively; see
   [agy launch identity](#agy-launch-identity).
 
+### Native conversation adoption core
+
+A Claude or pi seat may add an optional exact native UUID,
+`adopt_conversation: "11111111-1111-4111-8111-111111111111"`, in committed
+`.amq/launch.json`. It is part of the participant's ordinary trust subject. A directly declared
+seat or a role-based seat can carry it. A shared role file
+cannot.
+
+Reuse requires a registered `NativeConversationInspector` for that provider.
+Its read-only proof must establish source ownership, source exit, working
+directory, and a completed final turn. It must not launch, signal, stop, or
+write to a source harness, and it must not emit transcript text. Live,
+ambiguous, unreadable, mismatched, or incomplete sources refuse with exit 6.
+The CLI does not register a provider inspector automatically. An unverified
+provider also refuses before tickets, launch state, or backends are created.
+Provider-specific proof types are supplied through this interface.
+
+A successful proof uses the adapter's ordinary `PlanResume`, then the existing
+ticket, journal, lease, and acknowledgement lifecycle. The exact native UUID is
+preserved and never exchanged for a fresh conversation. Records are pending,
+not resumable, until execution acknowledges the native ID. A later launch of
+the same ready conversation does not repeat adoption proof.
+
+Source proof is rechecked under the launch lease and before creating a new
+backend, so a source resumed elsewhere cannot receive a second process. Replay
+accepts absent early claim files only at the journal's nonce. Any present
+record or ticket must match the journal's handle, provider, native ID and
+nonce. Other seats remain checked. A live backend proved by that same
+journal's reclaim supplies process proof, so replay does not mistake AMQ's own
+process for a second external source owner. A record acknowledged after a
+crash is accepted only with that same nonce and exact native identity.
+
+Join replay rechecks an adopted seat only when it is not listed in `join_kept`
+and has no durable `join_deltas` entry. A source that became live elsewhere
+refuses before backend creation and retains the journal. Completed join
+progress is not treated as a new external source owner.
+
+Owner and pending-ticket checks are scoped to the selected session root. A
+foreign matching UUID is not treated as an owner. If a claim has no matching
+original journal, inspect that journal and provider execution before
+deliberately abandoning it. There is no automatic orphan recovery.
+
+An unacknowledged pending adoption without its original journal cannot be
+recovered automatically. The declaration and exact native ID must be retained;
+an orphan pending claim is not silently replaced by another conversation.
+
+If a seat already owns a different ready conversation, the declaration is stale.
+The refusal names the repair: remove `adopt_conversation` for that seat from
+`.amq/launch.json` when intentionally starting another conversation. A fresh
+conflict with a pending claim says explicitly that removal abandons that claim.
+AMQ never rewrites the declaration itself. `--fresh`, `resume_policy: fresh`
+or `disabled`, and a normal fresh seat replacement refuse while this declaration
+is present, even after adoption has been consumed. They do not replace the
+saved conversation. A model-only `seat replace --keep-conversation` computes
+the fresh trust carrier without creating tickets, then uses the ordinary
+exact-ID resume plan for a matching consumed adoption.
+
+Use `--dry-run` to inspect the resume plan without persisting trust or launch state.
+
 In committed `.amq/launch.json`, `agents[].named` overrides the top-level
 `named` setting, and naming is on by default. A managed Claude fresh plan
 carries `--name <session>/<handle>` in the ticket and trust digest. A resume
@@ -419,7 +478,8 @@ reusable part of a seat, kept in one JSON file:
   defaulted as in a seat entry. The decode is strict: any other field,
   including `handle`, `cwd`, `named`, and `role`, is refused, so a role cannot
   name a role.
-- A seat that names a role holds only `handle`, `role`, `cwd`, and `named`.
+- A seat that names a role holds only `handle`, `role`, `cwd`, `named`, and
+  the per-seat `adopt_conversation`.
   A seat that also sets a role field is refused; the reason names the seat and
   the field.
 - AMQ resolves roles when it loads the declaration, before it builds the plan.
