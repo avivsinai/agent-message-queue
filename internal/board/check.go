@@ -303,6 +303,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			}
 		}
 		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
+			silent.Text += ownerWithdrawalAction(silent.Request, m.openWork)
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
 					added.seatNudge = silent.seatNudge
@@ -613,6 +614,19 @@ func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.
 		}
 	}
 	return false
+}
+
+// ownerWithdrawalAction copies the command for the permitted project owner.
+// Silence selects the advice only; the withdrawal itself is named for the
+// original requester. The board does not infer that the seat is dead or run
+// any obligation action on its own.
+func ownerWithdrawalAction(key string, asks []openWorkAsk) string {
+	for _, ask := range asks {
+		if ask.Key == key && ask.Thread != "" && ask.Requester != "" {
+			return "; withdraw (owner): " + Quote([]string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
+		}
+	}
+	return ""
 }
 
 func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) (Problem, bool) {

@@ -792,6 +792,42 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	}
 }
 
+func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
+	now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
+	root := "/work/.agent-mail/s1"
+	ask := requestMessage("orphan", "todo", "p2p/alpha__beta", "alpha", []string{"beta"}, "s1", now.Add(-24*time.Hour))
+	ask.Root = root
+	ask.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta"}}}
+	withdraw := requestMessage("withdraw", "decision", ask.Thread, "user", []string{"beta"}, "s1", now, ask.ID)
+	withdraw.Root = root
+	withdraw.Context = map[string]any{"settled_for": "alpha", "settlement_reason": "both seats retired"}
+	withdraw.Labels = []string{"settled-through"}
+	withdraw.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"beta", "user"}}}
+	snap := Snapshot{
+		Schema: SnapshotSchema, Generation: 1, PublishedAt: now,
+		Messages: map[string]Message{ask.Key: ask},
+		Tasks:    map[string]Task{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
+		Input: Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}}, {Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: root}}}, Roster: []RosterEntry{{Session: "s1", Handle: "beta", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now.Add(-2 * time.Hour)}}}}}},
+	}
+	problems, err := Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	// Reproduction: o7s6 found both-sides-retired silent rows repeating on
+	// every board check with no owner action capable of withdrawing them.
+	want := "withdraw (owner): amq thread settle --me user --requester alpha --thread p2p/alpha__beta --owed-by beta --older-than 0 --reason '<reason>'"
+	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.HasSuffix(problems[0].Text, want) {
+		t.Fatalf("pre-withdrawal silent row/action = %+v; %v", problems, err)
+	}
+	snap.Messages[withdraw.Key] = withdraw
+	problems, err = Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range problems {
+		if problem.Kind == ProblemSeatSilentOnWork {
+			t.Fatalf("owner withdrawal left a silent row: %+v", problems)
+		}
+	}
+}
+
 func TestCheckSeatSilentOnWork(t *testing.T) {
 	now := time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC)
 	base := "/work/.agent-mail"

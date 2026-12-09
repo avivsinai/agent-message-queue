@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const traceSchema = "amq/trace/v1"
@@ -80,6 +81,23 @@ type traceMessage struct {
 	Refs    []string `json:"refs"`
 }
 
+type traceWithdrawal struct {
+	Requester string `json:"requester"`
+	Reason    string `json:"reason"`
+}
+
+func ownerWithdrawalForTrace(header format.Header) *traceWithdrawal {
+	entry := thread.EntryFromHeader(header)
+	// A direct user outbox copy gives the sender even before the occurrence
+	// scan has associated the copy with its mailbox session.
+	entry.Occurrences = []thread.Occurrence{{Agent: header.From, Session: "trace", Dir: fsq.MailboxOutboxSent}}
+	withdrawal, ok := thread.OwnerWithdrawalFrom(&entry)
+	if !ok || withdrawal.Reason == "" {
+		return nil
+	}
+	return &traceWithdrawal{Requester: withdrawal.Requester, Reason: withdrawal.Reason}
+}
+
 type traceRouteEvidence struct {
 	From         string   `json:"from"`
 	To           []string `json:"to"`
@@ -90,9 +108,10 @@ type traceRouteEvidence struct {
 }
 
 type traceRelation struct {
-	MessageID string `json:"message_id"`
-	Relation  string `json:"relation"`
-	Thread    string `json:"thread,omitempty"`
+	MessageID  string           `json:"message_id"`
+	Relation   string           `json:"relation"`
+	Thread     string           `json:"thread,omitempty"`
+	Withdrawal *traceWithdrawal `json:"withdrawal,omitempty"`
 }
 
 type traceLocatedHeader struct {
@@ -710,9 +729,10 @@ func (c *traceCollector) joinHeaders() {
 			Area:      located.area,
 			Box:       located.box,
 			Relation: &traceRelation{
-				MessageID: located.header.ID,
-				Relation:  relation,
-				Thread:    located.header.Thread,
+				MessageID:  located.header.ID,
+				Relation:   relation,
+				Thread:     located.header.Thread,
+				Withdrawal: ownerWithdrawalForTrace(located.header),
 			},
 		})
 	}
@@ -1004,6 +1024,9 @@ func traceEvidenceText(legName string, evidence traceEvidence) string {
 		}
 	case "thread":
 		if evidence.Relation != nil {
+			if withdrawal := evidence.Relation.Withdrawal; withdrawal != nil {
+				return fmt.Sprintf("%s %s: withdrawn by owner for %s: %s", evidence.Relation.Relation, evidence.Relation.MessageID, withdrawal.Requester, withdrawal.Reason)
+			}
 			return fmt.Sprintf("%s %s", evidence.Relation.Relation, evidence.Relation.MessageID)
 		}
 	case "notification":
