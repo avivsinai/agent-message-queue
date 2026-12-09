@@ -573,11 +573,11 @@ func ghosttyRecoveryPlan(r ReconcileRequest, base BindingRecord, detect DetectRe
 	if err != nil || authorized != prior {
 		return target, LaunchJournal{}, errors.New("ghostty resume plan changed")
 	}
-	digest, err := ExecutionTrustDigestWithAuthority(plan, r.Session, r.Root, r.TrustAuthorityDigest)
-	if err != nil || digest != result.SemanticDigest {
+	trust, err := r.planTrust(plan)
+	if err != nil || trust.current != result.SemanticDigest {
 		return target, LaunchJournal{}, errors.New("ghostty launch authority changed")
 	}
-	if _, trusted, err := r.TrustStore.LoadForDigest(digest); err != nil || !trusted {
+	if _, trusted, err := r.TrustStore.loadForDigests(trust.current, trust.exact); err != nil || !trusted {
 		return target, LaunchJournal{}, errors.New("ghostty launch plan is no longer trusted")
 	}
 	j, err := NewLaunchJournal(r, LauncherGhostty, detect, plan, authorized, nonce, plannedAgentResults(staged.Agents, agents), plannedConversations(agents), time.Now())

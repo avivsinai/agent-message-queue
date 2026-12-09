@@ -40,6 +40,7 @@ options not repeated here.
 - [amq completion](#amq-completion)
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
+- [amq launch seat](#amq-launch-seat)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -83,6 +84,7 @@ options not repeated here.
 - [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
+- [amq launch seat replace](#amq-launch-seat-replace)
 
 ## amq
 
@@ -144,7 +146,7 @@ Exit codes:
   2  Usage error
   3  Not found
   4  Timeout
-  5  Context mismatch
+  5  Context mismatch (pinned root or AM_ME)
   6  Action required
 
 Use "amq <command> --help" for more information about a command.
@@ -226,7 +228,7 @@ Options:
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
   -fresh
-        Start fresh conversations for this launch
+        Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
         Emit JSON output
   -launcher string
@@ -255,6 +257,7 @@ Options:
 Subcommands:
   close  Close a vacant managed layout and release its binding.
   resume  Reopen eligible layouts after a reboot.
+  seat  Replace one exited retained tmux seat of a managed launch.
 ```
 
 ## amq send
@@ -274,6 +277,8 @@ Cross-session example:
 
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
+
+A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -678,6 +683,7 @@ With --json, a delivery that reached only some recipients prints a result with a
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 To follow up on a sent cross-session message, use amq send --session instead.
+A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
@@ -1358,6 +1364,21 @@ Options:
         Report eligibility without launching sessions
   -json
         Emit per-session results
+```
+
+## amq launch seat
+
+```text
+$ amq launch seat --help
+Usage:
+  amq launch seat <subcommand> [options]
+
+Manage one seat of a running managed launch without restarting surviving sibling seats.
+Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+
+
+Subcommands:
+  replace  Replace one exited retained tmux seat with a fresh conversation.
 ```
 
 ## amq thread open
@@ -2104,6 +2125,9 @@ SessionStart (startup, resume, clear, compact) gives the agent its co-op
 preamble: handle, session, peers, unread count, the command that lists
 requests still owed an answer, and what announces new mail.
 Stop blocks a stop once for unread mail that no wake doorbell will announce.
+PreCompact records when compaction starts; the wake bounds its grace so
+it does not type into the compacting editor. The existing SessionStart
+compact hook ends the bounded grace and resumes delivery.
 UserPromptSubmit adds context with the unread count to the person's prompt.
 A seat with an earlier hook installation adds this entry at the next install.
 The wait hook, on SessionStart and Stop, is the doorbell of a session that no
@@ -2160,7 +2184,7 @@ Options:
 ```text
 $ amq coop hook --help
 Usage:
-  amq coop hook session-start|stop|prompt|wait|codex-wait|codex-prompt|codex-stop
+  amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop
 
 Hook receivers for the co-op hooks; amq coop install-hooks installs them.
 They read AM_ME, AM_ROOT and the session pin from the environment, or the
@@ -2175,6 +2199,10 @@ and whether a wake
 rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
+
+pre-compact records the harness's compaction, for a bounded wake grace.
+A SessionStart from compact records the harness's completion. A missing or
+stale record leaves the wake's behavior as it is with an older hook set.
 
 stop blocks the stop once for unread mail it has not reported yet. Under a
 live wake it counts only mail created at or before the wake's startup
@@ -2563,7 +2591,7 @@ Options:
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
   -fresh
-        Start fresh conversations for this launch
+        Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
         Emit JSON output
   -launcher string
@@ -2677,4 +2705,36 @@ Options:
         Emit JSON output
   -root string
         Source AMQ root (default: resolved like other commands)
+```
+
+## amq launch seat replace
+
+```text
+$ amq launch seat replace --help
+Usage:
+  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
+
+Replace one exited retained tmux seat with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
+
+Options:
+  -abandon-failed
+        Settle an unresolved unprogressed dead replacement pane for this handle only
+  -dry-run
+        Inspect without locking, retiring wakes, or mutating terminals
+  -handle string
+        Bound agent handle to replace
+  -if-generation string
+        Require this exact binding generation
+  -json
+        Emit amq/launch-seat/v1
+  -root string
+        Existing named session root under the current project
+  -session string
+        Existing session under the current project
+  -stop
+        Retire or recover a leftover wake on an already-exited seat before replacing
+  -wait duration
+        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
 ```

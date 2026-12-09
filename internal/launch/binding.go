@@ -30,6 +30,7 @@ type BindingRecord struct {
 	InstanceIdentity string              `json:"instance_identity"`
 	Profile          string              `json:"profile"`
 	LaunchNonce      string              `json:"launch_nonce"`
+	Revision         string              `json:"revision,omitempty"`
 	Resources        ResourceIdentitySet `json:"resources"`
 	Placement        PlacementPreview    `json:"placement,omitempty"`
 	CallerContext    map[string]string   `json:"caller_context,omitempty"`
@@ -57,6 +58,9 @@ func (record BindingRecord) Validate() error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("%s is required", name)
 		}
+	}
+	if record.Revision != "" && !validUUID(record.Revision) {
+		return fmt.Errorf("invalid binding revision %q", record.Revision)
 	}
 	if record.Resources.Version != ResourceSetVersion {
 		return fmt.Errorf("unsupported resource identity set version %d", record.Resources.Version)
@@ -86,6 +90,16 @@ func (record BindingRecord) Validate() error {
 		return err
 	}
 	return nil
+}
+
+// EffectiveGeneration returns the binding's CAS generation token: Revision when
+// set, else LaunchNonce. A binding with no Revision produces today's exact
+// LaunchNonce token unchanged.
+func (record BindingRecord) EffectiveGeneration() string {
+	if record.Revision != "" {
+		return record.Revision
+	}
+	return record.LaunchNonce
 }
 
 // WriteBinding replaces the session binding. A live *Lease is required;

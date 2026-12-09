@@ -42,6 +42,13 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if b.BootID == "" {
 		return refuse("binding_boot_id_missing")
 	}
+	if b.Backend == LauncherTMux {
+		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(root, b, ""); pendingErr != nil {
+			return refuse("ticket_unverified")
+		} else if pendingHandle != "" {
+			return refuse("seat_replace_unresolved")
+		}
+	}
 	holder, err := currentHolder()
 	if err != nil || holder.BootID == "" {
 		return refuse("host_boot_id_unavailable")
@@ -97,7 +104,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if boot != BootIDMismatch {
 		return refuse("layout_absent_same_boot")
 	}
-	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.LaunchNonce}
+	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
 }
 
 func (b *TmuxBackend) VerifyTerminalsAbsent(ctx context.Context, binding BindingRecord) error {

@@ -120,20 +120,57 @@ func writeHome(b *strings.Builder, m Model) {
 	}
 	b.WriteString("Fleet:\n")
 	if len(page.Floor) == 0 {
-		b.WriteString("  none\n")
+		switch {
+		case m.Stale:
+			b.WriteString("  stale snapshot: see Floor for last-known evidence\n")
+		case !homeFleetEvidenceCurrent(m):
+			b.WriteString("  unavailable: see Floor and Sources\n")
+		default:
+			b.WriteString("  none\n")
+		}
 	}
 	for _, state := range page.Floor {
 		b.WriteString("  " + state.Text + "\n")
 	}
 }
 
+// homeFleetEvidenceCurrent distinguishes a successfully and recently
+// measured empty roster from one not established by this publication.
+func homeFleetEvidenceCurrent(m Model) bool {
+	if m.Stale {
+		return false
+	}
+	for _, source := range m.Sources {
+		if source.Name == "amq" && source.Status == StatusOK && !source.ReadFailed && !source.Partial && !source.ObservedAt.IsZero() && m.GeneratedAt.Sub(source.ObservedAt) <= FreshnessWindow(m.Config) {
+			return true
+		}
+	}
+	return false
+}
+
+type homeDecidedRecord struct {
+	DecidedRecord
+	// ReplyDisposition names a linked owner reply in the published
+	// messages, not a delivery receipt or a hydrated reply body.
+	ReplyDisposition string `json:"reply_disposition"`
+}
+
+func homeDecision(record DecidedRecord) homeDecidedRecord {
+	disposition := "not_recorded"
+	if record.replyKey != "" {
+		disposition = "recorded"
+	}
+	record.Replied = ""
+	return homeDecidedRecord{DecidedRecord: record, ReplyDisposition: disposition}
+}
+
 type homeFields struct {
-	Needs        []OwnerItem      `json:"needs"`
-	NeedsTotal   int              `json:"needs_total"`
-	Decided      []DecidedRecord  `json:"decided"`
-	DecidedTotal int              `json:"decided_total"`
-	Flow         []homeFlowField  `json:"flow"`
-	Floor        []homeFloorField `json:"floor"`
+	Needs        []OwnerItem         `json:"needs"`
+	NeedsTotal   int                 `json:"needs_total"`
+	Decided      []homeDecidedRecord `json:"decided"`
+	DecidedTotal int                 `json:"decided_total"`
+	Flow         []homeFlowField     `json:"flow"`
+	Floor        []homeFloorField    `json:"floor"`
 }
 
 type homeFlowField struct {
@@ -154,8 +191,10 @@ func homeViewFields(m Model) map[string]any {
 	needs := make([]OwnerItem, 0, needsCount)
 	needs = append(needs, m.Inbox.Items[:needsCount]...)
 	decidedCount := min(homeDecidedLimit, len(m.Inbox.Decided))
-	decided := make([]DecidedRecord, 0, decidedCount)
-	decided = append(decided, m.Inbox.Decided[:decidedCount]...)
+	decided := make([]homeDecidedRecord, 0, decidedCount)
+	for _, record := range m.Inbox.Decided[:decidedCount] {
+		decided = append(decided, homeDecision(record))
+	}
 	flow := make([]homeFlowField, 0, len(m.Flow))
 	for _, stage := range m.Flow {
 		flow = append(flow, homeFlowField{ID: stage.ID, Title: stage.Title, Count: len(stage.CardIDs) + stage.Omitted})

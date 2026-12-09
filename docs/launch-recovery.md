@@ -12,6 +12,14 @@ Run `amq launch resume --all --dry-run` to preview saved layouts. Run
 sessions in the selected base. Each session uses its normal resume policy
 and requires a trusted launch plan.
 
+Each session confirms its launch declaration independently. Confirmation covers
+the generated fresh and resume commands for the declared seats. Editing the
+declaration requires confirmation once in each session that uses it. A change
+of AMQ executable identity, session root identity, or Codex daemon endpoint
+also requires confirmation. A session without a local record can use a matching
+legacy exact-plan grant. New confirmations write only the session record.
+
+
 A session qualifies when its binding records a different boot UUID on this
 host and the backend confirms the layout and every bound terminal are absent.
 Rex can restore pane IDs across server restarts, so its layouts require manual

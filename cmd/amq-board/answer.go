@@ -18,6 +18,14 @@ import (
 const amqChanged = "installed amq changed or is unavailable; restart the board"
 const answerTimeout = 90 * time.Second
 
+func ownerAnswerNotice(env board.Env) string {
+	actor := env.Run.(execRunner).initialActor
+	if actor == "" || actor == thread.HumanHandle {
+		return ""
+	}
+	return "board pinned to seat " + actor + "; browser answers are disabled; restart in an unpinned owner terminal"
+}
+
 func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.SubmitAnswer {
 	installedVersion := func(ctx context.Context) string {
 		out, err := env.Run.Run(ctx, env.Dir, []string{"amq", "--version"})
@@ -44,6 +52,9 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
+	if notice := ownerAnswerNotice(env); notice != "" {
+		return refuse(notice)
+	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
 			return refuse(amqChanged)

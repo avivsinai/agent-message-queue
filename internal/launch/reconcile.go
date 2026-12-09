@@ -76,6 +76,8 @@ type ReconcileRequest struct {
 	Rebind               bool
 	HostIdentity         string
 	CrashHook            func(string) error
+	// TrustDeclaration covers the generated fresh and resume carriers of a project launch.
+	TrustDeclaration bool
 	// HeldLease lets Apply retain session authority across its lease-held
 	// re-Prepare, roster provisioning, and the existing reconciliation crash
 	// contract. Reconcile validates but never releases a caller-owned lease.
@@ -210,6 +212,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	request.AMQPath = amqExecutable
+	if request.TrustDeclaration && request.AuthorizedAMQ == nil {
+		path, identity, err := canonicalFile(amqExecutable)
+		if err != nil {
+			return result, err
+		}
+		request.AuthorizedAMQ = &PreparedExecutable{Path: path, Identity: identity}
+	}
 	if !authorizedAMQUnchanged(request.AuthorizedAMQ, amqExecutable) {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "authorized_identity_changed"
 		return result, nil
@@ -241,6 +250,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 	}
 	if hasJournal {
+		if journal.SeatOp != nil {
+			result.AggregateCode = 6
+			result.Outcome = OutcomeActionRequired
+			result.Reason = "seat_replace_unresolved"
+			result.Remedy = fmt.Sprintf("unresolved seat %s for %s; rerun amq launch seat %s --session %s --handle %s",
+				journal.SeatOp.Operation, journal.SeatOp.Handle, journal.SeatOp.Operation, request.Session, journal.SeatOp.Handle)
+			return result, nil
+		}
 		if intent := journal.seatIntent(); intent != nil {
 			return intent.settle(request, journal, result), nil
 		}
@@ -308,12 +325,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, err
 		}
 	}
-	trustDigest, err := ExecutionTrustDigestWithAuthority(plan, request.Session, request.Root, request.TrustAuthorityDigest)
+	trust, err := request.planTrust(plan)
 	if err != nil {
 		return result, err
 	}
-	result.Plan, result.SemanticDigest = &plan, trustDigest
-	trusted, err := ensurePlanTrust(request, plan, trustDigest)
+	result.Plan, result.SemanticDigest = &plan, trust.current
+	trusted, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
 		markPlannedAgents(&result, planned, 6, "trust_state_unreadable")
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
@@ -386,8 +403,22 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		return result, nil
 	}
+	if hasBinding && binding.Backend == LauncherTMux {
+		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
+			markPlannedAgents(&result, planned, 6, "ticket_unverified")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, pendingErr.Error()
+			return result, nil
+		} else if pendingHandle != "" {
+			markPlannedAgents(&result, planned, 6, "seat_replace_unresolved")
+			result.AggregateCode = 6
+			result.Outcome = OutcomeActionRequired
+			result.Reason = "seat_replace_unresolved"
+			result.Remedy = fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", pendingHandle, request.Session, pendingHandle)
+			return result, nil
+		}
+	}
 	if request.RebootGeneration != "" {
-		if !hasBinding || request.RebootGeneration != binding.LaunchNonce {
+		if !hasBinding || request.RebootGeneration != binding.EffectiveGeneration() {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "binding_changed"
 			return result, nil
 		}
@@ -557,6 +588,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	persistCandidate := func(candidate BindingRecord) error {
 		candidate.BootID = journal.BootID
 		candidate.CallerContext = cloneCallerContext(request.CallerContext)
+		if journal.JoinBinding != nil {
+			candidate.Revision = journal.LaunchNonce
+		}
 		if err := candidate.Validate(); err != nil {
 			return fmt.Errorf("backend returned invalid candidate binding: %w", err)
 		}
@@ -883,6 +917,9 @@ func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding Bin
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	case ReclaimAdoptable:
 		reclaim.Binding.CallerContext = cloneCallerContext(journal.CallerContext)
+		if journal.JoinBinding != nil {
+			reclaim.Binding.Revision = journal.LaunchNonce
+		}
 		if err := reclaim.Binding.Validate(); err != nil || !journalMatchesBinding(journal, reclaim.Binding) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_recovery_identity_mismatch"
 			return journal.Backend, backend, detect, CreateResult{}, false, nil
@@ -932,6 +969,9 @@ func revalidateAdoption(request ReconcileRequest, backend Backend, journal Launc
 		return err
 	}
 	reclaim.Binding.CallerContext = cloneCallerContext(journal.CallerContext)
+	if journal.JoinBinding != nil {
+		reclaim.Binding.Revision = journal.LaunchNonce
+	}
 	if reclaim.Status != ReclaimAdoptable || !reflect.DeepEqual(reclaim.Binding, candidate) {
 		return fmt.Errorf("journaled resource changed before binding commit")
 	}
@@ -944,6 +984,7 @@ func finalizeCreatedState(root *fsq.DeliveryRoot, create CreateResult, backendNa
 	bindingNonce := nonce
 	if joinBinding != nil {
 		bindingNonce = joinBinding.LaunchNonce
+		created.Revision = nonce
 	}
 	if created.Backend != backendName || created.Profile != detect.Profile.Identity() || created.LaunchNonce != bindingNonce ||
 		created.HostIdentity != detect.HostIdentity || created.InstanceIdentity != detect.InstanceIdentity {
@@ -1473,11 +1514,11 @@ func withAdapterExecution(cfg ProjectConfig, adapters map[string]HarnessAdapter,
 	return out
 }
 
-func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, error) {
+func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, error) {
 	if request.TrustStore == nil {
 		return false, nil
 	}
-	_, trusted, err := request.TrustStore.LoadForDigest(digest)
+	_, trusted, err := request.TrustStore.loadForDigests(trust.current, trust.exact)
 	if err != nil {
 		return false, err
 	}
@@ -1487,11 +1528,11 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, digest string) (bool, 
 	if request.ConfirmTrust == nil {
 		return false, nil
 	}
-	confirmed, err := request.ConfirmTrust(plan, digest)
+	confirmed, err := request.ConfirmTrust(plan, trust.current)
 	if err != nil || !confirmed {
 		return false, err
 	}
-	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: digest})
+	return true, request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
 func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {

@@ -26,7 +26,7 @@ const (
 // shellQuote quotes s as one word for sh.
 func shellQuote(s string) string { return hookfile.ShellQuote(s) }
 
-var coopHookEvents = []string{"SessionStart", "Stop", "UserPromptSubmit"}
+var coopHookEvents = []string{"SessionStart", "PreCompact", "Stop", "UserPromptSubmit"}
 
 // codexCoopWaitEvents are the events that arm the Codex wait hook.
 var codexCoopWaitEvents = []string{"SessionStart", "Stop"}
@@ -56,7 +56,7 @@ func coopHookCommand(bin, store, verb string) string {
 	gate := coopHookMarker + `[ -n "${AM_ME-}" ] || ` + bound(envClaudeSession) + ` || ` + bound(envClaudeHostSession) + ` || exit 0; `
 	amq := "--no-update-check coop hook " + verb
 	switch verb {
-	case "stop", "prompt":
+	case "stop", "prompt", "pre-compact":
 		return gate + hookfile.GuardAbsentBinary(bin, "", amq) + " || true"
 	case "wait":
 		return gate + hookfile.GuardAbsentBinary(bin, "", amq) + "; [ $? -ne " + strconv.Itoa(harness.ClaudeRewakeRingExit) + " ] || exit 2"
@@ -80,6 +80,13 @@ const coopWaitTimeout = 7 * 24 * 60 * 60
 
 func coopHooks(bin, store string) []hookfile.CommandHook {
 	return []hookfile.CommandHook{
+		{
+			Event:   "PreCompact",
+			Marker:  coopHookMarker,
+			Command: coopHookCommand(bin, store, "pre-compact"),
+			Timeout: 2,
+			Owns:    ownsCoopHook(false),
+		},
 		{
 			Event:   "SessionStart",
 			Matcher: coopSessionStartSources,
@@ -233,6 +240,9 @@ func runCoopInstallHooks(args []string) error {
 		"preamble: handle, session, peers, unread count, the command that lists",
 		"requests still owed an answer, and what announces new mail.",
 		"Stop blocks a stop once for unread mail that no wake doorbell will announce.",
+		"PreCompact records when compaction starts; the wake bounds its grace so",
+		"it does not type into the compacting editor. The existing SessionStart",
+		"compact hook ends the bounded grace and resumes delivery.",
 		"UserPromptSubmit adds context with the unread count to the person's prompt.",
 		"A seat with an earlier hook installation adds this entry at the next install.",
 		"The wait hook, on SessionStart and Stop, is the doorbell of a session that no",

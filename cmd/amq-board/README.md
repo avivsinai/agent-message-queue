@@ -59,6 +59,7 @@ is true for this pass; the source's name is the incident identity.
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
+| `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
@@ -68,6 +69,12 @@ is true for this pass; the source's name is the incident identity.
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
+
+Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
+`decided[].reply_disposition` is `recorded` or `not_recorded` from the published
+owner reply, not from whether a body was hydrated; the reply body is omitted.
+Home text names stale or unavailable fleet evidence instead of treating it as a
+fresh, empty roster. A current, complete AMQ read with no seats is `none`.
 
 The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable

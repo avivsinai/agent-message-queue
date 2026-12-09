@@ -16,6 +16,17 @@ import (
 const ()
 
 func TestProbeBoundWakeSelfUpgradeVersion(t *testing.T) {
+	testBoundWakeSelfUpgradeVersion(t, "")
+}
+
+// This field regression has a real process boundary: a spawned grandchild
+// inherits stdout and holds the pipe open until the production deadline stops
+// it. Its process-tree timeout must elapse in wall-clock time.
+func TestProbeBoundWakeSelfUpgradeVersionStopsInheritedStdout(t *testing.T) {
+	testBoundWakeSelfUpgradeVersion(t, wakeSelfUpgradeBoundProbeForkMode)
+}
+
+func testBoundWakeSelfUpgradeVersion(t *testing.T, processBoundary string) {
 	binary := buildWakeSelfUpgradeBoundProbeBinary(t)
 	const incumbentVersion = "1.0.0"
 
@@ -37,6 +48,9 @@ func TestProbeBoundWakeSelfUpgradeVersion(t *testing.T) {
 	}
 
 	for _, test := range tests {
+		if (test.mode == wakeSelfUpgradeBoundProbeForkMode) != (processBoundary == wakeSelfUpgradeBoundProbeForkMode) {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			candidate, err := captureWakeImageEvidence(binary, test.tentativeVersion)
 			if err != nil {

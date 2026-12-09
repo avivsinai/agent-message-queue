@@ -33,7 +33,7 @@ const coopHookBeadTimeout = 2 * time.Second
 
 func runCoopHook(args []string) error {
 	fs := flag.NewFlagSet("coop hook", flag.ContinueOnError)
-	usage := usageWithFlags(fs, "amq coop hook session-start|stop|prompt|wait|codex-wait|codex-prompt|codex-stop",
+	usage := usageWithFlags(fs, "amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop",
 		"Hook receivers for the co-op hooks; amq coop install-hooks installs them.",
 		"They read AM_ME, AM_ROOT and the session pin from the environment, or the",
 		"identity amq coop join bound to the session, and never read .amqrc. They exit",
@@ -47,6 +47,10 @@ func runCoopHook(args []string) error {
 		"rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin",
 		"that does not match AM_ROOT, or when the mailbox does not exist, it prints",
 		"nothing.",
+		"",
+		"pre-compact records the harness's compaction, for a bounded wake grace.",
+		"A SessionStart from compact records the harness's completion. A missing or",
+		"stale record leaves the wake's behavior as it is with an older hook set.",
 		"",
 		"stop blocks the stop once for unread mail it has not reported yet. Under a",
 		"live wake it counts only mail created at or before the wake's startup",
@@ -86,11 +90,13 @@ func runCoopHook(args []string) error {
 		return nil
 	}
 	if fs.NArg() != 1 {
-		return UsageError("coop hook needs exactly one of: session-start, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
+		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
 	}
 	switch fs.Arg(0) {
 	case "session-start":
-		return writeCoopSessionStart(os.Stdout, time.Now())
+		return writeCoopSessionStart(os.Stdout, os.Stdin, time.Now())
+	case "pre-compact":
+		return writeCoopCompaction(os.Stdin)
 	case "stop":
 		return writeCoopStop(os.Stdin, os.Stdout)
 	case "prompt":
@@ -104,7 +110,7 @@ func runCoopHook(args []string) error {
 	case "codex-stop":
 		return runCoopStopCodex(os.Stdin, os.Stdout)
 	default:
-		return UsageError("coop hook needs exactly one of: session-start, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
+		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
 	}
 }
 
@@ -139,11 +145,12 @@ func coopHookContext() (root, me, session string, err error) {
 	return root, me, pin.Session, nil
 }
 
-func writeCoopSessionStart(w io.Writer, now time.Time) error {
+func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	root, me, session, err := coopHookContext()
 	if err != nil || root == "" || me == "" {
 		return nil
 	}
+	completeCoopCompaction(stdin, root, me)
 	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
 		return nil
 	}

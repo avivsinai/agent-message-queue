@@ -2,13 +2,19 @@ package board
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestHomePageBoundsRowsAndUsesExistingViewFacts(t *testing.T) {
@@ -112,8 +118,115 @@ func TestHomeJSONUsesMachineRecordsAndTotals(t *testing.T) {
 	}
 }
 
+func TestHomeJSONKeepsRecordedReplyDispositionWithoutBody(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := recordEnvelope(requestMessage("record", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "", requestNow.Add(-2*time.Hour)))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &record.Context); err != nil {
+		t.Fatal(err)
+	}
+	reply := requestMessage("reply", "todo", "p2p/lead__user", reservedHuman, []string{"lead"}, "", requestNow.Add(-time.Hour), "record")
+	reply.Body = "persisted-reply-body"
+	var messages []Message
+	var evidence [][]byte
+	for _, message := range []Message{record, reply} {
+		message.Namespace = base
+		message.Root = base
+		message.Key = base + "#" + message.ID
+		message.Copies = []MessageCopy{{Root: base}}
+		raw, err := json.Marshal(thread.Entry{ID: message.ID, Thread: message.Thread, From: message.From, To: message.To, Subject: message.Subject, Kind: message.Kind, Body: message.Body, Created: message.Created, Priority: message.Priority, Labels: message.Labels, Refs: message.Refs, Notify: message.Notify, Context: message.Context})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		message.EvidenceHash = hex.EncodeToString(sum[:])
+		messages = append(messages, message)
+		evidence = append(evidence, raw)
+	}
+	if err := store.Commit(ctx, Acquisition{ProjectID: initial.ProjectID, Evidence: evidence, Input: Input{Dir: base}, Messages: messages}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := state.Messages[base+"#reply"].Body; body != "" {
+		t.Fatalf("fixture is not a lazy view: reply body = %q", body)
+	}
+	model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+	if len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].RepliedAge == "" {
+		t.Fatalf("fixture lacks the recorded reply and its age: %+v", model.Inbox.Decided)
+	}
+	data, err := json.Marshal(homeViewFields(model))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Home struct {
+			Decided []map[string]any `json:"decided"`
+		} `json:"home"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Home.Decided) != 1 || out.Home.Decided[0]["reply_disposition"] != "recorded" {
+		t.Fatalf("recorded reply disposition is missing: %s", data)
+	}
+	if _, present := out.Home.Decided[0]["replied"]; present || strings.Contains(string(data), "persisted-reply-body") {
+		t.Fatalf("home exports the lazy reply body: %s", data)
+	}
+}
+
+func TestHomeTextDistinguishesFleetEvidenceStates(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, want string
+		stale      bool
+		source     SourceView
+	}{
+		{name: "fresh empty roster", want: "Fleet:\n  none\n", source: SourceView{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		{name: "stale", want: "Fleet:\n  stale snapshot: see Floor for last-known evidence\n", stale: true, source: SourceView{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		{name: "unavailable", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusUnavailable, ObservedAt: now}},
+		{name: "failed", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusOK, ReadFailed: true, ObservedAt: now}},
+		{name: "partial", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: now}},
+		{name: "old evidence", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusOK, ObservedAt: now.Add(-2 * DefaultConfig().LivenessWindow)}},
+		{name: "missing source", want: "Fleet:\n  unavailable: see Floor and Sources\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := Model{GeneratedAt: now, Stale: tc.stale, Config: DefaultConfig()}
+			if tc.source.Name != "" {
+				m.Sources = []SourceView{tc.source}
+			}
+			var out strings.Builder
+			writeHome(&out, m)
+			if !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("Fleet = %q, want substring %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestHomeTextSeparatesDecisionsAndNamesEmptyGroups(t *testing.T) {
-	m := Model{Inbox: Inbox{Decided: []DecidedRecord{{ID: "d", Title: "Use weekly review"}}}}
+	observed := time.Now()
+	m := Model{GeneratedAt: observed, Sources: []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: observed}}, Inbox: Inbox{Decided: []DecidedRecord{{ID: "d", Title: "Use weekly review"}}}}
 	var out strings.Builder
 	writeHome(&out, m)
 	if strings.Contains(out.String(), "(Decided without you") {
