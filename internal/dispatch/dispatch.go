@@ -196,7 +196,12 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		}
 		if r.Action == "finish" || r.Action == "land" {
 			if o.card.Status != "closed" {
-				err = svc.Tracker.Close(o.card.ID, o.Reason)
+				reason := o.Reason
+				if o.Disposition != "" {
+					reason = o.Disposition + ": " + reason
+				}
+				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
+				err = svc.Tracker.Close(o.card.ID, reason)
 			}
 		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
