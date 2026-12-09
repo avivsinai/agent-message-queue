@@ -80,7 +80,10 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh.
+each refresh. `amq-chatwatch run` reads subscriptions and configuration on
+each pass. Subscription changes take effect on that pass; reader command,
+alert route and rooted identity changes still need a restart. A refused
+configuration keeps the last good value. See [Chat watch](chat-watch.md).
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.
