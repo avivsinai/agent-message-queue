@@ -125,7 +125,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 	if len(recipients) == 0 {
 		return nil
 	}
-	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error) (board.NotifyReport, error) {
+	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) (board.NotifyReport, error) {
 		var published *board.Snapshot
 		if passErr == nil {
 			published = &state
@@ -135,7 +135,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap}), nil
 	}, log: log}
 }
 
@@ -175,13 +175,13 @@ func heldFloorRoster(state board.Snapshot, session, root string) (string, []boar
 // the watch loop; its state is separate from the pass error. Its log is the
 // watch loop's writer.
 type floorNotifier struct {
-	report func(context.Context, board.Snapshot, error) (board.NotifyReport, error)
+	report func(context.Context, board.Snapshot, error, bool) (board.NotifyReport, error)
 	log    io.Writer
 	last   string
 }
 
-func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr error) {
-	report, err := f.report(ctx, state, passErr)
+func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) {
+	report, err := f.report(ctx, state, passErr, afterGap)
 	var text string
 	prefix := "amq-board: floor notification: "
 	switch {
