@@ -101,9 +101,10 @@ Mailbox layout:
   the bead's `external_ref: gh-N` or the PR's `Bead: <id>` trailer.
 - **Dispatch** records each work item on a local `work/<key>` thread before it
   updates the linked tracker card. A seat other than the assignee can finish
-  against a verified merged PR. Only the original requester or `user` can
-  finish by disposition. `land` requires an AMQ review GO for the exact head
-  and green required checks. See [Work items](COOP.md#work-items).
+  against a verified merged PR. A seat other than the requester or `user`
+  needs a PR linked to the item. Only the requester or `user` can finish by
+  disposition. `land` requires an AMQ review GO for the exact head and green
+  required checks. See [Work items](COOP.md#work-items).
 - **Atomic delivery & format**: writers create and sync in `tmp`, then rename
   into `new`; readers scan `new` and `cur`. Messages are JSON frontmatter,
   `---`, and Markdown body; P2P threads use `p2p/<lower>__<higher>`.

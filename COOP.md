@@ -381,9 +381,9 @@ run `amq drain --for-turn` once.
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree
-and hands the head commit to an independent reviewer. A repeat assignment while
-the task is open returns its opener ID. After completion, use `assign --reopen`
-to start a new assignment.
+and hands the head commit to an independent reviewer. Repeating `assign` for
+the same builder while the assignment is open returns its opener ID. After
+completion, use `assign --reopen` to start a new assignment.
 
 To reassign the item, the original requester or `user` runs
 `amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
@@ -404,7 +404,8 @@ or `user` can supply the PR number when neither link exists. If the result says
 Use `--expect <opener-id>` on scripted move and finish commands. The board
 includes the ID automatically. A stale command that cannot replay its own
 result exits with code 6 and identifies the current opener.
-The seat that created the worktree removes it when it is clean.
+Once the work is merged, declined, or closed, the seat that created the
+worktree removes it when it is clean.
 
 At SessionStart and on `amq drain --for-turn`, the seat sees up to five owed
 requests from the default 14-day window, even when no new mail arrives. Each
