@@ -148,6 +148,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		if plan.Now != nil {
 			now = plan.Now()
 		}
+		canPrune := !stale
 		active := map[string]bool{}
 		var failures []error
 		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
@@ -162,6 +163,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return plan.Store.writeDelivered(delivered)
 		}
 		for _, problem := range problems {
+			if problem.Kind == ProblemSourceFailed {
+				// A failed source can hide an ongoing incident for this pass.
+				canPrune = false
+			}
 			incident := problem.Incident()
 			if incident == "" {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
@@ -238,7 +243,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
-		if !stale {
+		if canPrune {
 			changed := false
 
 			for entry := range delivered {
