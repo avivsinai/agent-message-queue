@@ -542,7 +542,7 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 	}
 	inspect := func() serveServiceState {
 		t.Helper()
-		st, err := inspectBoardServe(versionRunner{exe: exe})
+		st, err := inspectBoardServeForStore(versionRunner{exe: exe}, digest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -742,6 +742,30 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 		}
 		if st := inspect(); st.URL != wantURL {
 			t.Fatalf("newer record for another process hid manager URL: %+v", st)
+		}
+	})
+
+	// PR #1975 review: an unresolved project store never authenticates a URL.
+	t.Run("unresolved_project_store", func(t *testing.T) {
+		amqPath := filepath.Join(project, "amq")
+		valid, err := os.ReadFile(amqPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(amqPath, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(amqPath, valid, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		out := status(false)
+		if strings.Contains(out, "Board URL:") {
+			t.Fatalf("unresolved project store supplied a URL: %s", out)
+		}
+		if !strings.Contains(out, "Page service ") || !strings.Contains(out, "requested store is unresolved") {
+			t.Fatalf("installed service diagnosis was lost: %s", out)
 		}
 	})
 }

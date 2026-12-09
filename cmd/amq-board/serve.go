@@ -414,8 +414,11 @@ func readServeRecord(path string) (serveRecord, bool) {
 }
 
 // serveRecordForStore reads only the manager PID's sealed record for one
-// store. Another live serve cannot hide or replace the service's URL.
+// resolved store. Another live serve cannot hide or replace the service URL.
 func serveRecordForStore(digest string, pid int) (serveRecord, string, bool) {
+	if digest == "" {
+		return serveRecord{}, "", false
+	}
 	home, err := amqhome.Dir()
 	if err != nil {
 		return serveRecord{}, "", false

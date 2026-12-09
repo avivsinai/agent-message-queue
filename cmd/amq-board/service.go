@@ -801,6 +801,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 			err = priorErr
 		}
 	} else {
+		// A discovered unit is not proof of the requested store.
 		installation, err = installedServeInDirectory(dir, "")
 	}
 	u, path, inst := installation.unit, installation.path, installation.file
@@ -827,14 +828,11 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		st.State, st.Reason, st.Fix = "stale", "installed for another board store", "amq-board service install --serve=true"
 		return st, nil
 	}
-	recordStore := st.StoreDigest
-	if digest != "" {
-		// Keep the watch's requested store, not a predecessor found in cwd.
-		recordStore = digest
-	}
-	if st.Running {
+	if digest == "" {
+		st.Reason = "requested store is unresolved; page URL withheld"
+	} else if st.Running {
 		if pid, ok := u.ProcessID(); ok {
-			record, recordPath, found := serveRecordForStore(recordStore, pid)
+			record, recordPath, found := serveRecordForStore(digest, pid)
 			if recordPath != "" {
 				st.Record = recordPath
 			}
