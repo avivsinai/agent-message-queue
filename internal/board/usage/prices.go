@@ -312,10 +312,9 @@ func (p Prices) normalizeSessions(sessions []Session) {
 	}
 }
 
-// price gives an event its cost: a cost the harness recorded stays, a
-// priced model gets its list-price equivalent at the tier of the request's
-// prompt size, and the tokens of a model with no price are counted as
-// unpriced.
+// price gives an event its list-price equivalent independently of a
+// harness-recorded amount. One event can have both amounts. Without a usable
+// price-table row its tokens are unpriced and only the recorded amount stays.
 func (p Prices) price(ev event) (Counts, bool) {
 	ev.model = baseModelID(ev.model, false)
 	if full, ok := p.Families[ev.model]; ok {
@@ -323,19 +322,23 @@ func (p Prices) price(ev event) (Counts, bool) {
 	}
 	c := ev.Counts
 	if c.Unpriced != 0 {
+		c.ListPriceUnpriced = c.Unpriced
 		return c, true
-	}
-	if c.Cost != nil {
-		return c, false
 	}
 	e, ok := p.lookup(ev.model)
 	if !ok || ev.model == "" {
-		c.Unpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
+		c.ListPriceUnpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
+		if c.Cost == nil {
+			c.Unpriced = c.ListPriceUnpriced
+		}
 		return c, false
 	}
 	if e.Over != nil && ev.incrementInput > e.OverPromptTokens {
-		c.Unpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
-		return c, true
+		c.ListPriceUnpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
+		if c.Cost == nil {
+			c.Unpriced = c.ListPriceUnpriced
+		}
+		return c, c.Cost == nil
 	}
 	prompt := ev.prompt
 	if prompt == 0 {
@@ -347,6 +350,10 @@ func (p Prices) price(ev event) (Counts, bool) {
 	}
 	cost := (float64(c.In)*r.Input + float64(c.CacheRead)*r.CacheRead + float64(c.CacheWrite-c.CacheWrite1h)*r.CacheWrite +
 		float64(c.CacheWrite1h)*r.CacheWrite1h + float64(c.Out)*r.Output) / 1e6
-	c.Cost, c.CostKind = &cost, ListPrice
+	c.ListPrice, c.ListPriceKind = &cost, ListPrice
+	if c.Cost == nil {
+		native := cost
+		c.Cost, c.CostKind = &native, c.ListPriceKind
+	}
 	return c, false
 }

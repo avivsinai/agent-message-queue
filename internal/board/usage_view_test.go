@@ -410,8 +410,8 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
 	}, rep, mapping)
 	page := buildCostPage(m.Usage, now)
-	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "$1.25 provider-billed" {
-		t.Fatalf("Cost seats = %+v, want worker $1.25 provider-billed", page.Seats)
+	if len(page.Seats) != 1 || page.Seats[0].Name != "worker" || page.Seats[0].Cost != "not priced (1.5K tokens) · recorded $1.25 provider-billed" {
+		t.Fatalf("Cost seats = %+v, want separate list-price and recorded figures", page.Seats)
 	}
 
 	// Unsupported pi header version (including an object holding arbitrary text)
@@ -558,8 +558,8 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 		}}}},
 		SeatTurns: []SeatTurns{{
 			Session: "amit-pi5", Handle: "amit-pi5",
-			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellMedian: cost(0.015),
-			OwnerTurns: 4, OwnerCost: cost(0.6), PromptsSince: since,
+			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellListPriceCost: cost(0.2), DoorbellMedian: cost(0.015), DoorbellListPriceMedian: cost(0.015),
+			OwnerTurns: 4, OwnerCost: cost(0.6), OwnerListPriceCost: cost(0.6), PromptsSince: since,
 		}},
 		TurnCoverage: []string{usage.Pi},
 	}
