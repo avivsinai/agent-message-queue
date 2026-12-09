@@ -58,9 +58,12 @@ func TestTeamConversationSelectsDeclaredDirectMessages(t *testing.T) {
 		state.Messages[key] = message
 	}
 	members := []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}, {Session: "alpha", Handle: "coder-1", Role: "coder"}}
-	got := readTeamConversation(state, "alpha", members)
+	got := readTeamConversation(state, "alpha", members, nil)
 	if len(got.Messages) != 4 || got.LastReport == nil || got.LastReport.Text != "Ready with receipts" {
 		t.Fatalf("messages = %+v, last report = %+v", got.Messages, got.LastReport)
+	}
+	if got.Mission == nil || got.Mission.Text != "Mission instructions" || got.MissionCut || got.MissionLabel() != "The first message from the lead," {
+		t.Fatalf("derived mission = %+v, label = %q", got.Mission, got.MissionLabel())
 	}
 	if got.Lead != "captain" || got.Coordinator != "hub" || got.LeadStatus != "recorded" || got.CoordinatorStatus != "recorded" {
 		t.Fatalf("declared identities = %+v", got)
@@ -84,15 +87,74 @@ func TestTeamConversationAppliesTheThreadBoundBeforeReadingBodies(t *testing.T) 
 		entries[i] = teamTestEntry(fmt.Sprintf("%02d", i), "hub", "captain", i, fmt.Sprintf("body-%02d", i))
 	}
 	state := teamEvidenceFixture(t, "alpha", entries...)
-	got := readTeamConversation(state, "alpha", []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}})
+	got := readTeamConversation(state, "alpha", []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}}, nil)
 	if len(got.Messages) != teamThreadMessages || got.Messages[0].Body != "body-01" || got.Messages[len(got.Messages)-1].Body != "body-50" {
 		t.Fatalf("bounded messages = %d, first = %q, last = %q", len(got.Messages), got.Messages[0].Body, got.Messages[len(got.Messages)-1].Body)
 	}
 	if len(got.Threads) != 1 || got.Threads[0].Read != teamThreadMessages || !got.Threads[0].Cut {
 		t.Fatalf("thread bound = %+v", got.Threads)
 	}
+	if got.Mission == nil || got.Mission.Text != "body-01" || !got.MissionCut || got.MissionLabel() != "The first message from the lead among the newest read," {
+		t.Fatalf("bounded mission = %+v, label = %q", got.Mission, got.MissionLabel())
+	}
 	if got.BodyReadError || len(state.evidence.values) != teamThreadMessages {
 		t.Fatalf("body reads = %d, error = %v, evidence error = %v", len(state.evidence.values), got.BodyReadError, state.EvidenceError())
+	}
+}
+
+func TestTeamOwnerQuestionsShareTheirMembersWindow(t *testing.T) {
+	asks := make([]Ask, 0, 53)
+	state := Snapshot{Messages: map[string]Message{}}
+	for i := 0; i <= teamThreadMessages; i++ {
+		key := fmt.Sprintf("owner-q-%02d", i)
+		state.Messages[key] = Message{ID: key, Key: key}
+		asks = append(asks, Ask{Key: key, Kind: "question", Human: true, Subject: "Question " + key,
+			From: Participant{Session: "alpha", Handle: "captain"}, Opened: time.Date(2026, 12, 8, 12, i, 0, 0, time.UTC)})
+	}
+	asks[4].OwnerReplied = true
+	asks[5].Ruling = true
+	asks = append(asks,
+		Ask{Key: "coordinator-q", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "hub"}},
+		Ask{Key: "other-q", Kind: "question", Human: true, From: Participant{Session: "beta", Handle: "captain"}},
+	)
+	got := readTeamConversation(state, "alpha", []teamMemberRef{
+		{Session: "alpha", Handle: "captain", Role: "lead"},
+		{Session: "", Handle: "hub", Role: "coordinator"},
+	}, asks)
+	if !got.QuestionsCut || len(got.Questions) != teamThreadMessages || len(got.events) != teamThreadMessages {
+		t.Fatalf("question window = %d entries, cut = %v", len(got.Questions), got.QuestionsCut)
+	}
+	if got.Questions[0].ID != "owner-q-01" || got.Questions[len(got.Questions)-1].ID != "owner-q-50" {
+		t.Fatalf("retained questions = %q through %q", got.Questions[0].ID, got.Questions[len(got.Questions)-1].ID)
+	}
+	states := map[string]TeamOwnerQuestion{}
+	for _, question := range got.Questions {
+		states[question.ID] = question
+		if question.FromSession != "alpha" || question.By != "captain" {
+			t.Fatalf("unrelated owner question leaked in: %+v", question)
+		}
+	}
+	if states["owner-q-04"].State != "answered" || states["owner-q-04"].Waiting {
+		t.Fatalf("answered question = %+v", states["owner-q-04"])
+	}
+	if states["owner-q-05"].State != "auto_accepted" || states["owner-q-05"].Waiting {
+		t.Fatalf("default-accepted question = %+v", states["owner-q-05"])
+	}
+	if got.Questions[0].State != "open" || !got.Questions[0].Waiting || got.Questions[0].Created != "2026-12-08T12:01:00Z" {
+		t.Fatalf("waiting question = %+v", got.Questions[0])
+	}
+	if len(got.Messages) != 0 || len(got.Threads) != 1 || got.Threads[0].Read != 0 {
+		t.Fatalf("questions changed message facts: %+v", got)
+	}
+}
+
+func TestTeamOwnerQuestionsAllowTheBaseSessionMember(t *testing.T) {
+	question := Ask{Key: "base-q", Kind: "question", Human: true, Subject: "Approve the base plan",
+		From: Participant{Session: "", Handle: "captain"}, Opened: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+	state := Snapshot{Messages: map[string]Message{"base-q": {ID: "base-q"}}}
+	got := readTeamConversation(state, "", []teamMemberRef{{Session: "", Handle: "captain", Role: "lead"}}, []Ask{question})
+	if len(got.Questions) != 1 || got.Questions[0].ID != "base-q" || got.Questions[0].Title != question.Subject {
+		t.Fatalf("base-session questions = %+v", got.Questions)
 	}
 }
 
@@ -106,7 +168,7 @@ func TestTeamConversationWithholdsUnverifiableTextButKeepsMetadata(t *testing.T)
 	if err := os.Remove(evidence); err != nil {
 		t.Fatal(err)
 	}
-	got := readTeamConversation(state, "alpha", []teamMemberRef{{Session: "alpha", Handle: "captain", Role: "lead"}, {Session: "alpha", Handle: "hub", Role: "coordinator"}})
+	got := readTeamConversation(state, "alpha", []teamMemberRef{{Session: "alpha", Handle: "captain", Role: "lead"}, {Session: "alpha", Handle: "hub", Role: "coordinator"}}, nil)
 	if !got.BodyReadError || got.LastReport == nil || got.LastReport.Text != "Message text unavailable." {
 		t.Fatalf("unavailable report = %+v, conversation error = %v", got.LastReport, got.BodyReadError)
 	}
@@ -117,13 +179,17 @@ func TestTeamConversationWithholdsUnverifiableTextButKeepsMetadata(t *testing.T)
 }
 
 func TestTeamConversationUsesRosterWideCoordinator(t *testing.T) {
+	mission := teamTestEntry("mission-global", "hub", "captain", 7, "Instructions from the base lead")
 	report := teamTestEntry("report-global", "captain", "hub", 8, "The base-root lead has this report")
-	state := teamEvidenceFixture(t, "alpha", report)
+	state := teamEvidenceFixture(t, "alpha", mission, report)
 	got := readTeamConversation(state, "alpha", []teamMemberRef{
 		{Session: "alpha", Handle: "captain", Role: "lead"},
 		{Session: "alpha", Handle: "coder-1", Role: "coder"},
 		{Session: "", Handle: "hub", Role: "coordinator"},
-	})
+	}, nil)
+	if got.Mission == nil || got.Mission.Message.Body != mission.Body {
+		t.Fatalf("global coordinator mission = %+v", got.Mission)
+	}
 	if got.Coordinator != "hub" || got.CoordinatorStatus != "recorded" || got.LastReport == nil || got.LastReport.Message.Body != report.Body {
 		t.Fatalf("global coordinator conversation = %+v", got)
 	}
@@ -140,7 +206,7 @@ func TestTeamCoordinatorIdentityIsDeclarativeAndUnique(t *testing.T) {
 		{name: "ambiguous", want: "ambiguous", count: 2, roster: []teamMemberRef{{Handle: "hub", Session: "alpha", Role: "coordinator"}, {Handle: "hub", Session: "beta", Role: "coordinator"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := readTeamConversation(state, "alpha", test.roster)
+			got := readTeamConversation(state, "alpha", test.roster, nil)
 			if got.Coordinator != "" || got.CoordinatorStatus != test.want || got.CoordinatorCount != test.count {
 				t.Fatalf("coordinator = %+v, want %s count %d", got, test.want, test.count)
 			}

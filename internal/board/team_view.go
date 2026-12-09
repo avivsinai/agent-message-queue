@@ -2,11 +2,12 @@ package board
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 )
 
-// fillTeam gives the Team face the same seat facts Coders use. Mission and
-// optional body failures stay on their own records rather than invalidating
-// unrelated metadata elsewhere in the publication.
+// fillTeam gives the Team face the same seat facts Coders use. Mission comes
+// from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
 	seats := readTeamWithHome(m.Roster, m.Stations, m.Usage, home)
@@ -29,12 +30,13 @@ func (s Snapshot) fillTeam(m *Model) {
 		if len(teamSeats) == 0 {
 			continue
 		}
-		mission, _ := readTeamMission(s.BaseRoot, group.Session)
-		conversation := readTeamConversation(s, group.Session, members)
+		record, _ := readTeamRecord(s.BaseRoot, group.Session)
+		conversation := readTeamConversation(s, group.Session, members, m.Asks)
 		agents := teamAgentFaces(teamSeats)
 		page := TeamSessionPage{
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
-			RepoKey: mission.RepoKey, Created: mission.Created, Agents: agents, Mission: mission, Conversation: conversation,
+			Repo: teamRepoLabel(m.Project, s.BaseRoot), Created: record.Created, RecordReadError: record.ReadError,
+			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
 		if conversation.LeadCount == 1 {
 			for i := range page.Agents {
@@ -47,6 +49,20 @@ func (s Snapshot) fillTeam(m *Model) {
 		out.Sessions = append(out.Sessions, page)
 	}
 	m.TeamPage = out
+}
+
+func teamRepoLabel(project, root string) string {
+	if name := strings.TrimSpace(project); name != "" {
+		return clean(name)
+	}
+	if root == "" {
+		return ""
+	}
+	base := filepath.Base(filepath.Clean(root))
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return clean(base)
 }
 
 func teamViewFields(m Model) map[string]any {

@@ -19,19 +19,28 @@
     });
   }
   window.amqRestoreTeamChat = restore;
-  document.addEventListener("DOMContentLoaded", function () {
+  function initialize() {
     panes(document).forEach(function (pane) {
       pane.addEventListener("scroll", function () { remember(pane); });
     });
-    // Expansion changes the distance to the end without a scroll event.
-    // Remember that new reading position, rather than jumping to the end
-    // when the reader opens a long message and later returns to the view.
-    document.addEventListener("toggle", function (event) {
-      if (!event.target.matches || !event.target.matches(".team-more")) { return; }
-      var pane = event.target.closest("[data-team-chat]");
-      if (pane) { remember(pane); }
+    // Use the native disclosure's activation event, before its default
+    // behavior can move the scroll pane. Pointer and keyboard activation
+    // both dispatch click, and the open attribute exposes the new state.
+    document.addEventListener("click", function (event) {
+      var summary = event.target.closest && event.target.closest(".team-more > summary");
+      if (!summary) { return; }
+      var pane = summary.closest("[data-team-chat]");
+      if (!pane) { return; }
+      event.preventDefault();
+      positions[pane.dataset.teamChat] = {top: pane.scrollTop, atBottom: false};
+      summary.parentElement.open = !summary.parentElement.open;
     }, true);
     var selected = document.querySelector('[data-view="team"]');
     if (selected) { restore(selected); }
-  });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initialize, {once:true});
+  } else {
+    initialize();
+  }
 }());

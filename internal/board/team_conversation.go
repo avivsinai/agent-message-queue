@@ -53,29 +53,61 @@ type TeamQuote struct {
 	Text    string          `json:"text"`
 }
 
-// TeamConversation holds bounded, direct, same-session messages. Coordinator
-// states distinguish missing and ambiguous declared general-lead identities.
+// TeamOwnerQuestion reuses one existing owner ask without another read.
+// Exact sender attribution is required; a shared handle is not sufficient.
+type TeamOwnerQuestion struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	By          string `json:"by"`
+	FromSession string `json:"from_session"`
+	State       string `json:"state"`
+	Created     string `json:"created"`
+	StateLabel  string `json:"-"`
+	Waiting     bool   `json:"-"`
+}
+
+// TeamTimelineEntry merges messages and attributed owner questions for the
+// page. The JSON face exposes the source records separately, without copying
+// every message body a second time.
+type TeamTimelineEntry struct {
+	Message  *TeamChatMessage
+	Question *TeamOwnerQuestion
+	created  string
+	id       string
+	at       time.Time
+	validAt  bool
+}
+
+// TeamConversation holds bounded direct messages and exactly attributed
+// owner questions. Coordinator states distinguish missing and ambiguous
+// declared general-lead identities.
 type TeamConversation struct {
-	Messages          []TeamChatMessage `json:"messages"`
-	Threads           []TeamThread      `json:"threads"`
-	LastReport        *TeamQuote        `json:"last_report,omitempty"`
-	Lead              string            `json:"team_lead"`
-	LeadStatus        string            `json:"team_lead_status"`
-	LeadCount         int               `json:"team_lead_count"`
-	Coordinator       string            `json:"coordinator"`
-	CoordinatorStatus string            `json:"coordinator_status"`
-	CoordinatorCount  int               `json:"coordinator_count"`
-	BodyReadError     bool              `json:"body_read_error,omitempty"`
+	Messages          []TeamChatMessage   `json:"messages"`
+	Threads           []TeamThread        `json:"threads"`
+	Mission           *TeamQuote          `json:"mission,omitempty"`
+	MissionCut        bool                `json:"mission_cut"`
+	LastReport        *TeamQuote          `json:"last_report,omitempty"`
+	Lead              string              `json:"team_lead"`
+	LeadStatus        string              `json:"team_lead_status"`
+	LeadCount         int                 `json:"team_lead_count"`
+	Coordinator       string              `json:"coordinator"`
+	CoordinatorStatus string              `json:"coordinator_status"`
+	CoordinatorCount  int                 `json:"coordinator_count"`
+	BodyReadError     bool                `json:"body_read_error,omitempty"`
+	Questions         []TeamOwnerQuestion `json:"questions"`
+	QuestionsCut      bool                `json:"questions_cut"`
 	members           map[string]teamMemberRef
+	events            []TeamTimelineEntry
 }
 
 type teamMessageCandidate struct {
-	message Message
-	at      time.Time
-	validAt bool
+	message  Message
+	question *TeamOwnerQuestion
+	at       time.Time
+	validAt  bool
 }
 
-func readTeamConversation(s Snapshot, session string, roster []teamMemberRef) TeamConversation {
+func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, asks []Ask) TeamConversation {
 	if s.evidence != nil {
 		// Optional text failures are represented on this view's messages.
 		// Do not turn them into an error for unrelated views sharing the
@@ -83,7 +115,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef) Te
 		evidence := *s.evidence
 		s.evidence = &evidence
 	}
-	out := TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, LeadStatus: "not_recorded", CoordinatorStatus: "not_recorded", members: make(map[string]teamMemberRef)}
+	out := TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}, LeadStatus: "not_recorded", CoordinatorStatus: "not_recorded", members: make(map[string]teamMemberRef)}
 	var members []teamMemberRef
 	var coordinators []teamMemberRef
 	seen := make(map[[2]string]bool)
@@ -167,21 +199,62 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef) Te
 		message.Key = key
 		candidates = append(candidates, teamMessageCandidate{message: message, at: at, validAt: err == nil})
 	}
+	for _, ask := range asks {
+		member := out.members[ask.From.Handle]
+		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session || (member.Role != "lead" && member.Role != "coder") {
+			continue
+		}
+		question := readTeamOwnerQuestion(s.messageEnvelope(ask.Key), ask)
+		candidates = append(candidates, teamMessageCandidate{
+			message:  Message{Key: ask.Key, Session: ask.From.Session, Thread: teamDirectThread(ask.From.Handle, reservedHuman)},
+			question: &question, at: ask.Opened, validAt: !ask.Opened.IsZero(),
+		})
+	}
 	sort.Slice(candidates, func(i, j int) bool { return teamMessageBefore(candidates[i], candidates[j]) })
+	threadIDs := make([]string, 0, len(out.Threads))
+	threadFaces := make(map[string]*TeamThread)
 	for i := range out.Threads {
-		thread := &out.Threads[i]
+		threadIDs = append(threadIDs, out.Threads[i].ID)
+		threadFaces[out.Threads[i].ID] = &out.Threads[i]
+	}
+	for _, candidate := range candidates {
+		id := candidate.message.Thread
+		if candidate.question != nil && candidate.message.Thread != "" {
+			if _, exists := threadFaces[id]; !exists {
+				threadFaces[id] = nil
+				threadIDs = append(threadIDs, id)
+			}
+		}
+	}
+	for _, id := range threadIDs {
+		thread := threadFaces[id]
 		var selected []teamMessageCandidate
 		for _, candidate := range candidates {
-			if candidate.message.Thread == thread.ID {
+			if candidate.message.Thread == id {
 				selected = append(selected, candidate)
 			}
 		}
 		if len(selected) > teamThreadMessages {
+			for _, candidate := range selected[:len(selected)-teamThreadMessages] {
+				if candidate.question != nil {
+					out.QuestionsCut = true
+				}
+			}
 			selected = selected[len(selected)-teamThreadMessages:]
-			thread.Cut = true
+			if thread != nil {
+				thread.Cut = true
+			}
 		}
-		thread.Read = len(selected)
+		if thread != nil {
+			thread.Read = len(selected)
+		}
 		for _, candidate := range selected {
+			if candidate.question != nil {
+				question := *candidate.question
+				out.Questions = append(out.Questions, question)
+				out.events = append(out.events, TeamTimelineEntry{Question: &question, created: question.Created, id: question.ID, at: candidate.at, validAt: candidate.validAt})
+				continue
+			}
 			verified, ok := s.verifiedMessageStatus(candidate.message.Key)
 			if !ok {
 				out.BodyReadError = true
@@ -190,10 +263,12 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef) Te
 				message := teamChatMessage(unavailable, out.members[candidate.message.From])
 				message.BodyReadError = true
 				out.Messages = append(out.Messages, message)
+				out.events = append(out.events, TeamTimelineEntry{Message: &message, created: message.Created, id: message.ID, at: candidate.at, validAt: candidate.validAt})
 				continue
 			}
 			message := teamChatMessage(verified, out.members[candidate.message.From])
 			out.Messages = append(out.Messages, message)
+			out.events = append(out.events, TeamTimelineEntry{Message: &message, created: message.Created, id: message.ID, at: candidate.at, validAt: candidate.validAt})
 		}
 	}
 	sort.SliceStable(out.Messages, func(i, j int) bool {
@@ -207,7 +282,24 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef) Te
 		}
 		return out.Messages[i].ID < out.Messages[j].ID
 	})
+	sort.SliceStable(out.events, func(i, j int) bool {
+		a, b := out.events[i], out.events[j]
+		if a.validAt && b.validAt && !a.at.Equal(b.at) {
+			return a.at.Before(b.at)
+		}
+		if a.created != b.created {
+			return a.created < b.created
+		}
+		return a.id < b.id
+	})
 	if lead != "" && coordinator != "" {
+		for _, message := range out.Messages {
+			if message.From == coordinator && len(message.To) == 1 && message.To[0] == lead {
+				out.Mission = &TeamQuote{Message: message, Text: teamQuoteText(message)}
+				out.MissionCut = out.threadCut(lead, coordinator)
+				break
+			}
+		}
 		for i := len(out.Messages) - 1; i >= 0; i-- {
 			message := out.Messages[i]
 			if message.From == lead && len(message.To) == 1 && message.To[0] == coordinator {
@@ -217,6 +309,28 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef) Te
 		}
 	}
 	return out
+}
+
+func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
+	title, _ := teamClipRunes(ask.Subject, 200)
+	title = teamMaskText(title)
+	if title == "" {
+		title = "Question from " + ask.From.Handle
+	}
+	state, label, waiting := "open", "Waits for you", true
+	if ask.OwnerReplied {
+		state, label, waiting = "answered", "Answered", false
+	} else if ask.Ruling {
+		state, label, waiting = "auto_accepted", "Accepted by default", false
+	}
+	created := ""
+	if !ask.Opened.IsZero() {
+		created = ask.Opened.Format(time.RFC3339Nano)
+	}
+	return TeamOwnerQuestion{
+		ID: message.ID, Title: title, By: ask.From.Handle, FromSession: ask.From.Session,
+		State: state, StateLabel: label, Waiting: waiting, Created: created,
+	}
 }
 
 func teamMessageInSession(message Message, session string) bool {
@@ -313,7 +427,7 @@ func teamQuoteText(message TeamChatMessage) string {
 	}
 	body := []rune(clean(message.Body))
 	if len(body) > 160 {
-		body = append(body[:159], '…')
+		body = body[:160]
 	}
 	if len(body) > 0 {
 		return string(body)
@@ -328,12 +442,39 @@ func (message TeamChatMessage) Long() bool {
 	return utf8.RuneCountInString(message.Body) > teamCollapsedRunes || strings.Count(message.Body, "\n") >= 10
 }
 
+// MissionLabel distinguishes the first instruction from the first in a
+// truncated read window.
+func (c TeamConversation) MissionLabel() string {
+	if c.MissionCut {
+		return "The first message from the lead among the newest read,"
+	}
+	return "The first message from the lead,"
+}
+
+func (c TeamConversation) threadCut(a, b string) bool {
+	thread := teamDirectThread(a, b)
+	for _, candidate := range c.Threads {
+		if candidate.ID == thread && candidate.Cut {
+			return true
+		}
+	}
+	return false
+}
+
 func (message TeamChatMessage) KindLabel() string {
 	return strings.ReplaceAll(clean(message.Kind), "_", " ")
 }
 
+func (question TeamOwnerQuestion) When() string {
+	return teamMessageTime(question.Created)
+}
+
 func (message TeamChatMessage) When() string {
-	at, err := time.Parse(time.RFC3339Nano, message.Created)
+	return teamMessageTime(message.Created)
+}
+
+func teamMessageTime(created string) string {
+	at, err := time.Parse(time.RFC3339Nano, created)
 	if err != nil {
 		return "time not recorded"
 	}

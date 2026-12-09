@@ -15,9 +15,9 @@
     <div class="team-body">
       <aside class="team-card" aria-labelledby="{{$team.ID}}-title">
         <section class="team-section"><h3>Mission</h3>
-          {{if $team.Mission.ReadError}}<p class="team-small team-error">The team Mission record could not be read.</p><p>Not in the team record.</p>
-          {{else if $team.Mission.Text}}<p class="team-small">Updated <time datetime="{{$team.Mission.UpdatedAt}}">{{teamTime $team.Mission.UpdatedAt}}</time></p><p class="team-quote">{{$team.Mission.Text}}</p>
-          {{else}}<p>Not in the team record.</p>{{end}}
+          <p>Not in the team record.</p>
+          {{with $team.Mission}}<p class="team-small">{{$team.Conversation.MissionLabel}} <time datetime="{{.Message.Created}}">{{.Message.When}}</time></p><p class="team-quote">{{.Text}}</p>
+          {{else}}<p class="team-small">The lead has sent the team lead no message yet.</p>{{end}}
         </section>
         <section class="team-section"><h3>Last report to the lead</h3>
           {{with $team.Conversation.LastReport}}<p class="team-small">From {{.Message.From}}, <time datetime="{{.Message.Created}}">{{.Message.When}}</time></p><p class="team-quote">{{.Text}}</p>
@@ -38,7 +38,9 @@
           <div class="team-stream">
             <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else}}No direct messages recorded for these declared team connections.{{end}}</p>
             {{range $team.Conversation.Threads}}{{if .Cut}}<p class="team-intro">Only the newest {{.Read}} messages between {{range $i, $handle := .Between}}{{if $i}} and {{end}}{{$handle}}{{end}} are shown.</p>{{end}}{{end}}
-            {{range $team.Conversation.Messages}}<article class="team-msg">
+            {{if $team.Conversation.QuestionsCut}}<p class="team-intro">Only the newest 50 owner questions per member are shown.</p>{{end}}
+            {{range teamTimeline $team.Conversation}}
+            {{with .Message}}<article class="team-msg">
               <span class="team-badge r-{{.BadgeClass}}" aria-hidden="true">{{.Badge}}</span>
               <div class="team-msg-body"><div class="team-msg-head"><span class="team-who">{{.From}}</span> to {{range $i, $handle := .To}}{{if $i}}, {{end}}{{$handle}}{{else}}no one{{end}}{{if .KindLabel}} · {{.KindLabel}}{{end}} · <time datetime="{{.Created}}">{{.When}}</time></div>
                 {{if .Subject}}<div class="team-subject">{{.Subject}}</div>{{end}}
@@ -47,7 +49,11 @@
                 {{else if .Body}}<div class="team-text">{{.Body}}</div>{{end}}
                 {{if .BodyCut}}<p class="team-note">The message is longer. This shows its first 4,096 characters.</p>{{end}}
               </div>
-            </article>{{end}}
+            </article>{{else}}{{with .Question}}<article class="team-question{{if .Waiting}} waits{{end}}">
+              <div class="team-q-head">{{.ID}} · {{.By}} asked in the Inbox · <time datetime="{{.Created}}">{{.When}}</time></div>
+              <div class="team-q-title">{{.Title}}</div>
+              <div class="team-q-state">{{.StateLabel}}{{if and .Waiting ($.HasView "inbox")}} · <a href="#view-inbox">Answer in Inbox</a>{{end}}</div>
+            </article>{{end}}{{end}}{{end}}
           </div>
         </div>
       </section>

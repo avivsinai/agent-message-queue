@@ -21,6 +21,11 @@
 .team-msg-head { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .team-who { color: var(--ink); }
 .team-subject { margin-top: .0625rem; font-weight: 600; overflow-wrap: anywhere; }
+.team-question { padding: .625rem .75rem; margin: .75rem 0; background: var(--subtle); border-inline-start: .1875rem solid var(--divider); border-radius: .375rem; }
+.team-question.waits { border-inline-start-color: var(--warning); }
+.team-q-head, .team-q-state { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.team-q-title { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-q-state { margin-top: .25rem; }
 .team-text { margin-top: .125rem; color: var(--body); white-space: pre-wrap; overflow-wrap: anywhere; }
 .team-more { margin-top: .125rem; }
 .team-more > summary { display: inline-block; margin-top: .375rem; color: var(--muted); cursor: pointer; font-size: .8125rem; font-weight: 600; }

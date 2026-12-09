@@ -63,7 +63,7 @@ is true for this pass; the source's name is the incident identity.
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
-| `--view team` | Declared session teams, optional Mission records, shared seat facts and a bounded direct conversation. |
+| `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
@@ -280,17 +280,23 @@ The session's unique declared `lead` is its team lead. Exactly one declared
 say `not recorded`; more than one says `ambiguous`. Human mailboxes are not
 agent seats. These rules never infer identity from a handle or presence claim.
 
-Mission comes only from the optional owner record
-`<base-root>/extensions/teams/<session>.json`, read as an owned regular file
-of at most 16 KiB. It carries `schema_version: 1`, the matching `session`, an
-optional `mission`, a valid RFC 3339 `updated_at`, plus optional `repo_key`
-and `created`. The repository key is a plain name, at most 200 Unicode code
-points, never a path; when present, `created` is RFC 3339. These fields render
-as `Repo` and `open since`, with missing or unreadable values distinguished.
-Invalid, unreadable or
-non-regular records are unavailable, never treated as empty. A missing or
-empty Mission says `Not in the team record`; neither chat text nor file
-timestamps replace it. The unnamed base roster does not have a Mission record.
+The optional owner record `<base-root>/extensions/teams/<session>.json` is
+read as an owned regular file of at most 16 KiB. It carries only
+`schema_version: 1`, the matching `session`, and optional RFC 3339 `created`.
+Unknown fields are invalid. That timestamp supplies `open since`. An absent
+timestamp says `not recorded`; an invalid or unreadable record says
+`unavailable`. The unnamed base roster has no team record. File timestamps
+do not replace the owner-recorded creation time.
+
+Repo is the declared `.amqrc` project name, or the pinned base-root folder
+name when no project name is declared. It does not expose the project path.
+Mission always says `Not in the team record`, then quotes the earliest
+verified direct message from the declared coordinator to the declared team
+lead. The label is `The first message from the lead,`. If the retained window
+may exclude earlier messages, it adds `among the newest read`. Subject is
+preferred; otherwise the first 160 Unicode characters of the body are used.
+With no such message, it says `The lead has sent the team lead no message
+yet.` Neither fact depends on an optional record.
 
 Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
@@ -301,12 +307,21 @@ Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
 text is masked and full hexadecimal commit hashes keep nine characters. Native
 `Show all` / `Show less` expands the bounded text, not another source read.
 Unreadable evidence leaves metadata visible but withholds its text explicitly.
+Existing owner-question asks also join the timeline by time. Their sender's
+session and handle must match a declared team lead or coder. They show the
+question id, subject (bounded to 200 characters), state, and creation time,
+without another history read. `owner_replied` displays Answered, a ruling
+without a reply displays Accepted by default, and the remaining questions
+wait for the owner. At most 50 questions per member are retained. A waiting
+row links to Inbox only when that view is rendered. These rows do not change
+the direct-message or thread counts.
 `teams[]` in Team JSON carries these records and raw facts without display
 labels or record paths.
 
 The view orders header facts, Mission, latest direct team-lead report to the
 general lead, Agents, and conversation like the reference Team page. It has no
-forms or write handlers. Its own script only retains chat reading positions.
+forms or write handlers. The Inbox link is ordinary navigation. Its own
+script only retains chat reading positions.
 
 ## Cost
 

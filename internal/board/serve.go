@@ -199,9 +199,9 @@ func (l *Live) beforeRead() {
 	}
 }
 
-// teamRecordsReady checks records outside the immutable publication. A
-// mission writer can atomically rename a record after a queue commit without
-// changing its generation, so the publication check alone is insufficient.
+// teamRecordsReady checks records outside the immutable publication. A team
+// writer can atomically rename a record after a queue commit without changing
+// its generation, so the publication check alone is insufficient.
 func (l *Live) teamRecordsReady() bool {
 	l.mu.Lock()
 	baseRoot, sessions := l.model.BaseRoot, l.model.TeamPage.Sessions
@@ -210,8 +210,8 @@ func (l *Live) teamRecordsReady() bool {
 		return len(sessions) == 0
 	}
 	for _, session := range sessions {
-		current, err := readTeamMission(baseRoot, session.Session)
-		if err != nil || current != session.Mission {
+		current, err := readTeamRecord(baseRoot, session.Session)
+		if err != nil || current.Created != session.Created || current.ReadError != session.RecordReadError {
 			return false
 		}
 	}

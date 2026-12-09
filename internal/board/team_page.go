@@ -15,6 +15,7 @@ var teamPageFuncs = template.FuncMap{
 	"teamCoderCount": teamCoderCount,
 	"teamMessages":   func(count int) string { return teamCountLabel(count, "message") },
 	"teamThreads":    func(count int) string { return teamCountLabel(count, "AMQ thread") },
+	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
 }
 
 // TeamViewPage presents declared session facts. Its machine face keeps raw
@@ -25,15 +26,16 @@ type TeamViewPage struct {
 }
 
 type TeamSessionPage struct {
-	Session      string           `json:"session"`
-	ID           string           `json:"id"`
-	Name         string           `json:"name"`
-	RepoKey      string           `json:"repo_key,omitempty"`
-	Created      string           `json:"created,omitempty"`
-	LeadSession  *teamAgentFace   `json:"-"`
-	Agents       []teamAgentFace  `json:"agents"`
-	Mission      TeamMission      `json:"mission"`
-	Conversation TeamConversation `json:"conversation"`
+	Session         string           `json:"session"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Repo            string           `json:"repo,omitempty"`
+	Created         string           `json:"created,omitempty"`
+	RecordReadError bool             `json:"record_read_error,omitempty"`
+	LeadSession     *teamAgentFace   `json:"-"`
+	Agents          []teamAgentFace  `json:"agents"`
+	Mission         *TeamQuote       `json:"mission,omitempty"`
+	Conversation    TeamConversation `json:"conversation"`
 }
 
 type teamAgentFace struct {
@@ -49,6 +51,19 @@ type teamAgentFace struct {
 	Why       string                 `json:"state_why,omitempty"`
 	Activity  *presence.HookActivity `json:"activity,omitempty"`
 	Spend     *Usage                 `json:"spend,omitempty"`
+}
+
+// HasView reports whether the current page renders the named view. It
+// guards links that are useful only when the destination exists.
+func (p *pageData) HasView(id string) bool {
+	for _, group := range [][]viewLink{p.PrimaryNav, p.SecondaryNav} {
+		for _, view := range group {
+			if view.ID == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func teamSessionID(session string) string {
@@ -103,11 +118,11 @@ func teamSessionFacts(session TeamSessionPage) string {
 		}
 	}
 	return strings.Join([]string{
-		"Repo " + teamOptionalFact(session.RepoKey, session.Mission.ReadError),
+		"Repo " + teamOptionalFact(session.Repo, false),
 		"Team lead " + teamIdentityLabel(session.Conversation.Lead, session.Conversation.LeadStatus, session.Conversation.LeadCount),
 		teamCountLabel(teamCoderCount(session.Agents), "coder"),
 		"General lead " + teamIdentityLabel(session.Conversation.Coordinator, session.Conversation.CoordinatorStatus, session.Conversation.CoordinatorCount),
-		"open since " + teamOptionalFact(created, session.Mission.ReadError),
+		"open since " + teamOptionalFact(created, session.RecordReadError),
 	}, " · ")
 }
 
@@ -140,13 +155,7 @@ func (conversation TeamConversation) ReportIncomplete() bool {
 	if conversation.Lead == "" || conversation.Coordinator == "" {
 		return false
 	}
-	thread := teamDirectThread(conversation.Lead, conversation.Coordinator)
-	for _, candidate := range conversation.Threads {
-		if candidate.ID == thread && candidate.Cut {
-			return true
-		}
-	}
-	return false
+	return conversation.threadCut(conversation.Lead, conversation.Coordinator)
 }
 
 func writeTeam(b *strings.Builder, view TeamViewPage) {
@@ -158,13 +167,12 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (/team#%s)\n", session.Name, session.ID)
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
-		switch {
-		case session.Mission.ReadError:
-			b.WriteString("  Mission: unreadable; not in the team record\n")
-		case session.Mission.Text != "":
-			fmt.Fprintf(b, "  Mission: %s (updated %s)\n", clean(session.Mission.Text), session.Mission.UpdatedAt)
-		default:
-			b.WriteString("  Mission: not in the team record\n")
+		b.WriteString("  Mission: not in the team record\n")
+		if session.Mission != nil {
+			fmt.Fprintf(b, "  %s %s\n", session.Conversation.MissionLabel(), session.Mission.Message.When())
+			fmt.Fprintf(b, "  %s\n", session.Mission.Text)
+		} else {
+			b.WriteString("  The lead has sent the team lead no message yet.\n")
 		}
 		if report := session.Conversation.LastReport; report != nil {
 			fmt.Fprintf(b, "  Last report: %s (%s, %s)\n", report.Text, report.Message.From, report.Message.Created)
@@ -194,7 +202,17 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 				fmt.Fprintf(b, "  Only the newest %d messages between %s are shown.\n", thread.Read, strings.Join(thread.Between, " and "))
 			}
 		}
-		for _, message := range session.Conversation.Messages {
+		if session.Conversation.QuestionsCut {
+			b.WriteString("  Only the newest 50 owner questions per member are shown.\n")
+		}
+		for _, event := range session.Conversation.events {
+			if event.Question != nil {
+				question := event.Question
+				fmt.Fprintf(b, "    %s · %s asked in the Inbox · %s\n", question.ID, question.By, question.Created)
+				fmt.Fprintf(b, "      %s · %s\n", question.Title, question.StateLabel)
+				continue
+			}
+			message := event.Message
 			fmt.Fprintf(b, "    %s — %s → %s · %s\n", message.Created, clean(message.From), clean(strings.Join(message.To, ", ")), message.KindLabel())
 			if subject := clean(message.Subject); subject != "" {
 				fmt.Fprintf(b, "      %s\n", subject)
