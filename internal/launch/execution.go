@@ -122,15 +122,16 @@ type ExecutionTicket struct {
 	Wrapper                    *Wrapper `json:"wrapper,omitempty"`
 	WrapperExecutableIdentity  string   `json:"wrapper_executable_identity,omitempty"`
 
-	TargetArgv    []string                 `json:"target_argv"`
-	DynamicArgv   []DynamicArg             `json:"dynamic_argv,omitempty"`
-	InitialInput  *PlannedInitialInput     `json:"initial_input,omitempty"`
-	TargetEnv     map[string]string        `json:"target_env,omitempty"`
-	EnvDigest     string                   `json:"env_digest"`
-	State         ExecutionState           `json:"state"`
-	Reason        string                   `json:"reason,omitempty"`
-	Execution     *PrepareExecutionOptions `json:"execution,omitempty"`
-	CallerContext map[string]string        `json:"caller_context,omitempty"`
+	TargetArgv     []string                    `json:"target_argv"`
+	DynamicArgv    []DynamicArg                `json:"dynamic_argv,omitempty"`
+	InitialInput   *PlannedInitialInput        `json:"initial_input,omitempty"`
+	DeclaredInputs *DeclaredConversationInputs `json:"declared_inputs,omitempty"`
+	TargetEnv      map[string]string           `json:"target_env,omitempty"`
+	EnvDigest      string                      `json:"env_digest"`
+	State          ExecutionState              `json:"state"`
+	Reason         string                      `json:"reason,omitempty"`
+	Execution      *PrepareExecutionOptions    `json:"execution,omitempty"`
+	CallerContext  map[string]string           `json:"caller_context,omitempty"`
 
 	// PiDispatchedAt starts this execution’s bounded bridge observation.
 	PiDispatchedAt *time.Time `json:"pi_dispatched_at,omitempty"`
@@ -156,6 +157,7 @@ type ExecutionTicketRequest struct {
 	TargetArgv                        []string
 	DynamicArgv                       []DynamicArg
 	InitialInput                      *PlannedInitialInput
+	DeclaredInputs                    *DeclaredConversationInputs
 	TargetEnv                         map[string]string
 	State                             ExecutionState
 	Reason                            string
@@ -267,9 +269,10 @@ func NewExecutionTicket(request ExecutionTicketRequest) (ExecutionTicket, error)
 		ProjectRoot: project, ProjectIdentity: projectID, SessionRoot: session, SessionIdentity: sessionID,
 		Cwd: cwd, CwdIdentity: cwdID, ProviderExecutable: provider, ProviderExecutableIdentity: providerID,
 		AMQExecutable: amq, AMQExecutableIdentity: amqID, TargetArgv: append([]string(nil), request.TargetArgv...),
-		DynamicArgv:  append([]DynamicArg(nil), request.DynamicArgv...),
-		InitialInput: clonePlannedInitialInput(request.InitialInput),
-		TargetEnv:    env, EnvDigest: digest, State: request.State, Reason: request.Reason,
+		DynamicArgv:    append([]DynamicArg(nil), request.DynamicArgv...),
+		InitialInput:   clonePlannedInitialInput(request.InitialInput),
+		DeclaredInputs: cloneDeclaredConversationInputs(request.DeclaredInputs),
+		TargetEnv:      env, EnvDigest: digest, State: request.State, Reason: request.Reason,
 		Execution: execution, InjectorExecutable: injector, InjectorExecutableIdentity: injectorID,
 		WrapperExecutableIdentity: wrapperIdentity,
 		CallerContext:             cloneCallerContext(request.CallerContext), Wrapper: cloneWrapper(request.Wrapper),
@@ -530,6 +533,47 @@ func (ticket ExecutionTicket) Validate() error {
 	return nil
 }
 
+// DeclaredInputDigest binds one declared prompt input (initial_input or
+// resume_input) by kind and SHA-256 without storing plaintext.
+type DeclaredInputDigest struct {
+	Kind   InitialInputKind `json:"kind"`
+	SHA256 string           `json:"sha256"`
+}
+
+// DeclaredConversationInputs records both declared inputs from the launch
+// declaration that produced an execution ticket, including explicit absence.
+type DeclaredConversationInputs struct {
+	Initial *DeclaredInputDigest `json:"initial,omitempty"`
+	Resume  *DeclaredInputDigest `json:"resume,omitempty"`
+}
+
+func declaredConversationInputs(initial, resume *InitialInputRequest) *DeclaredConversationInputs {
+	var out DeclaredConversationInputs
+	if initial != nil {
+		out.Initial = &DeclaredInputDigest{Kind: initial.Kind, SHA256: initial.SHA256}
+	}
+	if resume != nil {
+		out.Resume = &DeclaredInputDigest{Kind: resume.Kind, SHA256: resume.SHA256}
+	}
+	return &out
+}
+
+func cloneDeclaredConversationInputs(inputs *DeclaredConversationInputs) *DeclaredConversationInputs {
+	if inputs == nil {
+		return nil
+	}
+	var cloned DeclaredConversationInputs
+	if inputs.Initial != nil {
+		v := *inputs.Initial
+		cloned.Initial = &v
+	}
+	if inputs.Resume != nil {
+		v := *inputs.Resume
+		cloned.Resume = &v
+	}
+	return &cloned
+}
+
 func clonePlannedInitialInput(input *PlannedInitialInput) *PlannedInitialInput {
 	if input == nil {
 		return nil
@@ -545,28 +589,60 @@ func ticketInitialInputOwnsArg(ticket ExecutionTicket, index int) bool {
 
 func validateTicketInitialInput(ticket ExecutionTicket) error {
 	input := ticket.InitialInput
-	if input == nil {
-		return nil
+	if input != nil {
+		if input.Kind != InitialInputArgument {
+			return fmt.Errorf("execution ticket initial input kind %q is unsupported", input.Kind)
+		}
+		if input.ArgvIndex != len(ticket.TargetArgv)-1 || input.ArgvIndex <= 0 {
+			return fmt.Errorf("execution ticket initial input must be the final provider argument")
+		}
+		if !validDigest(input.SHA256) {
+			return fmt.Errorf("execution ticket initial input digest is invalid")
+		}
+		sum := sha256.Sum256([]byte(ticket.TargetArgv[input.ArgvIndex]))
+		if "sha256:"+hex.EncodeToString(sum[:]) != input.SHA256 {
+			return fmt.Errorf("execution ticket initial input digest does not match argument")
+		}
+		for _, dynamic := range ticket.DynamicArgv {
+			if dynamic.Index == input.ArgvIndex {
+				return fmt.Errorf("execution ticket initial input cannot use a dynamic argv slot")
+			}
+		}
 	}
-	if input.Kind != InitialInputArgument {
-		return fmt.Errorf("execution ticket initial input kind %q is unsupported", input.Kind)
-	}
-	if input.ArgvIndex != len(ticket.TargetArgv)-1 || input.ArgvIndex <= 0 {
-		return fmt.Errorf("execution ticket initial input must be the final provider argument")
-	}
-	if !validDigest(input.SHA256) {
-		return fmt.Errorf("execution ticket initial input digest is invalid")
-	}
-	sum := sha256.Sum256([]byte(ticket.TargetArgv[input.ArgvIndex]))
-	if "sha256:"+hex.EncodeToString(sum[:]) != input.SHA256 {
-		return fmt.Errorf("execution ticket initial input digest does not match argument")
-	}
-	for _, dynamic := range ticket.DynamicArgv {
-		if dynamic.Index == input.ArgvIndex {
-			return fmt.Errorf("execution ticket initial input cannot use a dynamic argv slot")
+	if ticket.DeclaredInputs != nil {
+		for _, declared := range []*DeclaredInputDigest{ticket.DeclaredInputs.Initial, ticket.DeclaredInputs.Resume} {
+			if declared == nil {
+				continue
+			}
+			if declared.Kind != InitialInputArgument {
+				return fmt.Errorf("execution ticket declared input kind %q is unsupported", declared.Kind)
+			}
+			if !validDigest(declared.SHA256) {
+				return fmt.Errorf("execution ticket declared input digest is invalid")
+			}
+		}
+		switch ticket.Provider {
+		case ClaudeProvider, GrokProvider, CodexProvider:
+			active := ticket.DeclaredInputs.Initial
+			if ticketUsedResumeInput(ticket) {
+				active = ticket.DeclaredInputs.Resume
+			}
+			if !samePlannedAndDeclaredInput(ticket.InitialInput, active) {
+				return fmt.Errorf("execution ticket declared inputs do not match active input")
+			}
+		default:
+			if !samePlannedAndDeclaredInput(ticket.InitialInput, ticket.DeclaredInputs.Initial) &&
+				!samePlannedAndDeclaredInput(ticket.InitialInput, ticket.DeclaredInputs.Resume) {
+				return fmt.Errorf("execution ticket declared inputs do not match active input")
+			}
 		}
 	}
 	return nil
+}
+
+func samePlannedAndDeclaredInput(planned *PlannedInitialInput, declared *DeclaredInputDigest) bool {
+	return planned == nil && declared == nil ||
+		planned != nil && declared != nil && planned.Kind == declared.Kind && planned.SHA256 == declared.SHA256
 }
 
 func validateCodexNotifyTargetArgv(ticket ExecutionTicket) error {

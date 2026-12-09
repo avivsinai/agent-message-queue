@@ -76,15 +76,8 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if err != nil || canonicalErr != nil || newCanonical != ticket.ProviderExecutable {
 		return fmt.Errorf("keep_conversation_requires_model_only: executable changed")
 	}
-	newInput := current.InitialInput
-	if ticketUsedResumeInput(ticket) {
-		newInput = nil
-		if target.plan.InitialInput != nil {
-			newInput = &InitialInputRequest{Kind: target.plan.InitialInput.Kind, SHA256: target.plan.InitialInput.SHA256}
-		}
-	}
-	if !sameConversationInput(ticket.InitialInput, newInput) {
-		return fmt.Errorf("keep_conversation_requires_model_only: prompt/initial_input changed")
+	if err := validateKeepConversationInputs(ticket, current, target.plan); err != nil {
+		return fmt.Errorf("keep_conversation_requires_model_only: %w", err)
 	}
 	if current.ResumePolicy != ResumeEnabled {
 		return fmt.Errorf("keep_conversation_requires_model_only: resume_policy must be enabled")
@@ -109,6 +102,33 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 		return fmt.Errorf("resume plan must contain a dynamic saved identity carrier")
 	}
 	return nil
+}
+
+func validateKeepConversationInputs(ticket ExecutionTicket, current ProjectAgentConfig, plan AgentPlan) error {
+	if ticket.DeclaredInputs != nil {
+		if !sameDeclaredInput(ticket.DeclaredInputs.Initial, current.InitialInput) ||
+			!sameDeclaredInput(ticket.DeclaredInputs.Resume, current.ResumeInput) {
+			return fmt.Errorf("prompt/initial_input changed")
+		}
+		return nil
+	}
+	// Legacy tickets without declared_inputs only prove the input passed to
+	// that execution; refuse if the unproven declared input is non-nil.
+	if ticketUsedResumeInput(ticket) {
+		if !sameConversationInput(ticket.InitialInput, current.ResumeInput) || current.InitialInput != nil {
+			return fmt.Errorf("prompt/initial_input changed")
+		}
+		return nil
+	}
+	if !sameConversationInput(ticket.InitialInput, current.InitialInput) || current.ResumeInput != nil ||
+		(plan.InitialInput != nil && !sameConversationInput(plan.InitialInput, current.InitialInput)) {
+		return fmt.Errorf("prompt/initial_input changed")
+	}
+	return nil
+}
+
+func sameDeclaredInput(old *DeclaredInputDigest, new *InitialInputRequest) bool {
+	return old == nil && new == nil || old != nil && new != nil && old.Kind == new.Kind && old.SHA256 == new.SHA256
 }
 
 func sameConversationInput(old *PlannedInitialInput, new *InitialInputRequest) bool {

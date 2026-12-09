@@ -182,6 +182,7 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 		provider  string
 		daemon    bool
 		resumed   bool
+		legacy    bool
 		oldInput  *InitialInputRequest
 		oldResume *InitialInputRequest
 		newInput  *InitialInputRequest
@@ -190,7 +191,12 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 	}{
 		{name: "fresh codex unchanged initial_input", provider: CodexProvider, oldInput: inputA, newInput: inputA},
 		{name: "fresh codex changed initial_input", provider: CodexProvider, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
-		{name: "resumed codex unchanged resume_input with initial_input declared", provider: CodexProvider, resumed: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: resumeIn},
+		{name: "fresh codex added resume_input", provider: CodexProvider, oldInput: inputA, oldResume: nil, newInput: inputA, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
+		{name: "fresh codex legacy added resume_input", provider: CodexProvider, legacy: true, oldInput: inputA, oldResume: nil, newInput: inputA, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
+		{name: "fresh codex removed resume_input", provider: CodexProvider, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: nil, wantErr: "prompt/initial_input changed"},
+		{name: "resumed codex unchanged inputs", provider: CodexProvider, resumed: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: resumeIn},
+		{name: "resumed codex changed initial_input", provider: CodexProvider, resumed: true, oldInput: inputA, oldResume: resumeIn, newInput: inputB, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
+		{name: "resumed codex legacy with declared initial_input", provider: CodexProvider, resumed: true, legacy: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: resumeIn, wantErr: "prompt/initial_input changed"},
 		{name: "fresh codex daemon unchanged initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputA},
 		{name: "fresh codex daemon changed initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
 		{name: "fresh grok unchanged initial_input", provider: GrokProvider, oldInput: inputA, newInput: inputA},
@@ -266,6 +272,9 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 				ConversationID: ticketConvID, ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
 				ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: prev.Argv, DynamicArgv: prev.DynamicArgv,
 				InitialInput: prev.InitialInput, TargetEnv: prev.EnvOverlay,
+			}
+			if !tc.legacy {
+				ticketReq.DeclaredInputs = declaredConversationInputs(tc.oldInput, tc.oldResume)
 			}
 			ticket, err := NewExecutionTicket(ticketReq)
 			if err != nil {
