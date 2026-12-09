@@ -239,6 +239,18 @@ regression test fails on pre-fix code before shipping.
 - Preserve uncertain ownership or filesystem state; never add a force path that
   guesses at process, target, generation, or owner identity.
 
+## Merge and Release Authority
+
+The reviewer of a fleet or contributor PR squash-merges it after GO on its
+unchanged head with required checks green, then reports the user-visible result
+to the builder. A changed head requires review again; disagreement or
+owner-visible risk returns to the lead. This applies to locally assigned seats
+and outside contributions alike. An AMQ verdict and a GitHub review retain
+their own provenance. Release handling is separate: the release owner verifies
+a release PR's release-only file list, version metadata, and green CI before
+landing, publication, and Homebrew verification; extra files use ordinary
+review. See docs/release.md.
+
 ## Commit, Doc, and Skill Conventions
 
 - Install hooks with `./scripts/install-hooks.sh`. Use conventional commits

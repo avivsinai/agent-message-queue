@@ -89,37 +89,28 @@ func indexProjectTeams(teams []ProjectTeam) map[string][]ProjectTeam {
 	return byRepo
 }
 
-func projectTeamsIn(set *ProjectSet, repo *string) []ProjectTeam {
-	if set == nil || !set.TeamsRecorded || repo == nil || *repo == "" {
+func projectTeamsIn(set *ProjectSet, repo string) []ProjectTeam {
+	if set == nil || !set.TeamsRecorded || repo == "" {
 		return nil
 	}
 	byRepo := set.teamsByRepo
 	if byRepo == nil {
 		byRepo = indexProjectTeams(set.Teams)
 	}
-	return append([]ProjectTeam(nil), byRepo[*repo]...)
+	return append([]ProjectTeam(nil), byRepo[repo]...)
 }
 
-func projectOtherTeamsUnknown(set *ProjectSet) bool {
-	if set == nil {
-		return true
-	}
-	for _, project := range set.Projects {
-		if project.ErrorCode != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// projectOtherTeams returns nil for unavailable team or area data. An
-// unreadable card leaves the complete area set, and thus membership, unknown.
-func projectOtherTeams(set *ProjectSet) []ProjectTeam {
-	if set == nil || !set.TeamsRecorded || projectOtherTeamsUnknown(set) {
-		return nil
+// projectOtherTeams distinguishes unavailable team or area data from a
+// recorded empty result. Unregistered repos intentionally remain outside.
+func projectOtherTeams(set *ProjectSet) ([]ProjectTeam, bool) {
+	if set == nil || !set.TeamsRecorded {
+		return []ProjectTeam{}, false
 	}
 	repos := make(map[string]bool)
 	for _, project := range set.Projects {
+		if project.ErrorCode != "" {
+			return []ProjectTeam{}, false
+		}
 		for _, area := range project.Areas {
 			if area.Repo != nil && *area.Repo != "" {
 				repos[*area.Repo] = true
@@ -132,7 +123,19 @@ func projectOtherTeams(set *ProjectSet) []ProjectTeam {
 			out = append(out, team)
 		}
 	}
-	return out
+	return out, true
+}
+
+func projectOtherTeamsUnknown(set *ProjectSet) bool {
+	if set == nil {
+		return true
+	}
+	for _, project := range set.Projects {
+		if project.ErrorCode != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func projectTeamLink(team string) string {
@@ -214,7 +217,11 @@ func writeProjectText(b *strings.Builder, m Model) {
 					fmt.Fprintf(b, "    #%d %s · %s\n", piece.N, piece.Title, projectPieceNote(piece))
 				}
 			}
-			teams := projectTeamsIn(set, area.Repo)
+			repo := ""
+			if area.Repo != nil {
+				repo = *area.Repo
+			}
+			teams := projectTeamsIn(set, repo)
 			if len(teams) > 0 {
 				names := make([]string, 0, len(teams))
 				for _, team := range teams {
@@ -242,8 +249,7 @@ func writeProjectText(b *strings.Builder, m Model) {
 		}
 		b.WriteString("\n")
 	}
-	others := projectOtherTeams(set)
-	if len(others) > 0 {
+	if others, available := projectOtherTeams(set); available && len(others) > 0 {
 		b.WriteString("Teams outside every project area: ")
 		for i, team := range others {
 			if i > 0 {
@@ -252,11 +258,9 @@ func writeProjectText(b *strings.Builder, m Model) {
 			b.WriteString(team.Team)
 		}
 		b.WriteString("\n")
-	} else if others == nil {
-		if projectOtherTeamsUnknown(set) {
-			b.WriteString("Teams outside every project area: unknown while a project cannot be read.\n")
-		} else {
-			b.WriteString("Teams outside every project area: not recorded\n")
-		}
+	} else if projectOtherTeamsUnknown(set) {
+		b.WriteString("Teams outside every project area: unknown while a project cannot be read.\n")
+	} else if !available {
+		b.WriteString("Teams outside every project area: not recorded\n")
 	}
 }

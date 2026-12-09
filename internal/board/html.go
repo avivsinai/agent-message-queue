@@ -33,7 +33,11 @@ func loadPageTemplate() *template.Template {
 		"stripArgs": stripArgs, "coverageArgs": coverageArgs, "projectSetWhy": projectSetWhy, "projectTitle": projectTitle,
 		"projectPieceSummary": projectPieceSummary, "projectPieceNote": projectPieceNote,
 		"projectPieceLink": projectPieceLink, "projectPieceLinkTitle": projectPieceLinkTitle, "projectAreaMeta": projectAreaMeta,
-		"projectTeamsIn": projectTeamsIn, "projectOtherTeams": projectOtherTeams, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
+		"projectTeamsIn": projectTeamsIn,
+		"projectOtherTeams": func(set *ProjectSet) []ProjectTeam {
+			teams, _ := projectOtherTeams(set)
+			return teams
+		}, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
 		"projectTeamLink": projectTeamLink,
 	}).Parse(pageHTML))
 	return template.Must(t.ParseFS(viewTemplates, "web/views/*.html"))
@@ -132,6 +136,7 @@ type pageData struct {
 	DefaultView              string
 	BrandView                string
 	Navigation               string
+	PageSet                  bool
 	NewTeamHook, TeamsHook   bool
 	PrimaryNav, SecondaryNav []viewLink
 	views                    map[string]bool

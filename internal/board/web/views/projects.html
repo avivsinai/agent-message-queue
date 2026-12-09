@@ -50,7 +50,8 @@
                 {{end}}
               </div>
               <div class="projects-teams">
-                {{$teams := projectTeamsIn $set $area.Repo}}
+                {{$teams := projectTeamsIn $set ""}}
+                {{with .Repo}}{{$teams = projectTeamsIn $set .}}{{end}}
                 {{if $teams}}
                 <span>{{if eq (len $teams) 1}}Team{{else}}Teams{{end}}</span>
                   {{range $teams}}

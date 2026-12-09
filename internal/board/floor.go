@@ -880,7 +880,7 @@ func (st Station) readySince(card Card) time.Time {
 // grace while the seat has no fact of any kind (usage, sent mail, read
 // receipt) inside the last grace: both windows end at now. WorkMeasured
 // gates the call; a seat with no work source is never neglectful.
-func (st Station) readyNeglected(card Card, grace time.Duration, now time.Time) bool {
+func (st Station) readyNeglected(card Card, stations []Station, grace time.Duration, now time.Time) bool {
 	if !st.WorkMeasured {
 		return false
 	}
@@ -888,7 +888,24 @@ func (st Station) readyNeglected(card Card, grace time.Duration, now time.Time) 
 	if since.IsZero() || now.Sub(since) <= grace {
 		return false
 	}
-	return st.EvidenceAt.IsZero() || st.EvidenceAt.Before(now.Add(-grace))
+	return !st.cardOwnerActive(card, stations, grace, now)
+}
+
+// cardOwnerActive includes observed activity across the sessions to which the assignment applies.
+func (st Station) cardOwnerActive(card Card, stations []Station, window time.Duration, now time.Time) bool {
+	if !seatLatestEvidence(st).Before(now.Add(-window)) {
+		return true
+	}
+	// An owner recorded without a session can be working in any session
+	// with that handle. A session-qualified assignment stays local.
+	if st.HandleSessions > 0 {
+		for _, owner := range card.Owners {
+			if owner.Kind == OwnerAgent && owner.Handle == st.Handle && owner.Session == "" {
+				return handleActiveElsewhere(stations, st, window, now)
+			}
+		}
+	}
+	return false
 }
 
 // limitWhy names a reached limit and its reset.

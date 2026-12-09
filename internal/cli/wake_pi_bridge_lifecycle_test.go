@@ -137,6 +137,54 @@ func TestPiBridgeHoldFollowsNewestAskAndItsUnreadMail(t *testing.T) {
 	}
 }
 
+// Review of PR #2035: a startup bridge has a named model-selection hold,
+// and a missing heartbeat cannot disguise itself as model readiness.
+func TestPiBridgeNotReadyHoldAndStaleHeartbeat(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "startup-generation", 9, true, h.now)
+	path := filepath.Join(h.root, "agents", h.cfg.me, "extensions", "pi-bridge", "bridge.liveness")
+	var record map[string]any
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &record) != nil {
+		t.Fatalf("read liveness: %v", err)
+	}
+	record["doorbell"] = false
+	data, err = json.Marshal(record)
+	if err != nil || os.WriteFile(path, data, 0o600) != nil {
+		t.Fatalf("write startup liveness: %v", err)
+	}
+	if err := os.Chtimes(path, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectWakePiBridgeLiveness(h.root, h.cfg.me, h.now); got.State != piBridgeLivenessNotReady {
+		t.Fatalf("fresh startup liveness = %+v", got)
+	}
+	mail := filepath.Join(fsq.AgentInboxNew(h.root, h.cfg.me), "startup.md")
+	if err := os.WriteFile(mail, []byte("unread mail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(mail, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	hold := inspectWakePiBridgeHold(h.root, h.cfg.me, h.now)
+	if hold == nil {
+		t.Fatal("startup hold is absent")
+	}
+	if hold.Event != "bridge_not_ready" {
+		t.Errorf("startup hold event = %q", hold.Event)
+	}
+	if hold.Cause != "pi has no active model yet; select a model in pi to release this hold" || !strings.Contains(hold.Release, "Selecting a model in pi") || !strings.Contains(hold.Release, "restarting the seat") || !strings.Contains(hold.Remedy, "Select a model in pi") {
+		t.Errorf("startup hold guidance = %+v", hold)
+	}
+	staleAt := h.now.Add(-wakePiBridgeHeartbeatMaxAge - time.Second)
+	if err := os.Chtimes(path, staleAt, staleAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectWakePiBridgeLiveness(h.root, h.cfg.me, h.now); got.State != piBridgeLivenessStale {
+		t.Fatalf("stale startup liveness = %+v", got)
+	}
+}
+
 // hgwz (R1): a live pi bridge is never typed into while busy. A rev-9 bridge
 // claims and queues while busy; an older rev-7/8 bridge that refuses busy still
 // holds (never falls back to terminal typing past input_max_hold).

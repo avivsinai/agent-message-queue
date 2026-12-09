@@ -149,6 +149,12 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 		Release:   "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
 		Remedy:    "Run in that seat: amq drain --me " + handle + " --for-turn",
 	}
+	if dec.branch == "bridge_not_ready" {
+		h.Event = "bridge_not_ready"
+		h.Cause = piBridgeUncertainHoldNotice(handle, dec.branch)
+		h.Release = "Selecting a model in pi or restarting the seat releases this hold."
+		h.Remedy = "Select a model in pi. AMQ wake rechecks the bridge automatically."
+	}
 	if dec.branch == "bridge_busy" {
 		h.Event = "bridge_busy"
 		h.Cause = wakePiBridgeLegacyBusyReason

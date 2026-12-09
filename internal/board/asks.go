@@ -106,11 +106,13 @@ type openWorkAsk struct {
 	inspect  string
 	progress *RequestProgress
 
-	Key     string
-	Kind    string
-	Subject string
-	Owner   Participant
-	Opened  time.Time
+	Key       string
+	Kind      string
+	Subject   string
+	Owner     Participant
+	Opened    time.Time
+	Requester string
+	Thread    string
 }
 
 // projectAsks records whether any recipient still owes on each opener,
@@ -134,11 +136,13 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 		human := ob.Owner.Handle == reservedHuman
 		if !human && (m.Kind == "todo" || m.Kind == "review_request") {
 			openWork = append(openWork, openWorkAsk{
-				Key:     key,
-				Kind:    m.Kind,
-				Subject: m.Subject,
-				Owner:   Participant(ob.Owner),
-				Opened:  ob.Opener.RawTime.UTC(),
+				Key:       key,
+				Kind:      m.Kind,
+				Subject:   m.Subject,
+				Owner:     Participant(ob.Owner),
+				Opened:    ob.Opener.RawTime.UTC(),
+				Requester: ob.Opener.From,
+				Thread:    ob.Opener.Thread,
 			})
 		}
 		due, news := replyTime(m), deadlineTime(m.NewsBy)

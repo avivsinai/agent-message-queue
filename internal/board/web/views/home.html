@@ -37,9 +37,9 @@
   </section>
   <section class="request-group" aria-labelledby="home-floor">
     <div class="request-group-head"><h2 id="home-floor">Fleet</h2>{{if $.HasView "floor"}}<a href="#view-floor" data-view-link="floor">Open Floor</a>{{end}}</div>
-    {{if .Floor}}<div class="item-meta current-only">{{range .Floor}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</div>
-    {{else}}<p class="view-description current-only">No seat has recent evidence in this snapshot.</p>{{end}}
-    <p class="view-description stale-facts">Last-known seat evidence is on Floor.</p>
+    {{if .Floor}}<div class="item-meta{{if $.HasView "floor"}} current-only{{end}}">{{range .Floor}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</div>
+    {{else}}<p class="view-description{{if $.HasView "floor"}} current-only{{end}}">No seat has recent evidence in this snapshot.</p>{{end}}
+    {{if $.HasView "floor"}}<p class="view-description stale-facts">Last-known seat evidence is on Floor.</p>{{end}}
   </section>
 </section>
 {{end}}
