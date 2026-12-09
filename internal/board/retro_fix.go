@@ -167,6 +167,9 @@ func ValidateRetroFixParameters(name, seat string, target float64, period time.D
 	if math.IsNaN(target) || math.IsInf(target, 0) || target < 0 || period <= 0 || period > RetroComparisonMaxPeriod {
 		return fmt.Errorf("target must be finite and non-negative; window must be positive and fit two retro windows")
 	}
+	if period%time.Second != 0 {
+		return fmt.Errorf("window must use whole seconds so its task context is exact")
+	}
 	if metric == RetroMetricClosed && target != math.Trunc(target) {
 		return fmt.Errorf("closed target must be a non-negative integer")
 	}

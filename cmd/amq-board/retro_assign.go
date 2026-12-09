@@ -52,7 +52,15 @@ func assignRetroFix(ctx context.Context, store board.Store, env board.Env, state
 	}
 	// Lock after refresh: duplicate detection and the baseline share one source.
 	err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
-		var err error
+		acquisition := board.Acquisition{ProjectID: state.ProjectID, Input: state.Input}
+		acquisition.Input.Now = env.Now()
+		acquisition = refreshHistory(ctx, env, store, state, acquisition)
+		fresh, err := store.PublishPass(ctx, acquisition, state, env.Now)
+		if err != nil {
+			result.Reason = "assignment could not refresh AMQ history: " + err.Error()
+			return
+		}
+		state = fresh
 		fix, err = state.NewRetroFixBaseline(metric, seat, target, period, cfg, env.Now())
 		if err != nil {
 			result.Reason = err.Error()

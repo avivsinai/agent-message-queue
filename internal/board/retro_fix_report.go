@@ -56,8 +56,8 @@ func (s Snapshot) RetroFixReports(since, until time.Time, cfg Config, now time.T
 				continue
 			}
 			if len(opener.To) != 1 {
-				reports = append(reports, RetroFixReport{Key: ns.keys[opener.ID], ID: opener.ID, Baseline: fix,
-					Status: "unknown", Code: "invalid_owner", Problem: "retro-fix must have one owner"})
+				reports = append(reports, RetroFixReport{Key: ns.keys[opener.ID], ID: opener.ID, Baseline: fix, Open: obligation.Open(), Closed: obligation.Closed,
+					Status: "unknown", Code: "invalid_metadata", Problem: "retro-fix must have one owner"})
 				continue
 			}
 			report := RetroFixReport{Key: ns.keys[opener.ID], ID: opener.ID, Owner: opener.To[0], Baseline: fix,

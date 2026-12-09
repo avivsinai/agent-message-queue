@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -96,6 +97,11 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 	if saved["event"] != "retro-fix" || saved["window_seconds"] != float64(3600) {
 		t.Fatalf("published context = %#v", saved)
 	}
+	period, _ := time.ParseDuration("1h")
+	_, stale := assignRetroFix(t.Context(), f.store, f.env, state, "closed", 2, "worker", "", period, board.DefaultConfig(), func(context.Context) bool { return true })
+	if !strings.Contains(stale.Reason, "open retro-fix") || len(retroFixSends(t, f)) != 1 {
+		t.Fatalf("stale caller sent another fix: %+v", stale)
+	}
 }
 
 func TestRetroAssignRejectsBadArgumentsBeforeRefresh(t *testing.T) {
@@ -110,5 +116,8 @@ func TestRetroAssignRejectsBadArgumentsBeforeRefresh(t *testing.T) {
 	}
 	if _, err := parseRetroAssign("closed", "1.5", "worker", "", "14d", false); err == nil {
 		t.Fatal("fractional closure target accepted")
+	}
+	if _, err := parseRetroAssign("closed", "2", "worker", "", "500ms", false); err == nil {
+		t.Fatal("fractional-second window would not survive typed parsing")
 	}
 }

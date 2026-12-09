@@ -34,8 +34,8 @@ func runRetro(args []string) int {
 		return exitUsage
 	}
 	if *assign != "" {
-		if *asJSON {
-			fmt.Fprintln(os.Stderr, "amq-board retro: --assign does not accept --json")
+		if *asJSON || *compare {
+			fmt.Fprintln(os.Stderr, "amq-board retro: --assign does not accept --json or --compare")
 			return exitUsage
 		}
 		return runRetroAssign(context.Background(), *assign, *target, *owner, *seat, *window)

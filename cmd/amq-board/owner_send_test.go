@@ -112,6 +112,10 @@ func TestOwnerSendDeliversTypedContextAndLabels(t *testing.T) {
 	if again := f.serve(f.request(body)); again.Code != 200 || len(ownerSends(t, f)) != 1 {
 		t.Fatalf("typed replay: HTTP %d: %s", again.Code, again.Body.String())
 	}
+	changed := strings.Replace(body, `"metric":"closed"`, `"metric":"owner_wait_total"`, 1)
+	if conflict := f.serve(f.request(changed)); conflict.Code != http.StatusConflict || len(ownerSends(t, f)) != 1 {
+		t.Fatalf("metadata replay conflict: HTTP %d: %s", conflict.Code, conflict.Body.String())
+	}
 }
 
 func TestOwnerSendQuestionKind(t *testing.T) {

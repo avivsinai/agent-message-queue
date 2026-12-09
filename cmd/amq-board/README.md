@@ -678,11 +678,13 @@ one cohort according to its opening time. Both views otherwise use the same
 published snapshot. Later replies and closures remain attached to the
 request's opening cohort. Each owner-wait period stops at its cohort's
 `until`; `waiting_now` appears only in the current cohort and is measured
-against the common current clock. Text prints both exact bounds and
+against the common current clock. `owner_wait_max` is the largest
+per-request wait after clipping each request to its cohort, not a current age.
+Text prints both exact bounds and
 current-minus-previous changes. A duration whose doubled length cannot fit
 `time.Duration` is refused before the command reads a publication.
 
-Default text and `amq/board-retro/v1` JSON do not change. Comparison JSON uses
+Comparison adds no measurements beyond those in the default retro. Comparison JSON uses
 `amq/board-retro-comparison/v1`; it includes both `RetroView` measurements,
 their exact bounds and coverage, and the first complete-history baseline
 when known.
@@ -705,6 +707,42 @@ absent, `covered` is false, and `unknown_code` gives the reason:
 older history is unavailable. If either cohort is unknown, `seats` is `null`
 and text reports unknown changes. An invalid internal interval uses
 `invalid_window`; normal CLI input is validated before the comparison.
+
+### Assign a measured fix
+
+```sh
+amq-board retro --assign closed --target 2 --owner worker
+amq-board retro --assign seat_done_median --target 3600 --seat coder/worker --window 14d
+amq-board retro --assign owner_wait_max --target 7200 --owner worker
+```
+
+The assignment refreshes the published snapshot and refreshes history again
+inside the send lock before checking duplicates, then sends one ordinary AMQ
+todo labelled `retro-fix`. It requires `--target` and `--owner`. `--window`
+defaults to `14d` and uses whole seconds or a duration such as `14d`. Supported
+metrics are `closed`, `seat_done_median`, `seat_done_max`, `owner_wait_total`,
+and `owner_wait_max`. Wait targets are seconds and lower is better. The closed
+target is an integer and higher is better. Seat waits require `--seat`; owner
+waits are fleet-wide and refuse it. `--seat` accepts the retro label
+`session/handle`, `/handle` for a base-root seat, or `you` for the owner.
+
+The todo's typed context records the exact baseline, target, start and baseline
+window. No second task store exists. Unknown or partial baseline history, a
+missing wait sample, or a duplicate open todo for the same metric and seat
+refuses the assignment. Sending retains the existing owner-action journal,
+pinned identity and base-roster checks. A sender must use the owner terminal.
+
+Default retro stays read-only. It lists an open fix with its status. After a
+normal request close, it lists the fix only if the close falls in the selected
+retro window; a later window omits it. A close carrying `context` with
+`event=retro_fix_result`, `todo_id`, `value`, `verified`, `since`, and `until`
+proves the final result. Those times must equal the complete verification window
+`[started+window, started+2*window)`. `verified=true` must also agree with the
+metric direction and target. A numeric miss is `not yet`. Use `unknown` for an
+unmeasurable result. Closing without this owner-authored context is `unknown`,
+never `verified`. The closing sender must be the todo owner's handle, which can
+be a lead or another seat; no human-only close proof is required. Retro never
+closes a todo or infers a result from prose.
 
 ## Tasks
 
