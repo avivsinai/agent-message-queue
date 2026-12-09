@@ -263,6 +263,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
+		if !stale {
+			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
+		}
 		if canPrune {
 			changed := false
 

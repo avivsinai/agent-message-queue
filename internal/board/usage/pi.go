@@ -122,8 +122,27 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 
 // PiModelStop identifies the session whose final event reports a model error.
 type PiModelStop struct {
-	SessionID string `json:"session_id"`
-	Detail    string `json:"detail"`
+	SessionID string    `json:"session_id"`
+	Detail    string    `json:"detail"`
+	At        time.Time `json:"at,omitzero"`
+	// Retry is true only for a connection or upstream-service failure.
+	// Authentication, authorization, quota, and content failures never retry.
+	Retry bool `json:"retry,omitempty"`
+}
+
+func retryableModelConnectionError(detail string) bool {
+	s := strings.ToLower(detail)
+	for _, failure := range []string{"401", "403", "429", "authentication", "unauthorized", "forbidden", "api key", "quota", "credit balance", "billing", "content filter", "content_filter", "safety"} {
+		if strings.Contains(s, failure) {
+			return false
+		}
+	}
+	for _, failure := range []string{"408", "502", "503", "504", "connection", "timeout", "timed out", "dns", "tls", "eof", "circuit breaker", "service unavailable", "bad gateway", "gateway timeout"} {
+		if strings.Contains(s, failure) {
+			return true
+		}
+	}
+	return false
 }
 
 func modelErrorDetail(message string) string {
@@ -167,7 +186,7 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			acct.Read++
 			if read.modelError != "" {
 				for _, path := range fl.recordedPaths {
-					stops[path] = PiModelStop{SessionID: read.id, Detail: read.modelError}
+					stops[path] = PiModelStop{SessionID: read.id, Detail: read.modelError, At: read.modelErrorAt, Retry: retryableModelConnectionError(read.modelError)}
 				}
 			}
 		case readUnverified:
@@ -292,14 +311,15 @@ func (e *piEntries) owner(c *piCount) string {
 }
 
 type piFileRead struct {
-	id, unknown string
-	modelError  string
-	file        *piFile
-	outcome     readOutcome
-	skipped     int
-	prompts     []prompt
-	counts      []piFileCount
-	provider    string
+	id, unknown  string
+	modelError   string
+	modelErrorAt time.Time
+	file         *piFile
+	outcome      readOutcome
+	skipped      int
+	prompts      []prompt
+	counts       []piFileCount
+	provider     string
 }
 
 type piFileCount struct {
@@ -343,7 +363,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.outcome = readDone
 		return data
 	}
-	read.id = h.ID
+	read.id, read.modelErrorAt = h.ID, time.Time{}
 	if string(h.Version) != strconv.Itoa(piFormat) {
 		// An unsupported or non-integer version reports a fixed diagnostic.
 		read.unknown = "pi session version is not verified"
@@ -369,6 +389,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 	read.file = file
 	if off < info.Size() {
 		read.modelError = ""
+		read.modelErrorAt = time.Time{}
 	}
 	before := b.bytes
 	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
@@ -376,11 +397,13 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		// byte count so a later user, tool or custom row clears the stop.
 		if off+before-b.bytes == info.Size() && bytes.Contains(raw, []byte(`"error"`)) {
 			var row struct {
-				Type    string
-				Message struct{ Role, StopReason, ErrorMessage string }
+				Type      string
+				Timestamp string
+				Message   struct{ Role, StopReason, ErrorMessage string }
 			}
 			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" && row.Message.StopReason == "error" {
 				read.modelError = modelErrorDetail(row.Message.ErrorMessage)
+				read.modelErrorAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
 			}
 		}
 		if bytes.Contains(raw, []byte(`"model_change"`)) {
