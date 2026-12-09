@@ -82,6 +82,12 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
+The HTML starts with one navigation bar and a closed More menu. The
+`Navigation` control beside Appearance opts into a desktop sidebar at 960 px
+and above, retaining the same navigation DOM and a browser-local choice. Every
+face keeps the Floor and Cost names. Print removes navigation and gives every
+view a full-width column.
+
 ## The card
 
 A task is one card. The card carries three things from the tracker record so
