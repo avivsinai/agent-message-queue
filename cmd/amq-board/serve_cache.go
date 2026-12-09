@@ -32,9 +32,7 @@ type serveSnapshot struct {
 	fresh      board.Freshness
 
 	history            func() (edge.HistoryViewPersistence, error)
-	historyOnce        sync.Once
 	historyStore       edge.HistoryViewPersistence
-	historyOpenErr     error
 	historyChecked     bool
 	historyStamp       historyViewStamp
 	historySnapshot    *boardusage.HistoryViewSnapshot
@@ -48,16 +46,16 @@ type historyViewStamp struct {
 }
 
 func (c *serveSnapshot) currentHistoryView() (edge.HistoryViewPersistence, historyViewStamp, error) {
-	// Resolve the pinned machine-local store once. Later HTTP probes use only
-	// its cheap view-file freshness check, not a second directory open/sync.
-	c.historyOnce.Do(func() {
-		if c.history != nil {
-			c.historyStore, c.historyOpenErr = c.history()
-		}
-	})
+	// Retain a successful open. ready/load already hold c.mu, so a transient
+	// failure returns here and the next probe can try opening it again.
 	store := c.historyStore
-	if c.historyOpenErr != nil {
-		return nil, historyViewStamp{}, c.historyOpenErr
+	if store == nil && c.history != nil {
+		var err error
+		store, err = c.history()
+		if err != nil {
+			return nil, historyViewStamp{}, err
+		}
+		c.historyStore = store
 	}
 	if store == nil {
 		return nil, historyViewStamp{}, errors.New("history store unavailable")

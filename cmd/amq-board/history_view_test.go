@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -69,7 +70,16 @@ const (
 	historyPrivateSource  = "/work/hidden-history-source"
 )
 
-func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
+type historyViewHTTPTest struct {
+	cache   *serveSnapshot
+	store   *historyViewReadCounter
+	handler http.Handler
+	path    string
+	view    boardusage.HistoryViewSnapshot
+}
+
+func newHistoryViewHTTPTest(t *testing.T, open func(edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error)) *historyViewHTTPTest {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -107,30 +117,43 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	if err := store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
-	var historyOpens atomic.Int32
-	cache := &serveSnapshot{store: &facts, now: time.Now, generation: initial.Generation, state: initial,
-		history: func() (edge.HistoryViewPersistence, error) { historyOpens.Add(1); return store, nil }}
-	live := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
-		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
+	now := func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) }
+	cache := &serveSnapshot{store: &facts, now: now, generation: initial.Generation, state: initial,
+		history: func() (edge.HistoryViewPersistence, error) { return open(store) }}
+	live := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: now, Ctx: ctx,
+		Logf: func(string, ...any) {}, Build: serveBuilder(cache, now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	live.ReadRequests()
-	handler := live.Handler("token", "host")
-	readView := func() (*boardusage.HistoryViewSnapshot, bool, string) {
-		t.Helper()
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
-		if w.Code != 200 {
-			t.Fatalf("model response = %d", w.Code)
-		}
-		body := w.Body.String()
-		for _, raw := range []string{historyPrivateSession, historyPrivateSource} {
-			if strings.Contains(body, raw) {
-				t.Fatalf("raw history attribution entered HTTP output: %q", raw)
-			}
-		}
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
-		return cache.historySnapshot, cache.historyUnavailable, body
+	return &historyViewHTTPTest{cache: cache, store: store, handler: live.Handler("token", "host"),
+		path: filepath.Join(base, "usage", "history-v1", "view.json"), view: view}
+}
+
+func (f *historyViewHTTPTest) read(t *testing.T) (*boardusage.HistoryViewSnapshot, bool, string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
+	if w.Code != 200 {
+		t.Fatalf("model response = %d", w.Code)
 	}
+	body := w.Body.String()
+	for _, raw := range []string{historyPrivateSession, historyPrivateSource} {
+		if strings.Contains(body, raw) {
+			t.Fatalf("raw history attribution entered HTTP output: %q", raw)
+		}
+	}
+	f.cache.mu.Lock()
+	defer f.cache.mu.Unlock()
+	return f.cache.historySnapshot, f.cache.historyUnavailable, body
+}
+
+func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
+	var historyOpens atomic.Int32
+	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+		historyOpens.Add(1)
+		return store, nil
+	})
+	store := testHTTP.store
+	readView := func() (*boardusage.HistoryViewSnapshot, bool, string) { return testHTTP.read(t) }
+	view := &testHTTP.view
 	first, unavailable, _ := readView()
 	if first == nil || first.Merge.Stats.Revision != 42 || !first.Merge.Stats.Pending || !first.Merge.Stats.Full || unavailable || store.reads.Load() != 1 {
 		t.Fatalf("first valid view = %+v, unavailable=%t reads=%d", first, unavailable, store.reads.Load())
@@ -142,19 +165,19 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	if store.reads.Load() != 1 || store.stats.Load() < 2 {
 		t.Fatalf("unchanged view was re-read: reads=%d stats=%d", store.reads.Load(), store.stats.Load())
 	}
-	if _, _, err = store.StatHistoryView(); err != nil {
+	if _, _, err := store.StatHistoryView(); err != nil {
 		t.Fatal(err)
 	}
 	view.Merge.Stats.Revision++
 	view.SourceTime = view.SourceTime.Add(time.Minute)
-	data, err = boardusage.EncodeHistoryView(view)
+	data, err := boardusage.EncodeHistoryView(*view)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(base, "usage", "history-v1", "view.json")
+	path := testHTTP.path
 	when := time.Now().Add(2 * time.Second)
 	if err := os.Chtimes(path, when, when); err != nil {
 		t.Fatal(err)
@@ -187,5 +210,28 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	}
 	if got := historyOpens.Load(); got != 1 {
 		t.Fatalf("history store opened %d times across HTTP reads, want one", got)
+	}
+}
+
+func TestServeHistoryOpenRetriesAfterFailure(t *testing.T) {
+	opens := 0
+	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+		opens++
+		if opens == 1 {
+			return nil, errors.New("transient open failure")
+		}
+		return store, nil
+	})
+	first, unavailable, _ := testHTTP.read(t)
+	if first != nil || !unavailable {
+		t.Fatalf("first failed open produced data: view=%+v unavailable=%t", first, unavailable)
+	}
+	view, unavailable, _ := testHTTP.read(t)
+	if view == nil || view.Merge.Stats.Revision != 42 || unavailable {
+		t.Fatalf("open did not recover without a restart: view=%+v unavailable=%t", view, unavailable)
+	}
+	_, _, _ = testHTTP.read(t)
+	if opens != 2 {
+		t.Fatalf("history open attempts = %d, want one failed open and one successful open", opens)
 	}
 }

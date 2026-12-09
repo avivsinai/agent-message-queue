@@ -203,11 +203,12 @@ remote snapshot. Transcript history lives under `history-v1/`:
   history pass with the caller's deadline before waiting. Partial work is
   retained for the next pass.
 - Watch validates and atomically publishes `view.json` from the deduplicated
-  history and current effective list prices. Serving opens the pinned history
-  store once, then reads this bounded, machine-local document after
-  publication and retains its last valid copy when a changed document cannot
-  be read. It uses the document's size and nanosecond modification time to
-  avoid unchanged reads and repeated directory opens. It never reads
+  history and current effective list prices. Serving retains the pinned
+  history store after its first successful open, then reads this bounded,
+  machine-local document after publication and retains its last valid copy
+  when a changed document cannot be read. A failed open returns its error and
+  can be retried by a later HTTP probe. The view uses its size and nanosecond
+  modification time to avoid unchanged reads and repeated directory opens. It never reads
   transcripts, history indexes, prices, or provider processes for this view.
   The derived document is not a plan-facts result, project snapshot, or
   sync/remote payload.
