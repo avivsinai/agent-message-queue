@@ -33,7 +33,7 @@ func (r worktreeTestRepo) run(t *testing.T, args ...string) string {
 func newWorktreeTestRepo(t *testing.T, dir string) worktreeTestRepo {
 	t.Helper()
 	home := t.TempDir()
-	env := fsq.StableGitEnvironment(os.Environ(), true)
+	env := fsq.StableGitEnvironment(os.Environ())
 	env = append(env, "HOME="+home, "GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
 	cmd := exec.Command("git", "init", "--quiet", "--initial-branch=main", dir)
 	cmd.Env = env

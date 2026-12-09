@@ -171,6 +171,7 @@ func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, fin
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false",
+		"-c", "log.showSignature=false",
 	}
 	argv = append(argv, overrides...)
 	argv = append(argv, args...)
@@ -237,17 +238,41 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, finishOnCance
 		// subsequent read-only checks still honor the canceled context.
 		cmd.Cancel = func() error { return nil }
 	}
-	cmd.Env = fsq.StableGitEnvironment(os.Environ(), false)
-	var stdout cappedGitOutput
-	cmd.Stdout = &stdout
+	// Stable diagnostic tokens support the typed offline-fetch refusal.
+	cmd.Env = append(fsq.StableGitEnvironment(os.Environ()), "LC_ALL=C")
+	var stdout, stderr cappedGitOutput
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	if stdout.overflow {
+	if stdout.overflow || stderr.overflow {
 		return nil, worktreeError("worktree_identity_unreadable", "git output exceeds 1 MiB")
 	}
 	if err != nil {
-		return nil, err
+		return nil, &worktreeGitCommandError{err: err, stderr: strings.TrimSpace(stderr.String())}
 	}
 	return stdout.Bytes(), nil
+}
+
+type worktreeGitCommandError struct {
+	err    error
+	stderr string
+}
+
+func (e *worktreeGitCommandError) Error() string {
+	if e.stderr == "" {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("%v: %s", e.err, e.stderr)
+}
+
+func (e *worktreeGitCommandError) Unwrap() error { return e.err }
+
+func gitNeedsFetch(err error) bool {
+	var commandErr *worktreeGitCommandError
+	if !errors.As(err, &commandErr) {
+		return false
+	}
+	stderr := strings.ToLower(commandErr.stderr)
+	return strings.Contains(stderr, "lazy fetch") && strings.Contains(stderr, "disabled")
 }
 
 func gitExitOne(err error) bool {
@@ -374,7 +399,7 @@ func observeWorktree(ctx context.Context, record gitWorktreeRecord, path string)
 	if !validWorktreeCommit(value) {
 		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "worktree HEAD is not a full commit")
 	}
-	status, err := runWorktreeGit(ctx, path, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
+	status, err := runWorktreeGit(ctx, path, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
 	}
@@ -470,7 +495,7 @@ func inspectWorktree(ctx context.Context, projectRoot string, declaration *Workt
 		return WorktreePlan{}, worktreeError("worktree_base_unresolved", "cannot resolve base %q to a commit", base)
 	}
 	baseCommit := strings.TrimSpace(string(commit))
-	date, err := runWorktreeGit(ctx, root, "show", "-s", "--format=%cI", baseCommit)
+	date, err := runWorktreeGit(ctx, root, "show", "-s", "--no-show-signature", "--format=%cI", baseCommit)
 	if err != nil {
 		return WorktreePlan{}, worktreeError("worktree_identity_unreadable", "cannot read the base commit date: %v", err)
 	}
@@ -514,6 +539,9 @@ func applyPreparedWorktree(ctx context.Context, projectRoot string, declaration 
 			return prepared, worktreeError("worktree_state_changed", "worktree path changed since preparation; prepare again")
 		}
 		if _, err := runWorktreeGitWithCancellation(ctx, root, true, "worktree", "add", "--detach", "--", prepared.Path, prepared.BaseCommit); err != nil {
+			if gitNeedsFetch(err) {
+				return prepared, worktreeError("worktree_fetch_required", "required Git objects are not local; fetch them outside launch and prepare again without replacing any partial checkout")
+			}
 			return prepared, worktreeError("worktree_create_failed", "git worktree add failed; inspect and preserve the declared path: %v", err)
 		}
 		records, err := worktreeRegistry(ctx, root)
