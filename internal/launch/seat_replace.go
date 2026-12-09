@@ -219,9 +219,6 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasJournal {
-		if journal.SeatOp != nil && journal.SeatOp.KeepConversation {
-			req.KeepConversation = journal.SeatOp.KeepConversation
-		}
 		if journal.SeatOp != nil && journal.SeatOp.Operation == SeatOpReplace && journal.SeatOp.Handle == req.Handle && journal.SeatOp.KeepConversation != req.KeepConversation {
 			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match")
 			return r
@@ -332,10 +329,6 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		}
 	}
 
-	// Competing handle must not have an unresolved FreshReplace attempt.
-	if ticket, exists, loadErr := loadOptionalExecutionTicket(req.Root, req.Handle); loadErr == nil && exists && ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.KeepConversation {
-		req.KeepConversation = true
-	}
 	if other, uErr := unresolvedFreshSeatReplace(req.Root, binding, req.Handle); uErr != nil {
 		r.refuse("ticket_unverified", uErr.Error())
 		return r
@@ -351,6 +344,10 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasPriorTicket && priorTicket.RecoveryAttempt != nil && priorTicket.RecoveryAttempt.FreshReplace {
+		if priorTicket.RecoveryAttempt.KeepConversation != req.KeepConversation {
+			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match")
+			return r
+		}
 		return convergeExistingFreshAttempt(req, tmuxBackend, binding, paneID, priorTicket, r)
 	}
 	if req.AbandonFailed {
@@ -2145,8 +2142,7 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		Root:                 req.Root,
 		Config:               cfg,
 		Adapters:             req.Adapters,
-		Fresh:                !req.KeepConversation,
-		ResumeOnly:           req.KeepConversation,
+		Fresh:                true,
 		TrustDeclaration:     true,
 		ExecutionOptions:     withAdapterExecution(cfg, req.Adapters, req.ExecutionOptions),
 		CallerContext:        req.CallerContext,
@@ -2171,15 +2167,39 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 	for _, p := range planned {
 		plan.Agents = append(plan.Agents, p.plan)
 		if p.plan.Handle == req.Handle {
-			target = p
-			if req.KeepConversation && (p.plan.ConversationID == "" || p.record.State != CaptureReady || p.plan.ConversationID != p.record.Identity.ID) {
-				return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("target did not produce a validated resume plan")
-			}
-			foundTarget = true
+			target, foundTarget = p, true
 		}
 	}
 	if !foundTarget {
 		return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "seat_not_declared", fmt.Errorf("handle %s not in fresh plan", req.Handle)
+	}
+	if req.KeepConversation {
+		// A single saved conversation governs one-seat resume planning.
+		// Untouched siblings are not required to be capture-ready or
+		// resume-enabled. Their fresh carriers above retain the existing
+		// whole-project trust contract without creating fresh tickets.
+		for _, cfgAgent := range cfg.Agents {
+			if cfgAgent.Handle == req.Handle {
+				reconcileReq.Config.Agents = []ProjectAgentConfig{cfgAgent}
+				break
+			}
+		}
+		reconcileReq.Fresh = false
+		reconcileReq.ResumeOnly = true
+		resumed, resumeErr := buildReconcilePlan(reconcileReq, seatNonce, &res)
+		if resumeErr != nil || len(resumed) != 1 {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("build target-only resume: %w; rows=%d", resumeErr, len(resumed))
+		}
+		target = resumed[0]
+		reconcileReq.Config.Agents = cfg.Agents
+		if target.plan.ConversationID == "" || target.record.State != CaptureReady || target.plan.ConversationID != target.record.Identity.ID {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("target did not produce a validated resume plan")
+		}
+		for i := range plan.Agents {
+			if plan.Agents[i].Handle == req.Handle {
+				plan.Agents[i] = target.plan
+			}
+		}
 	}
 	trust, err := reconcileReq.planTrust(plan)
 	if err != nil {

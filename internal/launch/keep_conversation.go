@@ -11,114 +11,104 @@ import (
 // committedConversationArgs projects user-declared arguments off an old
 // target carrier. The old ticket never supplies input to a new execution plan.
 func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
-	argv := slices.Clone(ticket.TargetArgv)
-	if len(argv) == 0 {
-		return nil, fmt.Errorf("previous target command is absent")
-	}
 	if err := ticket.Validate(); err != nil {
 		return nil, fmt.Errorf("previous execution ticket is invalid: %w", err)
 	}
-	prefix := terminalExecutionPrefix(argv, ticket.Wrapper)
-	if prefix >= len(argv) || argv[prefix] == "" {
+	prefix := terminalExecutionPrefix(ticket.TargetArgv, ticket.Wrapper)
+	if prefix >= len(ticket.TargetArgv) || ticket.TargetArgv[prefix] == "" {
 		return nil, fmt.Errorf("previous provider executable is not in its adapter carrier")
 	}
-	argv = argv[prefix:]
-	conversationSelectors := map[int]string{}
-	codexDynamic := map[int]DynamicArgKind{}
+	argv := slices.Clone(ticket.TargetArgv[prefix:])
+	drop := map[int]bool{}
 	for _, dynamic := range ticket.DynamicArgv {
-		// DynamicArgv describes the provider's argv after terminal wrappers.
-		// Its origin is ProviderExecutable within the terminal command.
-		i := dynamic.Index - prefix
-		if i < 0 || i >= len(argv) {
+		i := dynamic.Index
+		if i <= 0 || i >= len(argv) {
 			return nil, fmt.Errorf("previous generated argument index is invalid")
 		}
-		if dynamic.Kind == DynamicArgCodexIdentity || dynamic.Kind == DynamicArgCodexMailboxesPath {
-			codexDynamic[i] = dynamic.Kind
+		switch dynamic.Kind {
+		case DynamicArgLaunchNonce:
 			continue
-		}
-		if dynamic.Kind != DynamicArgConversationID && dynamic.Kind != DynamicArgLaunchNonce {
-			continue
-		}
-		if dynamic.Kind == DynamicArgLaunchNonce {
-			continue
-		}
-		if i < 1 {
-			return nil, fmt.Errorf("previous dynamic identity selector is invalid")
-		}
-		selectorAt := i - 1
-		if ticket.Provider == CodexProvider && i == len(argv)-1 {
-			// The saved ID is the positional operand of resume. Discard the
-			// subcommand only after locating its identity operand.
-			selectorAt = 1
-		}
-		conversationSelectors[selectorAt] = argv[selectorAt]
-	}
-	generated := func(i int) (int, bool) {
-		if selector, ok := conversationSelectors[i]; ok {
-			id := ticket.ConversationID
-			if ticket.PreSpawnAcquire && argv[i+1] == preSpawnConversationPlaceholder {
-				id = argv[i+1]
+		case DynamicArgCodexIdentity:
+			if argv[i-1] != "-c" {
+				return nil, fmt.Errorf("invalid generated Codex identity")
 			}
-			if argv[i+1] != id {
-				return 0, false
+			if _, ok := codexIdentitySlotKey(argv, i); !ok {
+				return nil, fmt.Errorf("invalid generated Codex identity")
 			}
-			if argv[i] != selector {
-				return 0, false
+			drop[i-1], drop[i] = true, true
+			continue
+		case DynamicArgCodexMailboxesPath:
+			// This is a declared user override resolved to a root at
+			// execution. Preserve the declaration for comparison.
+			continue
+		case DynamicArgConversationID:
+			if ticket.Provider == CodexProvider {
+				if argv[i] != ticket.ConversationID && !ticket.PreSpawnAcquire {
+					return nil, fmt.Errorf("Codex resume identity differs from saved identity")
+				}
+				drop[i] = true
+				continue
+			}
+			if i < 2 || (argv[i] != ticket.ConversationID && !(ticket.PreSpawnAcquire && argv[i] == preSpawnConversationPlaceholder)) {
+				return nil, fmt.Errorf("invalid previous conversation identity")
 			}
 			switch ticket.Provider {
-			case CodexProvider:
-				if selector == "resume" && id == ticket.ConversationID {
-					return 1, true
-				}
 			case AgyProvider:
-				if selector == "--conversation" && id == ticket.ConversationID {
-					return 2, true
-				}
-			case CursorProvider:
-				if selector == "--resume" && id == ticket.ConversationID {
-					return 2, true
+				if argv[i-1] != "--conversation" {
+					return nil, fmt.Errorf("invalid previous conversation selector")
 				}
 			default:
-				if selector == "--session-id" || selector == "--resume" && id == ticket.ConversationID {
-					return 2, true
+				if argv[i-1] != "--session-id" && argv[i-1] != "--resume" {
+					return nil, fmt.Errorf("invalid previous conversation selector")
 				}
 			}
-			return 0, false
+			drop[i-1], drop[i] = true, true
 		}
+	}
+	if ticket.Provider == CodexProvider {
+		if ticket.PreSpawnAcquire {
+			if len(argv) < codexDaemonTemplateStart || argv[1] != "--remote" || argv[3] != "-c" ||
+				argv[4] != CodexNoUpdatePromptOverride || argv[5] != "resume" || argv[6] != "-C" || argv[7] != ticket.Cwd {
+				return nil, fmt.Errorf("invalid Codex daemon carrier")
+			}
+			for i := 1; i < codexDaemonTemplateStart; i++ {
+				drop[i] = true
+			}
+		} else if ticket.Mode == AdapterModeCapture && ticket.ConversationID != "" {
+			if len(argv) < 2 || argv[1] != "resume" {
+				return nil, fmt.Errorf("invalid Codex resume selector")
+			}
+			drop[1] = true
+		}
+	}
+	for i := 1; i < len(argv); i++ {
 		switch ticket.Provider {
 		case ClaudeProvider:
-			if argv[i] == "--name" && i+1 < len(argv) && validSessionLabel(argv[i+1]) && strings.HasSuffix(argv[i+1], "/"+ticket.Handle) {
-				return 2, true
+			if argv[i] == "--name" && i+1 < len(argv) && ticket.Execution != nil && ticket.Execution.Named &&
+				validSessionLabel(argv[i+1]) && strings.HasSuffix(argv[i+1], "/"+ticket.Handle) {
+				drop[i], drop[i+1] = true, true
 			}
-			if i+1 < len(argv) && argv[i] == "-c" {
-				if argv[i+1] == CodexNoUpdatePromptOverride || validGeneratedCodexNotify(argv[i+1], ticket) {
-					return 2, true
-				}
-				switch codexDynamic[i+1] {
-				case DynamicArgCodexIdentity:
-					if _, ok := codexIdentitySlotKey(argv, i+1); ok {
-						return 2, true
-					}
-				case DynamicArgCodexMailboxesPath:
-					if strings.HasPrefix(argv[i+1], codexMailboxesArgPrefix) {
-						return 2, true
-					}
-				}
+		case CodexProvider:
+			if ticket.PreSpawnAcquire {
+				continue
+			}
+			if i+1 < len(argv) && argv[i] == "-c" &&
+				(argv[i+1] == CodexNoUpdatePromptOverride || validGeneratedCodexNotify(argv[i+1], ticket)) {
+				drop[i], drop[i+1] = true, true
 			}
 		}
-		return 0, false
+	}
+	if ticket.InitialInput != nil {
+		if ticket.InitialInput.ArgvIndex != len(argv)-1 {
+			return nil, fmt.Errorf("invalid prior initial-input index")
+		}
+		drop[ticket.InitialInput.ArgvIndex] = true
 	}
 	filtered := argv[:1]
 	for i := 1; i < len(argv); i++ {
-		if ticket.InitialInput != nil && ticket.InitialInput.ArgvIndex-prefix == i {
-			continue
-		}
-		n, ok := generated(i)
-		if !ok || n < 1 || n > 2 || i+n > len(argv) {
+		if !drop[i] {
 			filtered = append(filtered, argv[i])
-			continue
 		}
-		i += n - 1
 	}
 	args, bypass, err := PartitionStaticProviderArgs(ticket.Provider, filtered[1:])
 	if err != nil {
@@ -166,21 +156,35 @@ func modelOnlyConversationDiff(previous, current []string, provider string) erro
 }
 
 func splitModelArgs(provider string, args []string) (model []string, static []string, ok bool) {
+	lastModel, lastEffort, lastReasoning := "", "", ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
-		case arg == "--model" || arg == "--effort" && provider == AgyProvider:
-			if i+1 >= len(args) || arg == "--effort" && provider != AgyProvider {
-				return nil, nil, false
+		case (arg == "--model" || arg == "--effort" && provider == AgyProvider) && i+1 < len(args):
+			value := args[i+1]
+			if arg == "--model" {
+				lastModel = value
+			} else {
+				lastEffort = value
 			}
-			model = append(model, arg, args[i+1])
 			i++
 		case arg == "-c" && provider == CodexProvider && i+1 < len(args) && strings.HasPrefix(args[i+1], "model_reasoning_effort="):
-			model = append(model, arg, args[i+1])
+			lastReasoning = args[i+1]
 			i++
+		case arg == "--model" || arg == "--effort" && provider == AgyProvider:
+			return nil, nil, false
 		default:
 			static = append(static, arg)
 		}
+	}
+	if lastModel != "" {
+		model = append(model, "--model", lastModel)
+	}
+	if lastEffort != "" {
+		model = append(model, "--effort", lastEffort)
+	}
+	if lastReasoning != "" {
+		model = append(model, "-c", lastReasoning)
 	}
 	return model, static, true
 }

@@ -348,7 +348,11 @@ func (ticket ExecutionTicket) Validate() error {
 					return fmt.Errorf("prior conversation snapshot: %w", err)
 				}
 			}
-		} else if a.BaselineBinding != nil || a.TargetRevision != "" || a.PriorTicket != nil || a.PriorConversation != nil {
+		}
+		if a.KeepConversation && !a.FreshReplace {
+			return fmt.Errorf("keep conversation requires a fresh seat replace recovery attempt")
+		}
+		if !a.FreshReplace && (a.BaselineBinding != nil || a.TargetRevision != "" || a.PriorTicket != nil || a.PriorConversation != nil) {
 			return fmt.Errorf("unexpected fresh seat replace fields on ordinary recovery attempt")
 		}
 	}

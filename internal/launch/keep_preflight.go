@@ -2,6 +2,7 @@ package launch
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 )
 
@@ -43,8 +44,12 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if err != nil {
 		return fmt.Errorf("keep_conversation_requires_model_only: load saved conversation: %w", err)
 	}
+	identityMatches := record.Identity.ID == ticket.ConversationID
+	if ticket.PreSpawnAcquire && ticket.State == ExecutionPending && ticket.ConversationID == "" {
+		identityMatches = record.Identity.Provider == AgyProvider || record.Identity.Provider == CursorProvider
+	}
 	if record.State != CaptureReady || record.PiSession != nil || record.Identity.Provider != ticket.Provider ||
-		record.Identity.ID == "" || record.Identity.ID != ticket.ConversationID || ticket.State != ExecutionAcknowledged {
+		record.Identity.ID == "" || !identityMatches || ticket.State != ExecutionAcknowledged && ticket.State != ExecutionPending {
 		return fmt.Errorf("keep_conversation_requires_model_only: validated same-provider saved conversation and previous ticket identity are required")
 	}
 	previousArgs, err := committedConversationArgs(ticket)
@@ -58,11 +63,24 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if current.Adapter != ticket.Provider {
 		return fmt.Errorf("keep_conversation_requires_model_only: adapter is not a model-only field")
 	}
-	if target.plan.Cwd != ticket.Cwd || !reflect.DeepEqual(target.plan.Wrapper, ticket.Wrapper) {
-		return fmt.Errorf("keep_conversation_requires_model_only: cwd/wrapper are not model-only fields")
+	if target.plan.Cwd != ticket.Cwd {
+		return fmt.Errorf("keep_conversation_requires_model_only: cwd changed")
 	}
-	if !reflect.DeepEqual(target.plan.InitialInput, ticket.InitialInput) {
-		return fmt.Errorf("keep_conversation_requires_model_only: prompt is not a model-only field")
+	if !reflect.DeepEqual(target.plan.Wrapper, ticket.Wrapper) {
+		return fmt.Errorf("keep_conversation_requires_model_only: wrapper changed")
+	}
+	if !maps.Equal(target.plan.EnvOverlay, ticket.TargetEnv) {
+		return fmt.Errorf("keep_conversation_requires_model_only: environment changed")
+	}
+	newProvider, err := providerExecutable(target.plan)
+	if err != nil || newProvider != ticket.ProviderExecutable {
+		return fmt.Errorf("keep_conversation_requires_model_only: executable changed")
+	}
+	oldInput := ticket.InitialInput
+	newInput := target.plan.InitialInput
+	if (oldInput == nil) != (newInput == nil) || oldInput != nil &&
+		(oldInput.Kind != newInput.Kind || oldInput.SHA256 != newInput.SHA256) {
+		return fmt.Errorf("keep_conversation_requires_model_only: prompt/initial_input changed")
 	}
 	if current.ResumePolicy != ResumeEnabled {
 		return fmt.Errorf("keep_conversation_requires_model_only: resume_policy must be enabled")
