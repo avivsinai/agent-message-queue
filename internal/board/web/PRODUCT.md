@@ -10,7 +10,8 @@ web
 
 A static HTML page that `amq-board --html --out <file>` renders from Go
 `html/template`. The files are under `internal/board/web/`: one template, one
-hand-written stylesheet, and one script. The page embeds only its publication
+hand-written stylesheet, and one script, plus one server-rendered template
+per `ViewSpec` model projection under `views/`. The page embeds only its publication
 identity and the attachable tasks; message bodies and complete evidence stay in
 `--json`. Every task, pull request, issue, and request carries a one-sentence
 summary cut from its own prose; the page never embeds a full body. Growing groups show their count and newest entries. No external
@@ -50,6 +51,9 @@ structured identity controls how source records are grouped.
 
 ## Capabilities and Constraints
 
+- Home summarizes the first owner items, decisions made without the owner,
+  Flow stage counts and Floor state counts, linking each summary to the full
+  view. It reads the same publication as those views.
 - Inbox lists what waits on the owner: each decision with its options, pros
   and cons, the recommended option with its stated reasons, whether it
   blocks work, what happens if the answer comes later, and one copied answer
@@ -109,10 +113,10 @@ structured identity controls how source records are grouped.
 
 ## Brand Commitments
 
-- Inbox, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
-  waits on the owner. Flow shows where all work stands and
+- Inbox, Home, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
+  waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Requests, Standing orders, History, and Sources sit under More; Agents and
+  limits. Decisions, Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

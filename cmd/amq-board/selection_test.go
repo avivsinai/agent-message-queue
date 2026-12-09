@@ -8,7 +8,44 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
+
+func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
+	record := board.Message{
+		ID: "untitled", Key: "/base#untitled", Kind: format.KindDecision,
+		From: "lead", Created: "2026-11-01T12:00:00Z",
+		Body: "Choice without a subject",
+		Context: map[string]any{"decision": map[string]any{
+			"decided": "Keep the behavior", "door": format.DoorTwoWay,
+			"options": []any{map[string]any{"label": "Keep the behavior"}, map[string]any{"label": "Change it"}},
+		}},
+	}
+	state := board.Snapshot{Messages: map[string]board.Message{record.Key: record}}
+	var out strings.Builder
+	if err := writeSelection(&out, state, board.Model{}, "decisions", "", true); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Decisions struct {
+			Total   int `json:"total"`
+			Records []struct {
+				Subject string `json:"subject"`
+				Text    string `json:"text"`
+			} `json:"records"`
+		} `json:"decisions"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Decisions.Total != 1 || len(got.Decisions.Records) != 1 {
+		t.Fatalf("decisions wrapper = %s", out.String())
+	}
+	row := got.Decisions.Records[0]
+	if row.Subject != "" || row.Text != "Keep the behavior" {
+		t.Fatalf("machine-facing subject or text changed: %+v", row)
+	}
+}
 
 func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -20,6 +57,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		Forge:      []board.Card{card}, Flow: []board.StageView{{Title: "Building", CardIDs: []string{card.ID}}},
 		Sources:  []board.SourceView{{Name: "git", Status: board.StatusDegraded}},
 		Stations: []board.Station{},
+		Inbox:    board.Inbox{Items: []board.OwnerItem{{ID: "question", Title: "Choose retry", Kind: "question", Summary: "Select one policy", Since: now}}},
 	}
 	m.Columns = []board.ColumnView{{Title: "Work", Cards: []board.Card{card}}}
 	m.Dormant = []board.DormantMailboxes{{Session: "work", Count: 1}}
@@ -36,6 +74,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	}
 	for _, tc := range []struct{ view, start, end, fields string }{
 		{"inbox", "\n== Inbox ==", "\n== Next ==", "inbox"},
+		{"home", "\n== Home ==", "\n== Flow ==", "home"},
 		{"flow", "\n== Flow ==", "\n== Floor ==", "flow cards"},
 		{"floor", "\n== Floor ==", "\n== Work (", "stations dormant_mailboxes"},
 		{"cost", "usage: fleet ", "\n== Inbox ==", "usage"},
@@ -72,6 +111,14 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 				}
 				delete(got, key)
 				switch key {
+				case "home":
+					var selected struct {
+						Needs []struct{ Title string }
+						Flow  []struct{ Title string }
+					}
+					if err := json.Unmarshal(val, &selected); err != nil || len(selected.Needs) != 1 || selected.Needs[0].Title != "Choose retry" || len(selected.Flow) != 1 {
+						t.Errorf("home = %s", val)
+					}
 				case "cards":
 					var named []struct{ ID, Title string }
 					if err := json.Unmarshal(val, &named); err != nil || len(named) != 1 || named[0].ID != card.ID || named[0].Title != card.Title {

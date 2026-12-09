@@ -639,6 +639,9 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		if err != nil {
 			return err
 		}
+		// Completed owner-send records have their own age-based cleanup.
+		// Snapshot or evidence history size must not hold them indefinitely.
+		s.pruneOwnerActions(state.PublishedAt)
 		if len(data) > snapshotLimit-snapshotReserve && state.pruneHistory(len(data)-pruneTarget, nil) {
 			if data, err = snapshotBytes(&state); err != nil {
 				return err
@@ -1630,6 +1633,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
+	m.BaseRoot = s.BaseRoot
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage

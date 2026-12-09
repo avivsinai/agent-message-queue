@@ -1,6 +1,9 @@
 package board
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type viewCard struct {
 	ID        string    `json:"id"`
@@ -33,6 +36,47 @@ type viewRequest struct {
 	To      []string `json:"to"`
 	Created string   `json:"created"`
 	ReplyBy string   `json:"reply_by,omitempty"`
+}
+
+// viewDecision is the machine-facing row. It deliberately excludes Inbox
+// actions, root-qualified keys, rendered ages and duplicate field names.
+type viewDecision struct {
+	ID         string   `json:"id"`
+	Subject    string   `json:"subject"`
+	From       string   `json:"from"`
+	Text       string   `json:"text"`
+	Door       string   `json:"door,omitempty"`
+	State      string   `json:"state"`
+	Created    string   `json:"created"`
+	Refs       []string `json:"refs"`
+	Options    []string `json:"options"`
+	NotTaken   []string `json:"not_taken"`
+	AnsweredAt string   `json:"answered_at,omitempty"`
+}
+
+func viewDecisionRecord(row DecisionRecord) viewDecision {
+	options := make([]string, 0, len(row.Options))
+	for _, option := range row.Options {
+		options = append(options, option.Label)
+	}
+	return viewDecision{
+		ID: row.MessageID, Subject: row.Subject, From: row.From, Text: row.Text,
+		Door: row.Door, State: row.State, Created: row.Created,
+		Refs: append([]string{}, row.Refs...), Options: options,
+		NotTaken: append([]string{}, row.NotTaken...), AnsweredAt: row.AnsweredAt,
+	}
+}
+
+func (r DecisionRecord) MarshalJSON() ([]byte, error) {
+	return json.Marshal(viewDecisionRecord(r))
+}
+
+func decisionFields(m Model) map[string]any {
+	rows := make([]viewDecision, 0, len(m.Decisions.Records))
+	for _, row := range m.Decisions.Records {
+		rows = append(rows, viewDecisionRecord(row))
+	}
+	return map[string]any{"decisions": map[string]any{"total": m.Decisions.Total, "records": rows}}
 }
 
 func requestSummary(v RequestView) map[string]any {

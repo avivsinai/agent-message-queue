@@ -10,6 +10,7 @@
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
+  var wide = window.matchMedia("(min-width: 960px)");
   var snapshot = {};
   try { snapshot = JSON.parse(document.getElementById("model").textContent); } catch (e) { /* the server still renders every record */ }
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
@@ -99,6 +100,8 @@
     if (target) {
       keyboardNav = false;
       if (target.matches(".card-sheet")) { target.open = true; }
+      var disclosure = target.closest("details");
+      if (disclosure) { disclosure.open = true; }
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});
@@ -177,10 +180,18 @@
       save();
     });
   }
-  // More is one closed menu under the bar on every view and width.
-  function placeSecondary() { if (secondary) { secondary.open = false; } }
+  // More is persistent content only for the selected desktop sidebar. The
+  // default and every narrower viewport keep a dismissible top-bar menu.
+  function sidebarActive() { return wide.matches && document.body.dataset.navigation === "sidebar"; }
+  function placeSecondary(fromNavigationControl) {
+    if (!secondary) { return; }
+    var inside = fromNavigationControl === true || secondary.contains(document.activeElement);
+    secondary.open = sidebarActive();
+    if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
+  }
+  wide.addEventListener("change", placeSecondary);
   function closeMenu(focus) {
-    if (!secondary || !secondary.open) { return false; }
+    if (sidebarActive() || !secondary || !secondary.open) { return false; }
     secondary.open = false;
     if (focus) { secondary.querySelector("summary").focus({preventScroll:true}); }
     return true;
@@ -224,6 +235,21 @@
   appearance.addEventListener("change", function () {
     applyTheme(appearance.value);
     try { window.localStorage.setItem("amq-board-appearance", appearance.value); } catch (e) { /* theme still applies to this view */ }
+  });
+
+  var navigation = document.getElementById("navigation");
+  var placement = "top";
+  try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
+  function applyNavigation(value, fromControl) {
+    if (value !== "sidebar") { value = "top"; }
+    document.body.dataset.navigation = value;
+    navigation.value = value;
+    placeSecondary(fromControl);
+  }
+  applyNavigation(placement, false);
+  navigation.addEventListener("change", function () {
+    applyNavigation(navigation.value, true);
+    try { window.localStorage.setItem("amq-board-navigation", navigation.value); } catch (e) { /* the choice still applies to this view */ }
   });
 
   function manualCopy(button, command) {
@@ -341,6 +367,94 @@
         }
       } catch (_) {
         status.textContent = "Delivery unconfirmed. Check the standing-orders thread before retrying.";
+      }
+    });
+  }
+  var writeAuthority = document.querySelector("[data-write-token]");
+  // Drafts survive Update. An id stays paired with its exact text and kind,
+  // even while the visible draft changes, so edit-back is the same attempt.
+  if (writeAuthority) {
+    function sendKey(form) { return storageKey + ":send:" + form.dataset.session + "/" + form.dataset.handle; }
+    function signature(form) { return form.querySelector("[data-owner-send-kind]").value + "\n" + form.querySelector("[data-owner-send-text]").value; }
+    function readSend(form) {
+      try { return JSON.parse(window.sessionStorage.getItem(sendKey(form)) || "{}"); } catch (e) { return {}; }
+    }
+    function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
+    function persistSend(form, reserve) {
+      var previous = readSend(form), draft = signature(form);
+      if (!reserve && validActionId(previous.id) && previous.draft && previous.draft !== draft) {
+        // Only the visible fields changed. Keep the original reservation; a
+        // different text or kind cannot reuse it, but edit-back must restore it.
+        previous.working_kind = form.querySelector("[data-owner-send-kind]").value;
+        previous.working_text = form.querySelector("[data-owner-send-text]").value;
+      } else {
+        previous = {kind: form.querySelector("[data-owner-send-kind]").value, text: form.querySelector("[data-owner-send-text]").value, id: form.dataset.actionId || "", draft: draft};
+      }
+      try { window.sessionStorage.setItem(sendKey(form), JSON.stringify(previous)); } catch (e) { /* the form still works for this page load */ }
+    }
+    function clearSend(form) {
+      try { window.sessionStorage.removeItem(sendKey(form)); } catch (e) { /* storage is optional */ }
+    }
+    function syncSendIdentity(form) {
+      var stored = readSend(form);
+      if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }
+      if (stored.draft === signature(form) && validActionId(stored.id)) { form.dataset.actionId = stored.id; }
+      persistSend(form, false);
+    }
+    document.querySelectorAll("[data-owner-send-form]").forEach(function (form) {
+      var stored = readSend(form);
+      var text = typeof stored.working_text === "string" ? stored.working_text : stored.text;
+      var kind = stored.working_kind || stored.kind;
+      if (typeof text === "string") { form.querySelector("[data-owner-send-text]").value = text; }
+      if (kind === "todo" || kind === "question") { form.querySelector("[data-owner-send-kind]").value = kind; }
+      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
+      if (validActionId(stored.id) && (stored.draft === undefined || stored.draft === signature(form))) { form.dataset.actionId = stored.id; }
+      form.addEventListener("input", function () { syncSendIdentity(form); });
+      form.addEventListener("change", function () { syncSendIdentity(form); });
+    });
+    document.addEventListener("submit", async function (event) {
+      var form = event.target.closest("[data-owner-send-form]");
+      if (!form) { return; }
+      event.preventDefault();
+      if (form.dataset.busy) { return; }
+      var kind = form.querySelector("[data-owner-send-kind]"), text = form.querySelector("[data-owner-send-text]");
+      var button = form.querySelector("button[type=submit]"), output = form.querySelector(".owner-send-result");
+      var check = form.querySelector(".check-thread");
+      function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
+      function uncertain(command) {
+        report("Delivery unconfirmed. Check the thread:", true);
+        if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; check.hidden = false; }
+      }
+      if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }
+      if (!text.value.trim()) { report("Enter a message.", true); return; }
+      if (new TextEncoder().encode(text.value).length > Number(form.dataset.ownerSendMaxBytes)) { report("The message exceeds " + form.dataset.ownerSendLimit + ".", true); return; }
+      var savedAttempt = validActionId(form.dataset.actionId) && form.dataset.draft !== undefined && form.dataset.draft === signature(form);
+      // An unchanged saved attempt may look up its result after staleness.
+      // The server still enforces freshness before a new delivery.
+      if (!savedAttempt && Date.now() - confirmedAt > freshnessWindow * 1000) { report("Update the published board before sending. Your draft and action id are preserved.", true); return; }
+      form.dataset.busy = "true";
+      form.dataset.actionId = form.dataset.actionId || "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+      form.dataset.draft = signature(form);
+      persistSend(form, true);
+      check.hidden = true;
+      form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
+      button.setAttribute("aria-busy", "true");
+      var payload = {action: "send.handle", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: kind.value, text: text.value};
+      if (form.dataset.session) { payload.session = form.dataset.session; }
+      report("Sending…", false);
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.id) {
+          report((reply.replayed ? "Already sent; saved result replayed: " : "Sent to " + reply.recipient + ": ") + reply.id, false);
+          delete form.dataset.actionId; delete form.dataset.draft; text.value = ""; clearSend(form);
+        } else if (reply && reply.indeterminate && reply.check_thread) { uncertain(reply.check_thread); }
+        else if (reply) { report(reply.reason || "Delivery is unconfirmed. Your action id is preserved.", true); }
+        else { report("The board restarted. Open its new URL; this draft stays only in this tab.", true); }
+      } catch (_) { report("No response. Retry with the same action id; the board prevents a duplicate send.", true); }
+      finally {
+        delete form.dataset.busy; button.removeAttribute("aria-busy");
+        form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
     });
   }

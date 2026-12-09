@@ -59,6 +59,8 @@ is true for this pass; the source's name is the incident identity.
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
+| `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
+| `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
@@ -69,9 +71,23 @@ is true for this pass; the source's name is the incident identity.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
+`decided[].reply_disposition` is `recorded` or `not_recorded` from the published
+owner reply, not from whether a body was hydrated; the reply body is omitted.
+Home text names stale or unavailable fleet evidence instead of treating it as a
+fresh, empty roster. A non-stale, complete AMQ read with no seats is `none`.
+A matching freshness stamp can keep that quiet roster current without changing
+its observation time.
+
 The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
+
+The HTML starts with one navigation bar and a closed More menu. The
+`Navigation` control beside Appearance opts into a desktop sidebar at 960 px
+and above, retaining the same navigation DOM and a browser-local choice. Every
+face keeps the Floor and Cost names. Print removes navigation and gives every
+view a full-width column.
 
 ## The card
 
@@ -158,6 +174,23 @@ window passes.
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
+## Decisions
+
+Open **More → Decisions** for the read-only history, or run
+`amq-board --view decisions`.
+
+Decisions lists retained `kind: decision` records, including two-way
+and one-way records that are not eligible for the Inbox window. It excludes
+standing orders and their withdrawals, which belong to Orders, and replies
+that inherit `kind: decision` without decision context. Current
+one-way choices wait in the Inbox as questions. An `Overrule: choose` todo
+from the owner marks its direct-parent record `overruled`; another owner
+reply marks it `answered_by_owner`; an owner-authored record is
+`decided_by_owner`, and other records are `decided_without_owner`.
+The view is read-only and links to the existing Inbox answer and overrule
+cards. Web and text bound chosen text to 280 characters; JSON retains the
+full chosen text and bounded 50 newest records alongside the integer total.
+
 ## Floor
 
 The Floor is one plate per agent seat of the AMQ roster. A seat shows
@@ -173,9 +206,10 @@ one group labelled "base root" and follow the same Floor rules as named
 sessions. In a project that also has named sessions, base-root mailboxes
 appear as a group in the Quiet part of the Floor; remove a stale one with
 `amq cleanup --mailbox <handle> --root <base root>`. Reply,
-Drain, Wake-check and Message actions are not offered on these plates:
-they route through `--session`, which cannot name the base root, so the
-action builder fails closed.
+Drain and Wake-check actions are not offered on these plates: they route
+through `--session`, which cannot name the base root. Message is the sole
+exception for one base-roster handle: the owner form sends a `todo` or
+`question` with literal stdin text and an explicitly pinned `--root`.
 
 The state is the first that matches:
 
@@ -611,8 +645,10 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
-History and Sources under More. Every figure comes from
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
+decisions made without the owner, Flow stages and Floor states, with links
+to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
@@ -620,6 +656,13 @@ selectable command field. The live page polls `pane.json` every
 confirmed read-clock projection exists, and reloads only when Update is
 clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
+
+Every page is one `ViewSpec`: a model projection, a named
+`web/views/<id>.html` template, a text writer, and JSON fields. Home shares
+that list for HTML, text and `--view home [--json]`. Its projection reads the
+same published model as the other views; it acquires no source and has no
+separate poll. The server renders every partial into the page, so Update
+replaces Home with every other section.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 64 KiB as `user` through a per-start token. When
@@ -632,6 +675,31 @@ duplicate. Two concurrent legacy publications that interrupt one sync
 commit leave the failing command printing
 `another writer published during this commit; run the command again`;
 no publication is lost.
+
+A base-roster seat's Floor plate also has a Message form. Message sends
+`todo`; Request sends `question`, with text limited to 64 KiB. The server
+revalidates the recipient in the current roster and always dispatches
+`amq send` as `user` from the authenticated base root. It requires an
+owner-unpinned serve process, under the same guard as browser answers.
+Named-session plates keep
+their copy-only send commands; no session field can turn
+the form into a cross-session or fanout send.
+
+Each form attempt carries an `A-<8 hex UTC creation minute>-<12 hex random
+digits>` action id. Before dispatch, the
+board atomically reserves `<board>/owner-actions/<id>.json` (mode `0600`)
+under the owner action lock with a request fingerprint. An identical retry
+replays the saved message id and recipients without sending; a different
+request with the same id is refused. A reservation whose delivery is
+uncertain is indeterminate and refuses another send, including after a
+crash between reservation and dispatch. Unknown delivery never becomes
+an automatic retry. The file holds no message text. Completed attempt
+records expire with the history prune; pending and unreadable records
+remain so retention cannot hide an uncertain delivery. An action id carries
+its creation minute. Once retention could have removed its record, a missing
+record is refused with a thread-check command instead of allowing a second
+send; a still-present saved result can always replay. An id from a future
+minute is refused before dispatch.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.

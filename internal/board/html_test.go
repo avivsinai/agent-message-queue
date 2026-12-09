@@ -321,11 +321,8 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	}
 }
 
-// Design slice 1 (bead x36b.9): the board has one navigation bar on every
-// view — Inbox with its count, Flow, Floor, Cost, then a closed More menu
-// holding the secondary destinations and Appearance. The old left rail with
-// its open More list and nav note is gone, and the footer says which writes
-// the page can do on the face being served.
+// The registry supplies one navigation bar. The optional desktop sidebar
+// uses this same tree and leaves the default and the More contract unchanged.
 func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	m := Model{}
 	var page strings.Builder
@@ -372,11 +369,54 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	liveHTML := live.String()
-	if !strings.Contains(liveHTML, "Answers you choose here are sent as you. Nothing else is run by this page.") {
+	if !strings.Contains(liveHTML, "Answers and messages you choose here are sent as you. Nothing else is run by this page.") {
 		t.Error("the live footer does not say what the served page sends")
 	}
 	if !strings.Contains(html, "Commands are copied, never run by this page.") {
 		t.Error("the static footer does not say the page only copies")
+	}
+}
+
+func TestHTMLNavigationChoiceAndLayout(t *testing.T) {
+	var page strings.Builder
+	if err := WriteHTML(&page, Model{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if !strings.Contains(html, `data-default-view="inbox" data-navigation="top"`) {
+		t.Error("the static page does not default to the top bar")
+	}
+	if strings.Count(html, "<nav ") != 1 || !strings.Contains(html, `aria-label="Board views"`) {
+		t.Error("the navigation choice must keep one navigation landmark")
+	}
+	if !strings.Contains(html, `<label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>`) {
+		t.Error("both navigation choices must sit in the More menu")
+	}
+	brand := html[strings.Index(html, `<header class="mast-band">`):strings.Index(html, `</header>`)]
+	if !strings.Contains(brand, `class="brand"`) || !strings.Contains(brand, `<rect width="16" height="16" rx="3"`) {
+		t.Error("one direct inline SVG brand must remain in the mast")
+	}
+	for _, want := range []struct{ id, label string }{{"floor", "Floor"}, {"cost", "Cost"}} {
+		_, link, ok := strings.Cut(html, `data-view-link="`+want.id+`"`)
+		if !ok {
+			t.Errorf("the canonical navigation lacks %q", want.id)
+			continue
+		}
+		link, _, _ = strings.Cut(link, "</a>")
+		if !strings.Contains(link, want.label) {
+			t.Errorf("%q link lacks label %q: %s", want.id, want.label, link)
+		}
+	}
+	for _, want := range []string{
+		`<h1 id="heading-floor">Floor</h1>`,
+		`<h1 id="heading-cost">Cost</h1>`,
+		`<label class="search">Search Floor`,
+		`dialog_wait is not a Floor threshold:`,
+		`data-view-link="orders"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the canonical navigation or view lacks %q", want)
+		}
 	}
 }
 

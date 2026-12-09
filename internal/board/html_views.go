@@ -187,7 +187,11 @@ type pageFloor struct {
 	RosterNote  string
 }
 
-type pageCount struct{ State, Glyph, Text string }
+type pageCount struct {
+	State string `json:"state"`
+	Glyph string `json:"glyph"`
+	Text  string `json:"text"`
+}
 
 type pageProblem struct {
 	Kind, KindLabel, Text, SeatID, Detail string
@@ -222,6 +226,10 @@ type pageStation struct {
 	Work                                                      []string
 	SharedN                                                   int
 	Action                                                    *Action
+	OwnerSendSession                                          string
+	// OwnerSend authorizes only base-root handles. Named-session plates retain
+	// MessageAgent's copy-only command through Action.
+	OwnerSend bool
 }
 
 func sourceDisplayName(name string) string {
@@ -363,7 +371,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		ps := pageStation{
 			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
-			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness,
+			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness, OwnerSendSession: st.Session,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, HookLine: sum.HookLine, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: st.Wake.line(st.Wake.Reason), May: sum.May,
@@ -394,8 +402,9 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			}
 			ps.Work = append(ps.Work, c.Stage.Title()+": "+title)
 		}
-		if a, ok := MessageAgent(st.Session, st.Handle); ok {
+		if a, ok := MessageAgent(m.BaseRoot, st.Session, st.Handle); ok {
 			ps.Action = &a
+			ps.OwnerSend = st.Session == "" && st.Handle != reservedHuman
 		}
 		last := &f.Sessions[len(f.Sessions)-1]
 		last.Stations = append(last.Stations, ps)

@@ -415,25 +415,7 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 		if !ok || d.Decided == "" || d.IsOneWayDoor() {
 			continue
 		}
-		rec := DecidedRecord{
-			ID: key, Title: m.Subject, Summary: s.messageSummary(key), Since: created,
-			Decided: d.Decided, Undo: d.Undo,
-		}
-		if ref, ok, _ := format.ParseTaskRef(m.Context); ok {
-			rec.TaskRef = ref
-		}
-		if rec.Title == "" {
-			rec.Title = "decision by " + m.From
-		}
-		if m.From != "" && !hasControl(m.From) {
-			rec.From = m.From
-		}
-		for _, o := range d.Options {
-			rec.Options = append(rec.Options, OwnerOption(o))
-			if o.Label != d.Decided {
-				rec.NotTaken = append(rec.NotTaken, o.Label)
-			}
-		}
+		rec := baseDecidedRecord(m, d, s.messageSummary(key), created)
 		if reply, ok := latestOwnerReply(replies[m.ID]); ok {
 			rec.replyKey = reply.Key
 			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
