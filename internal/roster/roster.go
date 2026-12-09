@@ -197,10 +197,11 @@ type RegistrationJSON struct {
 
 // IdentityJSON is the observed identity in RegistrationJSON.
 type IdentityJSON struct {
-	Harness    string `json:"harness"`
-	Wrapper    string `json:"wrapper,omitempty"`
-	UserAlias  string `json:"user_alias,omitempty"`
-	ObservedAt string `json:"observed_at"`
+	Harness    string                     `json:"harness"`
+	Wrapper    string                     `json:"wrapper,omitempty"`
+	UserAlias  string                     `json:"user_alias,omitempty"`
+	Launch     *agentidentity.LaunchFacts `json:"launch,omitempty"`
+	ObservedAt string                     `json:"observed_at"`
 }
 
 // JSON is the additive projection of r.
@@ -211,6 +212,7 @@ func (r Registration) JSON() RegistrationJSON {
 			Harness:    r.Identity.Harness,
 			Wrapper:    r.Identity.Wrapper,
 			UserAlias:  r.Identity.UserAlias,
+			Launch:     r.Identity.Launch,
 			ObservedAt: r.Identity.ObservedAt,
 		}
 	}

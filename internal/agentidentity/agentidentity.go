@@ -7,7 +7,9 @@ package agentidentity
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -22,15 +24,43 @@ const Schema = 1
 // maxRecordBytes bounds a read; a valid record is far smaller.
 const maxRecordBytes = 16 << 10
 
+// LaunchFacts are declaration metadata carried by a managed seat. They are
+// observations of the launch command, not authority or proven config values.
+type LaunchFacts struct {
+	Role  string `json:"role,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+	Model string `json:"model,omitempty"`
+}
+
+// Validate checks only the record shape. It does not inspect harness config.
+func (f *LaunchFacts) Validate() error {
+	if f == nil {
+		return nil
+	}
+	if f.Role != "" {
+		if err := fsq.ValidateHandle(f.Role); err != nil {
+			return fmt.Errorf("launch role: %w", err)
+		}
+	}
+	if f.Cwd != "" && !filepath.IsAbs(f.Cwd) {
+		return fmt.Errorf("launch cwd must be absolute")
+	}
+	if len(f.Model) > 256 || strings.ContainsAny(f.Model, "\r\n\x00") {
+		return fmt.Errorf("launch model is invalid")
+	}
+	return nil
+}
+
 // Record is one observation: the last publication wins, so it holds the most
 // recently published start or attach, not a history.
 type Record struct {
-	Schema     int    `json:"schema"`
-	Handle     string `json:"handle"`
-	Harness    string `json:"harness"`
-	Wrapper    string `json:"wrapper,omitempty"`
-	UserAlias  string `json:"user_alias,omitempty"`
-	ObservedAt string `json:"observed_at"`
+	Schema     int          `json:"schema"`
+	Handle     string       `json:"handle"`
+	Harness    string       `json:"harness"`
+	Wrapper    string       `json:"wrapper,omitempty"`
+	UserAlias  string       `json:"user_alias,omitempty"`
+	Launch     *LaunchFacts `json:"launch,omitempty"`
+	ObservedAt string       `json:"observed_at"`
 }
 
 // New builds the record for one start or attach observed at now.
@@ -48,8 +78,22 @@ func Publish(root *fsq.DeliveryRoot, rec Record) error {
 	if err != nil {
 		return err
 	}
-	if _, err := Parse(data, rec.Handle); err != nil {
+	sanitized, err := Parse(data, rec.Handle)
+	if err != nil {
 		return err
+	}
+	if sanitized.Launch != nil && *sanitized.Launch == (LaunchFacts{}) {
+		sanitized.Launch = nil
+	}
+	// Publish the parsed record, not the pre-validation bytes. In particular,
+	// an invalid model must not leave a file that Read's size bound refuses.
+	data, err = json.MarshalIndent(sanitized, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if len(data) > maxRecordBytes {
+		return fmt.Errorf("%s: sanitized record is %d bytes; maximum is %d", FileName, len(data), maxRecordBytes)
 	}
 	if err := fsq.ValidateHandle(rec.Handle); err != nil {
 		return err
@@ -64,8 +108,42 @@ func Publish(root *fsq.DeliveryRoot, rec Record) error {
 		return err
 	}
 	defer func() { _ = mailbox.Close() }()
-	_, err = mailbox.WriteFileAtomic(".", FileName, append(data, '\n'), 0o600)
+	_, err = mailbox.WriteFileAtomic(".", FileName, data, 0o600)
 	return err
+}
+
+// ReadPinned reads a bounded, no-follow identity record through already-open
+// directory capabilities. Callers authenticate the session pin before reading.
+func ReadPinned(root *fsq.DeliveryRoot, handle string) (Record, error) {
+	if err := fsq.ValidateHandle(handle); err != nil {
+		return Record{}, err
+	}
+	agents, err := root.OpenDirectChild("agents")
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = agents.Close() }()
+	mailbox, err := agents.OpenDirectChild(handle)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = mailbox.Close() }()
+	file, info, err := mailbox.OpenRegularNoFollow(FileName)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Size() > maxRecordBytes {
+		return Record{}, fmt.Errorf("%s: %d bytes exceeds %d", FileName, info.Size(), maxRecordBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
+	if err != nil {
+		return Record{}, err
+	}
+	if len(data) > maxRecordBytes {
+		return Record{}, fmt.Errorf("%s exceeds %d bytes", FileName, maxRecordBytes)
+	}
+	return Parse(data, handle)
 }
 
 // Path returns the record path for handle below a delivery root.
@@ -88,8 +166,20 @@ func Read(root, handle string) (Record, error) {
 // that read through an authenticated root capability.
 func Parse(data []byte, handle string) (Record, error) {
 	var rec Record
-	if err := json.Unmarshal(data, &rec); err != nil {
+	// Keep the optional display projection separate from the identity wire
+	// record. A type error there cannot reject otherwise valid mailbox data.
+	type coreRecord Record
+	raw := struct {
+		*coreRecord
+		Launch json.RawMessage `json:"launch"`
+	}{coreRecord: (*coreRecord)(&rec)}
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return Record{}, fmt.Errorf("invalid %s: %w", FileName, err)
+	}
+	if len(raw.Launch) > 0 {
+		if err := json.Unmarshal(raw.Launch, &rec.Launch); err != nil {
+			rec.Launch = nil
+		}
 	}
 	if rec.Schema != Schema {
 		return Record{}, fmt.Errorf("invalid %s: schema %d, want %d", FileName, rec.Schema, Schema)
@@ -107,6 +197,16 @@ func Parse(data []byte, handle string) (Record, error) {
 	}
 	if _, err := time.Parse(time.RFC3339Nano, rec.ObservedAt); err != nil {
 		return Record{}, fmt.Errorf("invalid %s: observed_at: %w", FileName, err)
+	}
+	// Launch is display-only data. A bad value loses the facts, never the
+	// mailbox's otherwise valid identity or its registration and wake reads.
+	if rec.Launch != nil && (len(rec.Launch.Model) > 256 || strings.ContainsAny(rec.Launch.Model, "\r\n\x00")) {
+		facts := *rec.Launch
+		facts.Model = ""
+		rec.Launch = &facts
+	}
+	if err := rec.Launch.Validate(); err != nil {
+		rec.Launch = nil
 	}
 	return rec, nil
 }

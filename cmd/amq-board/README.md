@@ -254,7 +254,7 @@ measured fact; the board sets no threshold.
 
 A limit read before later activity shows as "limit reported N ago;
 active since" (or "the account was active since"); a limit with no
-reset time shows only when it was read. The board records harness,
+reset time shows only when it was read. The board records managed launch `role`, `cwd` and `model`, harness,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
@@ -777,6 +777,7 @@ from the project directory to react to directory events and send floor notices.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
+amq-board service install --session review --serve  # also start the page
 amq-board service status --json
 amq-board service uninstall
 ```
@@ -791,22 +792,38 @@ session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
 
-- On macOS the agent is `~/Library/LaunchAgents/io.github.avivsinai.amq-board.HASH.plist`.
-  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
-  and watch output, with one rotated copy. Each file holds at most 1 MiB.
-- On Linux the unit is `$XDG_CONFIG_HOME/systemd/user/amq-board-HASH.service`.
-  The default configuration directory is `~/.config`. Read the log with
-  `journalctl --user -u amq-board-HASH.service`.
+`--serve` installs a second unit running `amq-board serve` with the same
+working directory and session. A plain reinstall refreshes an existing
+second unit without enabling a missing one; only `--serve=false` removes it.
+Uninstall removes both units. Each process
+start chooses a new loopback port and token. Run `amq-board service status`
+for the current URL. Install JSON carries `store_digest`; direct serve prints
+the token URL only on a terminal. Service and piped output name the mode-0600
+serve discovery record instead. Self-upgrade keeps the existing URL through
+its listener handover.
 
-Status reports whether the installed unit is current, stale or missing,
+- On macOS the agents end in `amq-board.HASH.plist` and
+  `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
+  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
+  and watch output; the page uses `serve.log` beside it. Each has one rotated
+  copy and holds at most 1 MiB.
+- On Linux the units end in `amq-board-HASH.service` and
+  `amq-board-HASH-serve.service` under `$XDG_CONFIG_HOME/systemd/user/`.
+  The default configuration directory is `~/.config`. Read the logs with
+  `journalctl --user -u amq-board-HASH.service -u amq-board-HASH-serve.service`.
+
+Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Status and uninstall work after the board store is removed.
+and observer. Text status names the discovery record; JSON never prints the
+token and carries `store_digest`. Status and uninstall work after the board
+store is removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
+Serve log files are removed the same way.
 
 After upgrading the binary, rerun the install command with the desired notice
-flags to restart the service on the new version. The first text look names an
+flags and `--serve` choice to restart the service on the new version. The first text look names an
 older publisher and tells you to restart the watch or reinstall the service.
 
 ## Publication and recovery

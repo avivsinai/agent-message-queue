@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 )
 
 // Stable harness names: the discovery identity of a harness, independent of
@@ -371,6 +373,7 @@ type Invocation struct {
 	UserAlias string
 	Harness   string
 	Wrapper   string
+	Launch    *agentidentity.LaunchFacts
 }
 
 // ResolveInvocation names the harness behind executable and its arguments.
