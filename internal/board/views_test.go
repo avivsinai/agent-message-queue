@@ -122,6 +122,9 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	if strings.Contains(nav, `settings-nav" open>`) {
 		t.Error("Settings starts open")
 	}
+	if !strings.Contains(nav, `class="sidebar-owner"`) || !strings.Contains(nav, `class="owner-name">Owner</span>`) {
+		t.Error("configured sidebar lacks its static Owner footer")
+	}
 	at := -1
 	for _, id := range []string{"decisions", "home", "flow", "inbox", "requests", "orders"} {
 		next := strings.Index(nav, `data-view-link="`+id+`"`)
@@ -236,6 +239,19 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 	assertNoDanglingFragments(t, out.String())
 }
 
+func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"home"}, LandingView: "home", NavLayout: "sidebar"}}
+	var out strings.Builder
+	if err := WriteLiveHTML(&out, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age"} {
+		if got := strings.Count(out.String(), `id="`+id+`"`); got != 1 {
+			t.Errorf("live control %s appears %d times", id, got)
+		}
+	}
+}
+
 func TestHomeOmitsHiddenFloorText(t *testing.T) {
 	m := Model{Config: Config{Pages: []string{"home"}}, Stale: true}
 	var out strings.Builder
@@ -269,9 +285,8 @@ func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
 	views := viewRegistry{
 		{ID: "new-team", Title: "New team", nav: primaryNav, navHook: "new-team", page: func(*pageData, Model) any { return nil }},
 		{ID: "teams", Title: "Teams", nav: primaryNav, navHook: "teams", page: func(*pageData, Model) any { return nil }},
-		{ID: "owner", Title: "Owner", nav: primaryNav, navHook: "owner", page: func(*pageData, Model) any { return nil }},
 	}
-	tmpl, err := loadPageTemplate().Parse(`{{define "new-team.html"}}<section data-view="new-team"></section>{{end}}{{define "teams.html"}}<section data-view="teams"></section>{{end}}{{define "owner.html"}}<section data-view="owner"></section>{{end}}{{define "nav-new-team"}}<div data-nav-hook="new-team">New team</div>{{end}}{{define "nav-teams"}}<div data-nav-hook="teams">Teams</div>{{end}}{{define "nav-owner"}}<div data-nav-hook="owner">Owner</div>{{end}}`)
+	tmpl, err := loadPageTemplate().Parse(`{{define "new-team.html"}}<section data-view="new-team"></section>{{end}}{{define "teams.html"}}<section data-view="teams"></section>{{end}}{{define "nav-new-team"}}<div data-nav-hook="new-team">New team</div>{{end}}{{define "nav-teams"}}<div data-nav-hook="teams">Teams</div>{{end}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +295,7 @@ func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
 	if err := writePage(&out, m, buildPage(m, ""), views, tmpl); err != nil {
 		t.Fatal(err)
 	}
-	for _, hook := range []string{`data-nav-hook="new-team"`, `data-nav-hook="teams"`, `data-nav-hook="owner"`} {
+	for _, hook := range []string{`data-nav-hook="new-team"`, `data-nav-hook="teams"`} {
 		if !strings.Contains(out.String(), hook) {
 			t.Errorf("provider does not populate %s", hook)
 		}

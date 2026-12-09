@@ -696,10 +696,12 @@ registry, Inbox landing, and top navigation stay unchanged. With `pages` set, In
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
 Appearance and Navigation controls sit in a collapsed Settings item below
-the page list. Home omits text that names an unlisted Floor view.
-A view can provide one of the named `nav-new-team`, `nav-teams`, or
-`nav-owner` template hooks; these templates render nothing until such a view
-is registered.
+the page list. Desktop configured sidebars put their brand and snapshot
+status inside a full-height tinted column, keep Settings above a static
+Owner footer, and use compact rows with end-aligned counts. Home omits text
+that names an unlisted Floor view. A view can provide one of the named
+`nav-new-team` or `nav-teams` template hooks; these templates render nothing
+until such a view is registered.
 
 Codex plan limits use its installed app-server interface and the
 existing bounded collector cache; Claude Code and pi publish no

@@ -178,6 +178,7 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 type viewLink struct {
 	ID, Title string
 	Icon      bool
+	PageSet   bool
 	Count     int
 	Waiting   bool
 }
@@ -207,10 +208,8 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			p.NewTeamHook = true
 		case "teams":
 			p.TeamsHook = true
-		case "owner":
-			p.OwnerHook = true
 		}
-		link := viewLink{ID: v.ID, Title: v.Title, Waiting: v.ID == "inbox"}
+		link := viewLink{ID: v.ID, Title: v.Title, Waiting: v.ID == "inbox", PageSet: p.PageSet}
 		if len(m.Config.Pages) > 0 {
 			link.Icon = true
 		} else {
