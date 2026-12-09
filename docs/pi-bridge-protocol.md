@@ -300,8 +300,13 @@ a granted task's tool calls; it is absent when the extension cannot (see
 [Bridge revision 6](#bridge-revision-6-the-guard-of-granted-tasks)). `doorbell:
 true` (revision 7) says that the extension serves the wake doorbell exchange
 (below). The wake checks the surface and the live bridge process before it asks
-the recorded generation. `session_file` (revision 8, optional) is the
-absolute path pi's session manager reports for the current session's `.jsonl`
+the recorded generation. The extension advertises `doorbell: true` only when
+pi has an active model. Session start uses `ctx.model`; `model_select` updates
+the record and opens the doorbell. Before that, the bridge does not claim a
+request and the live-process wake holds as `bridge_not_ready`, without typing
+or recording a presentation, then rechecks after the model becomes ready. `session_file`
+(revision 8, optional) is the absolute path pi's session manager reports for the
+current session's `.jsonl`
 file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
 

@@ -75,6 +75,7 @@ const (
 	piBridgeLivenessStale        wakePiBridgeLivenessState = "stale"
 	piBridgeLivenessUnreadable   wakePiBridgeLivenessState = "unreadable"
 	piBridgeLivenessIncompatible wakePiBridgeLivenessState = "incompatible"
+	piBridgeLivenessNotReady     wakePiBridgeLivenessState = "not_ready"
 	piBridgeLivenessLive         wakePiBridgeLivenessState = "live"
 )
 
@@ -499,7 +500,12 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		out.Detail = "bridge shut down (live=false)"
 		return out
 	}
-	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" || !rec.Doorbell {
+	if rec.PID <= 0 || rec.SessionGeneration == "" || rec.Surface != "tui" {
+		out.State = piBridgeLivenessIncompatible
+		out.Detail = "bridge lacks tui doorbell capability"
+		return out
+	}
+	if !rec.Doorbell && rec.BridgeRevision < wakePiBridgeBusyRevision {
 		out.State = piBridgeLivenessIncompatible
 		out.Detail = "bridge lacks tui doorbell capability"
 		return out
@@ -507,6 +513,11 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 	if age > wakePiBridgeHeartbeatMaxAge {
 		out.State = piBridgeLivenessStale
 		out.Detail = fmt.Sprintf("heartbeat stale (%s)", age.Round(time.Millisecond))
+		return out
+	}
+	if !rec.Doorbell {
+		out.State = piBridgeLivenessNotReady
+		out.Detail = "pi has no active model yet"
 		return out
 	}
 	out.State = piBridgeLivenessLive
@@ -1131,17 +1142,24 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 
 // Uncertain or legacy-busy holds use the shared attention ladder, which
 // is paced independently of log transitions.
-func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time) error {
+func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, holdCause string) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 	persistWakeDoorbellStatusBestEffort(cfg)
 	cause := wakeDialogHoldCause{
 		marker: true,
 		noticeReason: func() string {
-			return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + cfg.me + " --for-turn."
+			return piBridgeUncertainHoldNotice(cfg.me, holdCause)
 		},
 	}
 	return presentWakeDialogHold(cfg, output, len(files), cause, false)
+}
+
+func piBridgeUncertainHoldNotice(me, holdCause string) string {
+	if holdCause == "bridge_not_ready" {
+		return "pi has no active model yet; select a model in pi to release this hold"
+	}
+	return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for
