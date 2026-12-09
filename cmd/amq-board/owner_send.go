@@ -24,6 +24,15 @@ func ownerSendRequestThread(q board.AnswerRequest) string {
 	return "p2p/" + participants[0] + "__" + participants[1]
 }
 
+func ownerSendReplay(q board.AnswerRequest, record board.OwnerActionRecord) (board.AnswerResult, bool) {
+	if record.State != board.OwnerSendSent || record.Result.ID == "" || record.Result.Recipient != q.Handle || record.Result.Thread == "" {
+		return board.AnswerResult{}, false
+	}
+	result := record.Result
+	result.Replayed = true
+	return result, true
+}
+
 func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID}
 	refuse := func(reason string) board.AnswerResult { result.Reason = reason; return result }
@@ -46,23 +55,21 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	}
 	// Resolve every saved action before transient guards. A stale view must
 	// still replay a committed result, and it must never mint a replacement id.
-	saved, found, lookupErr := store.LookupOwnerSend(q)
+	saved, found, lookupErr := store.LookupOwnerAction(q)
 	if lookupErr != nil || found {
-		switch {
-		case errors.Is(lookupErr, board.ErrOwnerSendConflict):
+		if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
 			return refuse("action id already names another request")
-		case lookupErr == nil && saved.State == board.OwnerSendSent:
-			saved.Result.Replayed = true
-			return saved.Result
-		default:
-			result.Reason = "delivery is indeterminate; inspect the thread before retrying"
-			return uncertain()
 		}
+		if replay, ok := ownerSendReplay(q, saved); lookupErr == nil && ok {
+			return replay
+		}
+		result.Reason = "delivery is indeterminate; inspect the thread before retrying"
+		return uncertain()
 	}
-	if board.OwnerSendActionInFuture(q.ActionID, env.Now()) {
+	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")
 	}
-	if board.OwnerSendActionExpired(q.ActionID, env.Now()) {
+	if board.OwnerActionExpired(q.ActionID, env.Now()) {
 		result.Reason = "action id is older than the retention window; inspect the thread before a new send"
 		return uncertain()
 	}
@@ -116,19 +123,19 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 		return refuse("recipient is not in the current session roster")
 	}
-	reserved, replay, err := store.ReserveOwnerSend(q)
-	if errors.Is(err, board.ErrOwnerSendConflict) {
+	reserved, found, err := store.ReserveOwnerAction(q, board.OwnerActionPending)
+	if errors.Is(err, board.ErrOwnerActionConflict) {
 		return refuse("action id already names another request")
-	}
-	if errors.Is(err, board.ErrOwnerSendIndeterminate) {
-		result.Reason = "delivery is indeterminate; inspect the saved action before retrying"
-		return uncertain()
 	}
 	if err != nil {
 		return refuse("could not reserve the owner action")
 	}
-	if replay {
-		return reserved.Result
+	if found {
+		if replay, ok := ownerSendReplay(q, reserved); ok {
+			return replay
+		}
+		result.Reason = "delivery is indeterminate; inspect the saved action before retrying"
+		return uncertain()
 	}
 
 	// The reservation and every dispatch outcome stay under the action lock
@@ -144,7 +151,9 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	decodeErr := json.Unmarshal(raw, &report)
 	if decodeErr == nil && report.ID != "" && report.Thread == delivery.thread && report.Outbox.Written && slices.Equal(report.To, []string{delivery.recipient}) {
 		result.ID, result.Thread, result.Recipient = report.ID, report.Thread, delivery.recipient
-		if err := store.CompleteOwnerSend(q, result); err != nil {
+		// send.handle's legacy terminal marker is its "sent" state. Keep
+		// terminal=false so its record stays readable by the previous release.
+		if err := store.CommitOwnerAction(q, board.OwnerActionPending, board.OwnerSendSent, result, nil, false); err != nil {
 			result.ID = ""
 			result.Reason = "message committed but its action result could not be saved"
 			return uncertain()
