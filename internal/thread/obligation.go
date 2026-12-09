@@ -365,7 +365,7 @@ func (red *Reduction) actOnParent(rec *record) {
 	var acted []*Obligation
 	for _, ob := range rec.parent.lineage {
 		owner, requester := red.roleOf(ob, rec.sender, true)
-		_, ownerWithdrawal := ownerWithdraws(ob, msg)
+		_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
 		if !owner && !requester && !ownerWithdrawal {
 			continue
 		}
@@ -633,9 +633,21 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 // ownerWithdraws reports that the owner withdrew this request for its
 // original requester. It is not a status. In particular, no generic decision
 // that merely references this thread can close a request on its own.
-func ownerWithdraws(ob *Obligation, msg *Entry) (OwnerWithdrawal, bool) {
+func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, bool) {
 	withdrawal, ok := OwnerWithdrawalFrom(msg)
-	return withdrawal, ok && ob.Requester.Project == "" && ob.Requester.Handle == withdrawal.Requester
+	if !ok || ob.Requester.Project != "" || ob.Requester.Handle != withdrawal.Requester ||
+		ob.Owner.Project != "" || !slices.Contains(msg.To, ob.Owner.Handle) {
+		return OwnerWithdrawal{}, false
+	}
+	// The marker identifies the exact requester/owner pair of its direct
+	// parent. Earlier asks must have that identical pair, not another
+	// addressee of the same opener or a same-named participant elsewhere.
+	if rec.parent == nil || rec.parent.entry == nil || rec.parent.entry.ID != ob.Opener.ID {
+		return OwnerWithdrawal{}, false
+	}
+	requester := senderOf(rec.parent.entry)
+	_, addressed := recipientOf(rec.parent, ob.Owner.Handle)
+	return withdrawal, addressed && ob.Requester == requester
 }
 
 // roleOf reports whether sender is the owner or the requester of ob. Through
@@ -669,7 +681,7 @@ func act(ob *Obligation, fromOwner bool, rec *record) {
 	if ob.Closed {
 		return
 	}
-	_, ownerWithdrawal := ownerWithdraws(ob, msg)
+	_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
 	if closesObligation(ob.Opener.Kind, fromOwner, msg) || ownerWithdrawal {
 		ob.Closed = true
 		ob.ClosedBy = msg

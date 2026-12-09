@@ -70,9 +70,10 @@ func firstNLines(s string, n int) string {
 // assertSettleDeliveryProves checks the marker is physically written in the
 // two documented places, receipt status doesn't matter on an explicit route.
 func TestThreadSettleOwnerWithdrawal(t *testing.T) {
+	t.Setenv("AM_ME", "")
 	root, openers := buildOwnerWithdrawalFixture(t)
 	stdout, errout := captureOutput(t, func() error {
-		return runThread([]string{"settle", "--root", root, "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0", "--reason", "both seats retired"})
+		return runThread([]string{"settle", "--root", root, "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"})
 	})
 	if errout != "" {
 		t.Fatalf("stderr: %s", errout)
@@ -100,10 +101,39 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &remaining); err != nil {
 		t.Fatal(err)
 	}
-	// Both the beta-owed and the human-owed alpha asks were selected;
-	// the reduction closes them instead of reporting a false settlement.
-	if errout != "" || len(remaining.Obligations) != 0 {
-		t.Fatalf("withdrawal did not settle both selected participants: %s; stderr: %s", stdout, errout)
+	// Exactly beta was selected: gamma keeps its sibling ask and the
+	// separate human-owned question remains open in its original scope.
+	if errout != "" || len(remaining.Obligations) != 2 || remaining.Obligations[0].OwedBy.Handle != "gamma" || remaining.Obligations[1].OwedBy.Handle != "user" {
+		t.Fatalf("withdrawal did not settle exactly the addressed pair: %s; stderr: %s", stdout, errout)
+	}
+	// Ordinary user requests settle without --requester or --reason.
+	userRoot, _ := buildSettleFixture(t)
+	if err := fsq.EnsureAgentDirs(userRoot, "user"); err != nil {
+		t.Fatal(err)
+	}
+	id := settleTestID(time.Now().UTC().Add(-time.Hour), 0, "pid_user_self")
+	userMessage := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: "user", To: []string{"beta"},
+		Thread: "p2p/alpha__beta", Subject: "owner changed my mind", Created: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+		Priority: format.PriorityNormal, Kind: format.KindTodo,
+	}}
+	raw, err = userMessage.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(userRoot, "beta"), id+".md"),
+		filepath.Join(fsq.AgentOutboxSent(userRoot, "user"), id+".md"),
+	} {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, errout = captureOutput(t, func() error {
+		return runThread([]string{"settle", "--root", userRoot, "--me", "user", "--older-than", "0"})
+	})
+	if errout != "" || !strings.Contains(stdout, "settled 1 request to beta") {
+		t.Fatalf("ordinary user self-settlement: %s; stderr: %s", stdout, errout)
 	}
 	for _, selfArgs := range [][]string{
 		{"settle", "--root", root, "--me", "user", "--older-than", "0"},
@@ -113,12 +143,6 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 		if userOut != "Nothing to settle.\n" || userErr != "" {
 			t.Fatalf("ordinary user self-settlement without owner withdrawal changed: %s; stderr: %s", userOut, userErr)
 		}
-	}
-	stdout, _ = captureOutput(t, func() error {
-		return runThread([]string{"open", "--root", root, "--json", "--max-age", "336h"})
-	})
-	if err := json.Unmarshal([]byte(stdout), &remaining); err != nil || len(remaining.Obligations) != 0 || errout != "" {
-		t.Fatalf("human-owned withdrawal: %s; error=%v; stderr=%s", stdout, err, errout)
 	}
 	stdout, _ = captureOutput(t, func() error {
 		return runThread([]string{"--root", root, "--id", "p2p/alpha__beta", "--agents", "user,beta"})
@@ -194,6 +218,32 @@ func buildOwnerWithdrawalFixture(t *testing.T) (string, []testOpener) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "alpha"), humanAsk.id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A sibling addressee on the same opener is not selected by beta's
+	// withdrawal. This case is from codex-lead review of o7s6 round 2.
+	sibling := openers[0]
+	sibling.id = settleTestID(time.Now().UTC().Add(-2*time.Hour), 0, "pid_sibling")
+	sibling.to = "gamma"
+	sibling.kind = format.KindQuestion
+	sibling.subject = "keep the gamma addressee open"
+	sibling.created = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	message = format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: sibling.id, From: sibling.from, To: []string{sibling.to},
+		Thread: "p2p/alpha__beta", Subject: sibling.subject, Created: sibling.created,
+		Priority: format.PriorityNormal, Kind: sibling.kind,
+	}}
+	raw, err = message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "gamma"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "gamma"), sibling.id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "alpha"), sibling.id+".md"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return root, openers[:3]
