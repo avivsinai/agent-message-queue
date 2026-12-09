@@ -89,7 +89,24 @@ func TestBoardServiceStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	t.Setenv("HOME", dir)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, path := range []string{amqhome.Under(home), filepath.Join(dir, "extensions", "board")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := `{"forges":{"github":{"repos":["example/repo"],"review_routes":{"example/repo":"review/reviewer","example/elsewhere":"other/alt"}}}}`
+	if err := os.WriteFile(filepath.Join(amqhome.Under(home), "board.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	route, err := json.Marshal(boardContext{BaseRoot: dir, Root: dir, RootID: "root", BaseRootID: "root", Session: "review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "amq"), []byte("#!/bin/sh\necho '"+string(route)+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
 	t.Setenv("PATH", dir)
@@ -101,11 +118,16 @@ func TestBoardServiceStatus(t *testing.T) {
 	t.Cleanup(func() { serviceExecutable, loginservice.Run, loginservice.RunOutput = previous, prevRun, prevOutput })
 	serviceExecutable = func() (string, error) { return exe, nil }
 	for _, tc := range []struct {
-		name, state, version string
-		running              bool
+		name, state, version, session, notices, routeState string
+		running                                            bool
 	}{
-		{"missing", "missing", "", false}, {"running", "current", "1.2.3", true},
-		{"old binary", "stale", "binary missing", false}, {"stopped", "current", "1.2.3", false},
+		{"missing", "missing", "", "", "", "missing", false},
+		{"running", "current", "1.2.3", "", "lead,alt", "notifying", true},
+		{"wrong session", "current", "1.2.3", "other", "lead", "wrong_session", true},
+		{"publish only", "current", "1.2.3", "review", "", "publish_only", true},
+		{"old binary", "stale", "binary missing", "review", "lead", "stale", false},
+		{"stopped", "current", "1.2.3", "review", "lead", "stopped", false},
+		{"other store", "stale", "1.2.3", "review", "lead", "other_store", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loginservice.RunOutput = func(_ string, _ ...string) (string, error) {
@@ -116,14 +138,16 @@ func TestBoardServiceStatus(t *testing.T) {
 			}
 			loginservice.Run = func(name string, args ...string) error { _, err := loginservice.RunOutput(name, args...); return err }
 			installedExe := exe
-			if tc.state == "stale" {
+			if tc.name == "old binary" {
 				installedExe = filepath.Join(dir, "old", "amq-board")
 			}
-			notify := ""
 			if tc.state != "missing" {
-				notify = "lead,alt"
-				u := boardServiceUnit(storeDigest(filepath.Join(dir, "extensions", "board")))
-				configureWatch(&u, dir, installedExe, "", notify, "floor", filepath.Join(dir, "extensions", "board", "watch.log"))
+				store := filepath.Join(dir, "extensions", "board")
+				if tc.name == "other store" {
+					store = filepath.Join(dir, "previous", "extensions", "board")
+				}
+				u := boardServiceUnit(storeDigest(store))
+				configureWatch(&u, dir, installedExe, tc.session, tc.notices, "floor", filepath.Join(dir, "extensions", "board", "watch.log"))
 				raw, err := u.Content()
 				if err != nil {
 					t.Fatal(err)
@@ -135,14 +159,31 @@ func TestBoardServiceStatus(t *testing.T) {
 				if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = os.Remove(path) })
 				if err = os.WriteFile(path, raw, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			st, err := inspectBoardService(versionRunner{exe: exe})
-			if err != nil || st.State != tc.state || st.Version != tc.version || st.Running != tc.running || st.Notify != notify ||
-				(notify != "" && (st.Exe != installedExe || st.As != "floor")) {
+			if err != nil || st.State != tc.state || st.Version != tc.version || st.Running != tc.running || st.Notify != tc.notices ||
+				(tc.notices != "" && (st.Exe != installedExe || st.As != "floor")) {
 				t.Fatalf("status = %+v, %v; want %+v", st, err, tc)
+			}
+			// vc71: a configured review route previously disappeared from service status.
+			code := 0
+			output, stderr := captureTestOutput(t, func() { code = runServiceStatus(true) })
+			var report struct {
+				Routes []struct{ Repository, Route, State, Fix, Eligibility, Detail string } `json:"review_routes"`
+			}
+			if err := json.Unmarshal([]byte(output), &report); err != nil || code != 0 || len(report.Routes) != 1 {
+				t.Fatalf("status code %d: %s %s (%v)", code, output, stderr, err)
+			}
+			row := report.Routes[0]
+			if row.Repository != "example/repo" || row.Route != "review/reviewer" || row.State != tc.routeState {
+				t.Fatalf("review route = %+v, want %s", row, tc.routeState)
+			}
+			if tc.routeState == "missing" && (!strings.Contains(row.Fix, "--session review --notify") || !strings.Contains(row.Detail, "External notifier unverified") || !strings.Contains(row.Eligibility, "one hour")) {
+				t.Fatalf("missing route diagnostic = %+v", row)
 			}
 		})
 	}

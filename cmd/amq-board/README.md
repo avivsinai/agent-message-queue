@@ -848,6 +848,17 @@ amq-board service status --json
 amq-board service uninstall
 ```
 
+From the project directory, `amq-board service status` shows the configured
+reviewer route for each repository in the board's GitHub scope. JSON lists
+these under `review_routes`. The diagnostic checks the watch's store,
+working directory, session, notice settings and running state. A missing
+service leaves an externally supervised notifier unverified. To enable notices,
+substitute registered lead and observer handles in the displayed install
+command. The observer must be distinct from the reviewer. Initial contributor
+review requires a PR older than one hour. A new head after a prior review
+can qualify earlier. A running notifier alone does not establish eligibility
+or delivery for a particular PR.
+
 Omit both notice flags to publish without sending notices. Install starts
 `amq-board sync --watch` and configures it to start at login. If macOS has no
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits
