@@ -549,7 +549,10 @@ the builder, not the forge login. The builder gets the first notice, with
 lead escalation after the usual grace. An unmapped author or unlinked PR
 stays with the configured lead. `pr_unreviewed` flags every open non-draft
 PR whose created time is over an hour old and whose review-request and
-submitted-review counts are both zero, regardless of author.
+submitted-review counts are both zero, unless a live AMQ seat holds an open
+review request for the linked PR. The handoff can name the PR directly, or
+the request can be attached to a task with a single open PR. The card shows
+the AMQ request separately from the GitHub approval decision.
 
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):
