@@ -14,13 +14,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
-func writePresencePiGeneration(t *testing.T, root, handle, generation string) {
+func writePresencePiGeneration(t *testing.T, root, handle, generation string, ready ...bool) {
 	t.Helper()
 	liveness := filepath.Join(root, "agents", handle, "extensions", "pi-bridge", "bridge.liveness")
 	if err := os.MkdirAll(filepath.Dir(liveness), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation, "pid": 1, "surface": "tui", "doorbell": true})
+	doorbell := len(ready) == 0 || ready[0]
+	data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation, "pid": 1, "surface": "tui", "doorbell": doorbell, "bridge_revision": wakePiBridgeBusyRevision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +66,35 @@ func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
 	got, err := presence.Read(root, "worker")
 	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" {
 		t.Fatalf("stale generation overwrote activity: %+v, %v", got.HookActivity, err)
+	}
+}
+
+// Review of PR #2035: before model selection the bridge still serves its
+// mailbox for presence, even though it cannot accept a doorbell yet.
+func TestPresenceFromHookAcceptsStartupBridge(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	writePresencePiGeneration(t, root, "worker", "startup-generation", false)
+	if _, err := captureEnvStdout(t, func() error {
+		return runPresenceSet([]string{"--root", root, "--me", "worker", "--status", "idle", "--from-hook", "--serving-generation", "startup-generation"})
+	}); err != nil {
+		t.Fatalf("startup presence report = %v", err)
+	}
+	got, err := presence.Read(root, "worker")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "idle" || got.HookActivity.SourceGeneration != "startup-generation" {
+		t.Fatalf("startup presence = %+v, err=%v", got.HookActivity, err)
+	}
+	output, err := captureEnvStdout(t, func() error {
+		return runPresenceList([]string{"--root", root, "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []presenceListItem
+	if err := json.Unmarshal([]byte(output), &listed); err != nil || len(listed) != 1 || listed[0].HookActivity == nil || listed[0].HookActivity.State != "idle" {
+		t.Fatalf("startup hook activity was not listed: %s", output)
 	}
 }
 

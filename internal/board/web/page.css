@@ -108,6 +108,10 @@ select { min-width: 0; max-width: 100%; color: var(--ink); background: var(--sur
 /* The default is one top bar. A stored Navigation choice uses the same DOM
    as a desktop sidebar, with the mobile layout shared up to 959px. */
 .sidebar { display: contents; }
+.sidebar-brand, .sidebar-meta { display: none; }
+.sidebar-owner { display: flex; align-items: center; gap: .625rem; width: 100%; padding: .625rem; border-top: 1px solid var(--line); }
+.owner-avatar { display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: 50%; color: var(--page); background: var(--ink); font-size: .75rem; font-weight: 600; }
+.owner-name { font-weight: 600; }
 @media (min-width: 960px) {
   body[data-navigation="sidebar"] .shell { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 2.5rem; padding-top: 1.5rem; }
   body[data-navigation="sidebar"] .sidebar { display: block; position: sticky; top: 1.5rem; align-self: start; min-width: 0; }
@@ -118,6 +122,28 @@ select { min-width: 0; max-width: 100%; color: var(--ink); background: var(--sur
   body[data-navigation="sidebar"] .sidebar .secondary-nav .appearance { margin-inline: 0; }
   body[data-navigation="sidebar"] .sidebar .secondary-nav .appearance + .appearance { margin-top: 0; }
   body[data-navigation="sidebar"] .sidebar .secondary-nav select { width: 100%; }
+  body[data-navigation="sidebar"] .sidebar .settings-nav { margin-top: .75rem; padding-top: .25rem; border-top: 1px solid var(--line); }
+  body[data-navigation="sidebar"] .sidebar .settings-nav > summary { display: flex; min-height: 2rem; align-items: center; padding-block: .25rem; border-radius: .5rem; }
+  body[data-navigation="sidebar"] .sidebar .settings-nav[open] > summary { color: var(--ink); }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] > .snapshot-stale { position: sticky; top: 0; z-index: 2; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .mast-band { display: none; }
+  html body:has(.sidebar-brand)[data-navigation="sidebar"] .shell { width: 100%; max-width: none; min-height: 100vh; margin-block: 0; grid-template-columns: 15rem minmax(0, 1fr); gap: 0; padding-top: 0; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar { position: sticky; top: var(--snapshot-offset, 0px); display: flex; flex-direction: column; height: calc(100dvh - var(--snapshot-offset, 0px)); max-height: calc(100dvh - var(--snapshot-offset, 0px)); overflow: hidden; background: var(--subtle); border-right: 1px solid var(--line); }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar-brand { display: flex; align-items: flex-start; gap: .5rem; padding: 1rem .625rem .5rem; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar-brand .brand { order: 1; flex: none; align-self: flex-end; gap: .25rem; font: 500 .625rem var(--font-ui); }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar-brand .brand svg { width: 16px; height: 16px; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar-brand .project { order: 0; flex: 1; min-width: 0; padding: 0; border: 0; overflow: visible; text-overflow: clip; white-space: normal; color: var(--ink); font: 600 1.3125rem/1.2 var(--font-display); }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; padding: 0 .625rem .75rem; color: var(--muted); font-size: .75rem; line-height: 1.5; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar-meta button { min-height: 1.5rem; padding: .125rem .375rem; font-size: .6875rem; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .navigation { flex: 1; flex-wrap: nowrap; min-height: 0; overflow-y: auto; padding: .75rem .625rem; gap: .125rem; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .navigation a { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.125rem; padding: .375rem .625rem; font-size: .875rem; font-weight: 400; line-height: 1.45; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .navigation a[aria-current="page"] { background: var(--selected); box-shadow: none; font-weight: 500; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .nav-label { display: flex; align-items: center; gap: .375rem; min-width: 0; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .nav-icon { flex: none; margin-right: 0; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .nav-count { margin-left: auto; padding: 0; background: none; font-weight: 600; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .settings-nav { margin-top: auto; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .sidebar .settings-nav > summary { min-height: 2.125rem; padding: .375rem .625rem; font-size: .875rem; font-weight: 400; }
+  body:has(.sidebar-brand)[data-navigation="sidebar"] .workspace { padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 3rem; }
   body[data-navigation="sidebar"] footer { grid-column: 2; }
   body[data-navigation="sidebar"] .floor-session:not(:has(.station:nth-child(2))) { flex-grow: 0; }
 }
