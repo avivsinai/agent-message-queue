@@ -62,7 +62,10 @@ func projectHTMLSection(t *testing.T, model Model) string {
 	if start < 0 {
 		t.Fatalf("Projects section is missing: %s", html)
 	}
-	end := strings.Index(html[start+len(marker):], `id="view-history"`)
+	end := strings.Index(html[start+len(marker):], `<section class="view view-roadmap"`)
+	if end < 0 {
+		end = strings.Index(html[start+len(marker):], `id="view-history"`)
+	}
 	if end < 0 {
 		end = strings.Index(html[start+len(marker):], "</main>")
 		if end < 0 {

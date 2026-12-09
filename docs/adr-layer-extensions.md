@@ -287,9 +287,9 @@ most 256 KiB and its manifest at most 16 KiB. Free-text fields are limited
 to 4096 bytes. A known `.<id>.json.tmp-<decimal>` atomic temp name is ignored;
 other dot files are not.
 
-Reads are isolated from `Snapshot.Project`. The selected Projects view, or
-the complete HTML/JSON model, attaches one typed `ProjectSet` after the
-pure projection. Its machine fields are `schema_version`, `state`, `state_labels`, `projects`,
+Reads are isolated from `Snapshot.Project`. The selected Projects or Roadmap
+view, or the complete HTML/JSON model, attaches one typed `ProjectSet` after
+the pure projection. The same record set backs both views. Its machine fields are `schema_version`, `state`, `state_labels`, `projects`,
 `teams`, `teams_recorded`, and `error_codes`, with normalized UTC
 `updated_at` on each source record. An absent optional
 directory is `empty`; a complete empty directory is `ready`. Root storage

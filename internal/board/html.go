@@ -39,6 +39,10 @@ func loadPageTemplate() *template.Template {
 			return teams
 		}, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
 		"projectTeamLink": projectTeamLink,
+
+		"roadmapColumns": roadmapColumns,
+		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
+		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
 	}).Parse(pageHTML))
 	return template.Must(t.ParseFS(viewTemplates, "web/views/*.html"))
 }

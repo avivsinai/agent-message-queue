@@ -652,6 +652,36 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
   .enhanced .flow-card > details[open] > .sheet, .enhanced .station > details[open] > .sheet { animation: sheet-in 150ms ease-out; }
   @keyframes sheet-in { from { transform: translateX(1.5rem); opacity: 0; } }
 }
+/* Roadmap: source areas by piece state, with contained horizontal scrolling. */
+.view-roadmap .view-heading { display: block; margin-bottom: 0; }
+.view-roadmap .view-heading h1 { font: 500 2rem var(--font-display); }
+.view-roadmap .view-heading .subline { margin: .25rem 0 1rem; color: var(--muted); max-width: 72ch; }
+.view-roadmap .read-error { margin: .5rem 0; color: var(--error); font-size: .8125rem; }
+.view-roadmap .roadmap-empty { margin-bottom: 1rem; padding: .875rem 1rem; border: 1px solid var(--line); border-radius: .875rem; background: var(--surface); }
+.view-roadmap .roadmap-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: .875rem; background: var(--surface); }
+.view-roadmap .roadmap-table { width: 100%; min-width: 860px; border-collapse: collapse; font-size: .875rem; }
+.view-roadmap .roadmap-table th, .view-roadmap .roadmap-table td { padding: .75rem .875rem; text-align: left; vertical-align: top; }
+.view-roadmap .roadmap-table thead th { padding-block: .625rem; background: var(--subtle); color: var(--muted); font-weight: 500; }
+.view-roadmap .roadmap-table tbody tr { border-top: 1px solid var(--row-line); }
+.view-roadmap .roadmap-group th { padding-top: 1rem; padding-bottom: .375rem; font: 500 1.125rem/1.3 var(--font-display); }
+.view-roadmap .roadmap-why { display: block; margin-top: .125rem; color: var(--error); font: .8125rem var(--font-ui); }
+.view-roadmap .roadmap-area { width: 200px; font-weight: 600; overflow-wrap: anywhere; }
+.view-roadmap .roadmap-sub { display: block; color: var(--muted); font-size: .75rem; font-weight: 400; overflow-wrap: anywhere; }
+.view-roadmap .roadmap-teams { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .375rem; }
+.view-roadmap .roadmap-teams .tag { padding: 0 .4375rem; border: 1px solid var(--line); border-radius: 999px; color: var(--body); font-size: .75rem; font-weight: 400; text-decoration: none; }
+.view-roadmap .roadmap-item { overflow-wrap: anywhere; }
+.view-roadmap .roadmap-item + .roadmap-item { margin-top: .625rem; }
+.view-roadmap .roadmap-foot { margin-top: 1rem; color: var(--muted); font-size: .75rem; }
+@media print {
+  .view-roadmap .roadmap-wrap { overflow: visible; }
+  .view-roadmap .roadmap-table { min-width: 0; }
+  .view-roadmap .roadmap-table thead { display: none; }
+  .view-roadmap .roadmap-table, .view-roadmap .roadmap-table tbody,
+  .view-roadmap .roadmap-table tr, .view-roadmap .roadmap-table td,
+  .view-roadmap .roadmap-table .roadmap-area { display: block; width: auto; }
+  .view-roadmap .roadmap-table td:empty { display: none; }
+  .view-roadmap .roadmap-table td::before { display: block; content: attr(data-label); color: var(--muted); font-size: .75rem; }
+}
 /* Projects: source-shaped project cards, area work and exact team joins. */
 .view-projects .view-heading { display: block; margin-bottom: 0; }
 .view-projects .view-heading h1 { font: 500 2rem var(--font-display); }
