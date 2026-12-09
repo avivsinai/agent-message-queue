@@ -582,8 +582,17 @@ addressed directly about its ready card. The observer receives no notice copy.
 
 Eligible model-connection retries use label `model-retry` and the ordinary
 wake default. Their schedules live in `extensions/board/model-retries.json`
-under the notification lock; the file holds only seat, conversation, count,
-and last-sent time. Sending records the attempt after `amq send` succeeds.
+under the notification lock. It reserves the next attempt before `amq send`:
+a crash or failed state write cannot put a possible submission back at the
+initial two-minute delay. A successful `amq send` proves inbox submission,
+not wake acknowledgment. Intermediate user/tool rows and missing or
+in-flight evidence retain the schedule; only affirmative completion,
+a terminal error, or a concrete conversation replacement clears it.
+An uncertain `send` result retries at bounded 3, 6, 12, and 24 minute slots
+after the reservation, with at most four reconciliations. A later observed
+mailbox drain resolves that possible submission without another injection.
+The file holds the seat, the conversation and the retry/error times,
+not provider error text or message content.
 A crash between send and record may repeat one attempt.
 
 PR checks use fetched GitHub fields, not PR prose or AMQ review messages.

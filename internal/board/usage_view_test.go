@@ -691,6 +691,19 @@ func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
 	}
 }
 
+// p9dr review: affirmative completion must reach the retry controller,
+// which reads Station.ModelStop, not the display-only model error string.
+func TestAttachUsagePreservesPiCompletionForRetryState(t *testing.T) {
+	conversations := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", State: "ready", SessionFile: "transcript"}}
+	m := Model{Conversations: conversations, Usage: &UsageView{ModelStops: map[string]usage.PiModelStop{
+		"transcript": {SessionID: "seat", Completed: true},
+	}}, Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker"}}}}}}
+	attachUsage(&m)
+	if stop := m.Roster[0].Agents[0].modelStop; !stop.Completed || stop.Detail != "" {
+		t.Fatalf("completion did not reach station's model stop: %+v", stop)
+	}
+}
+
 // The model-error notice reads the stopped seat's open work from the
 // notification snapshot, which omits the full Requests view.
 func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {

@@ -806,9 +806,10 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 			t.Fatal("an early pass retried before the next backoff due time")
 		}
 	}
+
 	plan.Recipients = []string{"alt"}
 	Notify(context.Background(), plan) // prune the one-time lead notice.
-	stop = ModelStop{}
+	stop = ModelStop{SessionID: "seat", Completed: true}
 	now = now.Add(30 * time.Minute)
 	before := len(r.calls)
 	Notify(context.Background(), plan)
@@ -821,6 +822,90 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 	Notify(context.Background(), plan)
 	if len(r.calls) != before+2 || r.calls[len(r.calls)-2].argv[5] != "alt" || r.calls[len(r.calls)-1].argv[5] != "worker" {
 		t.Fatalf("replacement conversation did not start the lead notice and its own retry lifecycle: %#v", r.calls[before:])
+	}
+}
+
+// p9dr review: intermediate rows and unavailable/in-flight evidence must
+// not restart the same conversation's retry schedule at two minutes.
+func TestNotifyModelRetryInFlightKeepsBackoff(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 37, 0, 0, time.UTC)
+	plan.Now = func() time.Time { return now }
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	problem := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: ModelStop{SessionID: "seat", At: now.Add(-2 * time.Minute), Detail: "HTTP 502 Bad Gateway", Retry: true}}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: problem.modelStop}}}
+	for _, delay := range []time.Duration{0, 4 * time.Minute} {
+		now = now.Add(delay)
+		problem.modelStop.At = now
+		model.Stations[0].ModelStop = problem.modelStop
+		retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	}
+	// A later intermediate row can clear the final error before the turn is
+	// complete. The saved attempt count must survive this absent projection.
+	now = now.Add(2 * time.Minute)
+	model.Stations[0].ModelStop = ModelStop{SessionID: "seat"}
+	retryModelErrors(context.Background(), plan, model, nil, nil)
+	saved, err := store.readModelRetries()
+	if err != nil || len(r.calls) != 2 || saved[key].Attempts != 2 {
+		t.Fatalf("in-flight pass changed schedule: %+v calls=%+v error=%v", saved[key], r.calls, err)
+	}
+	// The next error at the preserved third interval gets the next attempt.
+	now = now.Add(6 * time.Minute)
+	model.Stations[0].ModelStop = problem.modelStop
+	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	saved, err = store.readModelRetries()
+	if err != nil || len(r.calls) != 3 || saved[key].Attempts != 3 {
+		t.Fatalf("in-flight evidence restarted or lost the retry: %+v calls=%+v error=%v", saved[key], r.calls, err)
+	}
+}
+
+// p9dr review: a CLI error can follow a committed message. Keep its
+// pre-send reservation and a bounded reconciliation delay instead of a +2m replay.
+func TestNotifyModelRetryFailedSendUsesPersistedReservation(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, time.December, 9, 15, 37, 0, 0, time.UTC)
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	problem := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: ModelStop{SessionID: "seat", At: now.Add(-2 * time.Minute), Detail: "HTTP 502 Bad Gateway", Retry: true}}
+	station := Station{Session: "s1", Handle: "worker", State: StationModelError, ModelStop: problem.modelStop}
+	model := Model{Stations: []Station{station}}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	plan.Now = func() time.Time { return now }
+	r.failTo = "worker"
+	if errs := retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil); len(errs) != 1 || len(r.calls) != 1 {
+		t.Fatalf("first reservation sends once: %v, calls=%+v", errs, r.calls)
+	}
+	saved, err := store.readModelRetries()
+	if err != nil || saved[key].Attempts != 1 || saved[key].PendingAt.IsZero() || saved[key].Checks != 1 || saved[key].CheckAt != now.Add(6*time.Minute) {
+		t.Fatalf("failed send reservation = %+v, %v", saved[key], err)
+	}
+	// Reloading the reservation must not replay at a newer failure's +2m.
+	now = now.Add(2 * time.Minute)
+	problem.modelStop.At = now
+	model.Stations[0].ModelStop = problem.modelStop
+	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	if len(r.calls) != 1 {
+		t.Fatal("newer error replayed the uncertain submission before its hold")
+	}
+	now = now.Add(4 * time.Minute)
+	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	if len(r.calls) != 2 {
+		t.Fatal("bounded reconciliation did not happen at the +6m slot")
+	}
+	saved, err = store.readModelRetries()
+	if err != nil || saved[key].Checks != 2 || saved[key].SentAt != now {
+		t.Fatalf("uncertain retry lost its durable base: %+v, %v", saved[key], err)
+	}
+	model.Stations[0].ModelStop.Completed = true
+	model.Stations[0].ModelStop.Retry = false
+	retryModelErrors(context.Background(), plan, model, nil, nil)
+	saved, err = store.readModelRetries()
+	if err != nil || len(saved) != 0 {
+		t.Fatalf("affirmative completion did not clear reservation: %+v, %v", saved, err)
 	}
 }
 

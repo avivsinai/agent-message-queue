@@ -28,8 +28,26 @@ type modelRetryKey struct {
 
 type modelRetry struct {
 	modelRetryKey
+	// The reservation, including its next backoff base, is durable before send.
 	Attempts int       `json:"attempts"`
 	SentAt   time.Time `json:"sent_at,omitzero"`
+	// ErrorAt is the identity of the failure reserved before sending.
+	ErrorAt time.Time `json:"error_at,omitzero"`
+	// Submitted distinguishes a completed CLI call from its uncertain result.
+	Submitted bool      `json:"submitted,omitempty"`
+	PendingAt time.Time `json:"pending_at,omitzero"`
+	CheckAt   time.Time `json:"check_at,omitzero"`
+	Checks    int       `json:"checks,omitempty"`
+	Retry     bool      `json:"retry,omitempty"`
+}
+
+const (
+	modelRetryObservationBase = 3 * time.Minute
+	modelRetryUncertainLimit  = 4
+)
+
+func modelRetryObservationDelay(checks int) time.Duration {
+	return modelRetryObservationBase * (1 << min(checks, 3))
 }
 
 type modelRetrySet struct {
@@ -112,24 +130,37 @@ func modelRetryBusy(st Station) bool {
 }
 
 // retryModelErrors rings the ordinary wake doorbell with one status message.
-// A completed send is one attempt even if the wake is still busy: its own
-// queue and input guards own delivery. A later transcript event removes the
-// problem and prunes the attempt record. No harness process is restarted.
+// A completed send is persisted inbox delivery, not a wake acknowledgment.
+// Reservations precede the CLI and preserve 2,4,8,16,30-minute intervals.
+// Uncertain sends get bounded reconciliation; an affirmative completion or
+// terminal stop clears state. No harness process is restarted.
 func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problems []Problem, failures []error) []error {
 	retries, err := plan.Store.readModelRetries()
 	if err != nil {
 		return append(failures, err)
 	}
-	active := map[modelRetryKey]bool{}
-	// A conversation clears its old state before any error in the new one.
-	for _, station := range model.Stations {
-		if station.ModelStop.Retry && station.ModelStop.SessionID != "" {
-			active[modelRetryKey{Session: station.Session, Handle: station.Handle, Conversation: station.ModelStop.SessionID}] = true
-		}
-	}
 	now := time.Now()
 	if plan.Now != nil {
 		now = plan.Now()
+	}
+	// Intermediate rows hide the final provider error before a turn ends.
+	// Keep the saved backoff until a verified completion, a terminal stop,
+	// or a concrete conversation replacement clears it.
+	active := map[modelRetryKey]bool{}
+	for key := range retries {
+		idx := slices.IndexFunc(model.Stations, func(st Station) bool {
+			return st.Session == key.Session && st.Handle == key.Handle
+		})
+		if idx < 0 {
+			continue
+		}
+		stop := model.Stations[idx].ModelStop
+		switch {
+		case stop.Completed, stop.SessionID != "" && !stop.Retry, stop.SessionID != "" && stop.SessionID != key.Conversation:
+			continue
+		default:
+			active[key] = true
+		}
 	}
 	for _, problem := range problems {
 		if problem.Kind != ProblemSeatModelError || !problem.modelStop.Retry || problem.ambiguousSession || slices.Contains(plan.Recipients, problem.Handle) {
@@ -145,24 +176,67 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 		if idx < 0 || modelRetryBusy(model.Stations[idx]) {
 			continue
 		}
-		conversation := model.Stations[idx].ModelStop.SessionID
-		if conversation == "" {
+		key := modelRetryKey{Session: problem.Session, Handle: problem.Handle, Conversation: problem.modelStop.SessionID}
+		if key.Conversation == "" {
 			continue
 		}
-		key := modelRetryKey{Session: problem.Session, Handle: problem.Handle, Conversation: conversation}
 		active[key] = true
 		previous, exists := retries[key]
-		if !nextModelRetry(previous, exists, problem.modelStop.At, now) {
+		if exists && !previous.Retry {
+			// A reprojected old notice has no authority to schedule a wake.
+			continue
+		}
+		uncertain := exists && !previous.PendingAt.IsZero()
+		if uncertain {
+			// A later drain is affirmative evidence for the possible old CLI
+			// commit. Resolve the uncertainty without injecting again.
+			if model.Stations[idx].lastReadAt.After(previous.SentAt) {
+				previous.PendingAt = time.Time{}
+				previous.Checks = 0
+				previous.Submitted = true
+				uncertain = false
+			} else if previous.Checks >= modelRetryUncertainLimit || now.Before(previous.CheckAt) {
+				retries[key] = previous
+				continue
+			}
+		}
+		if previous.Submitted {
+			previous.PendingAt = time.Time{}
+		}
+		if !uncertain && (!nextModelRetry(previous, exists, problem.modelStop.At, now) || exists && !problem.modelStop.At.After(previous.ErrorAt)) {
+			if previous != (modelRetry{}) {
+				retries[key] = previous
+			}
+			continue
+		}
+		// Reserve the next attempt before running send. A crash still loses
+		// this lock if its write fails: Notify retains that error for the lead.
+		reservation := previous
+		reservation.modelRetryKey = key
+		reservation.Retry = true
+		reservation.ErrorAt = problem.modelStop.At
+		reservation.Attempts++
+		reservation.SentAt = now
+		reservation.PendingAt = now
+		reservation.Submitted = false
+		retries[key] = reservation
+		if err := plan.Store.writeModelRetries(retries); err != nil {
+			delete(retries, key)
+			failures = append(failures, err)
 			continue
 		}
 		if err := notifyModelRetry(ctx, plan, recipients[0]); err != nil {
+			reservation.Checks++
+			reservation.CheckAt = now.Add(modelRetryObservationDelay(reservation.Checks))
+			retries[key] = reservation
 			failures = append(failures, err)
 			continue
 		}
-		retries[key] = modelRetry{modelRetryKey: key, Attempts: previous.Attempts + 1, SentAt: now}
-		if err := plan.Store.writeModelRetries(retries); err != nil {
-			failures = append(failures, err)
-		}
+		reservation.PendingAt = time.Time{}
+		reservation.Submitted = true
+		reservation.Checks = 0
+		reservation.CheckAt = time.Time{}
+		retries[key] = reservation
 	}
 	changed := false
 	for key := range retries {
@@ -171,7 +245,7 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 			changed = true
 		}
 	}
-	if changed {
+	if changed || len(retries) > 0 {
 		if err := plan.Store.writeModelRetries(retries); err != nil {
 			failures = append(failures, err)
 		}
