@@ -91,7 +91,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	journalData, err := json.Marshal(map[string]any{
 		"plan": map[string]any{
 			"agents": []map[string]any{
-				{"handle": "agy", "cwd": wtMergedClean, "worktree": map[string]any{"path": wtMergedClean}},
+				{"handle": "agy", "cwd": wtMergedClean, "worktree": map[string]any{"path": wtMergedClean, "action": "create"}},
 			},
 		},
 	})
@@ -155,7 +155,30 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("floor HTML listed non-removable worktree")
 	}
 
-	// Without a launch journal, seat attribution falls back to a matching dispatch thread.
+	// Review finding (PR #2070): a launch reuse entry (not creation) leaves seat unknown.
+	reuseData, err := json.Marshal(map[string]any{
+		"plan": map[string]any{
+			"agents": []map[string]any{
+				{"handle": "agy", "cwd": wtMergedClean, "worktree": map[string]any{"path": wtMergedClean, "action": "reuse"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, reuseData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reuseModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}, Dormant: []DormantMailboxes{}}
+	if _, err := SelectView(ctx, "floor", state, &reuseModel, false); err != nil {
+		t.Fatalf("SelectView(floor, reuse): %v", err)
+	}
+	if len(reuseModel.RemovableWorktrees) != 1 || reuseModel.RemovableWorktrees[0].Seat != "" {
+		t.Fatalf("reuse attribution = %+v, want unknown seat", reuseModel.RemovableWorktrees)
+	}
+
+	// Without launch creation evidence, seat attribution falls back to a matching
+	// dispatch thread and does not retroactively apply a later reassignment (PR #2070 review).
 	if err := os.Remove(journalPath); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +194,15 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 				Body:    "Build in " + wtMergedClean,
 				Created: "2026-12-09T17:50:00Z",
 			},
+			"move": {
+				Key:     "move",
+				Thread:  "work/dmay",
+				Kind:    "todo",
+				From:    "claude",
+				To:      []string{"beta"},
+				Body:    "Build in " + filepath.Join(tmp, "wt-other"),
+				Created: "2026-12-09T17:55:00Z",
+			},
 		},
 	}
 	dispatchModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}, Dormant: []DormantMailboxes{}}
@@ -181,8 +213,58 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("dispatch attribution = %+v, want seat=codex from dispatch_thread", dispatchModel.RemovableWorktrees)
 	}
 
+	// Review finding (PR #2070): missing refs/remotes/origin/HEAD must not guess
+	// origin/main or origin/master.
+	runGit(repo, "remote", "set-head", "origin", "-d")
+	noDefaultModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}, Dormant: []DormantMailboxes{}}
+	if _, err := SelectView(ctx, "floor", dispatchState, &noDefaultModel, false); err != nil {
+		t.Fatalf("SelectView(floor, no origin/HEAD): %v", err)
+	}
+	if len(noDefaultModel.RemovableWorktrees) != 0 {
+		t.Fatalf("missing origin/HEAD listed worktrees = %+v, want none", noDefaultModel.RemovableWorktrees)
+	}
+	runGit(repo, "remote", "set-head", "origin", "main")
+
+	// Review finding (PR #2070): a dirty initialized submodule marks the worktree dirty.
+	subOrigin := filepath.Join(tmp, "sub.git")
+	subWork := filepath.Join(tmp, "sub-work")
+	runGit(tmp, "init", "--bare", "-b", "main", subOrigin)
+	runGit(tmp, "clone", subOrigin, subWork)
+	if err := os.WriteFile(filepath.Join(subWork, "file.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(subWork, "add", "file.txt")
+	runGit(subWork, "commit", "-m", "sub init")
+	runGit(subWork, "push", "-u", "origin", "main")
+	runGit(repo, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub")
+	runGit(repo, "commit", "-m", "add submodule")
+	runGit(repo, "push", "origin", "main")
+
+	wtDirtySub := filepath.Join(tmp, "wt-dirty-sub")
+	runGit(repo, "worktree", "add", "--detach", wtDirtySub, "origin/main")
+	runGit(wtDirtySub, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	if err := os.WriteFile(filepath.Join(wtDirtySub, "deps", "sub", "file.txt"), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subAudit, err := workspace.AuditWorktrees(ctx, repo)
+	if err != nil {
+		t.Fatalf("AuditWorktrees(submodule): %v", err)
+	}
+	foundDirtySub := false
+	for _, entry := range subAudit.Worktrees {
+		if entry.Path == wtDirtySub {
+			foundDirtySub = true
+			if !entry.Merged || !entry.Dirty || entry.Removable() {
+				t.Fatalf("dirty submodule worktree = %+v, want merged+dirty+not-removable", entry)
+			}
+		}
+	}
+	if !foundDirtySub {
+		t.Fatalf("audit omitted submodule worktree %s", wtDirtySub)
+	}
+
 	// Read-only guarantee: every worktree remains untouched on disk.
-	for _, dir := range []string{wtMergedClean, wtMergedDirty, wtUnmerged} {
+	for _, dir := range []string{wtMergedClean, wtMergedDirty, wtUnmerged, wtDirtySub} {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			t.Fatalf("audit removed or damaged worktree %s: %v", dir, err)
 		}

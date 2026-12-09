@@ -3,7 +3,6 @@ package board
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -163,70 +162,44 @@ type launchJournalSummary struct {
 	Plan struct {
 		Agents []struct {
 			Handle   string `json:"handle"`
-			Cwd      string `json:"cwd"`
 			Worktree *struct {
-				Path string `json:"path"`
+				Path   string `json:"path"`
+				Action string `json:"action"`
 			} `json:"worktree"`
 		} `json:"agents"`
 	} `json:"plan"`
 }
 
-type launchTicketSummary struct {
-	Handle string `json:"handle"`
-	Cwd    string `json:"cwd"`
-}
-
+// worktreeSeatsFromLaunch records only explicit worktree creation entries from
+// launch journals. Bare cwd and reuse entries do not prove which seat added a
+// worktree.
 func (s Snapshot) worktreeSeatsFromLaunch(m *Model) map[string]map[string]struct{} {
 	matches := map[string]map[string]struct{}{}
 	multiSession := m != nil && len(m.Sessions) > 1
 	for _, entry := range s.launchRoots(m) {
 		journalPath := filepath.Join(entry.root, "meta", "launch", "journal.json")
-		if data, err := readBounded(journalPath, maxLaunchRecordBytes); err == nil {
-			var journal launchJournalSummary
-			if json.Unmarshal(data, &journal) == nil {
-				for _, agent := range journal.Plan.Agents {
-					seat := formatWorktreeSeat(entry.session, agent.Handle, multiSession)
-					if agent.Worktree != nil && agent.Worktree.Path != "" {
-						addSeatMatch(matches, agent.Worktree.Path, seat)
-					}
-					if agent.Cwd != "" {
-						addSeatMatch(matches, agent.Cwd, seat)
-					}
-				}
-			}
-		}
-		execDir := filepath.Join(entry.root, "meta", "launch", "executions")
-		dirEntries, err := os.ReadDir(execDir)
+		data, err := readBounded(journalPath, maxLaunchRecordBytes)
 		if err != nil {
 			continue
 		}
-		for _, de := range dirEntries {
-			if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
-				continue
-			}
-			data, err := readBounded(filepath.Join(execDir, de.Name()), maxLaunchRecordBytes)
-			if err != nil {
-				continue
-			}
-			var ticket launchTicketSummary
-			if json.Unmarshal(data, &ticket) != nil {
-				continue
-			}
-			addSeatMatch(matches, ticket.Cwd, formatWorktreeSeat(entry.session, ticket.Handle, multiSession))
+		var journal launchJournalSummary
+		if json.Unmarshal(data, &journal) != nil {
+			continue
 		}
-	}
-	if m != nil {
-		for _, rs := range m.Roster {
-			for _, a := range append(append([]RosterAgent{}, rs.Agents...), rs.Quiet...) {
-				if a.Cwd != "" {
-					addSeatMatch(matches, a.Cwd, formatWorktreeSeat(a.Session, a.Handle, multiSession))
-				}
+		for _, agent := range journal.Plan.Agents {
+			if agent.Worktree == nil || agent.Worktree.Action != string(workspace.WorktreeCreate) || agent.Worktree.Path == "" {
+				continue
 			}
+			seat := formatWorktreeSeat(entry.session, agent.Handle, multiSession)
+			addSeatMatch(matches, agent.Worktree.Path, seat)
 		}
 	}
 	return matches
 }
 
+// worktreeSeatsFromDispatch binds each worktree mention chronologically to the
+// seat active when that message was sent, never retroactively applying a later
+// reassignment to earlier messages.
 func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAuditEntry, m *Model) map[string]map[string]struct{} {
 	matches := map[string]map[string]struct{}{}
 	if len(s.Messages) == 0 || len(candidates) == 0 {
@@ -248,27 +221,21 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 		}
 		return workMsgs[i].Key < workMsgs[j].Key
 	})
-	threadOwner := map[string]string{}
+	activeAssignee := map[string]string{}
 	for _, msg := range workMsgs {
 		if msg.Kind == "todo" && len(msg.To) == 1 && msg.To[0] != "" {
-			threadOwner[msg.Thread] = formatWorktreeSeat(msg.Session, msg.To[0], multiSession)
+			activeAssignee[msg.Thread] = formatWorktreeSeat(msg.Session, msg.To[0], multiSession)
 		}
-	}
-	for _, msg := range workMsgs {
-		body := msg.Body
-		if body == "" && s.evidence != nil && msg.EvidenceHash != "" {
-			body = s.verifiedMessage(msg.Key).Body
-		}
-		seat := threadOwner[msg.Thread]
-		if seat == "" {
-			if msg.Kind == "todo" && len(msg.To) == 1 {
-				seat = formatWorktreeSeat(msg.Session, msg.To[0], multiSession)
-			} else {
-				seat = formatWorktreeSeat(msg.Session, msg.From, multiSession)
-			}
+		seat := activeAssignee[msg.Thread]
+		if seat == "" && msg.Kind != "todo" {
+			seat = formatWorktreeSeat(msg.Session, msg.From, multiSession)
 		}
 		if seat == "" {
 			continue
+		}
+		body := msg.Body
+		if body == "" && s.evidence != nil && msg.EvidenceHash != "" {
+			body = s.verifiedMessage(msg.Key).Body
 		}
 		for _, entry := range candidates {
 			if dispatchMessageMentionsWorktree(msg, body, entry.Path) {
@@ -285,7 +252,7 @@ func dispatchMessageMentionsWorktree(msg Message, body, wtPath string) bool {
 	}
 	base := filepath.Base(wtPath)
 	parent := filepath.Base(filepath.Dir(wtPath))
-	for _, key := range []string{"worktree", "worktree_path", "cwd"} {
+	for _, key := range []string{"worktree", "worktree_path"} {
 		raw, ok := msg.Context[key].(string)
 		if !ok || strings.TrimSpace(raw) == "" {
 			continue

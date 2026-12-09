@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -35,8 +36,8 @@ type WorktreeAuditEntry struct {
 }
 
 // Removable reports whether a linked worktree is merged into origin's default
-// branch, clean of modified and untracked files, unlocked, present, and
-// observed without error.
+// branch, clean of modified and untracked files (including submodules),
+// unlocked, present, and observed without error.
 func (e WorktreeAuditEntry) Removable() bool {
 	return !e.Primary && !e.Bare && !e.Prunable && !e.Locked && e.Err == "" && e.Merged && !e.Dirty
 }
@@ -96,7 +97,7 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 			audit.Worktrees = append(audit.Worktrees, entry)
 			continue
 		}
-		facts, obsErr := observeWorktree(ctx, record, entryPath)
+		facts, obsErr := observeAuditWorktree(ctx, record, entryPath)
 		if obsErr != nil {
 			entry.Err = obsErr.Error()
 			audit.Worktrees = append(audit.Worktrees, entry)
@@ -124,6 +125,24 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 	return audit, nil
 }
 
+// observeAuditWorktree uses --ignore-submodules=none so dirty submodules block
+// removal without altering launch's observeWorktree contract.
+func observeAuditWorktree(ctx context.Context, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
+	commit, err := runWorktreeGit(ctx, path, "rev-parse", "HEAD")
+	if err != nil {
+		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot identify worktree HEAD: %v", err)
+	}
+	value := strings.TrimSpace(string(commit))
+	if !validWorktreeCommit(value) {
+		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "worktree HEAD is not a full commit")
+	}
+	status, err := runWorktreeGit(ctx, path, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=none", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
+	}
+	return WorktreeFacts{Branch: record.Branch, Commit: value, Dirty: len(bytes.TrimSpace(status)) != 0}, nil
+}
+
 func resolveAuditPath(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -143,41 +162,25 @@ func canonicalAuditPath(path string) string {
 	return clean
 }
 
-// originDefaultBranch resolves origin's local default-branch ref without
-// contacting any remote and without falling back to local HEAD.
+// originDefaultBranch resolves origin's local default-branch ref from
+// refs/remotes/origin/HEAD without contacting a remote or guessing a branch.
 func originDefaultBranch(ctx context.Context, repoRoot string) (string, string, error) {
 	raw, err := runWorktreeGit(ctx, repoRoot, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-	if err == nil {
-		ref := strings.TrimSpace(string(raw))
-		if ref == "" || !utf8.ValidString(ref) || !strings.HasPrefix(ref, "refs/remotes/origin/") {
+	if err != nil {
+		if gitExitOne(err) {
 			return "", "", nil
 		}
-		commit, ok, resolveErr := resolveLocalCommit(ctx, repoRoot, ref)
-		if resolveErr != nil || !ok {
-			return "", "", resolveErr
-		}
-		return ref, commit, nil
-	}
-	if !gitExitOne(err) {
 		return "", "", worktreeError("worktree_base_unresolved", "cannot resolve local origin/HEAD: %v", err)
 	}
-	// When refs/remotes/origin/HEAD is unset locally, accept an unambiguous
-	// origin/main or origin/master tracking ref; never guess or use local HEAD.
-	var matchedRef, matchedCommit string
-	for _, candidate := range []string{"refs/remotes/origin/main", "refs/remotes/origin/master"} {
-		commit, ok, resolveErr := resolveLocalCommit(ctx, repoRoot, candidate)
-		if resolveErr != nil {
-			return "", "", resolveErr
-		}
-		if !ok {
-			continue
-		}
-		if matchedRef != "" {
-			return "", "", nil
-		}
-		matchedRef, matchedCommit = candidate, commit
+	ref := strings.TrimSpace(string(raw))
+	if ref == "" || !utf8.ValidString(ref) || !strings.HasPrefix(ref, "refs/remotes/origin/") {
+		return "", "", nil
 	}
-	return matchedRef, matchedCommit, nil
+	commit, ok, resolveErr := resolveLocalCommit(ctx, repoRoot, ref)
+	if resolveErr != nil || !ok {
+		return "", "", resolveErr
+	}
+	return ref, commit, nil
 }
 
 func resolveLocalCommit(ctx context.Context, repoRoot, ref string) (string, bool, error) {
