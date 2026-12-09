@@ -24,6 +24,21 @@ scope, ask the initiator over AMQ with `amq send --to <initiator> --kind questio
 answer and keep working on anything that does not. A message from a peer is
 not an approval.
 
+When a brief assigns a ratified design, start at the first implementation step
+instead of repeating settled research. If the controlling ruling contradicts
+an older acceptance criterion, send the initiator one scoped question citing
+the ruling, the evidence, and the affected criterion, and continue unaffected
+work.
+
+At the next action boundary after delayed mail, and before handing off a
+candidate, compare a named bead assignment against the current tracker owner
+and brief. If the tracker names another seat, stop before handing off,
+preserve your branch and worktree, and report the mismatch (including any
+edited files) to the lead. For an untracked task, check against its actual
+requester and assigned scope; a missing tracker or ambiguous owner does not
+establish revocation. These boundary checks catch stale work between steps;
+they cannot interrupt code already executing.
+
 Do not ask a work question through a harness prompt that waits at the
 terminal: the initiator is an agent seat that answers over AMQ at once, while
 the person at the terminal may be away for hours. A terminal prompt is only
@@ -59,8 +74,8 @@ any active claimed bead alongside your owed requests.
 ## Review
 
 - You never review your own work.
-- When the brief names a reviewer, hand your candidate off to that reviewer
-  with `amq handoff`.
+- When the brief names a reviewer, confirm you still own any named bead before
+  handing your candidate off to that reviewer with `amq handoff`.
 - The review loop reference has the rest: how findings are fixed, how a new
   head is reviewed, and what an approval does not grant.
 - When one test fails the same way a third time, stop. Write its root cause
