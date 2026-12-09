@@ -62,7 +62,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if team.Mission == nil || team.Mission.Text != "Bootstrap team" || team.Created != "2026-12-01T09:00:00Z" || team.RecordReadError || team.Repo != "checkout" {
 		t.Fatalf("derived facts = %+v", team)
 	}
-	if team.Conversation.Coordinator != "hub" || team.Conversation.CoordinatorStatus != "recorded" || team.Conversation.Lead != "captain" {
+	if team.Conversation.Coordinator != "hub" || team.Conversation.CoordinatorStatus != "recorded" || team.Conversation.Lead != "captain" || team.OwnerSendSession != "alpha" || team.OwnerSendHandle != "captain" {
 		t.Fatalf("routing identities = %+v", team.Conversation)
 	}
 	if len(team.Conversation.Questions) != 3 || team.Conversation.Questions[0].State != "open" || team.Conversation.Questions[1].State != "answered" || team.Conversation.Questions[2].State != "discuss" || team.Conversation.Questions[2].StateLabel != "Marked to discuss" {
@@ -156,7 +156,7 @@ func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
 		t.Fatalf("Team groups = %+v", model.TeamPage)
 	}
 	team := model.TeamPage.Sessions[0]
-	if len(team.Agents) != 1 || team.Agents[0].RoleLabel != "Coder" || team.LeadSession != nil {
+	if len(team.Agents) != 1 || team.Agents[0].RoleLabel != "Coder" || team.LeadSession != nil || team.OwnerSendSession != "" || team.OwnerSendHandle != "" {
 		t.Fatalf("team without a lead = %+v", team)
 	}
 	if len(team.Conversation.Threads) != 1 || team.Conversation.Threads[0].ID != "p2p/builder__coordinator" {

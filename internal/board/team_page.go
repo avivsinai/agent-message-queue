@@ -17,6 +17,7 @@ var teamPageFuncs = template.FuncMap{
 	"teamState":      teamSessionState,
 	"teamRole":       teamRoleLine,
 	"teamAskLine":    teamAskLine,
+	"teamAgentState": teamAgentStateWord,
 	"teamMessages":   func(count int) string { return teamCountLabel(count, "message") },
 	"teamThreads":    func(count int) string { return teamCountLabel(count, "AMQ thread") },
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
@@ -46,6 +47,10 @@ type TeamSessionPage struct {
 	Agents          []teamAgentFace  `json:"agents"`
 	Mission         *TeamQuote       `json:"mission,omitempty"`
 	Conversation    TeamConversation `json:"conversation"`
+	// The two recipient fields bind the existing send.handle action. They
+	// are present only for a named session with one declared lead.
+	OwnerSendSession string `json:"owner_send_session,omitempty"`
+	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 }
 
 type teamAgentFace struct {
@@ -91,7 +96,7 @@ func teamAgentFaces(seats []TeamSeat) []teamAgentFace {
 		faces = append(faces, teamAgentFace{
 			Handle: seat.Handle, Role: seat.Role, RoleLabel: teamRoleLabel(seat.Role),
 			Directory: seat.Cwd, Model: seat.Model, Harness: seat.Harness,
-			State: string(seat.State), StateWord: seat.State.Title(), Glyph: seat.State.Glyph(),
+			State: string(seat.State), StateWord: teamStationWord(seat.State), Glyph: seat.State.Glyph(),
 			Why: seat.StateWhy, Activity: seat.Activity, Spend: seat.Spend,
 		})
 	}
@@ -153,11 +158,32 @@ func teamSessionState(session TeamSessionPage) teamAgentFace {
 	return teamAgentFace{State: string(StationUnknown), StateWord: StationUnknown.Title(), Glyph: StationUnknown.Glyph()}
 }
 
+func teamStationWord(state StationState) string {
+	switch state {
+	case StationQuiet:
+		return "idle"
+	case StationWorking:
+		return "running"
+	default:
+		return strings.ToLower(state.Title())
+	}
+}
+
+func teamAgentStateWord(agent teamAgentFace) string {
+	if len(agent.Waiting) > 0 {
+		return "waits for you"
+	}
+	return agent.StateWord
+}
+
 func teamRoleLine(agent teamAgentFace) string {
 	if agent.RoleLabel == "Coder" && agent.Model != "" {
 		model := agent.Model
 		if slash := strings.LastIndex(model, "/"); slash >= 0 {
 			model = model[slash+1:]
+		}
+		if model != agent.Model {
+			return "Coder · " + model + " (" + agent.Model + ")"
 		}
 		return "Coder · " + model
 	}
@@ -218,13 +244,22 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 			if agent.State == string(StationUnknown) && agent.Why != "" {
 				parts = append(parts, clean(agent.Why))
 			}
-			parts = append(parts, agent.StateWord)
+			parts = append(parts, teamAgentStateWord(agent))
 			fmt.Fprintf(b, "    %s\n", strings.Join(parts, " · "))
 		}
-		fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", teamCountLabel(len(session.Conversation.Messages), "message"), teamCountLabel(len(session.Conversation.Threads), "AMQ thread"))
+		if len(session.Conversation.Messages) == 0 {
+			b.WriteString("  No messages yet between the lead, the team lead and the coders.\n")
+		} else {
+			fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", teamCountLabel(len(session.Conversation.Messages), "message"), teamCountLabel(len(session.Conversation.Threads), "AMQ thread"))
+		}
 
 		if session.Conversation.QuestionsCut {
 			b.WriteString("  Only the newest 50 owner questions per member are shown.\n")
+		}
+		for _, thread := range session.Conversation.Threads {
+			if thread.Cut && len(thread.Between) == 2 {
+				fmt.Fprintf(b, "  Only the newest %d messages between %s and %s are shown.\n", thread.Read, clean(thread.Between[0]), clean(thread.Between[1]))
+			}
 		}
 		for _, event := range session.Conversation.events {
 			if event.Question != nil {

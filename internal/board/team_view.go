@@ -72,6 +72,9 @@ func (s Snapshot) fillTeam(m *Model) {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]
+					if group.Session != "" {
+						page.OwnerSendSession, page.OwnerSendHandle = group.Session, conversation.Lead
+					}
 					break
 				}
 			}

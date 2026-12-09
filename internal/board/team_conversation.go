@@ -520,5 +520,5 @@ func teamMessageTime(created string) string {
 	if err != nil {
 		return "time not recorded"
 	}
-	return at.Local().Format("2 Jan 15:04")
+	return at.Local().Format("3:04 PM")
 }

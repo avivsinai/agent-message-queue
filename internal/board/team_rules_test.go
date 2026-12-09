@@ -31,8 +31,14 @@ func TestTeamFactsExcludeNonCodersAndDoNotInferLeadFromHandles(t *testing.T) {
 		t.Fatalf("declared team was lost: %+v", model.TeamPage)
 	}
 	team := model.TeamPage.Sessions[0]
-	if team.Conversation.Lead != "declared" || team.LeadSession == nil || team.LeadSession.Handle != "declared" || team.Agents[1].RoleLabel != "Coder" {
+	if team.Conversation.Lead != "declared" || team.LeadSession == nil || team.LeadSession.Handle != "declared" || team.Agents[1].RoleLabel != "Coder" || team.OwnerSendHandle != "declared" {
 		t.Fatalf("handle suffix replaced declared roles: %+v", team)
+	}
+}
+
+func TestTeamDisplayLabelsKeepSourceStates(t *testing.T) {
+	if got := teamAgentFaces([]TeamSeat{{State: StationQuiet}, {State: StationWorking}, {State: StationUnknown}}); got[0].StateWord != "idle" || got[1].StateWord != "running" || got[2].StateWord != "unknown" {
+		t.Fatalf("display changed the state meaning: %+v", got)
 	}
 }
 

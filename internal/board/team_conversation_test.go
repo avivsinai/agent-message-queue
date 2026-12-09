@@ -195,6 +195,22 @@ func TestTeamConversationAppliesTheThreadBoundBeforeReadingBodies(t *testing.T) 
 	if got.Mission == nil || got.Mission.Text != "body-01" || !got.MissionCut || got.MissionLabel() != "The first message from the lead among the newest read," {
 		t.Fatalf("bounded mission = %+v, label = %q", got.Mission, got.MissionLabel())
 	}
+	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Agents: []teamAgentFace{}, Conversation: got}}}}
+	var page strings.Builder
+	if err := WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), "Older owner questions beyond the 50-question member window are omitted.") {
+		t.Fatal("separate owner-question cut text remained")
+	}
+	if !strings.Contains(page.String(), "Only the newest 50 messages between hub and captain are shown.") {
+		t.Fatal("the cut thread has no source-specific message bound")
+	}
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	if !strings.Contains(text.String(), "Only the newest 50 messages between hub and captain are shown.") {
+		t.Fatal("text face has no source-specific message bound")
+	}
 	if got.BodyReadError || len(state.evidence.values) != teamThreadMessages {
 		t.Fatalf("body reads = %d, error = %v, evidence error = %v", len(state.evidence.values), got.BodyReadError, state.EvidenceError())
 	}
@@ -224,6 +240,13 @@ func TestTeamOwnerQuestionsShareTheirMembersWindow(t *testing.T) {
 	}
 	if got.Questions[0].ID != "owner-q-01" || got.Questions[len(got.Questions)-1].ID != "owner-q-50" {
 		t.Fatalf("retained questions = %q through %q", got.Questions[0].ID, got.Questions[len(got.Questions)-1].ID)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Agents: []teamAgentFace{}, Conversation: got}}}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), "Older owner questions beyond the 50-question member window are omitted.") {
+		t.Fatal("owner-question limit adds a second, incorrect conversation cut notice")
 	}
 	states := map[string]TeamOwnerQuestion{}
 	for _, question := range got.Questions {

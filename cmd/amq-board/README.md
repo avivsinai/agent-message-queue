@@ -313,6 +313,12 @@ change the direct-message or thread counts. With neither message, it says
 `The lead has sent the team lead no message yet.` Neither fact depends on an
 optional record.
 
+With live owner write authority and exactly one declared lead, **Message
+<team>** opens a form below the conversation. It uses the existing
+`send.handle` action with the selected session and declared lead. Static pages,
+seat-pinned boards, and teams without one declared lead do not offer the form.
+This view does not add/remove coders, change models, or close teams.
+
 Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
 current session. Seat facts and usage match both session and handle.

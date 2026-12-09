@@ -104,6 +104,9 @@
     window.scrollTo(0, 0);
     if (target) {
       keyboardNav = false;
+      // A selected Team article starts below its shared title. Scroll the
+      // view so a Projects, Roadmap, or Teams link never cuts off that title.
+      if (target.matches(".team-session")) { target = target.closest(".view"); }
       if (target.matches(".card-sheet")) { target.open = true; }
       var disclosure = target.closest("details");
       if (disclosure) { disclosure.open = true; }

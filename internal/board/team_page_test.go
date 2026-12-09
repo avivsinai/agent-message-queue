@@ -63,6 +63,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	conversation.events = []TeamTimelineEntry{{Message: &mission}, {Question: &question}, {Question: &answered}, {Message: &long}}
 	view := TeamViewPage{Sessions: []TeamSessionPage{{
 		Session: "alpha", ID: "team/alpha", Name: "alpha", Repo: "demo-repo", Created: "2026-12-01T09:00:00Z",
+		OwnerSendSession: "alpha", OwnerSendHandle: "captain",
 		LeadSession: &teamAgentFace{Handle: "captain", Role: "lead", RoleLabel: "Team lead", State: "running", StateWord: "running", Glyph: "●"},
 		Agents: []teamAgentFace{
 			{Handle: "captain", Role: "lead", RoleLabel: "Team lead", Directory: "~/project", Model: "model-a", State: "running", StateWord: "running", Glyph: "●"},
@@ -81,7 +82,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `href="#team%2fbeta" data-view-link="team">beta</a>`, `id="team/beta" data-team-name="beta" hidden`} {
+	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `id="team/beta" data-team-name="beta" hidden`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}
@@ -94,7 +95,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		}
 		position = at
 	}
-	for _, expected := range []string{"<details class=\"team-more\">", "Show all", "Show less", "Long body &lt;script&gt;not markup&lt;/script&gt;", "Coder · model-a", "provider/model-a", "Ready with receipts", "aria-label=\"Messages\" tabindex=\"0\" data-team-chat=\"team/alpha\""} {
+	for _, expected := range []string{"<details class=\"team-more\">", "Show all", "Show less", "Long body &lt;script&gt;not markup&lt;/script&gt;", "Coder · model-a (provider/model-a)", "waits for you", "Ready with receipts", "aria-label=\"Messages\" tabindex=\"0\" data-team-chat=\"team/alpha\""} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("rendered Team lacks %q", expected)
 		}
@@ -124,6 +125,18 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	if strings.Contains(withoutInbox.String(), ">Answer in the Inbox</a>") {
 		t.Fatal("question links to a view that is not shown")
 	}
+	var authorized strings.Builder
+	if err := writeLiveHTML(&authorized, Model{TeamPage: view}, "fixture-write-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, wanted := range []string{`<summary>Message alpha</summary>`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `To: lead`, `>Send</button>`} {
+		if !strings.Contains(authorized.String(), wanted) {
+			t.Errorf("authorized Team composer lacks %q", wanted)
+		}
+	}
+	if strings.Count(authorized.String(), "<form data-owner-send-form") != 1 || strings.Contains(authorized.String(), "Add a coder") || strings.Contains(authorized.String(), "Close team") {
+		t.Error("Team rendered an owner action outside its assigned scope")
+	}
 }
 
 func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
@@ -146,11 +159,11 @@ func TestTeamTextOmitsMissingRecordFacts(t *testing.T) {
 	quote := &TeamQuote{Message: TeamChatMessage{From: "hub", To: []string{"captain"}, Created: "2026-12-08T11:00:00Z"}, Text: "First verified instruction"}
 	page := TeamViewPage{Sessions: []TeamSessionPage{
 		{ID: "team/alpha", Name: "alpha", RecordReadError: true, Mission: quote, Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}}},
-		{ID: "team/base", Name: "base root", Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}}},
+		{ID: "team/base", Name: "base root", Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{{ID: "p2p/hub__captain", Between: []string{"hub", "captain"}}}}},
 	}}
 	var out strings.Builder
 	writeTeam(&out, page)
-	for _, fragment := range []string{"no team lead declared", "Mission: not in the team record", "The first message from the lead,", "First verified instruction", "The lead has sent the team lead no message yet.", "Last report: none yet"} {
+	for _, fragment := range []string{"no team lead declared", "No messages yet between the lead, the team lead and the coders.", "Mission: not in the team record", "The first message from the lead,", "First verified instruction", "The lead has sent the team lead no message yet.", "Last report: none yet"} {
 		if !strings.Contains(out.String(), fragment) {
 			t.Errorf("text Team lacks %q", fragment)
 		}
