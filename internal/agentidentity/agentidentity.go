@@ -7,6 +7,7 @@ package agentidentity
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -77,8 +78,22 @@ func Publish(root *fsq.DeliveryRoot, rec Record) error {
 	if err != nil {
 		return err
 	}
-	if _, err := Parse(data, rec.Handle); err != nil {
+	sanitized, err := Parse(data, rec.Handle)
+	if err != nil {
 		return err
+	}
+	if sanitized.Launch != nil && *sanitized.Launch == (LaunchFacts{}) {
+		sanitized.Launch = nil
+	}
+	// Publish the parsed record, not the pre-validation bytes. In particular,
+	// an invalid model must not leave a file that Read's size bound refuses.
+	data, err = json.MarshalIndent(sanitized, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if len(data) > maxRecordBytes {
+		return fmt.Errorf("%s: sanitized record is %d bytes; maximum is %d", FileName, len(data), maxRecordBytes)
 	}
 	if err := fsq.ValidateHandle(rec.Handle); err != nil {
 		return err
@@ -93,13 +108,60 @@ func Publish(root *fsq.DeliveryRoot, rec Record) error {
 		return err
 	}
 	defer func() { _ = mailbox.Close() }()
-	_, err = mailbox.WriteFileAtomic(".", FileName, append(data, '\n'), 0o600)
+	_, err = mailbox.WriteFileAtomic(".", FileName, data, 0o600)
 	return err
+}
+
+// ReadPinned reads a bounded, no-follow identity record through already-open
+// directory capabilities. Callers authenticate the session pin before reading.
+func ReadPinned(root *fsq.DeliveryRoot, handle string) (Record, error) {
+	if err := fsq.ValidateHandle(handle); err != nil {
+		return Record{}, err
+	}
+	agents, err := root.OpenDirectChild("agents")
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = agents.Close() }()
+	mailbox, err := agents.OpenDirectChild(handle)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = mailbox.Close() }()
+	file, info, err := mailbox.OpenRegularNoFollow(FileName)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Size() > maxRecordBytes {
+		return Record{}, fmt.Errorf("%s: %d bytes exceeds %d", FileName, info.Size(), maxRecordBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
+	if err != nil {
+		return Record{}, err
+	}
+	if len(data) > maxRecordBytes {
+		return Record{}, fmt.Errorf("%s exceeds %d bytes", FileName, maxRecordBytes)
+	}
+	return Parse(data, handle)
 }
 
 // Path returns the record path for handle below a delivery root.
 func Path(root, handle string) string {
 	return filepath.Join(root, "agents", handle, FileName)
+}
+
+// afterAmbientReadForTest is a named fault seam for out-of-package root-swap
+// regression tests. It is nil in production and is never called by ReadPinned.
+var afterAmbientReadForTest func()
+
+// SetAmbientReadFaultForTest schedules fn after an ambient identity read and
+// before parsing. It permits a deterministic root swap for filesystem-order
+// regression tests. Tests using this process-wide seam must not run in parallel.
+func SetAmbientReadFaultForTest(fn func()) (restore func()) {
+	previous := afterAmbientReadForTest
+	afterAmbientReadForTest = fn
+	return func() { afterAmbientReadForTest = previous }
 }
 
 // Read reads and validates the record for handle below root. A missing file
@@ -109,6 +171,9 @@ func Read(root, handle string) (Record, error) {
 	data, err := fsq.ReadRegularNoFollowBounded(Path(root, handle), maxRecordBytes)
 	if err != nil {
 		return Record{}, err
+	}
+	if afterAmbientReadForTest != nil {
+		afterAmbientReadForTest()
 	}
 	return Parse(data, handle)
 }

@@ -243,6 +243,10 @@ func NewExecutionTicket(request ExecutionTicketRequest) (ExecutionTicket, error)
 		if err := (&agentidentity.LaunchFacts{Model: launchFacts.Model}).Validate(); err != nil {
 			launchFacts.Model = ""
 		}
+		// Empty facts stay absent for older strict ticket decoders.
+		if launchFacts.Role == "" && launchFacts.Model == "" {
+			launchFacts = nil
+		}
 	}
 	ticket := ExecutionTicket{
 		Version: ExecutionTicketVersion, Handle: request.Handle, LaunchNonce: request.LaunchNonce, Mode: request.Mode,

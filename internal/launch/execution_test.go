@@ -17,19 +17,27 @@ import (
 func TestExecutionTicketDropsOversizedLaunchModel(t *testing.T) {
 	fixture := newExecutionFixture(t)
 	const nonce = "11111111-1111-4111-8111-111111111111"
-	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+	request := ExecutionTicketRequest{
 		Handle: "claude", LaunchNonce: nonce, Mode: AdapterModeMint,
 		Provider: ClaudeProvider, ConversationID: nonce,
 		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
 		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
 		TargetArgv: []string{fixture.provider}, TargetEnv: map[string]string{"LANG": "C"},
 		Launch: &agentidentity.LaunchFacts{Role: "coder", Model: strings.Repeat("m", 20000)},
-	})
+	}
+	ticket, err := NewExecutionTicket(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ticket.Launch == nil || ticket.Launch.Role != "coder" || ticket.Launch.Model != "" {
 		t.Fatalf("ticket launch facts = %+v, want role but no oversized model", ticket.Launch)
+	}
+	// PR #2004 review: a rejected role-less model leaves an empty object that
+	// strict older ticket readers cannot decode.
+	request.Launch = &agentidentity.LaunchFacts{Model: strings.Repeat("m", 20000)}
+	ticket, err = NewExecutionTicket(request)
+	if err != nil || ticket.Launch != nil {
+		t.Fatalf("role-less oversized model = %+v, err=%v; want launch omitted", ticket.Launch, err)
 	}
 }
 
