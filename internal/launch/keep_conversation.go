@@ -21,7 +21,7 @@ func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
 	argv := slices.Clone(ticket.TargetArgv[prefix:])
 	drop := map[int]bool{}
 	for _, dynamic := range ticket.DynamicArgv {
-		i := dynamic.Index
+		i := dynamic.Index - prefix
 		if i <= 0 || i >= len(argv) {
 			return nil, fmt.Errorf("previous generated argument index is invalid")
 		}
@@ -43,7 +43,7 @@ func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
 			continue
 		case DynamicArgConversationID:
 			if ticket.Provider == CodexProvider {
-				if argv[i] != ticket.ConversationID && !ticket.PreSpawnAcquire {
+				if argv[i] != ticket.ConversationID && !ticket.PreSpawnAcquire && (ticket.Mode != AdapterModeCapture || argv[i] != "") {
 					return nil, fmt.Errorf("codex resume identity differs from saved identity")
 				}
 				drop[i] = true
@@ -99,10 +99,11 @@ func committedConversationArgs(ticket ExecutionTicket) ([]string, error) {
 		}
 	}
 	if ticket.InitialInput != nil {
-		if ticket.InitialInput.ArgvIndex != len(argv)-1 {
+		inputIdx := ticket.InitialInput.ArgvIndex - prefix
+		if inputIdx != len(argv)-1 {
 			return nil, fmt.Errorf("invalid prior initial-input index")
 		}
-		drop[ticket.InitialInput.ArgvIndex] = true
+		drop[inputIdx] = true
 	}
 	filtered := argv[:1]
 	for i := 1; i < len(argv); i++ {

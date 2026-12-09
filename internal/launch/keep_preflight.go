@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 )
 
 // replacementConversation returns the record for the replacement ticket. A
@@ -44,12 +45,11 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if err != nil {
 		return fmt.Errorf("keep_conversation_requires_model_only: load saved conversation: %w", err)
 	}
-	identityMatches := record.Identity.ID == ticket.ConversationID
-	if ticket.PreSpawnAcquire && ticket.State == ExecutionPending && ticket.ConversationID == "" {
-		identityMatches = record.Identity.Provider == AgyProvider || record.Identity.Provider == CursorProvider
-	}
+	postSpawnCapture := ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire
+	identityMatches := ticket.ConversationID != "" && record.Identity.ID == ticket.ConversationID ||
+		postSpawnCapture && ticket.ConversationID == "" && record.LaunchNonce == ticket.LaunchNonce
 	if record.State != CaptureReady || record.PiSession != nil || record.Identity.Provider != ticket.Provider ||
-		record.Identity.ID == "" || !identityMatches || ticket.State != ExecutionAcknowledged && ticket.State != ExecutionPending {
+		record.Identity.ID == "" || !identityMatches || ticket.State != ExecutionAcknowledged {
 		return fmt.Errorf("keep_conversation_requires_model_only: validated same-provider saved conversation and previous ticket identity are required")
 	}
 	previousArgs, err := committedConversationArgs(ticket)
@@ -73,13 +73,20 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 		return fmt.Errorf("keep_conversation_requires_model_only: environment changed")
 	}
 	newProvider, err := providerExecutable(target.plan)
-	if err != nil || newProvider != ticket.ProviderExecutable {
+	newCanonical, _, canonicalErr := canonicalFile(newProvider)
+	if err != nil || canonicalErr != nil || newCanonical != ticket.ProviderExecutable {
 		return fmt.Errorf("keep_conversation_requires_model_only: executable changed")
 	}
-	oldInput := ticket.InitialInput
-	newInput := target.plan.InitialInput
-	if (oldInput == nil) != (newInput == nil) || oldInput != nil &&
-		(oldInput.Kind != newInput.Kind || oldInput.SHA256 != newInput.SHA256) {
+	newInput := current.InitialInput
+	if ticket.PreSpawnAcquire || ticket.Provider == GrokProvider ||
+		ticket.Provider == ClaudeProvider && !containsPair(ticket.TargetArgv, "--session-id") ||
+		ticket.Provider == CodexProvider && !containsToken(ticket.TargetArgv, "resume") {
+		newInput = nil
+		if target.plan.InitialInput != nil {
+			newInput = &InitialInputRequest{Kind: target.plan.InitialInput.Kind, SHA256: target.plan.InitialInput.SHA256}
+		}
+	}
+	if !sameConversationInput(ticket.InitialInput, newInput) {
 		return fmt.Errorf("keep_conversation_requires_model_only: prompt/initial_input changed")
 	}
 	if current.ResumePolicy != ResumeEnabled {
@@ -105,4 +112,18 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 		return fmt.Errorf("resume plan must contain a dynamic saved identity carrier")
 	}
 	return nil
+}
+
+func sameConversationInput(old *PlannedInitialInput, new *InitialInputRequest) bool {
+	return old == nil && new == nil || old != nil && new != nil && old.Kind == new.Kind && old.SHA256 == new.SHA256
+}
+
+func containsToken(argv []string, want string) bool { return slices.Contains(argv, want) }
+func containsPair(argv []string, key string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == key {
+			return true
+		}
+	}
+	return false
 }

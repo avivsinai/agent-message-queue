@@ -9,7 +9,12 @@ import (
 
 // Agy's historical record resumes without another acquisition.
 func TestKeepConversationUsesActualAgyResumeCarrier(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
+	f.AMQPath = executable
 	path := filepath.Join(t.TempDir(), AgyProvider)
 	if err := os.WriteFile(path, []byte("executable"), 0o700); err != nil {
 		t.Fatal(err)
@@ -26,6 +31,10 @@ func TestKeepConversationUsesActualAgyResumeCarrier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ticket.ConversationID = testConversationID
+	ticket.State = ExecutionAcknowledged
+	ticket.Reason = "acknowledged"
+	ticket.EvidenceRefs = []string{"sha256:9b90887d1e2510b2cd18a645d0199bb0223bdd82d106bbe1f61373d444fb00b2"}
 	before, err := committedConversationArgs(ticket)
 	if err != nil || len(before) != 0 {
 		t.Fatalf("projection=%q err=%v", before, err)
@@ -78,5 +87,78 @@ func TestCodexCarriersProjectOnlyCommittedArguments(t *testing.T) {
 		if !reflect.DeepEqual(args, base.CommittedArgs) {
 			t.Fatalf("fresh=%t args=%q want=%q", fresh, args, base.CommittedArgs)
 		}
+	}
+}
+
+func TestKeepConversationPreflightPreservesWrappedFreshInitialInput(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
+	f.AMQPath = executable
+	_, provider := testExecutable(t, ClaudeProvider)
+	_, wrapper := testExecutable(t, "seat-wrapper")
+	input := &InitialInputRequest{Kind: InitialInputArgument, Value: "unchanged question", SHA256: initialInputDigest("unchanged question")}
+	base := PlanRequest{Handle: "worker", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, AMQExecutable: f.AMQPath, LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled, InitialInput: input}
+	fresh, err := NewClaudeAdapter(provider).PlanFresh(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = applyWrapper(fresh, &Wrapper{Executable: wrapper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider, ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv, InitialInput: fresh.InitialInput, TargetEnv: fresh.EnvOverlay, Wrapper: fresh.Wrapper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReconcileConversation(t, f, ConversationRecord{Version: ConversationVersion, Handle: "worker", State: CaptureReady, LaunchNonce: testLaunchNonce,
+		Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: fresh.ConversationID},
+		ExecutionEvidence: &ConversationExecutionEvidence{Backend: LauncherCommands, Profile: CommandsProfile().Identity(), Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: fresh.ConversationID}})
+	cfg := ProjectAgentConfig{Handle: "worker", Adapter: ClaudeProvider, Command: []string{ClaudeProvider, "--model", "new"}, ResumePolicy: ResumeEnabled, InitialInput: input}
+	resume, err := NewClaudeAdapter(provider).PlanResume(ResumeRequest{PlanRequest: base, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: fresh.ConversationID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume, err = applyWrapper(resume, fresh.Wrapper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateKeepConversationPreflight(&SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{cfg}}}, ticket, plannedAgent{plan: resume}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKeepConversationPreflightCanonicalizesProviderExecutable(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
+	f.AMQPath = executable
+	provider := filepath.Join(t.TempDir(), ClaudeProvider)
+	if err := os.Symlink(f.AMQPath, provider); err != nil {
+		t.Fatal(err)
+	}
+	base := PlanRequest{Handle: "worker", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, AMQExecutable: f.AMQPath, LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled}
+	adapter := NewClaudeAdapter(provider)
+	fresh, err := adapter.PlanFresh(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: ClaudeProvider, ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReconcileConversation(t, f, ConversationRecord{Version: ConversationVersion, Handle: "worker", State: CaptureReady, LaunchNonce: testLaunchNonce,
+		Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: fresh.ConversationID},
+		ExecutionEvidence: &ConversationExecutionEvidence{Backend: LauncherCommands, Profile: CommandsProfile().Identity(), Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: fresh.ConversationID}})
+	resume, err := adapter.PlanResume(ResumeRequest{PlanRequest: base, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: fresh.ConversationID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateKeepConversationPreflight(&SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "worker", Adapter: ClaudeProvider, Command: []string{ClaudeProvider, "--model", "new"}, ResumePolicy: ResumeEnabled}}}}, ticket, plannedAgent{plan: resume}); err != nil {
+		t.Fatal(err)
 	}
 }

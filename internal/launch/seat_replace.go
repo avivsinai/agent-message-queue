@@ -2187,8 +2187,11 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		reconcileReq.Fresh = false
 		reconcileReq.ResumeOnly = true
 		resumed, resumeErr := buildReconcilePlan(reconcileReq, seatNonce, &res)
-		if resumeErr != nil || len(resumed) != 1 {
-			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("build target-only resume: %w; rows=%d", resumeErr, len(resumed))
+		if resumeErr != nil {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("build target-only resume: %w", resumeErr)
+		}
+		if len(resumed) != 1 {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("target-only resume produced %d rows", len(resumed))
 		}
 		target = resumed[0]
 		reconcileReq.Config.Agents = cfg.Agents
