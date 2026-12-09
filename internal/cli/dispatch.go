@@ -192,6 +192,11 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		if common.JSON {
 			return errors.Join(err, writeJSON(os.Stdout, res))
 		}
+		if res.Landing != nil && res.Landing.SyncError != "" {
+			if warnErr := writeStderr("warning: shared checkout sync failed: %s\n", sanitizeForTTY(res.Landing.SyncError)); warnErr != nil {
+				return errors.Join(err, warnErr)
+			}
+		}
 		if err != nil {
 			if res.Landing != nil && res.Landing.Merged {
 				return fmt.Errorf("PR #%d merged; %s failed: %w", r.PR, res.FailedLeg, err)
@@ -199,7 +204,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 			return err
 		}
 		if action == "land" {
-			return writeStdout("%s: merged #%d at %s, synced shared checkout and recorded finish (request closed=%t).\n", sanitizeForTTY(r.Item), r.PR, res.Landing.Commit, res.BusClosed)
+			return writeStdout("%s: merged #%d at %s and recorded finish (shared checkout synced=%t, request closed=%t).\n", sanitizeForTTY(r.Item), r.PR, res.Landing.Commit, res.Landing.Synced, res.BusClosed)
 		}
 		if action == "finish" {
 			return writeStdout("%s: finish recorded; request closed=%t. Worktree cleanup belongs to %s.\n", sanitizeForTTY(r.Item), res.BusClosed, res.Assignee)
