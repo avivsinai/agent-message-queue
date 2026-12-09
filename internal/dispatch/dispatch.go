@@ -2,7 +2,6 @@
 package dispatch
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -59,6 +58,7 @@ type Card struct {
 type Tracker interface {
 	Resolve(item string) (*Card, error)
 	Assign(id, seat string) error
+	Move(id, from, to string) error
 	Close(id, reason string) error
 }
 
@@ -151,11 +151,12 @@ type operation struct {
 	h                   history
 	card                *Card
 	completedMoveReplay bool
+	moveFrom            string
 }
 
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(r.Item)))
-	result := Result{Item: r.Item, Thread: "work/" + key, Tracker: "none"}
+	result := Result{Item: r.Item, Thread: format.DispatchThreadID(r.Item), Tracker: "none"}
+	key := strings.TrimPrefix(result.Thread, "work/")
 	f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), key+".lock", 0600)
 	if err != nil {
 		return result, err
@@ -212,7 +213,13 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
 				err = svc.Tracker.Close(o.card.ID, reason)
 			}
-		} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
+		} else if o.moveFrom != "" {
+			if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
+				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
+			} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
+				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
+			}
+		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
 		}
 		if err != nil {
@@ -329,6 +336,9 @@ func (o *operation) move() error {
 			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
 		}
 	}
+	if o.card != nil && next == nil && o.card.Assignee != "" && o.card.Assignee != o.To && o.card.Assignee != old.Owner.Handle {
+		return exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, old.Owner.Handle, o.To)
+	}
 	if next == nil && !old.Open() {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
 	}
@@ -361,6 +371,7 @@ func (o *operation) move() error {
 			return err
 		}
 	}
+	o.moveFrom = old.Owner.Handle
 	o.Result.Assignee = o.To
 	ctx := map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason}
 	if o.Actor != old.Requester.Handle {
@@ -425,14 +436,16 @@ func (o *operation) finish() error {
 		return err
 	}
 	seat, requester := current.Owner.Handle, current.Requester.Handle
-	authorized := o.Actor == requester || o.Actor == thread.HumanHandle
+	finishRequester := thread.DispatchFinishRequester(o.h.requests, current).Handle
+	inherited := o.Actor == finishRequester && o.Actor != requester
+	authorized := inherited || o.Actor == requester || o.Actor == thread.HumanHandle
 	if o.Disposition != "" && !authorized {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
 	var pr source.DispatchPR
 	if o.Disposition == "" || o.Disposition == "done" {
 		var err error
-		pr, err = o.assignmentPR(requester)
+		pr, err = o.assignmentPR(finishRequester)
 		if err != nil {
 			return err
 		}
@@ -452,16 +465,19 @@ func (o *operation) finish() error {
 	if !current.Closed && !current.Open() {
 		return exitcode.ActionRequiredError("assignment state is unresolved")
 	}
-	if current.Closed {
-		o.Result.BusCommitted = true
-		return nil
-	}
 	outcome := o.Disposition
 	if outcome == "" {
 		outcome = fmt.Sprintf("gh-%d", pr.Number)
 	}
+	if current.Closed {
+		o.Result.BusCommitted = true
+		if inherited && (o.recordedFinish(current) || (current.ClosedBy != nil && current.ClosedBy.From == seat)) {
+			return o.notifyOwnerOfFinish(current, outcome)
+		}
+		return nil
+	}
 	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive,
-		Context: map[string]any{"dispatch_finish": outcome}}
+		Context: map[string]any{format.DispatchFinish: outcome}}
 	if !authorized {
 		m.Kind = format.KindStatus
 		m.To = requester
@@ -476,12 +492,29 @@ func (o *operation) finish() error {
 	if o.Disposition == "withdrawn" || o.Disposition == "wontfix" {
 		m.Label = "withdrawn"
 	}
-	if o.Actor != requester {
+	if o.Actor == thread.HumanHandle && o.Actor != requester {
 		m.Label = thread.SettledThrough
 		m.Context[thread.SettledForContextKey] = requester
 		m.Context["settlement_reason"] = o.Reason
 	}
 	err = o.send("settle", m, &o.Result.Settlement)
 	o.Result.BusClosed = o.Result.Settlement != ""
+	if err == nil && inherited {
+		return o.notifyOwnerOfFinish(current, outcome)
+	}
 	return err
+}
+
+// Deliver the owner notice separately so a retry can finish that leg after
+// settlement, without publishing a second decision or closing a newer item.
+func (o *operation) notifyOwnerOfFinish(current *thread.Obligation, outcome string) error {
+	o.Result.Notice = o.h.notice(current.Opener.ID, o.Actor, thread.HumanHandle, "done", o.Reason)
+	if o.Result.Notice != "" {
+		return nil
+	}
+	return o.send("completion_notice", Message{
+		To: thread.HumanHandle, Ref: current.Opener.ID, Kind: format.KindStatus, Label: "done",
+		Notify: format.NotifyWake, Subject: o.Reason, Body: "Finished " + o.Item + ". " + o.Reason,
+		Context: map[string]any{format.DispatchFinish: outcome},
+	}, &o.Result.Notice)
 }

@@ -566,11 +566,11 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	view := &UsageView{
 		Fleet: []Usage{{Window: usage.Window7d, CostUSD: cost(1.0)}},
 		Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Workers: []WorkerUsage{{
-			Session: "amit-pi5", Handle: "amit-pi5",
+			Session: "pi-builder5", Handle: "pi-builder5",
 			Usage: []Usage{{Window: usage.Window7d, CostUSD: cost(0.8)}},
 		}}}},
 		SeatTurns: []SeatTurns{{
-			Session: "amit-pi5", Handle: "amit-pi5",
+			Session: "pi-builder5", Handle: "pi-builder5",
 			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellListPriceCost: cost(0.2), DoorbellMedian: cost(0.015), DoorbellListPriceMedian: cost(0.015),
 			OwnerTurns: 4, OwnerCost: cost(0.6), OwnerListPriceCost: cost(0.6), PromptsSince: since,
 		}},
@@ -581,7 +581,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 		t.Fatalf("turn rows = %d, want 1", len(p.Turns))
 	}
 	row := p.Turns[0]
-	if row.Name != "amit-pi5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
+	if row.Name != "pi-builder5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
 		t.Fatalf("turn row = %+v", row)
 	}
 	if row.Share != "25.0%" {
@@ -601,7 +601,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	// its row: its figures cover the sessions with prompts, and the note
 	// names what is out.
 	view.SeatTurns = []SeatTurns{{
-		Session: "amit-pi5", Handle: "amit-pi5",
+		Session: "pi-builder5", Handle: "pi-builder5",
 		DoorbellTurns: 12, DoorbellCost: cost(0.2), PromptsSince: since,
 	}}
 	view.TurnCoverage = []string{usage.Claude}

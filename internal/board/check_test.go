@@ -27,7 +27,7 @@ func TestCheck(t *testing.T) {
 		// m0ef, 2026-11-28: the board reported a worker idle with ready work
 		// three minutes after its task was sent. Ready work alarms only
 		// after ready_grace with no activity of any kind.
-		{name: "quiet seat neglects ready work past the grace", state: StationQuiet, stage: StageReady, want: ProblemReadyNotBegun, card: "one", full: "s1/amit is Quiet and has ready work unstarted for 45 min with no activity in the past 15 min: First card"},
+		{name: "quiet seat neglects ready work past the grace", state: StationQuiet, stage: StageReady, want: ProblemReadyNotBegun, card: "one", full: "s1/builder is Quiet and has ready work unstarted for 45 min with no activity in the past 15 min: First card"},
 		{name: "quiet seat within the grace does not alarm", state: StationQuiet, stage: StageReady, card: "one"},
 		// Observed 11:42 UTC: the reviewer seat had handed the card for
 		// review and still read idle with ready work. Its last activity is
@@ -47,7 +47,7 @@ func TestCheck(t *testing.T) {
 		// An open prompt marker past dialog_wait is a floor problem: only
 		// a person at that terminal can answer it.
 		{name: "a seat waiting on a prompt blocks", state: StationDialog, want: ProblemSeatWaitsOnDialog,
-			card: "2026-11-28T11:55:00Z", full: "s1/amit waits on a prompt, 5 min"},
+			card: "2026-11-28T11:55:00Z", full: "s1/builder waits on a prompt, 5 min"},
 		{name: "a seat with ready work and one in progress is not free", state: StationQuiet},
 		// Expired asks and timed owner todos do not raise overdue problems.
 		{name: "expired agent question and timed owner todo leave the check clear", replyOverdue: true},
@@ -67,7 +67,7 @@ func TestCheck(t *testing.T) {
 				c.Items = []Item{{Source: "beads", Ref: Ref{Kind: RefBead, ID: "check-r1"}, UpdatedAt: now.Add(-5 * time.Minute)}}
 			}
 			m := Model{PublishedAt: now.Add(-time.Minute),
-				Stations: []Station{{Session: "s1", Handle: "amit", State: row.state, StateWhy: "idle since 10:00", Now: []string{"one"}}},
+				Stations: []Station{{Session: "s1", Handle: "builder", State: row.state, StateWhy: "idle since 10:00", Now: []string{"one"}}},
 				Columns:  []ColumnView{{ID: "todo", Cards: []Card{c}}}}
 			if row.name == "a seat with ready work and one in progress is not free" {
 				m.Columns[0].Cards[0].Stage = StageInProgress
@@ -87,7 +87,7 @@ func TestCheck(t *testing.T) {
 			}
 			if row.replyOverdue {
 				opened := now.Add(-RequestWindow - time.Hour)
-				ask := requestMessage("ask", "question", "decision", "reviewer", []string{"amit"}, "s1", opened)
+				ask := requestMessage("ask", "question", "decision", "reviewer", []string{"builder"}, "s1", opened)
 				ask.Subject = "a decision"
 				ask.ReplyBy = now.Add(-time.Hour).Format(time.RFC3339)
 				todo := requestMessage("owner-todo", "todo", "other", "reviewer", []string{reservedHuman}, "s1", now.Add(-2*time.Hour))
@@ -105,8 +105,8 @@ func TestCheck(t *testing.T) {
 			if row.want == "" && len(got) == 0 {
 				return
 			}
-			if len(got) != 1 || got[0].Kind != row.want || got[0].CardID != row.card || got[0].Handle != "amit" || got[0].Request != row.requestKey {
-				t.Fatalf("problems = %+v, want one %s with card %q and request %q, owned by amit", got, row.want, row.card, row.requestKey)
+			if len(got) != 1 || got[0].Kind != row.want || got[0].CardID != row.card || got[0].Handle != "builder" || got[0].Request != row.requestKey {
+				t.Fatalf("problems = %+v, want one %s with card %q and request %q, owned by builder", got, row.want, row.card, row.requestKey)
 			}
 			if row.full != "" && got[0].Text != row.full {
 				t.Fatalf("text = %q; want %q", got[0].Text, row.full)
@@ -336,7 +336,7 @@ func TestCheckNotMeasuredSeatNeverNeglectsReadyWork(t *testing.T) {
 	// Sent three minutes ago, no reply, and a home the usage readers do
 	// not cover: the 11:21 alarm.
 	pi := RosterAgent{RosterEntry: RosterEntry{
-		Session: "session1", Handle: "amit-pi3", ValidHandle: true, Counted: true, Harness: "pi",
+		Session: "session1", Handle: "pi-builder3", ValidHandle: true, Counted: true, Harness: "pi",
 		PresenceStatus: "active", PresenceSource: "notifier_live", PresenceAgeSeconds: (2 * time.Minute).Seconds(),
 	}}
 	st := newStation(&Model{}, pi, true, now, cfg, now)
@@ -362,7 +362,7 @@ func TestCheckNotMeasuredSeatNeverNeglectsReadyWork(t *testing.T) {
 func TestCheckMeasuredSilentSeatPastGraceRaisesReadyNotBegun(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
-	st := Station{Session: "s1", Handle: "amit", State: StationQuiet, StateWhy: "nothing seen inside 30m0s",
+	st := Station{Session: "s1", Handle: "builder", State: StationQuiet, StateWhy: "nothing seen inside 30m0s",
 		WorkMeasured: true, WorkActivity: now.Add(-time.Hour), LastActivity: now.Add(-time.Hour),
 		Now: []string{"one"}}
 	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-45 * time.Minute)}
@@ -384,7 +384,7 @@ func TestCheckMeasuredSilentSeatPastGraceRaisesReadyNotBegun(t *testing.T) {
 func TestCheckReadyAlarmWhenIdleSeatPastGrace(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
-	st := Station{Session: "s1", Handle: "amit", State: StationQuiet, StateWhy: "Usage 2 h ago.",
+	st := Station{Session: "s1", Handle: "builder", State: StationQuiet, StateWhy: "Usage 2 h ago.",
 		WorkMeasured: true, WorkActivity: now.Add(-2 * time.Hour), LastActivity: now.Add(-2 * time.Hour),
 		EvidenceAt: now.Add(-2 * time.Hour), Now: []string{"one"}}
 	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-3 * time.Hour)}
@@ -405,7 +405,7 @@ func TestCheckReadyAlarmWhenIdleSeatPastGrace(t *testing.T) {
 func TestCheckReadyAlarmIgnoresPullRequestItemUpdates(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
-	st := Station{Session: "s1", Handle: "amit", State: StationQuiet, StateWhy: "Usage 2 h ago.",
+	st := Station{Session: "s1", Handle: "builder", State: StationQuiet, StateWhy: "Usage 2 h ago.",
 		WorkMeasured: true, WorkActivity: now.Add(-2 * time.Hour), LastActivity: now.Add(-2 * time.Hour),
 		EvidenceAt: now.Add(-2 * time.Hour), Now: []string{"one"}}
 	card := Card{ID: "one", Title: "Task", Stage: StageReady, StageSince: now.Add(-3 * time.Hour),
@@ -551,7 +551,7 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	cfg := DefaultConfig()
 	station := func(d *SeatDialog) Model {
 		return Model{PublishedAt: now, Stations: []Station{{
-			Session: "s1", Handle: "amit", State: StationDialog, Dialog: d,
+			Session: "s1", Handle: "builder", State: StationDialog, Dialog: d,
 			StateWhy: "its terminal shows a prompt",
 		}}}
 	}
@@ -559,7 +559,7 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatWaitsOnDialog {
 		t.Fatalf("problems = %+v, %v; want one prompt wait", problems, err)
 	}
-	if problems[0].Text != "s1/amit waits on a prompt, 12 min" {
+	if problems[0].Text != "s1/builder waits on a prompt, 12 min" {
 		t.Fatalf("text = %q", problems[0].Text)
 	}
 	key := problems[0].Incident()
@@ -577,7 +577,7 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	if err != nil || len(may) != 1 || may[0].Kind != ProblemSeatWaitsOnDialog {
 		t.Fatalf("problems = %+v, %v; want the unconfirmed marker reported", may, err)
 	}
-	if may[0].Text != "s1/amit may still wait on a prompt, opened 3 h ago, not confirmed" {
+	if may[0].Text != "s1/builder may still wait on a prompt, opened 3 h ago, not confirmed" {
 		t.Fatalf("text = %q, want the may words", may[0].Text)
 	}
 	if may[0].Incident() == key {
@@ -598,17 +598,17 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	// The session always identifies the seat whose directory holds the
 	// marker, even when an unqualified card makes this handle ambiguous.
 	ambiguous := Model{PublishedAt: now, Stations: []Station{{
-		Session: "s1", Handle: "amit", HandleSessions: 2, State: StationDialogMay,
+		Session: "s1", Handle: "builder", HandleSessions: 2, State: StationDialogMay,
 		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-3 * time.Hour)},
 	}}}
 	withSession, err := Check(ambiguous, cfg, now)
 	if err != nil || len(withSession) != 1 {
 		t.Fatalf("ambiguous prompt = %+v, %v; want one prompt problem", withSession, err)
 	}
-	if got, want := withSession[0].Text, "s1/amit may still wait on a prompt, opened 3 h ago, not confirmed"; got != want {
+	if got, want := withSession[0].Text, "s1/builder may still wait on a prompt, opened 3 h ago, not confirmed"; got != want {
 		t.Fatalf("ambiguous prompt text = %q, want %q", got, want)
 	}
-	if got, want := withSession[0].Incident(), `["seat_waits_on_dialog","s1","amit","2026-11-28T09:00:00Z"]`; got != want {
+	if got, want := withSession[0].Incident(), `["seat_waits_on_dialog","s1","builder","2026-11-28T09:00:00Z"]`; got != want {
 		t.Fatalf("ambiguous prompt incident = %q, want %q", got, want)
 	}
 
@@ -1201,10 +1201,10 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 func TestSeatSilentWithdrawalMatchesAddressedSeatOnSharedRequest(t *testing.T) {
 	now := time.Date(2026, time.December, 9, 19, 53, 0, 0, time.UTC)
 	root := "/work/.agent-mail/s1"
-	ask := requestMessage("shared-review", "review_request", "perf/phase2", "codex", []string{"amit3", "agy"}, "s1", now.Add(-24*time.Hour))
+	ask := requestMessage("shared-review", "review_request", "perf/phase2", "codex", []string{"builder2", "agy"}, "s1", now.Add(-24*time.Hour))
 	ask.Subject = "7h5b board sync ready for exact-head review at f4b0d23e"
 	ask.Root = root
-	ask.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"codex", "amit3", "agy"}}}
+	ask.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"codex", "builder2", "agy"}}}
 	snap := Snapshot{
 		Schema: SnapshotSchema, Generation: 1, PublishedAt: now,
 		Messages: map[string]Message{ask.Key: ask},
@@ -1213,7 +1213,7 @@ func TestSeatSilentWithdrawalMatchesAddressedSeatOnSharedRequest(t *testing.T) {
 			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
 			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: root}}}, Roster: []RosterEntry{
 				{Session: "s1", Handle: "agy", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now.Add(-2 * time.Minute)},
-				{Session: "s1", Handle: "amit3", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", UnreadCount: 2, EligibleCount: 2, OldestUnreadAt: now.Add(-47 * time.Minute), OldestEligibleUnreadAt: now.Add(-47 * time.Minute), LastSentAt: now.Add(-5 * time.Minute), LastReadAt: now.Add(-2 * time.Hour)},
+				{Session: "s1", Handle: "builder2", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", UnreadCount: 2, EligibleCount: 2, OldestUnreadAt: now.Add(-47 * time.Minute), OldestEligibleUnreadAt: now.Add(-47 * time.Minute), LastSentAt: now.Add(-5 * time.Minute), LastReadAt: now.Add(-2 * time.Hour)},
 			}}},
 		}},
 	}
@@ -1223,15 +1223,15 @@ func TestSeatSilentWithdrawalMatchesAddressedSeatOnSharedRequest(t *testing.T) {
 	}
 	var silent *Problem
 	for i := range problems {
-		if problems[i].Kind == ProblemSeatSilentOnWork && problems[i].Handle == "amit3" {
+		if problems[i].Kind == ProblemSeatSilentOnWork && problems[i].Handle == "builder2" {
 			silent = &problems[i]
 			break
 		}
 	}
 	if silent == nil {
-		t.Fatalf("missing seat_silent_on_work for amit3: %+v", problems)
+		t.Fatalf("missing seat_silent_on_work for builder2: %+v", problems)
 	}
-	want := "withdraw (owner): amq thread settle --me user --requester codex --thread perf/phase2 --owed-by amit3 --older-than 0 --reason '<reason>'"
+	want := "withdraw (owner): amq thread settle --me user --requester codex --thread perf/phase2 --owed-by builder2 --older-than 0 --reason '<reason>'"
 	if !strings.HasSuffix(silent.Text, want) {
 		t.Fatalf("withdrawal command mismatched silent seat:\ngot:  %s\nwant suffix: %s", silent.Text, want)
 	}

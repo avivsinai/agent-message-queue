@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.245.0](https://github.com/avivsinai/agent-message-queue/compare/v0.244.0...v0.245.0) (2026-12-09)
+
+
+### Features
+
+* **board:** notify builders about stacked merges and closed blockers ([#2087](https://github.com/avivsinai/agent-message-queue/issues/2087)) ([ad774ff](https://github.com/avivsinai/agent-message-queue/commit/ad774ffc768b11f97ef806a386d7d5b007f60e94))
+
+
+### Bug Fixes
+
+* **dispatch:** bind retries to the displayed assignment ([#2094](https://github.com/avivsinai/agent-message-queue/issues/2094)) ([0bf6127](https://github.com/avivsinai/agent-message-queue/commit/0bf612723a089672ac796e9ee479e6610f4f54a3))
+* **dispatch:** preserve finish authority across owner moves ([#2098](https://github.com/avivsinai/agent-message-queue/issues/2098)) ([0f12da8](https://github.com/avivsinai/agent-message-queue/commit/0f12da867d3708d8f70e77ffa43bb9f95a2067fc))
+* **dispatch:** transfer held card on authorized move ([#2097](https://github.com/avivsinai/agent-message-queue/issues/2097)) ([4e992c3](https://github.com/avivsinai/agent-message-queue/commit/4e992c395c7149af35bf784f465a741c5695b983))
+
 ## [0.244.0](https://github.com/avivsinai/agent-message-queue/compare/v0.243.0...v0.244.0) (2026-12-09)
 
 

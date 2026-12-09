@@ -102,7 +102,7 @@ func (o *operation) recordedFinish(ob *thread.Obligation) bool {
 			len(e.Refs) == 0 || e.Refs[len(e.Refs)-1] != ob.Opener.ID {
 			continue
 		}
-		outcome, _ := e.Context["dispatch_finish"].(string)
+		outcome, _ := e.Context[format.DispatchFinish].(string)
 		if o.Disposition == "" {
 			if !strings.HasPrefix(outcome, "gh-") || (o.PR != 0 && outcome != "gh-"+strconv.Itoa(o.PR)) {
 				continue
@@ -111,11 +111,15 @@ func (o *operation) recordedFinish(ob *thread.Obligation) bool {
 			continue
 		}
 		switch {
-		case e.Kind == format.KindStatus && o.Disposition == "" && slices.Contains(e.Labels, "done") &&
-			slices.Equal(e.To, []string{ob.Requester.Handle}):
+		case e.Kind == format.KindStatus && slices.Contains(e.Labels, "done") &&
+			slices.Equal(e.To, []string{ob.Requester.Handle}) && (o.Disposition == "" ||
+			(ob.Requester.Handle == thread.HumanHandle && thread.DispatchFinishRequester(o.h.requests, ob).Handle == o.Actor)):
 			o.Result.Notice = e.ID
 		case ob.ClosedBy != nil && ob.ClosedBy.ID == e.ID && e.Kind == format.KindDecision:
 			o.Result.Settlement = e.ID
+			if ob.Requester.Handle == thread.HumanHandle && o.Actor != thread.HumanHandle {
+				o.Result.Notice = o.h.notice(ob.Opener.ID, o.Actor, thread.HumanHandle, "done", e.Subject)
+			}
 		default:
 			continue
 		}
