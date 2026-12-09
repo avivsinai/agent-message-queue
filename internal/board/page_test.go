@@ -195,6 +195,18 @@ func TestHomeJSONKeepsRecordedReplyDispositionWithoutBody(t *testing.T) {
 	}
 }
 
+func TestHomeJSONOmitsAnAvailableReplyBody(t *testing.T) {
+	const body = "in-memory-secret"
+	m := Model{Inbox: Inbox{Decided: []DecidedRecord{{Replied: body, replyKey: "fixture#reply"}}}}
+	data, err := json.Marshal(homeViewFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), body) {
+		t.Fatalf("home exports an available reply body: %s", data)
+	}
+}
+
 func TestHomeTextDistinguishesFleetEvidenceStates(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -207,7 +219,7 @@ func TestHomeTextDistinguishesFleetEvidenceStates(t *testing.T) {
 		{name: "unavailable", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusUnavailable, ObservedAt: now}},
 		{name: "failed", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusOK, ReadFailed: true, ObservedAt: now}},
 		{name: "partial", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: now}},
-		{name: "old evidence", want: "Fleet:\n  unavailable: see Floor and Sources\n", source: SourceView{Name: "amq", Status: StatusOK, ObservedAt: now.Add(-2 * DefaultConfig().LivenessWindow)}},
+		{name: "old publication", want: "Fleet:\n  stale snapshot: see Floor for last-known evidence\n", stale: true, source: SourceView{Name: "amq", Status: StatusOK, ObservedAt: now.Add(-2 * DefaultConfig().LivenessWindow)}},
 		{name: "missing source", want: "Fleet:\n  unavailable: see Floor and Sources\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,6 +233,28 @@ func TestHomeTextDistinguishesFleetEvidenceStates(t *testing.T) {
 				t.Fatalf("Fleet = %q, want substring %q", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestHomeTextKeepsStampFreshEmptyFleet(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	later := now.Add(2 * time.Hour)
+	state := Snapshot{
+		Generation:  41,
+		PublishedAt: now,
+		Input: Input{Results: []NamedResult{{
+			Name:   "amq",
+			Result: Result{Status: StatusOK, ObservedAt: now},
+		}}},
+	}
+	m := state.ProjectFresh(DefaultConfig(), later, "test", Freshness{Generation: state.Generation, At: later})
+	if m.Stale {
+		t.Fatal("fixture freshness stamp did not keep the quiet fleet current")
+	}
+	var out strings.Builder
+	writeHome(&out, m)
+	if !strings.Contains(out.String(), "Fleet:\n  none\n") {
+		t.Fatalf("a current, quiet empty fleet is not none: %s", out.String())
 	}
 }
 

@@ -134,14 +134,14 @@ func writeHome(b *strings.Builder, m Model) {
 	}
 }
 
-// homeFleetEvidenceCurrent distinguishes a successfully and recently
-// measured empty roster from one not established by this publication.
+// homeFleetEvidenceCurrent distinguishes a successfully measured empty
+// roster from one not established by this publication.
 func homeFleetEvidenceCurrent(m Model) bool {
 	if m.Stale {
 		return false
 	}
 	for _, source := range m.Sources {
-		if source.Name == "amq" && source.Status == StatusOK && !source.ReadFailed && !source.Partial && !source.ObservedAt.IsZero() && m.GeneratedAt.Sub(source.ObservedAt) <= FreshnessWindow(m.Config) {
+		if source.Name == "amq" && source.Status == StatusOK && !source.ReadFailed && !source.Partial && !source.ObservedAt.IsZero() {
 			return true
 		}
 	}

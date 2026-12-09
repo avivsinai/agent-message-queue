@@ -74,7 +74,9 @@ Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
 owner reply, not from whether a body was hydrated; the reply body is omitted.
 Home text names stale or unavailable fleet evidence instead of treating it as a
-fresh, empty roster. A current, complete AMQ read with no seats is `none`.
+fresh, empty roster. A non-stale, complete AMQ read with no seats is `none`.
+A matching freshness stamp can keep that quiet roster current without changing
+its observation time.
 
 The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
