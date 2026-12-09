@@ -254,6 +254,7 @@ more. A session that is not connected has the board only.
 | Leading other agents | Use the amq-lead skill. |
 | Working as a fleet's builder or reviewer seat | Use the amq-builder or amq-reviewer skill. |
 | Send, reply, drain, inspect receipts, or diagnose | Use [the operations guide](references/operations.md). |
+| Prompt a provider resume | Declare `resume_input` on a Claude, Codex, or pi seat with `resume_policy: "resume"`; other policies and providers refuse it. See the operations guide. |
 | Two-agent research and design, or a received message labeled `workflow:spec` | Use the `amq-spec` skill: do your own research before you read the partner's, then follow the `spec/<topic>` thread. |
 | Co-op roles and phased collaboration | Read [co-op mode](references/coop-mode.md). |
 | Recovery after a restart, a clear or a compaction | Read [After a restart, a clear or a compaction](references/coop-mode.md#after-a-restart-a-clear-or-a-compaction). |
