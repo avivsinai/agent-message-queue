@@ -11,6 +11,19 @@ type turnAmount struct {
 	priced, partial bool
 }
 
+// turnValues selects one money pair and its matching unpriced count.
+// Metered figures remain native. Estimate/public figures use only the pair
+// added for list-price comparisons; neither side determines the other's
+// completeness or its denominator.
+func turnValues(st SeatTurns, kind usage.AccountKind) (doorbell, owner, median *float64, unpriced int64) {
+	if kind == usage.KindMetered {
+		return st.DoorbellCost, st.OwnerCost, st.DoorbellMedian,
+			st.DoorbellUnpriced + st.OwnerUnpriced
+	}
+	return st.DoorbellListPriceCost, st.OwnerListPriceCost, st.DoorbellListPriceMedian,
+		st.listPriceUnpriced()
+}
+
 func turnFigures(u *UsageView) (map[usage.AccountKind]turnAmount, bool) {
 	figures := make(map[usage.AccountKind]turnAmount)
 	withheld := false
@@ -24,11 +37,12 @@ func turnFigures(u *UsageView) (map[usage.AccountKind]turnAmount, bool) {
 			kind = usage.KindUnknown
 		}
 		amount := figures[kind]
-		if st.DoorbellCost != nil {
-			amount.dollars += *st.DoorbellCost
+		doorbell, _, _, unpriced := turnValues(st, kind)
+		if doorbell != nil {
+			amount.dollars += *doorbell
 			amount.priced = true
 		}
-		amount.partial = amount.partial || st.Unmeasured > 0 || st.DoorbellUnpriced > 0 || st.OwnerUnpriced > 0 || st.DoorbellTurns > 0 && st.DoorbellCost == nil
+		amount.partial = amount.partial || st.Unmeasured > 0 || unpriced > 0 || st.DoorbellTurns > 0 && doorbell == nil
 		figures[kind] = amount
 	}
 	return figures, withheld

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 const (
@@ -188,7 +190,16 @@ type wakeCheckCommand struct {
 	Args    []string `json:"args"`
 }
 
+// wakeSeatLocation is present only when an operator asks for live inventory.
+type wakeSeatLocation struct {
+	launch.SeatLocation
+	Session              string `json:"session"`
+	Agent                string `json:"agent"`
+	DeliveryHoldReported bool   `json:"delivery_hold_reported"`
+}
+
 type wakeCheckResultV2 struct {
+	SeatLocation      *wakeSeatLocation      `json:"seat_location,omitempty"`
 	Schema            int                    `json:"schema"`
 	Agent             string                 `json:"agent"`
 	Root              string                 `json:"root"`
@@ -203,9 +214,10 @@ type wakeCheckResultV2 struct {
 	RestartCapability string                 `json:"restart_capability"`
 	Action            wakeCheckActionV2      `json:"action"`
 	// StartupHold describes a Startup marker that currently holds wake input.
-	StartupHold     *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
-	HookUncertainty string                 `json:"hook_delivery_uncertain,omitempty"`
-	DeliveryHold    *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
+	StartupHold      *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	HookUncertainty  string                 `json:"hook_delivery_uncertain,omitempty"`
+	DeliveryHold     *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
+	DoorbellDelivery *wakeDoorbellDelivery  `json:"doorbell_delivery,omitempty"`
 }
 
 type wakeCheckPlatformV2 struct {

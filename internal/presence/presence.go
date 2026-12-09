@@ -11,6 +11,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
+// HookActivity is a harness-observed signal, separate from the agent's
+// manually managed status and note. ObservedAt, not LastSeen, dates it.
+type HookActivity struct {
+	State            string `json:"state"`
+	ObservedAt       string `json:"observed_at"`
+	BackgroundActive bool   `json:"background_active"`
+	SessionID        string `json:"session_id,omitempty"`
+	SourceGeneration string `json:"source_generation,omitempty"`
+}
+
 // Presence captures the current presence for an agent handle.
 type Presence struct {
 	Schema   int    `json:"schema"`
@@ -20,12 +30,13 @@ type Presence struct {
 	Note     string `json:"note,omitempty"`
 	// NoteAt is the note text's last change, not a wake's liveness Touch.
 	// Absence means its age is unknown, not recently written.
-	NoteAt           string `json:"note_at,omitempty"`
-	NotifierStatus   string `json:"notifier_status,omitempty"`
-	NotifierMode     string `json:"notifier_mode,omitempty"`
-	NotifierReason   string `json:"notifier_reason,omitempty"`
-	DoorbellParked   bool   `json:"doorbell_parked,omitempty"`
-	DoorbellAttempts uint   `json:"doorbell_attempts,omitempty"`
+	NoteAt           string        `json:"note_at,omitempty"`
+	HookActivity     *HookActivity `json:"hook_activity,omitempty"`
+	NotifierStatus   string        `json:"notifier_status,omitempty"`
+	NotifierMode     string        `json:"notifier_mode,omitempty"`
+	NotifierReason   string        `json:"notifier_reason,omitempty"`
+	DoorbellParked   bool          `json:"doorbell_parked,omitempty"`
+	DoorbellAttempts uint          `json:"doorbell_attempts,omitempty"`
 }
 
 func New(handle, status, note string, now time.Time) Presence {
@@ -160,6 +171,9 @@ func updated(handle string, data []byte, readErr error, change func(*Presence)) 
 	switch {
 	case readErr == nil:
 		if err := Decode(data, &p); err == nil {
+			if p.Status == "" {
+				p.Status = "active"
+			}
 			p.LastSeen = now.UTC().Format(time.RFC3339Nano)
 		} else if os.IsNotExist(err) {
 			// A cut advisory write is a lost heartbeat, not partially decoded
@@ -180,6 +194,79 @@ func updated(handle string, data []byte, readErr error, change func(*Presence)) 
 // SetStatus records the agent's own status and note.
 func SetStatus(root, handle, status, note string) (Presence, error) {
 	return Update(root, handle, statusChange(status, note))
+}
+
+// SetHookActivity replaces observed state under the same lock as manual
+// status, notes and wake state. It does not refresh LastSeen or create a
+// default status. Prompt and start events replace the session; ending and
+// notification events match it.
+func SetHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool) (Presence, error) {
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, "", nil)
+}
+
+// SetHookActivityWithCheck gates activity with check inside the presence
+// lock. A refused check leaves the stored presence unchanged. The opaque
+// sourceGeneration records the authority whose activity was reported.
+func SetHookActivityWithCheck(root, handle, state, sessionID string, background *bool, replaceSession bool, sourceGeneration string, check func() error) (Presence, error) {
+	return setHookActivity(root, handle, state, sessionID, background, replaceSession, sourceGeneration, check)
+}
+
+func setHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool, sourceGeneration string, check func() error) (Presence, error) {
+	switch state {
+	case "", "running", "idle":
+	default:
+		return Presence{}, errors.New("hook activity state must be empty, running or idle")
+	}
+	dir := filepath.Join(root, "agents", handle)
+	var p Presence
+	err := lock.WithExclusiveFileLock(filepath.Join(dir, LockName), func() error {
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		data, readErr := os.ReadFile(filepath.Join(dir, "presence.json"))
+		switch {
+		case readErr == nil:
+			if err := Decode(data, &p); os.IsNotExist(err) {
+				p = Presence{Schema: 1, Handle: handle}
+			} else if err != nil {
+				return err
+			}
+		case os.IsNotExist(readErr):
+			p = Presence{Schema: 1, Handle: handle}
+		default:
+			return readErr
+		}
+		if p.HookActivity != nil && p.HookActivity.SessionID != "" && !replaceSession && p.HookActivity.SessionID != sessionID {
+			return nil
+		}
+		activity := HookActivity{State: "idle"}
+		if p.HookActivity != nil {
+			activity = *p.HookActivity
+		}
+		if background != nil {
+			activity.BackgroundActive = *background
+		}
+		// Absent background evidence cannot prove that work ended. Preserve
+		// running rather than idling the foreground during background work.
+		if (state == "" || state == "idle" && background == nil) && activity.BackgroundActive {
+			if state == "" {
+				return nil
+			}
+			state = "running"
+		}
+		if state == "" {
+			state = "idle"
+		}
+		activity.State = state
+		activity.SessionID = sessionID
+		activity.SourceGeneration = sourceGeneration
+		activity.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		p.HookActivity = &activity
+		return Write(root, p)
+	})
+	return p, err
 }
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.

@@ -327,7 +327,8 @@ func serveRecordPath() string {
 //
 // ProcessStart and WriteToken are present ONLY in serve.<pid>.json — they
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
-// them from serve.json. StoreDigest scopes a URL to its board store.
+// them from serve.json. StoreDigest scopes a status URL to one resolved store;
+// older records without it remain readable but never supply a status URL.
 type serveRecord struct {
 	URL          string    `json:"url"`
 	Token        string    `json:"token"`
@@ -360,7 +361,7 @@ func withServeLock(fn func(dir string) error) error {
 func ownServeFile(pid int) string { return fmt.Sprintf("serve.%d.json", pid) }
 
 // publicServeRecord is the discovery-only view of a serveRecord: it
-// carries URL, Token (the URL secret), PID and StartedAt, but never the
+// carries URL, Token (the URL secret), PID, StartedAt and StoreDigest, but never the
 // sealed adoption secrets (R6 — ProcessStart and WriteToken). Both
 // writers of serve.json — writeServeFile on initial publication and
 // removeServeFile when the pointer has to move to a younger live serve
@@ -410,6 +411,24 @@ func readServeRecord(path string) (serveRecord, bool) {
 	data, err := os.ReadFile(path)
 	var r serveRecord
 	return r, err == nil && json.Unmarshal(data, &r) == nil
+}
+
+// serveRecordForStore reads only the manager PID's sealed record for one
+// resolved store. Another live serve cannot hide or replace the service URL.
+func serveRecordForStore(digest string, pid int) (serveRecord, string, bool) {
+	if digest == "" {
+		return serveRecord{}, "", false
+	}
+	home, err := amqhome.Dir()
+	if err != nil {
+		return serveRecord{}, "", false
+	}
+	dir := filepath.Join(home, "board")
+	r, ok := readServeRecord(filepath.Join(dir, ownServeFile(pid)))
+	if !ok || r.StoreDigest != digest || r.PID != pid || !pidAlive(pid) {
+		return serveRecord{}, "", false
+	}
+	return r, filepath.Join(dir, serveFile), true
 }
 
 // removeServeFile removes this serve's own record. serve.json is removed only

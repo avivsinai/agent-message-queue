@@ -82,6 +82,7 @@ func runLaunchResumeAll(args []string) error {
 	slices.SortFunc(hints, func(a, b launch.LaunchRoot) int { return strings.Compare(a.Root, b.Root) })
 	rows := []resumeRow{}
 	failed := false
+	contextMismatch := false
 	for _, h := range hints {
 		row := resumeRow{Root: h.Root, Session: h.Session}
 		state, err := resumeRegistered(h, *dry, strings.TrimSpace(*generation))
@@ -96,6 +97,7 @@ func runLaunchResumeAll(args []string) error {
 			}
 		}
 		row.RebootState = state
+		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
 		failed = failed || row.Status == "action_required"
 	}
@@ -114,6 +116,9 @@ func runLaunchResumeAll(args []string) error {
 				return err
 			}
 		}
+	}
+	if contextMismatch {
+		return ContextMismatchError("one or more sessions are outside the pinned context")
 	}
 	if failed {
 		return ActionRequiredError("one or more sessions require attention")

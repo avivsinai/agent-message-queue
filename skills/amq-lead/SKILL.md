@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.236.0 # x-release-please-version
+version: 0.240.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -68,10 +68,15 @@ schedule; AMQ starts no turn.
    connected session, `amq-remote bindings` shows an approval dialog that is
    open: that seat waits for the owner. Tell the owner; do not replace the seat.
    It works: leave it. It does not answer one direct question by the time you
-   name: give the task to another seat, with a scope the first seat no longer
-   edits, and say so in the task record. To answer "why did a seat not react
-   to a message", run `amq trace <id>` and `amq doctor --ops` before you read
-   logs.
+   name: reassign the task to another seat. For a named bead, update the
+   tracker assignee and acceptance text first. For any reassignment, send the
+   replacement builder an executable `todo` citing the controlling decision and
+   a scope the former seat no longer edits (if the former seat already edited
+   files, assign disjoint work or explicitly arrange the transfer), and notify
+   the former owner of its retired or narrowed scope referencing the old request
+   ID (no acknowledgment from the retired seat is required before dispatching).
+   To answer "why did a seat not react to a message", run `amq trace <id>` and
+   `amq doctor --ops` before you read logs.
 5. **A wait that landed: release it.** For each task that waits for
    something outside the queue (a review by a person, a deploy, another
    team), read that thing one time. Never report "it waits" from memory.
@@ -96,6 +101,11 @@ open. The reviewer answers the builder, and the builder closes your request
 when the reviewed candidate is ready.
 
 When the work takes design, write the design yourself and brief the build.
+When a design is already ratified, send an executable build brief starting at
+the first implementation step, cite the controlling decision, and update the
+tracker acceptance text to match so the builder does not repeat settled
+research. If a builder reports a contradiction against an older criterion,
+settle that criterion without reopening settled alternatives.
 
 ## The bead minimum
 

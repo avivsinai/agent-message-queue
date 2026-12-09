@@ -35,6 +35,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	notifyFlag := fs.String("notify", "", "Notification intent: wake or passive (default wake)")
 	priorityFlag := fs.String("priority", "", "Message priority: urgent, normal, low")
 	kindFlag := fs.String("kind", "", fmt.Sprintf("Message kind: %s (default: same as original; review_response for review_request, answer for question, status for todo)", format.ValidKindsList()))
+	verdictFlag := fs.String("verdict", "", "Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold")
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
 	waitForFlag := fs.String("wait-for", "", "Wait for receipt stage after reply (e.g., drained)")
@@ -124,8 +125,21 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}
+	if format.HasContextKeyFold(context, format.ReviewVerdictKey) {
+		return UsageError("context.review_verdict can only be set with amq reply --verdict")
+	}
 	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
+	}
+	verdictVisited := flagWasVisited(fs, "verdict")
+	verdict := strings.TrimSpace(*verdictFlag)
+	if verdictVisited {
+		if !format.IsValidReviewVerdict(verdict) {
+			return UsageError("--verdict must be one of: go, changes_requested, hold")
+		}
+		if kind != "" && kind != format.KindReviewResponse {
+			return UsageError("--verdict requires --kind review_response")
+		}
 	}
 
 	// Pin the source tree before reading the original. Its contents determine
@@ -229,6 +243,29 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	deliveryRoot = routePlan.DeliveryRoot
 	targetSession = routePlan.TargetSession
 	sourceProject = routePlan.SourceProject
+
+	if verdictVisited {
+		if originalMsg.Header.Kind != format.KindReviewRequest {
+			return UsageError("--verdict requires replying to a review_request")
+		}
+		commit, hasCommit, commitErr := format.ParseHandoffCommit(originalMsg.Header.Context)
+		if commitErr != nil || !hasCommit {
+			return UsageError("--verdict requires a review_request with an exact handoff commit")
+		}
+		sameSender := (originalMsg.Header.ReplyProject == "" && originalMsg.Header.ReplyTo == "" && originalMsg.Header.From == me) ||
+			(targetProject == "" && filepath.Clean(root) == filepath.Clean(deliveryRoot) && (originalMsg.Header.From == me || recipient == me))
+		if originalBox == "sent" || !slices.Contains(originalMsg.Header.To, me) || sameSender {
+			return UsageError("--verdict requires replying as an addressee of the review_request")
+		}
+		kind = format.KindReviewResponse
+		if context == nil {
+			context = map[string]any{}
+		}
+		context[format.ReviewVerdictKey] = map[string]any{
+			"verdict": verdict,
+			"commit":  commit,
+		}
+	}
 
 	deliveryFS := sourceFS
 	if filepath.Clean(root) != filepath.Clean(deliveryRoot) {

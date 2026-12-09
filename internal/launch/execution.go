@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -67,9 +68,20 @@ type rexExecution struct {
 	Holder   *HolderIdentity `json:"holder,omitempty"`
 }
 
+// cmuxExecution anchors a cmux seat. Layout is the launch nonce of the bound
+// layout; Workspace and Surface name the workspace and surface for replacement
+// verification; Holder is the process that execs the provider.
+type cmuxExecution struct {
+	Layout    string          `json:"layout"`
+	Workspace string          `json:"workspace,omitempty"`
+	Surface   string          `json:"surface,omitempty"`
+	Holder    *HolderIdentity `json:"holder,omitempty"`
+}
+
 type ExecutionTicket struct {
 	GhosttySeat       *ghosttyExecution  `json:"ghostty_seat,omitempty"`
 	RexSeat           *rexExecution      `json:"rex_seat,omitempty"`
+	CmuxSeat          *cmuxExecution     `json:"cmux_seat,omitempty"`
 	RecoveryIssue     *TmuxRecoveryIssue `json:"recovery_issue,omitempty"`
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
@@ -81,17 +93,18 @@ type ExecutionTicket struct {
 	SeatResource    string `json:"seat_resource,omitempty"`
 	Version         int    `json:"version"`
 
-	Handle             string      `json:"handle"`
-	LaunchNonce        string      `json:"launch_nonce"`
-	Mode               AdapterMode `json:"mode"`
-	Provider           string      `json:"provider"`
-	ProviderVersion    string      `json:"provider_version,omitempty"`
-	ConversationID     string      `json:"conversation_id,omitempty"`
-	PreSpawnAcquire    bool        `json:"pre_spawn_acquire,omitempty"`
-	TerminalOnlyReason string      `json:"terminal_only_reason,omitempty"`
-	EvidenceRefs       []string    `json:"evidence_refs,omitempty"`
-	Backend            string      `json:"backend,omitempty"`
-	Profile            string      `json:"profile,omitempty"`
+	Handle             string                     `json:"handle"`
+	LaunchNonce        string                     `json:"launch_nonce"`
+	Mode               AdapterMode                `json:"mode"`
+	Provider           string                     `json:"provider"`
+	ProviderVersion    string                     `json:"provider_version,omitempty"`
+	ConversationID     string                     `json:"conversation_id,omitempty"`
+	PreSpawnAcquire    bool                       `json:"pre_spawn_acquire,omitempty"`
+	TerminalOnlyReason string                     `json:"terminal_only_reason,omitempty"`
+	EvidenceRefs       []string                   `json:"evidence_refs,omitempty"`
+	Launch             *agentidentity.LaunchFacts `json:"launch,omitempty"`
+	Backend            string                     `json:"backend,omitempty"`
+	Profile            string                     `json:"profile,omitempty"`
 
 	ProjectRoot     string `json:"project_root"`
 	ProjectIdentity string `json:"project_identity"`
@@ -136,6 +149,7 @@ type ExecutionTicketRequest struct {
 	PreSpawnAcquire                   bool
 	TerminalOnlyReason                string
 	EvidenceRefs                      []string
+	Launch                            *agentidentity.LaunchFacts
 	Backend, Profile                  string
 	ProjectRoot, SessionRoot, Cwd     string
 	ProviderExecutable, AMQExecutable string
@@ -233,11 +247,23 @@ func NewExecutionTicket(request ExecutionTicketRequest) (ExecutionTicket, error)
 	if err != nil {
 		return ExecutionTicket{}, err
 	}
+	var launchFacts *agentidentity.LaunchFacts
+	if request.Launch != nil {
+		launchFacts = &agentidentity.LaunchFacts{Role: request.Launch.Role, Model: request.Launch.Model}
+		// Display metadata must not make the bounded identity record unreadable.
+		if err := (&agentidentity.LaunchFacts{Model: launchFacts.Model}).Validate(); err != nil {
+			launchFacts.Model = ""
+		}
+		// Empty facts stay absent for older strict ticket decoders.
+		if launchFacts.Role == "" && launchFacts.Model == "" {
+			launchFacts = nil
+		}
+	}
 	ticket := ExecutionTicket{
 		Version: ExecutionTicketVersion, Handle: request.Handle, LaunchNonce: request.LaunchNonce, Mode: request.Mode,
 		Provider: request.Provider, ProviderVersion: request.ProviderVersion, ConversationID: request.ConversationID,
 		PreSpawnAcquire: request.PreSpawnAcquire, TerminalOnlyReason: request.TerminalOnlyReason, EvidenceRefs: append([]string(nil), request.EvidenceRefs...),
-		Backend: request.Backend, Profile: request.Profile,
+		Backend: request.Backend, Profile: request.Profile, Launch: launchFacts,
 		ProjectRoot: project, ProjectIdentity: projectID, SessionRoot: session, SessionIdentity: sessionID,
 		Cwd: cwd, CwdIdentity: cwdID, ProviderExecutable: provider, ProviderExecutableIdentity: providerID,
 		AMQExecutable: amq, AMQExecutableIdentity: amqID, TargetArgv: append([]string(nil), request.TargetArgv...),

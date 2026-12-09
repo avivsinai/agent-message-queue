@@ -689,7 +689,7 @@ func (b *GhosttyBackend) runCommand(ctx context.Context, args ...string) (string
 		if len(args) != 2 || args[1] == "" {
 			return "", fmt.Errorf("terminal-processes requires a tty")
 		}
-		output, err := exec.CommandContext(ctx, "/bin/ps", "-t", args[1], "-o", "pid=,ppid=,pgid=,tpgid=").Output()
+		output, err := exec.CommandContext(ctx, "/bin/ps", "-t", args[1], "-o", "pid=,ppid=,pgid=,tpgid=,comm=").Output()
 		if err != nil {
 			return string(output), fmt.Errorf("read terminal process table: %w", err)
 		}

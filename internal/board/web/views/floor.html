@@ -28,7 +28,9 @@
         <span class="station-why">{{if .SetupNoteID}}<a href="#{{.SetupNoteID}}">Setup note</a>{{else if .Why}}{{.Why}}{{end}}</span>
         <span class="station-facts">
           <span class="fact"><span class="fact-label">Now</span><span class="fact-value"><span class="clamp c-owner">{{.Now}}</span>{{if or .NowStage .Shared}}<span class="now-meta">{{.NowStage}}{{if .NowMore}} · {{.NowMore}}{{end}}{{if .Shared}}{{if .NowStage}} · {{end}}{{.Shared}}{{end}}</span>{{end}}</span></span>
-          {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span>{{else if .Status}}<span class="fact"><span class="fact-label">Status</span><q class="fact-value clamp">{{.Status}}</q></span>{{end}}
+          {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span>{{end}}
+          {{if .HookLine}}<span class="fact"><span class="fact-label">Activity</span><span class="fact-value">{{.HookLine}}</span></span>{{end}}
+          {{if .DoorbellLine}}<span class="fact"><span class="fact-label">Doorbell</span><span class="fact-value">{{.DoorbellLine}}</span></span>{{end}}
           {{if .LimitNote}}<span class="fact fact-limit"><span class="fact-label">Limit</span><span class="fact-value">{{.LimitNote}}</span></span>{{end}}
           {{if .May}}<span class="fact"><span class="fact-label">Prompt</span><span class="fact-value">{{.May}}</span></span>{{end}}
           <span class="fact"><span class="fact-label">Inbox</span><span class="fact-value">{{.Inbox}}</span></span>
@@ -40,9 +42,11 @@
         <div class="sheet-head"><h2 id="{{.ID}}-title">{{.Handle}} <span class="muted">in {{.Session}}</span></h2><button type="button" class="sheet-close">Close</button></div>
         <p class="sheet-stage"><span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span><span class="station-stale-age stale-only">{{.StaleAsOf}}</span>{{if .Why}} <span>{{.Why}}</span>{{end}}</p>
         <div class="detail-content">
-          <dl>{{if .Harness}}<dt>Harness</dt><dd>{{.Harness}}</dd>{{end}}<dt>Wake</dt><dd>{{.Wake}}</dd><dt>Inbox</dt><dd>{{.Inbox}}</dd><dt>Last activity</dt><dd>{{.Activity}}{{if .WakePresence}}; the wake keeps presence fresh, so presence is not counted{{end}}</dd>{{if .Limit}}<dt>Account limit</dt><dd>{{.Limit}}{{if .LimitNote}}; {{.LimitNote}}{{end}}</dd>{{end}}{{if .Spend}}<dt>Spend</dt><dd>{{.Spend}}</dd>{{end}}</dl>
+          <dl>{{if .Harness}}<dt>Harness</dt><dd>{{.Harness}}</dd>{{end}}<dt>Wake</dt><dd>{{.Wake}}</dd>{{if .DoorbellLine}}<dt>Doorbell</dt><dd>{{.DoorbellLine}}</dd>{{end}}<dt>Inbox</dt><dd>{{.Inbox}}</dd><dt>Last activity</dt><dd>{{.Activity}}{{if .WakePresence}}; the wake keeps presence fresh, so presence is not counted{{end}}</dd>{{if .Limit}}<dt>Account limit</dt><dd>{{.Limit}}{{if .LimitNote}}; {{.LimitNote}}{{end}}</dd>{{end}}{{if .Spend}}<dt>Spend</dt><dd>{{.Spend}}</dd>{{end}}</dl>
+          {{if .HookLine}}<div class="hook-activity"><p>Harness hook: {{.HookLine}}</p><p class="muted">Observed by installed hooks, separately from the agent's manual status.</p></div>{{end}}
           {{if or .Says .Status .OlderNotes}}<div class="self-report">{{if .Says}}<p>Says <q>{{.Says}}</q></p>{{end}}{{if .Status}}<p>Status <q>{{.Status}}</q></p>{{end}}{{if .OlderNotes}}<h3>Older notes</h3><p>{{.OlderNotes}}</p>{{end}}<p class="muted">The agent's own words; the board does not check them.</p></div>{{end}}
           <div><h3>Owned work</h3>{{if .Work}}<ul>{{range .Work}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="muted">No current card names this seat.</p>{{end}}{{if .Shared}}<p class="muted">The cards name the handle only; it has a mailbox in {{.SharedN}} sessions. The board does not guess which seat works on them.</p>{{end}}</div>
+          {{with .InspectAction}}{{template "cmd" .}}{{end}}
           {{with .Action}}{{template "cmd" .}}{{end}}
           {{if and $.WriteToken .OwnerSend}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.OwnerSendSession}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
             <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
@@ -65,6 +69,7 @@
     <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
     <ol class="state-rules">
       <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; any open prompt reads this way at once. dialog_wait is not a {{$.Title}} threshold: it is when the prompt becomes a blocking Inbox item and a check problem.</li>
+      <li class="station-model_error"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stopped: model error</span>: the last Pi session event reports a model error. Retry or pick another model in the seat.</li>
       <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
       <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
       <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record shows work inside the liveness window. Presence, sent mail, and read mail show attendance, never work; a live wake refreshes presence itself.</li>

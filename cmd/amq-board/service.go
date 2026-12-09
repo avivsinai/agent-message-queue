@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
@@ -299,7 +301,9 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
-	if _, err := store.Read(); err != nil {
+	// Verify the full publication before changing the login service. Its
+	// evidence grows with the project history and can outlast a view read.
+	if _, err := store.ReadContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
@@ -455,26 +459,27 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 
 // serviceState is the state of one project's login service.
 type serviceState struct {
-	State       string // missing, current or stale
-	Reason      string
-	Fix         string
-	Dir         string
-	Path        string
-	Exe         string
-	Version     string
-	Notice      string
-	LogPath     string
-	Session     string
-	Running     bool
-	Notify      string
-	As          string
-	StoreDigest string
-	Serve       serveServiceState
+	State                string // missing, current or stale
+	Reason               string
+	Fix                  string
+	Dir                  string
+	Path                 string
+	Exe                  string
+	Version              string
+	Notice               string
+	LogPath              string
+	Session              string
+	Running              bool
+	Notify               string
+	As                   string
+	StoreDigest          string
+	requestedStoreDigest string
+	Serve                serveServiceState
 }
 
 type serveServiceState struct {
 	State, Reason, Fix, Dir, Path, Exe, Version string
-	Session, LogPath, Record, StoreDigest       string
+	Session, LogPath, Record, StoreDigest, URL  string
 	Running                                     bool
 }
 
@@ -484,15 +489,30 @@ func runServiceStatus(asJSON bool) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
-	st.Serve, err = inspectBoardServeForStore(execRunner{}, st.StoreDigest)
+	st.Serve, err = inspectBoardServeForStore(execRunner{}, st.requestedStoreDigest)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
+	dir, err := serviceProject()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitActionRequired
+	}
+	session, sessionKnown := st.Session, st.Session != ""
+	if st.State != "missing" && !sessionKnown {
+		if env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe)); err == nil {
+			if route, err := readBoardContext(context.Background(), env); err == nil {
+				session, sessionKnown = route.Session, true
+			}
+		}
+	}
+	routes := inspectReviewRoutes(dir, st, session, sessionKnown)
 	if asJSON {
 		result := map[string]any{
 			"state": st.State, "reason": st.Reason, "fix": st.Fix, "dir": st.Dir, "path": st.Path, "executable": st.Exe,
-			"version": st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
+			"review_routes": routes,
+			"version":       st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
 		}
 		if st.Serve.State != "missing" {
 			result["serve"] = map[string]any{
@@ -504,8 +524,18 @@ func runServiceStatus(asJSON bool) int {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
+	for _, route := range routes {
+		fmt.Printf("Reviewer route for %s (%s): %s. %s\n", route.Repository, route.Route, route.State, route.Detail)
+		if route.Fix != "" {
+			fmt.Println("Remedy:", route.Fix)
+		}
+		fmt.Println(route.Eligibility)
+	}
 	if st.State == "missing" {
-		if st.Serve.State == "missing" {
+		if len(routes) > 0 {
+			fmt.Println("No watch login service for this project.")
+			printBoardServeStatus(st.Serve)
+		} else if st.Serve.State == "missing" {
 			fmt.Println("No login service for this project. Run amq-board service install.")
 		} else {
 			fmt.Println("No watch login service for this project. Run amq-board service install.")
@@ -523,16 +553,11 @@ func runServiceStatus(asJSON bool) int {
 	if st.Notice != "" {
 		fmt.Println(st.Notice)
 	}
-	session := board.SessionDescription(st.Session)
-	if st.Session == "" {
-		session = "project login route (unavailable)"
-		if env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe)); err == nil {
-			if route, err := readBoardContext(context.Background(), env); err == nil {
-				session = board.SessionDescription(route.Session)
-			}
-		}
+	if sessionKnown {
+		fmt.Printf("Route: %s.\n", board.SessionDescription(session))
+	} else {
+		fmt.Println("Route: project login route (unavailable).")
 	}
-	fmt.Printf("Route: %s.\n", session)
 	if st.Notify != "" {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
 	}
@@ -551,7 +576,11 @@ func printBoardServeStatus(st serveServiceState) {
 	if st.Fix != "" {
 		fmt.Printf("Run %s.\n", st.Fix)
 	}
-	fmt.Printf("Board discovery record: %s\n", st.Record)
+	if st.URL != "" {
+		fmt.Printf("Board URL: %s\n", st.URL)
+	} else {
+		fmt.Printf("Board discovery record: %s\n", st.Record)
+	}
 }
 
 // servicePublisherNotice reads the store that the unit's marker names and
@@ -589,10 +618,11 @@ func boardBinaryVersion(runner board.Runner, dir, exe string) string {
 }
 
 type boardInstallation struct {
-	unit       loginservice.Unit
-	path       string
-	file       loginservice.Installed
-	otherStore bool
+	unit                 loginservice.Unit
+	path                 string
+	file                 loginservice.Installed
+	otherStore           bool
+	requestedStoreDigest string // Resolved project store, not a predecessor in cwd.
 }
 
 func readBoardInstallation(u loginservice.Unit) (boardInstallation, error) {
@@ -624,16 +654,19 @@ func locateBoardUnit(dir string, serve bool) (boardInstallation, error) {
 	if err == nil {
 		info, err := os.Lstat(store.Dir)
 		if err == nil && info.IsDir() {
-			current, err := readBoardInstallation(unitForDigest(storeDigest(store.Dir)))
+			requested := storeDigest(store.Dir)
+			current, err := readBoardInstallation(unitForDigest(requested))
 			if err != nil {
 				return boardInstallation{}, err
 			}
+			current.requestedStoreDigest = requested
 			prior, err := scan(dir, current.path)
 			if err != nil {
 				return boardInstallation{}, err
 			}
 			if prior.file.Owned {
 				prior.otherStore = true
+				prior.requestedStoreDigest = requested
 				return prior, nil
 			}
 			return current, nil
@@ -712,7 +745,10 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	}
 	installation, err := locateBoardService(dir)
 	u, path, inst := installation.unit, installation.path, installation.file
-	st := serviceState{Dir: dir, Path: path, State: "missing", StoreDigest: strings.TrimPrefix(u.Marker, boardUnitMarker)}
+	st := serviceState{
+		Dir: dir, Path: path, State: "missing", StoreDigest: strings.TrimPrefix(u.Marker, boardUnitMarker),
+		requestedStoreDigest: installation.requestedStoreDigest,
+	}
 	if err != nil {
 		return st, err
 	}
@@ -787,6 +823,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 			err = priorErr
 		}
 	} else {
+		// A discovered unit is not proof of the requested store.
 		installation, err = installedServeInDirectory(dir, "")
 	}
 	u, path, inst := installation.unit, installation.path, installation.file
@@ -813,6 +850,19 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		st.State, st.Reason, st.Fix = "stale", "installed for another board store", "amq-board service install --serve=true"
 		return st, nil
 	}
+	if digest == "" {
+		st.Reason = "requested store is unresolved; page URL withheld"
+	} else if st.Running {
+		if pid, ok := u.ProcessID(); ok {
+			record, recordPath, found := serveRecordForStore(digest, pid)
+			if recordPath != "" {
+				st.Record = recordPath
+			}
+			if found && boardServeProcessMatches(u, record) {
+				st.URL = boardServeStatusURL(record)
+			}
+		}
+	}
 	exe, _, err := boardStableExecutable()
 	if err != nil {
 		return st, err
@@ -828,6 +878,34 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"
 	}
 	return st, nil
+}
+
+func boardServeProcessMatches(u loginservice.Unit, r serveRecord) bool {
+	pid, ok := u.ProcessID()
+	if !ok || r.PID != pid || r.ProcessStart == "" {
+		return false
+	}
+	owner, err := launch.HolderOf(pid)
+	return err == nil && owner.ProcessStart == r.ProcessStart
+}
+
+func boardServeStatusURL(r serveRecord) string {
+	if !isHex32(r.Token) || loginservice.HasControl(r.URL) {
+		return ""
+	}
+	parsed, err := url.Parse(r.URL)
+	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.User != nil || parsed.Opaque != "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return ""
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return ""
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if r.URL != base {
+		return ""
+	}
+	return base + "/" + r.Token + "/"
 }
 
 func runServiceUninstall(asJSON bool) int {

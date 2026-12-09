@@ -451,8 +451,13 @@ sentence in its first AMQ message. AMQ ships no role file, because a role's
 `command` is your own harness and flags.
 
 Roles exist only in `.amq/launch.json`; a public launch intent names no role.
-A role carries no meaning beyond its fields: messaging, routing, and receipts
-do not see it.
+A role carries no authority: messaging, routing, and receipts do not change
+because of it. A managed start records the seat's `role`, resolved `cwd`, and
+last declared `--model` value under `launch` in its next identity observation.
+These are declaration metadata, not provider-effective configuration. The
+board joins them to its roster by exact `(session, handle)`. Legacy or manual
+identity records, and declarations without a role or model, leave those fields
+empty; a later start or attach refreshes the observation.
 
 ### Saved fleets
 
@@ -727,3 +732,29 @@ All three commands accept `-` for standard input.
 
 Exit code `6` means the JSON result requires an operator action. JSON on
 stdout is the machine contract; stderr is for people and is not parseable.
+
+### Dry-run for committed launches
+
+`amq launch --session <session> --dry-run` and
+`amq session resume <session> --dry-run` use the committed project
+declaration. They perform planning and read-only admission checks, then print
+the plan, including each seat's argv and conversation identity. Add `--json`
+for a single machine-readable result that includes the same plan. A valid
+preview reports `would_create`, `would_attach`, or `would_recover`, according
+to the selected backend, existing binding and launch journal. Preview never
+focuses a terminal or applies recovery. It also skips seat recovery,
+launcher-restart adoption and foreign `--rebind`, so it can refuse or report
+`would_attach` where an apply would recover or rebind.
+
+Dry-run exits before acquiring the session lease or writing trust,
+journals, tickets, conversation records or backend state. It creates no
+backend or seat and does not persist a trust confirmation. An untrusted
+changed declaration, unreadable record or failed admission check returns
+exit 6; the result includes the available plan and reason. An unfinished
+Ghostty or Rex seat journal is preserved and returns its ordinary unfinished
+reason instead of settling or clearing recovery. Ordinary launch then
+confirms trust through its normal prompt.
+
+This flag is for the committed declaration. It is not valid with `--plan`,
+`--prepare`, `--apply`, `--placement` or `--request`, which retain their
+separate public-intent contract.

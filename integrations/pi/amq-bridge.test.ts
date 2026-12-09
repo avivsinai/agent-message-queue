@@ -90,6 +90,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	// customSent records pi.sendMessage calls: the wake doorbell's visible
 	// custom messages, which never touch sendUserMessage.
 	const customSent: { content: unknown; options: unknown }[] = [];
+	const execCalls: { command: string; args: string[]; options: unknown }[] = [];
 	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false };
 	const notices: string[] = [];
 	// armedAtSend records, for each sendUserMessage, whether a guard file of
@@ -117,6 +118,10 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		sendMessage(content: unknown, options: unknown) {
 			if (state.throwSend) throw new Error("not delivered");
 			customSent.push({ content, options });
+		},
+		async exec(command: string, args: string[], options: unknown) {
+			execCalls.push({ command, args, options });
+			return { code: 0, stdout: "", stderr: "" };
 		},
 		getAllTools() {
 			state.lookups++;
@@ -164,6 +169,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		bridge,
 		sent,
 		customSent,
+		execCalls,
 		state,
 		notices,
 		emit,
@@ -2092,6 +2098,8 @@ test("the doorbell is claimed, shown once as the visible custom message, and acc
 			details: { attempt: "attempt-1", generation: h.generation() },
 		});
 		assert.deepEqual(h.customSent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+		// Idle submissions route through pi's start path, not its busy followUp queue.
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell, undefined);
 		// The acceptance result exists only after the matching message_start.
 		assert.equal(fs.existsSync(path.join(h.dir, "doorbell", "attempt-1.result.json")), false);
 		await h.emit("message_start", doorbellMessageStart("attempt-1", h.generation()));
@@ -2183,6 +2191,9 @@ test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generat
 		});
 		assert.deepEqual(h.customSent[0].options, { triggerTurn: true, deliverAs: "followUp" });
 		assert.deepEqual(h.sent, []);
+		const liveAfterQueue = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(liveAfterQueue.queued_doorbell?.attempt, "attempt-busy-1");
+		assert.ok(Number.isFinite(Date.parse(String(liveAfterQueue.queued_doorbell?.enqueued_at))));
 
 		// A second cohort while the first doorbell is still queued and not
 		// started adds nothing: refused as already queued, zero second sendMessage.
@@ -2191,6 +2202,8 @@ test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generat
 		assert.equal(doorbellDecision(h, "attempt-busy-2")?.decision, "refused");
 		assert.match(String(doorbellDecision(h, "attempt-busy-2")?.reason), /queued/i);
 		assert.equal(h.customSent.length, 1);
+		const liveAfterRefusal = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.deepEqual(liveAfterRefusal.queued_doorbell, liveAfterQueue.queued_doorbell);
 
 		// Acceptance arrives when pi starts the queued custom message; turn
 		// attestation begins running and the queued slot clears.
@@ -2199,6 +2212,8 @@ test("hgwz: a busy seat claims and queues a revision-9 doorbell once per generat
 		assert.equal(res1.accepted, true);
 		const turn1 = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-busy-1.turn.json"), "utf8"));
 		assert.equal(turn1.phase, "running");
+		const liveAfterStart = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(liveAfterStart.queued_doorbell, undefined);
 
 		// Now that attempt-busy-1 has started (still busy in its turn), a new
 		// cohort can queue one follow-up doorbell; when its message_start fires
@@ -2227,12 +2242,14 @@ test("hgwz: an aborted run clears a queued doorbell that never started", async (
 		await h.waitFor(() => doorbellDecision(h, "attempt-abort-1") !== null);
 		assert.equal(doorbellDecision(h, "attempt-abort-1")?.decision, "claimed");
 		assert.equal(h.customSent.length, 1);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell?.attempt, "attempt-abort-1");
 
 		h.state.idle = true;
 		h.state.pending = false;
 		await h.emit("agent_settled", { aborted: true });
 		const res = JSON.parse(fs.readFileSync(path.join(h.dir, "doorbell", "attempt-abort-1.result.json"), "utf8"));
 		assert.equal(res.accepted, false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell, undefined);
 
 		// A fresh ask can now be claimed and queued.
 		h.state.idle = false;
@@ -2344,5 +2361,97 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 		assert.equal("session_file" in undef, false);
 	} finally {
 		await h.done();
+	}
+});
+
+test("an embedded RPC session requests no seat status and shows no status warning", async () => {
+	const h = harness((root) => ({ identity: () => ({ root, handle: "embedded-seat" }), seatStatus: true }));
+	h.ctx.mode = "rpc";
+	try {
+		await h.start();
+		await h.emit("agent_start");
+		await h.emit("agent_settled");
+		assert.deepEqual(h.execCalls, []);
+		assert.deepEqual(h.notices, []);
+	} finally {
+		await h.done();
+	}
+});
+
+test("seat status is opt-in and reports only running and idle", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	delete process.env.AMQ_SEAT_STATUS;
+	const off = harness();
+	await off.start();
+	await off.emit("agent_start");
+	await off.emit("agent_settled");
+	await off.done();
+	assert.equal(off.execCalls.length, 0);
+
+	process.env.AMQ_SEAT_STATUS = "1";
+	const h = harness();
+	delete process.env.AMQ_SEAT_STATUS;
+	try {
+		await h.start();
+		await h.emit("agent_start");
+		await h.emit("ui_prompt_start", { kind: "confirm" });
+		await h.emit("ui_prompt_end");
+		await h.emit("agent_settled");
+		assert.deepEqual(h.execCalls.map((c) => c.args.at(-1)), ["idle", "running", "idle"]);
+		for (const call of h.execCalls) {
+			assert.ok(call.args.includes("--serving-generation"));
+			assert.equal(call.args[call.args.indexOf("--serving-generation") + 1], h.generation());
+		}
+		for (const call of h.execCalls) {
+			assert.equal(call.command, "amq");
+			assert.equal(call.args.includes("--from-hook"), true);
+			assert.deepEqual(call.options, { timeout: 3000 });
+		}
+	} finally {
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+// Review of generation-bound seat activity: a queued write must name the
+// generation it captured, even if another bridge has already displaced it.
+test("a displaced generation binds its queued seat status to the old authority", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	const h = harness();
+	try {
+		await h.start();
+		const captured = h.generation();
+		const queued = h.emit("agent_start");
+		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: 4242, surface: "tui", session_generation: "replacement", bridge_revision: 9 }));
+		await queued;
+		const call = h.execCalls.at(-1)!;
+		assert.equal(call.args[call.args.indexOf("--serving-generation") + 1], captured);
+	} finally {
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+test("a waiting pi does not report seat activity", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	const owner = harness();
+	const waiting = harness(undefined, owner.root);
+	try {
+		await owner.start();
+		await owner.emit("agent_start");
+		await waiting.start();
+		await waiting.emit("agent_start");
+		await waiting.emit("agent_settled");
+		assert.deepEqual(waiting.execCalls, []);
+		assert.deepEqual(owner.execCalls.map((c) => c.args.at(-1)), ["idle", "running"]);
+	} finally {
+		await waiting.done();
+		await owner.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
 	}
 });

@@ -224,6 +224,8 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				return resumeRexSettlingAbsentSeatOp(req, journal, r)
 			case LauncherGhostty:
 				return resumeGhosttySettlingAbsentSeatOp(req, journal, r)
+			case LauncherCMux:
+				return resumeCmuxSettlingAbsentSeatOp(req, journal, r)
 			}
 			return resumeSettlingAbsentSeatOp(req, journal, r)
 		case SeatOpPhaseIntent, SeatOpPhaseMutated:
@@ -232,6 +234,8 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				return resumeRexSeatReplace(req, journal, r)
 			case LauncherGhostty:
 				return resumeGhosttySeatReplace(req, journal, r)
+			case LauncherCMux:
+				return resumeCmuxSeatReplace(req, journal, r)
 			}
 			return resumePathBSeatReplace(req, journal, r)
 		default:
@@ -265,9 +269,11 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return replaceRexSeat(req, binding, r)
 	case LauncherGhostty:
 		return replaceGhosttySeat(req, binding, r)
+	case LauncherCMux:
+		return replaceCmuxSeat(req, binding, r)
 	case LauncherTMux:
 	default:
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace currently supports tmux, rex, and ghostty (bound backend is %s)", binding.Backend))
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace currently supports tmux, rex, ghostty, and cmux (bound backend is %s)", binding.Backend))
 		return r
 	}
 	tmuxBackend, ok := req.Backends[LauncherTMux].(*TmuxBackend)
@@ -1951,6 +1957,14 @@ func validateSeatTicketForBinding(root *fsq.DeliveryRoot, b BindingRecord, targe
 		layout = ticket.GhosttySeat.Layout
 		if ticket.GhosttySeat.Terminal != "" {
 			resource = ghosttyTerminalPrefix + ticket.GhosttySeat.Terminal
+		}
+	} else if ticket.CmuxSeat != nil {
+		layout = ticket.CmuxSeat.Layout
+		if ticket.CmuxSeat.Surface != "" {
+			resource = cmuxSurfacePrefix + ticket.CmuxSeat.Surface
+		}
+		if wsID, _, wErr := parseCmuxWorkspaceResource(b); wErr == nil && ticket.CmuxSeat.Workspace != "" && ticket.CmuxSeat.Workspace != wsID {
+			return fmt.Errorf("execution cmux workspace differs for %s", target.Agent)
 		}
 	} else if ticket.SeatLayoutNonce != "" {
 		layout = ticket.SeatLayoutNonce
