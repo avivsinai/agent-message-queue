@@ -211,7 +211,8 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	}
 	binding, exists := orderedCloseBinding(saved.record), saved.info != nil
 	if exists {
-		r.Binding, r.Backend, r.Generation = "retained", &binding.Backend, &binding.LaunchNonce
+		gen := binding.EffectiveGeneration()
+		r.Binding, r.Backend, r.Generation = "retained", &binding.Backend, &gen
 		for _, resource := range binding.Resources.Resources {
 			if resource.Agent != "" {
 				r.Targets = append(r.Targets, LayoutCloseTarget{Handle: resource.Agent, Resource: resource.OpaqueID, Outcome: "not_attempted"})
@@ -245,7 +246,7 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		r.Outcome, r.Reason = "already_closed", "already_closed"
 		return
 	}
-	if req.Generation != "" && req.Generation != binding.LaunchNonce {
+	if req.Generation != "" && req.Generation != binding.EffectiveGeneration() {
 		r.refuse("generation_mismatch", "Preview the current generation before closing.")
 		return
 	}
@@ -342,6 +343,9 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget) (s
 	path, identity, err := canonicalDirectory(req.Root.Base())
 	if err != nil || path != ticket.SessionRoot || identity != ticket.SessionIdentity || ticket.Handle != t.Handle || ticket.Backend != b.Backend || ticket.Profile != b.Profile {
 		return "ticket_unverified", fmt.Errorf("inspect the execution identity for %s", t.Handle)
+	}
+	if ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.FreshReplace {
+		return "seat_replace_unresolved", fmt.Errorf("unresolved seat replace for %s; resolve it with amq launch seat replace before closing", t.Handle)
 	}
 	layout := ticket.LaunchNonce
 	resource := t.Resource
