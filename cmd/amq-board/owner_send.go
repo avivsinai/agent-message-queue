@@ -132,15 +132,9 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	// even if the browser disconnects. An ambiguous command result never retries.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
-	raw, sendErr := runner.WithInput(strings.NewReader(delivery.body)).Run(sendCtx, env.Dir, delivery.argv)
-	var report struct {
-		ID, Thread string
-		To         []string
-		Outbox     struct{ Written bool }
-	}
-	decodeErr := json.Unmarshal(raw, &report)
-	if decodeErr == nil && report.ID != "" && report.Thread == delivery.thread && report.Outbox.Written && slices.Equal(report.To, []string{delivery.recipient}) {
-		result.ID, result.Thread, result.Recipient = report.ID, report.Thread, delivery.recipient
+	sent := deliverOwnerMessage(sendCtx, pinned, delivery.root, delivery.session, q.Handle, q.Kind, q.Text)
+	if sent.ID != "" {
+		result.ID, result.Thread, result.Recipient = sent.ID, sent.Thread, sent.Recipient
 		if err := store.CompleteOwnerSend(q, result); err != nil {
 			result.ID = ""
 			result.Reason = "message committed but its action result could not be saved"
@@ -148,12 +142,42 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 		}
 		return result
 	}
+	sent.ActionID = q.ActionID
+	return sent
+}
+
+// deliverOwnerMessage only dispatches a message through the existing pinned
+// AMQ CLI. The caller resolves env to the authenticated, server-selected
+// childRoot before checking its real roster. A caller-owned action journal can
+// use this stage without reserving a nested send.handle action. Any nonempty
+// Reason means delivery failed or is indeterminate and must not be retried.
+func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string) board.AnswerResult {
+	result := board.AnswerResult{}
+	threadID := ownerSendRequestThread(board.AnswerRequest{Handle: handle})
+	argv := []string{"amq", "send", "--root", filepath.Clean(childRoot), "--me", thread.HumanHandle}
+	if session != "" {
+		argv = append(argv, "--session", session)
+	}
+	argv = append(argv, "--to", handle, "--kind", kind, "--body", "-", "--json", "--thread", threadID)
+	runner := env.Run.(execRunner)
+	raw, sendErr := runner.WithInput(strings.NewReader(body)).Run(ctx, env.Dir, argv)
+	var report struct {
+		ID, Thread string
+		To         []string
+		Outbox     struct{ Written bool }
+	}
+	decodeErr := json.Unmarshal(raw, &report)
+	if decodeErr == nil && report.ID != "" && report.Thread == threadID && report.Outbox.Written && slices.Equal(report.To, []string{handle}) {
+		return board.AnswerResult{ID: report.ID, Thread: report.Thread, Recipient: handle}
+	}
 	result.Reason = "delivery is indeterminate; inspect the thread before retrying"
-	if decodeErr == nil && report.Thread != delivery.thread && sendErr == nil {
+	if decodeErr == nil && report.Thread != threadID && sendErr == nil {
 		result.Reason = "the returned message has an unexpected thread; inspect the expected thread before retrying"
 	}
 	if sendErr != nil {
 		result.Reason += ": " + sendErr.Error() // No command error is proof that no inbox committed.
 	}
-	return uncertain(delivery.root)
+	result.Indeterminate = true
+	result.CheckThread = ownerSendThreadCommand(childRoot, threadID)
+	return result
 }
