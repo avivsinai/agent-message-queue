@@ -136,7 +136,7 @@ func parseQualityChange(m Message) (*QualityChange, error) {
 // Evaluate compares an equal-length post-change window with the baseline.
 func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) QualityChangeEvaluation {
 	period := time.Duration(c.WindowSeconds) * time.Second
-	since := c.Started.Add(period)
+	since := c.Started
 	until := since.Add(period)
 	current := QualityMeasurement{
 		N: metrics.WindowTasks, Since: since, Until: until,
