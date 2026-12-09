@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.239.0](https://github.com/avivsinai/agent-message-queue/compare/v0.238.0...v0.239.0) (2026-12-09)
+
+
+### Features
+
+* **board:** show latest partial handback beside bound task in Requests ([#2031](https://github.com/avivsinai/agent-message-queue/issues/2031)) ([d6a662c](https://github.com/avivsinai/agent-message-queue/commit/d6a662c1dfa85f5a0678d2ba4fa5f243526394f2))
+* **board:** show outstanding assignments after a provider error ([#2032](https://github.com/avivsinai/agent-message-queue/issues/2032)) ([7cae612](https://github.com/avivsinai/agent-message-queue/commit/7cae6125247c8e753dd83d91f508b016c0b379dc))
+* **launch:** add dry-run plan previews ([#2018](https://github.com/avivsinai/agent-message-queue/issues/2018)) ([e3c333d](https://github.com/avivsinai/agent-message-queue/commit/e3c333dbffe46ac53b563c344ae4f44e7e436da2))
+* **launch:** resume one previous-boot session ([#2022](https://github.com/avivsinai/agent-message-queue/issues/2022)) ([511323e](https://github.com/avivsinai/agent-message-queue/commit/511323e138581aaf031b0ffae2976ef41efefc80))
+* **wake:** locate the terminal pane for a waiting seat ([#2027](https://github.com/avivsinai/agent-message-queue/issues/2027)) ([8511d0d](https://github.com/avivsinai/agent-message-queue/commit/8511d0d298d40ed28f3b8e11b58dc6e860eb5243))
+
+
+### Bug Fixes
+
+* **board:** add list-price figures beside recorded pi costs ([#2029](https://github.com/avivsinai/agent-message-queue/issues/2029)) ([03d88d1](https://github.com/avivsinai/agent-message-queue/commit/03d88d17f96237fd712857af03f2ec494f76f2d9))
+
 ## [0.238.0](https://github.com/avivsinai/agent-message-queue/compare/v0.237.0...v0.238.0) (2026-12-09)
 
 
