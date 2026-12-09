@@ -572,6 +572,65 @@ func TestHookActivityRendersBesideSeparateManualNote(t *testing.T) {
 	}
 }
 
+func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	base := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "pi", ValidHandle: true, Counted: true, PresenceSource: "notifier_live",
+		DoorbellDelivery: &DoorbellDelivery{
+			State: "queued", AttemptID: "doorbell-abc-1", Generation: "gen-1",
+			ObservedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano), AgeSource: "enqueued",
+		},
+	}}
+
+	st := newStation(&Model{}, base, false, now, cfg, now)
+	if st.DoorbellDelivery == nil || st.DoorbellDelivery.State != "queued" || st.DoorbellDelivery.AgeSource != "enqueued" {
+		t.Fatalf("projected station doorbell = %+v", st.DoorbellDelivery)
+	}
+	model := Model{Config: cfg, GeneratedAt: now, Stations: []Station{st}}
+	var htmlBuf, textBuf strings.Builder
+	if err := WriteHTML(&htmlBuf, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := htmlBuf.String()
+	if !strings.Contains(html, `>Doorbell</span><span class="fact-value">queued behind current turn (enqueued 2 min ago)</span>`) ||
+		!strings.Contains(html, `amq wake check --me pi --session s1 --json --locate-seat`) {
+		t.Fatalf("floor HTML missing queued doorbell or read-only inspect action")
+	}
+	writeFloor(&textBuf, model, now, false)
+	if !strings.Contains(textBuf.String(), "doorbell: queued behind current turn (enqueued 2 min ago) · inspect: amq wake check --me pi --session s1 --json --locate-seat") {
+		t.Fatalf("floor text = %s", textBuf.String())
+	}
+
+	// Claimed (weaker evidence) and running turn render their distinct labels and age sources.
+	claimed := doorbellDeliverySummary(&DoorbellDelivery{State: "claimed", ObservedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano), AgeSource: "oldest_unread"}, now)
+	if claimed != "claimed, start unobserved (oldest unread 3 min ago)" {
+		t.Fatalf("claimed summary = %q", claimed)
+	}
+	running := doorbellDeliverySummary(&DoorbellDelivery{State: "turn_running", ObservedAt: now.Add(-45 * time.Second).Format(time.RFC3339Nano), AgeSource: "started"}, now)
+	if running != "doorbell turn running (started <1 min ago)" {
+		t.Fatalf("running summary = %q", running)
+	}
+
+	// Dialog, model-error, and limit states retain their precedence alongside doorbell evidence.
+	withDialog := base
+	withDialog.Dialog = &RosterDialog{State: "open", OpenedAt: now.Add(-time.Minute).Format(time.RFC3339), What: "ui_prompt"}
+	if got := newStation(&Model{}, withDialog, false, now, cfg, now); got.State != StationDialog || got.DoorbellDelivery == nil {
+		t.Fatalf("dialog precedence broken: state=%q doorbell=%+v", got.State, got.DoorbellDelivery)
+	}
+	withModelErr := base
+	withModelErr.modelError = "provider timeout"
+	if got := newStation(&Model{}, withModelErr, false, now, cfg, now); got.State != StationModelError || got.DoorbellDelivery == nil {
+		t.Fatalf("model_error precedence broken: state=%q doorbell=%+v", got.State, got.DoorbellDelivery)
+	}
+	withLimit := base
+	reset := now.Add(time.Hour)
+	withLimit.LimitReached = &usage.Limit{AsOf: now.Add(-time.Minute), ResetsAt: &reset}
+	if got := newStation(&Model{}, withLimit, false, now, cfg, now); got.State != StationLimit || got.DoorbellDelivery == nil {
+		t.Fatalf("limit precedence broken: state=%q doorbell=%+v", got.State, got.DoorbellDelivery)
+	}
+}
+
 // The may wait wins only over the states that read nothing: Off, Not
 // measured, Quiet and Unknown lose to it; a Limit reached, a Stalled or a
 // Working seat never reads as a prompt may, and a confirmed prompt was

@@ -188,7 +188,7 @@
   function placeSecondary(fromNavigationControl) {
     if (!secondary) { return; }
     var inside = fromNavigationControl === true || secondary.contains(document.activeElement);
-    secondary.open = sidebarActive();
+    secondary.open = secondary.classList.contains("settings-nav") ? secondary.open : sidebarActive();
     if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
   }
   wide.addEventListener("change", placeSecondary);
@@ -310,12 +310,21 @@
 
   var timeNode = document.querySelector(".mast-gen time");
   var ageNode = document.getElementById("page-age");
+  var sidebarAgeNode = document.getElementById("sidebar-page-age");
   var publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
   var confirmedAt = timeNode && timeNode.dataset.confirmed ? Date.parse(timeNode.dataset.confirmed) : publishedAt;
   var staleNode = document.querySelector(".snapshot-stale");
   var freshnessNode = document.getElementById("freshness-window");
   // No bound from the server means no client timer: the page must not guess one.
   var freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
+  function syncStaleOffset() {
+    var height = sidebarAgeNode && staleNode && !staleNode.hidden ? staleNode.getBoundingClientRect().height : 0;
+    root.style.setProperty("--snapshot-offset", height + "px");
+  }
+  if (staleNode && sidebarAgeNode) {
+    window.addEventListener("resize", syncStaleOffset);
+    if ("ResizeObserver" in window) { new ResizeObserver(syncStaleOffset).observe(staleNode); }
+  }
   function ageText(milliseconds) {
     var seconds = Math.floor(milliseconds / 1000);
     if (seconds < 60) { return seconds + "s"; }
@@ -334,11 +343,13 @@
     // drawing. The timer owns no floor, station, health or age element.
     document.documentElement.classList.toggle("is-stale-snapshot", old);
     if (!old) { ageNode.textContent = " (" + (publishedSeconds < 60 ? "just now" : ageText(publishedSeconds * 1000) + " ago") + ")"; }
+    if (sidebarAgeNode) { sidebarAgeNode.textContent = ageNode.textContent; }
     if (!staleNode) { return; }
     staleNode.hidden = !old;
     staleNode.textContent = old ? "STALE: published " + ageText(publishedSeconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
+    syncStaleOffset();
   }
-  tick(); window.setInterval(tick, 30000);
+  syncStaleOffset(); tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
   var orders = document.getElementById("view-orders");
   if (orders && orders.dataset.writeToken) {
@@ -582,14 +593,23 @@
     if (model.generation) { snapshot.generation = model.generation; }
     snapshot.confirmed_at = model.confirmed_at || null;
   }
-  var state = document.getElementById("live-state");
-  var refresh = document.getElementById("refresh");
+  var states = Array.prototype.slice.call(document.querySelectorAll("#live-state, #sidebar-live-state"));
+  var refreshButtons = Array.prototype.slice.call(document.querySelectorAll("#refresh, #sidebar-refresh"));
+  function stateText(value) { states.forEach(function (node) { node.textContent = value; }); }
+  function stateError(value) { states.forEach(function (node) { node.classList.toggle("is-error", value); }); }
+  function refreshBusy(value) {
+    refreshButtons.forEach(function (button) {
+      button.disabled = value;
+      if (value) { button.setAttribute("aria-busy", "true"); }
+      else { button.removeAttribute("aria-busy"); }
+    });
+  }
   var pending = false;
   var checking = false;
-  // One button refreshes, and applies a newer snapshot once one waits.
+  // Both Refresh controls share the same pending-update state.
   function setPending(value) {
     pending = value;
-    refresh.textContent = value ? "Update" : "Refresh";
+    refreshButtons.forEach(function (button) { button.textContent = value ? "Update" : "Refresh"; });
   }
   function check() {
     if (checking) { return Promise.resolve(); }
@@ -602,41 +622,41 @@
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       if (publicationError) {
         setPending(false);
-        state.classList.add("is-error"); state.textContent = publicationError.detail;
+        stateError(true); stateText(publicationError.detail);
         return;
       }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
       var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
-      state.classList.remove("is-error");
+      stateError(false);
       if (newer) {
         setPending(true);
-        state.textContent = model.generation !== snapshot.generation ? "New snapshot available." : "A fresh confirmed view is available.";
+        stateText(model.generation !== snapshot.generation ? "New snapshot available." : "A fresh confirmed view is available.");
         applyFreshPane(model);
       } else if (!pending) {
         // Idle shows no status sentence.
-        state.textContent = "";
+        stateText("");
       }
     }).catch(function () {
       // A failed poll keeps a waiting update: the button still applies it.
-      state.classList.add("is-error"); state.textContent = "Refresh failed. Showing the existing snapshot.";
+      stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
     }).finally(function () { checking = false; });
   }
   function applyUpdate() {
     save(); window.location.reload();
   }
-  refresh.addEventListener("click", function () {
+  refreshButtons.forEach(function (button) { button.addEventListener("click", function () {
     if (pending) { applyUpdate(); return; }
-    refresh.disabled = true; refresh.setAttribute("aria-busy", "true"); state.classList.remove("is-error"); state.textContent = "Checking for updates…";
+    refreshBusy(true); stateError(false); stateText("Checking for updates…");
     fetch("refresh", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("refresh failed"); }
       return response.json();
     }).then(function () {
-      state.textContent = "";
+      stateText("");
       return check();
     }).catch(function () {
-      state.classList.add("is-error"); state.textContent = "Refresh failed. Showing the existing snapshot.";
-    }).finally(function () { refresh.disabled = false; refresh.removeAttribute("aria-busy"); });
-  });
+      stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
+    }).finally(function () { refreshBusy(false); });
+  }); });
   window.setInterval(check, 15000);
 })();

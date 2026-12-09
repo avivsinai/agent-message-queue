@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	ghosttyIdleShellRows = "399327 1 399327 9999\n9999 399327 9999 9999\n"
-	ghosttyBusyShellRows = "500 1 500 700\n600 500 600 700\n700 600 700 700\n701 700 700 700\n"
+	ghosttyIdleShellRows = "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n"
+	ghosttyBusyShellRows = "500 1 500 700 /usr/bin/login\n600 500 600 700 -/bin/zsh\n700 600 700 700 claude\n701 700 700 700 /opt/homebrew/bin/amq\n"
 )
 
 type ghosttySeatFixture struct {

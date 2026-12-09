@@ -394,11 +394,16 @@ managed process is still running, launch names the seat and PID and asks you to
 retry after the process exits. If a bound terminal is still present and its
 recorded holder has exited:
 
-- For a Claude Code or Pi seat whose foreground job and other tty processes
-  form one idle shell ancestry, AMQ sends Ctrl-C and resumes that seat in its
-  existing pane without changing its terminal UUID or binding. A busy or
-  unprovable tty returns `action_required` (exit `6`) naming the seat,
-  terminal, and foreground process and receives no key input.
+- For a Claude Code or Pi seat whose sole foreground process is a top-level
+  login shell (`argv[0]` starting with `-`, either directly or under `login`)
+  with no descendant jobs on the tty (detached non-foreground prompt helpers
+  are tolerated), AMQ sends Ctrl-C and resumes that seat in its existing pane
+  without changing its terminal UUID or binding. A busy or unprovable tty
+  returns `action_required` (exit `6`) naming the seat, terminal, and
+  foreground process and receives no key input. Known limitation: a builtin
+  that the login shell itself runs at its prompt (for example `read`) is
+  indistinguishable from an idle prompt; in-pane recovery and replace send
+  Ctrl-C first.
 - For any other provider (such as Codex), AMQ returns `action_required` (exit
   `6`, `ghostty_seat_recovery_unsupported`) naming the handle, window,
   terminal, exited PID, and provider, sends no key input, and prints the

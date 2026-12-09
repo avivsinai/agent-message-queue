@@ -392,6 +392,9 @@ func TestHTMLNavigationChoiceAndLayout(t *testing.T) {
 	if !strings.Contains(html, `<label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>`) {
 		t.Error("both navigation choices must sit in the More menu")
 	}
+	if strings.Contains(html, `<summary>Settings</summary>`) || strings.Contains(html, `class="sidebar-owner"`) {
+		t.Error("default navigation gained configured-page chrome")
+	}
 	brand := html[strings.Index(html, `<header class="mast-band">`):strings.Index(html, `</header>`)]
 	if !strings.Contains(brand, `class="brand"`) || !strings.Contains(brand, `<rect width="16" height="16" rx="3"`) {
 		t.Error("one direct inline SVG brand must remain in the mast")

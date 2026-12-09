@@ -47,9 +47,69 @@ const (
 	senderHoldView
 )
 
+// wakeDoorbellDelivery describes positive, generation-bound pi-bridge
+// doorbell delivery evidence for the seat's live bridge and unread cohort.
+// State is "queued", "claimed", or "turn_running".
+type wakeDoorbellDelivery struct {
+	State      string `json:"state"`
+	AttemptID  string `json:"attempt_id,omitempty"`
+	Generation string `json:"generation,omitempty"`
+	ObservedAt string `json:"observed_at,omitempty"`
+	AgeSource  string `json:"age_source,omitempty"`
+	AgeSeconds *int64 `json:"age_seconds,omitempty"`
+	Summary    string `json:"summary"`
+	Inspect    string `json:"inspect,omitempty"`
+}
+
+func (d wakeDoorbellDelivery) description() string {
+	summary := d.Summary
+	if summary == "" {
+		switch d.State {
+		case "queued":
+			summary = "queued behind current turn"
+		case "claimed":
+			summary = "claimed, start unobserved"
+		case "turn_running":
+			summary = "doorbell turn running"
+		default:
+			summary = d.State
+		}
+	}
+	if d.AgeSeconds == nil {
+		return summary
+	}
+	label := ""
+	switch d.AgeSource {
+	case "enqueued":
+		label = "enqueued "
+	case "oldest_unread":
+		label = "oldest unread "
+	case "started":
+		label = "started "
+	}
+	if label == "" {
+		return summary
+	}
+	return fmt.Sprintf("%s (%s%s ago)", summary, label, formatWakeDeliveryAge(*d.AgeSeconds))
+}
+
+func formatWakeDeliveryAge(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds < 60 {
+		return fmt.Sprintf("%ds", seconds)
+	}
+	if seconds < 3600 {
+		return fmt.Sprintf("%dm", seconds/60)
+	}
+	return fmt.Sprintf("%dh%dm", seconds/3600, (seconds%3600)/60)
+}
+
 type wakeHoldInspection struct {
 	delivery *wakeDeliveryHold
 	startup  *wakeStartupHoldStatus
+	doorbell *wakeDoorbellDelivery
 	// Startup warnings predate live channel inspection and also describe a
 	// startup marker before the launch has published its wake.
 	startupWarning bool
