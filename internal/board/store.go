@@ -1841,6 +1841,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	addRadarFlowCards(&m, now)
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	s.attachOpenReviews(&m)
+	s.attachAMQPRReviews(&m)
 	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
