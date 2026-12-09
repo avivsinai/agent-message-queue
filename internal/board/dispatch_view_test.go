@@ -52,10 +52,7 @@ func dispatchViewFixture() Model {
 			},
 		},
 		Requests: RequestView{
-			Recent: []Request{{
-				Open:    true,
-				Message: Message{Kind: "todo", Session: "", Thread: DispatchThreadID("proj-a1")},
-			}},
+			Recent: []Request{localAssignmentRequest("proj-a1", "", "user", "agy")},
 		},
 		Columns: []ColumnView{
 			{ID: ColumnUnclaimed, Cards: []Card{readyCard}},
@@ -278,30 +275,20 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 		},
 		Requests: RequestView{
 			Recent: []Request{
-				{
-					Open:    true,
-					Message: Message{Kind: "todo", Session: "sess-a", Thread: DispatchThreadID("proj-s1")},
-				},
+				localAssignmentRequest("proj-s1", "sess-a", "user", "agy"),
 				// Unrelated open todo in sess-b attached to proj-s1 must not hide sess-a.
 				{
-					Open:    true,
-					Message: Message{Kind: "todo", Session: "sess-b", Thread: "p2p/codex-lead__user"},
-					Tasks:   []RequestTask{{TaskID: "bead:proj-s1", Title: "Session A work"}},
+					Open:       true,
+					Sender:     &Participant{Session: "sess-b", Handle: "user"},
+					Recipients: []RequestRecipient{{Handle: "codex-lead", Session: "sess-b", Scoped: true}},
+					Message:    Message{Kind: "todo", Session: "sess-b", Thread: "p2p/codex-lead__user", From: "user", To: []string{"codex-lead"}},
+					Tasks:      []RequestTask{{TaskID: "bead:proj-s1", Title: "Session A work"}},
 				},
 				// Two open deterministic work threads in different sessions -> ambiguous.
-				{
-					Open:    true,
-					Message: Message{Kind: "todo", Session: "sess-a", Thread: DispatchThreadID("proj-ambig")},
-				},
-				{
-					Open:    true,
-					Message: Message{Kind: "todo", Session: "sess-b", Thread: DispatchThreadID("proj-ambig")},
-				},
+				localAssignmentRequest("proj-ambig", "sess-a", "user", "worker"),
+				localAssignmentRequest("proj-ambig", "sess-b", "user", "worker"),
 				// Proven base-root deterministic work thread.
-				{
-					Open:    true,
-					Message: Message{Kind: "todo", Session: "", Thread: DispatchThreadID("proj-base")},
-				},
+				localAssignmentRequest("proj-base", "", "user", "solo"),
 			},
 		},
 		Columns: []ColumnView{{ID: ColumnInFlight, Cards: []Card{sessACard, rosterOnlyCard, ambigWorkCard, baseCard}}},
@@ -389,5 +376,70 @@ func TestDispatchPageLimitsControlsToReadyAndInProgressStages(t *testing.T) {
 	}
 	if len(page.InProgress) != 1 || page.InProgress[0].ID != "proj-active" {
 		t.Fatalf("InProgress = %+v, want only proj-active", page.InProgress)
+	}
+}
+
+// Regression test for PR #2081 review finding: a cross-session todo on the
+// deterministic work thread (sender in alpha, recipient in beta, or missing
+// resolved local participants) is not a valid local dispatch assignment and
+// must withhold Move/Finish controls.
+func TestDispatchCrossSessionWorkThreadWithholdsControls(t *testing.T) {
+	m := Model{
+		Requests: RequestView{
+			Recent: []Request{
+				{
+					Open: true,
+					Message: Message{
+						Thread:  DispatchThreadID("proj-x1"),
+						Kind:    "todo",
+						Session: "alpha",
+						From:    "lead",
+						To:      []string{"worker"},
+						Context: map[string]any{"task_ref": "proj-x1"},
+						Copies: []MessageCopy{
+							{Session: "alpha", Agents: []string{"lead"}},
+							{Session: "beta", Agents: []string{"worker"}},
+						},
+					},
+				},
+				{
+					Open:   true,
+					Sender: &Participant{Session: "alpha", Handle: "lead"},
+					Recipients: []RequestRecipient{
+						{Handle: "worker", Session: "beta", Scoped: true},
+					},
+					Message: Message{
+						Thread:  DispatchThreadID("proj-x2"),
+						Kind:    "todo",
+						Session: "alpha",
+						From:    "lead",
+						To:      []string{"worker"},
+						Context: map[string]any{"task_ref": "proj-x2"},
+					},
+				},
+			},
+		},
+	}
+	for _, id := range []string{"proj-x1", "proj-x2"} {
+		if s, ok := resolveCardDispatchSession(m, id); ok {
+			t.Fatalf("cross-session request for %s offered local Move/Finish in %q", id, s)
+		}
+	}
+}
+
+func localAssignmentRequest(beadID, session, sender, assignee string) Request {
+	return Request{
+		Open:       true,
+		Sender:     &Participant{Session: session, Handle: sender},
+		Recipients: []RequestRecipient{{Handle: assignee, Session: session, Scoped: true}},
+		Message: Message{
+			Kind:    "todo",
+			Session: session,
+			Thread:  DispatchThreadID(beadID),
+			From:    sender,
+			To:      []string{assignee},
+			Context: map[string]any{"task_ref": beadID},
+			Copies:  []MessageCopy{{Session: session, Agents: []string{sender, assignee}}},
+		},
 	}
 }

@@ -3,6 +3,8 @@ package board
 import (
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 type projectDispatchPage struct {
@@ -203,22 +205,23 @@ func cardPRNumber(c Card) string {
 
 // resolveCardDispatchSession proves which local AMQ queue ("" for base root or
 // a named session) holds the open deterministic work/<hash> assignment for
-// beadID. Unrelated attached todos, owner handles, and roster membership do not
-// prove an open dispatch assignment; unknown or ambiguous routes return false.
+// beadID. Matching internal/dispatch's authority rules, it requires an exact
+// context.task_ref match, a single scoped local recipient, and a local sender
+// in that same session with no cross-project or cross-session copies.
 func resolveCardDispatchSession(m Model, beadID string) (string, bool) {
 	workThread := DispatchThreadID(beadID)
 	var reqSessions []string
 	for _, group := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, req := range group {
-			if !req.Open || req.Message.Kind != "todo" || req.Message.Thread != workThread {
+			if !req.Open || req.Message.Kind != format.KindTodo || req.Message.Thread != workThread {
 				continue
 			}
-			s := req.Message.Session
-			if s != "" && !validHandle(s) {
+			session, ok := localDispatchAssignmentSession(req, beadID)
+			if !ok {
 				return "", false
 			}
-			if !slices.Contains(reqSessions, s) {
-				reqSessions = append(reqSessions, s)
+			if !slices.Contains(reqSessions, session) {
+				reqSessions = append(reqSessions, session)
 			}
 		}
 	}
@@ -226,4 +229,38 @@ func resolveCardDispatchSession(m Model, beadID string) (string, bool) {
 		return reqSessions[0], true
 	}
 	return "", false
+}
+
+func localDispatchAssignmentSession(req Request, beadID string) (string, bool) {
+	msg := req.Message
+	if msg.ContextError != "" || msg.FromProject != "" || msg.ReplyProject != "" || msg.ReplyTo != "" {
+		return "", false
+	}
+	ref, ok, err := format.ParseTaskRef(msg.Context)
+	if err != nil || !ok || ref != beadID {
+		return "", false
+	}
+	if len(msg.To) != 1 || len(req.Recipients) != 1 {
+		return "", false
+	}
+	recipient := req.Recipients[0]
+	if !recipient.Scoped || recipient.Handle != msg.To[0] {
+		return "", false
+	}
+	if req.Sender == nil || req.Sender.Project != "" {
+		return "", false
+	}
+	session := req.Sender.Session
+	if session != "" && !validHandle(session) {
+		return "", false
+	}
+	if recipient.Session != session || msg.Session != session {
+		return "", false
+	}
+	for _, cp := range msg.Copies {
+		if cp.Session != session {
+			return "", false
+		}
+	}
+	return session, true
 }
