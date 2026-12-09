@@ -57,6 +57,8 @@ type SeatReplaceTarget struct {
 	StopSeam                string `json:"stop_seam,omitempty"`
 	StopState               string `json:"stop_state,omitempty"`
 	WakeState               string `json:"wake_state,omitempty"`
+	Ticket                  string `json:"ticket,omitempty"`
+	Conversation            string `json:"conversation,omitempty"`
 	ConversationDisposition string `json:"conversation_disposition,omitempty"`
 	Mailbox                 string `json:"mailbox"`
 }
@@ -1895,7 +1897,7 @@ func verifyCallerOutsideBoundSeats(root *fsq.DeliveryRoot, binding BindingRecord
 		}
 		for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
 			if holder != nil && RunsUnderProcess(*holder) {
-				return fmt.Errorf("run amq launch seat replace from outside the target session (caller is inside seat %s)", h)
+				return fmt.Errorf("run amq launch seat from outside the target session (caller is inside seat %s)", h)
 			}
 		}
 	}
