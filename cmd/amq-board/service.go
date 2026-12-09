@@ -492,10 +492,25 @@ func runServiceStatus(asJSON bool) int {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
+	dir, err := serviceProject()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitActionRequired
+	}
+	session, sessionKnown := st.Session, st.Session != ""
+	if st.State != "missing" && !sessionKnown {
+		if env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe)); err == nil {
+			if route, err := readBoardContext(context.Background(), env); err == nil {
+				session, sessionKnown = route.Session, true
+			}
+		}
+	}
+	routes := inspectReviewRoutes(dir, st, session, sessionKnown)
 	if asJSON {
 		result := map[string]any{
 			"state": st.State, "reason": st.Reason, "fix": st.Fix, "dir": st.Dir, "path": st.Path, "executable": st.Exe,
-			"version": st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
+			"review_routes": routes,
+			"version":       st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
 		}
 		if st.Serve.State != "missing" {
 			result["serve"] = map[string]any{
@@ -507,8 +522,18 @@ func runServiceStatus(asJSON bool) int {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
+	for _, route := range routes {
+		fmt.Printf("Reviewer route for %s (%s): %s. %s\n", route.Repository, route.Route, route.State, route.Detail)
+		if route.Fix != "" {
+			fmt.Println("Remedy:", route.Fix)
+		}
+		fmt.Println(route.Eligibility)
+	}
 	if st.State == "missing" {
-		if st.Serve.State == "missing" {
+		if len(routes) > 0 {
+			fmt.Println("No watch login service for this project.")
+			printBoardServeStatus(st.Serve)
+		} else if st.Serve.State == "missing" {
 			fmt.Println("No login service for this project. Run amq-board service install.")
 		} else {
 			fmt.Println("No watch login service for this project. Run amq-board service install.")
@@ -526,16 +551,11 @@ func runServiceStatus(asJSON bool) int {
 	if st.Notice != "" {
 		fmt.Println(st.Notice)
 	}
-	session := board.SessionDescription(st.Session)
-	if st.Session == "" {
-		session = "project login route (unavailable)"
-		if env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe)); err == nil {
-			if route, err := readBoardContext(context.Background(), env); err == nil {
-				session = board.SessionDescription(route.Session)
-			}
-		}
+	if sessionKnown {
+		fmt.Printf("Route: %s.\n", board.SessionDescription(session))
+	} else {
+		fmt.Println("Route: project login route (unavailable).")
 	}
-	fmt.Printf("Route: %s.\n", session)
 	if st.Notify != "" {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
 	}
