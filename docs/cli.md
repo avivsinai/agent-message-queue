@@ -40,6 +40,7 @@ options not repeated here.
 - [amq completion](#amq-completion)
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
+- [amq launch seat](#amq-launch-seat)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -83,6 +84,7 @@ options not repeated here.
 - [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
+- [amq launch seat replace](#amq-launch-seat-replace)
 
 ## amq
 
@@ -255,6 +257,7 @@ Options:
 Subcommands:
   close  Close a vacant managed layout and release its binding.
   resume  Reopen eligible layouts after a reboot.
+  seat  Replace one exited retained tmux seat of a managed launch.
 ```
 
 ## amq send
@@ -1358,6 +1361,21 @@ Options:
         Report eligibility without launching sessions
   -json
         Emit per-session results
+```
+
+## amq launch seat
+
+```text
+$ amq launch seat --help
+Usage:
+  amq launch seat <subcommand> [options]
+
+Manage one seat of a running managed launch without restarting surviving sibling seats.
+Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+
+
+Subcommands:
+  replace  Replace one exited retained tmux seat with a fresh conversation.
 ```
 
 ## amq thread open
@@ -2684,4 +2702,36 @@ Options:
         Emit JSON output
   -root string
         Source AMQ root (default: resolved like other commands)
+```
+
+## amq launch seat replace
+
+```text
+$ amq launch seat replace --help
+Usage:
+  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
+
+Replace one exited retained tmux seat with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
+
+Options:
+  -abandon-failed
+        Settle an unresolved unprogressed dead replacement pane for this handle only
+  -dry-run
+        Inspect without locking, retiring wakes, or mutating terminals
+  -handle string
+        Bound agent handle to replace
+  -if-generation string
+        Require this exact binding generation
+  -json
+        Emit amq/launch-seat/v1
+  -root string
+        Existing named session root under the current project
+  -session string
+        Existing session under the current project
+  -stop
+        Retire or recover a leftover wake on an already-exited seat before replacing
+  -wait duration
+        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
 ```

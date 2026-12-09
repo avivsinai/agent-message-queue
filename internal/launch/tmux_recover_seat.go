@@ -40,6 +40,11 @@ type TmuxSeatAttempt struct {
 	Neighbors          map[string]string            `json:"neighbors,omitzero"` // digests from earlier tickets
 	NeighborSeats      map[string]tmuxNeighborState `json:"neighbor_seats,omitzero"`
 	Authority          string                       `json:"authority"`
+	FreshReplace       bool                         `json:"fresh_replace,omitempty"`
+	BaselineBinding    *BindingRecord               `json:"baseline_binding,omitempty"`
+	TargetRevision     string                       `json:"target_revision,omitempty"`
+	PriorTicket        *ExecutionTicket             `json:"prior_ticket,omitempty"`
+	PriorConversation  *ConversationRecord          `json:"prior_conversation,omitempty"`
 }
 
 // Render the operator's command against the inspected server, even if it
@@ -117,6 +122,9 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	}
 	seat.view = v
 	anchor, generation := t.TmuxPane, t.LaunchNonce
+	if a := t.RecoveryAttempt; a != nil && a.FreshReplace {
+		return seat, fmt.Errorf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", t.Handle, r.Session, t.Handle)
+	}
 	if a := t.RecoveryAttempt; a != nil && v.generation == a.PreviousGeneration {
 		if !v.dead || v.deadTime != a.ExitedAt || t.TmuxPane != nil || t.State != ExecutionPending {
 			return seat, fmt.Errorf("previous pane no longer proves this attempt unexecuted")
@@ -202,8 +210,11 @@ func (s retainedSeat) neighborState() (tmuxNeighborState, error) {
 }
 
 func (a *TmuxSeatAttempt) validateNeighbors(target string) error {
+	soleSeatFresh := a.FreshReplace && a.BaselineBinding != nil && boundAgentCount(a.BaselineBinding.Resources.Resources) == 1
 	if (a.Neighbors == nil) == (a.NeighborSeats == nil) {
-		return errors.New("tmux recovery attempt requires one neighbor snapshot")
+		if !soleSeatFresh || a.Neighbors != nil || a.NeighborSeats != nil {
+			return errors.New("tmux recovery attempt requires one neighbor snapshot")
+		}
 	}
 	for h, d := range a.Neighbors {
 		if h == target || fsq.ValidateHandle(h) != nil || !validDigest(d) {
@@ -623,9 +634,83 @@ func (b *TmuxBackend) respawnRetained(ctx context.Context, v tmuxSeatView, nonce
 		return seatRefusal(v.handle, "tmux did not confirm dispatch to pane "+v.pane, err)
 	}
 	if strings.TrimSpace(out) != "dispatched" {
-		return fmt.Errorf("pane identity changed before respawn")
+		return &seatPaneStateChangedError{detail: "pane identity changed before respawn"}
 	}
 	return nil
+}
+
+type seatPaneStateChangedError struct{ detail string }
+
+func (e *seatPaneStateChangedError) Error() string { return e.detail }
+
+// closeDeadSeatPane closes only the positively identified dead target pane in
+// one server-side tmux if-shell check, leaving all sibling panes untouched.
+func (b *TmuxBackend) closeDeadSeatPane(ctx context.Context, v tmuxSeatView, handle string) error {
+	if !v.dead || !validUUID(v.generation) || !validUUID(v.layout) || fsq.ValidateHandle(handle) != nil || v.handle != handle || !tmuxPaneID(v.pane) {
+		return fmt.Errorf("invalid dead seat pane identity")
+	}
+	guard := "#{pane_dead}"
+	for _, pair := range [][2]string{
+		{"pid", strconv.Itoa(v.serverPID)},
+		{"start_time", v.epoch},
+		{"session_id", v.session},
+		{"window_id", v.window},
+		{"pane_id", v.pane},
+		{"pane_dead_time", v.deadTime},
+		{tmuxPaneNonceOption, v.layout},
+		{tmuxSeatGenerationOption, v.generation},
+		{"@amq_pane_agent", handle},
+	} {
+		guard = "#{&&:" + guard + ",#{==:#{" + pair[0] + "}," + pair[1] + "}}"
+	}
+	branch := "kill-pane -t " + v.pane + " ; display-message -p closed"
+	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
+	defer cancel()
+	out, err := b.run(ctx, b.args("if-shell", "-F", "-t", v.pane, guard, branch, "display-message -p refused")...)
+	if err != nil {
+		return fmt.Errorf("tmux did not confirm closing dead pane %s: %w", v.pane, err)
+	}
+	if strings.TrimSpace(out) != "closed" {
+		return &seatPaneStateChangedError{detail: "pane state changed before closing dead pane " + v.pane}
+	}
+	return nil
+}
+
+// verifyPaneAbsentGlobally proves paneID does not exist anywhere on the bound
+// tmux server generation (distinguishing an absent pane from a moved pane).
+func (b *TmuxBackend) verifyPaneAbsentGlobally(ctx context.Context, binding BindingRecord, paneID string) (moved bool, err error) {
+	if !tmuxPaneID(paneID) {
+		return false, fmt.Errorf("invalid pane ID %q", paneID)
+	}
+	if err := b.validateBindingContext(binding); err != nil {
+		return false, err
+	}
+	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
+	if !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
+		return false, errOwnedPaneIdentityUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
+	defer cancel()
+	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
+	if err != nil {
+		if tmuxNoServer(out, b.socketPath(), err) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, tmuxFieldSeparator)
+		if len(fields) != 3 || !positiveTmuxNumber(fields[0]) || !positiveTmuxNumber(fields[1]) || !tmuxPaneID(fields[2]) {
+			return false, fmt.Errorf("unexpected tmux pane line %q", line)
+		}
+		if fields[0] == epoch && fields[1] == started && fields[2] == paneID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
