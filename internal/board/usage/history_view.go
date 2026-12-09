@@ -1,0 +1,92 @@
+package usage
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+)
+
+const HistoryViewSchema = 1
+
+// HistoryViewSnapshot is the derived local document shared by watch and
+// serve processes. It is not a project snapshot or plan-facts payload.
+// Cwd and Session stay inside the private history store; board projections
+// replace them with project labels, seat labels, and opaque IDs.
+type HistoryViewSnapshot struct {
+	Schema     int               `json:"schema"`
+	Merge      HistoryMerge      `json:"merge"`
+	Pass       *edge.HistoryPass `json:"pass,omitempty"`
+	SourceTime time.Time         `json:"source_time"`
+	ErrorCodes []string          `json:"error_codes"`
+}
+
+// ValidateHistoryView rejects a partial or invalid view before it replaces a
+// last-good file. It does not scan records or alter the index.
+func ValidateHistoryView(view HistoryViewSnapshot) error {
+	if view.Schema != HistoryViewSchema {
+		return errors.New("history view: unknown schema")
+	}
+	if view.SourceTime.IsZero() {
+		return errors.New("history view: missing source time")
+	}
+	if view.Merge.Stats.Rows < 0 || view.Merge.Stats.Rows > 0 && len(view.Merge.Buckets) == 0 {
+		return errors.New("history view: invalid response count")
+	}
+	if view.Pass != nil {
+		if err := view.Pass.Validate(); err != nil {
+			return err
+		}
+	}
+	for _, code := range view.ErrorCodes {
+		switch code {
+		case "cache_read", "cache_write", "collection_error", "unsupported_version", "malformed", "history_recovered", "history_pending", "history_full", "merge_error":
+		default:
+			return errors.New("history view: invalid error code")
+		}
+	}
+	for _, bucket := range view.Merge.Buckets {
+		counts := bucket.Counts
+		if counts.In < 0 || counts.Out < 0 || counts.CacheRead < 0 || counts.CacheWrite < 0 ||
+			counts.CacheWrite1h < 0 || counts.CacheWrite1h > counts.CacheWrite || counts.Unpriced < 0 {
+			return errors.New("history view: invalid token count")
+		}
+		if counts.Cost != nil && (math.IsNaN(*counts.Cost) || math.IsInf(*counts.Cost, 0)) {
+			return errors.New("history view: non-finite cost")
+		}
+		if bucket.CostKind != "" && bucket.CostKind != ListPrice {
+			return errors.New("history view: incompatible cost basis")
+		}
+		if counts.CostKind != bucket.CostKind || counts.Cost != nil && bucket.CostKind != ListPrice {
+			return errors.New("history view: ambiguous cost basis")
+		}
+	}
+	return nil
+}
+
+// DecodeHistoryView refuses an invalid cached view. Callers must keep a
+// last-good model rather than treating this failure as an empty history.
+func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
+	var view HistoryViewSnapshot
+	if err := json.Unmarshal(data, &view); err != nil {
+		return HistoryViewSnapshot{}, err
+	}
+	if err := ValidateHistoryView(view); err != nil {
+		return HistoryViewSnapshot{}, err
+	}
+	view.SourceTime = view.SourceTime.UTC()
+	for i := range view.Merge.Buckets {
+		view.Merge.Buckets[i].Time = view.Merge.Buckets[i].Time.UTC()
+	}
+	return view, nil
+}
+
+// EncodeHistoryView validates a view before its atomic local write.
+func EncodeHistoryView(view HistoryViewSnapshot) ([]byte, error) {
+	if err := ValidateHistoryView(view); err != nil {
+		return nil, err
+	}
+	return json.Marshal(view)
+}

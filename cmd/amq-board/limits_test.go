@@ -11,6 +11,7 @@ import (
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // Configured Claude homes reach only Claude's bounded auth read; Codex's
@@ -66,7 +67,9 @@ func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", home)
-	(&serveLimits{}).collectHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}})
+	if err := (&serveLimits{}).collectHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}); err != nil {
+		t.Fatal(err)
+	}
 	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {
 		t.Fatalf("history ran a facts command: %q, %v", calls, err)
 	}
@@ -81,5 +84,20 @@ func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
 	index, err := history.LoadIndex()
 	if err != nil || len(index.Files) != 1 {
 		t.Fatalf("history did not collect the transcript: files=%d, %v", len(index.Files), err)
+	}
+	viewStore, ok := history.(edge.HistoryViewPersistence)
+	if !ok {
+		t.Fatal("history store cannot hold its derived view")
+	}
+	view, err := loadHistoryView(viewStore)
+	if err != nil || view == nil {
+		t.Fatalf("derived view: %v, %v", view, err)
+	}
+	if len(view.Merge.Buckets) != 1 || view.Pass == nil || view.Pass.State != "complete" || view.Pass.FilesDiscovered != 1 || view.Pass.FilesRead != 1 || view.SourceTime.IsZero() {
+		t.Fatalf("derived view is incomplete: %+v", view)
+	}
+	bucket := view.Merge.Buckets[0]
+	if bucket.CostKind != "" || bucket.Counts.Cost != nil || bucket.Counts.Unpriced != 3 {
+		t.Fatalf("unpriced transcript acquired a recorded or zero-dollar figure: %+v", bucket)
 	}
 }

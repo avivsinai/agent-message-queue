@@ -234,6 +234,39 @@ func TestHistoryMergePreservesRecordedCostAndRepricesMissingCost(t *testing.T) {
 	}
 }
 
+func TestHistoryMergeListPricesIgnoreRecordedCostAcrossCacheModes(t *testing.T) {
+	store := historyTestStore(t)
+	record := mergeRecord("/work/view-price.jsonl", "pi", "session", "claude-sonnet-5-5", 1, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano(), 1_000_000)
+	recorded := 0.0
+	record.Rows[0].Cost, record.Rows[0].CostKind = &recorded, 2
+	if err := store.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}); err != nil {
+		t.Fatal(err)
+	}
+	merger := NewHistoryMerger(store)
+	recordedMerge, err := merger.Merge(shipped)
+	if err != nil || *recordedMerge.Buckets[0].Counts.Cost != 0 || recordedMerge.Buckets[0].CostKind != "provider-billed" {
+		t.Fatalf("existing merger changed its recorded-cost behavior: %+v, %v", recordedMerge, err)
+	}
+	view, err := merger.MergeListPrices(shipped)
+	if err != nil || view.Stats.CacheHit || len(view.Buckets) != 1 {
+		t.Fatalf("list-price merge reused the recorded-cost cache: %+v, %v", view, err)
+	}
+	bucket := view.Buckets[0]
+	if bucket.Counts.Cost == nil || *bucket.Counts.Cost <= 0 || bucket.CostKind != ListPrice {
+		t.Fatalf("view must use current effective prices, not provider cost: %+v", bucket)
+	}
+	if cached, err := merger.MergeListPrices(shipped); err != nil || !cached.Stats.CacheHit {
+		t.Fatalf("same-mode price cache missed: %+v, %v", cached.Stats, err)
+	}
+	recordedAgain, err := merger.Merge(shipped)
+	if err != nil || recordedAgain.Stats.CacheHit || *recordedAgain.Buckets[0].Counts.Cost != 0 || recordedAgain.Buckets[0].CostKind != "provider-billed" {
+		t.Fatalf("returning to the recorded-cost merge retained view prices: %+v, %v", recordedAgain, err)
+	}
+}
+
 func TestHistoryMergeNeverPricesUnknownVersionRows(t *testing.T) {
 	store := historyTestStore(t)
 	record := mergeRecord("/work/unverified.jsonl", "claude", "session", "claude-sonnet-5-5", 1, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano(), 1_000_000)

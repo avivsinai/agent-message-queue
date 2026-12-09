@@ -132,6 +132,9 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 		return infraFailure(usage.FailReservation, errors.New("history attempt could not be reserved"))
 	}
 	stats, err := collectHistoryPass(ctx, req.History, store, fx.History, fx.Clock, deadline(now, ctx))
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		stats.more = true
+	}
 	var got usage.Result
 	if errors.Is(err, edge.ErrHistoryLimit) {
 		got = infraFailure(usage.FailCacheWrite, err)
@@ -153,10 +156,56 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if stats.skipped > 0 {
 		got = usage.Merge(got, infraFailure(usage.FailMalformed, fmt.Errorf("%d transcript rows exceed the line limit", stats.skipped)))
 	}
-	return finishHistory(got, attempt, fx.Clock(), journal, store)
+	pass := historyPassSummary(got, stats, attempt.ReservedAt, fx.Clock())
+	return finishHistory(got, attempt, fx.Clock(), journal, store, pass)
 }
 
-func finishHistory(got usage.Result, attempt usage.Attempt, now time.Time, journal edge.Journal, store edge.HistoryPersistence) usage.Result {
+func historyPassSummary(got usage.Result, stats historyStats, started, finished time.Time) *edge.HistoryPass {
+	pass := &edge.HistoryPass{State: "complete", FilesDiscovered: stats.files, FilesRead: stats.appended + stats.rebuilt,
+		FilesReused: stats.reused, BytesRead: stats.bytesRead, More: stats.more,
+		UnknownVersionResponses: stats.unknown, MalformedRows: stats.skipped, ReadErrors: stats.errors, OversizeRecords: stats.tooLarge,
+		StartedAt: started.UTC(), FinishedAt: finished.UTC(), ErrorCodes: []string{}}
+	seen := map[string]bool{}
+	failed := false
+	for _, failure := range got.Failures {
+		code := "collection_error"
+		switch failure.Value.Code {
+		case usage.FailCacheRead, usage.FailJournal, usage.FailReservation, usage.FailLock, usage.FailUnsupportedPlatform:
+			code = "cache_read"
+		case usage.FailCacheWrite:
+			code = "cache_write"
+		case usage.FailUnsupportedVersion:
+			code = "unsupported_version"
+		case usage.FailMalformed:
+			code = "malformed"
+		case usage.FailJournalRecovered:
+			code = "history_recovered"
+		}
+		seen[code] = true
+		switch code {
+		case "history_recovered", "unsupported_version", "malformed":
+		case "cache_read":
+			failed = failed || stats.errors == 0 && !stats.more
+		case "cache_write":
+			failed = failed || !stats.full && stats.tooLarge == 0
+		default:
+			failed = true
+		}
+	}
+	if failed {
+		pass.State = "failed"
+	} else if len(seen) > 0 || stats.more || stats.full {
+		pass.State = "partial"
+	}
+	for code := range seen {
+		pass.ErrorCodes = append(pass.ErrorCodes, code)
+	}
+	slices.Sort(pass.ErrorCodes)
+	return pass
+}
+
+func finishHistory(got usage.Result, attempt usage.Attempt, now time.Time, journal edge.Journal, store edge.HistoryPersistence, pass *edge.HistoryPass) usage.Result {
+	journal.History = pass
 	attempt.StartedAt = usage.Some(now)
 	attempt.FinishedAt = usage.Some(now)
 	if len(got.Failures) > 0 {

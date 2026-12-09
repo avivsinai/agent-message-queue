@@ -22,6 +22,7 @@ const (
 	historyDir       = "history-v1"
 	historyIndexFile = "index.json"
 	historyJournal   = "journal.json"
+	historyViewFile  = "view.json"
 	maxHistoryIndex  = edge.HistoryIndexLimit
 	maxHistoryRecord = 128 << 20
 )
@@ -70,14 +71,63 @@ func (s *HistoryStore) LoadJournal() (edge.Journal, error) {
 		}
 		journal.Attempts = append(journal.Attempts, attempt)
 	}
+	if file.History != nil {
+		if err := file.History.Validate(); err != nil {
+			return edge.Journal{}, fmt.Errorf("history journal: %w: %v", edge.ErrCorrupt, err)
+		}
+	}
+	if file.HistoryPublish != nil {
+		if err := file.HistoryPublish.Validate(); err != nil {
+			return edge.Journal{}, fmt.Errorf("history journal: %w: %v", edge.ErrCorrupt, err)
+		}
+	}
+	journal.History = file.History
+	journal.HistoryPublish = file.HistoryPublish
 	return journal, nil
 }
 
 func (s *HistoryStore) SaveJournal(journal edge.Journal) error {
+	journal.Dropped = nil
+	if journal.History != nil {
+		if err := journal.History.Validate(); err != nil {
+			return err
+		}
+	}
+	if journal.HistoryPublish != nil {
+		if err := journal.HistoryPublish.Validate(); err != nil {
+			return err
+		}
+	}
 	return s.save(historyJournal, maxFile, journalFileV1{Schema: schema, Journal: journal})
 }
 
 func (s *HistoryStore) SetAsideJournal() error { return s.setAside(historyJournal) }
+
+// LoadHistoryView returns only the locally cached projection. Missing data
+// means collection has not published a view; it never causes a source scan.
+func (s *HistoryStore) LoadHistoryView() ([]byte, bool, error) {
+	var payload json.RawMessage
+	found, err := s.load(historyViewFile, maxHistoryIndex, &payload)
+	return payload, found, err
+}
+
+// StatHistoryView cheaply detects a new derived document without decoding
+// buckets, records, source transcripts, or prices.
+func (s *HistoryStore) StatHistoryView() (int64, int64, error) {
+	info, err := os.Lstat(filepath.Join(s.dir, historyViewFile))
+	if err != nil {
+		return 0, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, 0, fmt.Errorf("history view: %w: not a regular file", edge.ErrCorrupt)
+	}
+	return info.Size(), info.ModTime().UnixNano(), nil
+}
+
+// SaveHistoryView accepts one bounded document from the history merger.
+func (s *HistoryStore) SaveHistoryView(data []byte) error {
+	return s.save(historyViewFile, maxHistoryIndex, json.RawMessage(data))
+}
 
 func (s *HistoryStore) LoadIndex() (HistoryIndex, error) {
 	var index HistoryIndex
@@ -160,6 +210,10 @@ func (s *HistoryStore) SetAsideIndex() error {
 		return fmt.Errorf("preserve corrupt history index backup: %w", err)
 	}
 	return fsq.SyncDir(s.dir)
+}
+
+func historyReservedFile(name string) bool {
+	return name == historyIndexFile || name == historyJournal || name == historyViewFile || strings.Contains(name, ".unreadable")
 }
 
 type historyUnreadable struct {
@@ -300,7 +354,7 @@ func (s *HistoryStore) CountUnindexedRecords(ctx context.Context, indexed map[st
 			return 0, err
 		}
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == historyIndexFile || name == historyJournal || strings.Contains(name, ".unreadable") || names[name] {
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || historyReservedFile(name) || names[name] {
 			continue
 		}
 		count++
@@ -327,7 +381,7 @@ func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget 
 	processed := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == historyIndexFile || name == historyJournal || strings.Contains(name, ".unreadable") || name <= after {
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || historyReservedFile(name) || name <= after {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

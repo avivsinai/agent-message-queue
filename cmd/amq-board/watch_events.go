@@ -590,7 +590,9 @@ func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ..
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
-				run.limits.collectHistory(ctx, settings.Config)
+				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && ctx.Err() == nil {
+					scheduler.report("amq-board: history pass: %v\n", err)
+				}
 			}
 		}
 	}

@@ -198,8 +198,26 @@ remote snapshot. Transcript history lives under `history-v1/`:
   is no total on-disk cap or automatic eviction. Per-file and per-index limits
   are not retention limits. Disabling usage collection stops new work; the
   explicit reset below is how an operator discards this retained history.
-- A one-shot sync does not collect history. Watch passes use the caller's
-  history deadline and retain partially completed work before the next pass.
+- A one-shot sync does not collect history. After facts publish, the watch
+  event scheduler checks that usage collection is enabled, then makes one
+  history pass with the caller's deadline before waiting. Partial work is
+  retained for the next pass.
+- Watch validates and atomically publishes `view.json` from the deduplicated
+  history and current effective list prices. Serving retains the pinned
+  history store after its first successful open, then reads this bounded,
+  machine-local document after publication and retains its last valid copy
+  when a changed document cannot be read. A failed open returns its error and
+  can be retried by a later HTTP probe. The view uses its size and nanosecond
+  modification time to avoid unchanged reads and repeated directory opens. It never reads
+  transcripts, history indexes, prices, or provider processes for this view.
+  The derived document is not a plan-facts result, project snapshot, or
+  sync/remote payload.
+- The independent history journal records `history_publish.at` for each
+  publication attempt, including a healthy refresh that leaves `view.json`
+  unchanged. Its `error_code` is `history_write` after a failed document
+  write and empty after a successful attempt. A failed document write retains
+  the last good document and last-pass summary. Journal validation admits only
+  those outcomes; an unreadable or unwritable journal is not replaced.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted
