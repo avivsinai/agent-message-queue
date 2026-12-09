@@ -168,6 +168,9 @@ type historyPass struct {
 	bytes       int64
 	skipped     int
 	beforeWrite func() error
+	// afterScan is a named read-to-stat fault-injection seam.
+	// No production caller sets it.
+	afterScan func() error
 }
 
 func (p *historyPass) spent() bool {
@@ -321,6 +324,10 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	for path, file := range index.Files {
 		if seen[path] {
 			continue
+		}
+		if pass.spent() {
+			stats.more = true
+			break
 		}
 		if file.Missing && file.RecordSize > 0 {
 			size, mtime, statErr := store.StatRecord(path)
@@ -575,7 +582,12 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	if err != nil {
 		return mode, nil, err
 	}
-	info, err = f.Stat()
+	if pass.afterScan != nil {
+		if err := pass.afterScan(); err != nil {
+			return mode, nil, err
+		}
+	}
+	latest, err := f.Stat()
 	if err != nil {
 		return mode, nil, err
 	}
@@ -583,7 +595,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 		// A partial append changes no rows. Keep the last complete-line
 		// boundary, but remember the touched size and mtime so the next
 		// pass can use the stat fast path. A budget stop is not drained.
-		previous.File.Cursor.Size = info.Size()
+		previous.File.Cursor.Size = end.offset + end.tail
 		previous.File.Cursor.MtimeNS = info.ModTime().UnixNano()
 		previous.File.AtEOF = true
 		if err := recordFileVersion(store, file.path, &previous.File); err != nil {
@@ -591,10 +603,11 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 		}
 		return 0, &historyFileUpdate{record: &previous.File}, nil
 	}
-	if end.offset > info.Size() {
+	if end.offset+end.tail > latest.Size() {
 		return mode, nil, errors.New("transcript changed during read")
 	}
-	fold.record.File.Cursor.Size, fold.record.File.Cursor.MtimeNS = info.Size(), info.ModTime().UnixNano()
+	fold.record.File.Cursor.Size = end.offset + end.tail
+	fold.record.File.Cursor.MtimeNS = info.ModTime().UnixNano()
 	fold.record.File.AtEOF = end.drained
 	fold.record.File.Cursor.Offset, fold.record.File.Cursor.LastLine = end.offset, end.lastLine
 	fold.record.File.Cursor.Boundary = ""
@@ -675,6 +688,7 @@ func historyLineHash(f *os.File, end, length int64) (string, bool) {
 
 type historyScanEnd struct {
 	offset, lastLine int64
+	tail             int64 // unterminated bytes consumed at EOF
 	drained          bool
 }
 
@@ -693,6 +707,7 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 			return end, err
 		}
 		if errors.Is(err, io.EOF) {
+			end.tail = n
 			end.drained = true
 			return end, nil
 		}
@@ -705,6 +720,7 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 			}
 		}
 		if line == nil && !complete {
+			end.tail = n
 			end.drained = true
 			return end, nil
 		}

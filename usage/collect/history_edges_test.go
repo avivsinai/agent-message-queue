@@ -418,6 +418,36 @@ func TestHistoryPiReplacementChangesIdentityAndSupport(t *testing.T) {
 	}
 }
 
+func TestHistoryMissingHomeHonorsByteBudget(t *testing.T) {
+	_, home, _, store := historyFixturePaths(t)
+	for i := 1; i <= 10; i++ {
+		path := filepath.Join(home, "projects", "demo", "response-"+jsonInt(int64(i))+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(claudeHistoryFixture("response-"+jsonInt(int64(i)), int64(i))), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	fx := historyEffects(&now, store)
+	req := collect.Request{Interval: time.Minute, Deadline: time.Second,
+		History: collect.History{Homes: map[string][]string{"claude": {home}}, Bytes: 1 << 20, Deadline: time.Second}}
+	collect.Run(context.Background(), req, fx)
+	history, _ := store.History()
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	spy := &historySpyStore{Persistence: store, history: history}
+	fx.Store = spy
+	req.History.Bytes = 1
+	now = now.Add(2 * time.Minute)
+	collect.Run(context.Background(), req, fx)
+	if spy.loads != 1 {
+		t.Fatalf("removed home loaded %d records within one byte-budget pass", spy.loads)
+	}
+}
+
 func TestHistoryIOErrorKeepsRecord(t *testing.T) {
 	_, home, path, store := historyFixturePaths(t)
 	if err := os.WriteFile(path, []byte(claudeHistoryFixture("one", 1)), 0600); err != nil {
