@@ -114,16 +114,19 @@ type Model struct {
 	Decisions DecisionView `json:"decisions"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
-	Orders      []StandingOrder `json:"orders"`
-	Requests    RequestView     `json:"requests"`
-	GeneratedAt time.Time       `json:"generated_at"`
-	Version     string          `json:"version"`
-	Dir         string          `json:"dir"`
-	Project     string          `json:"project,omitempty"`
-	Sessions    []string        `json:"sessions"`
-	Sources     []SourceView    `json:"sources"`
-	Columns     []ColumnView    `json:"columns"`
-	Next        []NextAction    `json:"next"`
+	Orders   []StandingOrder `json:"orders"`
+	Requests RequestView     `json:"requests"`
+	// Projects is optional companion data attached by a bound store after
+	// the pure snapshot projection. It is never inferred from queue messages.
+	Projects    *ProjectSet  `json:"projects,omitempty"`
+	GeneratedAt time.Time    `json:"generated_at"`
+	Version     string       `json:"version"`
+	Dir         string       `json:"dir"`
+	Project     string       `json:"project,omitempty"`
+	Sessions    []string     `json:"sessions"`
+	Sources     []SourceView `json:"sources"`
+	Columns     []ColumnView `json:"columns"`
+	Next        []NextAction `json:"next"`
 	// Unreleased is one summary per repository, shared by Next and Flow.
 	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
 	Gates      []Gate              `json:"operator_gates"`
