@@ -165,6 +165,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return plan.Store.writeDelivered(delivered)
 		}
 		for _, problem := range problems {
+			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
+				// This lead has no idle seat to load. The global floor check
+				// still reports other sessions' idle seats.
+				continue
+			}
 			if problem.Kind == ProblemSourceFailed {
 				// A failed source can hide an ongoing incident for this pass.
 				canPrune = false
@@ -213,10 +218,6 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
-			case ProblemReadyQueueLow:
-				if !hasNonRecipientIdleHandle(problem.idleHandles, plan.Recipients) {
-					continue
-				}
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -286,12 +287,9 @@ func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
 	return plan.Recipients, false
 }
 
-func hasNonRecipientIdleHandle(handles, recipients []string) bool {
-	if len(handles) == 0 {
-		return true
-	}
-	for _, h := range handles {
-		if !slices.Contains(recipients, h) {
+func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
+	for _, seat := range problem.idleSeats {
+		if (seat.Session == "" || seat.Session == plan.Session) && !slices.Contains(plan.Recipients, seat.Handle) {
 			return true
 		}
 	}

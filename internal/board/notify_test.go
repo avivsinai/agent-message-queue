@@ -105,6 +105,41 @@ func publishNotificationNews(t *testing.T, ctx context.Context, store Store, id 
 }
 
 // The happy path publishes and reads real source history before sending.
+// Regression (aydo): a session-1 lead must not receive ready-queue
+// notices about another lead's session-2 seats.
+func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
+	for _, tc := range []struct {
+		session  string
+		notices  int
+		expected string
+	}{{"s2", 0, ""}, {"s1", 1, "s1/own-seat"}, {"", 1, "own-seat"}} {
+		t.Run(tc.session, func(t *testing.T) {
+			store := noticeStore(t)
+			plan, r := noticeTestPlan(t, store)
+			plan.Recipients = []string{"lead"}
+			model := Model{Generation: 1, Schema: Schema, PublishedAt: time.Now(), GeneratedAt: time.Now(),
+				Sources:  []SourceView{{Name: "beads", Status: StatusOK}},
+				Stations: []Station{{Session: tc.session, Handle: "own-seat", State: StationQuiet, WorkMeasured: true, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}},
+			}
+			if tc.session == "s2" {
+				model.Stations = append([]Station{{Session: "s1", Handle: "own-seat", State: StationWorking, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}}, model.Stations...)
+			}
+			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+			unfiltered, err := Check(model, plan.Config, model.GeneratedAt)
+			if err != nil || len(unfiltered) != 1 || unfiltered[0].Kind != ProblemReadyQueueLow {
+				t.Fatalf("read-only global check = %+v; %v", unfiltered, err)
+			}
+			report := Notify(context.Background(), plan)
+			if report.Err != nil || report.NoticeErr != nil || len(r.calls) != tc.notices {
+				t.Fatalf("problems=%+v calls=%+v err=%v notice=%v", report.Problems, r.calls, report.Err, report.NoticeErr)
+			}
+			if tc.notices != 0 && !strings.Contains(r.calls[0].body, tc.expected) {
+				t.Fatalf("notice body = %q, want seat %q", r.calls[0].body, tc.expected)
+			}
+		})
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
