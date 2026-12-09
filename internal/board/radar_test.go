@@ -66,6 +66,12 @@ func TestPRReadyNoticeIsOnePerApprovedHead(t *testing.T) {
 	if len(again) != 1 || again[0].Incident() == got[0].Incident() {
 		t.Fatalf("new head=%+v", again)
 	}
+	assigned := radarCard("1234567890123456789012345678901234567890", "APPROVED", "SUCCESS")
+	assigned.Items = assigned.Items[:1]
+	assigned.Owners = []Owner{{Kind: OwnerAgent, Handle: "assigned-builder", Session: "s1"}}
+	if linked := radarProblemsOf(t, ProblemPRReadyToMerge, Model{Columns: []ColumnView{{Cards: []Card{assigned}}}}); len(linked) != 1 {
+		t.Fatalf("a card-owner-only bead join must still reach readiness: %+v", linked)
+	}
 }
 
 func TestApprovalMustBeStructuredAndCurrentHeadMergeable(t *testing.T) {
@@ -96,6 +102,9 @@ func TestGreenWithoutGitHubApprovalNeedsLeadDecision(t *testing.T) {
 		if len(got) != 1 || len(radarProblemsOf(t, ProblemPRReadyToMerge, m)) != 0 {
 			t.Fatalf("%q green needs decision=%+v", decision, got)
 		}
+	}
+	if got := problemLabel(ProblemPRGreenNeedsApproval); got != "PR green, needs approval" {
+		t.Fatalf("face label = %q", got)
 	}
 }
 

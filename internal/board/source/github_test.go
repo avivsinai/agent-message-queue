@@ -94,29 +94,42 @@ func TestGitHubPlacesCapturedGraphQLResponse(t *testing.T) {
 	if evidence["headRefOid"].Value != "1234567890123456789012345678901234567890" || evidence["reviewRequests"].Value != "0" || evidence["submittedReviews"].Value != "0" {
 		t.Errorf("radar source evidence = %+v", evidence)
 	}
-	for _, c := range m.Historical {
-		for _, it := range c.Items {
-			if it.Source != "github" || !strings.HasSuffix(it.Ref.ID, "#9") {
-				continue
-			}
-			mapped := map[string]string{}
-			for _, e := range it.Evidence {
-				mapped[e.Field] = e.Value
-				if e.Field == "ci_failed_url" && e.URL != "https://checks.example.test/jobs/42" {
-					t.Errorf("external failed check URL = %v", e)
-				}
-			}
-			if mapped["latest_release"] != "v1.2.3@2026-10-01T00:00:00Z" || mapped["ci_failed_name"] != "build-linux" {
-				t.Errorf("merged radar evidence = %+v", mapped)
-			}
+	payload, err := os.ReadFile(filepath.Join("testdata", "github-graphql.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := source.GitHub{}.Build(payload, []string{"octo-org/demo"}, githubNow, nil)
+	items := map[string]board.Item{}
+	for _, it := range res.Items {
+		if n, ok := strings.CutPrefix(it.Ref.ID, "github.com/octo-org/demo#"); ok {
+			items[n] = it
 		}
 	}
-	for _, c := range m.Historical {
-		for _, it := range c.Items {
-			if strings.HasSuffix(it.Ref.ID, "#8") {
-				t.Errorf("non-default-branch PR entered shipped history: %+v", it)
+	fact := func(number, name string) board.Evidence {
+		t.Helper()
+		it, ok := items[number]
+		if !ok {
+			t.Fatalf("source produced no item for PR #%s: %+v", number, items)
+		}
+		for _, e := range it.Evidence {
+			if e.Field == name {
+				return e
 			}
 		}
+		t.Fatalf("PR #%s has no %s evidence: %+v", number, name, it.Evidence)
+		return board.Evidence{}
+	}
+	if e := fact("9", "latest_release"); e.Value != "v1.2.3@2026-10-01T00:00:00Z" {
+		t.Errorf("latest release = %v", e)
+	}
+	if e := fact("15", "ci_failed_name"); e.Value != "build-linux" {
+		t.Errorf("failed check = %v", e)
+	}
+	if e := fact("15", "ci_failed_url"); e.URL != "https://checks.example.test/jobs/42" {
+		t.Errorf("external failed check URL = %v", e)
+	}
+	if it, found := items["8"]; found {
+		t.Errorf("non-default-branch PR was mapped: %+v", it)
 	}
 
 	// A review request found only by the search still reaches the queue.

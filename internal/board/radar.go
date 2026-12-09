@@ -49,6 +49,9 @@ func radarPRs(m Model) []radarPR {
 		for _, c := range cards {
 			linkedWork := slices.ContainsFunc(c.Items, func(it Item) bool { return it.Source == "beads" || it.Source == "operator" })
 			builder := radarBuilder(c)
+			// A branch-name join may have assigned work without a bead
+			// item on this card. Resolve that before projecting readiness.
+			linkedWork = linkedWork || builder.Handle != ""
 			for _, it := range c.Items {
 				if it.Source != "github" || ForgeType(it) != ForgePullRequest {
 					continue
@@ -60,9 +63,6 @@ func radarPRs(m Model) []radarPR {
 				pr.title = c.Title
 				pr.linkedWork = linkedWork
 				pr.builder = builder
-				// Every assigned repair gets a real route, even when a
-				// branch-name join omits the bead from this card's items.
-				linkedWork = linkedWork || builder.Handle != ""
 				key := fmt.Sprintf("%s#%d", pr.repo, pr.number)
 				if at, ok := seen[key]; ok {
 					out[at].linkedWork = out[at].linkedWork || pr.linkedWork
