@@ -34,11 +34,10 @@ Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails 
 
 ## Completion check
 
-Worker, when a task is done: send your lead one message labelled `task:<id>` whose context is
-`{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}` (S under 50 changed lines, M under 300, L above).
+A builder may add the optional `task:<id>` label and delivered context to its existing completion reply, never a separate metadata message. See the [task-tag schemas](../amq-lead/references/task-tags.md) for the size bounds.
 
 ```sh
-amq send --to <lead> --labels task:<id> --context '{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}' --body "..."
+amq reply --id <request-id> --kind status --labels done,task:<id> --context '{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}' --notify wake --body "..."
 ```
 
 - Update the README, COOP.md, CLAUDE.md, docs or skills that describe a changed user-visible behavior in the same PR.

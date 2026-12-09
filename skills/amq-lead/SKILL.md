@@ -37,25 +37,11 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 
 ## Review and done
 
-Lead, after each review of a delivered task: send one message labelled `task:<id>` whose context is
-`{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}`.
+A lead may add the optional `task:<id>` label and reviewed context to its existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
 
 ```sh
-amq send --to <worker> --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
+amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
 ```
-
-- verdict: pass = accepted as delivered; fix = sent back; takeover = you finished it yourself.
-- round: 1 for the first review of the task, +1 for each later review.
-- in_brief: true when the brief asked for the thing that was missed.
-- false_done: true when the worker said done but the commit is missing, CI is red, or the work does not run.
-- An empty findings list with verdict pass is the normal good case.
-
-Miss types (one per finding):
-X1 tests missing or weak, X2 edge or error path missed, X3 a requirement in the brief ignored, X4 changed what was not
-asked, X5 a false claim, X6 a security or guard gap, X7 a quality-bar miss, X8 docs not updated.
-
-A later fix for a bug that escaped a passed task carries the label `fix-of:<task id>` (`--labels fix-of:<task id>`).
-Tag honestly: the numbers measure the models, not you. Never skip a review message.
 
 - **Independent review:** No person reads the code; a builder never reviews its own work (nor do you review what you built). Review by the `amq-reviewer` method.
 
