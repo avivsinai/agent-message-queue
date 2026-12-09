@@ -45,6 +45,9 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction promote](#amq-instruction-promote)
+- [amq instruction resolve](#amq-instruction-resolve)
+- [amq instruction supersede](#amq-instruction-supersede)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -431,7 +434,10 @@ $ amq instruction --help
 amq instruction - Project exact owner words and channel provenance without granting execution permission
 
 Subcommands:
-  show  Show one immutable owner record as JSON
+  show       Show one immutable owner record and its lifecycle as JSON
+  promote    Classify captured owner evidence and record its assignee
+  resolve    Record an assignee or owner done/deviated resolution
+  supersede  Link an instruction successor through the authenticated owner path
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -1494,6 +1500,109 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -verify-owner
         Check the exact words against recorded native terminal provenance
+```
+
+## amq instruction promote
+
+```text
+$ amq instruction promote --help
+Usage:
+  amq instruction promote <capture-id> [--kind instruction|decision|standing-order] [--assignee <handle>] --json [options]
+
+Classify exact captured owner evidence through an explicit immutable promotion.
+The captured lead or the unpinned owner terminal can promote; quoted owner text cannot.
+Without --assignee, the promoting seat records done or deviated. The owner can always resolve.
+Promotion does not grant approval or execution permission.
+
+Options:
+  -assignee string
+        Handle allowed to record done/deviated (default: promoting seat)
+  -id string
+        Captured terminal event ID
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -kind string
+        Promoted type: instruction, decision or standing-order (default "instruction")
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction resolve
+
+```text
+$ amq instruction resolve --help
+Usage:
+  amq instruction resolve <instruction-id> --state done|deviated --expected <current-id> [--reason <text>] --json [options]
+
+Record an immutable done or deviated resolution linked to the expected current state.
+Only the promotion's assignee or an unpinned owner terminal can resolve.
+A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.
+Resolution does not grant approval or execution permission.
+
+Options:
+  -expected string
+        Current ID returned by instruction show
+  -id string
+        Instruction or promoted capture ID
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -reason string
+        Required deviation reason: literal text, @file, or stdin
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -state string
+        Resolution: done or deviated
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction supersede
+
+```text
+$ amq instruction supersede --help
+Usage:
+  amq instruction supersede <instruction-id> --expected <current-id> --body-sha256 <digest> --successor <instruction-id> --json [options]
+
+Link an immutable successor through the authenticated owner path.
+--expected and --body-sha256 bind this exact change to the current ID and words; stale links are refused.
+Only the unpinned owner terminal can supersede. The successor must already be promoted.
+Supersession records classification history, never execution permission.
+
+Options:
+  -body-sha256 string
+        SHA-256 of the exact current instruction body returned by instruction show
+  -expected string
+        Current ID returned by instruction show
+  -id string
+        Current instruction or promoted capture ID
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -successor string
+        Existing promoted successor instruction ID
 ```
 
 ## amq thread open

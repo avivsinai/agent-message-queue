@@ -144,6 +144,59 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 	})
 }
 
+func TestPromotionRequiresEvidenceAndCapturedLead(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "owner evidence\n")
+	root := fixture.root
+	action := newTestAction(ActionPromote, "other", input.EventID)
+	action.Kind = TypeInstruction
+	if _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("foreign lead promotion error = %v", err)
+	}
+
+	legacy := newOwnerFixture(t, format.KindTodo, "existing instruction\n")
+	action = newTestAction(ActionPromote, thread.HumanHandle, testMessageID)
+	action.Kind = TypeInstruction
+	if _, _, err := Apply(legacy.root, action); !errors.Is(err, ErrConflict) {
+		t.Fatalf("typed record promotion error = %v", err)
+	}
+}
+
+func TestLegacyInstructionOwnerResolution(t *testing.T) {
+	fixture := newOwnerFixture(t, format.KindTodo, "existing instruction\n")
+	action := newTestAction(ActionResolve, thread.HumanHandle, testMessageID)
+	action.ExpectedID, action.State = testMessageID, StateDone
+	_, got, err := Apply(fixture.root, action)
+	if err != nil || got.State != StateDone || got.CurrentID != action.MessageID {
+		t.Fatalf("legacy resolution = %#v, %v", got, err)
+	}
+	message, err := format.ReadMessageFileRoot(fixture.root, filepath.Join("agents", thread.HumanHandle, "outbox", "sent", action.MessageID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(message.Header.Refs) != 1 || message.Header.Refs[0] != testMessageID {
+		t.Fatalf("legacy origin link duplicated refs: %v", message.Header.Refs)
+	}
+}
+
+func TestStandingOrderWithdrawalRemainsTerminal(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "keep this standing rule\n")
+	root := fixture.root
+	promotion := newTestAction(ActionPromote, "lead", input.EventID)
+	promotion.Kind = TypeStandingOrder
+	if _, _, err := Apply(root, promotion); err != nil {
+		t.Fatal(err)
+	}
+	withdrawal := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "standing-withdrawal",
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "standing-orders",
+		Created: time.Date(2026, 12, 9, 20, 1, 0, 0, time.UTC).Format(time.RFC3339Nano), Kind: format.KindDecision,
+		Labels: []string{"standing-order", "standing-order-withdrawn"}, Refs: []string{input.EventID}}, Body: "withdrawn\n"}
+	writeLifecycleMessage(t, root, withdrawal)
+	_, got, err := Project(root, "", input.EventID)
+	if err != nil || got.State != StateWithdrawn || got.CurrentID != withdrawal.Header.ID {
+		t.Fatalf("standing withdrawal = %#v, %v", got, err)
+	}
+}
+
 func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	action := newTestAction(ActionResolve, "coder", input.EventID)
@@ -263,6 +316,12 @@ func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
 		t.Fatalf("wrong digest error = %v", err)
 	}
 	supersede.InstructionSHA256 = Digest(input.Words)
+	missingSuccessor := supersede
+	missingSuccessor.MessageID = "missing-successor"
+	missingSuccessor.SuccessorID = "not-an-existing-record"
+	if _, _, err := Apply(root, missingSuccessor); !errors.Is(err, ErrConflict) {
+		t.Fatalf("missing successor error = %v", err)
+	}
 	agentAttempt := supersede
 	agentAttempt.MessageID = "agent-supersede"
 	agentAttempt.Actor, agentAttempt.Channel = "lead", ChannelAgentSession
@@ -292,6 +351,19 @@ func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
 		if _, err := Lookup(root, "", id); err != nil {
 			t.Fatalf("linked evidence %s was pruned: %v", id, err)
 		}
+	}
+}
+
+func TestUnknownLifecycleActionFailsClosed(t *testing.T) {
+	root, input, _, _ := promotedFixture(t, "lead", "coder")
+	unknown := newTestAction("future-action", "coder", input.EventID)
+	message, err := actionMessage(unknown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, root, message)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("unknown action error = %v", err)
 	}
 }
 
