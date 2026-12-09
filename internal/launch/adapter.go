@@ -178,7 +178,7 @@ func ProviderStaticInputCapabilities(provider string) StaticInputCapabilities {
 		}
 	case PiProvider:
 		return StaticInputCapabilities{
-			GrammarVersion: 1, VerifiedProviderVersion: piVerifiedVersion,
+			GrammarVersion: 2, VerifiedProviderVersion: piVerifiedVersion,
 			AllowedArgumentForms: argumentForms(piArgRules()), ConfigOverrides: []ConfigOverrideCapability{},
 			InitialInputKinds: []InitialInputKind{InitialInputArgument},
 		}
@@ -214,6 +214,7 @@ type PlanRequest struct {
 	BypassArgs    []string
 	EnvOverlay    map[string]string
 	InitialInput  *InitialInputRequest
+	ResumeInput   *InitialInputRequest
 	Wrapper       *Wrapper
 }
 
@@ -221,6 +222,35 @@ type InitialInputRequest struct {
 	Kind   InitialInputKind
 	Value  string
 	SHA256 string
+}
+
+var errResumeInputInvalid = errors.New(ReasonResumeInputInvalid)
+
+func supportsResumeInput(provider string) bool {
+	return provider == ClaudeProvider || provider == CodexProvider || provider == PiProvider
+}
+
+// validateResumeInput rejects the whole declaration even when a particular
+// resume would select the one-time initial input instead. Reconcile maps the
+// sentinel to its own refusal rather than retrying the seat as fresh.
+func validateResumeInput(request PlanRequest, provider string) error {
+	input := request.ResumeInput
+	if input == nil {
+		return nil
+	}
+	if input.Kind != InitialInputArgument {
+		return fmt.Errorf("%w: resume input kind %q is unsupported", errResumeInputInvalid, input.Kind)
+	}
+	if !validDigest(input.SHA256) || input.SHA256 != initialInputDigest(input.Value) {
+		return fmt.Errorf("%w: resume input digest is invalid", errResumeInputInvalid)
+	}
+	if err := validateInitialInputText(input.Value); err != nil {
+		return fmt.Errorf("%w: %v", errResumeInputInvalid, err)
+	}
+	if provider == PiProvider && strings.HasPrefix(input.Value, "@") {
+		return fmt.Errorf("%w: pi resume input must not begin with '@'", errResumeInputInvalid)
+	}
+	return nil
 }
 
 func appendInitialInput(plan *AgentPlan, input *InitialInputRequest) error {
@@ -520,6 +550,9 @@ func ValidateAdapterCapabilities(adapter HarnessAdapter, capabilities AdapterCap
 }
 
 func validatePlanRequest(request PlanRequest, executable, provider string, envRules map[string]valueRule, argRules map[string]argumentRule, bypassAllowed map[string]struct{}) (string, error) {
+	if err := validateResumeInput(request, provider); err != nil {
+		return "", err
+	}
 	if err := fsq.ValidateHandle(request.Handle); err != nil {
 		return "", err
 	}
@@ -528,6 +561,9 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 	}
 	if request.ResumePolicy != ResumeEnabled && request.ResumePolicy != ResumeFresh && request.ResumePolicy != ResumeDisabled {
 		return "", fmt.Errorf("invalid resume policy %q", request.ResumePolicy)
+	}
+	if request.ResumeInput != nil && !supportsResumeInput(provider) {
+		return "", fmt.Errorf("resume input is unsupported for %s", provider)
 	}
 	resolvedExecutable, err := validateKnownExecutable(executable, request.ProjectRoot, provider)
 	if err != nil {

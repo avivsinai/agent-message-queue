@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -107,6 +108,9 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 // --session-id never matches a prefix; a seat that took no turn has no
 // session file yet, and pi creates it under the same ID.
 func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
+	if err := validateResumeInput(request.PlanRequest, PiProvider); err != nil {
+		return AgentPlan{}, err
+	}
 	if request.ResumePolicy != ResumeEnabled {
 		return AgentPlan{}, fmt.Errorf("resume plan requires resume policy %q", ResumeEnabled)
 	}
@@ -125,6 +129,9 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 	}
+	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+		return AgentPlan{}, err
+	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err
 	}
@@ -137,7 +144,14 @@ func (adapter *PiAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 
 func piEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
 
-// piArgRules admits no provider arguments until a form is verified.
-func piArgRules() map[string]argumentRule { return map[string]argumentRule{} }
+var piModelValue = regexp.MustCompile(`^[A-Za-z0-9_.@+:/-]{1,128}$`).MatchString
+
+func validPiModel(value string) bool {
+	return !strings.HasPrefix(value, "-") && piModelValue(value)
+}
+
+func piArgRules() map[string]argumentRule {
+	return map[string]argumentRule{"--model": {value: true, validate: validPiModel}}
+}
 
 func piBypassArgs() map[string]struct{} { return map[string]struct{}{} }

@@ -146,7 +146,8 @@ func complete(a usage.Attempt) error {
 	return nil
 }
 
-// SaveJournal replaces the journal atomically and durably.
+// SaveJournal replaces the journal atomically and durably. It refuses a
+// value whose serialized size exceeds maxFile, keeping the last good file.
 func (s Store) SaveJournal(j edge.Journal) error {
 	return s.save(journalFile, journalFileV1{Schema: schema, Journal: j})
 }
@@ -167,7 +168,9 @@ func (s Store) LoadFacts() (usage.Result, error) {
 }
 
 // SaveFacts replaces collector facts atomically and durably without
-// discarding the independently produced Claude status-line snapshot.
+// discarding the independently produced Claude status-line snapshot. It
+// refuses a value whose serialized size exceeds maxFile, keeping the last good
+// file.
 func (s Store) SaveFacts(r usage.Result) error {
 	r = usageResultWithoutStatusline(r)
 	return s.save(factsFile, factsFileV1{Schema: schema, Facts: r})
@@ -243,6 +246,12 @@ func (s Store) save(name string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
+	}
+	// The final newline counts toward the same maxFile bound used by load.
+	// Reject before the atomic replacement, leaving the previous valid file.
+	// The collector reports this reason as a cache-write failure for this pass.
+	if len(data)+1 > maxFile {
+		return fmt.Errorf("%s: serialized JSON (%d bytes) exceeds usage cache limit %d bytes; previous file kept", name, len(data)+1, maxFile)
 	}
 	_, err = fsq.WriteStateFile(filepath.Dir(s.dir), filepath.Join(filepath.Base(s.dir), name), append(data, '\n'), 0o600)
 	return err

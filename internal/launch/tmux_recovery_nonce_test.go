@@ -92,6 +92,7 @@ case "$cmd" in
   printf '$1|';cat .session-name;printf '|%%1|claude|';cat .nonce;printf '\n'
  ;;
  display-message)
+  if [ "$#" -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "#{pid}|#{start_time}" ]; then printf '%s|1700000000\n' "12345"; exit 0; fi
   [ "$#" -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "#{pid}" ] || nocheck_cmd "$cmd" "$@"
   printf '12345\n'
  ;;

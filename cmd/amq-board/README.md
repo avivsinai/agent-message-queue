@@ -59,17 +59,34 @@ is true for this pass; the source's name is the incident identity.
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
+| `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
+| `--view orders` | Active standing orders from the owner, newest first, with the full text. |
+| `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
+`decided[].reply_disposition` is `recorded` or `not_recorded` from the published
+owner reply, not from whether a body was hydrated; the reply body is omitted.
+Home text names stale or unavailable fleet evidence instead of treating it as a
+fresh, empty roster. A non-stale, complete AMQ read with no seats is `none`.
+A matching freshness stamp can keep that quiet roster current without changing
+its observation time.
+
 The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
+
+The HTML starts with one navigation bar and a closed More menu. The
+`Navigation` control beside Appearance opts into a desktop sidebar at 960 px
+and above, retaining the same navigation DOM and a browser-local choice. Every
+face keeps the Floor and Cost names. Print removes navigation and gives every
+view a full-width column.
 
 ## The card
 
@@ -160,7 +177,8 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 The Floor is one plate per agent seat of the AMQ roster. A seat shows
 when its wake is live, it shows activity inside `liveness_window`, it
-has unread mail newer than `stale_after`, or a current card names it;
+has unread mail newer than `stale_after`, a current card names it, or
+an open `todo` or `review_request` names it;
 other mailboxes fold into one dormant count per session. Presence notes
 older than the freshness window are hidden; `note_at` tracks text
 changes, not liveness.
@@ -231,9 +249,21 @@ times that model's list price per million tokens. A subscription is
 not billed this way. Fast-mode, batch and regional multipliers are not
 applied. Prompt-length tiers and the recorded cache-write split are
 applied. The shipped price table is `internal/board/usage/prices.json`;
-each entry is a model id or prefix, longest match wins. Override or
-extend it under `{"usage":{"prices":{"models":[...]}}}` in
-`~/.amq/board.json`.
+the longest accepted match wins. List-price rows keep model-prefix matching.
+Only `public API equivalent` rows accept an organization prefix or an
+optional `suffixes` entry around the public name at model-name delimiters;
+an unlisted suffix stays unpriced. A `dated` row accepts only its exact id
+or that id plus `-YYYYMMDD` or `@YYYYMMDD`. Override or extend it under
+`{"usage":{"prices":{"models":[...]}}}` in `~/.amq/board.json`.
+The `families` object beside `models` maps a bare model name to its fallback
+full id; `{"usage":{"prices":{"families":{"sonnet":"claude-sonnet-5-5"}}}}`
+replaces one. A bare response uses the most frequent full id of that family
+in its root session first. Context suffixes such as `[1m]` and pi provider
+paths are removed before grouping and pricing. Price entries can carry
+`kind`, `note`, `source`, `checked`, `dated` and `suffixes` metadata.
+For example, a user override can set `"suffixes":["-x1"]` on a
+`public API equivalent` row to accept `acme-host/orgname-glm-5.3-flash-x1`;
+shipped rows deliberately carry no deployment suffixes.
 
 Claude and pi record each response's model in `message.model`. Codex reads
 active rollouts under `sessions/` and flat `archived_sessions/rollout-*.jsonl`
@@ -255,8 +285,8 @@ as 1-hour writes are priced at `cache_write_1h`; the rest at
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
-entry, or a later entry with a match already listed, logs a warning
-and is ignored.
+entry, a later entry with a match already listed, or a family without a
+name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
 each. On a seat with two account kinds, money, shares and medians stay
@@ -348,6 +378,19 @@ is the agents' bookkeeping, not unfinished work.
 An unclosed request older than `obligation_max_age` expires, as in
 `amq thread open`, and leaves both Needs you and the overdue check.
 
+## Standing orders
+
+Open **More → Standing orders** on the live board to add an order or withdraw
+an active one. Changes appear with the next board publication. Read the same
+orders with `amq-board --view orders` or `amq-board --view orders --json`.
+
+An order is a local decision message from the reserved owner handle `user`
+with the label `standing-order`. To withdraw one, the owner sends a decision
+labeled `standing-order-withdrawn` whose `refs` includes the order's message
+ID. The live board sends these messages to the owner's base mailbox with
+passive delivery in the `standing-orders` thread. Agents can read the view
+and decide how to act on the orders.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
@@ -355,6 +398,11 @@ An unclosed request older than `obligation_max_age` expires, as in
 
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
+- `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
+  an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
+  mail or usage past `liveness_window`, or holds an open request / expired
+  bead lease while wake-eligible unread mail waits past `liveness_window`
+  without a drain.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
@@ -367,6 +415,12 @@ An unclosed request older than `obligation_max_age` expires, as in
   when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
   and has ready work assigned, past `ready_grace` (default 15 m).
+- `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
+  no unread wake-eligible mail, no in-progress or ready card, and no open
+  `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
+- `ready_queue_low`: zero unassigned ready beads remain (with a healthy
+  `beads` source) while at least one live seat sits idle with no active card
+  or open `todo` or `review_request`.
 - `in_progress_not_worked`: a card has been in progress longer than
   `liveness_window` and its owner's last observed work is older. Sent
   and read mail are not work.
@@ -402,16 +456,40 @@ status message with label `floor` for each new incident to each listed
 recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
 recipients are distinct and validated live before the first send.
-For `ready_not_started`, an eligible seat in the observer's session gets the
-notice at `ready_grace`. The listed recipients get the same incident one
+For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
+notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` immediately with the bead's seat-bound `bd --actor <handle> update <id> --claim` command; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
 age of the work does not decide escalation. No seat receives a second notice,
-the same delivered pair suppresses it. An owing seat that is absent from the
+the same delivered pair suppresses it. For `ready_not_started` and `seat_silent_on_work`, an owing seat that is absent from the
 live roster, is the observer, or is already a listed recipient goes directly to
-the existing recipients. If a seat send fails, the lead gets the incident in
+the existing recipients; for `idle_seat_ready_work` and `ready_queue_low`, listed recipients are never treated as idle builders. If a seat send fails, the lead gets the incident in
 that pass. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
+
+PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
+`pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and
+head. Merge readiness needs the current head's GitHub `reviewDecision` to be
+APPROVED, a green rollup, MERGEABLE state, and linked work. A new head gets
+a new incident; approval on old work is not reused. GitHub authors use one
+account for their own seats' PRs and reviews, so those usually show no
+recorded approval. Green work then gets `pr_green_needs_approval`, with the
+decision state and lead action, instead of claiming readiness.
+
+Red CI names the failed check and its HTTPS URL. Its assigned bead agent is
+the builder, not the forge login. The builder gets the first notice, with
+lead escalation after the usual grace. An unmapped author or unlinked PR
+stays with the configured lead. `pr_unreviewed` flags every open non-draft
+PR whose created time is over an hour old and whose review-request and
+submitted-review counts are both zero, regardless of author.
+
+`unreleased_commits` counts bounded, known default-branch merges newer than
+GitHub's published `latestRelease`, excluding release-branch-only work. It
+shows the repository's existing `scripts/release.sh` entry point in Next
+and Shipped Flow cards. Check contexts use one bound of 50 nodes and merged
+history one bound of 100 nodes; more items are not proof of a failed check
+or an unreleased commit. AMQ shows advice only. Neither AMQ nor its board
+merges, tags, releases, or starts one of those operations.
 
 Delivered pairs are scoped by incident, recipient and that root's
 session, under the board directory. Each successful send records its time;
@@ -548,8 +626,10 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
-History and Sources under More. Every figure comes from
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Requests,
+History and Sources under More. Home summarizes the first owner items,
+decisions made without the owner, Flow stages and Floor states, with links
+to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
@@ -558,15 +638,24 @@ confirmed read-clock projection exists, and reloads only when Update is
 clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
 
+Every page is one `ViewSpec`: a model projection, a named
+`web/views/<id>.html` template, a text writer, and JSON fields. Home shares
+that list for HTML, text and `--view home [--json]`. Its projection reads the
+same published model as the other views; it acquires no source and has no
+separate poll. The server renders every partial into the page, so Update
+replaces Home with every other section.
+
 In the served Inbox, choosing an option or opening "Answer in your
-own words" sends up to 4 KiB as `user` through a per-start token. The
-server checks the obligation and runs `amq reply` in the owner
-mailbox. Concurrent board submissions serialize across tabs and
-servers on the same project; an ordinary CLI answer between the
-final check and send can produce a duplicate. Two concurrent legacy
-publications that interrupt one sync commit leave the failing command
-printing `another writer published during this commit; run the command
-again`; no publication is lost.
+own words" sends up to 64 KiB as `user` through a per-start token. When
+text exceeds that limit, the refusal reports the answer's byte size and
+the limit; the textarea keeps the unsubmitted text. The server checks
+the obligation and runs `amq reply` in the owner mailbox. Concurrent
+board submissions serialize across tabs and servers on the same project;
+an ordinary CLI answer between the final check and send can produce a
+duplicate. Two concurrent legacy publications that interrupt one sync
+commit leave the failing command printing
+`another writer published during this commit; run the command again`;
+no publication is lost.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.

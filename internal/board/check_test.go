@@ -570,6 +570,29 @@ func TestCheckReportsAWaitingPromptOnce(t *testing.T) {
 	}
 }
 
+// Regression (ukaw): dismissing an overdue request left its alert on the board.
+func TestCheckSkipsDismissedOverdueRequest(t *testing.T) {
+	now := requestNow
+	overdue := func(id string) Message {
+		m := requestMessage(id, "todo", "work", "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+		m.ReplyBy = now.Add(-time.Minute).Format(time.RFC3339)
+		return m
+	}
+	dismissed, active := overdue("dismissed"), overdue("active")
+	s := requestSnapshot(dismissed, active)
+	s.PublishedAt = now
+	s.Dismissed[dismissed.Key] = true
+
+	cfg := DefaultConfig()
+	problems, err := Check(s.ProjectCheck(cfg, now, Freshness{}), cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReplyOverdue || problems[0].Request != active.Key {
+		t.Fatalf("problems = %+v, want only the active request overdue", problems)
+	}
+}
+
 // A request from a project this board cannot reach (not a peer, or a peer
 // whose queue root is gone) is nobody's overdue work: no check problem
 // names it, the fact shows once per project on the Requests view and the
@@ -665,5 +688,370 @@ func TestCheckRequesterUnreachableIsNeverOverdue(t *testing.T) {
 	m.UnreachableRequesters = []UnreachableRequester{{Project: "goneproj", Count: 2, RootGone: true}}
 	if s := unreachableRequesterSentence(m.UnreachableRequesters[0]); s != "2 requests from goneproj cannot be answered: its queue root is gone." {
 		t.Fatalf("gone sentence = %q", s)
+	}
+}
+
+// Regression (qg6r review): published snapshots must attach an atomic,
+// db-scoped, actor-bound claim action so Snapshot.Project -> nextViewFields
+// and Snapshot.ProjectCheck -> Check both see unassigned ready beads.
+func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
+	now := time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC)
+	dbPath := "/tmp/demo-beads/beads.db"
+	beadFact := Item{
+		Source:    "beads",
+		Namespace: dbPath,
+		Ref:       Ref{Kind: RefBead, ID: "demo-r1"},
+		Title:     "Pull ready work",
+		State:     StateOpenUnowned,
+		Owner:     Owner{Kind: OwnerNone},
+		UpdatedAt: now.Add(-time.Hour),
+		Reason:    Reason{Since: now.Add(-time.Hour)},
+		Evidence:  []Evidence{{Field: "priority", Value: "P1"}},
+	}
+	snap := Snapshot{
+		Schema:      SnapshotSchema,
+		Generation:  1,
+		PublishedAt: now,
+		Input: Input{
+			Known:  map[string]string{"demo-r1": "open"},
+			Config: DefaultConfig(),
+			Now:    now,
+			Results: []NamedResult{
+				{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: dbPath}},
+				{Name: "amq", Result: Result{
+					Status: StatusOK, ObservedAt: now,
+					AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}},
+					Roster: []RosterEntry{{
+						Session: "s1", Handle: "builder", ValidHandle: true,
+						Counted: true, PresenceSource: "notifier_live",
+						LastReadAt: now.Add(-2 * time.Hour),
+					}},
+				}},
+			},
+		},
+		Facts: map[string]AliasFact{
+			"beads:demo-r1": {Fact: beadFact, ObservedAt: now},
+		},
+		Tasks: map[string]Task{
+			"bead:demo-r1": {
+				ID:         "bead:demo-r1",
+				Title:      beadFact.Title,
+				Authority:  "beads:demo-r1",
+				Aliases:    []string{"beads:demo-r1"},
+				Fact:       beadFact,
+				ObservedAt: now,
+			},
+		},
+	}
+
+	projected := snap.Project(DefaultConfig(), now, "test")
+	fields := nextViewFields(projected)
+	cards, _ := fields["cards"].([]viewCard)
+	wantNextCmd := `bd --actor "${AM_ME:?set AM_ME}" --db ` + dbPath + ` update demo-r1 --claim`
+	if len(cards) != 1 || len(cards[0].Actions) < 2 || cards[0].Actions[1].Command != wantNextCmd {
+		t.Fatalf("published next view cards = %+v, want claim %q", cards, wantNextCmd)
+	}
+
+	checkModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	problems, err := Check(checkModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSeatCmd := "bd --actor builder --db " + dbPath + " update demo-r1 --claim"
+	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || problems[0].CardID != "bead:demo-r1" || !strings.Contains(problems[0].Text, wantSeatCmd) {
+		t.Fatalf("published idle seat ready work = %+v, want %q", problems, wantSeatCmd)
+	}
+
+	// An idle seat with an open todo is not free.
+	checkModel.openWork = []openWorkAsk{{Key: "k-todo", Kind: "todo", Subject: "Active task", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-10 * time.Minute)}}
+	problems, err = Check(checkModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat with open todo raised %+v", problems)
+	}
+
+	// Zero unassigned ready beads while a live seat is idle raises ready_queue_low.
+	snap.Tasks = map[string]Task{}
+	emptyModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	problems, err = Check(emptyModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemReadyQueueLow || problems[0].Incident() != `["ready_queue_low"]` {
+		t.Fatalf("ready queue low = %+v", problems)
+	}
+
+	// Regression (qg6r round-2 review): a non-empty db path with control
+	// characters or a leading dash must refuse rather than weaken to ambient db.
+	for _, badDB := range []string{"/tmp/bad\ndb", "-weird"} {
+		if a, ok := ClaimBeadDB("demo-r1", badDB, map[string]string{"demo-r1": "open"}); ok {
+			t.Fatalf("ClaimBeadDB(%q) = %+v, want refused", badDB, a)
+		}
+	}
+}
+
+func TestCheckSeatSilentOnWork(t *testing.T) {
+	now := time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC)
+	base := "/work/.agent-mail"
+	sessionRoot := base + "/s1"
+	msgKey := base + "#req-1"
+	openMsg := func(kind string, opened time.Time) Message {
+		return Message{
+			Namespace: base,
+			Key:       msgKey,
+			Root:      sessionRoot,
+			ID:        "req-1",
+			Thread:    "p2p/builder__lead",
+			From:      "lead",
+			To:        []string{"builder"},
+			Subject:   "Ship silence check",
+			Kind:      kind,
+			Created:   opened.Format(time.RFC3339Nano),
+			Copies:    []MessageCopy{{Root: sessionRoot, Session: "s1", Agents: []string{"lead", "builder"}}},
+		}
+	}
+	makeSnap := func(entry RosterEntry, msgs map[string]Message, tasks map[string]Task, facts map[string]AliasFact, usageView *UsageView, convs []Conversation) Snapshot {
+		return Snapshot{
+			Schema:      SnapshotSchema,
+			Generation:  1,
+			PublishedAt: now,
+			Usage:       usageView,
+			Messages:    msgs,
+			Tasks:       tasks,
+			Facts:       facts,
+			Input: Input{
+				Config: DefaultConfig(),
+				Now:    now,
+				Results: []NamedResult{
+					{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+					{Name: "amq", Result: Result{
+						Status: StatusOK, ObservedAt: now,
+						AMQ:    &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: sessionRoot}}, Conversations: convs},
+						Roster: []RosterEntry{entry},
+					}},
+				},
+			},
+		}
+	}
+
+	// 1. Drained silent seat with open todo or review_request past liveness_window.
+	for _, kind := range []string{"todo", "review_request"} {
+		snap := makeSnap(
+			RosterEntry{
+				Session: "s1", Handle: "builder", ValidHandle: true,
+				Counted: true, PresenceSource: "notifier_live",
+				LastReadAt: now.Add(-45 * time.Minute),
+			},
+			map[string]Message{msgKey: openMsg(kind, now.Add(-45*time.Minute))},
+			nil, nil, nil, nil,
+		)
+		m := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
+		problems, err := Check(m, DefaultConfig(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey || problems[0].Incident() != `["seat_silent_on_work","s1","builder"]` {
+			t.Fatalf("%s drained silent seat = %+v", kind, problems)
+		}
+	}
+
+	// Recent activity or a freshly opened todo does not alarm.
+	freshSnap := makeSnap(
+		RosterEntry{
+			Session: "s1", Handle: "builder", ValidHandle: true,
+			Counted: true, PresenceSource: "notifier_live",
+			LastReadAt: now.Add(-5 * time.Minute),
+		},
+		map[string]Message{msgKey: openMsg("todo", now.Add(-45*time.Minute))},
+		nil, nil, nil, nil,
+	)
+	if problems, err := Check(freshSnap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now); err != nil || len(problems) != 0 {
+		t.Fatalf("recent read activity raised %+v, %v", problems, err)
+	}
+
+	// 2. Expired bd lease plus silence past liveness_window raises seat_silent_on_work,
+	// whereas a Working seat with recent usage stays quiet after the 5m lease TTL passes.
+	beadFact := Item{
+		Source:    "beads",
+		Ref:       Ref{Kind: RefBead, ID: "demo-lease"},
+		Title:     "Leased bead",
+		State:     StateActive,
+		Owner:     Owner{Kind: OwnerAgent, Handle: "builder"},
+		UpdatedAt: now.Add(-45 * time.Minute),
+		Reason:    Reason{Since: now.Add(-45 * time.Minute)},
+		Evidence:  []Evidence{{Field: FieldLeaseExpiresAt, Value: now.Add(-40 * time.Minute).Format(time.RFC3339), At: now.Add(-40 * time.Minute)}},
+	}
+	tasks := map[string]Task{
+		"bead:demo-lease": {
+			ID: "bead:demo-lease", Title: beadFact.Title,
+			Authority: "beads:demo-lease", Aliases: []string{"beads:demo-lease"},
+			Fact: beadFact, ObservedAt: now,
+		},
+	}
+	facts := map[string]AliasFact{"beads:demo-lease": {Fact: beadFact, ObservedAt: now}}
+	leaseSnap := makeSnap(
+		RosterEntry{
+			Session: "s1", Handle: "builder", ValidHandle: true,
+			Counted: true, PresenceSource: "notifier_live",
+			LastReadAt: now.Add(-45 * time.Minute),
+		},
+		nil, tasks, facts, nil, nil,
+	)
+	problems, err := Check(leaseSnap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].CardID != "bead:demo-lease" {
+		t.Fatalf("expired bead lease silent seat = %+v", problems)
+	}
+
+	// Working seat (recent usage) with expired 5m bd lease does not alarm.
+	workingUsage := &UsageView{
+		Accounts: []AccountUsage{{
+			Key: "pi-1", Harness: usage.Pi,
+			Workers: []WorkerUsage{{
+				Session: "s1", Handle: "builder",
+				Usage: []Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Minute)}},
+			}},
+		}},
+	}
+	workingConvs := []Conversation{{Session: "s1", Handle: "builder", Provider: usage.Pi, ID: "sess-1", State: "ready"}}
+	workingLeaseSnap := makeSnap(
+		RosterEntry{
+			Session: "s1", Handle: "builder", Harness: usage.Pi, ValidHandle: true,
+			Counted: true, PresenceSource: "notifier_live",
+			LastReadAt: now.Add(-45 * time.Minute),
+		},
+		nil, tasks, facts, workingUsage, workingConvs,
+	)
+	if problems, err := Check(workingLeaseSnap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now); err != nil || len(problems) != 0 {
+		t.Fatalf("working seat with expired lease raised %+v, %v", problems, err)
+	}
+
+	// 3. Regression (agent-message-queue-nbtc, 2026-12-08 21:24Z field defect):
+	// a live healthy Working seat stuck in one long turn holding an open todo
+	// with wake-eligible unread mail older than liveness_window and no drain
+	// must raise seat_silent_on_work.
+	stuckTurnSnap := makeSnap(
+		RosterEntry{
+			Session: "s1", Handle: "builder", Harness: usage.Pi, ValidHandle: true,
+			Counted: true, PresenceSource: "notifier_live",
+			UnreadCount: 9, EligibleCount: 9,
+			OldestUnreadAt:         now.Add(-50 * time.Minute),
+			OldestEligibleUnreadAt: now.Add(-50 * time.Minute),
+			LastReadAt:             now.Add(-55 * time.Minute),
+		},
+		map[string]Message{msgKey: openMsg("todo", now.Add(-50*time.Minute))},
+		nil, nil, workingUsage, workingConvs,
+	)
+	stuckModel := stuckTurnSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if len(stuckModel.Stations) != 1 || stuckModel.Stations[0].State != StationWorking {
+		t.Fatalf("stuck-turn station = %+v, want StationWorking", stuckModel.Stations)
+	}
+	problems, err = Check(stuckModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey || !strings.Contains(problems[0].Text, "undrained") {
+		t.Fatalf("stuck-turn working seat = %+v, want seat_silent_on_work", problems)
+	}
+
+	// Regression (nbtc review): a drained seat holding an open todo after its
+	// wake stops must stay on the Floor rather than folding into dormant.
+	noWakeSnap := makeSnap(
+		RosterEntry{
+			Session: "s1", Handle: "builder", ValidHandle: true,
+			Counted: true, LastReadAt: now.Add(-45 * time.Minute),
+		},
+		map[string]Message{msgKey: openMsg("todo", now.Add(-45*time.Minute))},
+		nil, nil, nil, nil,
+	)
+	noWakeModel := noWakeSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	problems, err = Check(noWakeModel, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noWakeModel.Stations) != 1 || len(noWakeModel.Dormant) != 0 || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey {
+		t.Fatalf("no-wake silent seat: stations=%+v dormant=%+v problems=%+v", noWakeModel.Stations, noWakeModel.Dormant, problems)
+	}
+
+	// Regression (nbtc review): a sessionless expired bead shared across two
+	// sessions must not alarm on an idle sibling with undrained mail while the
+	// other session is actively working, while an independently attributed open
+	// request on the idle sibling still alarms.
+	sharedSnap := Snapshot{
+		Schema:      SnapshotSchema,
+		Generation:  1,
+		PublishedAt: now,
+		Usage:       workingUsage,
+		Tasks:       tasks,
+		Facts:       facts,
+		Input: Input{
+			Config: DefaultConfig(),
+			Now:    now,
+			Results: []NamedResult{
+				{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+				{Name: "amq", Result: Result{
+					Status: StatusOK, ObservedAt: now,
+					AMQ: &AMQContext{
+						Sessions:      []SessionInfo{{Name: "s1", Path: sessionRoot}, {Name: "s2", Path: base + "/s2"}},
+						Conversations: workingConvs,
+					},
+					Roster: []RosterEntry{
+						{
+							Session: "s1", Handle: "builder", Harness: usage.Pi, ValidHandle: true,
+							Counted: true, PresenceSource: "notifier_live",
+							LastReadAt: now.Add(-45 * time.Minute),
+						},
+						{
+							Session: "s2", Handle: "builder", ValidHandle: true,
+							Counted: true, PresenceSource: "notifier_live",
+							UnreadCount: 1, EligibleCount: 1,
+							OldestUnreadAt:         now.Add(-50 * time.Minute),
+							OldestEligibleUnreadAt: now.Add(-50 * time.Minute),
+							LastSentAt:             now.Add(-5 * time.Minute),
+							LastReadAt:             now.Add(-55 * time.Minute),
+						},
+					},
+				}},
+			},
+		},
+	}
+	sharedModel := sharedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if len(sharedModel.Stations) != 2 || sharedModel.Stations[0].State != StationWorking || sharedModel.Stations[1].State != StationNotMeasured {
+		t.Fatalf("shared sibling stations = %+v, want s1=working s2=not_measured", sharedModel.Stations)
+	}
+	if problems, err := Check(sharedModel, DefaultConfig(), now); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, p := range problems {
+			if p.Kind == ProblemSeatSilentOnWork {
+				t.Fatalf("active sibling wrongly charged for shared expired lease: %+v", problems)
+			}
+		}
+	}
+	// An independently attributed open request on s2 still raises seat_silent_on_work.
+	s2MsgKey := base + "#req-s2"
+	sharedSnap.Messages = map[string]Message{
+		s2MsgKey: {
+			Namespace: base,
+			Key:       s2MsgKey,
+			Root:      base + "/s2",
+			ID:        "req-s2",
+			Thread:    "p2p/builder__lead",
+			From:      "lead",
+			To:        []string{"builder"},
+			Subject:   "Answer s2 request",
+			Kind:      "todo",
+			Created:   now.Add(-50 * time.Minute).Format(time.RFC3339Nano),
+			Copies:    []MessageCopy{{Root: base + "/s2", Session: "s2", Agents: []string{"lead", "builder"}}},
+		},
+	}
+	if problems, err := Check(sharedSnap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now); err != nil {
+		t.Fatal(err)
+	} else if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Session != "s2" || problems[0].Request != s2MsgKey {
+		t.Fatalf("s2 attributed request = %+v, want seat_silent_on_work for s2/%s", problems, s2MsgKey)
 	}
 }

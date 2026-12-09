@@ -621,6 +621,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		b := &budget{deadline: share(deadline, left), bytes: bytesLeft / int64(left), clock: clock}
 		given := b.bytes
 		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, reader)
+		cfg.Prices.normalizeSessions(acct.Sessions)
 		for i := range acct.Sessions {
 			s := &acct.Sessions[i]
 			evs := s.events

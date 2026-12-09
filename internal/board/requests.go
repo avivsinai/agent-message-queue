@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // A request is a recorded message of a request kind. The board keeps the
@@ -76,9 +79,14 @@ type Request struct {
 	Recipients []RequestRecipient `json:"recipients"`
 	// NoDirectReply is set when some scoped recipient sent no direct reply.
 	// It does not mean the request is unfinished.
-	NoDirectReply  bool          `json:"no_direct_reply"`
-	ReplyBy        time.Time     `json:"reply_by,omitzero"`
-	Open           bool          `json:"open"`
+	NoDirectReply bool      `json:"no_direct_reply"`
+	ReplyBy       time.Time `json:"reply_by,omitzero"`
+	Open          bool      `json:"open"`
+	// StaleResolved is an exact tracker-observed fact, not prose inference.
+	// SettleBy identifies every recipient whose obligation remains open.
+	StaleResolved  bool          `json:"stale_resolved,omitempty"`
+	SettleBy       []Participant `json:"settle_by,omitempty"`
+	SettleCommand  string        `json:"settle_command,omitempty"`
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
@@ -210,6 +218,12 @@ func newRequestIndex(s Snapshot) requestIndex {
 		}
 		for _, b := range task.ModelAttachments {
 			bind(b.Unit.MessageKey, "owner-adopted suggestion")
+		}
+		for key, m := range s.Messages {
+			ref, ok, _ := format.ParseTaskRef(m.Context)
+			if ok && (ref == id || ref == task.Authority || slices.Contains(task.Aliases, ref)) {
+				bind(key, "context.task_ref")
+			}
 		}
 	}
 	return x
@@ -468,17 +482,82 @@ func (x requestIndex) digest(r Request) string {
 // RequestView projects every request the owner has not dismissed or
 // cancelled. Recent requests are grouped by the renderers; here they are
 // ordered no-direct-reply first, then newest first.
+func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string) {
+	if !r.Open {
+		return false, nil, ""
+	}
+	rows := obligations[r.Message.Key]
+	resolved := false
+	for _, task := range r.Tasks {
+		resolved = resolved || task.State == StateDone
+	}
+	for _, binding := range r.Tasks {
+		taskID := binding.TaskID
+		task, ok := x.s.Tasks[taskID]
+		if !ok {
+			continue
+		}
+		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
+			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
+				resolved = true
+			}
+		}
+	}
+	if !resolved {
+		return false, nil, ""
+	}
+	return true, settledParticipants(rows), settleCommand(rows, x.s.Messages[r.Message.Key])
+}
+
+func settledParticipants(rows []*thread.Obligation) []Participant {
+	var result []Participant
+	for _, ob := range rows {
+		if ob.Open() {
+			result = append(result, Participant{Project: ob.Owner.Project, Session: ob.Owner.Session, Handle: ob.Owner.Handle})
+		}
+	}
+	return result
+}
+
+// settleCommand emits one exact passive reply, never thread settle: the
+// latter would close every unrelated still-active todo on the same thread.
+// Every open recipient is identified; the command exists only for one.
+func settleCommand(obligations []*thread.Obligation, m Message) string {
+	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
+		return ""
+	}
+	copy := m.Copies[0]
+	for _, ob := range obligations {
+		if !ob.Open() || ob.Opener.ID != m.ID ||
+			ob.Requester.Project != ob.Owner.Project ||
+			ob.Requester.Session != ob.Owner.Session ||
+			copy.Session != ob.Requester.Session ||
+			!slices.Contains(copy.Agents, ob.Requester.Handle) ||
+			!slices.Contains(copy.Agents, ob.Owner.Handle) {
+			continue
+		}
+		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'This request needs nothing more; this done marker closes only its own request.'"}
+		for i, word := range words {
+			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
+				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
+			}
+		}
+		return strings.Join(words, " ")
+	}
+	return ""
+}
+
 func (s Snapshot) RequestView(now time.Time) RequestView {
 	return s.RequestViewCached(now, nil)
 }
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
-	open, _ := s.projectAsks(DefaultConfig().obligationCutoff(now))
-	return s.requestViewWithMemo(now, open, memo, true)
+	open, _, _, obligations := s.projectAsks(DefaultConfig().obligationCutoff(now))
+	return s.requestViewWithMemo(now, open, memo, true, obligations)
 }
 
-func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool) RequestView {
+func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
 	x := s.requestIndexFor(memo)
 	x.threads = map[string]*requestThread{}
 	x.encoded = map[string][]byte{}
@@ -489,6 +568,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
+		r.StaleResolved, r.SettleBy, r.SettleCommand = resolvedRequest(x, r, obligations)
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:

@@ -1757,6 +1757,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 					}
 					card.Actions = append(card.Actions, action)
 				}
+				if alias == task.Authority && col == ColumnUnclaimed && fact.State == StateOpenUnowned && (fact.Owner.Kind == OwnerNone || fact.Owner.Kind == "") {
+					if action, ok := ClaimBeadDB(fact.Ref.ID, fact.Namespace, input.Known); ok {
+						card.Actions = append(card.Actions, action)
+					}
+				}
 			}
 		}
 		for _, key := range task.Attachments {
@@ -1784,12 +1789,14 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks := s.projectAsks(cfg.obligationCutoff(now))
+	open, asks, openWork, obligations := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
+	m.openWork = openWork
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()
 	if !checkOnly {
-		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection)
+		m.Orders = s.standingOrders()
+		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection, obligations)
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 			for _, r := range list {
@@ -1821,6 +1828,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
+	addRadarFlowCards(&m, now)
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))

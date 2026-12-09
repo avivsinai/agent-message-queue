@@ -28,9 +28,13 @@ type Action struct {
 	Command string        `json:"command"`
 }
 
-// userLiteral is the fixed shell expansion ClaimBead appends unquoted. It is
-// never data: Quote renders every argv element, this string included, literally.
-const userLiteral = `"$USER"`
+// seatActorLiteral is the fixed POSIX parameter expansion ClaimBead appends
+// for --actor so a seat claims under its AMQ handle and fails closed rather
+// than falling back to a shared git/OS identity when AM_ME is unset.
+const (
+	seatActorLiteral = `"${AM_ME:?set AM_ME}"`
+	seatClaimExec    = `exec bd --actor "${AM_ME:?set AM_ME}" "$@"`
+)
 
 const reservedHuman = thread.HumanHandle
 
@@ -270,13 +274,31 @@ func ShowBead(id string, known map[string]string) (Action, bool) {
 	return newAction("show bead", "bd", "show", id), true
 }
 
-// ClaimBead builds the claim command for an open, unowned bead.
+// ClaimBead builds the atomic, actor-bound claim command for an open, unowned bead.
 func ClaimBead(id string, known map[string]string) (Action, bool) {
+	return ClaimBeadDB(id, "", known)
+}
+
+// ClaimBeadDB builds the atomic, actor-bound claim command scoped to db when
+// db is non-empty. A supplied db that fails validation yields no action rather
+// than weakening to the ambient database.
+func ClaimBeadDB(id, db string, known map[string]string) (Action, bool) {
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
 		return Action{}, false
 	}
-	argv := []string{"bd", "update", id, "--assignee"}
-	return Action{Purpose: ActionContext, Label: "claim bead", Argv: append(argv, userLiteral), Command: Quote(argv) + " " + userLiteral}, true
+	var suffix []string
+	if db != "" {
+		if hasControl(db) || strings.HasPrefix(db, "-") {
+			return Action{}, false
+		}
+		suffix = append(suffix, "--db", db)
+	}
+	suffix = append(suffix, "update", id, "--claim")
+	argv := make([]string, 0, 4+len(suffix))
+	argv = append(argv, "sh", "-c", seatClaimExec, "sh")
+	argv = append(argv, suffix...)
+	cmd := "bd --actor " + seatActorLiteral + " " + Quote(suffix)
+	return Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: cmd}, true
 }
 
 // BindClaudeList builds the command that binds a Claude task list to this

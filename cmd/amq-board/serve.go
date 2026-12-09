@@ -104,6 +104,10 @@ func runServe(args []string) int {
 		Build:      serveBuilder(cache, time.Now, logf, stop),
 		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
 	}
+	live.AnswerNotice = ownerAnswerNotice(pinned)
+	if live.AnswerNotice != "" {
+		logf("warning: %s", live.AnswerNotice)
+	}
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")

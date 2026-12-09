@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -24,22 +25,28 @@ type Rates struct {
 	Input, CacheRead, CacheWrite, CacheWrite1h, Output float64
 }
 
-// Price is the list price of the models whose id starts with Match. A
-// request whose prompt (input, cache reads and cache writes) is over
-// OverPromptTokens is priced whole at Over.
+// Price is the list price selected by Match. List rows keep the old prefix
+// rule; public-API-equivalent rows also accept hosted organization prefixes.
+// Dated accepts only the exact id or an eight-digit date suffix. A request
+// whose prompt (input, cache reads and cache writes) is over OverPromptTokens
+// is priced whole at Over.
 type Price struct {
 	Match string
 	Rates
 	OverPromptTokens int64
 	Over             *Rates
 	Source, Note     string
+	Kind, Checked    string
+	Dated            bool
+	Suffixes         []string
 }
 
-// Prices is the price table. The longest Match that prefixes a model id
-// prices it; a model no entry matches has no price.
+// Prices is the price table. The longest Match accepted by a row prices a
+// model id; a model no entry matches has no price.
 type Prices struct {
-	AsOf   string
-	Models []Price
+	AsOf     string
+	Models   []Price
+	Families map[string]string
 }
 
 //go:embed prices.json
@@ -51,13 +58,14 @@ var shipped = mustPrices(shippedJSON)
 
 func mustPrices(data []byte) Prices {
 	var file struct {
-		AsOf   string            `json:"as_of"`
-		Models []json.RawMessage `json:"models"`
+		AsOf     string            `json:"as_of"`
+		Families map[string]string `json:"families"`
+		Models   []json.RawMessage `json:"models"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
 		panic("usage: prices.json: " + err.Error())
 	}
-	p := Prices{AsOf: file.AsOf}
+	p := Prices{AsOf: file.AsOf, Families: file.Families}
 	for i, raw := range file.Models {
 		e, err := parsePrice(raw)
 		if err != nil {
@@ -103,6 +111,10 @@ func parsePrice(raw json.RawMessage) (Price, error) {
 		Over             *rawRates `json:"over"`
 		Source           string    `json:"source"`
 		Note             string    `json:"note"`
+		Kind             string    `json:"kind"`
+		Checked          string    `json:"checked"`
+		Dated            bool      `json:"dated"`
+		Suffixes         []string  `json:"suffixes"`
 	}
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return Price{}, err
@@ -114,7 +126,10 @@ func parsePrice(raw json.RawMessage) (Price, error) {
 	if err != nil {
 		return Price{}, err
 	}
-	p := Price{Match: e.Match, Rates: r, Source: e.Source, Note: e.Note}
+	p := Price{Match: e.Match, Rates: r, Source: e.Source, Note: e.Note, Kind: e.Kind, Checked: e.Checked, Dated: e.Dated, Suffixes: e.Suffixes}
+	if p.Kind == "" {
+		p.Kind = "list"
+	}
 	switch {
 	case e.OverPromptTokens < 0 || (e.OverPromptTokens > 0) != (e.Over != nil):
 		return Price{}, errors.New("over_prompt_tokens and over go together")
@@ -129,9 +144,16 @@ func parsePrice(raw json.RawMessage) (Price, error) {
 }
 
 // with returns the table with the user's entries: an entry replaces the one
-// with the same Match, or is added.
-func (p Prices) with(user []Price) Prices {
+// with the same Match, or is added. Family fallbacks merge by bare model name.
+func (p Prices) with(user []Price, families map[string]string) Prices {
 	out := Prices{AsOf: p.AsOf, Models: append([]Price(nil), p.Models...)}
+	out.Families = make(map[string]string, len(p.Families)+len(families))
+	for name, model := range p.Families {
+		out.Families[name] = model
+	}
+	for name, model := range families {
+		out.Families[name] = model
+	}
 	for _, u := range user {
 		replaced := false
 		for i := range out.Models {
@@ -150,7 +172,7 @@ func (p Prices) lookup(model string) (Price, bool) {
 	var best Price
 	found := false
 	for _, e := range p.Models {
-		if !isModelPrefix(model, e.Match) {
+		if !e.matches(model) {
 			continue
 		}
 		if !found || len(e.Match) > len(best.Match) {
@@ -158,6 +180,24 @@ func (p Prices) lookup(model string) (Price, bool) {
 		}
 	}
 	return best, found
+}
+
+func (p Price) matches(model string) bool {
+	switch {
+	case p.Dated:
+		if model == p.Match {
+			return true
+		}
+		if !strings.HasPrefix(model, p.Match) {
+			return false
+		}
+		suffix := model[len(p.Match):]
+		return len(suffix) == 9 && (suffix[0] == '-' || suffix[0] == '@') && isASCIIAllDigits(suffix[1:])
+	case p.Kind == "public API equivalent":
+		return isModelMatch(model, p.Match, p.Suffixes)
+	default:
+		return isModelPrefix(model, p.Match)
+	}
 }
 
 // isModelPrefix reports whether model begins with prefix at a model-name
@@ -172,11 +212,104 @@ func isModelPrefix(model, prefix string) bool {
 	if len(model) == len(prefix) {
 		return true
 	}
-	switch model[len(prefix)] {
+	return modelDelimiter(model[len(prefix)])
+}
+
+// isModelMatch reports whether prefix occurs at model-name boundaries.
+// Hosted model ids can carry an organization prefix or deployment suffix.
+// Requiring delimiters on both sides stops claude-opus-5-50 from matching
+// claude-opus-5-5, and stops a public model name inside a longer word.
+func isModelMatch(model, prefix string, suffixes []string) bool {
+	if prefix == "" {
+		return false
+	}
+	for offset := 0; offset <= len(model)-len(prefix); {
+		i := strings.Index(model[offset:], prefix)
+		if i < 0 {
+			return false
+		}
+		i += offset
+		end := i + len(prefix)
+		if i == 0 || modelDelimiter(model[i-1]) {
+			remainder := model[end:]
+			if remainder == "" || slices.Contains(suffixes, remainder) {
+				return true
+			}
+		}
+		offset = i + 1
+	}
+	return false
+}
+
+func modelDelimiter(b byte) bool {
+	switch b {
 	case '-', '@', ':', '.', '/':
 		return true
 	}
 	return false
+}
+
+// baseModelID removes a harness's context-tier suffix and pi provider path.
+// Organization prefixes around a public model name are left for isModelMatch.
+func baseModelID(model string, pi bool) string {
+	if i := strings.LastIndex(model, "["); i >= 0 && strings.HasSuffix(model, "]") {
+		model = model[:i]
+	}
+	if pi {
+		if i := strings.LastIndex(model, "/"); i >= 0 {
+			model = model[i+1:]
+		}
+	}
+	return model
+}
+
+// normalizeSessions resolves model aliases before any price lookup or model
+// grouping. A bare family uses the most frequent full id of that family in
+// the same root session, with the table fallback when the session has none.
+func (p Prices) normalizeSessions(sessions []Session) {
+	counts := map[string]map[string]map[string]int{}
+	for i := range sessions {
+		s := &sessions[i]
+		if counts[s.ID] == nil {
+			counts[s.ID] = map[string]map[string]int{}
+		}
+		for j := range s.events {
+			s.events[j].model = baseModelID(s.events[j].model, s.Harness == Pi)
+			model := s.events[j].model
+			for bare := range p.Families {
+				if model != bare && strings.Contains("-"+model+"-", "-"+bare+"-") {
+					if counts[s.ID][bare] == nil {
+						counts[s.ID][bare] = map[string]int{}
+					}
+					counts[s.ID][bare][model]++
+				}
+			}
+		}
+	}
+	resolved := map[string]map[string]string{}
+	for root, byFamily := range counts {
+		resolved[root] = map[string]string{}
+		for bare, fallback := range p.Families {
+			best, bestN := fallback, 0
+			for model, n := range byFamily[bare] {
+				if n > bestN || n == bestN && model > best {
+					best, bestN = model, n
+				}
+			}
+			resolved[root][bare] = best
+		}
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		for _, events := range [][]event{s.events, s.turnEvents} {
+			for j := range events {
+				events[j].model = baseModelID(events[j].model, s.Harness == Pi)
+				if full, ok := resolved[s.ID][events[j].model]; ok {
+					events[j].model = full
+				}
+			}
+		}
+	}
 }
 
 // price gives an event its cost: a cost the harness recorded stays, a
@@ -184,6 +317,10 @@ func isModelPrefix(model, prefix string) bool {
 // prompt size, and the tokens of a model with no price are counted as
 // unpriced.
 func (p Prices) price(ev event) (Counts, bool) {
+	ev.model = baseModelID(ev.model, false)
+	if full, ok := p.Families[ev.model]; ok {
+		ev.model = full
+	}
 	c := ev.Counts
 	if c.Unpriced != 0 {
 		return c, true

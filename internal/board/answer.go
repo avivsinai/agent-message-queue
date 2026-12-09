@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -86,6 +87,17 @@ func (q AnswerRequest) selectOverrule(inbox Inbox) (QuestionPlan, string, error)
 
 type SubmitAnswer func(context.Context, AnswerRequest) AnswerResult
 
+// answerTextMaxBytes is the UTF-8 byte limit for one interactive answer.
+const answerTextMaxBytes = 64 << 10
+
+// A JSON string can use six bytes for every text byte. The envelope leaves
+// ample bounded room for that escaping and the action and item fields.
+const answerRequestMaxBytes = 1 << 20
+
+func answerTextLimit() string {
+	return fmt.Sprintf("%d KiB (%d bytes)", answerTextMaxBytes/(1<<10), answerTextMaxBytes)
+}
+
 func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "application/json")
@@ -108,7 +120,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		write(http.StatusUnsupportedMediaType, AnswerResult{Reason: "expected JSON"})
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, (16<<10)-1))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, answerRequestMaxBytes))
 	if err != nil {
 		write(http.StatusRequestEntityTooLarge, AnswerResult{Reason: "request exceeds the size limit or could not be read"})
 		return
@@ -118,8 +130,8 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		write(http.StatusBadRequest, AnswerResult{Reason: "invalid answer request"})
 		return
 	}
-	if len(request.Text) > 4<<10 {
-		write(http.StatusBadRequest, AnswerResult{Reason: "the answer is over 4 KiB"})
+	if len(request.Text) > answerTextMaxBytes {
+		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("the answer is %d bytes; the limit is %s", len(request.Text), answerTextLimit())})
 		return
 	}
 	result := l.Submit(r.Context(), request)
@@ -174,10 +186,15 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"]}
+	if q.Action == "add-order" {
+		return q, q.Item == "" && q.Option == "" && q.Text != ""
+	}
 	if q.Item == "" {
 		return AnswerRequest{}, false
 	}
 	switch q.Action {
+	case "withdraw-order":
+		return q, q.Option == "" && q.Text == ""
 	case "answer":
 		return q, (q.Option != "") != (q.Text != "")
 	case "overrule":

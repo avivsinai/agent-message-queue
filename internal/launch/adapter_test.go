@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -215,6 +216,18 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	if result := adapter.CaptureIdentity(CaptureRequest{}); result.State != CaptureUnsupported || result.Degraded || result.CanPersist() {
 		t.Fatalf("mint capture result = %#v", result)
 	}
+	withResumeInput := request
+	withResumeInput.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}
+	promptedResume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest: withResumeInput, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPromptedTail := []string{"--resume", testConversationID, "continue the seat"}
+	if !reflect.DeepEqual(promptedResume.Argv[len(promptedResume.Argv)-3:], wantPromptedTail) {
+		t.Fatalf("prompted resume argv = %q", promptedResume.Argv)
+	}
 
 	// w7bd live check: a seat that never took a turn was resumed into
 	// Claude's "No conversation found" exit. Empty projects proves unsaved;
@@ -274,6 +287,7 @@ func TestClaudePlansUseExactMintAndResumeShapes(t *testing.T) {
 	literalRequest := request
 	literalRequest.CommittedArgs = append(slices.Clone(request.CommittedArgs), "--name", unrelatedID)
 	literalRequest.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: unrelatedID, SHA256: initialInputDigest(unrelatedID)}
+	literalRequest.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "not for an unsaved conversation", SHA256: initialInputDigest("not for an unsaved conversation")}
 	literal, err := candidate.PlanResume(ResumeRequest{
 		PlanRequest: literalRequest, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
 	})
@@ -461,12 +475,24 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 		t.Fatalf("capabilities = %#v", capabilities)
 	}
 	request := planRequest(project, PiProvider)
+	withoutModel, err := adapter.PlanFresh(request)
+	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--session-id", withoutModel.ConversationID}) {
+		t.Fatalf("plan without model = %#v, %v", withoutModel, err)
+	}
+	request.CommittedArgs = []string{"--model", "provider/model:high"}
 	fresh, err := adapter.PlanFresh(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
+	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
+	}
+	for _, model := range []string{"", "-x"} {
+		invalid := request
+		invalid.CommittedArgs = []string{"--model", model}
+		if _, err := adapter.PlanFresh(invalid); err == nil {
+			t.Errorf("PlanFresh accepted model %q", model)
+		}
 	}
 	// #1188 review: two pi seats of one launch in one cwd got the same
 	// --session-id (the shared launch nonce), so they shared a pi session.
@@ -493,8 +519,26 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(resume.Argv, []string{executable, "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
+	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
+	}
+	withResumeInput := request
+	withResumeInput.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}
+	promptedResume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest: withResumeInput, Conversation: ConversationIdentity{Provider: PiProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(promptedResume.Argv[len(promptedResume.Argv)-3:], []string{"--session-id", testConversationID, "continue the seat"}) {
+		t.Fatalf("prompted resume plan = %#v", promptedResume)
+	}
+	attachResume := request
+	attachResume.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "@secret.txt", SHA256: initialInputDigest("@secret.txt")}
+	if _, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest: attachResume, Conversation: ConversationIdentity{Provider: PiProvider, ID: testConversationID},
+	}); err == nil {
+		t.Fatal("resume input @secret.txt was planned as a pi attachment")
 	}
 	adapter.probe = fakeCommandProbe{path: executable, outputs: map[string]string{"--version": "1.1.9\n"}}
 	if capabilities := adapter.Capabilities(context.Background()); capabilities.Available || capabilities.Reason != "provider_version_unsupported" {
@@ -624,6 +668,17 @@ func TestCodexPlansUseExactCaptureAndResumeShapes(t *testing.T) {
 			t.Fatalf("resume argv used forbidden heuristic: %q", resume.Argv)
 		}
 	}
+	withResumeInput := request
+	withResumeInput.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}
+	promptedResume, err := adapter.PlanResume(ResumeRequest{
+		PlanRequest: withResumeInput, Conversation: ConversationIdentity{Provider: CodexProvider, ID: testConversationID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(promptedResume.Argv[len(promptedResume.Argv)-2:], []string{testConversationID, "continue the seat"}) {
+		t.Fatalf("prompted resume argv = %q", promptedResume.Argv)
+	}
 }
 
 func TestAdapterEnvAndArgGrammarFailsClosed(t *testing.T) {
@@ -692,6 +747,79 @@ func TestAdapterRejectsProjectTrackedProviderSymlinkBeforeSentinelExec(t *testin
 	}
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("provider sentinel was executed: %v", statErr)
+	}
+}
+
+func TestCodexDaemonResumeAppendsResumeInput(t *testing.T) {
+	project, executable := testExecutable(t, CodexProvider)
+	request := planRequest(project, CodexProvider)
+	request.EnvOverlay = nil
+	request.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}
+	plan, err := NewCodexAdapter(executable).PlanResumeDaemon(ResumeRequest{
+		PlanRequest:  request,
+		Conversation: ConversationIdentity{Provider: CodexProvider, ID: testConversationID},
+		Capture:      ConversationCapture{Source: CodexDaemonThreadV1},
+	}, filepath.Join(project, "daemon.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(plan.Argv[len(plan.Argv)-2:], []string{testConversationID, "continue the seat"}) ||
+		plan.InitialInput == nil || plan.InitialInput.ArgvIndex != len(plan.Argv)-1 {
+		t.Fatalf("daemon resume plan = %#v", plan)
+	}
+}
+
+func TestResumeInputValidationHasTypedReason(t *testing.T) {
+	for _, test := range []struct {
+		provider string
+		adapter  HarnessAdapter
+	}{
+		{provider: ClaudeProvider, adapter: NewClaudeAdapter(ClaudeProvider)},
+		{provider: CodexProvider, adapter: NewCodexAdapter(CodexProvider)},
+		{provider: PiProvider, adapter: NewPiAdapter(PiProvider)},
+	} {
+		t.Run(test.provider, func(t *testing.T) {
+			request := planRequest(t.TempDir(), test.provider)
+			request.ResumeInput = &InitialInputRequest{Kind: InitialInputFile, Value: "continue", SHA256: initialInputDigest("continue")}
+			if test.provider == PiProvider {
+				request.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "@secret.txt", SHA256: initialInputDigest("@secret.txt")}
+			}
+			_, freshErr := test.adapter.PlanFresh(request)
+			_, resumeErr := test.adapter.PlanResume(ResumeRequest{PlanRequest: request, Conversation: ConversationIdentity{Provider: test.provider, ID: testConversationID}})
+			if !errors.Is(freshErr, errResumeInputInvalid) || !errors.Is(resumeErr, errResumeInputInvalid) {
+				t.Fatalf("fresh error = %v, resume error = %v, want %s", freshErr, resumeErr, ReasonResumeInputInvalid)
+			}
+		})
+	}
+}
+
+func TestResumeInputRefusesUnsupportedProviders(t *testing.T) {
+	for _, provider := range []string{GrokProvider, CursorProvider, AgyProvider} {
+		t.Run(provider, func(t *testing.T) {
+			project, executable := testExecutable(t, provider)
+			request := planRequest(project, provider)
+			request.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue", SHA256: initialInputDigest("continue")}
+			var err error
+			switch provider {
+			case GrokProvider:
+				_, err = NewGrokAdapter(executable).PlanFresh(request)
+			case CursorProvider:
+				_, err = NewCursorAdapter(executable).PlanFresh(request)
+			case AgyProvider:
+				_, err = NewAgyAdapter(executable).PlanFresh(request)
+			}
+			if err == nil || !strings.Contains(err.Error(), "resume input is unsupported") {
+				t.Fatalf("resume input error = %v", err)
+			}
+		})
+	}
+	project, executable := testExecutable(t, "acp-agent")
+	request := planRequest(project, "acp")
+	request.ResumePolicy = ResumeFresh
+	request.Command = []string{executable}
+	request.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue", SHA256: initialInputDigest("continue")}
+	if _, err := NewACPAdapter("/usr/bin/true").PlanFresh(request); err == nil || !strings.Contains(err.Error(), "resume input is unsupported") {
+		t.Fatalf("acp resume input error = %v", err)
 	}
 }
 

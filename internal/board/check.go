@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,26 @@ const (
 	// Shipped and no answered question names it, so the owner never gave
 	// the go. The notifier tells the lead once per task.
 	ProblemDoorWithoutGo ProblemKind = "door_without_go"
+	// ProblemIdleSeatReadyWork: a live seat has no in-progress or ready card
+	// and no open todo while an unassigned ready bead waits to be claimed.
+	ProblemIdleSeatReadyWork ProblemKind = "idle_seat_ready_work"
+	// ProblemReadyQueueLow: zero unassigned ready beads remain while at least
+	// one live seat sits idle with no active card or open todo.
+	ProblemReadyQueueLow ProblemKind = "ready_queue_low"
+	// ProblemPRReadyToMerge identifies one green and GitHub-approved current
+	// head. AMQ review messages never grant readiness.
+	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
+	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
+	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
+	// ProblemPRUnreviewed means no review has been requested or submitted
+	// for over an hour, regardless of the PR's GitHub author.
+	ProblemPRUnreviewed      ProblemKind = "pr_unreviewed"
+	ProblemUnreleasedCommits ProblemKind = "unreleased_commits"
+	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
+	// in-progress bead with an expired lease and shows no activity past
+	// liveness_window, or keeps wake-eligible unread mail past liveness_window
+	// without draining.
+	ProblemSeatSilentOnWork ProblemKind = "seat_silent_on_work"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -41,7 +62,7 @@ const (
 func (p Problem) Incident() string {
 	parts := []string{string(p.Kind)}
 	switch p.Kind {
-	case ProblemSeatStalled, ProblemSeatAtLimit:
+	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
@@ -55,11 +76,17 @@ func (p Problem) Incident() string {
 		// the same seat notices again. A marker with no opened_at shares
 		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo:
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed:
+		parts = append(parts, p.CardID)
+	case ProblemPRUnreviewed:
+		parts = append(parts, p.CardID)
+	case ProblemUnreleasedCommits:
+		parts = append(parts, p.Source, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
-	case ProblemBoardStale:
+	case ProblemBoardStale, ProblemReadyQueueLow:
 	default:
 		return ""
 	}
@@ -88,6 +115,9 @@ type Problem struct {
 	summary          string
 	readyTitle       string
 	readyWait        time.Duration
+	claimCommand     string
+	seatNudge        string
+	idleHandles      []string
 	ambiguousSession bool
 }
 
@@ -138,12 +168,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err
 	}
-	type cardAt struct{ card *Card }
-	cards := map[string]cardAt{}
+	cards := map[string]*Card{}
 	for col := range m.Columns {
 		for i := range m.Columns[col].Cards {
 			c := &m.Columns[col].Cards[i]
-			cards[c.ID] = cardAt{card: c}
+			cards[c.ID] = c
 		}
 	}
 	problems := []Problem{}
@@ -159,7 +188,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	problems = append(problems, accountNearCap(m, now)...)
 	seen := map[string]bool{}
 	add := func(st Station, kind ProblemKind, id string, text string) *Problem {
-		key := string(kind) + "\x00" + st.Handle + "\x00" + id
+		dedupID := id
+		if kind == ProblemSeatStalled || kind == ProblemSeatAtLimit || kind == ProblemSeatSilentOnWork {
+			dedupID = ""
+		}
+		key := string(kind) + "\x00" + st.Handle + "\x00" + dedupID
 		if st.HandleSessions > 0 {
 			if seen[key] {
 				return nil
@@ -176,6 +209,12 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		problems = append(problems, problem)
 		return &problems[len(problems)-1]
 	}
+	readyBeads := unassignedReadyBeads(m)
+	var idleSeats []Station
+	var idleLabels []string
+	var idleHandles []string
+	seenIdleLabel := map[string]bool{}
+	seenIdleHandle := map[string]bool{}
 	for _, st := range m.Stations {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
@@ -206,8 +245,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			if len(st.Now) > 0 {
 				first := st.Now[0]
 				title := first
-				if row, ok := cards[first]; ok {
-					title = row.card.Title
+				if card, ok := cards[first]; ok {
+					title = card.Title
 				}
 				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at its plan limit and owns %d current card(s), first: %s", seat, len(st.Now), title))
 			}
@@ -216,17 +255,22 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
 			hasStarted := false
+			hasReady := false
 			for _, id := range st.Now {
-				if row, ok := cards[id]; ok && row.card.Stage == StageInProgress {
-					hasStarted = true
+				if card, ok := cards[id]; ok {
+					switch card.Stage {
+					case StageInProgress:
+						hasStarted = true
+					case StageReady:
+						hasReady = true
+					}
 				}
 			}
 			for _, id := range st.Now {
-				row, ok := cards[id]
+				card, ok := cards[id]
 				if !ok {
 					continue
 				}
-				card := row.card
 				title := card.Title
 				switch card.Stage {
 				case StageReady:
@@ -242,6 +286,55 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					}
 				}
 			}
+			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) {
+				idleSeats = append(idleSeats, st)
+				if !seenIdleLabel[seat] {
+					seenIdleLabel[seat] = true
+					idleLabels = append(idleLabels, seat)
+				}
+				if !seenIdleHandle[st.Handle] {
+					seenIdleHandle[st.Handle] = true
+					idleHandles = append(idleHandles, st.Handle)
+				}
+			}
+		}
+		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
+			if silent.CardID != "" && silent.Request == "" {
+				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
+					added.seatNudge = silent.seatNudge
+				}
+			} else {
+				problems = append(problems, silent)
+			}
+		}
+	}
+	if len(idleSeats) > 0 {
+		if len(readyBeads) > 0 {
+			top := readyBeads[0]
+			for _, st := range idleSeats {
+				seat := st.Handle
+				if st.HandleSessions == 0 && st.Session != "" {
+					seat = st.Session + "/" + seat
+				}
+				claimCmd := claimCommandForSeat(top, st.Handle)
+				added := add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
+				if added != nil {
+					added.readyTitle = top.Title
+					added.claimCommand = claimCmd
+				}
+			}
+		} else if beadsSourceHealthy(m.Sources) {
+			slices.Sort(idleLabels)
+			slices.Sort(idleHandles)
+			verb := "is"
+			if len(idleLabels) > 1 {
+				verb = "are"
+			}
+			problems = append(problems, Problem{
+				Kind:        ProblemReadyQueueLow,
+				Text:        fmt.Sprintf("no unassigned ready beads remain while %s %s idle with no active card or open todo", strings.Join(idleLabels, ", "), verb),
+				idleHandles: idleHandles,
+			})
 		}
 	}
 	for _, ask := range m.Asks {
@@ -322,6 +415,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		problems = append(problems, problem)
 	}
+	problems = append(problems, radarProblems(m, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
@@ -347,17 +441,355 @@ func problemSeverity(k ProblemKind) int {
 		return 6
 	case ProblemSeatStalled:
 		return 7
-	case ProblemDecisionWithoutOptions:
+	case ProblemSeatSilentOnWork:
 		return 8
-	case ProblemNotWorked:
+	case ProblemDecisionWithoutOptions:
 		return 9
-	case ProblemReadyNotBegun:
+	case ProblemNotWorked:
 		return 10
-	case ProblemReplyOverdue:
+	case ProblemReadyNotBegun:
 		return 11
-	case ProblemNewsOverdue:
+	case ProblemIdleSeatReadyWork:
 		return 12
-	default:
+	case ProblemReadyQueueLow:
 		return 13
+	case ProblemPRCIFailed:
+		return 14
+	case ProblemReplyOverdue:
+		return 15
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval:
+		return 16
+	case ProblemNewsOverdue:
+		return 17
+	case ProblemPRUnreviewed:
+		return 18
+	case ProblemUnreleasedCommits:
+		return 19
+	default:
+		return 20
 	}
+}
+
+func beadsSourceHealthy(sources []SourceView) bool {
+	for _, src := range sources {
+		if src.Name == "beads" {
+			return !src.ReadFailed && src.Status == StatusOK
+		}
+	}
+	return false
+}
+
+func participantMatchesSeat(p Participant, st Station) bool {
+	return p.Project == "" && p.Handle == st.Handle && p.Session == st.Session
+}
+
+func openWorkForSeat(m Model, st Station) []openWorkAsk {
+	seen := map[string]bool{}
+	var out []openWorkAsk
+	for _, ask := range m.openWork {
+		if !participantMatchesSeat(ask.Owner, st) {
+			continue
+		}
+		if ask.Key != "" {
+			if seen[ask.Key] {
+				continue
+			}
+			seen[ask.Key] = true
+		}
+		out = append(out, ask)
+	}
+	for _, ask := range m.Asks {
+		if ask.Human || (ask.Kind != "todo" && ask.Kind != "review_request") || !participantMatchesSeat(ask.Owner, st) {
+			continue
+		}
+		if ask.Key != "" {
+			if seen[ask.Key] {
+				continue
+			}
+			seen[ask.Key] = true
+		}
+		out = append(out, openWorkAsk{
+			Key:     ask.Key,
+			Kind:    ask.Kind,
+			Subject: ask.Subject,
+			Owner:   ask.Owner,
+			Opened:  ask.Opened,
+		})
+	}
+	slices.SortFunc(out, func(a, b openWorkAsk) int {
+		if a.Opened.IsZero() != b.Opened.IsZero() {
+			if a.Opened.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(a.Opened.Compare(b.Opened), cmp.Compare(a.Key, b.Key))
+	})
+	return out
+}
+
+func hasOpenWork(m Model, st Station) bool {
+	return len(openWorkForSeat(m, st)) > 0
+}
+
+func workKindLabel(kind string) string {
+	if kind == "review_request" {
+		return "review request"
+	}
+	return kind
+}
+
+func seatLatestEvidence(st Station) time.Time {
+	at := st.EvidenceAt
+	if st.WorkActivity.After(at) {
+		at = st.WorkActivity
+	}
+	if st.lastReadAt.After(at) {
+		at = st.lastReadAt
+	}
+	return at
+}
+
+func seatUndrainedMail(st Station, cfg Config, now time.Time) (time.Duration, bool) {
+	if !st.Counted || st.Eligible <= 0 {
+		return 0, false
+	}
+	arrived := st.eligibleArrived
+	if arrived.IsZero() && st.OldestEligibleUnreadAgeSeconds > 0 {
+		arrived = now.Add(-seconds(st.OldestEligibleUnreadAgeSeconds))
+	}
+	if arrived.IsZero() {
+		return 0, false
+	}
+	oldest := now.Sub(arrived)
+	if oldest <= cfg.LivenessWindow {
+		return 0, false
+	}
+	if !st.lastReadAt.IsZero() && !st.lastReadAt.Before(arrived) {
+		return 0, false
+	}
+	return oldest, true
+}
+
+func expiredBeadLease(st Station, cards map[string]*Card, now time.Time) (*Card, time.Time) {
+	var best *Card
+	var bestExp time.Time
+	for _, id := range st.Now {
+		card, ok := cards[id]
+		if !ok || card.Stage != StageInProgress {
+			continue
+		}
+		for _, item := range card.Items {
+			if item.Ref.Kind != RefBead || item.State != StateActive {
+				continue
+			}
+			for _, ev := range item.Evidence {
+				if ev.Field != FieldLeaseExpiresAt || ev.At.IsZero() || !ev.At.Before(now) {
+					continue
+				}
+				if best == nil || ev.At.Before(bestExp) || (ev.At.Equal(bestExp) && card.ID < best.ID) {
+					best, bestExp = card, ev.At
+				}
+			}
+		}
+	}
+	return best, bestExp
+}
+
+func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.Time) bool {
+	for _, other := range stations {
+		if other.Handle != st.Handle || other.Session == st.Session {
+			continue
+		}
+		if other.State == StationWorking {
+			return true
+		}
+		if latest := seatLatestEvidence(other); !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
+			return true
+		}
+	}
+	return false
+}
+
+func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) (Problem, bool) {
+	switch st.State {
+	case StationDialog, StationLimit, StationStalled:
+		return Problem{}, false
+	case StationUnknown:
+		if !st.Counted {
+			return Problem{}, false
+		}
+	}
+	workAsks := openWorkForSeat(m, st)
+	expiredCard, leaseExp := expiredBeadLease(st, cards, now)
+	if expiredCard != nil && st.HandleSessions > 0 && handleActiveElsewhere(m.Stations, st, cfg, now) {
+		expiredCard, leaseExp = nil, time.Time{}
+	}
+	if len(workAsks) == 0 && expiredCard == nil {
+		return Problem{}, false
+	}
+	// A seat that stays in one turn past liveness_window without draining
+	// wake-eligible unread mail stays Working (or NotMeasured/Unknown) and
+	// never triggers StationStalled; catch it here while it holds work.
+	if st.State != StationOff {
+		if oldestEligible, undrained := seatUndrainedMail(st, cfg, now); undrained {
+			unread := unreadLine(st.Eligible, oldestEligible, st.Passive)
+			if len(workAsks) > 0 {
+				ask := workAsks[0]
+				kind := workKindLabel(ask.Kind)
+				subject := cleanTitle(ask.Subject)
+				return Problem{
+					Kind:      ProblemSeatSilentOnWork,
+					Session:   st.Session,
+					Handle:    st.Handle,
+					Request:   ask.Key,
+					Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
+					seatNudge: fmt.Sprintf("You hold open %s %q with %s waiting undrained. Finish or pause this turn, run `amq drain --for-turn`, and reply with your status.", kind, subject, unread),
+				}, true
+			}
+			title := cleanTitle(expiredCard.Title)
+			return Problem{
+				Kind:      ProblemSeatSilentOnWork,
+				Session:   st.Session,
+				Handle:    st.Handle,
+				CardID:    expiredCard.ID,
+				Text:      fmt.Sprintf("%s holds %s (bead lease expired %s ago) with %s undrained (no drain since mail arrived)", seat, title, age(now.Sub(leaseExp)), unread),
+				seatNudge: fmt.Sprintf("Your bead lease for %s expired %s ago and %s wait undrained. Finish or pause this turn, run `amq drain --for-turn`, and post your status.", title, age(now.Sub(leaseExp)), unread),
+			}, true
+		}
+	}
+	if st.State == StationWorking {
+		return Problem{}, false
+	}
+	latest := seatLatestEvidence(st)
+	if !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
+		return Problem{}, false
+	}
+	silenceClause := "with no activity observed"
+	if !latest.IsZero() {
+		silenceClause = "and shows no mail or usage for " + age(now.Sub(latest))
+	}
+	for _, ask := range workAsks {
+		if ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
+			continue
+		}
+		kind := workKindLabel(ask.Kind)
+		subject := cleanTitle(ask.Subject)
+		openedAge := age(now.Sub(ask.Opened))
+		return Problem{
+			Kind:      ProblemSeatSilentOnWork,
+			Session:   st.Session,
+			Handle:    st.Handle,
+			Request:   ask.Key,
+			Text:      fmt.Sprintf("%s holds open %s %q (%s) %s", dialogSeat, kind, subject, openedAge, silenceClause),
+			seatNudge: fmt.Sprintf("You hold open %s %q (opened %s ago) with no recent activity. Drain mail and reply with your status, or tell the lead in one line if blocked.", kind, subject, openedAge),
+		}, true
+	}
+	if expiredCard != nil {
+		title := cleanTitle(expiredCard.Title)
+		expiredAge := age(now.Sub(leaseExp))
+		return Problem{
+			Kind:      ProblemSeatSilentOnWork,
+			Session:   st.Session,
+			Handle:    st.Handle,
+			CardID:    expiredCard.ID,
+			Text:      fmt.Sprintf("%s holds %s with bead lease expired %s ago %s", seat, title, expiredAge, silenceClause),
+			seatNudge: fmt.Sprintf("Your bead lease for %s expired %s ago with no recent activity. Heartbeat or post a one-line status update, or unclaim it if you stopped.", title, expiredAge),
+		}, true
+	}
+	return Problem{}, false
+}
+
+func claimBeadCommand(card Card) string {
+	for _, a := range card.Actions {
+		if a.Label == "claim bead" && a.IsContext() {
+			return a.Command
+		}
+	}
+	return ""
+}
+
+// claimCommandForSeat binds the card's claim action to the target seat's
+// validated AMQ handle so claiming never falls back to a shared git/OS user.
+func claimCommandForSeat(card Card, handle string) string {
+	for _, a := range card.Actions {
+		if a.Label != "claim bead" || !a.IsContext() {
+			continue
+		}
+		if validHandle(handle) && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
+			argv := make([]string, 0, 3+len(a.Argv)-4)
+			argv = append(argv, "bd", "--actor", handle)
+			argv = append(argv, a.Argv[4:]...)
+			return Quote(argv)
+		}
+		return a.Command
+	}
+	return ""
+}
+
+func unassignedReadyBeads(m Model) []Card {
+	parents := map[taskRef]bool{}
+	for _, column := range m.Columns {
+		for _, card := range column.Cards {
+			for _, item := range card.Items {
+				if item.Source != "beads" || item.State == StateDone || item.State == StatePlanned {
+					continue
+				}
+				for _, relation := range item.Relations {
+					if !relation.Inferred && relation.Basis == "parent-child" && relation.To.Kind == RefBead {
+						parents[taskRef{item.Namespace, relation.To}] = true
+					}
+				}
+			}
+		}
+	}
+	var out []Card
+	for _, column := range m.Columns {
+		if column.ID != ColumnUnclaimed {
+			continue
+		}
+		for _, card := range column.Cards {
+			if len(card.Owners) > 0 || isEpic(card) || isKnownParent(card, parents) || claimBeadCommand(card) == "" {
+				continue
+			}
+			isOpenBead := false
+			for _, item := range card.Items {
+				if item.Ref.Kind == RefBead && item.State == StateOpenUnowned {
+					isOpenBead = true
+					break
+				}
+			}
+			if isOpenBead {
+				out = append(out, card)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Card) int {
+		ap, ak := recordedPriority(a)
+		bp, bk := recordedPriority(b)
+		if ak != bk {
+			if ak {
+				return -1
+			}
+			return 1
+		}
+		if ap != bp {
+			return cmp.Compare(ap, bp)
+		}
+		as, bs := a.Reason.Since, b.Reason.Since
+		if as.IsZero() != bs.IsZero() {
+			if !as.IsZero() {
+				return -1
+			}
+			return 1
+		}
+		if !as.Equal(bs) {
+			if as.Before(bs) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
 }

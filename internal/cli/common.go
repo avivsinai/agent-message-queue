@@ -319,6 +319,24 @@ func defaultMe() string {
 	return ""
 }
 
+// guardReservedOwnerHandle stops a seat from acting as the owner while its
+// own AM_ME pin is set. It is not a security boundary: unsetting AM_ME or
+// using a plain terminal bypasses it by design.
+func guardReservedOwnerHandle(me string) error {
+	raw := os.Getenv(envMe)
+	if strings.TrimSpace(raw) == "" || me != reservedHumanHandle {
+		return nil
+	}
+	pinned, err := normalizeHandle(raw)
+	if err != nil {
+		return ContextMismatchError("refusing to act as reserved owner handle %q with malformed AM_ME: %v; use an unpinned owner terminal", me, err)
+	}
+	if pinned == reservedHumanHandle {
+		return nil
+	}
+	return ContextMismatchError("refusing to act as reserved owner handle %q from seat %q (AM_ME); use an unpinned owner terminal", me, pinned)
+}
+
 func requireMe(handle string) error {
 	if strings.TrimSpace(handle) != "" {
 		return nil
