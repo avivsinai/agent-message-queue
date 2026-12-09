@@ -220,31 +220,31 @@ func buildOwnerWithdrawalFixture(t *testing.T) (string, []testOpener) {
 	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "alpha"), humanAsk.id+".md"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A sibling addressee on the same opener is not selected by beta's
-	// withdrawal. This case is from codex-lead review of o7s6 round 2.
-	sibling := openers[0]
-	sibling.id = settleTestID(time.Now().UTC().Add(-2*time.Hour), 0, "pid_sibling")
-	sibling.to = "gamma"
-	sibling.kind = format.KindQuestion
-	sibling.subject = "keep the gamma addressee open"
-	sibling.created = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
-	message = format.Message{Header: format.Header{
-		Schema: format.CurrentSchema, ID: sibling.id, From: sibling.from, To: []string{sibling.to},
-		Thread: "p2p/alpha__beta", Subject: sibling.subject, Created: sibling.created,
-		Priority: format.PriorityNormal, Kind: sibling.kind,
-	}}
+	// One opener has two addressees. Beta's withdrawal must leave its
+	// sibling gamma obligation open (codex-lead review of o7s6 round 2).
+	if err := fsq.EnsureAgentDirs(root, "gamma"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(fsq.AgentInboxNew(root, "beta"), openers[0].id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err = format.ParseMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.To = []string{"beta", "gamma"}
+	message.Header.Kind = format.KindQuestion
 	raw, err = message.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fsq.EnsureAgentDirs(root, "gamma"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "gamma"), sibling.id+".md"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "alpha"), sibling.id+".md"), raw, 0o600); err != nil {
-		t.Fatal(err)
+	for _, folder := range []string{
+		fsq.AgentInboxNew(root, "beta"), fsq.AgentInboxNew(root, "gamma"), fsq.AgentOutboxSent(root, "alpha"),
+	} {
+		if err := os.WriteFile(filepath.Join(folder, openers[0].id+".md"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root, openers[:3]
 }
