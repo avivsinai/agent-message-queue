@@ -103,7 +103,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "projects", Title: "Projects", nav: secondaryNav,
-		page: func(_ *pageData, m Model) any { return projectPageFields(m.Projects) },
+		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"projects": projectMachineFields(m.Projects)}
 		},
@@ -115,7 +115,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "roadmap", Title: "Roadmap", nav: secondaryNav,
-		page: func(_ *pageData, m Model) any { return projectPageFields(m.Projects) },
+		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
 		fields: func(m Model) map[string]any {
 			return map[string]any{"projects": projectMachineFields(m.Projects)}
 		},

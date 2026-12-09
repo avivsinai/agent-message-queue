@@ -54,6 +54,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
+	if board.IsDispatchAction(q.Action) {
+		return submitOwnerDispatch(ctx, store, env, state, q, versionMatches)
+	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
