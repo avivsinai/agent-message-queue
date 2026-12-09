@@ -17,8 +17,9 @@ import (
 // validHistoryMessage is a message whose header parses.
 const validHistoryMessage = "---json\n{\"schema\":1}\n---\nx\n"
 
-// Review of #1984 found standing orders and their unlabeled withdrawals deleted by history cleanup.
-func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
+// Review of #1984 found standing orders and unlabeled withdrawals deleted.
+// Each real label is independent; one direct-ref pass covers reply ancestors.
+func TestCleanupHistoryKeepsPinnedAndStandingOrders(t *testing.T) {
 	for _, mode := range []string{"age", "size"} {
 		t.Run(mode, func(t *testing.T) {
 			root := newCleanupMailboxRoot(t, "claude")
@@ -30,11 +31,16 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 			messages := []struct {
 				id, labels, refs, body string
 			}{
-				{"2026-01-01T00-00-00.000Z_pid1_add", "pinned standing-order", "", "[image: note.png]\n"},
-				{"2026-02-01T00-00-00.000Z_pid1_withdraw", "", "2026-01-01T00-00-00.000Z_pid1_add", "withdrawn\n"},
-				{"2026-03-01T00-00-00.000Z_pid1_ordinary", "pinned-old", "", "ordinary\n"},
+				{"2026-01-01T00-00-00.000Z_pid1_pin", "pinned", "", "keep\n"},
+				{"2026-02-01T00-00-00.000Z_pid1_add", "standing-order", "2026-01-01T00-00-00.000Z_pid1_pin", "[image: note.png]\n"},
+				{"2026-03-01T00-00-00.000Z_pid1_withdraw", "", "2026-02-01T00-00-00.000Z_pid1_add", "withdrawn without a label\n"},
+				{"2026-04-01T00-00-00.000Z_pid1_withdraw_labeled", "standing-order-withdrawn", "", "withdrawn\n"},
+				{"2026-05-01T00-00-00.000Z_pid1_ordinary", "pinned-old", "", "ordinary\n"},
+				{"2026-06-01T00-00-00.000Z_pid1_manual_descendant", "", "2026-03-01T00-00-00.000Z_pid1_withdraw", "send --refs, not a reply chain\n"},
 				{freshID, "decision", "", "fresh\n"},
 			}
+			keptIDs := []string{messages[0].id, messages[1].id, messages[2].id, messages[3].id, freshID}
+			removedIDs := []string{messages[4].id, messages[5].id}
 			for _, message := range messages {
 				labels := strings.Fields(message.labels)
 				refs := []string{}
@@ -51,7 +57,7 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 					}
 				}
 			}
-			receiptPath := filepath.Join(fsq.AgentReceipts(root, "claude"), receipt.Filename(messages[0].id, "claude", receipt.StageDrained))
+			receiptPath := filepath.Join(fsq.AgentReceipts(root, "claude"), receipt.Filename(messages[1].id, "claude", receipt.StageDrained))
 			if err := os.MkdirAll(filepath.Dir(receiptPath), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +79,7 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 			if mode == "size" {
 				var capBytes int64
 				for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
-					for _, id := range []string{messages[0].id, messages[1].id, freshID} {
+					for _, id := range keptIDs {
 						info, err := os.Stat(filepath.Join(dir, id+".md"))
 						if err != nil {
 							t.Fatal(err)
@@ -97,13 +103,15 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
-				for _, id := range []string{messages[0].id, messages[1].id, freshID} {
+				for _, id := range keptIDs {
 					if _, err := os.Stat(filepath.Join(dir, id+".md")); err != nil {
 						t.Errorf("kept %s: %v", id, err)
 					}
 				}
-				if _, err := os.Stat(filepath.Join(dir, messages[2].id+".md")); !os.IsNotExist(err) {
-					t.Errorf("ordinary decision remains in %s", dir)
+				for _, id := range removedIDs {
+					if _, err := os.Stat(filepath.Join(dir, id+".md")); !os.IsNotExist(err) {
+						t.Errorf("ordinary or manual descendant %s remains in %s", id, dir)
+					}
 				}
 			}
 			if _, err := os.Stat(image); err != nil {

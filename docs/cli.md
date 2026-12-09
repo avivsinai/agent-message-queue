@@ -511,7 +511,8 @@ lists as open, with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
-this command. A pinned message stays until removed by hand.
+this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,
+and their direct referrers stay until removed by hand.
 A size bound can remove an image an agent has not opened
 yet when no unread or open message names it. --history-older-than also
 removes unparsable follow-up timers set aside as follow-ups/*.bad; an

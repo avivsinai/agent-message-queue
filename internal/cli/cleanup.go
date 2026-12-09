@@ -69,7 +69,8 @@ func runCleanup(args []string) error {
 		"obligation whose opener keeps a copy, and a remote file that",
 		"unread mail or such a message names as",
 		"[image: <path>] are never removed, and nothing is removed unless you run",
-		"this command. A pinned message stays until removed by hand.",
+		"this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,",
+		"and their direct referrers stay until removed by hand.",
 		"A size bound can remove an image an agent has not opened",
 		"yet when no unread or open message names it. --history-older-than also",
 		"removes unparsable follow-up timers set aside as follow-ups/*.bad; an",
@@ -221,22 +222,20 @@ func runCleanup(args []string) error {
 		if err != nil {
 			return err
 		}
-		kept := map[string]bool{}
+		protected := map[string]bool{}
 		for _, entry := range scan.Entries {
 			if slices.ContainsFunc(entry.Labels, func(label string) bool {
 				return label == "pinned" || label == "standing-order" || label == "standing-order-withdrawn"
 			}) {
-				kept[entry.ID] = true
+				protected[entry.ID] = true
 			}
 		}
-		// Keep add/withdrawal chains even when a withdrawal has no label of its own.
-		for changed := true; changed; {
-			changed = false
-			for _, entry := range scan.Entries {
-				if kept[entry.ID] || !slices.ContainsFunc(entry.Refs, func(ref string) bool { return kept[ref] }) {
-					continue
-				}
-				kept[entry.ID], changed = true, true
+		// A reply carries all ancestor refs. Only direct refs to the fixed label
+		// set extend it, so send --refs does not make a retention hierarchy.
+		kept := map[string]bool{}
+		for _, entry := range scan.Entries {
+			if protected[entry.ID] || slices.ContainsFunc(entry.Refs, func(ref string) bool { return protected[ref] }) {
+				kept[entry.ID] = true
 			}
 		}
 		for _, entry := range scan.Entries {
