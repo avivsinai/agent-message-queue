@@ -28,6 +28,7 @@ type QualityChange struct {
 	BaselineSince time.Time `json:"baseline_since"`
 	BaselineUntil time.Time `json:"baseline_until"`
 	Started       time.Time `json:"started"`
+	WindowSeconds int64     `json:"window_seconds"`
 }
 
 // QualityChangeMetrics measures the change's model and miss after Started.
@@ -88,16 +89,13 @@ func parseQualityChange(m Message) (*QualityChange, error) {
 		return nil, errors.New("invalid message context")
 	}
 	var wire struct {
-		Event         string    `json:"event"`
-		Model         string    `json:"model"`
-		Miss          string    `json:"miss"`
-		Template      string    `json:"template"`
-		Edit          string    `json:"edit"`
-		BaselineRate  float64   `json:"baseline_rate"`
-		BaselineN     int       `json:"baseline_n"`
-		BaselineSince time.Time `json:"baseline_since"`
-		BaselineUntil time.Time `json:"baseline_until"`
-		Started       time.Time `json:"started"`
+		Event        string  `json:"event"`
+		Model        string  `json:"model"`
+		Miss         string  `json:"miss"`
+		Template     string  `json:"template"`
+		Edit         string  `json:"edit"`
+		BaselineRate float64 `json:"baseline_rate"`
+		BaselineN    int     `json:"baseline_n"`
 	}
 	raw, err := json.Marshal(m.Context)
 	if err != nil {
@@ -123,24 +121,25 @@ func parseQualityChange(m Message) (*QualityChange, error) {
 	if wire.BaselineN <= 0 {
 		return nil, errors.New("context baseline_n must be positive")
 	}
-	if wire.BaselineSince.IsZero() || wire.BaselineUntil.IsZero() || !wire.BaselineSince.Before(wire.BaselineUntil) {
-		return nil, errors.New("context baseline window is invalid")
-	}
-	if wire.Started.IsZero() || wire.BaselineUntil.After(wire.Started) {
-		return nil, errors.New("context started must follow the baseline window")
+	window, err := ParseBaselineWindow(m.Context)
+	if err != nil {
+		return nil, fmt.Errorf("context baseline window: %w", err)
 	}
 	return &QualityChange{
 		MessageID: m.ID, Model: wire.Model, Miss: wire.Miss, Template: wire.Template, Edit: wire.Edit,
 		BaselineRate: wire.BaselineRate, BaselineN: wire.BaselineN,
-		BaselineSince: wire.BaselineSince, BaselineUntil: wire.BaselineUntil, Started: wire.Started,
+		BaselineSince: window.BaselineSince, BaselineUntil: window.BaselineUntil, Started: window.Started,
+		WindowSeconds: int64(window.Period / time.Second),
 	}, nil
 }
 
 // Evaluate compares an equal-length post-change window with the baseline.
 func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) QualityChangeEvaluation {
-	until := c.Started.Add(c.BaselineUntil.Sub(c.BaselineSince))
+	period := time.Duration(c.WindowSeconds) * time.Second
+	since := c.Started.Add(period)
+	until := since.Add(period)
 	current := QualityMeasurement{
-		N: metrics.WindowTasks, Since: c.Started, Until: until,
+		N: metrics.WindowTasks, Since: since, Until: until,
 		Complete: metrics.WindowComplete,
 		Verified: !now.Before(until) && metrics.WindowComplete && metrics.WindowTasks > 0,
 	}
