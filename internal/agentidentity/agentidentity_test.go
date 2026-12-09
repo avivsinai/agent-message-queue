@@ -76,7 +76,7 @@ func TestPublishReplacesAndNeverCreatesAMailbox(t *testing.T) {
 	}
 }
 
-// PR #2004 builder F1: prior launch facts must come from the root
+// PR #2004 review: prior launch facts must come from the root
 // authenticated by the attach writer, not the same path after a root swap.
 func TestReadPinnedRefusesAChangedRootAfterAuthorization(t *testing.T) {
 	base := t.TempDir()
