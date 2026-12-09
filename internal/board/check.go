@@ -242,7 +242,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		switch st.State {
 		case StationModelError:
-			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy})
+			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy + modelErrorAssignments(m, st, cards)})
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
 		case StationLimit:

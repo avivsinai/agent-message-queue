@@ -430,7 +430,12 @@ and decide how to act on the orders.
 - `seat_model_error`: the last event in the ready Pi seat's session file is an
   assistant model error. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
-  turn clears the stop, and an open prompt takes precedence.
+  turn clears the stop, and an open prompt takes precedence. The notice lists
+  known open requests for that session and handle, the seat's last direct
+  status on each, and its assigned cards. Inspection commands read the request
+  or card. Partial source coverage leaves additional assignments unknown.
+  A provider error alone does not identify which request failed or prove that
+  the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
