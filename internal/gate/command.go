@@ -37,7 +37,7 @@ func classify(policy Policy, facts Facts) (match, error) {
 		}
 	}
 	for _, rule := range policy.Rules {
-		matched := toolMatch(rule.Tool, facts.ToolName)
+		matched := toolMatch(rule.Tool, facts.ToolName) || strings.EqualFold(rule.Tool, facts.ToolName)
 		if command, ok, _ := bashCommand(facts); ok && rule.CommandPrefix != "" {
 			matched = command == rule.CommandPrefix || strings.HasPrefix(command, rule.CommandPrefix+" ")
 		}
@@ -78,6 +78,12 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		return nil
 	}
 	var out []match
+	for _, word := range words {
+		if strings.Contains(word, opaqueExpansion) || strings.Contains(word, opaqueBacktick) {
+			out = append(out, match{"unverified_shell", words[0]})
+			break
+		}
+	}
 	direct := func(words []string) {
 		part, known := commandArgs(words)
 		if !known {
@@ -95,18 +101,19 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		case "gh", "glab":
 			out = append(out, forge(part)...)
 		case "git":
-			if unverifiedGitContext(part) || unknownGitCommand(part) {
+			command := parseGit(part)
+			if unverifiedGitContext(command) || unknownGitCommand(command) {
 				out = append(out, match{"unverified_git_context", "git"})
 			}
-			out = append(out, gitRoutingChanges(part)...)
-			if push, target := gitPush(part, policy, facts); target != "" {
+			out = append(out, gitRoutingChanges(command)...)
+			if push, target := gitPush(command, policy, facts); target != "" {
 				out = append(out, match{push, target})
 			}
-			if len(part) > 1 && part[1] == "branch" && branchDelete(part[2:], facts) {
+			if command.name == "branch" && branchDelete(command.args, facts) {
 				out = append(out, match{"branch_delete_outside_worktree", "git branch"})
 			}
-			if len(part) > 1 && part[1] == "rm" {
-				if outside, err := deletionPaths(part[2:], facts); err != nil || outside {
+			if command.name == "rm" {
+				if outside, err := deletionPaths(command.args, facts); err != nil || outside {
 					out = append(out, match{"file_delete_outside_worktree", "git rm"})
 				}
 			}
@@ -241,30 +248,38 @@ func inlineScripts(words []string) ([]string, bool) {
 	return out, hasCode
 }
 
-func unverifiedGitContext(words []string) bool {
-	if len(words) < 2 {
-		return false
-	}
-	if words[1] == "push" || words[1] == "branch" || words[1] == "rm" {
-		return false
-	}
-	// Look through global options for a dangerous subcommand. Never scan
-	// ordinary arguments such as a commit message for subcommand names.
-	direct := map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true}
+type gitCommand struct {
+	name        string
+	args        []string
+	globalsSafe bool
+}
+
+// parseGit accepts only global options that cannot change repository
+// selection, configuration, or executable routing. Every Git operation
+// consumes the same parsed command instead of guessing where its verb lies.
+func parseGit(words []string) gitCommand {
+	command := gitCommand{globalsSafe: true}
 	for index := 1; index < len(words); index++ {
 		word := words[index]
-		if word == "push" || word == "branch" || word == "rm" {
-			return true
-		}
-		if direct[word] {
-			index++
-			continue
-		}
 		if !strings.HasPrefix(word, "-") {
-			return false
+			command.name, command.args = word, words[index+1:]
+			return command
+		}
+		switch word {
+		case "-P", "--no-pager":
+			continue
+		case "--help", "--version":
+			return gitCommand{name: "help", globalsSafe: true}
+		default:
+			command.globalsSafe = false
+			return command
 		}
 	}
-	return false
+	return command
+}
+
+func unverifiedGitContext(command gitCommand) bool {
+	return !command.globalsSafe
 }
 
 // commandArgs skips only well-known wrapper positions. Unknown wrapper
@@ -469,43 +484,11 @@ func forge(words []string) []match {
 	return nil
 }
 
-func gitSubcommand(words []string) (string, []string) {
-	valueFlags := map[string]bool{
-		"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
-		"--namespace": true, "--config-env": true,
+func unknownGitCommand(command gitCommand) bool {
+	if !command.globalsSafe {
+		return true
 	}
-	for index := 1; index < len(words); index++ {
-		word := words[index]
-		if !strings.HasPrefix(word, "-") {
-			return word, words[index+1:]
-		}
-		if valueFlags[word] {
-			index++
-			continue
-		}
-		if word == "--help" || word == "--version" {
-			return "help", nil
-		}
-		if strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "-c") ||
-			strings.HasPrefix(word, "--git-dir=") || strings.HasPrefix(word, "--work-tree=") ||
-			strings.HasPrefix(word, "--namespace=") || strings.HasPrefix(word, "--config-env=") ||
-			strings.HasPrefix(word, "--exec-path") {
-			continue
-		}
-		switch word {
-		case "-P", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
-			"--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks":
-			continue
-		default:
-			return "", nil
-		}
-	}
-	return "", nil
-}
-
-func unknownGitCommand(words []string) bool {
-	command, _ := gitSubcommand(words)
-	if command == "" || command == "help" {
+	if command.name == "" || command.name == "help" {
 		return false
 	}
 	return !map[string]bool{
@@ -520,12 +503,15 @@ func unknownGitCommand(words []string) bool {
 		"show": true, "show-branch": true, "show-ref": true, "sparse-checkout": true,
 		"stash": true, "status": true, "submodule": true, "switch": true,
 		"symbolic-ref": true, "tag": true, "whatchanged": true, "worktree": true,
-	}[command]
+	}[command.name]
 }
 
-func gitRoutingChanges(words []string) []match {
-	command, args := gitSubcommand(words)
-	switch command {
+func gitRoutingChanges(command gitCommand) []match {
+	if !command.globalsSafe {
+		return nil
+	}
+	name, args := command.name, command.args
+	switch name {
 	case "remote":
 		for _, word := range args {
 			if word == "get-url" || word == "show" {
@@ -582,14 +568,14 @@ func pushRoutingKey(word string) bool {
 		strings.HasPrefix(word, "push.") || strings.HasPrefix(word, "branch.") && strings.Contains(strings.TrimPrefix(word, "branch."), ".push")
 }
 
-func gitPush(words []string, policy Policy, facts Facts) (string, string) {
-	if len(words) < 2 || words[1] != "push" {
+func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
+	if !command.globalsSafe || command.name != "push" {
 		return "", ""
 	}
 	var actions, refs []string
 	remote := "origin"
 	repositorySet := false
-	for _, word := range words[2:] {
+	for _, word := range command.args {
 		switch {
 		case word == "-f" || word == "--force" || word == "--force-with-lease" || word == "--force-if-includes" || strings.HasPrefix(word, "+") || strings.HasPrefix(word, "--force-with-lease="):
 			actions = appendUnique(actions, "force_push")
@@ -615,16 +601,23 @@ func gitPush(words []string, policy Policy, facts Facts) (string, string) {
 	}
 	if len(refs) > 0 && !repositorySet {
 		remote, refs = refs[0], refs[1:]
+		repositorySet = true
 	}
-	barePush := len(refs) == 0
+	noRefs := len(refs) == 0
 	current := facts.Repository.CurrentBranch
-	if barePush {
-		target := facts.Repository.PushTarget
-		if target.Remote == "" || target.Branch == "" {
+	if noRefs {
+		if repositorySet {
+			// The implicit branch/ref selection belongs to the explicitly named
+			// destination, not to the tracked push destination discovered by Git.
 			actions = appendUnique(actions, "push_unverified_branch")
 		} else {
-			remote = target.Remote
-			refs = []string{"refs/heads/" + target.Branch}
+			target := facts.Repository.PushTarget
+			if target.Remote == "" || target.Branch == "" {
+				actions = appendUnique(actions, "push_unverified_branch")
+			} else {
+				remote = target.Remote
+				refs = []string{"refs/heads/" + target.Branch}
+			}
 		}
 	}
 	if facts.Repository.RemotePushRefs[remote] {
@@ -819,17 +812,21 @@ func deletionPaths(paths []string, facts Facts) (bool, error) {
 }
 
 func outsidePath(path string, facts Facts) bool {
-	base := facts.Repository.Worktree
-	if base == "" {
-		base = facts.Cwd
+	root := facts.Repository.Worktree
+	if root == "" {
+		root = facts.Cwd
 	}
-	if base == "" || !filepath.IsAbs(base) || strings.ContainsAny(path, "\x00*?[") || strings.HasPrefix(path, "~") {
+	cwd := facts.Cwd
+	if cwd == "" {
+		cwd = root
+	}
+	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00*?[") || strings.HasPrefix(path, "~") {
 		return true
 	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(base, path)
+		path = filepath.Join(cwd, path)
 	}
-	relative, err := filepath.Rel(filepath.Clean(base), filepath.Clean(path))
+	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return true
 	}
@@ -910,11 +907,14 @@ func relevantText(command string) bool {
 // ask. Raise this only with a linear parser and bounded-CPU tests.
 const maxOpaqueCommands = 64
 
-// These markers represent shell syntax that cannot be trusted as a literal
-// argument. They let harmless commands pass without accepting expanded paths.
+// These markers preserve the distinction between literal arguments, shell
+// expansions, and redirections. Unknown expansions must never become an
+// ordinary command merely by hiding an unsupported intermediate program.
 const (
-	opaqueArgument = "\x00"
-	opaqueCommand  = "\x00("
+	opaqueArgument  = "\x00"
+	opaqueCommand   = "\x00("
+	opaqueExpansion = "\x02"
+	opaqueBacktick  = "\x03"
 )
 
 func splitCommands(input string) [][]string {
@@ -955,7 +955,7 @@ func splitCommands(input string) [][]string {
 				continue
 			}
 			if quote != '\'' && char == '$' {
-				word.WriteString(opaqueArgument)
+				word.WriteString(opaqueExpansion)
 				continue
 			}
 			if quote != '\'' && char == '`' {
@@ -963,7 +963,7 @@ func splitCommands(input string) [][]string {
 					backtick = false
 					flushWord()
 				} else {
-					word.WriteString(opaqueCommand)
+					word.WriteString(opaqueBacktick)
 					backtick = true
 				}
 				continue
@@ -980,13 +980,17 @@ func splitCommands(input string) [][]string {
 				backtick = false
 				flushWord()
 			} else {
-				word.WriteString(opaqueCommand)
+				word.WriteString(opaqueBacktick)
 				backtick = true
 			}
 			continue
 		}
-		if char == '$' || char == '<' || char == '>' {
-			word.WriteRune('\x00')
+		if char == '$' {
+			word.WriteString(opaqueExpansion)
+			continue
+		}
+		if char == '<' || char == '>' {
+			word.WriteString(opaqueArgument)
 			continue
 		}
 		if char == '\n' {

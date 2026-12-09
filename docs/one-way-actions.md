@@ -60,7 +60,8 @@ the installation rather than treating that fallback as gate state.
   the defaults with explicit ask rules.
 - `rules`: at most 256 ask-only rules with `tool`, optional `command_prefix`
   for Bash, and `effect: "ask"`. Matching is a literal prefix of the shell
-  command. Rules cannot allow or exempt calls from defaults.
+  command. Rules cannot allow or exempt calls from defaults. Literal Bash
+  tool-name matching is case-insensitive.
 - `owned_push_urls`: owned remote URLs for pushes. Every effective push URL
   must match. Discovery applies Git `pushurl` and `pushInsteadOf` configuration
   to configured remotes. Comparison ignores only a trailing slash or `.git`
@@ -98,7 +99,8 @@ Slack/Discord/webhook and external-message tools ask.
 An ordinary origin push to the current non-default, non-protected branch is
 allowed only after local Git discovery verifies origin, its effective push
 URLs, and `origin/HEAD`. A bare push also needs Git's resolved push remote and
-branch. `push.default`, `remote.pushDefault`, and `branch.*.pushRemote` cannot
+branch. An explicitly named remote or URL without a refspec asks instead of
+reusing the tracked push destination. `push.default`, `remote.pushDefault`, and `branch.*.pushRemote` cannot
 silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
@@ -106,9 +108,13 @@ Direct URL or path push targets ask because this discovery verifies configured
 remotes. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
 `url.*`, `push.*`, or `branch.*.push*` configuration ask; the corresponding
 reads do not. Unknown Git verbs ask because they can be aliases or external
-commands. Shell wrappers, unusual Git context, Git environment
-overrides, ambiguous tags, and commands with relevant syntax AMQ cannot
-classify ask without granting permission. More than 64 shell substitutions
+commands. Except for help and version, only `-P` and `--no-pager` are safe
+Git global options here; other global options ask because they can change
+repository selection, configuration, or executable routing. Shell wrappers,
+unusual Git context, Git environment overrides, ambiguous tags, and commands
+with relevant syntax AMQ cannot classify ask without granting permission.
+Shell parameter and command expansions outside single-quoted literal text
+ask; expanded values never become ordinary literal command arguments. More than 64 shell substitutions
 in one simple command asks as unverified syntax. Plain interpreter script
 files are not inspected. Inline interpreter code goes through the same command
 splitter, with at most four nesting levels. Shell `-c` supports combined short
