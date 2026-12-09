@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.236.0](https://github.com/avivsinai/agent-message-queue/compare/v0.235.0...v0.236.0) (2026-12-09)
+
+
+### Features
+
+* **board:** add registered pages and home ([#1967](https://github.com/avivsinai/agent-message-queue/issues/1967)) ([0b73c2c](https://github.com/avivsinai/agent-message-queue/commit/0b73c2c7e7015a57b23969dc0cdc287603bda7be))
+* **board:** add responsive sidebar ([#1986](https://github.com/avivsinai/agent-message-queue/issues/1986)) ([662074b](https://github.com/avivsinai/agent-message-queue/commit/662074b553ebf363e8c84cb7e254eb50043bcf15))
+* **launch:** add amq launch seat replace and remove on Rex ([#2012](https://github.com/avivsinai/agent-message-queue/issues/2012)) ([4fc26b0](https://github.com/avivsinai/agent-message-queue/commit/4fc26b028f2bbb973e95c192ec910cd2b844858d))
+
+
+### Bug Fixes
+
+* **launch:** distinguish unreadable trust confirmation ([#2011](https://github.com/avivsinai/agent-message-queue/issues/2011)) ([4a61e54](https://github.com/avivsinai/agent-message-queue/commit/4a61e54bcf46ad13650dc9add0de51343e47e3e7))
+
 ## [0.235.0](https://github.com/avivsinai/agent-message-queue/compare/v0.234.0...v0.235.0) (2026-12-09)
 
 
