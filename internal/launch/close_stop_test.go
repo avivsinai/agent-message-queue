@@ -1,0 +1,155 @@
+package launch
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+type stopSeatPlanFunc func(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (string, string, error)
+
+func (fn stopSeatPlanFunc) Apply(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (string, string, error) {
+	return fn(ctx, targets, checkState)
+}
+
+func TestCloseLayoutStopPreflightAndApply(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := b.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	tab := f.launched()
+	planCalls := 0
+	stopApplyCalls := 0
+	req := LayoutCloseRequest{
+		Root:       create.Root,
+		Session:    create.Session,
+		Generation: created.Binding.LaunchNonce,
+		Stop:       true,
+		Wait:       1500 * time.Millisecond,
+		Backends:   map[string]Backend{LauncherRex: b},
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) {
+			return "", "", nil
+		},
+		PlanStopSeats: func(sr StopSeatsRequest) (StopSeatPlan, string, string, error) {
+			planCalls++
+			for i := range sr.Targets {
+				sr.Targets[i].StopState = "already_exited"
+				if sr.DryRun {
+					sr.Targets[i].WakeState = "would_retire"
+				} else {
+					sr.Targets[i].WakeState = "still_active"
+				}
+			}
+			return stopSeatPlanFunc(func(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (string, string, error) {
+				stopApplyCalls++
+				for i := range targets {
+					targets[i].WakeState = "retired"
+				}
+				return "", "", nil
+			}), "", "", nil
+		},
+	}
+
+	// Backend ownership/vacancy preflight must fail before StopSeatPlan.Apply mutates any wake.
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Binding != "retained" || planCalls != 1 || stopApplyCalls != 0 || len(tab.Panes) != 2 {
+		t.Fatalf("occupied panes mutated wakes or closed: %+v planCalls=%d stopApplyCalls=%d panes=%d", got, planCalls, stopApplyCalls, len(tab.Panes))
+	}
+
+	for i := range tab.Panes {
+		f.exitShell(&tab.Panes[i])
+	}
+
+	// Dry-run previews wake retirement, reports fractional wait_seconds faithfully, and leaves binding and panes untouched.
+	planCalls = 0
+	req.DryRun = true
+	if got := CloseLayout(req); got.ExitCode != 0 || got.Outcome != "would_close" || !got.Stop || got.WaitSeconds != 1.5 || got.Binding != "retained" || planCalls != 1 || stopApplyCalls != 0 || got.Targets[0].WakeState != "would_retire" || got.Targets[0].StopState != "already_exited" || len(tab.Panes) != 2 {
+		t.Fatalf("dry-run stop: %+v planCalls=%d stopApplyCalls=%d", got, planCalls, stopApplyCalls)
+	}
+
+	// Early preflight refusal leaves uninspected targets honestly unknown.
+	req.DryRun = false
+	req.PlanStopSeats = func(sr StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		sr.Targets[0].WakeState = "refused"
+		return nil, sr.Targets[0].Handle, "wake_retire_unsupported", errors.New("raw wake")
+	}
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "wake_retire_unsupported" || got.Targets[0].Outcome != "refused" || got.Targets[1].StopState != "unknown" || got.Targets[1].WakeState != "unknown" || len(tab.Panes) != 2 {
+		t.Fatalf("early refusal target states: %+v", got)
+	}
+
+	// A timeout in StopSeatPlan.Apply retains binding and issues zero backend closes.
+	req.PlanStopSeats = func(sr StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		sr.Targets[0].WakeState = "still_active"
+		return stopSeatPlanFunc(func(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (string, string, error) {
+			targets[0].WakeState = "still_active"
+			return targets[0].Handle, "stop_timed_out", errors.New("stop deadline expired")
+		}), "", "", nil
+	}
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "stop_timed_out" || got.Binding != "retained" || got.Targets[0].Outcome != "refused" || got.Targets[0].WakeState != "still_active" || len(tab.Panes) != 2 {
+		t.Fatalf("timeout stop: %+v panes=%d", got, len(tab.Panes))
+	}
+
+	// Shared stop deadline expiration after Apply returns must refuse before V1 backend.Close runs.
+	req.Wait = 40 * time.Millisecond
+	req.PlanStopSeats = func(sr StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		return stopSeatPlanFunc(func(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (string, string, error) {
+			<-ctx.Done()
+			for i := range targets {
+				targets[i].WakeState = "retired"
+			}
+			return "", "", nil
+		}), "", "", nil
+	}
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "stop_timed_out" || got.Binding != "retained" || len(tab.Panes) != 2 {
+		t.Fatalf("expired stopCtx before V1 close: %+v panes=%d", got, len(tab.Panes))
+	}
+
+	// Successful wake stop invokes PlanStopSeats once and proceeds to V1 vacant close and binding removal.
+	planCalls = 0
+	stopApplyCalls = 0
+	req.Wait = 5 * time.Second
+	req.PlanStopSeats = func(sr StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		planCalls++
+		return stopSeatPlanFunc(func(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (string, string, error) {
+			stopApplyCalls++
+			for i := range targets {
+				targets[i].WakeState = "retired"
+			}
+			return "", "", nil
+		}), "", "", nil
+	}
+	if got := CloseLayout(req); got.ExitCode != 0 || got.Outcome != "closed" || got.Binding != "removed" || planCalls != 1 || stopApplyCalls != 1 || got.Targets[0].Outcome != "closed" || got.Targets[0].WakeState != "retired" || len(tab.Panes) != 0 {
+		t.Fatalf("apply stop: %+v planCalls=%d stopApplyCalls=%d panes=%d", got, planCalls, stopApplyCalls, len(tab.Panes))
+	}
+	if _, err := LoadBinding(create.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("binding remained after close --stop: %v", err)
+	}
+}
+
+func TestCloseLayoutStopRefusesLiveSeatsByProvider(t *testing.T) {
+	if got := StopLiveSeatReason(ClaudeProvider); got != "stop_preconditions_unproven" {
+		t.Fatalf("claude reason = %q", got)
+	}
+	if got := StopLiveSeatReason(PiProvider); got != "stop_preconditions_unproven" {
+		t.Fatalf("pi reason = %q", got)
+	}
+	if got := StopLiveSeatReason(ACPProvider); got != "stop_unsupported_provider" {
+		t.Fatalf("acp reason = %q", got)
+	}
+	if got := StopLiveSeatReason("unknown-harness"); got != "stop_unsupported_provider" {
+		t.Fatalf("unknown reason = %q", got)
+	}
+}

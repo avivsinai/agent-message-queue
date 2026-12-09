@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -261,44 +262,67 @@ func TestCmuxCreateSendsExactLineAfterHealthGate(t *testing.T) {
 }
 
 func TestCmuxCloseRefusesDifferentUUIDSameName(t *testing.T) {
-	backend, logPath := newFakeCmuxBackend(t)
-	project := t.TempDir()
-	root := tmuxTestRoot(t, "claude")
-	plan := cmuxTestPlan(project, "019c5a10-75d8-7eef-8db7-5ee77f70eaa5")
-	plan.Agents = plan.Agents[:1]
-	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeSleepAMQ(t), Root: root})
+	// CI run 48170753520: starting a Python interpreter for each inventory
+	// command exhausted the close deadline. Model the single workspace in memory.
+	const workspace = "019c5a10-75d8-7eef-8db7-5ee77f70eaaa"
+	const other = "019c5a10-75d8-7eef-8db7-5ee77f70eaab"
+	const surface = "019c5a10-75d8-7eef-8db7-5ee77f70eaac"
+	const nonce = "019c5a10-75d8-7eef-8db7-5ee77f70eaa5"
+	socket := filepath.Join(t.TempDir(), "cmux.sock")
+	if err := os.WriteFile(socket, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := canonicalCmuxSocket(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged := created.Binding
-	forged.Resources.Resources = append([]ResourceIdentity(nil), created.Binding.Resources.Resources...)
-	for i, resource := range forged.Resources.Resources {
-		if strings.HasPrefix(resource.OpaqueID, cmuxWorkspacePrefix) {
-			forged.Resources.Resources[i].OpaqueID = cmuxWorkspacePrefix + "019c5a10-75d8-7eef-8db7-5ee77f70eaaa:" + plan.Agents[0].LaunchNonce
+	backend := NewCmuxBackend("cmux")
+	backend.hostname = func() (string, error) { return "host", nil }
+	backend.generation = func(string) (string, error) { return "test-server", nil }
+	live := true
+	backend.run = func(_ context.Context, args ...string) (string, error) {
+		for _, arg := range args {
+			switch arg {
+			case "ping":
+				return "pong", nil
+			case "capabilities":
+				return fmt.Sprintf(`{"version":2,"socket_path":%q}`, socket), nil
+			case "version":
+				return "cmux 0.64.3", nil
+			case "list-workspaces":
+				return `{"workspaces":[{"id":"` + workspace + `","title":"collab"}]}`, nil
+			case "list-panes":
+				return `{"panes":[{"id":"` + surface + `"}]}`, nil
+			case "list-pane-surfaces":
+				return `{"surfaces":[{"id":"` + surface + `","type":"terminal"}]}`, nil
+			case "tree":
+				if live {
+					return `{"windows":[{"workspaces":[{"panes":[{"surfaces":[{"id":"` + surface + `"}]}]}]}]}`, nil
+				}
+				return `{"windows":[]}`, nil
+			case "close-surface":
+				if !slices.Contains(args, workspace) || !slices.Contains(args, surface) {
+					t.Fatalf("closed the wrong target: %q", args)
+				}
+				live = false
+				return "OK", nil
+			}
 		}
+		t.Fatalf("unexpected cmux command: %q", args)
+		return "", nil
 	}
-	closed, err := backend.Close(CloseRequest{Binding: forged, Root: root})
-	if err != nil {
-		t.Fatal(err)
+	binding := BindingRecord{Version: BindingVersion, Backend: LauncherCMux, HostIdentity: "host", InstanceIdentity: cmuxInstancePrefix + socket, Profile: CmuxProfile().Identity(), LaunchNonce: nonce, Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
+		{OpaqueID: cmuxWorkspacePrefix + other + ":" + nonce}, {OpaqueID: cmuxSurfacePrefix + surface, Agent: "builder"}, {OpaqueID: closeGenerationPrefix + "test-server"},
+	}}}
+	closed, err := backend.Close(CloseRequest{Binding: binding})
+	if err != nil || closed.Outcome != OutcomeActionRequired || !strings.Contains(closed.Reason, "still live") || !live {
+		t.Fatalf("close with wrong workspace = %+v, %v; surface live=%t", closed, err, live)
 	}
-	if closed.Outcome != OutcomeActionRequired || !strings.Contains(closed.Reason, "still live") {
-		t.Fatalf("Close did not account for the live surface: %#v", closed)
+	binding.Resources.Resources[0].OpaqueID = cmuxWorkspacePrefix + workspace + ":" + nonce
+	closed, err = backend.Close(CloseRequest{Binding: binding})
+	if err != nil || closed.Outcome != OutcomeClosed || !slices.Equal(closed.Closed, []string{surface}) || live {
+		t.Fatalf("close with original workspace = %+v, %v; surface live=%t", closed, err, live)
 	}
-	calls := readCmuxArgvLog(t, logPath)
-	for _, op := range []string{"close-workspace", "close-surface", "close-window"} {
-		if indexOfCmuxCommand(calls, op) >= 0 {
-			t.Fatalf("%s invoked for a missing workspace", op)
-		}
-	}
-	present, err := backend.Inspect(InspectRequest{Binding: created.Binding, Root: root})
-	if err != nil || present.Status != InspectPresent {
-		t.Fatalf("live workspace was closed: %#v, %v", present, err)
-	}
-	closed, err = backend.Close(CloseRequest{Binding: created.Binding, Root: root})
-	if err != nil || closed.Outcome != OutcomeClosed || !slices.Equal(closed.Closed, cmuxOwnedSurfaceIDs(created.Binding)) {
-		t.Fatalf("Close of original workspace = %#v, %v", closed, err)
-	}
-
 }
 
 func TestCmuxListWorkspacesErrorIsUnknownNotAbsent(t *testing.T) {

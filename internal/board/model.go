@@ -80,10 +80,9 @@ type Model struct {
 	freshness           Freshness
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
-	// openTodos records every non-human seat that currently owes an open todo
-	// obligation (timed or untimed) so idle-seat checks never treat a tasked
-	// seat as free.
-	openTodos map[Participant]bool
+	// openWork records every non-human open todo and review_request obligation
+	// (timed or untimed) so idle-seat and silence checks see active work.
+	openWork []openWorkAsk
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -101,6 +100,7 @@ type Model struct {
 	Inbox Inbox `json:"inbox"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
+	Orders      []StandingOrder `json:"orders"`
 	Requests    RequestView     `json:"requests"`
 	GeneratedAt time.Time       `json:"generated_at"`
 	Version     string          `json:"version"`

@@ -1,0 +1,781 @@
+//go:build darwin || linux
+
+package launch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+// Use the real generated Claude carriers without spawning claude for detection.
+type seatReplaceClaudeAdapter struct{ *ClaudeAdapter }
+
+func (seatReplaceClaudeAdapter) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{
+		Provider: ClaudeProvider, Mode: AdapterModeMint,
+		Available: true, Fresh: true, Resume: true, ProviderVersion: "test",
+	}
+}
+
+type seatReplaceFixture struct {
+	t           *testing.T
+	req         SeatReplaceRequest
+	backend     *TmuxBackend
+	binding     BindingRecord
+	holder      HolderIdentity
+	panes       map[string]*tmuxSeatView
+	closedPanes []string
+	respawned   []string
+	onRespawn   func(pane, nonce string) string
+}
+
+func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *seatReplaceFixture {
+	t.Helper()
+	baseReq := reconcileFixture(t, &reconcileBackend{name: LauncherTMux})
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Avoid RunsUnderProcess(holder) matching our test process as a live seat!
+	// Use a distinct dead/synthetic PID for seat holders and mock inspectProcess
+	// for live siblings so verifyCallerOutsideBoundSeats distinguishes caller from seats.
+	siblingPID := 2147483645
+	deadPID := 2147483647
+	origInspect := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == siblingPID {
+			return processInfo{PID: pid, Running: true, StartToken: "sibling-start", BootID: holder.BootID}
+		}
+		if pid == deadPID {
+			return processInfo{PID: pid, Running: false}
+		}
+		return origInspect(pid)
+	}
+	t.Cleanup(func() { inspectProcess = origInspect })
+
+	amqPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	providerBin := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(providerBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	b := NewTmuxBackend("tmux")
+	b.socketName = "seat-replace-test"
+	b.binary = amqPath
+	b.hostname = func() (string, error) { return baseReq.HostIdentity, nil }
+
+	f := &seatReplaceFixture{
+		t:       t,
+		backend: b,
+		holder:  holder,
+		panes:   make(map[string]*tmuxSeatView),
+	}
+	b.run = f.runTmux
+
+	binding := BindingRecord{
+		BootID:           holder.BootID,
+		Version:          BindingVersion,
+		Backend:          LauncherTMux,
+		HostIdentity:     baseReq.HostIdentity,
+		InstanceIdentity: "tmux-socket:" + b.socketPath(),
+		Profile:          TmuxProfile().Identity(),
+		LaunchNonce:      testLaunchNonce,
+		Resources: ResourceIdentitySet{
+			Version: ResourceSetVersion,
+			Resources: []ResourceIdentity{
+				{OpaqueID: tmuxSessionResource("$1", "trial")},
+				{OpaqueID: tmuxEpochPrefix + strconv.Itoa(holder.PID)},
+				{OpaqueID: tmuxStartPrefix + "1"},
+			},
+		},
+	}
+
+	cfg := ProjectConfig{
+		Schema:             ProjectConfigSchema,
+		DefaultSession:     baseReq.Session,
+		Layout:             baseReq.Config.Layout,
+		RecoverExitedSeats: true,
+		Agents:             make([]ProjectAgentConfig, 0, len(handles)),
+	}
+	adapter := seatReplaceClaudeAdapter{NewClaudeAdapter(ClaudeProvider)}
+	adapters := map[string]HarnessAdapter{ClaudeProvider: adapter}
+
+	lease, err := AcquireLease(baseReq.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handles...); err != nil {
+		t.Fatal(err)
+	}
+	for i, h := range handles {
+		pane := fmt.Sprintf("%%%d", i+10)
+		binding.Resources.Resources = append(binding.Resources.Resources, ResourceIdentity{
+			OpaqueID: tmuxPaneResource(pane),
+			Agent:    h,
+		})
+		cfg.Agents = append(cfg.Agents, ProjectAgentConfig{
+			Handle: h, Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled,
+		})
+		convID, err := generateNonce()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := ConversationRecord{
+			Version: ConversationVersion, Handle: h, State: CaptureReady, LaunchNonce: testLaunchNonce,
+			Identity: ConversationIdentity{Provider: ClaudeProvider, ID: convID},
+			ExecutionEvidence: &ConversationExecutionEvidence{
+				Backend: LauncherTMux, Profile: binding.Profile, Outcome: OutcomeCreated,
+				LaunchNonce: testLaunchNonce, ConversationID: convID,
+			},
+		}
+		if err := WriteConversation(baseReq.Root, lease, conv); err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+			Handle: h, LaunchNonce: testLaunchNonce, Mode: AdapterModeMint, Provider: ClaudeProvider,
+			ConversationID: convID, Backend: LauncherTMux, Profile: binding.Profile,
+			ProjectRoot: baseReq.ProjectRoot, SessionRoot: baseReq.Root.Base(), Cwd: baseReq.ProjectRoot,
+			ProviderExecutable: providerBin, AMQExecutable: amqPath,
+			TargetArgv: []string{providerBin, "--session-id", convID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.RecoverExitedSeat = true
+		seatHolder := HolderIdentity{PID: siblingPID, ProcessStart: "sibling-start", BootID: holder.BootID, PIDNamespace: holder.PIDNamespace}
+		v := &tmuxSeatView{
+			session: "$1", window: "@1", pane: pane, handle: h,
+			layout: testLaunchNonce, generation: testLaunchNonce, epoch: "1",
+			serverPID: holder.PID, panePID: siblingPID,
+		}
+		if h == deadHandle {
+			v.dead = true
+			v.deadTime = "12345"
+			v.panePID = 0
+			seatHolder = HolderIdentity{PID: deadPID, ProcessStart: "dead-start", BootID: holder.BootID, PIDNamespace: holder.PIDNamespace}
+		}
+		ticket.State = ExecutionAcknowledged
+		ticket.Reason = "acknowledged"
+		ticket.TmuxPane = &TmuxSeatProcess{
+			Session: "$1", Window: "@1", Pane: pane, LayoutNonce: testLaunchNonce,
+			Server: holder, PaneProcess: seatHolder, Exec: seatHolder,
+		}
+		if err := writeExecutionTicket(baseReq.Root, lease, ticket, false); err != nil {
+			t.Fatal(err)
+		}
+		f.panes[pane] = v
+	}
+	if err := WriteBinding(baseReq.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.binding = binding
+	sessionTrust, err := OpenSessionTrustStore(baseReq.TrustStore.stateDir, baseReq.ProjectRoot, "", baseReq.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req = SeatReplaceRequest{
+		Context:      context.Background(),
+		ProjectRoot:  baseReq.ProjectRoot,
+		Session:      baseReq.Session,
+		Handle:       deadHandle,
+		AMQPath:      amqPath,
+		Root:         baseReq.Root,
+		Config:       cfg,
+		Adapters:     adapters,
+		Backends:     map[string]Backend{LauncherTMux: b},
+		TrustStore:   sessionTrust,
+		HostIdentity: baseReq.HostIdentity,
+		ConfirmTrust: func(Plan, string) (bool, error) { return true, nil },
+		CheckSeatRuntime: func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+			return "wake/" + ticket.LaunchNonce, nil
+		},
+	}
+	// Default respawn handler simulates amq __launch-exec acknowledging immediately.
+	f.onRespawn = func(pane, nonce string) string {
+		v := f.panes[pane]
+		v.generation = nonce
+		v.dead = false
+		v.deadTime = ""
+		v.panePID = siblingPID
+		go f.ackReplacement(v.handle, pane, nonce, siblingPID)
+		return "dispatched"
+	}
+	return f
+}
+
+func (f *seatReplaceFixture) ackReplacement(handle, pane, nonce string, livePID int) {
+	lease, err := acquireExecutionLease(f.req.Root, nonce)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(handle); err != nil {
+		return
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, handle)
+	if err != nil || ticket.LaunchNonce != nonce {
+		return
+	}
+	liveHolder := HolderIdentity{PID: livePID, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket.State = ExecutionAcknowledged
+	ticket.Reason = "acknowledged"
+	ticket.TmuxPane = &TmuxSeatProcess{
+		Session: "$1", Window: "@1", Pane: pane, LayoutNonce: f.binding.LaunchNonce,
+		Server: f.holder, PaneProcess: liveHolder, Exec: liveHolder,
+	}
+	if err := writeExecutionTicket(f.req.Root, lease, ticket, false); err != nil {
+		return
+	}
+	if conv, err := LoadConversation(f.req.Root, handle); err == nil && conv.State == CapturePending && conv.LaunchNonce == nonce {
+		markMintReady(&conv, ticket)
+		_ = WriteConversation(f.req.Root, lease, conv)
+	}
+}
+
+func (f *seatReplaceFixture) runTmux(_ context.Context, args ...string) (string, error) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "display-message":
+			pane := argValue(args, "-t")
+			v, ok := f.panes[pane]
+			if !ok {
+				return "", errors.New("can't find pane: " + pane)
+			}
+			format := args[len(args)-1]
+			if strings.Contains(format, "remain-on-exit") {
+				dead := "0"
+				if v.dead {
+					dead = "1"
+				}
+				return strings.Join([]string{
+					v.session, v.window, v.pane, v.handle, v.layout, v.generation,
+					strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime, "on", v.epoch, "1",
+				}, tmuxFieldSeparator) + "\n", nil
+			}
+			return strings.Join([]string{v.pane, v.handle, v.layout, strconv.Itoa(v.serverPID)}, tmuxFieldSeparator) + "\n", nil
+		case "list-panes":
+			var lines []string
+			for _, v := range f.panes {
+				lines = append(lines, strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane}, tmuxFieldSeparator))
+			}
+			return strings.Join(lines, "\n") + "\n", nil
+		case "if-shell":
+			pane := argValue(args, "-t")
+			branch := args[len(args)-2]
+			if strings.Contains(branch, "kill-pane") {
+				v, ok := f.panes[pane]
+				if !ok || !v.dead {
+					return "refused\n", nil
+				}
+				delete(f.panes, pane)
+				f.closedPanes = append(f.closedPanes, pane)
+				return "closed\n", nil
+			}
+			if strings.Contains(branch, "respawn-pane") {
+				f.respawned = append(f.respawned, pane)
+				// Extract nonce after tmuxSeatGenerationOption.
+				fields := strings.Fields(branch)
+				nonce := ""
+				for j := 0; j+1 < len(fields); j++ {
+					if fields[j] == tmuxSeatGenerationOption {
+						nonce = fields[j+1]
+						break
+					}
+				}
+				if f.onRespawn != nil {
+					return f.onRespawn(pane, nonce) + "\n", nil
+				}
+				return "dispatched\n", nil
+			}
+		}
+	}
+	return "", fmt.Errorf("unexpected tmux command: %v", args)
+}
+
+func argValue(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func TestReplaceSeatRetainedTmuxPaneAndRotatesRevision(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	leadBeforeConv, err := LoadConversation(f.req.Root, "lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadBeforeTicket, err := LoadExecutionTicket(f.req.Root, "lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	coderBeforeConv, err := LoadConversation(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run before trust confirmation refuses untrusted_config_digest and writes nothing.
+	dryUntrusted := f.req
+	dryUntrusted.DryRun = true
+	if res := ReplaceSeat(dryUntrusted); res.ExitCode != 6 || res.Reason != "untrusted_config_digest" {
+		t.Fatalf("untrusted dry-run = %+v, want untrusted_config_digest", res)
+	}
+
+	// Pre-trust the fresh plan so dry-run succeeds cleanly without mutation.
+	plan, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = plan
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	dry := f.req
+	dry.DryRun = true
+	if res := ReplaceSeat(dry); res.ExitCode != 0 || res.Outcome != "would_replace" || res.Binding != "retained" || !slices.Equal(res.SiblingsUntouched, []string{"lead"}) {
+		t.Fatalf("dry-run = %+v, want would_replace", res)
+	}
+	if len(f.respawned) != 0 {
+		t.Fatalf("dry-run mutated tmux: %v", f.respawned)
+	}
+
+	// Apply replaces only coder, leaves lead untouched, and rotates Revision while keeping LaunchNonce.
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 0 || res.Outcome != "replaced" || res.Binding != "updated" ||
+		res.LayoutGeneration != testLaunchNonce || res.PreviousGeneration != testLaunchNonce ||
+		res.Generation == "" || res.Generation == testLaunchNonce || !validUUID(res.Generation) ||
+		!slices.Equal(res.SiblingsUntouched, []string{"lead"}) {
+		t.Fatalf("apply result = %+v", res)
+	}
+	if !slices.Equal(f.respawned, []string{"%11"}) {
+		t.Fatalf("respawned panes = %v, want [%%11]", f.respawned)
+	}
+	afterBinding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterBinding.LaunchNonce != testLaunchNonce || afterBinding.Revision != res.Generation || afterBinding.EffectiveGeneration() != res.Generation {
+		t.Fatalf("binding after replace = %+v, want LaunchNonce=%s Revision=%s", afterBinding, testLaunchNonce, res.Generation)
+	}
+	leadAfterConv, _ := LoadConversation(f.req.Root, "lead")
+	leadAfterTicket, _ := LoadExecutionTicket(f.req.Root, "lead")
+	if !reflect.DeepEqual(leadAfterConv, leadBeforeConv) || !reflect.DeepEqual(leadAfterTicket, leadBeforeTicket) {
+		t.Fatalf("surviving sibling lead was modified")
+	}
+	coderAfterConv, err := LoadConversation(f.req.Root, "coder")
+	if err != nil || coderAfterConv.State != CaptureReady || coderAfterConv.Identity.ID == coderBeforeConv.Identity.ID {
+		t.Fatalf("coder conversation = %+v (prior=%s), want fresh CaptureReady", coderAfterConv, coderBeforeConv.Identity.ID)
+	}
+	coderAfterTicket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil || coderAfterTicket.RecoveryAttempt != nil || coderAfterTicket.State != ExecutionAcknowledged {
+		t.Fatalf("coder ticket = %+v, want finalized ExecutionAcknowledged without RecoveryAttempt", coderAfterTicket)
+	}
+
+	// CloseLayout CAS rejects stale LaunchNonce and accepts rotated EffectiveGeneration().
+	staleClose := CloseLayout(LayoutCloseRequest{Root: f.req.Root, Session: f.req.Session, Generation: testLaunchNonce, DryRun: true, Backends: f.req.Backends})
+	if staleClose.ExitCode != 6 || staleClose.Reason != "generation_mismatch" {
+		t.Fatalf("stale generation close = %+v, want generation_mismatch", staleClose)
+	}
+
+	// Slice 0 integration: confirming trust in session1 does not touch a sibling session's trust,
+	// and a subsequent ordinary resume plan in session1 is trusted with ConfirmTrust == nil.
+	siblingTrust, err := OpenSessionTrustStore(f.req.TrustStore.stateDir, f.req.ProjectRoot, "", filepath.Join(f.req.ProjectRoot, ".agent-mail", "sibling"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingDigest := testDigest('e')
+	if err := siblingTrust.Replace(TrustRecord{SemanticDigest: siblingDigest}); err != nil {
+		t.Fatal(err)
+	}
+	resumeReq := ReconcileRequest{
+		ProjectRoot: f.req.ProjectRoot, Session: f.req.Session, AMQPath: f.req.AMQPath,
+		Root: f.req.Root, Config: f.req.Config, Adapters: f.req.Adapters, Backends: f.req.Backends,
+		TrustStore: f.req.TrustStore, TrustDeclaration: true, ResumeOnly: true,
+		HostIdentity: f.req.HostIdentity,
+	}
+	resumePlan, err := buildReconcilePlan(resumeReq, testConversationID, &ReconcileResult{})
+	if err != nil || len(resumePlan) != 2 {
+		t.Fatalf("build resume plan = %d, %v", len(resumePlan), err)
+	}
+	p := Plan{RecoverExitedSeats: f.req.Config.RecoverExitedSeats, Version: PlanVersion, Agents: []AgentPlan{resumePlan[0].plan, resumePlan[1].plan}}
+	amqPath, amqID, err := canonicalFile(f.req.AMQPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeReq.AuthorizedAMQ = &PreparedExecutable{Path: amqPath, Identity: amqID}
+	resumeTrust, err := resumeReq.planTrust(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := f.req.TrustStore.loadForDigests(resumeTrust.current, resumeTrust.exact); err != nil || !ok {
+		t.Fatalf("subsequent resume plan not trusted after seat replace: ok=%t err=%v", ok, err)
+	}
+	if _, ok, err := siblingTrust.LoadForDigest(siblingDigest); err != nil || !ok {
+		t.Fatalf("sibling session trust was altered: ok=%t err=%v", ok, err)
+	}
+}
+
+func TestReplaceSeatRefusesLiveSeatAndSerializesCompetingWriters(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+
+	// Live sibling seat is refused with zero mutations.
+	liveReq := f.req
+	liveReq.Handle = "lead"
+	if res := ReplaceSeat(liveReq); res.ExitCode != 6 || res.Reason != "seat_live_or_unverified" {
+		t.Fatalf("live seat replace = %+v, want seat_live_or_unverified", res)
+	}
+	liveStopReq := liveReq
+	liveStopReq.Stop = true
+	if res := ReplaceSeat(liveStopReq); res.ExitCode != 6 || res.Reason != "stop_preconditions_unproven" {
+		t.Fatalf("live seat --stop = %+v, want stop_preconditions_unproven", res)
+	}
+
+	// Inject crash right after staging ticket+conversation so FreshReplace attempt stays unresolved.
+	_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	crashReq := f.req
+	crashReq.CrashHook = func(stage string) error {
+		if stage == "seat_conversation_staged" {
+			return errors.New("crash before respawn")
+		}
+		return nil
+	}
+	if res := ReplaceSeat(crashReq); res.ExitCode != 6 {
+		t.Fatalf("injected crash = %+v, want exit 6", res)
+	}
+
+	// Competing Reconcile (even with RecoverExitedSeats == false!), CloseLayout, InspectReboot,
+	// and competing ReplaceSeat on lead MUST all refuse seat_replace_unresolved.
+	reconcileCfg := f.req.Config
+	reconcileCfg.RecoverExitedSeats = false
+	recRes, recErr := Reconcile(ReconcileRequest{
+		ProjectRoot: f.req.ProjectRoot, Session: f.req.Session, AMQPath: f.req.AMQPath,
+		Root: f.req.Root, Config: reconcileCfg, Adapters: f.req.Adapters, Backends: f.req.Backends,
+		TrustStore: f.req.TrustStore, HostIdentity: f.req.HostIdentity,
+		ConfirmTrust: func(Plan, string) (bool, error) { return true, nil },
+	})
+	if recErr != nil || recRes.AggregateCode != 6 || recRes.Reason != "seat_replace_unresolved" {
+		t.Fatalf("competing Reconcile (RecoverExitedSeats=false) = %+v, err=%v, want seat_replace_unresolved", recRes, recErr)
+	}
+	closeRes := CloseLayout(LayoutCloseRequest{
+		Root: f.req.Root, Session: f.req.Session, DryRun: true, Backends: f.req.Backends,
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil },
+	})
+	if closeRes.ExitCode != 6 || closeRes.Reason != "seat_replace_unresolved" {
+		t.Fatalf("competing CloseLayout = %+v, want seat_replace_unresolved", closeRes)
+	}
+	rebootState := InspectReboot(f.req.Root, f.req.HostIdentity, f.req.Backends)
+	if rebootState.Status != "action_required" || rebootState.Reason != "seat_replace_unresolved" {
+		t.Fatalf("competing InspectReboot = %+v, want seat_replace_unresolved", rebootState)
+	}
+	otherSeat := f.req
+	otherSeat.Handle = "lead"
+	if res := ReplaceSeat(otherSeat); res.ExitCode != 6 || res.Reason != "seat_replace_unresolved" {
+		t.Fatalf("competing ReplaceSeat(lead) = %+v, want seat_replace_unresolved", res)
+	}
+
+	// Zero-effect rollback on rerun restores PriorConversation and PriorTicket cleanly.
+	dryRoll := f.req
+	dryRoll.DryRun = true
+	if res := ReplaceSeat(dryRoll); res.ExitCode != 0 || res.Outcome != "would_rollback_clean" {
+		t.Fatalf("zero-effect dry-run = %+v, want would_rollback_clean", res)
+	}
+	if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_op_aborted_clean" {
+		t.Fatalf("zero-effect rollback apply = %+v, want seat_op_aborted_clean", res)
+	}
+	restoredTicket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil || restoredTicket.LaunchNonce != testLaunchNonce || restoredTicket.RecoveryAttempt != nil {
+		t.Fatalf("restored ticket = %+v, err=%v", restoredTicket, err)
+	}
+	restoredConv, err := LoadConversation(f.req.Root, "coder")
+	if err != nil || restoredConv.State != CaptureReady || restoredConv.LaunchNonce != testLaunchNonce {
+		t.Fatalf("restored conversation = %+v, err=%v", restoredConv, err)
+	}
+}
+
+func TestReplaceSeatDeadAtNewGenAndCrashSafeAbandonFailed(t *testing.T) {
+	for _, soleSeat := range []bool{false, true} {
+		name := "with-sibling"
+		handles := []string{"lead", "coder"}
+		if soleSeat {
+			name = "sole-seat"
+			handles = []string{"coder"}
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newSeatReplaceFixture(t, handles, "coder")
+			priorConv, err := LoadConversation(f.req.Root, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+				t.Fatal(err)
+			}
+			// Simulate respawn consuming generation and dying immediately before wrapper acknowledges.
+			f.onRespawn = func(pane, nonce string) string {
+				v := f.panes[pane]
+				v.generation = nonce
+				v.dead = true
+				v.deadTime = "99999"
+				return "dispatched"
+			}
+			if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
+				t.Fatalf("dead-at-new-gen initial = %+v, want seat_replace_exited_unconfirmed", res)
+			}
+
+			// Plain rerun preserves attempt and snapshots untouched.
+			if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
+				t.Fatalf("dead-at-new-gen plain rerun = %+v, want seat_replace_exited_unconfirmed", res)
+			}
+
+			// --abandon-failed dry-run passes with would_abandon_failed.
+			abandonDry := f.req
+			abandonDry.AbandonFailed = true
+			abandonDry.DryRun = true
+			if res := ReplaceSeat(abandonDry); res.ExitCode != 0 || res.Outcome != "would_abandon_failed" {
+				t.Fatalf("abandon-failed dry-run = %+v, want would_abandon_failed", res)
+			}
+
+			// Crash at Step 1 (seat_settling_journal_written) BEFORE pane closure.
+			journalCrash := f.req
+			journalCrash.AbandonFailed = true
+			journalCrash.CrashHook = func(stage string) error {
+				if stage == "seat_settling_journal_written" {
+					return errors.New("crash before pane close")
+				}
+				return nil
+			}
+			if res := ReplaceSeat(journalCrash); res.ExitCode != 6 {
+				t.Fatalf("abandon-failed journal-written crash = %+v, want exit 6", res)
+			}
+
+			// Regression (codex-lead review of d74b4554): while the failed target pane is still
+			// present after seat_settling_journal_written, settlement replay must require fresh
+			// vacancy evidence (CheckTargetVacant) or replan --stop before closing the pane.
+			activeWakeDry := f.req
+			activeWakeDry.DryRun = true
+			activeWakeDry.CheckTargetVacant = func(*fsq.DeliveryRoot, string) (string, error) {
+				return "wake_active_or_unverified", errors.New("leftover target wake active")
+			}
+			if res := ReplaceSeat(activeWakeDry); res.ExitCode != 6 || res.Reason != "wake_active_or_unverified" {
+				t.Fatalf("journal-written dry-run with active wake = %+v, want wake_active_or_unverified", res)
+			}
+			activeWakeApply := f.req
+			activeWakeApply.CheckTargetVacant = activeWakeDry.CheckTargetVacant
+			if res := ReplaceSeat(activeWakeApply); res.ExitCode != 6 || res.Reason != "wake_active_or_unverified" {
+				t.Fatalf("journal-written apply with active wake = %+v, want wake_active_or_unverified", res)
+			}
+			if len(f.closedPanes) != 0 {
+				t.Fatalf("active wake replay closed panes: %v", f.closedPanes)
+			}
+			stopPlanned := false
+			stopReplayDry := f.req
+			stopReplayDry.DryRun = true
+			stopReplayDry.Stop = true
+			stopReplayDry.PlanStopSeats = func(sreq StopSeatsRequest) (StopSeatPlan, string, string, error) {
+				stopPlanned = true
+				sreq.Targets[0].WakeState = "retired"
+				return nil, "", "", nil
+			}
+			if res := ReplaceSeat(stopReplayDry); res.ExitCode != 0 || res.Outcome != "would_abandon_failed" || !stopPlanned {
+				t.Fatalf("journal-written --stop dry-run = %+v, stopPlanned=%t, want would_abandon_failed", res, stopPlanned)
+			}
+
+			// Resume from Step 1 and crash right after publishing settled binding (or sole-seat unlink) BEFORE ClearJournal!
+			abandonCrash := f.req
+			abandonCrash.CrashHook = func(stage string) error {
+				if stage == "seat_settling_binding_published" {
+					return errors.New("crash before ClearJournal")
+				}
+				return nil
+			}
+			if res := ReplaceSeat(abandonCrash); res.ExitCode != 6 {
+				t.Fatalf("abandon-failed post-publish crash = %+v, want exit 6", res)
+			}
+
+			// Regression (codex-lead review of 1ea75e8f): resumeSettlingAbsentSeatOp must enforce
+			// --if-generation CAS against the live post-publication (or absent) binding and
+			// check caller independence before replaying settlement.
+			staleGenDry := f.req
+			staleGenDry.DryRun = true
+			staleGenDry.Generation = testLaunchNonce
+			if res := ReplaceSeat(staleGenDry); res.ExitCode != 6 || res.Reason != "generation_mismatch" {
+				t.Fatalf("post-publish stale --if-generation = %+v, want generation_mismatch", res)
+			}
+			callerBlockedDry := f.req
+			callerBlockedDry.DryRun = true
+			callerBlockedDry.CheckCaller = func(*fsq.DeliveryRoot, []string) (string, error) {
+				return "caller_in_target_session", errors.New("caller is inside target session")
+			}
+			if res := ReplaceSeat(callerBlockedDry); res.ExitCode != 6 || res.Reason != "caller_in_target_session" {
+				t.Fatalf("post-publish caller-in-session = %+v, want caller_in_target_session", res)
+			}
+
+			// Plain rerun (without --abandon-failed!) reads Settlement.Disposition == "abandon_failed"
+			// and finishes unambiguously with exit 0 abandoned_failed!
+			plainDry := f.req
+			plainDry.DryRun = true
+			if res := ReplaceSeat(plainDry); res.ExitCode != 0 || res.Outcome != "would_abandon_failed" {
+				t.Fatalf("post-publish plain dry-run = %+v, want would_abandon_failed", res)
+			}
+			if res := ReplaceSeat(f.req); res.ExitCode != 0 || res.Outcome != "abandoned_failed" {
+				t.Fatalf("post-publish plain rerun = %+v, want abandoned_failed", res)
+			}
+			if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
+				t.Fatalf("journal still present after settling_absent completion: present=%t err=%v", present, err)
+			}
+			restoredConv, err := LoadConversation(f.req.Root, "coder")
+			if err != nil || !reflect.DeepEqual(restoredConv, priorConv) {
+				t.Fatalf("restored conversation = %+v, want %+v", restoredConv, priorConv)
+			}
+			if _, err := LoadExecutionTicket(f.req.Root, "coder"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unprogressed failed ticket still exists: %v", err)
+			}
+			if soleSeat {
+				if _, err := LoadBinding(f.req.Root); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("sole-seat binding should be unlinked, got err=%v", err)
+				}
+			} else {
+				settledBinding, err := LoadBinding(f.req.Root)
+				if err != nil || settledBinding.LaunchNonce != testLaunchNonce || !validUUID(settledBinding.Revision) || !slices.Equal(boundHandlesSorted(settledBinding), []string{"lead"}) {
+					t.Fatalf("settled sibling binding = %+v, err=%v", settledBinding, err)
+				}
+				if _, ok := f.panes["%10"]; !ok {
+					t.Fatalf("sibling lead pane was closed!")
+				}
+			}
+		})
+	}
+}
+
+func TestAbandonFailedRefusesProgressedEvidence(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	f.onRespawn = func(pane, nonce string) string {
+		v := f.panes[pane]
+		v.generation = nonce
+		v.dead = true
+		v.deadTime = "99999"
+		return "dispatched"
+	}
+	_ = ReplaceSeat(f.req)
+
+	// Advance ticket to ExecutionSpawnAttempted (progressed beyond pending).
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(f.req.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket.State = ExecutionSpawnAttempted
+	ticket.Reason = "spawn_attempted"
+	if err := writeExecutionTicket(f.req.Root, lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	abandon := f.req
+	abandon.AbandonFailed = true
+	if res := ReplaceSeat(abandon); res.ExitCode != 6 || res.Reason != "seat_replace_progressed_evidence" {
+		t.Fatalf("progressed --abandon-failed = %+v, want seat_replace_progressed_evidence", res)
+	}
+	if len(f.closedPanes) != 0 {
+		t.Fatalf("progressed --abandon-failed closed panes: %v", f.closedPanes)
+	}
+	preserved, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil || preserved.State != ExecutionSpawnAttempted {
+		t.Fatalf("progressed ticket was modified: %+v, err=%v", preserved, err)
+	}
+}
+
+// Regression (codex-lead review of 1ea75e8f): after seat_binding_published, retrying
+// amq launch seat replace to finalize the published binding must not be blocked by
+// the replacement seat's own live wake or execidentity vacancy check, while a fresh
+// initial replace without --stop still refuses an active leftover wake.
+func TestReplaceSeatPublishedRetryAllowsActiveReplacementWake(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh initial replace without --stop refuses an active leftover wake.
+	initialWithWake := f.req
+	initialWithWake.CheckTargetVacant = func(*fsq.DeliveryRoot, string) (string, error) {
+		return "wake_active_or_unverified", errors.New("leftover wake active")
+	}
+	if res := ReplaceSeat(initialWithWake); res.ExitCode != 6 || res.Reason != "wake_active_or_unverified" {
+		t.Fatalf("initial replace with active wake = %+v, want wake_active_or_unverified", res)
+	}
+
+	// Crash right after publishing the new binding revision (replacement is already live).
+	crashReq := f.req
+	crashReq.CrashHook = func(stage string) error {
+		if stage == "seat_binding_published" {
+			return errors.New("crash after WriteBinding")
+		}
+		return nil
+	}
+	if res := ReplaceSeat(crashReq); res.ExitCode != 6 {
+		t.Fatalf("seat_binding_published crash = %+v, want exit 6", res)
+	}
+
+	// Retry with CheckTargetVacant reporting an active replacement wake MUST converge.
+	retryDry := f.req
+	retryDry.DryRun = true
+	retryDry.CheckTargetVacant = func(*fsq.DeliveryRoot, string) (string, error) {
+		return "wake_active_or_unverified", errors.New("replacement wake is already live")
+	}
+	if res := ReplaceSeat(retryDry); res.ExitCode != 0 || res.Outcome != "would_finish_published" {
+		t.Fatalf("post-publish dry-run with active replacement wake = %+v, want would_finish_published", res)
+	}
+	retryApply := f.req
+	retryApply.CheckTargetVacant = retryDry.CheckTargetVacant
+	if res := ReplaceSeat(retryApply); res.ExitCode != 0 || res.Outcome != "replaced" {
+		t.Fatalf("post-publish apply with active replacement wake = %+v, want replaced", res)
+	}
+}

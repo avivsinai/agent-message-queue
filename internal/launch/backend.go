@@ -87,6 +87,7 @@ const (
 	OutcomeCommandsEmitted Outcome = "commands_emitted"
 	OutcomeActionRequired  Outcome = "action_required"
 	OutcomeUnsupported     Outcome = "unsupported"
+	OutcomeWouldCreate     Outcome = "would_create"
 	OutcomeNoAction        Outcome = "no_action"
 	OutcomeAttached        Outcome = "attached"
 	OutcomeRecovered       Outcome = "recovered"

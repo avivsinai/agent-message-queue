@@ -8,6 +8,50 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.234.0](https://github.com/avivsinai/agent-message-queue/compare/v0.233.0...v0.234.0) (2026-12-09)
+
+
+### Features
+
+* **launch:** retire leftover wakes on amq launch close --stop ([#1994](https://github.com/avivsinai/agent-message-queue/issues/1994)) ([4977301](https://github.com/avivsinai/agent-message-queue/commit/4977301154501cf832f1ab2d8026f80d31e486dd))
+
+
+### Bug Fixes
+
+* **launch:** keep fresh and resume trust per session ([#1997](https://github.com/avivsinai/agent-message-queue/issues/1997)) ([d93afdd](https://github.com/avivsinai/agent-message-queue/commit/d93afdd5b14db823e14d35fd40cb7cb6b4583b69))
+* **wake:** hold input during Claude compaction ([#1996](https://github.com/avivsinai/agent-message-queue/issues/1996)) ([5572a73](https://github.com/avivsinai/agent-message-queue/commit/5572a73076df6b361028cd9d82f6de39b30ef65b))
+
+## [0.233.0](https://github.com/avivsinai/agent-message-queue/compare/v0.232.0...v0.233.0) (2026-12-08)
+
+
+### Features
+
+* **board:** detect silent seats on open work and expired bead leases ([#1987](https://github.com/avivsinai/agent-message-queue/issues/1987)) ([3f362bc](https://github.com/avivsinai/agent-message-queue/commit/3f362bc84fedaa716c2e04aa2ce2850772fe9148))
+* **board:** let the owner add and withdraw standing orders ([#1992](https://github.com/avivsinai/agent-message-queue/issues/1992)) ([faf2de8](https://github.com/avivsinai/agent-message-queue/commit/faf2de8391ebc096e369ac8cec441255505cda2c))
+* **launch:** reopen eligible sessions after a host reboot ([#1993](https://github.com/avivsinai/agent-message-queue/issues/1993)) ([deb7f82](https://github.com/avivsinai/agent-message-queue/commit/deb7f82239155fd3bd9ddb42f671bf9a15c7a1c5))
+* **thread:** supersede review requests by task ref ([#1985](https://github.com/avivsinai/agent-message-queue/issues/1985)) ([38fb1a0](https://github.com/avivsinai/agent-message-queue/commit/38fb1a0a37a44430fb377219fbb97b6229e58eac))
+
+
+### Bug Fixes
+
+* **board:** clear overdue alerts for dismissed requests ([#1989](https://github.com/avivsinai/agent-message-queue/issues/1989)) ([f5472e4](https://github.com/avivsinai/agent-message-queue/commit/f5472e4e215cd985b9a229f07900cd4938a5470e))
+* **swarm:** preserve task writes during self-refresh ([#1991](https://github.com/avivsinai/agent-message-queue/issues/1991)) ([973bcce](https://github.com/avivsinai/agent-message-queue/commit/973bcce41fdc1c31db03a837aeaf1440a6703fbb))
+
+## [0.232.0](https://github.com/avivsinai/agent-message-queue/compare/v0.231.0...v0.232.0) (2026-12-08)
+
+
+### Features
+
+* **board:** enable idle builder backlog pull and ready-queue starvation check ([#1981](https://github.com/avivsinai/agent-message-queue/issues/1981)) ([b621a89](https://github.com/avivsinai/agent-message-queue/commit/b621a8989ed9639618e13b243bac276012a823e2))
+* **launch:** add amq launch close for vacant layouts ([#1982](https://github.com/avivsinai/agent-message-queue/issues/1982)) ([73b0b69](https://github.com/avivsinai/agent-message-queue/commit/73b0b69d64573a1032e40331d6ec3a82c87ca212))
+
+
+### Bug Fixes
+
+* **board:** accept longer owner answers ([#1973](https://github.com/avivsinai/agent-message-queue/issues/1973)) ([fa0145f](https://github.com/avivsinai/agent-message-queue/commit/fa0145f5491433ca7761cfe8bbaaa0bfa3fcc1fc))
+* **launch:** verify terminal ownership before closing a layout ([#1976](https://github.com/avivsinai/agent-message-queue/issues/1976)) ([565ea36](https://github.com/avivsinai/agent-message-queue/commit/565ea36371e93a4157a13acd35661b907e543d3a))
+* **swarm:** deliver pending watcher events before self-refresh ([380deba](https://github.com/avivsinai/agent-message-queue/commit/380deba58e8f69c1bc16218db45702849e0c5a72))
+
 ## [0.231.0](https://github.com/avivsinai/agent-message-queue/compare/v0.230.0...v0.231.0) (2026-12-08)
 
 

@@ -283,22 +283,47 @@ func bridgeWithTaskWatcher(ctx context.Context, cfg BridgeConfig, lastStates map
 		if pending {
 			continue
 		}
-		if err := refresh.settle(); err != nil {
-			fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
-			continue
-		}
-		replace, err := refresh.armReady()
+		replace, err := refreshTaskHandoff(cfg, lastStates, lastDepsSatisfied, refresh, watcher, func() {
+			mu.Lock()
+			if debounceTimer != nil {
+				debounceTimer.Stop()
+				debounceTimer = nil
+			}
+			mu.Unlock()
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "amq swarm bridge: %v\n", err)
 			continue
 		}
-		if replace == nil {
-			continue
+		if replace {
+			return true, nil
 		}
+	}
+}
+
+// refreshTaskHandoff keeps the task snapshot and its delivery stable while
+// refreshing claims the current process. Writes between a reminder and an
+// event do not expose a watcher indication or a snapshot delta on their own.
+func refreshTaskHandoff(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool, refresh bridgeRefresher, watcher watcherChannels, stopDebounce func()) (bool, error) {
+	if err := refresh.settle(); err != nil {
+		return false, fmt.Errorf("settle self-refresh: %w", err)
+	}
+	replace, err := refresh.armReady()
+	if err != nil || replace == nil {
+		return false, err
+	}
+	stopDebounce()
+	err = withTasksLock(cfg.TeamName, func() error {
+		processPollEvents(cfg, lastStates, lastDepsSatisfied)
+
 		_ = watcher.Close()
 		replace()
-		return true, nil
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
+	return true, nil
 }
 
 func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) {
