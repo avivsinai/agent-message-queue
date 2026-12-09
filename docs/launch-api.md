@@ -726,6 +726,29 @@ The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
 nonempty backend; partially empty identity is invalid.
 
+## Seat replacement conversation retention
+
+`amq launch seat replace --keep-conversation` resumes an exited seat's
+validated saved conversation after an adapter-owned model-only declaration
+change. It never mints a fallback ID and never rewrites the saved conversation
+record. The replacement has fresh execution authority, nonces, ticket, and
+terminal holder; the saved conversation is evidence, not execution authority.
+
+The command and provider remain identical. Only the provider's normal model
+argument and agy reasoning effort may differ. Codex also permits its normal
+`-c model_reasoning_effort=...` argument. Config, permission, wrapper,
+executable, cwd, environment, prompt, initial input, and all other arguments
+must remain identical. `--keep-conversation` is incompatible with
+`--abandon-failed`. Any missing, pending, invalid, or provider-mismatched saved
+identity, unclassifiable old argv, or non-model change requires action and does
+not write trust, wake state, terminal state, tickets, journals, or
+conversations. Legacy execution tickets written before `declared_inputs` was
+recorded remain readable for ordinary operations, but `--keep-conversation`
+refuses them when the provider supports both `initial_input` and `resume_input`
+(or for resumed Grok tickets) because equality of the unrecorded prompt cannot
+be established. Without this opt-in flag, replacement retains the fresh mint,
+`CapturePending`, and evidence-promotion behavior.
+
 ## CLI
 
 The CLI runs the same flow:

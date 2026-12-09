@@ -21,33 +21,35 @@ const SeatSchema = "amq/launch-seat/v1"
 // SeatReplaceRequest replaces one exited retained tmux seat with a fresh
 // conversation without touching surviving sibling seats.
 type SeatReplaceRequest struct {
-	Context              context.Context
-	ProjectRoot          string
-	Session              string
-	Handle               string
-	AMQPath              string
-	Root                 *fsq.DeliveryRoot
-	Config               ProjectConfig
-	ReloadConfig         func() (ProjectConfig, error)
-	Adapters             map[string]HarnessAdapter
-	Backends             map[string]Backend
-	TrustStore           *TrustStore
-	TrustAuthorityDigest string
-	ConfirmTrust         func(Plan, string) (bool, error)
-	ExecutionOptions     map[string]PrepareExecutionOptions
-	CallerContext        map[string]string
-	HostIdentity         string
-	Generation           string // --if-generation CAS token
-	DryRun               bool
-	Stop                 bool
-	Wait                 time.Duration
-	AbandonFailed        bool
-	CheckCaller          func(root *fsq.DeliveryRoot, allHandles []string) (string, error)
-	CheckTargetVacant    func(root *fsq.DeliveryRoot, handle string) (string, error)
-	PlanStopSeats        func(StopSeatsRequest) (StopSeatPlan, string, string, error)
-	CheckSeatRuntime     func(ExecutionTicket, SeatRuntimeState) (string, error)
-	AllowExternalCwd     bool
-	CrashHook            func(stage string) error
+	KeepConversation         bool
+	KeepConversationPrevious *ExecutionTicket
+	Context                  context.Context
+	ProjectRoot              string
+	Session                  string
+	Handle                   string
+	AMQPath                  string
+	Root                     *fsq.DeliveryRoot
+	Config                   ProjectConfig
+	ReloadConfig             func() (ProjectConfig, error)
+	Adapters                 map[string]HarnessAdapter
+	Backends                 map[string]Backend
+	TrustStore               *TrustStore
+	TrustAuthorityDigest     string
+	ConfirmTrust             func(Plan, string) (bool, error)
+	ExecutionOptions         map[string]PrepareExecutionOptions
+	CallerContext            map[string]string
+	HostIdentity             string
+	Generation               string // --if-generation CAS token
+	DryRun                   bool
+	Stop                     bool
+	Wait                     time.Duration
+	AbandonFailed            bool
+	CheckCaller              func(root *fsq.DeliveryRoot, allHandles []string) (string, error)
+	CheckTargetVacant        func(root *fsq.DeliveryRoot, handle string) (string, error)
+	PlanStopSeats            func(StopSeatsRequest) (StopSeatPlan, string, string, error)
+	CheckSeatRuntime         func(ExecutionTicket, SeatRuntimeState) (string, error)
+	AllowExternalCwd         bool
+	CrashHook                func(stage string) error
 }
 
 type SeatReplaceTarget struct {
@@ -196,6 +198,10 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("runtime_unverified", "missing pinned session root")
 		return r
 	}
+	if req.KeepConversation && req.AbandonFailed {
+		r.refuse("keep_conversation_invalid_invocation", "--keep-conversation and --abandon-failed are mutually exclusive")
+		return r
+	}
 	if err := fsq.ValidateHandle(req.Handle); err != nil {
 		r.refuse("invalid_handle", err.Error())
 		return r
@@ -213,6 +219,10 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasJournal {
+		if journal.SeatOp != nil && journal.SeatOp.Operation == SeatOpReplace && journal.SeatOp.Handle == req.Handle && journal.SeatOp.KeepConversation != req.KeepConversation {
+			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match")
+			return r
+		}
 		if journal.SeatOp == nil || journal.SeatOp.Operation != SeatOpReplace || journal.SeatOp.Handle != req.Handle {
 			r.refuse("launch_journal_unresolved", "resolve the existing launch recovery journal before replacing a seat")
 			return r
@@ -319,7 +329,6 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		}
 	}
 
-	// Competing handle must not have an unresolved FreshReplace attempt.
 	if other, uErr := unresolvedFreshSeatReplace(req.Root, binding, req.Handle); uErr != nil {
 		r.refuse("ticket_unverified", uErr.Error())
 		return r
@@ -335,6 +344,10 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasPriorTicket && priorTicket.RecoveryAttempt != nil && priorTicket.RecoveryAttempt.FreshReplace {
+		if priorTicket.RecoveryAttempt.KeepConversation != req.KeepConversation {
+			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match")
+			return r
+		}
 		return convergeExistingFreshAttempt(req, tmuxBackend, binding, paneID, priorTicket, r)
 	}
 	if req.AbandonFailed {
@@ -460,6 +473,12 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("internal_error", err.Error())
 		return r
 	}
+	if req.KeepConversation && priorTicket.RecoveryAttempt != nil && priorTicket.RecoveryAttempt.KeepConversation {
+		req.KeepConversationPrevious = priorTicket.RecoveryAttempt.PriorTicket
+	} else if req.KeepConversation {
+		req.KeepConversationPrevious = &priorTicket
+	}
+
 	targetRev, err := generateNonce()
 	if err != nil {
 		r.refuse("internal_error", err.Error())
@@ -470,7 +489,7 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("amq_executable_unverified", err.Error())
 		return r
 	}
-	allFreshPlan, _, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, seatNonce)
+	allFreshPlan, targetPlanned, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, seatNonce)
 	if planErr != nil {
 		if planReason == "" {
 			planReason = "seat_plan_failed"
@@ -480,6 +499,13 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 	r.TrustDigest = freshDigest
 	r.Target.ConversationDisposition = "fresh"
+	if req.KeepConversation {
+		r.Target.ConversationDisposition = string(DispositionResumed)
+		if err := validateKeepConversationPreflight(&req, *req.KeepConversationPrevious, targetPlanned); err != nil {
+			r.refuse("keep_conversation_requires_model_only", err.Error())
+			return r
+		}
+	}
 
 	// Trust check (read-only on --dry-run; interactive confirmation on apply).
 	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
@@ -650,6 +676,7 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		Authority:          freshDigest,
 		NeighborSeats:      neighbors,
 		FreshReplace:       true,
+		KeepConversation:   req.KeepConversation,
 		BaselineBinding:    &baselineCopy,
 		TargetRevision:     targetRev,
 		PriorTicket:        &priorTicketCopy,
@@ -686,14 +713,8 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Stage nonce-matched CapturePending conversation SECOND.
-	pendingConv := ConversationRecord{
-		Version:         ConversationVersion,
-		Handle:          req.Handle,
-		State:           CapturePending,
-		ProviderVersion: targetPlanned.providerVersion,
-		LaunchNonce:     seatNonce,
-	}
-	if err := WriteConversation(req.Root, lease, pendingConv); err != nil {
+	pendingConv := targetPlanned.record
+	if err := writeReplacementConversation(req, lease, pendingConv); err != nil {
 		// Ticket is already on disk with PriorTicket/PriorConversation; attempt clean restore.
 		_ = restoreExecutionTicketSnapshot(req.Root, lease, req.Handle, seatNonce, &priorTicketCopy)
 		r.refuse("conversation_write_failed", err.Error())
@@ -818,7 +839,7 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		r.refuse("conversation_write_failed", err.Error())
 		return r
 	}
-	if err := WriteConversation(req.Root, publish, finalConv); err != nil {
+	if err := writeReplacementConversation(req, publish, finalConv); err != nil {
 		r.refuse("conversation_write_failed", err.Error())
 		return r
 	}
@@ -857,6 +878,9 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 	r.Generation = targetRev
 	r.Binding = "updated"
 	r.Target.ConversationDisposition = "fresh"
+	if req.KeepConversation {
+		r.Target.ConversationDisposition = string(DispositionResumed)
+	}
 	if view.dead {
 		r.refuse("seat_replace_exited_after_ack",
 			fmt.Sprintf("replacement for %s acknowledged its new conversation and then exited; binding revision updated and attempt finalized — fix .amq/launch.json if needed and rerun amq launch seat replace", req.Handle))
@@ -917,14 +941,22 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 				r.refuse("seat_replace_exited_after_ack", "confirmed replacement exited after binding publication; rerun apply to clear the finalized attempt")
 				return r
 			}
-			pendingConv := ConversationRecord{Version: ConversationVersion, Handle: req.Handle, State: CapturePending, LaunchNonce: ticket.LaunchNonce}
+			pendingConv, convErr := replacementConversation(req, "", ticket.LaunchNonce)
+			if convErr != nil {
+				r.refuse("conversation_unreadable", convErr.Error())
+				return r
+			}
 			return finishFreshSeatReplacement(req, tmuxBackend, baseline, paneID, ticket.LaunchNonce, attempt.TargetRevision, pendingConv, r)
 		}
 		if req.DryRun {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_finish_published", "would_finish_published", 0, false
 			return r
 		}
-		pendingConv := ConversationRecord{Version: ConversationVersion, Handle: req.Handle, State: CapturePending, LaunchNonce: ticket.LaunchNonce}
+		pendingConv, convErr := replacementConversation(req, "", ticket.LaunchNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
 		return finishFreshSeatReplacement(req, tmuxBackend, baseline, paneID, ticket.LaunchNonce, attempt.TargetRevision, pendingConv, r)
 	}
 
@@ -982,7 +1014,11 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_resume_verification", "would_resume_verification", 0, false
 			return r
 		}
-		pendingConv := ConversationRecord{Version: ConversationVersion, Handle: req.Handle, State: CapturePending, LaunchNonce: ticket.LaunchNonce}
+		pendingConv, convErr := replacementConversation(req, "", ticket.LaunchNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
 		return finishFreshSeatReplacement(req, tmuxBackend, baseline, paneID, ticket.LaunchNonce, attempt.TargetRevision, pendingConv, r)
 	}
 
@@ -997,7 +1033,11 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 				r.refuse("seat_replace_exited_after_ack", "replacement acknowledged its new conversation and then exited; rerun apply to finalize binding revision and clear the attempt")
 				return r
 			}
-			pendingConv := ConversationRecord{Version: ConversationVersion, Handle: req.Handle, State: CapturePending, LaunchNonce: ticket.LaunchNonce}
+			pendingConv, convErr := replacementConversation(req, "", ticket.LaunchNonce)
+			if convErr != nil {
+				r.refuse("conversation_unreadable", convErr.Error())
+				return r
+			}
 			return finishFreshSeatReplacement(req, tmuxBackend, baseline, paneID, ticket.LaunchNonce, attempt.TargetRevision, pendingConv, r)
 		}
 		// Unacknowledged dead replacement pane.
@@ -1268,6 +1308,11 @@ func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest stri
 		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", err
 	}
 	_, targetPlanned, reloadedDigest, reloadedSnapshot, _, reloadErr := buildSeatReplaceFreshPlan(req, reloadedCfg, reloadedAMQ, seatNonce)
+	if reloadErr == nil && req.KeepConversation {
+		admissionReq := req
+		admissionReq.Config = reloadedCfg
+		reloadErr = validateKeepConversationPreflight(&admissionReq, *req.KeepConversationPrevious, targetPlanned)
+	}
 	if reloadErr != nil || reloadedDigest != freshDigest || !reflect.DeepEqual(reloadedSnapshot, authSnapshot) {
 		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", errors.New("launch declaration or executable identities changed before apply; retry")
 	}
@@ -1641,6 +1686,7 @@ func newSettlingAbsentJournal(req SeatReplaceRequest, baseline BindingRecord, at
 			SeatNonce:         seatNonce,
 			OldResource:       oldResource,
 			Settlement:        settlement,
+			KeepConversation:  attempt.KeepConversation,
 		},
 	}, nil
 }
@@ -2121,12 +2167,42 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 	for _, p := range planned {
 		plan.Agents = append(plan.Agents, p.plan)
 		if p.plan.Handle == req.Handle {
-			target = p
-			foundTarget = true
+			target, foundTarget = p, true
 		}
 	}
 	if !foundTarget {
 		return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "seat_not_declared", fmt.Errorf("handle %s not in fresh plan", req.Handle)
+	}
+	if req.KeepConversation {
+		// A single saved conversation governs one-seat resume planning.
+		// Untouched siblings are not required to be capture-ready or
+		// resume-enabled. Their fresh carriers above retain the existing
+		// whole-project trust contract without creating fresh tickets.
+		for _, cfgAgent := range cfg.Agents {
+			if cfgAgent.Handle == req.Handle {
+				reconcileReq.Config.Agents = []ProjectAgentConfig{cfgAgent}
+				break
+			}
+		}
+		reconcileReq.Fresh = false
+		reconcileReq.ResumeOnly = true
+		resumed, resumeErr := buildReconcilePlan(reconcileReq, seatNonce, &res)
+		if resumeErr != nil {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("build target-only resume: %w", resumeErr)
+		}
+		if len(resumed) != 1 {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("target-only resume produced %d rows", len(resumed))
+		}
+		target = resumed[0]
+		reconcileReq.Config.Agents = cfg.Agents
+		if target.plan.ConversationID == "" || target.record.State != CaptureReady || target.plan.ConversationID != target.record.Identity.ID {
+			return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "keep_conversation_identity_unverified", fmt.Errorf("target did not produce a validated resume plan")
+		}
+		for i := range plan.Agents {
+			if plan.Agents[i].Handle == req.Handle {
+				plan.Agents[i] = target.plan
+			}
+		}
 	}
 	trust, err := reconcileReq.planTrust(plan)
 	if err != nil {
