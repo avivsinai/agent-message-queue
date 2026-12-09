@@ -599,6 +599,33 @@ func writeFile(t *testing.T, dir, name, content string) string {
 	return p
 }
 
+// A cancelled CI run and its successful replacement on the same head made the floor report red CI (iw4g).
+func TestGitHubProjectsLatestCheckOnHead(t *testing.T) {
+	const cancelled = `{"name":"build","conclusion":"CANCELLED","startedAt":"2026-12-09T14:11:53Z"}`
+	const replacement = `{"name":"build","conclusion":"SUCCESS","startedAt":"2026-12-09T14:12:09Z"}`
+	for _, tc := range []struct{ name, nodes, want string }{
+		{"replacement passed", replacement + "," + cancelled, "SUCCESS"},
+		{"only cancellation", cancelled, "PENDING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"data":{"r0":{"pullRequests":{"nodes":[{"number":1,"commits":{"nodes":[{"commit":{"oid":"head","statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[` + tc.nodes + `,{"name":"lint","conclusion":"SUCCESS"}]}}}}]}}]}}}}`
+			res := source.GitHub{}.Build([]byte(body), []string{"octo-org/demo"}, githubNow, nil)
+			if len(res.Items) != 1 {
+				t.Fatalf("PR evidence missing: %+v", res)
+			}
+			for _, e := range res.Items[0].Evidence {
+				if e.Field == "checks" {
+					if e.Value != tc.want {
+						t.Errorf("checks = %q, want %q", e.Value, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("head has no checks evidence")
+		})
+	}
+}
+
 func TestGitHubTruncatedHeadChecksIsExplicit(t *testing.T) {
 	body := `{"data":{"viewer":{"login":"me"},"attention":{"issueCount":0,"nodes":[]},
 "r0":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":32,"title":"green evidence","body":"","url":"https://github.com/octo-org/demo/pull/32","reviewDecision":"APPROVED","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"1234567890123456789012345678901234567890","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}]}}]},"issues":{"pageInfo":{"nodes":[]},"nodes":[]},"merged":{"pageInfo":{"nodes":[]},"nodes":[]},"closed":{"pageInfo":{"nodes":[]},"nodes":[]}}}}`
