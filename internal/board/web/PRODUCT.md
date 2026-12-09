@@ -113,10 +113,10 @@ structured identity controls how source records are grouped.
 
 ## Brand Commitments
 
-- Home, Inbox, Decisions, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
+- Inbox, Home, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Requests, Standing orders, History, and Sources sit under More; Agents and
+  limits. Decisions, Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

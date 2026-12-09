@@ -47,7 +47,7 @@ var boardViews = viewRegistry{
 		fields: homeViewFields,
 	},
 	{
-		ID: "decisions", Title: "Decisions", nav: primaryNav,
+		ID: "decisions", Title: "Decisions", nav: secondaryNav,
 		prepare: func(s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
 		page:    func(_ *pageData, m Model) any { return buildDecisionsPage(m) },
 		text:    writeDecisions,

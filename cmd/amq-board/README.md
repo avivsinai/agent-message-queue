@@ -176,6 +176,9 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 ## Decisions
 
+Open **More → Decisions** for the read-only history, or run
+`amq-board --view decisions`.
+
 Decisions lists retained `kind: decision` records, including two-way
 and one-way records that are not eligible for the Inbox window. It excludes
 standing orders and their withdrawals, which belong to Orders, and replies
@@ -641,8 +644,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Decisions, Flow, Floor, Cost, with Requests,
-History and Sources under More. Home summarizes the first owner items,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and

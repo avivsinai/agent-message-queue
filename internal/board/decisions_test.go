@@ -169,6 +169,15 @@ func TestDecisionMetadataRejectsUnknownDoor(t *testing.T) {
 	}
 }
 
+func TestDecisionsTextDoesNotPointToJSONForShortMultiline(t *testing.T) {
+	model := Model{Decisions: DecisionView{Total: 1, Records: []DecisionRecord{{MessageID: "short", Text: "Choose deployment\nKeep the fallback"}}}}
+	var text strings.Builder
+	writeDecisions(&text, model)
+	if strings.Contains(text.String(), "full chosen text:") {
+		t.Fatalf("short multiline text points to JSON unnecessarily: %s", text.String())
+	}
+}
+
 func TestDecisionsBoundNewestRecordsAndKeepTotal(t *testing.T) {
 	messages := make([]Message, 0, 60)
 	for i := 0; i < 60; i++ {

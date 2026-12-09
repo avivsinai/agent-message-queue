@@ -248,7 +248,7 @@ func writeDecisions(b *strings.Builder, m Model) {
 		if at, err := time.Parse(time.RFC3339Nano, row.AnsweredAt); err == nil {
 			fmt.Fprintf(b, "    owner response: %s\n", clean(decisionClock(at, m.GeneratedAt)))
 		}
-		if row.Excerpt() != strings.TrimSpace(row.Text) {
+		if row.Excerpt() != row.FullText() {
 			fmt.Fprintln(b, "    full chosen text: amq-board --view decisions --json")
 		}
 		if row.InboxAnchor != "" {
