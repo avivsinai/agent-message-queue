@@ -122,7 +122,10 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	if strings.Contains(nav, `settings-nav" open>`) {
 		t.Error("Settings starts open")
 	}
-	if !strings.Contains(nav, `class="sidebar-owner"`) || !strings.Contains(nav, `class="owner-name">Owner</span>`) {
+	if strings.Contains(nav, `class="sidebar-owner"`) {
+		t.Error("Owner footer must stay outside the scrolling navigation")
+	}
+	if !strings.Contains(html, `</nav><div class="sidebar-owner">`) || !strings.Contains(html, `class="owner-name">Owner</span>`) {
 		t.Error("configured sidebar lacks its static Owner footer")
 	}
 	at := -1
@@ -260,6 +263,9 @@ func TestHomeOmitsHiddenFloorText(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Last-known seat evidence is on Floor") {
 		t.Error("Home names Floor outside the configured page set")
+	}
+	if !strings.Contains(out.String(), "<div class=\"workspace\">\n<p class=\"snapshot-stale") {
+		t.Error("configured stale banner must stay inside the workspace, beside the sticky sidebar")
 	}
 }
 

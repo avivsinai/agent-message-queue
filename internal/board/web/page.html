@@ -11,7 +11,7 @@
 <style>{{.CSS}}</style>
 </head>
 <body data-default-view="{{.DefaultView}}" data-navigation="{{.Navigation}}">
-<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
+{{if not .PageSet}}<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>{{end}}
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <header class="mast-band"><div class="mast">
@@ -29,14 +29,16 @@
 {{end}}<nav class="navigation" aria-label="Board views">{{if .NewTeamHook}}{{template "nav-new-team" .}}{{end}}
   {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}{{if .TeamsHook}}{{template "nav-teams" .}}{{end}}
   <details class="secondary-nav{{if .PageSet}} settings-nav{{end}}"><summary>{{if .PageSet}}Settings{{else}}More{{end}}</summary><div>
+
     {{range .SecondaryNav}}{{template "nav-link" .}}{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <label class="appearance">Navigation <select id="navigation"><option value="top">Top bar</option><option value="sidebar">Sidebar</option></select></label>
-  </div></details>{{if .PageSet}}{{template "nav-owner" .}}{{end}}
-</nav>
+  </div></details>
+</nav>{{if .PageSet}}{{template "nav-owner" .}}{{end}}
 </div>
 <div class="workspace">
-<main id="content">
+{{if .PageSet}}<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
+{{end}}<main id="content">
 {{if .AnswerNotice}}<p class="answer-note" data-answer-notice>{{.AnswerNotice}}</p>{{end}}
 {{end}}
 {{define "page-end"}}</main>
@@ -54,6 +56,7 @@
 {{define "nav-teams"}}{{end}}
 {{define "nav-owner"}}<div class="sidebar-owner"><span class="owner-avatar" aria-hidden="true">O</span><span class="owner-name">Owner</span></div>{{end}}
 {{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{end}}"{{end}}>{{if .PageSet}}<span class="nav-label">{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}</span>{{else}}{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}{{end}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
+
 {{define "strip"}}
 <article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">
   <div class="item-main">
