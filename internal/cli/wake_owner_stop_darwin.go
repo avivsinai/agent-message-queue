@@ -2,7 +2,10 @@
 
 package cli
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 func prepareAuthoritativeWakeStopPlatform(
 	scope *wakeMutationScope,
@@ -34,8 +37,8 @@ func prepareAuthoritativeWakeStopPlatform(
 	}
 	return authoritativeWakeStopCapability{
 		Inspection: current,
-		stop: func(auth wakeOwnerReleaseAuthorization) error {
-			stopped, err := cooperativeStopAuthoritativeWakeInDir(agentDir, current, auth)
+		stopCtx: func(ctx context.Context, auth wakeOwnerReleaseAuthorization) error {
+			stopped, err := cooperativeStopAuthoritativeWakeInDirContext(ctx, agentDir, current, auth)
 			if err != nil {
 				return err
 			}

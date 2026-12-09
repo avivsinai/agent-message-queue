@@ -67,7 +67,7 @@ func TestCoopHookSessionStartPrintsThePreamble(t *testing.T) {
 			t.Setenv(envRoot, tc.root)
 			setOptionalEnv(t, envBaseRoot, tc.base, tc.base != "")
 			setOptionalEnv(t, envSession, tc.sesh, tc.sesh != "")
-			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 			if stderr != "" {
 				t.Fatalf("stderr = %q, want none", stderr)
 			}
@@ -107,7 +107,7 @@ func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	t.Setenv(envRoot, root)
 	setAttendedForTest(t, root, "claude")
 
-	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want none", stderr)
 	}
@@ -126,6 +126,36 @@ func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	}
 	if strings.Contains(got.HookSpecificOutput.AdditionalContext, "A wake rings this terminal") {
 		t.Fatalf("attended preamble = %q, want no typed-doorbell case", got.HookSpecificOutput.AdditionalContext)
+	}
+}
+
+func TestCoopCompactionStartsAndCompletesInOneSession(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	t.Setenv(envMe, "claude")
+	base := `{"hook_event_name":"SessionStart","session_id":"session-one","source":"compact"}`
+	path := filepath.Join(fsq.AgentBase(root, "claude"), coopCompactionStateFile)
+	if err := writeCoopCompaction(strings.NewReader(`{"hook_event_name":"PreCompact","session_id":"session-one"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var before coopCompactionState
+	if _, ok := readCoopHookRecord(path, &before); !ok || before.Schema != 1 || before.Session != "session-one" {
+		t.Fatalf("PreCompact record = %+v, valid=%t", before, ok)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("record mode = %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+	// The resumed session ends its own pending grace; it cannot extend it.
+	// (The raw input is actual Claude JSON, not a clock-controlled record.)
+	completeCoopCompaction(strings.NewReader(base), root, "claude")
+	var after coopCompactionState
+	if _, ok := readCoopHookRecord(path, &after); !ok || after.Source != "compact" || after.Session != "session-one" {
+		t.Fatalf("compact session record = %+v, valid=%t", after, ok)
 	}
 }
 
@@ -176,6 +206,7 @@ func TestCoopInstallHooksWritesTheGatedEntryAndListsOldOnes(t *testing.T) {
 		rewake                  bool
 	}{
 		{"SessionStart", coopSessionStartSources, gate + hookfile.GuardAbsentBinary(mustExecutable(t), "exec ", "--no-update-check coop hook session-start"), false},
+		{"PreCompact", "", gate + amq + "pre-compact || true", false},
 		{"Stop", "", gate + amq + "stop || true", false},
 		{"UserPromptSubmit", "", gate + amq + "prompt || true", false},
 		// The waiter rings with exit 10; only that becomes the 2 that wakes
@@ -195,7 +226,7 @@ func TestCoopInstallHooksWritesTheGatedEntryAndListsOldOnes(t *testing.T) {
 			}
 		}
 		wantGroups := 2
-		if want.event == "UserPromptSubmit" {
+		if want.event == "UserPromptSubmit" || want.event == "PreCompact" {
 			wantGroups = 1
 		}
 		if found != 1 || len(settings.Hooks[want.event]) != wantGroups {
@@ -604,7 +635,7 @@ func TestCoopSessionStartReportsAnUnreadableInbox(t *testing.T) {
 	}
 	t.Setenv(envMe, "claude")
 	t.Setenv(envRoot, root)
-	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want none", stderr)
 	}
@@ -662,7 +693,7 @@ func TestCoopHookSessionStartListsClaimedBead(t *testing.T) {
 			t.Setenv(envBaseRoot, base)
 			t.Setenv(envSession, "collab")
 
-			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 			if stderr != "" {
 				t.Fatalf("stderr = %q, want none", stderr)
 			}

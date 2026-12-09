@@ -100,19 +100,40 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 	return now.Add(-maxAge)
 }
 
+// openWorkAsk records one open non-human todo or review_request obligation
+// (timed or untimed) for idle-seat and silence checks.
+type openWorkAsk struct {
+	Key     string
+	Kind    string
+	Subject string
+	Owner   Participant
+	Opened  time.Time
+}
+
 // projectAsks records whether any recipient still owes on each opener,
-// which non-human seats currently owe an open todo (timed or untimed), and
+// every non-human open todo/review_request obligation (timed or untimed), and
 // the asks shown on the board (human obligations and timed agent obligations).
-func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, map[Participant]bool) {
+func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation) {
 	open := map[string]bool{}
+	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
-	openTodos := map[Participant]bool{}
+	openWork := []openWorkAsk{}
 	for key, ob := range s.openObligations(cutoff) {
+		if s.Dismissed[key] {
+			continue
+		}
 		open[key] = true
+		obligations[key] = append(obligations[key], ob)
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
-		if !human && m.Kind == "todo" {
-			openTodos[Participant(ob.Owner)] = true
+		if !human && (m.Kind == "todo" || m.Kind == "review_request") {
+			openWork = append(openWork, openWorkAsk{
+				Key:     key,
+				Kind:    m.Kind,
+				Subject: m.Subject,
+				Owner:   Participant(ob.Owner),
+				Opened:  ob.Opener.RawTime.UTC(),
+			})
 		}
 		due, news := replyTime(m), deadlineTime(m.NewsBy)
 		if !human && due.IsZero() && news.IsZero() {
@@ -130,6 +151,21 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, map[Par
 			}
 		}
 	}
+	slices.SortFunc(openWork, func(a, b openWorkAsk) int {
+		if a.Opened.IsZero() != b.Opened.IsZero() {
+			if a.Opened.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(
+			a.Opened.Compare(b.Opened),
+			cmp.Compare(a.Key, b.Key),
+			cmp.Compare(a.Owner.Project, b.Owner.Project),
+			cmp.Compare(a.Owner.Session, b.Owner.Session),
+			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
+		)
+	})
 	slices.SortFunc(asks, func(a, b Ask) int {
 		if a.Human != b.Human {
 			if a.Human {
@@ -152,7 +188,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, map[Par
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks, openTodos
+	return open, asks, openWork, obligations
 }
 
 func replyTime(m Message) time.Time {

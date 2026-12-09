@@ -627,10 +627,12 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		handles []string
-		check   func(*testing.T, *ghosttyRecoveryFixture)
+		// One field regression replaces the package-level process inspector.
+		serial bool
+		check  func(*testing.T, *ghosttyRecoveryFixture)
 	}{
 		// fba63e3e: a matching holder was accepted while the wrapper was still spawning.
-		{"unacknowledged exec", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"unacknowledged exec", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.atSubmit = func(j LaunchJournal) {
 				l, err := AcquireLease(f.request.Root, j.LaunchNonce)
 				if err != nil {
@@ -649,14 +651,14 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// The publication review found that dropping the tty comparison accepted a different terminal.
-		{"different controlling terminal", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"different controlling terminal", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.holderTTY = "ttys006"
 			if got := f.refused(t, true); !strings.Contains(got.Evidence, "replacement holder has a different controlling terminal") {
 				t.Fatalf("wrong refusal: %+v", got)
 			}
 		}},
 		// The publication review found a holder that exited during the final provider confirmation.
-		{"holder exits during publication", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"holder exits during publication", nil, true, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			check := f.request.CheckSeatRuntime
 			original := inspectProcess
 			t.Cleanup(func() { inspectProcess = original })
@@ -682,7 +684,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// Second review: a bound seat removed from the declaration was reported recovered without a split.
-		{"undeclared missing seat", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"undeclared missing seat", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.request.Config.Agents = f.request.Config.Agents[1:]
 			got := f.refused(t, false)
 			if got.Reason != "inspect_unknown" || !strings.Contains(got.Remedy, "missing seat(s) first") {
@@ -690,7 +692,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// fba63e3e: the second missing seat was acted on with the first seat's stale inventory and lease.
-		{"fresh observations per seat", []string{"first", "second", "neighbor"}, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"fresh observations per seat", []string{"first", "second", "neighbor"}, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.closeSeatTerminal(t, "second")
 			f.markSeatProcessExited(t, "second")
 			second, err := LoadExecutionTicket(f.request.Root, "second")
@@ -728,7 +730,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// fba63e3e: replay routed an already-published candidate to ordinary whole-layout recovery.
-		{"publication before journal clear", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"publication before journal clear", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			var saved LaunchJournal
 			f.atSubmit = func(j LaunchJournal) { saved = j; f.acknowledge(t, j.GhosttySeat.Handle) }
 			result, err := Reconcile(f.request)
@@ -754,7 +756,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// 88b911d4: an acknowledged wrapper and an advertised image basename claimed provider success.
-		{"acknowledged wrapper without provider report", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"acknowledged wrapper without provider report", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.request.CheckSeatRuntime = func(_ ExecutionTicket, state SeatRuntimeState) (string, error) {
 				if state == SeatExited {
 					return "", nil
@@ -796,7 +798,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// 88b911d4: losing the whole window passed a released launch lease to Create.
-		{"whole window absent", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"whole window absent", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.fake.windows = nil
 			f.backend.run = f.fake.run
 			got, err := Reconcile(f.request)
@@ -805,7 +807,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// The recovery review found a seat intent could appear after planning while its window disappeared.
-		{"seat intent appears before binding inspection", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"seat intent appears before binding inspection", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			f.atSubmit = func(LaunchJournal) {}
 			f.refused(t, true)
 			f.backend.run = f.fake.run
@@ -832,7 +834,7 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			}
 		}},
 		// 88b911d4: the last confirmation allowed a new unbound terminal to slip into the window before publication.
-		{"inventory changes under publication lease", nil, func(t *testing.T, f *ghosttyRecoveryFixture) {
+		{"inventory changes under publication lease", nil, false, func(t *testing.T, f *ghosttyRecoveryFixture) {
 			check := f.request.CheckSeatRuntime
 			proofs := 0
 			f.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
@@ -851,6 +853,9 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.serial {
+				t.Parallel()
+			}
 			handles := tc.handles
 			if handles == nil {
 				handles = []string{"first", "neighbor"}

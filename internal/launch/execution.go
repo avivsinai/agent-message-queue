@@ -154,6 +154,10 @@ type ExecutionEnvelope struct {
 	AcquireIdentity func(ExecutionTicket) (CaptureEvidence, error)
 	// RecordIdentity publishes provider tool routing while the exact ticket is locked.
 	RecordIdentity func(ExecutionTicket) error
+	// ProviderCallbacks derives pre-spawn identity callbacks from the
+	// lease-validated ExecutionTicket (after acquiring the execution lease and
+	// handle lock and verifying ticket.LaunchNonce == nonce).
+	ProviderCallbacks func(ExecutionTicket) (acquire func(ExecutionTicket) (CaptureEvidence, error), record func(ExecutionTicket) error)
 }
 
 // NewExecutionTicket canonicalizes every filesystem input and snapshots its
@@ -286,6 +290,35 @@ func (ticket ExecutionTicket) Validate() error {
 		}
 		if err := a.Previous.validate(); err != nil {
 			return err
+		}
+		if a.FreshReplace {
+			if a.BaselineBinding == nil {
+				return fmt.Errorf("fresh seat replace attempt requires baseline binding")
+			}
+			if err := a.BaselineBinding.Validate(); err != nil {
+				return fmt.Errorf("fresh seat replace baseline binding: %w", err)
+			}
+			if !validUUID(a.TargetRevision) || a.TargetRevision == a.BaselineBinding.EffectiveGeneration() {
+				return fmt.Errorf("fresh seat replace requires a distinct target revision")
+			}
+			if a.PriorTicket != nil {
+				if a.PriorTicket.Handle != ticket.Handle || a.PriorTicket.RecoveryAttempt != nil {
+					return fmt.Errorf("invalid prior execution ticket snapshot")
+				}
+				if err := a.PriorTicket.Validate(); err != nil {
+					return fmt.Errorf("prior execution ticket snapshot: %w", err)
+				}
+			}
+			if a.PriorConversation != nil {
+				if a.PriorConversation.Handle != ticket.Handle {
+					return fmt.Errorf("invalid prior conversation snapshot")
+				}
+				if err := a.PriorConversation.Validate(); err != nil {
+					return fmt.Errorf("prior conversation snapshot: %w", err)
+				}
+			}
+		} else if a.BaselineBinding != nil || a.TargetRevision != "" || a.PriorTicket != nil || a.PriorConversation != nil {
+			return fmt.Errorf("unexpected fresh seat replace fields on ordinary recovery attempt")
 		}
 	}
 	if ticket.TmuxPane != nil {
@@ -869,10 +902,22 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, err
 		}
 	}
+	recordIdentity := envelope.RecordIdentity
+	if envelope.ProviderCallbacks != nil {
+		resolvedAcquire, resolvedRecord := envelope.ProviderCallbacks(ticket)
+		if resolvedAcquire != nil && envelope.AcquireIdentity == nil {
+			acquirer = identityAcquireFunc(func(t ExecutionTicket, _ io.Writer) (CaptureEvidence, error) {
+				return resolvedAcquire(t)
+			})
+		}
+		if resolvedRecord != nil && recordIdentity == nil {
+			recordIdentity = resolvedRecord
+		}
+	}
 	switch ticket.Mode {
 	case AdapterModeCapture:
 		if ticket.PreSpawnAcquire {
-			return preparePreSpawnCapture(root, lease, ticket, acquirer, hook, envelope.RecordIdentity, terminalStderr)
+			return preparePreSpawnCapture(root, lease, ticket, acquirer, hook, recordIdentity, terminalStderr)
 		}
 		// This process execs the provider in place, so it is the provider process.
 		provider, err := HolderOf(os.Getpid())

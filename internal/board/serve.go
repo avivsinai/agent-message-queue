@@ -43,8 +43,9 @@ type buildKey struct {
 // refresh. A refused edit (a warning that the last accepted load did not
 // have) keeps the last good configuration and is reported once.
 type Live struct {
-	WriteToken string
-	Submit     SubmitAnswer
+	WriteToken   string
+	AnswerNotice string
+	Submit       SubmitAnswer
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -228,7 +229,7 @@ func (l *Live) run(ctx context.Context, force bool) {
 		return
 	}
 	var page bytes.Buffer
-	if err := writeLiveHTML(&page, m, l.WriteToken); err != nil {
+	if err := writeLiveHTML(&page, m, l.WriteToken, l.AnswerNotice); err != nil {
 		l.Logf("refresh: page not rendered: %v", err)
 		return
 	}

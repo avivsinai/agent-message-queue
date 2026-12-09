@@ -75,6 +75,8 @@ func problemLabel(k ProblemKind) string {
 	switch k {
 	case ProblemSeatStalled:
 		return "Stalled seat"
+	case ProblemSeatSilentOnWork:
+		return "Silent seat"
 	case ProblemSeatWaitsOnDialog:
 		return "Waiting prompt"
 	case ProblemSeatAtLimit:

@@ -27,7 +27,7 @@ const (
 	ExitTimeout = 4
 
 	// ExitContextMismatch indicates a valid command was blocked because its
-	// resolved mailbox root conflicts with the pinned AMQ session context.
+	// resolved root or actor conflicts with the pinned AMQ session context.
 	ExitContextMismatch = 5
 
 	// ExitActionRequired indicates the command cannot proceed without an

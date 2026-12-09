@@ -79,3 +79,52 @@ func TestBeadCardsReadsTheMinimum(t *testing.T) {
 		})
 	}
 }
+
+func TestBeadsRecordsLeaseExpiryForInProgressBeads(t *testing.T) {
+	now := time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC)
+	leaseExp := now.Add(-5 * time.Minute)
+	rows := []map[string]any{
+		{
+			"id":               "demo-active",
+			"title":            "Active leased bead",
+			"status":           "in_progress",
+			"assignee":         "builder",
+			"updated_at":       now.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+			"started_at":       now.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+			"lease_expires_at": leaseExp.Format(time.RFC3339Nano),
+		},
+		{
+			"id":               "demo-open",
+			"title":            "Open bead ignores lease field",
+			"status":           "open",
+			"updated_at":       now.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+			"lease_expires_at": leaseExp.Format(time.RFC3339Nano),
+		},
+	}
+	out, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := source.Beads{}.Build(out, nil, now)
+	if res.Status != board.StatusOK || len(res.Items) != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	var activeLease, openLease time.Time
+	for _, it := range res.Items {
+		for _, ev := range it.Evidence {
+			if ev.Field == board.FieldLeaseExpiresAt {
+				if it.Ref.ID == "demo-active" {
+					activeLease = ev.At
+				} else {
+					openLease = ev.At
+				}
+			}
+		}
+	}
+	if !activeLease.Equal(leaseExp) {
+		t.Fatalf("in_progress lease_expires_at = %v, want %v", activeLease, leaseExp)
+	}
+	if !openLease.IsZero() {
+		t.Fatalf("open bead unexpectedly recorded lease_expires_at = %v", openLease)
+	}
+}

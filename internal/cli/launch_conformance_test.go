@@ -60,6 +60,42 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 	assertNoLaunchBinding(t, filepath.Join(project, defaultCoopRoot, "collab"))
 }
 
+// Confirming a second session formerly displaced the first project's grant.
+func TestEachSessionConfirmsAnEditedLaunchDeclarationOnce(t *testing.T) {
+	project, _ := launchCLIFixture(t, "first", "second")
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	checkPrompt := func(session string, want bool) {
+		t.Helper()
+		out, _, err := captureEnvOutput(t, func() error {
+			return runLaunch([]string{"--session", session, "--fresh"})
+		})
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "coop exec") ||
+			strings.Contains(out, "Launch plan (") != want {
+			t.Fatalf("session %s, want trust prompt %t: %v, %s", session, want, err, out)
+		}
+	}
+	checkPrompt("first", true)
+	checkPrompt("second", true)
+	checkPrompt("first", false)
+
+	cfg, _, err := loadProjectLaunchConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DefaultSession = "second"
+	data, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkPrompt("second", true)
+	checkPrompt("first", true)
+	checkPrompt("second", false)
+}
+
 func assertNoLaunchBinding(t *testing.T, sessionRoot string) {
 	t.Helper()
 	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)

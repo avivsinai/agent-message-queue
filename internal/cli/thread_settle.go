@@ -58,7 +58,7 @@ func runThreadSettle(args []string) error {
 	jsonSchemaFlag := fs.Int("json-schema", 0, "JSON schema 1")
 	// --me is provided by addCommonFlags.
 	fsUsage := usageWithFlags(fs, "amq thread settle --older-than <dur> [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me <h>] [--root <path>]",
-		"Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Only the requester of those obligations can settle them. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; a timer on an older settled request may still fire one true notice.")
+		"Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Only the requester of those obligations can settle them. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.")
 	if handled, err := parseFlags(fs, args, fsUsage); err != nil {
 		return err
 	} else if handled {
@@ -223,6 +223,7 @@ func runThreadSettle(args []string) error {
 			kind:         format.KindDecision,
 			priority:     format.PriorityLow,
 			labels:       []string{thread.SettledThrough},
+			notify:       format.NotifyPassive,
 			outID:        &msgID,
 			silent:       true,
 		})
