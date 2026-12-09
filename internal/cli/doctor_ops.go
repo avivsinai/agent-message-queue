@@ -292,7 +292,6 @@ func runOpsChecksWithSchema(
 	scope := inventoryDeliveryRoot(root, opsDeclarationBase(root, explicitBaseRoot...))
 	for _, row := range opsAgentRows(root, scope) {
 		handle := row.Handle
-		agent := opsAgent{Handle: handle, agentRegistrationJSON: row.Registration.JSON()}
 		if hint, ok := codexStartupHoldHint(root, handle); ok {
 			result.Hints = append(result.Hints, hint)
 		}
@@ -301,68 +300,11 @@ func runOpsChecksWithSchema(
 		} else if reason != "" {
 			result.Hints = append(result.Hints, opsHint{Code: "codex_terminal_approvals", Status: "warn", Message: fmt.Sprintf("%s: Buzz approvals: terminal only: %s", handle, reason)})
 		}
-		mailboxPresent := dirExists(fsq.AgentBase(root, handle))
-		inboxNew := fsq.AgentInboxNew(root, handle)
-		unreadSplit := &unreadBacklogSplit{dir: inboxNew}
-		agent.UnreadCount, agent.OldestUnreadAgeSeconds, agent.UnreadCountError = opsMailboxCount(inboxNew, mailboxPresent, now, unreadSplit.count)
-		agent.EligibleCount, agent.PassiveCount = unreadSplit.eligible, unreadSplit.passive
-		agent.OldestUnreadAt = unreadSplit.oldestMod.UTC()
-		agent.OldestEligibleUnreadAt = unreadSplit.oldestEligibleMod.UTC()
-		if !unreadSplit.oldestEligibleMod.IsZero() {
-			age := now.Sub(unreadSplit.oldestEligibleMod).Seconds()
-			if age < 0 {
-				age = 0
-			}
-			agent.OldestEligibleUnreadAgeSeconds = age
+		agent, hint := readOpsAgentFacts(root, row, now)
+		if hint != nil {
+			result.Hints = append(result.Hints, *hint)
 		}
-		agent.DLQCount, agent.OldestDLQAgeSeconds, agent.DLQCountError = opsMailboxCount(fsq.AgentDLQNew(root, handle), mailboxPresent, now, nil)
-		agent.LastSentAt = opsLastSentAt(fsq.AgentOutboxSent(root, handle), now)
-		agent.LastSentAgeSeconds = opsAge(agent.LastSentAt, now)
-		agent.LastReadAt = opsLastReadAt(fsq.AgentReceipts(root, handle), handle, now)
-		agent.LastReadAgeSeconds = opsAge(agent.LastReadAt, now)
 		opsFollowUps(&agent, root, now)
-
-		// Presence
-		recentActivity := false
-		p, err := presence.Read(root, handle)
-		if err == nil {
-			agent.PresenceStatus = p.Status
-			agent.HookActivity = currentHookActivity(root, handle, p.HookActivity)
-			agent.NotifierStatus = p.NotifierStatus
-			agent.NotifierMode = p.NotifierMode
-			agent.NotifierReason = p.NotifierReason
-			agent.DoorbellParked = p.DoorbellParked
-			agent.DoorbellAttempts = p.DoorbellAttempts
-			if t, err := time.Parse(time.RFC3339Nano, p.LastSeen); err == nil {
-				agent.PresenceAt = t.UTC()
-				agent.PresenceAgeSeconds = now.Sub(t).Seconds()
-				recentActivity = agent.PresenceAgeSeconds < (10 * time.Minute).Seconds()
-			}
-		} else {
-			agent.PresenceStatus = "unknown"
-		}
-		inspection := inspectWakeLock(root, handle)
-		agent.PresenceSource = inspection.presenceSource(root, handle, recentActivity)
-		if agent.PresenceSource == presenceSourceNotifierLive {
-			live := inspectWakePiBridgeLiveness(root, handle, now)
-			proc := resolvePiBridgeProcess(live, nil, nil)
-			seatIsPi := agent.Identity != nil && agent.Identity.Harness == harness.Pi
-			facts := piBridgeSeatFacts(seatIsPi, live, proc, inspection.Lock.Owner, nil)
-			if decidePiBridge(facts).branch == "bridge_unloaded" {
-				agent.PiBridge = "unloaded"
-				remedy := strings.TrimSpace(sanitizeForTTY(live.Upgrade))
-				if remedy == "" {
-					remedy = "reload the pi session"
-				}
-				result.Hints = append(result.Hints, opsHint{
-					Code: "pi_bridge_unloaded", Status: "warn",
-					Message: fmt.Sprintf("Agent %s: the pi bridge is not loaded since %s; new mail is typed in the terminal once per mail group and not repeated. Remedy: %s", handle, live.Age.Round(time.Second), remedy),
-				})
-			} else {
-				agent.DoorbellDelivery = inspectOpsPiBridgeDelivery(root, handle, now)
-			}
-		}
-		agent.Dialog = opsAgentDialogFor(&agent, root, handle, now)
 		agent.NotificationAttempts, err = readOpsNotificationAttempts(root, handle)
 		if err != nil {
 			result.Hints = append(result.Hints, opsHint{
@@ -371,12 +313,6 @@ func runOpsChecksWithSchema(
 				Message: fmt.Sprintf("Cannot read notification attempt ledger for %s: %v", handle, err),
 			})
 		}
-
-		// Round to reasonable precision
-		agent.OldestUnreadAgeSeconds = math.Round(agent.OldestUnreadAgeSeconds)
-		agent.OldestEligibleUnreadAgeSeconds = math.Round(agent.OldestEligibleUnreadAgeSeconds)
-		agent.OldestDLQAgeSeconds = math.Round(agent.OldestDLQAgeSeconds)
-		agent.PresenceAgeSeconds = math.Round(agent.PresenceAgeSeconds)
 
 		result.Agents = append(result.Agents, agent)
 		if agent.DoorbellParked && agent.UnreadCount > 0 &&
@@ -428,6 +364,82 @@ func runOpsChecksWithSchema(
 	result.Hints = append(result.Hints, checkGlobalRootHint()...)
 
 	return result
+}
+
+// readOpsAgentFacts reads the activity, mailbox and wake facts shared by
+// full diagnostics and the project-wide read-only facts view.
+func readOpsAgentFacts(root string, row inventoryAgent, now time.Time) (opsAgent, *opsHint) {
+	handle := row.Handle
+	agent := opsAgent{Handle: handle, agentRegistrationJSON: row.Registration.JSON()}
+	var hint *opsHint
+	mailboxPresent := dirExists(fsq.AgentBase(root, handle))
+	inboxNew := fsq.AgentInboxNew(root, handle)
+	unreadSplit := &unreadBacklogSplit{dir: inboxNew}
+	agent.UnreadCount, agent.OldestUnreadAgeSeconds, agent.UnreadCountError = opsMailboxCount(inboxNew, mailboxPresent, now, unreadSplit.count)
+	agent.EligibleCount, agent.PassiveCount = unreadSplit.eligible, unreadSplit.passive
+	agent.OldestUnreadAt = unreadSplit.oldestMod.UTC()
+	agent.OldestEligibleUnreadAt = unreadSplit.oldestEligibleMod.UTC()
+	if !unreadSplit.oldestEligibleMod.IsZero() {
+		age := now.Sub(unreadSplit.oldestEligibleMod).Seconds()
+		if age < 0 {
+			age = 0
+		}
+		agent.OldestEligibleUnreadAgeSeconds = age
+	}
+	agent.DLQCount, agent.OldestDLQAgeSeconds, agent.DLQCountError = opsMailboxCount(fsq.AgentDLQNew(root, handle), mailboxPresent, now, nil)
+	agent.LastSentAt = opsLastSentAt(fsq.AgentOutboxSent(root, handle), now)
+	agent.LastSentAgeSeconds = opsAge(agent.LastSentAt, now)
+	agent.LastReadAt = opsLastReadAt(fsq.AgentReceipts(root, handle), handle, now)
+	agent.LastReadAgeSeconds = opsAge(agent.LastReadAt, now)
+
+	// Presence
+	recentActivity := false
+	p, err := presence.Read(root, handle)
+	if err == nil {
+		agent.PresenceStatus = p.Status
+		agent.HookActivity = currentHookActivity(root, handle, p.HookActivity)
+		agent.NotifierStatus = p.NotifierStatus
+		agent.NotifierMode = p.NotifierMode
+		agent.NotifierReason = p.NotifierReason
+		agent.DoorbellParked = p.DoorbellParked
+		agent.DoorbellAttempts = p.DoorbellAttempts
+		if t, err := time.Parse(time.RFC3339Nano, p.LastSeen); err == nil {
+			agent.PresenceAt = t.UTC()
+			agent.PresenceAgeSeconds = now.Sub(t).Seconds()
+			recentActivity = agent.PresenceAgeSeconds < (10 * time.Minute).Seconds()
+		}
+	} else {
+		agent.PresenceStatus = "unknown"
+	}
+	inspection := inspectWakeLock(root, handle)
+	agent.PresenceSource = inspection.presenceSource(root, handle, recentActivity)
+	if agent.PresenceSource == presenceSourceNotifierLive {
+		live := inspectWakePiBridgeLiveness(root, handle, now)
+		proc := resolvePiBridgeProcess(live, nil, nil)
+		seatIsPi := agent.Identity != nil && agent.Identity.Harness == harness.Pi
+		facts := piBridgeSeatFacts(seatIsPi, live, proc, inspection.Lock.Owner, nil)
+		if decidePiBridge(facts).branch == "bridge_unloaded" {
+			agent.PiBridge = "unloaded"
+			remedy := strings.TrimSpace(sanitizeForTTY(live.Upgrade))
+			if remedy == "" {
+				remedy = "reload the pi session"
+			}
+			hint = &opsHint{
+				Code: "pi_bridge_unloaded", Status: "warn",
+				Message: fmt.Sprintf("Agent %s: the pi bridge is not loaded since %s; new mail is typed in the terminal once per mail group and not repeated. Remedy: %s", handle, live.Age.Round(time.Second), remedy),
+			}
+		} else {
+			agent.DoorbellDelivery = inspectOpsPiBridgeDelivery(root, handle, now)
+		}
+	}
+	agent.Dialog = opsAgentDialogFor(&agent, root, handle, now)
+	// Round to reasonable precision
+	agent.OldestUnreadAgeSeconds = math.Round(agent.OldestUnreadAgeSeconds)
+	agent.OldestEligibleUnreadAgeSeconds = math.Round(agent.OldestEligibleUnreadAgeSeconds)
+	agent.OldestDLQAgeSeconds = math.Round(agent.OldestDLQAgeSeconds)
+	agent.PresenceAgeSeconds = math.Round(agent.PresenceAgeSeconds)
+
+	return agent, hint
 }
 
 func readOpsNotificationAttempts(root, agent string) ([]opsNotificationAttempt, error) {

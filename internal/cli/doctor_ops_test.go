@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,37 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 )
+
+// A board run from outside its AM_ROOT returned an empty facts document
+// on a captured project with populated session and base mailboxes.
+func TestDoctorFactsReadsTheSelectedProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := makeSessionBase(t)
+	session := filepath.Join(base, "work")
+	t.Setenv(envRoot, session)
+	t.Setenv(envBaseRoot, base)
+	for _, root := range []string{base, session} {
+		if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := captureEnvStdout(t, func() error {
+		return runDoctor([]string{"--facts", "--all-sessions", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows map[string]doctorFactsRow
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{base, session} {
+		row := rows[root]
+		if row.Ops == nil || len(row.Ops.Agents) != 1 || row.Ops.Agents[0].Handle != "worker" {
+			t.Fatalf("missing worker at %s: %s", root, raw)
+		}
+	}
+}
 
 func TestRunOpsChecksHidesDisplacedHookActivity(t *testing.T) {
 	root := secureTempDirForTest(t)
