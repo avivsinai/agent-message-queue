@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,18 +82,12 @@ func assignRetroFix(ctx context.Context, store board.Store, env board.Env, state
 
 // openRetroFix ignores prose and accepts only an open typed AMQ request.
 func openRetroFix(state board.Snapshot, now time.Time, metric, seat string) (string, error) {
-	view := state.RequestView(now)
-	for _, request := range append(view.Recent, view.Older...) {
-		message := request.Message
-		if message.Kind != "todo" || !slices.Contains(message.Labels, board.RetroFixEvent) {
-			continue
+	for _, report := range state.RetroFixReports(time.Time{}, time.Time{}, board.DefaultConfig(), now) {
+		if report.Code == "invalid_metadata" {
+			return "", fmt.Errorf("existing retro-fix %s has invalid metadata: %s", report.Key, report.Problem)
 		}
-		fix, err := board.ParseRetroFix(message.Context)
-		if err != nil {
-			return "", fmt.Errorf("existing retro-fix %s has invalid metadata: %w", message.ID, err)
-		}
-		if fix.Metric == board.RetroMetric(metric) && fix.Seat == seat && request.Open {
-			return message.ID, nil
+		if report.Open && report.Baseline.Metric == board.RetroMetric(metric) && report.Baseline.Seat == seat {
+			return report.ID, nil
 		}
 	}
 	return "", nil

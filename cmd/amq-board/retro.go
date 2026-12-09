@@ -112,6 +112,9 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 		}{board.RetroSchema, now, state.SourceObservedAt(fresh), view})
 	} else {
 		err = state.WriteRetroText(os.Stdout, view, since)
+		if err == nil {
+			err = board.WriteRetroFixReports(os.Stdout, state.RetroFixReports(view.Since, now, cfg.Board, now))
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
