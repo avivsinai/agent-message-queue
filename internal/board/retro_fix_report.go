@@ -193,7 +193,9 @@ func WriteRetroFixReports(w io.Writer, reports []RetroFixReport) error {
 			return err
 		}
 		if report.Code != "" || report.Problem != "" {
-			fmt.Fprintf(w, "  evidence: %s %s\n", report.Code, report.Problem)
+			if _, err := fmt.Fprintf(w, "  evidence: %s %s\n", report.Code, report.Problem); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
