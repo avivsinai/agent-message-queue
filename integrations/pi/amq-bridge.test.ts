@@ -2353,6 +2353,20 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	}
 });
 
+test("an embedded RPC session requests no seat status and shows no status warning", async () => {
+	const h = harness((root) => ({ identity: () => ({ root, handle: "embedded-seat" }), seatStatus: true }));
+	h.ctx.mode = "rpc";
+	try {
+		await h.start();
+		await h.emit("agent_start");
+		await h.emit("agent_settled");
+		assert.deepEqual(h.execCalls, []);
+		assert.deepEqual(h.notices, []);
+	} finally {
+		await h.done();
+	}
+});
+
 test("seat status is opt-in and reports only running and idle", async () => {
 	const previous = process.env.AMQ_SEAT_STATUS;
 	delete process.env.AMQ_SEAT_STATUS;

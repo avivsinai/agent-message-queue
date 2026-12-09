@@ -64,6 +64,9 @@ board, fresh activity has its own freshness-bounded line and never makes a
 seat Working. Waiting on a
 prompt remains the dialog guard's job.
 
+Reporting is limited to pi's terminal UI (`ctx.mode === "tui"`). In RPC and
+other nonterminal modes, reporting makes no status call and shows no warning.
+
 ## Embed in a host application
 
 A host application that runs pi with its own identity or prompt queue loads
@@ -76,7 +79,7 @@ the default export:
   outcome for each request it is handed.
 - `upgrade` is the remedy `amq-remote` shows when the bridge is too old.
 - `seatStatus: true` enables the same running and idle presence reports as
-  `AMQ_SEAT_STATUS=1` for the plain extension.
+  `AMQ_SEAT_STATUS=1` for the plain extension, in a TUI session only.
 
 The contract is [the protocol's Embedding section](../../docs/pi-bridge-protocol.md#embedding).
 

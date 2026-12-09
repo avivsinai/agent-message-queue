@@ -127,8 +127,9 @@ export type AmqBridgeOptions = {
 	// upgrade is the host's own remedy for an owner whose bridge is too
 	// old, published in liveness. Default: none.
 	upgrade?: string;
-	// seatStatus writes running and idle to presence hook_activity. It never
-	// changes the manual status, note or last_seen heartbeat. Default: false.
+	// seatStatus writes running and idle to presence hook_activity in a TUI
+	// session only. It never changes the manual status, note or last_seen
+	// heartbeat. In another mode it reports nothing. Default: false.
 	seatStatus?: boolean;
 };
 
@@ -567,7 +568,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// bridge generation. A waiting or displaced pi never writes owner activity.
 	let seatStatusWrites = Promise.resolve();
 	const reportSeatStatus = (status: "running" | "idle", ctx: ExtensionContext): Promise<void> => {
-		if (!options.seatStatus || !serving()) return seatStatusWrites;
+		if (!options.seatStatus || ctx.mode !== "tui" || !serving()) return seatStatusWrites;
 		const identity = who();
 		if (!identity) return seatStatusWrites;
 		const owner = bridge;
