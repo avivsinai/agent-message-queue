@@ -228,6 +228,9 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .request-facts { list-style: none; padding: 0; margin-top: .5rem; max-width: 66ch; }
 .request-facts li { display: grid; grid-template-columns: 1.375rem minmax(0, 1fr); overflow-wrap: anywhere; }
 .request-facts li + li { margin-top: .25rem; }
+.request-progress, .request-tasks { list-style: none; padding: 0; margin-top: .4rem; max-width: 66ch; color: var(--muted); font-size: .92rem; }
+.request-progress li, .request-tasks li { overflow-wrap: anywhere; }
+.request-progress li + li, .request-tasks li + li { margin-top: .2rem; }
 .observed-glyph { color: var(--muted); }
 .observed-glyph .mark { margin: 0; }
 .observed-unreplied { font-weight: 550; }

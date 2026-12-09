@@ -260,6 +260,18 @@ exits and is outside the dialog inspection.
 
 Local send and reply report a hold after ten minutes, and follow-up and
 news notices include the cause observed for a recipient in the same queue.
+The owner Inbox prompt's read action adds `--locate-seat` to the wake check
+for that AMQ session and handle. Running it reads the managed Rex inventory
+and reports the Rex session, window and terminal block for that seat. An
+unmanaged seat, unsupported backend, changed server generation or unverifiable
+layout reports an unknown location with a reason. The board snapshot does
+not query Rex. Opening the details neither focuses a pane nor answers a prompt.
+
+In both JSON schemas, `seat_location.delivery_hold_reported` says whether
+this wake check reports a delivery hold. The existing `delivery_hold` object
+gives the cause and certainty. The check does not measure how many messages
+a dialog held. An unread count alone cannot establish a hold.
+
 A sender can direct the owner to `amq wake check --me SEAT`. The held
 desktop notice names the cause and age on its existing attention cadence.
 

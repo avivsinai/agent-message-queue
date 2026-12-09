@@ -383,6 +383,18 @@ A direct reply is a message whose last ref is the request, sent by a
 recipient. Later thread activity is secondary context. Neither means
 answered or finished.
 
+When a scoped recipient sends a nonclosing `status` directly referencing the
+request, Requests shows that recipient's latest partial handback
+(`latest_progress` in JSON: source seat, time, and the safe summary or a
+non-consuming local read command when available) beside the bound task's
+recorded tracker state and the obligation state (`open`, `closed`,
+`out of window`, or `unknown`). A partial status leaves an open request open,
+and an older update, another seat's same-thread chatter, a closing status, or
+an unbound bead never overwrites it. Expired requests outside
+`obligation_max_age` never claim closure, a closed bead beside an open request
+shows both facts, and incomplete history or tracker reads preserve unknown
+source state.
+
 A recipient's scope comes from the AMQ record (`reply_to`,
 `reply_project`, and `amq thread list` per copy root). The board never
 guesses a session from a bare handle.

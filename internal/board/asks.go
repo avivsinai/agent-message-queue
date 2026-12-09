@@ -118,12 +118,15 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
-	for key, ob := range s.openObligations(cutoff) {
+	for key, ob := range s.allObligations(cutoff) {
 		if s.Dismissed[key] {
 			continue
 		}
-		open[key] = true
 		obligations[key] = append(obligations[key], ob)
+		if !ob.Open() {
+			continue
+		}
+		open[key] = true
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
 		if !human && (m.Kind == "todo" || m.Kind == "review_request") {

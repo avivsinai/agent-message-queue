@@ -7,6 +7,8 @@ import (
 	"flag"
 	"os"
 	"runtime"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func decorateOpsWakeLockWithWakeCheck(
@@ -27,6 +29,7 @@ func runWakeCheckUnsupported(args []string) error {
 	fs := flag.NewFlagSet("wake check", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	jsonSchema := addJSONSchemaFlag(fs)
+	locateSeat := fs.Bool("locate-seat", false, "Verify the managed terminal pane for this seat using live inventory")
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	usage := usageWithFlags(
 		fs,
@@ -58,7 +61,11 @@ func runWakeCheckUnsupported(args []string) error {
 	if err := validateKnownHandles(root, common.Strict, me); err != nil {
 		return err
 	}
-	return writeJSON(os.Stdout, renderWakeCheckV2(unsupportedWakeCheckDecision(root, me)))
+	result := renderWakeCheckV2(unsupportedWakeCheckDecision(root, me))
+	if *locateSeat {
+		result.SeatLocation = &wakeSeatLocation{Agent: me, Session: resolveSessionNameForDisplay(root), SeatLocation: launch.SeatLocation{Status: "unknown", Reason: "wake inspection is unsupported on this platform"}}
+	}
+	return writeJSON(os.Stdout, result)
 }
 
 func unsupportedWakeCheckDecision(root, agent string) wakeCheckDecision {
