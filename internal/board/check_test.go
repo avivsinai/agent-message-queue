@@ -848,6 +848,9 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	// a copy of the same user decision reaches beta@s2 in this project.
 	foreignEntry.Occurrences[0].Session = "s1"
 	rows := thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), foreignEntry}, time.Time{}, nil).Obligations
+	if len(rows) != 2 || !rows[0].Closed || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+		t.Fatalf("cross-session delivery changed scope or human activity: %+v", rows)
+	}
 
 	// Same-session beta withdrawal closes beta, but user stays pending with
 	// unchanged Last, as agy found on the sibling addressee of this opener.
