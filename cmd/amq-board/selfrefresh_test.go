@@ -223,7 +223,7 @@ func TestListenerFDEnvRoundTripsValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	addr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43210}
 	addrStr := addr.String()
 	env := []string{"PATH=/bin"}
