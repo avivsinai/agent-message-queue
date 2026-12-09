@@ -1081,3 +1081,121 @@ func TestUncertainExecutionCleanupPreservesChangedTicket(t *testing.T) {
 		t.Fatalf("explicit cleanup retained ticket: %v", err)
 	}
 }
+
+// agent-message-queue-oalz Slice 1: wrapper callback selection must happen
+// after acquiring the execution lease and reading the nonce-matching ticket,
+// never from an unlocked pre-read of a prior provider's ticket.
+func TestPrepareExecutionDerivesProviderCallbacksUnderLease(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	oldNonce := "11111111-1111-4111-8111-111111111111"
+	newNonce := "22222222-2222-4222-8222-222222222222"
+
+	// Seed a prior Claude ticket before the replacement lease stages Codex.
+	oldLease, err := AcquireLease(fixture.root, oldNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldLease.LockHandles("codex"); err != nil {
+		t.Fatal(err)
+	}
+	oldTicket, err := NewExecutionTicket(ExecutionTicketRequest{
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Handle: "codex",
+		LaunchNonce: oldNonce, Provider: ClaudeProvider, ProviderVersion: "1.0.0",
+		Mode: AdapterModeMint, Cwd: fixture.cwd,
+		AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
+		TargetArgv: []string{fixture.provider, "--session-id", oldNonce}, ConversationID: oldNonce,
+		DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, oldLease, oldTicket); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldLease.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the session lease while the wrapper starts, then swap to the new Codex ticket.
+	replaceLease, err := AcquireLease(fixture.root, newNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceLease.LockHandles("codex"); err != nil {
+		t.Fatal(err)
+	}
+	codexProvider := filepath.Join(filepath.Dir(fixture.provider), "codex")
+	if err := os.WriteFile(codexProvider, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := NewCodexAdapter(codexProvider).PlanFreshDaemon(PlanRequest{
+		Handle: "codex", LaunchNonce: newNonce, ProjectRoot: fixture.project,
+		SessionRoot: fixture.session, Cwd: fixture.cwd, AMQExecutable: fixture.amq, ResumePolicy: ResumeEnabled,
+	}, filepath.Join(fixture.cwd, "daemon.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := CommandsProfile()
+	newTicket, err := NewExecutionTicket(ExecutionTicketRequest{
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Handle: "codex",
+		LaunchNonce: newNonce, Provider: CodexProvider, ProviderVersion: CodexDaemonMinimumVersion,
+		Mode: plan.AdapterMode, PreSpawnAcquire: plan.PreSpawnAcquire,
+		Backend: profile.Backend, Profile: profile.Identity(),
+		Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: codexProvider,
+		TargetArgv: plan.Argv, DynamicArgv: plan.DynamicArgv,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var acquiredCalled, recordedCalled bool
+	var callbackNonce, callbackProvider string
+	envelope := ExecutionEnvelope{
+		Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: codexProvider,
+		TargetArgv: plan.Argv, Environment: []string{"AM_ME=codex"},
+		ProviderCallbacks: func(ticket ExecutionTicket) (func(ExecutionTicket) (CaptureEvidence, error), func(ExecutionTicket) error) {
+			callbackNonce, callbackProvider = ticket.LaunchNonce, ticket.Provider
+			if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
+				return func(tkt ExecutionTicket) (CaptureEvidence, error) {
+						acquiredCalled = true
+						holder, err := HolderOf(os.Getpid())
+						if err != nil {
+							return CaptureEvidence{}, err
+						}
+						return ObserveCodexDaemonThread(tkt, "019c5a10-75d8-7eef-8db7-5ee77f70e111", filepath.Join(tkt.Cwd, "daemon.sock"), holder)
+					}, func(ExecutionTicket) error {
+						recordedCalled = true
+						return nil
+					}
+			}
+			return nil, nil
+		},
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, prepErr := PrepareExecution(fixture.root, "codex", newNonce, envelope)
+		done <- prepErr
+	}()
+
+	// Write replacement ticket + pending conversation while still holding the lease, then release.
+	if err := WriteExecutionTicket(fixture.root, replaceLease, newTicket); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(fixture.root, replaceLease, ConversationRecord{
+		Version: ConversationVersion, Handle: "codex", State: CapturePending, ProviderVersion: CodexDaemonMinimumVersion, LaunchNonce: newNonce,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceLease.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-done; err != nil {
+		t.Fatalf("PrepareExecution with lease-derived callbacks = %v", err)
+	}
+	if callbackNonce != newNonce || callbackProvider != CodexProvider || !acquiredCalled || !recordedCalled {
+		t.Fatalf("callbacks = (nonce=%q provider=%q acquired=%t recorded=%t), want (%q %q true true)",
+			callbackNonce, callbackProvider, acquiredCalled, recordedCalled, newNonce, CodexProvider)
+	}
+}

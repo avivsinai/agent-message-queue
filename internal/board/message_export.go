@@ -50,6 +50,9 @@ func (s Snapshot) FillModel(m *Model, bodies bool) error {
 	if s.evidence == nil {
 		return nil
 	}
+	if err := s.fillOrders(m); err != nil {
+		return err
+	}
 	if err := s.FillInbox(&m.Inbox, false); err != nil {
 		return err
 	}

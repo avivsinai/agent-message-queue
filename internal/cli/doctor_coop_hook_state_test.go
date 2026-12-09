@@ -40,8 +40,8 @@ func TestDoctorCoopHookChecks(t *testing.T) {
 	}{
 		{name: "current installation", label: "Claude", hooks: claudeHooks, status: "ok", message: "the co-op hook commands at %PATH% are the ones this amq installs"},
 		// An older Claude installation lacks prompt and wait commands (piqj.3).
-		{name: "Claude reports missing prompt and wait hooks", label: "Claude", hooks: claudeHooks[:2], status: "warn",
-			message: "missing UserPromptSubmit (prompt); missing SessionStart (wait); missing Stop (wait); remedy: amq coop install-hooks"},
+		{name: "Claude reports missing prompt and wait hooks", label: "Claude", hooks: []hookfile.CommandHook{claudeHooks[1]}, status: "warn",
+			message: "missing PreCompact (pre-compact); missing Stop (stop); missing UserPromptSubmit (prompt); missing SessionStart (wait); missing Stop (wait); remedy: amq coop install-hooks"},
 		// The piqj.3 review found that a Codex repair pointed to the Claude installer.
 		{name: "older Codex commands and missing entries", label: "Codex", hooks: oldCodex[:2], status: "warn",
 			message: "SessionStart (codex-wait) is not the entry this amq installs; Stop (codex-wait) is not the entry this amq installs; missing UserPromptSubmit (codex-prompt); missing Stop (codex-stop); remedy: amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"},

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func TestCoopHookSessionStartPrintsThePreamble(t *testing.T) {
 			t.Setenv(envRoot, tc.root)
 			setOptionalEnv(t, envBaseRoot, tc.base, tc.base != "")
 			setOptionalEnv(t, envSession, tc.sesh, tc.sesh != "")
-			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 			if stderr != "" {
 				t.Fatalf("stderr = %q, want none", stderr)
 			}
@@ -106,7 +107,7 @@ func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	t.Setenv(envRoot, root)
 	setAttendedForTest(t, root, "claude")
 
-	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want none", stderr)
 	}
@@ -125,6 +126,36 @@ func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	}
 	if strings.Contains(got.HookSpecificOutput.AdditionalContext, "A wake rings this terminal") {
 		t.Fatalf("attended preamble = %q, want no typed-doorbell case", got.HookSpecificOutput.AdditionalContext)
+	}
+}
+
+func TestCoopCompactionStartsAndCompletesInOneSession(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	t.Setenv(envMe, "claude")
+	base := `{"hook_event_name":"SessionStart","session_id":"session-one","source":"compact"}`
+	path := filepath.Join(fsq.AgentBase(root, "claude"), coopCompactionStateFile)
+	if err := writeCoopCompaction(strings.NewReader(`{"hook_event_name":"PreCompact","session_id":"session-one"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var before coopCompactionState
+	if _, ok := readCoopHookRecord(path, &before); !ok || before.Schema != 1 || before.Session != "session-one" {
+		t.Fatalf("PreCompact record = %+v, valid=%t", before, ok)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("record mode = %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+	// The resumed session ends its own pending grace; it cannot extend it.
+	// (The raw input is actual Claude JSON, not a clock-controlled record.)
+	completeCoopCompaction(strings.NewReader(base), root, "claude")
+	var after coopCompactionState
+	if _, ok := readCoopHookRecord(path, &after); !ok || after.Source != "compact" || after.Session != "session-one" {
+		t.Fatalf("compact session record = %+v, valid=%t", after, ok)
 	}
 }
 
@@ -175,6 +206,7 @@ func TestCoopInstallHooksWritesTheGatedEntryAndListsOldOnes(t *testing.T) {
 		rewake                  bool
 	}{
 		{"SessionStart", coopSessionStartSources, gate + hookfile.GuardAbsentBinary(mustExecutable(t), "exec ", "--no-update-check coop hook session-start"), false},
+		{"PreCompact", "", gate + amq + "pre-compact || true", false},
 		{"Stop", "", gate + amq + "stop || true", false},
 		{"UserPromptSubmit", "", gate + amq + "prompt || true", false},
 		// The waiter rings with exit 10; only that becomes the 2 that wakes
@@ -194,7 +226,7 @@ func TestCoopInstallHooksWritesTheGatedEntryAndListsOldOnes(t *testing.T) {
 			}
 		}
 		wantGroups := 2
-		if want.event == "UserPromptSubmit" {
+		if want.event == "UserPromptSubmit" || want.event == "PreCompact" {
 			wantGroups = 1
 		}
 		if found != 1 || len(settings.Hooks[want.event]) != wantGroups {
@@ -603,7 +635,7 @@ func TestCoopSessionStartReportsAnUnreadableInbox(t *testing.T) {
 	}
 	t.Setenv(envMe, "claude")
 	t.Setenv(envRoot, root)
-	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, time.Now()) })
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want none", stderr)
 	}
@@ -623,5 +655,60 @@ func TestCoopSessionStartReportsAnUnreadableInbox(t *testing.T) {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("preamble = %q, want %q", ctx, want)
 		}
+	}
+}
+
+func TestCoopHookSessionStartListsClaimedBead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture uses POSIX sh")
+	}
+	clearSendMailboxTestEnv(t)
+	dir := t.TempDir()
+	base := filepath.Join(dir, ".agent-mail")
+	root := filepath.Join(base, "collab")
+	if err := runInit([]string{"--root", root, "--agents", "claude,codex"}); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeBD := filepath.Join(binDir, "bd")
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"plain array", `[{"id":"demo-ab12","status":"in_progress","assignee":"claude"}]`},
+		// Regression (qg6r review): BD_JSON_ENVELOPE=1 wraps list output under "data".
+		{"json envelope", `{"data":[{"id":"demo-ab12","status":"in_progress","assignee":"claude"}],"schema_version":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "#!/bin/sh\nprintf '%s\\n' '" + tc.body + "'\n"
+			if err := os.WriteFile(fakeBD, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv(envMe, "claude")
+			t.Setenv(envRoot, root)
+			t.Setenv(envBaseRoot, base)
+			t.Setenv(envSession, "collab")
+
+			stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want none", stderr)
+			}
+			var got struct {
+				HookSpecificOutput struct {
+					AdditionalContext string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("output %q: %v", stdout, err)
+			}
+			want := "Active claimed bead: demo-ab12 (bd show demo-ab12; renew lease with bd --actor claude heartbeat demo-ab12)."
+			if !strings.Contains(got.HookSpecificOutput.AdditionalContext, want) {
+				t.Fatalf("preamble = %q, want %q", got.HookSpecificOutput.AdditionalContext, want)
+			}
+		})
 	}
 }

@@ -259,7 +259,7 @@ func TestTmuxPlacementNewWindowRejectsForeignPaneJoinedIn(t *testing.T) {
 		t.Fatalf("Inspect treated mixed window as absent: %#v", inspection)
 	}
 	closed, err := backend.Close(CloseRequest{Binding: created.Binding, Root: root})
-	if err != nil || closed.Outcome != OutcomeClosed {
+	if err != nil || closed.Outcome != OutcomeActionRequired {
 		t.Fatalf("Close with foreign pane in owned window = %#v, %v", closed, err)
 	}
 	still, err := backend.paneExists(ctx, foreign)
@@ -268,8 +268,8 @@ func TestTmuxPlacementNewWindowRejectsForeignPaneJoinedIn(t *testing.T) {
 	}
 	for _, pane := range owned {
 		stillOwned, paneErr := backend.paneExists(ctx, pane)
-		if paneErr != nil || stillOwned {
-			t.Fatalf("owned pane %s still live after Close: exists=%v err=%v", pane, stillOwned, paneErr)
+		if paneErr != nil || !stillOwned {
+			t.Fatalf("owned pane %s missing after refused Close: exists=%v err=%v", pane, stillOwned, paneErr)
 		}
 	}
 }

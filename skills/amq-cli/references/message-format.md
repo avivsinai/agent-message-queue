@@ -82,6 +82,11 @@ Read these fields before sending again; `outbox.written` is `false`, no resend o
 | `status` | - | low | Report progress or state. |
 | `todo` | `status` | normal | Assign work. |
 
+The board reads a local `decision` from `user` labeled `standing-order`
+as an active standing order. A `decision` from the same owner labeled
+`standing-order-withdrawn` withdraws each order whose message ID appears
+in its `refs`. See [Standing orders](../../../cmd/amq-board/README.md#standing-orders).
+
 ## Follow-up and news clocks
 
 `amq send --follow-up 30m` arms one notice in the sender's inbox.

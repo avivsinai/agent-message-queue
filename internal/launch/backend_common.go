@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -178,56 +179,171 @@ func checkBindingContext(binding BindingRecord, backend string, profile Profile,
 	return nil
 }
 
-// ownedTerminalClose is the close sequence of a backend whose binding owns one
-// container of per-agent terminals: inspect, close each owned terminal, then
-// prove none survive. Every uncertain step is action-required.
+var errCloseRefused = errors.New("terminal close refused")
+
+// ownedTerminalClose accepts only a positively identified layout. An absent
+// parent needs a backend-wide leaf check because terminals can move.
 type ownedTerminalClose struct {
-	backend   string // "cmux"
-	container string // "workspace"
-	terminal  string // "surface"
-	inspect   func(context.Context) (InspectResult, error)
-	owned     []string
-	// containerID parses the bound container. inspect parses it first, so an
-	// error here means the binding changed underneath and stays fail-closed.
-	containerID   func() (string, error)
-	closeTerminal func(context.Context, string) error
-	targetMissing func(error) bool
-	stillLive     func(ctx context.Context, containerID string, owned []string) (int, error)
-	// closed runs after every owned terminal is proven gone.
-	closed func(containerID string)
+	vacant            *vacantClose
+	checkVacant       func(context.Context, string) error
+	backend, terminal string
+	inspect           func(context.Context) (InspectResult, error)
+	owned             []string
+	closeTerminal     func(context.Context, string) error
+	targetMissing     func(error) bool
+	verifyAbsent      func(context.Context, []string) error
 }
 
-func (c ownedTerminalClose) run() (CloseResult, error) {
+func (c ownedTerminalClose) run() (result CloseResult) {
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
-	inspection, err := c.inspect(ctx)
+	result = CloseResult{Outcome: OutcomeActionRequired, NotAttempted: c.owned}
+	defer func() {
+		if result.Outcome == OutcomeActionRequired && len(result.Closed) > 0 {
+			result.Reason += "; " + c.terminal + "s closed before it: " + strings.Join(result.Closed, ", ")
+		}
+	}()
+	inspected, err := c.inspect(ctx)
 	if err != nil {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
+		result.Reason = err.Error()
+		return result
 	}
-	if inspection.Status == InspectAbsent {
-		return CloseResult{Outcome: OutcomeClosed, Reason: c.backend + " " + c.container + " already absent"}, nil
+	if inspected.ActionRequired || (inspected.Status != InspectPresent && inspected.Status != InspectAbsent) {
+		result.Reason = inspected.Evidence
+		if result.Reason == "" {
+			result.Reason = fmt.Sprintf("%s layout ownership is unknown (%s)", c.backend, inspected.Status)
+		}
+		return result
 	}
 	if len(c.owned) == 0 {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: c.backend + " binding has no " + c.terminal + " identities"}, nil
+		result.Reason = c.backend + " binding has no terminal identities"
+		return result
 	}
-	containerID, err := c.containerID()
-	if err != nil {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
-	}
-	for _, id := range c.owned {
-		if closeErr := c.closeTerminal(ctx, id); closeErr != nil && !c.targetMissing(closeErr) {
-			return CloseResult{}, fmt.Errorf("close %s %s %s: %w", c.backend, c.terminal, id, closeErr)
+	if inspected.Status == InspectPresent {
+		pending := c.owned
+		if c.vacant != nil {
+			result.Absent = c.vacant.absent
+			pending = slices.DeleteFunc(slices.Clone(pending), func(id string) bool { return slices.Contains(result.Absent, id) })
+			result.NotAttempted = pending
+			for _, id := range pending {
+				if c.checkVacant == nil {
+					result.Reason = c.backend + " cannot verify process vacancy through a native close; exit the terminal and retry"
+					result.Refused = []string{id}
+					return result
+				}
+				if err := c.checkVacant(ctx, id); err != nil {
+					result.Reason = err.Error()
+					result.Refused = []string{id}
+					return result
+				}
+			}
+			if c.vacant.preview {
+				result.Outcome, result.Planned, result.NotAttempted = OutcomeWouldClose, pending, nil
+				return result
+			}
+		}
+		for i, id := range pending {
+			if c.vacant != nil {
+				if err := c.vacant.recheck(); err != nil {
+					result.Reason = err.Error()
+					return result
+				}
+			}
+			result.NotAttempted = pending[i+1:]
+			err := c.closeTerminal(ctx, id)
+			switch {
+			case err == nil:
+				result.Closed = append(result.Closed, id)
+			case errors.Is(err, errCloseRefused):
+				result.Refused = []string{id}
+				result.Reason = err.Error()
+				return result
+			case c.targetMissing != nil && c.targetMissing(err):
+				result.Absent = append(result.Absent, id)
+			default:
+				result.Uncertain = []string{id}
+				result.Reason = fmt.Sprintf("close %s %s %s: %v", c.backend, c.terminal, id, err)
+				return result
+			}
 		}
 	}
-	live, err := c.stillLive(ctx, containerID, c.owned)
+	if err := c.verifyAbsent(ctx, c.owned); err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	if inspected.Status == InspectAbsent {
+		result.Absent = c.owned
+		result.NotAttempted = nil
+	}
+	result.Outcome = OutcomeClosed
+	if c.vacant != nil && c.vacant.preview {
+		result.Outcome = OutcomeWouldClose
+	}
+	result.Reason = c.backend + " bound " + c.terminal + "s are absent"
+	return result
+}
+
+// Keep generation evidence separate from the stable endpoint used for routing.
+// Legacy layouts remain inspectable but cannot authorize a destructive close.
+const closeGenerationPrefix = "launch:v1:close-generation:"
+
+func closeGeneration(binding BindingRecord) string {
+	var generation string
+	for _, resource := range binding.Resources.Resources {
+		if token, ok := strings.CutPrefix(resource.OpaqueID, closeGenerationPrefix); ok && resource.Agent == "" {
+			if generation != "" || token == "" {
+				return ""
+			}
+			generation = token
+		}
+	}
+	return generation
+}
+
+// Preserve close authority through reclaim only when the original binding
+// attributes these exact leaves and containers to the same handles.
+func withJournalGeneration(resources []ResourceIdentity, j LaunchJournal) []ResourceIdentity {
+	binding := j.Binding
+	if binding == nil {
+		binding = j.CandidateBinding
+	}
+	if binding == nil {
+		return resources
+	}
+	var evidence []ResourceIdentity
+	matched := 0
+	for _, r := range binding.Resources.Resources {
+		if r.Agent == "" && (strings.HasPrefix(r.OpaqueID, closeGenerationPrefix) || strings.HasPrefix(r.OpaqueID, tmuxEpochPrefix) || strings.HasPrefix(r.OpaqueID, tmuxStartPrefix)) {
+			evidence = append(evidence, r)
+			continue
+		}
+		if !slices.Contains(resources, r) {
+			return resources
+		}
+		matched++
+	}
+	if matched != len(resources) {
+		return resources
+	}
+	return append(resources, evidence...)
+}
+
+func verifyCloseGeneration(want, live string, err error) error {
 	if err != nil {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: err.Error()}, nil
+		return err
 	}
-	if live > 0 {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: "owned " + c.backend + " " + c.terminal + " still alive after close"}, nil
+	if want == "" || live == "" || live != want {
+		return errors.New("terminal backend process generation is missing or changed")
 	}
-	if c.closed != nil {
-		c.closed(containerID)
+	return nil
+}
+
+func boundAgentCount(resources []ResourceIdentity) int {
+	count := 0
+	for _, resource := range resources {
+		if resource.Agent != "" {
+			count++
+		}
 	}
-	return CloseResult{Outcome: OutcomeClosed, Reason: c.backend + " " + c.terminal + "s closed"}, nil
+	return count
 }

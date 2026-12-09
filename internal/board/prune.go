@@ -147,6 +147,20 @@ func (s *Snapshot) retireEvidence(hashes []string) {
 // held set does not only grow.
 func (s *Snapshot) heldMessages() map[string]bool {
 	held := map[string]bool{}
+	for _, order := range s.standingOrders() {
+		held[order.Key] = true
+	}
+	// A retained order must not reappear when its withdrawal ages out.
+	for key, message := range s.Messages {
+		if ownerDecision(message) && slices.Contains(message.Labels, WithdrawOrderLabel) {
+			for _, ref := range message.Refs {
+				if validMessageID(ref) && !s.Pruned(ref) {
+					held[key] = true
+					break
+				}
+			}
+		}
+	}
 	for _, task := range s.Tasks {
 		for _, key := range task.Attachments {
 			held[key] = true

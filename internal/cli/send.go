@@ -73,6 +73,8 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
+		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
+		"",
 		"Cross-project examples:",
 		"  amq send --to codex --project infra-lib --body \"hello from here\"",
 		"  amq send --to codex@infra-lib:collab --body \"inline syntax\"",
@@ -90,6 +92,9 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
 

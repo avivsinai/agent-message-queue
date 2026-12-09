@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -39,18 +38,18 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	if !present {
 		ids, err := b.sessionIDsWithNonce(ctx, binding.LaunchNonce)
 		if err != nil {
-			return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true, nameLookupFailed: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 		}
 		if len(ids) == 0 {
 			return InspectResult{Status: InspectAbsent, Evidence: "tmux session is absent"}, nil
 		}
 		if err := b.checkBindingEpoch(ctx, binding); err != nil {
-			return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true, nameLookupFailed: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
 		}
 		if slices.Contains(ids, sessionID) {
-			return InspectResult{Status: InspectUnknown, Evidence: fmt.Sprintf("tmux session %s carries this launch under another name; rename it back to %s or close it", sessionID, name), ActionRequired: true, nameLookupFailed: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: fmt.Sprintf("tmux session %s carries this launch under another name; rename it back to %s or close it", sessionID, name), ActionRequired: true}, nil
 		}
-		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; marker inventory does not contain the bound session ID", ActionRequired: true, nameLookupFailed: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; marker inventory does not contain the bound session ID", ActionRequired: true}, nil
 	}
 	nonce, err := b.sessionNonce(ctx, name)
 	if err != nil {
@@ -94,7 +93,7 @@ func (b *TmuxBackend) liveResources(ctx context.Context, name string) ([]Resourc
 	paneOut, paneErr := b.run(ctx, b.args("list-panes", "-s", "-t", "="+name, "-F", tmuxFormat("session_id", "session_name", "pane_id", "@amq_pane_agent"))...)
 	if paneErr == nil {
 		paneResources, parseErr := parseTmuxPaneInventory(strings.TrimSpace(paneOut), name)
-		if parseErr == nil && tmuxAgentCount(paneResources) > 0 {
+		if parseErr == nil && boundAgentCount(paneResources) > 0 {
 			return paneResources, nil
 		}
 	}
@@ -128,23 +127,19 @@ func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRec
 	if err := b.checkBindingEpoch(ctx, binding); err != nil {
 		return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
 	}
-	authorized, err := b.authorizedOwnedPanes(ctx, binding)
-	if err != nil && !errors.Is(err, errOwnedPaneIdentityUnavailable) {
-		return InspectResult{}, err
-	}
-	authSet := make(map[string]bool, len(authorized))
-	for _, id := range authorized {
-		authSet[id] = true
-	}
-	for _, pane := range tmuxOwnedPaneIDs(binding) {
-		if pane == binding.Placement.Effective.LauncherPane {
+	for pane, handle := range tmuxPersistedPaneHandles(binding) {
+		exists, err := b.paneExists(ctx, pane)
+		if err != nil {
+			return InspectResult{}, err
+		}
+		if !exists {
 			continue
 		}
-		exists, existErr := b.paneExists(ctx, pane)
-		if existErr != nil {
-			return InspectResult{}, existErr
+		ok, err := b.paneAuthenticated(ctx, pane, handle, binding.LaunchNonce)
+		if err != nil {
+			return InspectResult{}, err
 		}
-		if exists && !authSet[pane] {
+		if !ok {
 			return InspectResult{Status: InspectUnknown, Evidence: "persisted pane identity is not authenticated", ActionRequired: true}, nil
 		}
 	}

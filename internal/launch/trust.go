@@ -25,9 +25,10 @@ type TrustStore struct {
 	stateDir        string
 	dir             string
 	projectIdentity string
+	legacyDir       string
 }
 
-// TrustRecord contains all local execution authority for one project. Replace
+// TrustRecord contains local execution authority for its store. Replace
 // overwrites the prior digest, so a semantic change invalidates every prior
 // bypass argument and arbitrary-command grant.
 type TrustRecord struct {
@@ -86,6 +87,26 @@ func OpenTrustStoreForBase(userStateDir, projectRoot, baseRoot string) (*TrustSt
 	}, nil
 }
 
+// OpenSessionTrustStore isolates writes by canonical session path. A missing
+// session record can still read the original, exact-plan project grant.
+func OpenSessionTrustStore(stateDir, projectRoot, baseRoot, sessionRoot string) (*TrustStore, error) {
+	store, err := OpenTrustStoreForBase(stateDir, projectRoot, baseRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(sessionRoot) {
+		return nil, fmt.Errorf("trust session root must be absolute")
+	}
+	path, err := resolvedPath(sessionRoot)
+	if err != nil {
+		return nil, err
+	}
+	key := sha256.Sum256([]byte(path))
+	store.legacyDir = store.dir
+	store.dir = filepath.Join(store.dir, "sessions", hex.EncodeToString(key[:]))
+	return store, nil
+}
+
 // resolvedPath resolves symlinks in the existing prefix while preserving a
 // missing tail. This prevents an apparently external state path from being an
 // alias back into the project.
@@ -128,7 +149,7 @@ func (store *TrustStore) Path() string {
 	return filepath.Join(store.dir, "trust.json")
 }
 
-// Replace atomically installs the only active authority record for a project.
+// Replace atomically installs the active authority record for this store.
 func (store *TrustStore) Replace(record TrustRecord) error {
 	if store == nil {
 		return fmt.Errorf("missing trust store")
@@ -187,47 +208,60 @@ func (store *TrustStore) LoadForDigest(digest string) (TrustRecord, bool, error)
 	if !validDigest(digest) {
 		return TrustRecord{}, false, fmt.Errorf("invalid requested semantic digest")
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(store.dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return TrustRecord{}, false, nil
-		}
-		return TrustRecord{}, false, err
+	return store.loadForDigests(digest, digest)
+}
+
+func (store *TrustStore) loadForDigests(digest, legacyDigest string) (TrustRecord, bool, error) {
+	record, err := store.readRecord(store.dir)
+	if errors.Is(err, os.ErrNotExist) && store.legacyDir != "" {
+		record, err = store.readRecord(store.legacyDir)
+		digest = legacyDigest
 	}
-	root, err := fsq.OpenDeliveryRoot(store.dir, identity)
-	if err != nil {
-		return TrustRecord{}, false, err
+	if errors.Is(err, os.ErrNotExist) {
+		return TrustRecord{}, false, nil
 	}
-	defer func() { _ = root.Close() }()
-	file, info, err := root.OpenRegularNoFollow("trust.json")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return TrustRecord{}, false, nil
-		}
-		return TrustRecord{}, false, err
-	}
-	defer func() { _ = file.Close() }()
-	if info.Mode().Perm() != 0o600 {
-		return TrustRecord{}, false, fmt.Errorf("trust record permissions are %04o, want 0600", info.Mode().Perm())
-	}
-	data, err := io.ReadAll(file)
 	if err != nil {
 		return TrustRecord{}, false, err
-	}
-	var record TrustRecord
-	if err := decodeStrict(data, &record); err != nil {
-		return TrustRecord{}, false, fmt.Errorf("decode trust record: %w", err)
-	}
-	if err := validateTrustRecord(record); err != nil {
-		return TrustRecord{}, false, err
-	}
-	if record.ProjectIdentity != store.projectIdentity {
-		return TrustRecord{}, false, fmt.Errorf("trust record belongs to a different project identity")
 	}
 	if record.SemanticDigest != digest {
 		return TrustRecord{}, false, nil
 	}
 	return record, true, nil
+}
+
+func (store *TrustStore) readRecord(dir string) (TrustRecord, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		return TrustRecord{}, err
+	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		return TrustRecord{}, err
+	}
+	defer func() { _ = root.Close() }()
+	file, info, err := root.OpenRegularNoFollow("trust.json")
+	if err != nil {
+		return TrustRecord{}, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Mode().Perm() != 0o600 {
+		return TrustRecord{}, fmt.Errorf("trust record permissions are %04o, want 0600", info.Mode().Perm())
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return TrustRecord{}, err
+	}
+	var record TrustRecord
+	if err := decodeStrict(data, &record); err != nil {
+		return TrustRecord{}, fmt.Errorf("decode trust record: %w", err)
+	}
+	if err := validateTrustRecord(record); err != nil {
+		return TrustRecord{}, err
+	}
+	if record.ProjectIdentity != store.projectIdentity {
+		return TrustRecord{}, fmt.Errorf("trust record belongs to a different project identity")
+	}
+	return record, nil
 }
 
 func validateTrustRecord(record TrustRecord) error {

@@ -223,3 +223,76 @@ func TestLaunchNonInteractiveUntrustedIsExit6AndNoRuntimeWrites(t *testing.T) {
 		t.Fatalf("untrusted launch wrote conversation state: %v", err)
 	}
 }
+
+func TestLaunchCloseAlreadyClosed(t *testing.T) {
+	launchCLIFixture(t, "collab")
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"close", "--session", "collab", "--if-generation", "previous", "--json"})
+	})
+	var got struct{ Schema, Outcome, Binding string }
+	if err != nil || json.Unmarshal([]byte(stdout), &got) != nil || got.Schema != "amq/launch-close/v1" || got.Outcome != "already_closed" || got.Binding != "absent" {
+		t.Fatalf("close: %v, output %q", err, stdout)
+	}
+}
+
+func TestLaunchCloseRefusesJournalWithoutBinding(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	journal := launch.JournalPath(root)
+	if err := os.MkdirAll(filepath.Dir(journal), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"close", "--root", root, "--json"}) })
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("unresolved journal: %s, %v", output, err)
+	}
+	data, err := os.ReadFile(journal)
+	if err != nil || string(data) != "{" {
+		t.Fatalf("journal changed: %q, %v", data, err)
+	}
+}
+
+func TestLaunchCloseRefusesActiveWake(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	pinned, err := openLaunchCloseSession("collab", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pinned.Close() }()
+	lease, err := launch.AcquireLease(pinned, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := launch.BindingRecord{Version: 1, Backend: launch.LauncherTMux, HostIdentity: "host", InstanceIdentity: "instance", Profile: "tmux", LaunchNonce: "generation", Resources: launch.ResourceIdentitySet{Version: 1, Resources: []launch.ResourceIdentity{{Agent: "claude", OpaqueID: "tmux:v1:pane:%1"}}}}
+	if err := launch.WriteBinding(pinned, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	launchBackends = launch.DefaultBackends
+	const pid = 4242
+	const path = "/example/amq"
+	writeWakeLockForTest(t, root, "claude", wakeLock{PID: pid, ProcessStart: "start", Executable: path})
+	stubInspectWakeProcess(t, func(int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "start", Executable: path, Args: []string{path, "wake", "--root", root, "--me", "claude"}}
+	})
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"close", "--session", "collab", "--json"}) })
+	var got launch.LayoutCloseResult
+	if GetExitCode(err) != 6 || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "wake_active_or_unverified" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].Outcome != "refused" {
+		t.Fatalf("active wake: %s, %v", out, err)
+	}
+}
+
+// A malformed close flag previously prepended help text to the JSON error.
+func TestLaunchCloseUnknownFlagEmitsOneJSONDocument(t *testing.T) {
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"close", "--unknown", "--json"}) })
+	var result launch.LayoutCloseResult
+	if GetExitCode(err) != ExitUsage || json.Unmarshal([]byte(out), &result) != nil || result.ExitCode != ExitUsage {
+		t.Fatalf("usage error: %v, output %q", err, out)
+	}
+}

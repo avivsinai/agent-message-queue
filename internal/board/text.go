@@ -398,11 +398,25 @@ func writeNext(b *strings.Builder, m Model) {
 				break
 			}
 			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(byID[next.CardID].Title))
-			if actions := byID[next.CardID].Actions; len(actions) > 0 {
-				fmt.Fprintf(b, "    copy command: %s\n", actions[0].Command)
+			if cmd := nextCopyCommand(byID[next.CardID]); cmd != "" {
+				fmt.Fprintf(b, "    copy command: %s\n", cmd)
 			}
 		}
 	}
+}
+
+func nextCopyCommand(card Card) string {
+	if card.Column == ColumnUnclaimed {
+		for _, a := range card.Actions {
+			if a.Label == "claim bead" && a.IsContext() {
+				return a.Command
+			}
+		}
+	}
+	if len(card.Actions) > 0 {
+		return card.Actions[0].Command
+	}
+	return ""
 }
 
 // WriteText prints the owner's first look at the published board.
