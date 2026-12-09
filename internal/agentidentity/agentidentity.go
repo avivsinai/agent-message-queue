@@ -151,18 +151,9 @@ func Path(root, handle string) string {
 	return filepath.Join(root, "agents", handle, FileName)
 }
 
-// afterAmbientReadForTest is a named fault seam for out-of-package root-swap
-// regression tests. It is nil in production and is never called by ReadPinned.
+// afterAmbientReadForTest is a named fault seam for in-package root-swap
+// regression tests. It is nil otherwise and is never called by ReadPinned.
 var afterAmbientReadForTest func()
-
-// SetAmbientReadFaultForTest schedules fn after an ambient identity read and
-// before parsing. It permits a deterministic root swap for filesystem-order
-// regression tests. Tests using this process-wide seam must not run in parallel.
-func SetAmbientReadFaultForTest(fn func()) (restore func()) {
-	previous := afterAmbientReadForTest
-	afterAmbientReadForTest = fn
-	return func() { afterAmbientReadForTest = previous }
-}
 
 // Read reads and validates the record for handle below root. A missing file
 // passes the lstat error through, so os.IsNotExist reports "no record"; every
