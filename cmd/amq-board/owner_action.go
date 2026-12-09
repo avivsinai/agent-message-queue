@@ -24,11 +24,10 @@ type ownerActionPlan struct {
 }
 
 type ownerActionOutcome struct {
-	result        board.AnswerResult
-	state         string
-	terminal      bool
-	commit        bool
-	indeterminate bool
+	result   board.AnswerResult
+	state    string
+	terminal bool
+	commit   bool
 }
 
 // ownerActionSpec defines one allowlisted owner-action kind executed through
@@ -40,7 +39,7 @@ type ownerActionSpec struct {
 	replay            func(board.AnswerRequest, board.OwnerActionRecord) (board.AnswerResult, bool)
 	indeterminateText string
 	expiredText       string
-	plan              func(store board.Store, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerActionPlan, string)
+	plan              func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string)
 	preReserve        func(ctx context.Context, store board.Store, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
 	interpret         func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome
 }
@@ -155,8 +154,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), fresh); err != nil {
 		return refuse("update first: the published view is stale")
 	}
-	model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
-	plan, why := spec.plan(store, state, model, q)
+	plan, why := spec.plan(store, q)
 	if why != "" {
 		return refuse(why)
 	}
@@ -275,7 +273,7 @@ func ownerDispatchSpec() ownerActionSpec {
 		},
 		indeterminateText: "dispatch state is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before retrying",
-		plan: func(store board.Store, _ board.Snapshot, _ board.Model, q board.AnswerRequest) (ownerActionPlan, string) {
+		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
 			plan := ownerActionPlan{
 				session: q.Session,
 				root:    filepath.Join(store.BaseRoot, q.Session),
@@ -366,7 +364,6 @@ func interpretDispatchOutcome(q board.AnswerRequest, plan ownerActionPlan, raw [
 			Reason:        reason,
 			Indeterminate: true,
 		},
-		indeterminate: true,
 	}
 }
 
