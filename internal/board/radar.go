@@ -165,9 +165,7 @@ func radarFromItem(it Item) (radarPR, bool) {
 	return pr, true
 }
 
-// UnreleasedSummary reports one repository's unreleased merge set alongside
-// its existing documented release entry point. A never-released repository
-// has no comparison tag and therefore cannot falsely claim delayed releases.
+// UnreleasedSummary counts known merges newer than the repository's latest release.
 type UnreleasedSummary struct {
 	Repo      string    `json:"repo"`
 	Count     int       `json:"count"`
@@ -176,9 +174,9 @@ type UnreleasedSummary struct {
 	ReleaseAt time.Time `json:"release_at"`
 }
 
-// Command is the repository's existing release command; the board only
-// displays it and never executes it.
-func (u UnreleasedSummary) Command() string { return "scripts/release.sh" }
+func (u UnreleasedSummary) description(now time.Time) string {
+	return fmt.Sprintf("%s since %s · oldest merge %s ago", pluralize(u.Count, "merged PR"), u.Release, age(now.Sub(u.Oldest)))
+}
 
 func unreleasedSummaries(m Model) []UnreleasedSummary {
 	type acc struct {
@@ -262,25 +260,16 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			}
 		}
 	}
-	for _, r := range unreleasedSummaries(m) {
-		out = append(out, Problem{Kind: ProblemUnreleasedCommits, Source: r.Repo, CardID: r.Repo + "@" + r.Release,
-			Text: fmt.Sprintf("%d merged PR(s) on %s are newer than %s (oldest %s ago). Release owner: run scripts/release.sh", r.Count, r.Repo, r.Release, age(now.Sub(r.Oldest)))})
-	}
 	return out
 }
 
-// addRadarFlowCards publishes  release rows through Next and Shipped.
-// Their release commands are advice; this board does not execute releases.
+// addRadarFlowCards publishes the unreleased summary in Shipped.
 func addRadarFlowCards(m *Model, now time.Time) {
 	m.Unreleased = unreleasedSummaries(*m)
-	m.Next = appendReleaseNext(m.Next, m.Unreleased)
 	for _, r := range m.Unreleased {
-		command := r.Command()
 		c := Card{ID: "release:" + r.Repo, Column: ColumnHistorical,
-			Title:   fmt.Sprintf("%d merged PR(s) awaiting release on %s", r.Count, r.Repo),
-			Summary: fmt.Sprintf("Newer than %s; oldest merge %s ago: %s", r.Release, age(now.Sub(r.Oldest)), command),
-			Items:   []Item{{Title: "Release " + r.Repo, Evidence: []Evidence{{Field: "summary", Text: "Run " + command + " through the documented release flow"}}}},
-			Stage:   StageShipped, StageSince: r.Oldest, OpenedAt: r.Oldest}
+			Title: "Unreleased merges on " + r.Repo, Summary: r.description(now),
+			Stage: StageShipped, StageSince: r.Oldest, OpenedAt: r.Oldest}
 		m.Forge = append(m.Forge, c)
 		for i := range m.Flow {
 			if m.Flow[i].ID == StageShipped {

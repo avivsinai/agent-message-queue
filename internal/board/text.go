@@ -401,13 +401,16 @@ func writeNext(b *strings.Builder, m Model) {
 				break
 			}
 			title := byID[next.CardID].Title
-			if next.Command != "" {
-				title = next.Command
-			}
 			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(title))
 			if cmd := nextCopyCommand(byID[next.CardID]); cmd != "" {
 				fmt.Fprintf(b, "    copy command: %s\n", cmd)
 			}
+		}
+	}
+	if len(m.Unreleased) > 0 {
+		b.WriteString("\n== Unreleased ==\n")
+		for _, row := range m.Unreleased {
+			fmt.Fprintf(b, "  %s: %s\n", clean(row.Repo), clean(row.description(m.GeneratedAt)))
 		}
 	}
 }

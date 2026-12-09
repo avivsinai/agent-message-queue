@@ -570,13 +570,11 @@ drained messages. If delivery cannot be established, inspect the named
 review thread before assigning the work manually. This route only sends
 AMQ mail. It requires neither a forge review assignment nor a forge write.
 
-`unreleased_commits` counts bounded, known default-branch merges newer than
-GitHub's published `latestRelease`, excluding release-branch-only work. It
-shows the repository's existing `scripts/release.sh` entry point in Next
-and Shipped Flow cards. Check contexts use one bound of 50 nodes and merged
-history one bound of 100 nodes; more items are not proof of a failed check
-or an unreleased commit. AMQ shows advice only. Neither AMQ nor its board
-merges, tags, releases, or starts one of those operations.
+Next and Shipped show one unreleased summary per repository with the count
+of known default-branch merges since GitHub's latest published release, its
+tag, and the age of the oldest such merge. The release owner chooses when
+to release. Check contexts cover up to 50 nodes and merged history covers
+up to 100 nodes.
 
 Delivered pairs are scoped by incident, recipient and that root's
 session, under the board directory. Each successful send records its time;
