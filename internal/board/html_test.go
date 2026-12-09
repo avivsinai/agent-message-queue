@@ -462,7 +462,7 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		"2 items wait on you, 1 blocks work.",
 		"stuck waits on a prompt",
 		"may still show a prompt (ui_prompt)",
-		"amq wake check --me stuck --session s1 --json",
+		"amq wake check --me stuck --session s1 --json --locate-seat",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox view lacks %q", want)
