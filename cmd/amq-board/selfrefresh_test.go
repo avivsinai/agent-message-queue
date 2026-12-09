@@ -219,14 +219,15 @@ func TestServeRefusesWhenTheSwitchIsOff(t *testing.T) {
 // entry has the precise shape inheritance expects and that two entries
 // for the same key never coexist in the new env.
 func TestListenerFDEnvRoundTripsValue(t *testing.T) {
-	dup := os.NewFile(uintptr(syscallStderrFD()), "stderr")
-	if dup == nil {
-		t.Skip("stderr unavailable in this environment")
+	f, err := os.CreateTemp(t.TempDir(), "listener-fd-*")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer f.Close()
 	addr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43210}
 	addrStr := addr.String()
 	env := []string{"PATH=/bin"}
-	got := withListenerFDInEnv(env, dup, &addr)
+	got := withListenerFDInEnv(env, f, &addr)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 env entries (PATH + hand-over): %#v", got)
 	}
@@ -238,7 +239,7 @@ func TestListenerFDEnvRoundTripsValue(t *testing.T) {
 	var fd int
 	var bound string
 	n, err := fmt.Sscanf(raw, "%d %s", &fd, &bound)
-	if err != nil || n != 2 || fd <= 0 || bound != addrStr {
+	if err != nil || n != 2 || fd != int(f.Fd()) || bound != addrStr {
 		t.Errorf("env value does not round-trip: %q (fd=%d bound=%q err=%v)", raw, fd, bound, err)
 	}
 }
@@ -291,10 +292,6 @@ func TestServeTwoServerPromotionDoesNotLeakAdoptionSecrets(t *testing.T) {
 		t.Errorf("promotion did not advance: %+v", next)
 	}
 }
-
-// syscallStderrFD is the file descriptor constant on Unix systems (2).
-// Returns a compile-time constant so the test never opens a real file.
-func syscallStderrFD() int { return 2 }
 
 // TestServeListenerDescriptorSurvivesAnInProcessHandOver is the required
 // in-process transition proof (lead ruling #4 final sentence). I bind a
