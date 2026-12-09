@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 type wakeCheckResult struct {
@@ -49,6 +50,8 @@ type wakeCheckResult struct {
 	StartupHold     *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
 	HookUncertainty string                 `json:"hook_delivery_uncertain,omitempty"`
 	DeliveryHold    *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
+
+	SeatLocation *wakeSeatLocation `json:"seat_location,omitempty"`
 
 	// Doorbell is absent with no live wake.
 	Doorbell   wakeChannel `json:"doorbell,omitempty"`
@@ -101,6 +104,7 @@ func runWakeCheck(args []string) error {
 	fs := flag.NewFlagSet("wake check", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	jsonSchema := addJSONSchemaFlag(fs)
+	locateSeat := fs.Bool("locate-seat", false, "Verify the managed terminal pane for this seat using live inventory")
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	usage := usageWithFlags(
 		fs,
@@ -128,7 +132,7 @@ func runWakeCheck(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
-	root, _, err := resolveMailboxRoot(common, *sessionFlag)
+	root, routed, err := resolveMailboxRoot(common, *sessionFlag)
 	if err != nil {
 		return err
 	}
@@ -142,19 +146,44 @@ func runWakeCheck(args []string) error {
 	decision := inspectWakeCheckDecision(root, me)
 	holds := inspectWakeHolds(root, me, time.Now(), recipientHoldView)
 	uncertainty := heldHookUncertainty(root, me)
-	if common.JSON {
-		if *jsonSchema == wakeCheckSchemaV2 {
-			result := renderWakeCheckV2(decision)
-			result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
-			return writeJSON(os.Stdout, result)
+	var location *wakeSeatLocation
+	if *locateSeat {
+		session := *sessionFlag
+		if session == "" {
+			session = resolveSessionNameForDisplay(root)
 		}
-		result := renderWakeCheckV1(decision)
+		location = &wakeSeatLocation{
+			Session: session, Agent: me,
+			DeliveryHoldReported: holds.delivery != nil,
+			SeatLocation:         inspectSeatLocation(root, me, routed),
+		}
+	}
+	if common.JSON && *jsonSchema == wakeCheckSchemaV2 {
+		result := renderWakeCheckV2(decision)
 		result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
+		result.SeatLocation = location
 		return writeJSON(os.Stdout, result)
 	}
 	result := renderWakeCheckV1(decision)
 	result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
+	result.SeatLocation = location
+	if common.JSON {
+		return writeJSON(os.Stdout, result)
+	}
 	return writeWakeCheckText(result)
+}
+
+func inspectSeatLocation(root, handle string, routed bool) launch.SeatLocation {
+	id, err := snapshotMailboxDeliveryRoot(root, routed, false)
+	if err != nil {
+		return launch.SeatLocation{Status: "unknown", Reason: err.Error()}
+	}
+	pinned, err := fsq.OpenDeliveryRoot(root, id)
+	if err != nil {
+		return launch.SeatLocation{Status: "unknown", Reason: err.Error()}
+	}
+	defer func() { _ = pinned.Close() }()
+	return launch.LocateSeat(pinned, handle, launchBackends())
 }
 
 func inspectWakeCheckDecision(root, me string) wakeCheckDecision {
@@ -1150,6 +1179,13 @@ func writeWakeCheckText(result wakeCheckResult) error {
 			wakeCheckTextValue(result.RepairReason),
 		),
 		fmt.Sprintf("  Restart capability: %s", result.RestartCapability),
+	}
+	if loc := result.SeatLocation; loc != nil {
+		detail := "unknown (" + sanitizeForTTY(loc.Reason) + ")"
+		if loc.Status == "known" {
+			detail = loc.Backend + " " + loc.TerminalSession + " " + loc.Tab + " " + loc.Pane
+		}
+		lines = append(lines, fmt.Sprintf("  Location for %s/%s: %s", sanitizeForTTY(loc.Session), loc.Agent, detail), fmt.Sprintf("  Wake reports delivery held: %t", loc.DeliveryHoldReported))
 	}
 	if result.HookUncertainty != "" {
 		lines = append(lines, "  "+result.HookUncertainty)

@@ -1661,6 +1661,8 @@ Options:
         Emit JSON output
   -json-schema int
         JSON schema version: 1 or 2 (requires --json) (default 1)
+  -locate-seat
+        Verify the managed terminal pane for this seat using live inventory
   -me string
         Agent handle (or AM_ME)
   -root string

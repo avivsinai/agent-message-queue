@@ -18,6 +18,8 @@ import (
 )
 
 type wakeCheckWire struct {
+	SeatLocation *wakeSeatLocation `json:"seat_location"`
+
 	Schema                   int    `json:"schema"`
 	Agent                    string `json:"agent"`
 	Root                     string `json:"root"`
@@ -52,7 +54,7 @@ func TestWakeCheckReportsAgentSafeDirectStartFromTTYWithoutMutation(t *testing.T
 	before := snapshotWakeCheckTree(t, root)
 
 	output, err := captureEnvStdout(t, func() error {
-		return runWake([]string{"check", "--root", root, "--me", "codex", "--json"})
+		return runWake([]string{"check", "--root", root, "--me", "codex", "--json", "--locate-seat"})
 	})
 	if err != nil {
 		t.Fatalf("wake check: %v", err)
@@ -60,6 +62,9 @@ func TestWakeCheckReportsAgentSafeDirectStartFromTTYWithoutMutation(t *testing.T
 	var got wakeCheckWire
 	if err := json.Unmarshal([]byte(output), &got); err != nil {
 		t.Fatalf("decode wake check JSON: %v\n%s", err, output)
+	}
+	if loc := got.SeatLocation; loc == nil || loc.Status != "unknown" || loc.Reason != "no managed launch binding" || loc.Agent != "codex" || loc.DeliveryHoldReported {
+		t.Fatalf("unmanaged seat location = %+v", loc)
 	}
 	if got.Schema != 1 || got.Agent != "codex" || got.Root != canonicalWakeRoot(root) {
 		t.Fatalf("identity = %#v", got)
