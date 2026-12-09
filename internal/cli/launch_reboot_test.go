@@ -220,6 +220,25 @@ func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
 	}
 }
 
+// Review of PR #2022: a targeted pin mismatch is a context error, not a
+// recovery refusal.
+func TestLaunchResumeSessionContextMismatchExits5(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab", "other")
+	t.Setenv(envBaseRoot, filepath.Join(project, defaultCoopRoot))
+	t.Setenv(envSession, "collab")
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"resume", "--session", "other", "--if-generation", "generation", "--json"})
+	})
+	var report struct{ Sessions []resumeRow }
+	if json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+		t.Fatalf("output = %q, error = %v", out, err)
+	}
+	row := report.Sessions[0]
+	if GetExitCode(err) != ExitContextMismatch || row.Status != "action_required" || row.Reason != "outside_session_pin" || row.Remedy == "" {
+		t.Fatalf("context mismatch = %+v, error = %v, want exit %d", row, err, ExitContextMismatch)
+	}
+}
+
 // Review of this change: an explicit session never expands to duplicate roots.
 func TestSelectLaunchResumeRootRejectsDuplicates(t *testing.T) {
 	_, err := selectLaunchResumeRoot([]launch.LaunchRoot{{Session: "collab", Root: "/one"}, {Session: "collab", Root: "/two"}}, "collab")
