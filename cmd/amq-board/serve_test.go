@@ -95,7 +95,7 @@ func TestServeFileIsWrittenPrivateAndRemovedOnShutdown(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	want := serveRecord{URL: "http://127.0.0.1:4242", Token: "abc123", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)}
+	want := serveRecord{URL: "http://127.0.0.1:4242", Token: "abc123", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC), StoreDigest: "store-hash"}
 
 	if err := writeServeFile(want); err != nil {
 		t.Fatal(err)

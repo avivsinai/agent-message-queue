@@ -803,9 +803,14 @@ its listener handover.
 
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Text status names the discovery record; JSON never prints the
-token and carries `store_digest`. Status and uninstall work after the board
-store is removed.
+and observer. Text status prints the token URL only after resolving the
+project store, matching its digest to the record and manager-owned PID, and
+verifying process-start identity. The address must be exactly
+`http://127.0.0.1:<port>`, with a numeric port from 1 to 65535 and no user info,
+path, query or fragment. An unresolved store withholds the URL. Otherwise,
+status names the expanded discovery path. JSON never prints that token and
+carries `store_digest`. Status and uninstall work after the board store is
+removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
