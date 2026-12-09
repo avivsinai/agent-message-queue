@@ -43,6 +43,8 @@ func TestHistoryMergeSelectsBeforeBucketing(t *testing.T) {
 			mergeRecord("/work/d.jsonl", "pi", "other", "unknown-model", 43, at, 7),
 		}
 		records[3].Rows = append(records[3].Rows, usagecache.HistoryRow{Hash: 44, At: at, Refs: [3]uint32{0, 1, 2}, Prompt: 8, Counts: [5]int64{8, 2, 0, 0, 0}})
+		recorded := 0.25
+		records[1].Rows[0].Cost, records[1].Rows[0].CostKind = &recorded, 2
 		if reverse {
 			records[0], records[1] = records[1], records[0]
 		}
@@ -74,6 +76,9 @@ func TestHistoryMergeSelectsBeforeBucketing(t *testing.T) {
 		winner := merged.Buckets[0]
 		if winner.Model != "claude-opus-4-6" || winner.Session != "session" || winner.Counts.In != 30 {
 			t.Fatalf("latest metadata did not follow the selected row: %+v", winner)
+		}
+		if winner.Counts.Cost == nil || *winner.Counts.Cost != 0.25 || winner.CostKind != "provider-billed" {
+			t.Fatalf("latest recorded cost did not follow the selected row: %+v", winner)
 		}
 		cached, err := merger.Merge(shipped)
 		if err != nil || !cached.Stats.CacheHit {
@@ -148,10 +153,35 @@ func TestHistoryMergePendingWithoutCacheReportsCollecting(t *testing.T) {
 	}
 }
 
-func TestHistoryMergeTablePriceOverridesRecordedAndPriceEditsInvalidate(t *testing.T) {
+func TestHistoryMergeExposesCapacitySubset(t *testing.T) {
+	store := historyTestStore(t)
+	index := usagecache.HistoryIndex{Revision: 1, Full: true, UnindexedFiles: 3, Files: map[string]usagecache.HistoryFile{}}
+	if err := store.SaveIndex(index); err != nil {
+		t.Fatal(err)
+	}
+	merger := NewHistoryMerger(store)
+	merged, err := merger.Merge(shipped)
+	if err != nil || !merged.Stats.Full || merged.Stats.UnindexedFiles != 3 || merged.Stats.Pending {
+		t.Fatalf("full-history status = %+v, %v", merged.Stats, err)
+	}
+	cached, err := merger.Merge(shipped)
+	if err != nil || !cached.Stats.CacheHit || !cached.Stats.Full || cached.Stats.UnindexedFiles != 3 {
+		t.Fatalf("capacity cache hit = %+v, %v", cached.Stats, err)
+	}
+	index.Pending = true
+	if err := store.SaveIndex(index); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := merger.Merge(shipped)
+	if err != nil || !pending.Stats.Pending || !pending.Stats.Full || pending.Stats.UnindexedFiles != 3 || !pending.Stats.CacheHit {
+		t.Fatalf("pending capacity status = %+v, %v", pending.Stats, err)
+	}
+}
+
+func TestHistoryMergePreservesRecordedCostAndRepricesMissingCost(t *testing.T) {
 	store := historyTestStore(t)
 	record := mergeRecord("/work/recorded.jsonl", "pi", "session", "claude-sonnet-5-5", 1, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano(), 1_000_000)
-	recorded := 0.01
+	recorded := 0.0
 	record.Rows[0].Counts[1] = 0
 	record.Rows[0].Cost, record.Rows[0].CostKind = &recorded, 2
 	if err := store.SaveRecord(record); err != nil {
@@ -162,14 +192,26 @@ func TestHistoryMergeTablePriceOverridesRecordedAndPriceEditsInvalidate(t *testi
 	}
 	merger := NewHistoryMerger(store)
 	merged, err := merger.Merge(shipped)
-	if err != nil || len(merged.Buckets) != 1 || merged.Buckets[0].Counts.Cost == nil || *merged.Buckets[0].Counts.Cost != 2 {
-		t.Fatalf("history table price = %+v, %v", merged.Buckets, err)
+	if err != nil || len(merged.Buckets) != 1 || merged.Buckets[0].Counts.Cost == nil || *merged.Buckets[0].Counts.Cost != 0 || merged.Buckets[0].CostKind != "provider-billed" {
+		t.Fatalf("recorded provider cost = %+v, %v", merged.Buckets, err)
+	}
+	recorded = 0.01
+	record.Rows[0].Cost, record.Rows[0].CostKind = &recorded, 1
+	if err := store.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 2, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}); err != nil {
+		t.Fatal(err)
+	}
+	merged, err = merger.Merge(shipped)
+	if err != nil || len(merged.Buckets) != 1 || merged.Buckets[0].Counts.Cost == nil || *merged.Buckets[0].Counts.Cost != 0.01 || merged.Buckets[0].CostKind != "catalog estimate" {
+		t.Fatalf("recorded catalog estimate = %+v, %v", merged.Buckets, err)
 	}
 	record.Rows[0].Cost, record.Rows[0].CostKind = nil, 0
 	if err := store.SaveRecord(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 2, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}); err != nil {
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 3, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := merger.Merge(shipped)
@@ -237,6 +279,9 @@ func TestHistoryMergeResolvesOnlySessionFamilies(t *testing.T) {
 		mergeRecord("/work/pi-variant.jsonl", "pi", "pi-split", "claude-sonnet-5-5[1m]", 5, start+1, 17),
 		mergeRecord("/work/observed-opus.jsonl", "claude", "split", "claude-opus-4-5", 6, start+4, 19),
 		mergeRecord("/work/bare-opus.jsonl", "claude", "split", "opus", 7, start+5, 23),
+		mergeRecord("/work/unknown.jsonl", "claude", "split", "claude-opus-9-9", 8, start+6, 29),
+		mergeRecord("/work/bare-sonnet.jsonl", "claude", "split", "sonnet", 9, start+2, 31),
+		mergeRecord("/work/pi-bare-sonnet.jsonl", "pi", "pi-split", "sonnet", 10, start+3, 37),
 	}
 	files := map[string]usagecache.HistoryFile{}
 	for _, record := range records {
@@ -256,14 +301,26 @@ func TestHistoryMergeResolvesOnlySessionFamilies(t *testing.T) {
 	for _, bucket := range merged.Buckets {
 		seen[bucket.Session+"/"+bucket.Harness+"/"+bucket.Model] += bucket.Counts.In
 	}
+	for _, bucket := range merged.Buckets {
+		unpriced := map[string]int64{"claude-sonnet": 15, "claude-opus-9-9": 31}[bucket.Model]
+		if bucket.Harness == "claude" && bucket.Model == "claude-sonnet" {
+			unpriced = 7
+		}
+		if unpriced != 0 && (bucket.Counts.Cost != nil || bucket.Counts.Unpriced != unpriced) {
+			t.Fatalf("unknown full model was renamed and priced: %+v", bucket)
+		}
+	}
 	for _, tc := range []struct {
 		key   string
 		total int64
 	}{
-		{"split/claude/claude-sonnet-5-5", 12},
-		{"pi-split/pi/claude-sonnet-5-5", 30},
+		{"split/claude/claude-sonnet", 5},
+		{"pi-split/pi/claude-sonnet", 13},
+		{"split/claude/claude-sonnet-5-5", 38},
+		{"pi-split/pi/claude-sonnet-5-5", 54},
 		{"split/claude/claude-opus-4-5", 42},
 		{"split/claude/gpt-default", 11},
+		{"split/claude/claude-opus-9-9", 29},
 	} {
 		if seen[tc.key] != tc.total {
 			t.Errorf("%s = %d, want %d; all=%v", tc.key, seen[tc.key], tc.total, seen)
