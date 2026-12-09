@@ -505,8 +505,15 @@ read-only.
 - `seat_model_error`: the last event in the ready Pi seat's session file is an
   assistant model error. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
-  turn clears the stop, and an open prompt takes precedence. The notice lists
-  known open requests for that session and handle, the seat's last direct
+  turn clears the stop, and an open prompt takes precedence. A connection,
+  timeout, or upstream 408/5xx failure receives automatic ordinary-wake retries
+  after 2, 4, 8, and 16 minutes, then every 30 minutes. The retry schedule
+  persists per session, seat, and conversation across later failed assistant
+  events. A queued or running doorbell holds the next floor retry; a completed
+  turn, a terminal auth/quota/content error, or a conversation change clears it.
+  Retrying sends one status message through `amq send`; it never restarts or
+  reconfigures the harness. The floor notice says when these retries are on.
+  The notice lists known open requests for that session and handle, the seat's last direct
   status on each, and its assigned cards. Inspection commands read the request
   or card. Partial source coverage leaves additional assignments unknown.
   A provider error alone does not identify which request failed or prove that
@@ -585,6 +592,21 @@ the existing recipients; for `idle_seat_ready_work` and `ready_queue_low`, liste
 that pass. Seat notices stay scoped to the notifier's routed session (and base-root seats) while the read-only floor check still reports all sessions. `news_overdue` omits any recipient who is the request's local sender, because AMQ's own `--news-within` follow-up already notifies them for the same deadline. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
+
+Eligible model-connection retries use label `model-retry` and the ordinary
+wake default. Their schedules live in `extensions/board/model-retries.json`
+under the notification lock. It reserves the next attempt before `amq send`:
+a crash or failed state write cannot put a possible submission back at the
+initial two-minute delay. A successful `amq send` proves inbox submission,
+not wake acknowledgment. Intermediate user/tool rows and missing or
+in-flight evidence retain the schedule; only affirmative completion,
+a terminal error, or a concrete conversation replacement clears it.
+An uncertain `send` result retries at bounded 6, 12, and 24 minute slots
+after the previous reservation, with at most three reconciliation attempts. A later observed
+mailbox drain resolves that possible submission without another injection.
+The file holds the seat, the conversation and the retry/error times,
+not provider error text or message content.
+A crash between send and record may repeat one attempt.
 
 PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
 `pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and

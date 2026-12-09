@@ -40,15 +40,19 @@ Two queues can still race if both read the card before either updates it.
 
 A local seat other than the builder can run
 `amq dispatch land <item> --pr <number> --head <full-commit> --json`.
-Its independent review response belongs to the item thread or answers a
-builder handoff for that item. Use a structured verdict, a first line of
-`GO <full-commit>`, or a `go` label on a handoff for that exact commit.
+A seat other than the requester or `user` needs a PR linked to the item
+through the tracker card or a `Bead: <item>` trailer. The same rule applies
+to `dispatch finish --pr`. For finish, the original requester keeps requester
+authority across an owner move. An explicit reopen starts a new assignment.
+The independent review for landing belongs to the item thread or answers a
+builder handoff for that item. Use a structured verdict,
+a first line of `GO <full-commit>`, or a `go` label on a handoff for that
+exact commit.
 A later hold or changes request on the head requires the reviewer to clear it.
 After a base change, landing waits ten seconds and checks the evidence again
-before its single retry. The result records the merge even when a dirty or
-diverged shared checkout prevents the fast-forward. Once the authorized seat
-resolves that checkout and verifies the merge, `dispatch finish` records
-completion.
+before its single retry. After verifying the merge, `land` attempts to
+fast-forward the shared checkout. If the sync fails, `land` records the
+reason in `landing.sync_error` and still runs finish.
 
 ## Workspace boundary for launch
 

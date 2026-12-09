@@ -17,7 +17,7 @@ func TestMergePublishedUsageWholeView(t *testing.T) {
 	prev := &UsageView{
 		Fleet:        []Usage{{Window: "5h", Label: "last 5 h", Fresh: 100}},
 		FleetModels:  []ModelUsage{{Model: "claude-opus-5-5"}},
-		SeatTurns:    []SeatTurns{{Handle: "amit2", DoorbellUnpriced: 1}},
+		SeatTurns:    []SeatTurns{{Handle: "builder2", DoorbellUnpriced: 1}},
 		TurnCoverage: []string{"claude: 1 seat unmeasured"},
 		PricesAsOf:   "2026-12",
 		Accounts: []AccountUsage{
@@ -27,7 +27,7 @@ func TestMergePublishedUsageWholeView(t *testing.T) {
 	}
 	next := &UsageView{
 		Fleet:        []Usage{{Window: "5h", Label: "last 5 h", Fresh: 1}},
-		SeatTurns:    []SeatTurns{{Handle: "amit2", OwnerUnpriced: 9}},
+		SeatTurns:    []SeatTurns{{Handle: "builder2", OwnerUnpriced: 9}},
 		TurnCoverage: []string{"pi: 1 seat unmeasured"},
 		PricesAsOf:   "1999-01",
 		Accounts: []AccountUsage{

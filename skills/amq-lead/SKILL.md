@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.244.0 # x-release-please-version
+version: 0.245.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -48,6 +48,12 @@ Use the typed events in [message-format.md](../amq-cli/references/message-format
 Miss types: X1 tests missing or weak, X2 edge or error path missed, X3 brief requirement ignored, X4 unrequested change, X5 false claim, X6 security or guard gap, X7 quality-bar miss, X8 docs not updated.
 
 ## Review and done
+
+A lead may add the optional `task:<id>` label and reviewed context to its existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
+
+```sh
+amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
+```
 
 - **Independent review:** No person reads the code; a builder never reviews its own work (nor do you review what you built). Review by the `amq-reviewer` method.
 

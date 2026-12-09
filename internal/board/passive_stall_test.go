@@ -101,7 +101,7 @@ func TestLegacySnapshotEntryWithoutSplitStillStalls(t *testing.T) {
 	}
 }
 
-// Field, 2026-11-30: amit-pi6's process stopped before its one unread
+// Field, 2026-11-30: pi-builder6's process stopped before its one unread
 // arrived, so the Floor reported Stalled for a dead seat. Its siblings
 // stopped at the same time but had older unread than their last presence,
 // so they read Off. No live wake and no recent fact makes Off win over
@@ -112,7 +112,7 @@ func TestEndedSeatWithUnreadAfterActivityIsOff(t *testing.T) {
 	observed := now.Add(-time.Minute)
 	m := Model{Config: cfg}
 	a := RosterAgent{RosterEntry: RosterEntry{
-		Session: "session1", Handle: "amit-pi6", ValidHandle: true, Counted: true,
+		Session: "session1", Handle: "pi-builder6", ValidHandle: true, Counted: true,
 		UnreadCount: 1, OldestUnreadAgeSeconds: (30 * time.Hour).Seconds(),
 		EligibleCount: 1, OldestEligibleUnreadAgeSeconds: (30 * time.Hour).Seconds(),
 		PresenceStatus: "active", PresenceAgeSeconds: (30*time.Hour + 62*time.Second).Seconds(),

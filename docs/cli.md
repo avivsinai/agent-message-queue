@@ -1496,9 +1496,10 @@ Options:
 ```text
 $ amq thread settle --help
 Usage:
-  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>]
+  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
 
-Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
+With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.
+Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
 This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
@@ -1524,6 +1525,8 @@ Options:
         Withdraw this requester's asks; requires --me user
   -root string
         Root directory for the queue (default ".agent-mail")
+  -stale-resolved
+        Close requests whose bound tracker work is already done or merged
   -strict
         Error on unknown handles (default: send and reply warn)
   -superseded-by string

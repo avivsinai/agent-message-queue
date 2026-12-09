@@ -51,8 +51,7 @@ func IsDispatchAction(action string) bool {
 // DispatchThreadID returns the deterministic AMQ thread ID that `amq dispatch`
 // uses for work item ref.
 func DispatchThreadID(item string) string {
-	sum := sha256.Sum256([]byte(item))
-	return "work/" + hex.EncodeToString(sum[:])
+	return format.DispatchThreadID(item)
 }
 
 func validOwnerSendShape(q AnswerRequest) bool {

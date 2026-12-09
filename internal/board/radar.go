@@ -39,6 +39,7 @@ type radarPR struct {
 	reviewRequests                     int
 	submittedReviews                   int
 	linkedWork                         bool
+	verdicts                           []ReviewVerdict
 }
 
 // radarPRs uses both columns and unjoined forge cards. Related tokens name an
@@ -69,6 +70,7 @@ func radarPRs(m Model) []radarPR {
 				pr.title = c.Title
 				pr.linkedWork = linkedWork
 				pr.builder = builder
+				pr.verdicts = append([]ReviewVerdict(nil), c.ReviewVerdicts...)
 				key := fmt.Sprintf("%s#%d", pr.repo, pr.number)
 				if at, ok := seen[key]; ok {
 					out[at].linkedWork = out[at].linkedWork || pr.linkedWork
@@ -76,6 +78,9 @@ func radarPRs(m Model) []radarPR {
 					// carries the bead's assigned builder.
 					if out[at].builder.Handle == "" {
 						out[at].builder = pr.builder
+					}
+					if len(pr.verdicts) > 0 {
+						out[at].verdicts = append(out[at].verdicts, pr.verdicts...)
 					}
 					continue
 				}
@@ -294,11 +299,12 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		key := id + "@" + pr.head
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
+		amqRev := amqPRReviewFor(m, pr)
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
-		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview
+		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
-			pr.headReview != "reviewed" && (old || pr.previousReview != ""):
+			pr.headReview != "reviewed" && !amqRev.reviewedHead && (old || pr.previousReview != ""):
 			problem := Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("Lead: check review routing for %s at %s (%s): %s", id, pr.head, route, pr.url)}
 			if pr.headReview == "unreviewed" && pr.author != "" && strings.EqualFold(pr.url, fmt.Sprintf("https://github.com/%s/pull/%d", pr.repo, pr.number)) && reviewCommitID.MatchString(pr.head) && (old || reviewCommitID.MatchString(pr.previousReview)) {
@@ -346,7 +352,10 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			// Green merge readiness requires linked work. External red
 			// stays with the lead, but needs no invented bead authority.
 		case pr.checks == "SUCCESS" && !pr.checksTruncated && pr.mergeable == "MERGEABLE":
-			if pr.decision == "APPROVED" {
+			if amqRev.changesRequested() {
+				// Changes requested or hold over AMQ means the PR is waiting on
+				// the builder, not on the lead for approval.
+			} else if pr.decision == "APPROVED" {
 				out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
 					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, pr.head, pr.url)})
 			} else {

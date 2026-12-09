@@ -57,6 +57,7 @@ type Usage struct {
 // this project.
 type UsageView struct {
 	// ModelStops are current Pi transcript facts for ready conversations.
+	// A final error or affirmative final completion is concrete evidence.
 	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
 	Fleet      []Usage                      `json:"fleet"`
 	Accounts   []AccountUsage               `json:"accounts"`
@@ -427,10 +428,10 @@ func attachUsage(m *Model) {
 	view := *m.Usage
 	view.Accounts = slices.Clone(view.Accounts)
 	m.Usage = &view
-	stopped := make(map[usage.RosterKey]string)
+	stopped := make(map[usage.RosterKey]usage.PiModelStop)
 	for _, c := range m.Conversations {
-		if stop, ok := view.ModelStops[c.SessionFile]; ok && c.State == "ready" && c.Provider == usage.Pi && c.ID == stop.SessionID {
-			stopped[usage.RosterKey{Session: c.Session, Handle: c.Handle}] = stop.Detail
+		if stop, ok := view.ModelStops[c.SessionFile]; ok && c.State == "ready" && c.Provider == usage.Pi && c.ID == stop.SessionID && (stop.Detail != "" || stop.Completed) {
+			stopped[usage.RosterKey{Session: c.Session, Handle: c.Handle}] = stop
 		}
 	}
 	perWorker := map[usage.RosterKey][]Usage{}
@@ -474,7 +475,7 @@ func attachUsage(m *Model) {
 			for j := range agents {
 				a := &agents[j]
 				key := usage.RosterKey{Session: a.Session, Handle: a.Handle}
-				a.modelError = stopped[key]
+				a.modelError, a.modelStop = stopped[key].Detail, stopped[key]
 				a.Usage, a.LimitReached, a.AccountActiveAt = perWorker[key], reached[key].limit, reached[key].active
 			}
 		}

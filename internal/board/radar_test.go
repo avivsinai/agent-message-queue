@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 var radarNow = time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
@@ -171,7 +173,7 @@ func TestOldUnreviewedOpenPRReachesAllFaces(t *testing.T) {
 				return
 			}
 			m := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: radarNow, PublishedAt: radarNow,
-				Stations: []Station{{Session: "s1", Handle: "amit"}}, Forge: []Card{tc}}
+				Stations: []Station{{Session: "s1", Handle: "builder"}}, Forge: []Card{tc}}
 			var text, html bytes.Buffer
 			if err := WriteText(&text, m); err != nil {
 				t.Fatal(err)
@@ -199,7 +201,7 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 		Evidence{Field: "mergedAt", Value: radarNow.Add(-2 * time.Minute).Format(time.RFC3339)},
 		Evidence{Field: "latest_release", Value: "v1.0.0@" + radarNow.Add(-24*time.Hour).Format(time.RFC3339)})
 	m := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: radarNow, PublishedAt: radarNow,
-		Historical: []Card{c}, Flow: []StageView{{ID: StageShipped}}, Stations: []Station{{Session: "s1", Handle: "amit"}}}
+		Historical: []Card{c}, Flow: []StageView{{ID: StageShipped}}, Stations: []Station{{Session: "s1", Handle: "builder"}}}
 	addRadarFlowCards(&m, radarNow)
 	if len(m.Unreleased) != 1 || m.Unreleased[0].Count != 1 || len(m.Next) != 0 {
 		t.Fatalf("unreleased=%+v next=%+v", m.Unreleased, m.Next)
@@ -336,4 +338,214 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	if err != nil || delivered[plan.deliveredPair(`["card_unblocked","unblocked:bead:demo-card:demo-dep"]`, "builder")].IsZero() {
 		t.Fatalf("dependency delivery was not retained: %+v, %v", delivered, err)
 	}
+}
+
+// agent-message-queue-f7ug: transient mergeable/checks flickers on the same PR
+// head pruned the delivered ledger and re-sent pr_green_needs_approval 4 times.
+func TestPRNoticesDeduplicatePerHeadAcrossTransientFlickers(t *testing.T) {
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "9999999999999999999999999999999999999999"
+	c := radarCard(headA, "REVIEW_REQUIRED", "SUCCESS")
+	c.Items[0].Evidence[7].Value = "1" // already has a review so only pr_green_needs_approval fires
+	model := Model{
+		Generation:  1,
+		PublishedAt: radarNow.Add(-time.Minute),
+		Sources:     []SourceView{{Name: "github", Status: StatusOK}},
+		Columns:     []ColumnView{{Cards: []Card{c}}},
+	}
+
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Now = func() time.Time { return radarNow }
+	plan.Projected = func(Snapshot, time.Time) Model { return model }
+
+	// 4 passes on the same head with transient UNKNOWN/PENDING flickers -> 1 notice total.
+	states := []struct{ mergeable, checks string }{
+		{"MERGEABLE", "SUCCESS"},
+		{"UNKNOWN", "SUCCESS"},
+		{"MERGEABLE", "SUCCESS"},
+		{"MERGEABLE", "PENDING"},
+		{"MERGEABLE", "SUCCESS"},
+		{"MERGEABLE", "SUCCESS"},
+	}
+	for i, st := range states {
+		model.Columns[0].Cards[0].Items[0].Evidence[4].Value = st.mergeable
+		model.Columns[0].Cards[0].Items[0].Evidence[3].Value = st.checks
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("pass %d: err=%v noticeErr=%v", i, report.Err, report.NoticeErr)
+		}
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("same head sent %d notices across flickers, want 1: %+v", len(runner.calls), runner.calls)
+	}
+
+	// Pushing a new head notifies once for headB and prunes old headA.
+	model.Columns[0].Cards[0].Items[0].Evidence[1].Value = headB
+	model.Columns[0].Cards[0].Items[0].Evidence[4].Value = "MERGEABLE"
+	model.Columns[0].Cards[0].Items[0].Evidence[3].Value = "SUCCESS"
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+		t.Fatalf("new head: calls=%d err=%v noticeErr=%v", len(runner.calls), report.Err, report.NoticeErr)
+	}
+	delivered, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !delivered[plan.deliveredPair(`["pr_green_needs_approval","demo/project#1965@`+headA+`"]`, "lead")].IsZero() {
+		t.Fatalf("stale headA entry was not pruned after head advanced to headB: %+v", delivered)
+	}
+}
+
+// agent-message-queue-f7ug: AMQ review_response verdicts count for unreviewed
+// and approval state; CHANGES REQUESTED over AMQ means waiting on builder, not
+// waiting on the lead for approval.
+func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
+	now := radarNow
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "9999999999999999999999999999999999999999"
+
+	buildSnapshot := func(head string, msgs ...Message) Snapshot {
+		s := requestSnapshot(msgs...)
+		pr := radarCard(head, "REVIEW_REQUIRED", "SUCCESS").Items[0]
+		pr.Ref.ID = "github.com/demo/project#2088"
+		pr.Evidence[0].URL = "https://github.com/demo/project/pull/2088"
+		bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-emwj"}, State: StateActive, Owner: Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"}}
+		pr.Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+		s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead}}
+		s.Input.Results = []NamedResult{
+			{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}},
+			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: "/base/s1"}}}, Roster: []RosterEntry{
+				{Session: "s1", Handle: "builder", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"},
+				{Session: "s1", Handle: "reviewer", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"},
+			}}},
+		}
+		return s
+	}
+
+	t.Run("AMQ changes requested suppresses lead approval and unreviewed alarms until new head", func(t *testing.T) {
+		req := requestMessage("req-2088", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		resp := Message{
+			Key: "s1#resp-2088", Namespace: "s1", Session: "s1", ID: "resp-2088",
+			Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+			Thread: req.Thread, Subject: "Re: Review PR #2088",
+			Body:    "HOLD / Changes requested on " + headA + ":\n1. Fix session check.",
+			Refs:    []string{req.ID},
+			Created: now.Add(-20 * time.Minute).Format(time.RFC3339),
+			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+		}
+		m := buildSnapshot(headA, req, resp).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 0 {
+			t.Fatalf("changes requested over AMQ still alerted lead for approval: %+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
+			t.Fatalf("reviewed PR still fired pr_unreviewed: %+v", got)
+		}
+
+		// Persisted snapshots omit Body and keep Derived.Summary: changes requested still applies.
+		persisted := resp
+		persisted.Derived = &MessageDerived{Summary: Sentence(resp.Body)}
+		persisted.Body = ""
+		mPersisted := buildSnapshot(headA, req, persisted).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mPersisted); len(got) != 0 {
+			t.Fatalf("persisted snapshot changes requested still alerted lead: %+v", got)
+		}
+
+		// Same reviewer later sending GO on the same head clears their changes_requested hold.
+		respGo := Message{
+			Key: "s1#resp-2088-go", Namespace: "s1", Session: "s1", ID: "resp-2088-go",
+			Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+			Thread: req.Thread, Subject: "Re: Review PR #2088",
+			Body:    "GO on " + headA,
+			Refs:    []string{req.ID},
+			Created: now.Add(-5 * time.Minute).Format(time.RFC3339),
+			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+		}
+		mCleared := buildSnapshot(headA, req, resp, respGo).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 1 {
+			t.Fatalf("later GO on same head did not clear hold: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mCleared); len(got) != 0 {
+			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
+		}
+
+		// Pushing a new head clears the prior head's changes_requested hold and
+		// restores pr_unreviewed for the unreviewed replacement head.
+		mNew := buildSnapshot(headB, req, resp).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNew); len(got) != 1 {
+			t.Fatalf("new head after changes requested: got=%+v, want 1 pr_green_needs_approval", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNew); len(got) != 1 {
+			t.Fatalf("new head after historical hold: got=%+v, want 1 pr_unreviewed", got)
+		}
+
+		// A review_response with no commit evidence on either message does not
+		// block replacement heads.
+		headless := resp
+		headless.Body = "HOLD until fixed."
+		mHeadless := buildSnapshot(headB, req, headless).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mHeadless); len(got) != 1 {
+			t.Fatalf("headless hold blocked replacement head: got=%+v, want 1 pr_green_needs_approval", got)
+		}
+
+		// A later review_response with only a progress note (no verdict) does
+		// not clear the same reviewer's hold on the same head, and alone does
+		// not suppress pr_unreviewed.
+		note := resp
+		note.ID, note.Key = "resp-2088-note", "s1#resp-2088-note"
+		note.Body = "I will check again on " + headA
+		note.Created = now.Add(-10 * time.Minute).Format(time.RFC3339)
+		mNote := buildSnapshot(headA, req, resp, note).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNote); len(got) != 0 {
+			t.Fatalf("later non-verdict note cleared hold: got=%+v", got)
+		}
+		mNoteOnly := buildSnapshot(headA, req, note).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNoteOnly); len(got) != 1 {
+			t.Fatalf("standalone progress note suppressed pr_unreviewed: got=%+v", got)
+		}
+
+		// Explicit leading GO takes precedence over explanatory prose like "no blocking findings".
+		goProse := resp
+		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
+		goProse.Body = "GO on " + headA + " - no blocking findings."
+		mGoProse := buildSnapshot(headA, req, goProse).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 1 {
+			t.Fatalf("explicit GO with prose blocked approval notice: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mGoProse); len(got) != 0 {
+			t.Fatalf("explicit GO with prose fired pr_unreviewed: got=%+v", got)
+		}
+	})
+
+	t.Run("AMQ review_response suppresses pr_unreviewed while builder self-reply does not", func(t *testing.T) {
+		req := requestMessage("req-2093", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headA}}
+		resp := Message{
+			Key: "s1#resp-go", Namespace: "s1", Session: "s1", ID: "resp-go",
+			Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+			Thread: req.Thread, Subject: "Re: Review PR #2088",
+			Body:    "GO on " + headA,
+			Refs:    []string{req.ID},
+			Context: map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": headA}},
+			Created: now.Add(-30 * time.Minute).Format(time.RFC3339),
+			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+		}
+		m := buildSnapshot(headA, req, resp).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
+			t.Fatalf("AMQ review_response verdict still fired pr_unreviewed: %+v", got)
+		}
+		// 7yzl contract: AMQ GO still does not forge GitHub APPROVED.
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want 1 pr_green_needs_approval", got)
+		}
+
+		// Builder sending a self review_response must not suppress pr_unreviewed.
+		selfResp := resp
+		selfResp.Key, selfResp.ID, selfResp.From = "s1#resp-self", "resp-self", "builder"
+		mSelf := buildSnapshot(headA, selfResp).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mSelf); len(got) != 1 {
+			t.Fatalf("builder self-response suppressed pr_unreviewed: %+v", got)
+		}
+	})
 }

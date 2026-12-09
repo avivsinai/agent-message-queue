@@ -2,7 +2,7 @@
 
 package main
 
-// Behavior-regression tests taken from amit7's peer probes of the
+// Behavior-regression tests taken from reviewer's peer probes of the
 // intermediate hand-over draft (bead agent-message-queue-ttue). The peer
 // probe reproduced two boundary defects and the lead ordered the probes
 // permanently as regression coverage through the no-child tests. The

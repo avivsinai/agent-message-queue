@@ -566,11 +566,11 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	view := &UsageView{
 		Fleet: []Usage{{Window: usage.Window7d, CostUSD: cost(1.0)}},
 		Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, Workers: []WorkerUsage{{
-			Session: "amit-pi5", Handle: "amit-pi5",
+			Session: "pi-builder5", Handle: "pi-builder5",
 			Usage: []Usage{{Window: usage.Window7d, CostUSD: cost(0.8)}},
 		}}}},
 		SeatTurns: []SeatTurns{{
-			Session: "amit-pi5", Handle: "amit-pi5",
+			Session: "pi-builder5", Handle: "pi-builder5",
 			DoorbellTurns: 12, DoorbellCost: cost(0.2), DoorbellListPriceCost: cost(0.2), DoorbellMedian: cost(0.015), DoorbellListPriceMedian: cost(0.015),
 			OwnerTurns: 4, OwnerCost: cost(0.6), OwnerListPriceCost: cost(0.6), PromptsSince: since,
 		}},
@@ -581,7 +581,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 		t.Fatalf("turn rows = %d, want 1", len(p.Turns))
 	}
 	row := p.Turns[0]
-	if row.Name != "amit-pi5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
+	if row.Name != "pi-builder5" || row.Turns != "12" || row.Cost != dollars(0.2) || row.Median != dollars(0.015) {
 		t.Fatalf("turn row = %+v", row)
 	}
 	if row.Share != "25.0%" {
@@ -601,7 +601,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	// its row: its figures cover the sessions with prompts, and the note
 	// names what is out.
 	view.SeatTurns = []SeatTurns{{
-		Session: "amit-pi5", Handle: "amit-pi5",
+		Session: "pi-builder5", Handle: "pi-builder5",
 		DoorbellTurns: 12, DoorbellCost: cost(0.2), PromptsSince: since,
 	}}
 	view.TurnCoverage = []string{usage.Claude}
@@ -688,6 +688,23 @@ func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
 	m, problems = read()
 	if len(m.Stations) != 1 || strings.ToLower(m.Stations[0].State.Title()) == "stopped: model error" || len(problems) != 0 {
 		t.Fatalf("after retry: %+v, %+v", m.Stations, problems)
+	}
+}
+
+// p9dr review: affirmative completion must reach the retry controller,
+// which reads Station.ModelStop, not the display-only model error string.
+func TestAttachUsagePreservesPiCompletionForRetryState(t *testing.T) {
+	conversations := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", State: "ready", SessionFile: "transcript"}}
+	m := Model{Conversations: conversations, Usage: &UsageView{ModelStops: map[string]usage.PiModelStop{
+		"transcript": {SessionID: "seat", Completed: true},
+	}}, Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker"}}}}}}
+	attachUsage(&m)
+	if stop := m.Roster[0].Agents[0].modelStop; !stop.Completed || stop.Detail != "" {
+		t.Fatalf("completion did not reach roster's model stop: %+v", stop)
+	}
+	st := newStation(&m, m.Roster[0].Agents[0], false, time.Now(), DefaultConfig(), time.Now())
+	if !st.ModelStop.Completed || st.ModelStop.Detail != "" {
+		t.Fatalf("completion did not reach floor's model stop: %+v", st.ModelStop)
 	}
 }
 

@@ -284,11 +284,16 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
+		if !stale {
+			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
+		}
 		if canPrune {
 			changed := false
+			openHeads := openPRHeads(report.Model)
+			githubIncomplete := githubSourceIncomplete(report.Model)
 
 			for entry := range delivered {
-				if entry.Session == plan.Session && !active[entry.Incident] {
+				if entry.Session == plan.Session && !active[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
 					delete(delivered, entry)
 					changed = true
 				}
@@ -370,6 +375,42 @@ func sourceComplete(m Model, name string) bool {
 		}
 	}
 	return false
+}
+
+func githubSourceIncomplete(m Model) bool {
+	for _, source := range m.Sources {
+		if source.Name == "github" {
+			return source.ReadFailed || source.Partial
+		}
+	}
+	return false
+}
+
+func openPRHeads(m Model) map[string]bool {
+	heads := map[string]bool{}
+	for _, pr := range radarPRs(m) {
+		if pr.mergedAt.IsZero() && pr.head != "" {
+			heads[fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head)] = true
+		}
+	}
+	return heads
+}
+
+// prHeadNoticeRetained keeps per-head PR notice ledger entries while that PR is
+// still open at the same head SHA so transient mergeable or check flickers do
+// not prune the entry and re-notify for the same (kind, PR, head).
+func prHeadNoticeRetained(incident string, openHeads map[string]bool, githubIncomplete bool) bool {
+	raw := strings.TrimPrefix(incident, "review_request/")
+	var parts []string
+	if err := json.Unmarshal([]byte(raw), &parts); err != nil || len(parts) != 2 {
+		return false
+	}
+	switch ProblemKind(parts[0]) {
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemPRUnreviewed:
+		return githubIncomplete || openHeads[parts[1]]
+	default:
+		return false
+	}
 }
 
 func (plan NotifyPlan) stackRecipients(problem Problem) []string {
