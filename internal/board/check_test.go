@@ -836,20 +836,18 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	humanAsk.To = []string{"beta", "user"}
 	humanAsk.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta", "user"}}}
 
-	// An ordinary human cross-session delivery of the shared opener's
-	// withdrawal leaves both scope and the human sibling's activity intact.
+	// A same-project owner withdrawal delivered to beta@s2 cannot close
+	// alpha@s1's beta or human obligations on the shared opener.
 	foreign := withdraw
 	foreign.ID = "foreign-withdrawal"
 	foreign.Key = "/base#" + foreign.ID
 	foreign.Refs = []string{humanAsk.ID}
+	foreign.ReplyTo = "user@s1"
 	foreign.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "user"}}, {Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
 	foreignEntry := obligationEntry(foreign, "")
-	// Model the actual cross-session delivery: user@s1 makes the request;
-	// a copy of the same user decision reaches beta@s2 in this project.
-	foreignEntry.Occurrences[0].Session = "s1"
 	rows := thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), foreignEntry}, time.Time{}, nil).Obligations
-	if len(rows) != 2 || !rows[0].Closed || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
-		t.Fatalf("cross-session delivery changed scope or human activity: %+v", rows)
+	if len(rows) != 2 || rows[0].Closed || rows[0].State != thread.StatePending || rows[0].Last != nil || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+		t.Fatalf("cross-session delivery changed scope or activity: %+v", rows)
 	}
 
 	// Same-session beta withdrawal closes beta, but user stays pending with
