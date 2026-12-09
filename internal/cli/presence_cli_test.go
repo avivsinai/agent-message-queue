@@ -14,6 +14,21 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
+func writePresencePiGeneration(t *testing.T, root, handle, generation string) {
+	t.Helper()
+	liveness := filepath.Join(root, "agents", handle, "extensions", "pi-bridge", "bridge.liveness")
+	if err := os.MkdirAll(filepath.Dir(liveness), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation, "pid": 1, "surface": "tui", "doorbell": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveness, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A displaced pi can reach its queued write before its local ownership poll:
 // the authoritative liveness generation must decide whether the write lands.
 func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
@@ -21,27 +36,13 @@ func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
 		t.Fatal(err)
 	}
-	liveness := filepath.Join(root, "agents", "worker", "extensions", "pi-bridge", "bridge.liveness")
-	setGeneration := func(generation string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(liveness), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		data, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "session_generation": generation, "pid": 1, "surface": "tui", "doorbell": true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(liveness, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	report := func(generation, status string) error {
 		_, err := captureEnvStdout(t, func() error {
 			return runPresenceSet([]string{"--root", root, "--me", "worker", "--status", status, "--from-hook", "--serving-generation", generation})
 		})
 		return err
 	}
-	setGeneration("first-generation")
+	writePresencePiGeneration(t, root, "worker", "first-generation")
 	if err := report("first-generation", "running"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setGeneration("replacement-generation")
+	writePresencePiGeneration(t, root, "worker", "replacement-generation")
 	if err := report("first-generation", "idle"); exitcode.GetExitCode(err) != exitcode.ExitContextMismatch {
 		t.Fatalf("stale serving generation error = %v, want context mismatch", err)
 	}
@@ -64,6 +65,45 @@ func TestPresenceFromHookRejectsDisplacedServingGeneration(t *testing.T) {
 	got, err := presence.Read(root, "worker")
 	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" {
 		t.Fatalf("stale generation overwrote activity: %+v, %v", got.HookActivity, err)
+	}
+}
+
+func TestPresenceFromHookHidesGenerationReplacedDuringCommit(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	report := func() error {
+		_, err := captureEnvStdout(t, func() error {
+			return runPresenceSet([]string{"--root", root, "--me", "worker", "--status", "idle", "--from-hook", "--serving-generation", "first-generation"})
+		})
+		return err
+	}
+	writePresencePiGeneration(t, root, "worker", "first-generation")
+	previous := afterServingGenerationCheck
+	afterServingGenerationCheck = func() {
+		writePresencePiGeneration(t, root, "worker", "replacement-generation")
+	}
+	t.Cleanup(func() { afterServingGenerationCheck = previous })
+	if err := report(); err != nil {
+		t.Fatalf("handoff during commit: %v", err)
+	}
+	got, err := presence.Read(root, "worker")
+	if err != nil || got.HookActivity == nil || got.HookActivity.SourceGeneration != "first-generation" {
+		t.Fatalf("write did not retain its source generation: %+v, %v", got.HookActivity, err)
+	}
+	output, err := captureEnvStdout(t, func() error {
+		return runPresenceList([]string{"--root", root, "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []presenceListItem
+	if err := json.Unmarshal([]byte(output), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Handle != "worker" || listed[0].HookActivity != nil {
+		t.Fatalf("displaced activity was shown as current: %s", output)
 	}
 }
 

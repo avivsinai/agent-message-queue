@@ -11,6 +11,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
 
+// afterServingGenerationCheck is a test-only handoff seam between authority
+// validation and the presence write. It is nil outside tests.
+var afterServingGenerationCheck func()
+
 type presenceListItem struct {
 	Schema             int                    `json:"schema,omitempty"`
 	Handle             string                 `json:"handle"`
@@ -85,10 +89,13 @@ func runPresenceSet(args []string) error {
 	}
 	var p presence.Presence
 	if *servingGeneration != "" {
-		p, err = presence.SetHookActivityWithCheck(root, common.Me, status, "", new(bool), true, func() error {
+		p, err = presence.SetHookActivityWithCheck(root, common.Me, status, "", new(bool), true, *servingGeneration, func() error {
 			live := inspectWakePiBridgeLiveness(root, common.Me, time.Now())
 			if live.State != piBridgeLivenessLive || live.Generation != *servingGeneration {
 				return ContextMismatchError("reported pi bridge no longer serves this mailbox")
+			}
+			if afterServingGenerationCheck != nil {
+				afterServingGenerationCheck()
 			}
 			return nil
 		})
@@ -149,7 +156,7 @@ func runPresenceList(args []string) error {
 			PresenceApplicable: !human,
 		}
 		if row.Presence != nil {
-			item = presenceListItemFromPresence(*row.Presence, row.Registration.Kind, !human)
+			item = presenceListItemFromPresence(root, *row.Presence, row.Registration.Kind, !human)
 		} else if human {
 			item.Status = "human"
 		}
@@ -220,7 +227,21 @@ func runPresenceList(args []string) error {
 	return nil
 }
 
-func presenceListItemFromPresence(p presence.Presence, kind string, presenceApplicable bool) presenceListItem {
+// currentHookActivity hides activity from a displaced generation. Records
+// without a source generation have no owner authority to compare and remain
+// compatible with Claude and existing presence records.
+func currentHookActivity(root, handle string, activity *presence.HookActivity) *presence.HookActivity {
+	if activity == nil || activity.SourceGeneration == "" {
+		return activity
+	}
+	live := inspectWakePiBridgeLiveness(root, handle, time.Now())
+	if (live.State != piBridgeLivenessLive && live.State != piBridgeLivenessStale) || live.Generation != activity.SourceGeneration {
+		return nil
+	}
+	return activity
+}
+
+func presenceListItemFromPresence(root string, p presence.Presence, kind string, presenceApplicable bool) presenceListItem {
 	status := p.Status
 	if status == "" {
 		status = "unknown"
@@ -235,7 +256,7 @@ func presenceListItemFromPresence(p presence.Presence, kind string, presenceAppl
 		LastSeen:           p.LastSeen,
 		Note:               p.Note,
 		NoteAt:             p.NoteAt,
-		HookActivity:       p.HookActivity,
+		HookActivity:       currentHookActivity(root, p.Handle, p.HookActivity),
 		Kind:               kind,
 		PresenceApplicable: presenceApplicable,
 	}

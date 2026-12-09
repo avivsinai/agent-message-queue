@@ -326,7 +326,7 @@ func runOpsChecksWithSchema(
 		p, err := presence.Read(root, handle)
 		if err == nil {
 			agent.PresenceStatus = p.Status
-			agent.HookActivity = p.HookActivity
+			agent.HookActivity = currentHookActivity(root, handle, p.HookActivity)
 			agent.NotifierStatus = p.NotifierStatus
 			agent.NotifierMode = p.NotifierMode
 			agent.NotifierReason = p.NotifierReason

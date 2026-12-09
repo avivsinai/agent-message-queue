@@ -19,6 +19,41 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 )
 
+func TestRunOpsChecksHidesDisplacedHookActivity(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	p := presence.New("worker", "busy", "manual", time.Now())
+	p.HookActivity = &presence.HookActivity{State: "running", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceGeneration: "displaced"}
+	if err := presence.Write(root, p); err != nil {
+		t.Fatal(err)
+	}
+	writePresencePiGeneration(t, root, "worker", "replacement")
+	result := runOpsChecks(root, "test_source", false)
+	for _, agent := range result.Agents {
+		if agent.Handle == "worker" && agent.HookActivity != nil {
+			t.Fatalf("doctor showed a displaced generation: %+v", agent.HookActivity)
+		}
+	}
+	if len(result.Agents) != 1 || result.Agents[0].PresenceStatus != "busy" {
+		t.Fatalf("manual presence was discarded with hook activity: %+v", result.Agents)
+	}
+	p.HookActivity.SourceGeneration = "replacement"
+	if err := presence.Write(root, p); err != nil {
+		t.Fatal(err)
+	}
+	liveness := filepath.Join(root, "agents", "worker", "extensions", "pi-bridge", "bridge.liveness")
+	stalled := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(liveness, stalled, stalled); err != nil {
+		t.Fatal(err)
+	}
+	result = runOpsChecks(root, "test_source", false)
+	if len(result.Agents) != 1 || result.Agents[0].HookActivity == nil || result.Agents[0].HookActivity.SourceGeneration != "replacement" {
+		t.Fatalf("current owner lost its presence during a stalled heartbeat: %+v", result.Agents)
+	}
+}
+
 func TestRunOpsChecks_BasicAgentStats(t *testing.T) {
 	root := secureTempDirForTest(t)
 
