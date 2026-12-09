@@ -80,6 +80,45 @@ func TestGitHubPlacesCapturedGraphQLResponse(t *testing.T) {
 	if c := pr("14"); c.Column != board.ColumnWaiting || c.Reason.Text != "your review requested" {
 		t.Errorf("#14 = %s %q", c.Column, c.Reason.Text)
 	}
+	// The radar consumes the same evidence that the source fixture produces.
+	var radarItem board.Item
+	for _, it := range pr("11").Items {
+		if it.Source == "github" {
+			radarItem = it
+		}
+	}
+	evidence := map[string]board.Evidence{}
+	for _, e := range radarItem.Evidence {
+		evidence[e.Field] = e
+	}
+	if evidence["headRefOid"].Value != "1234567890123456789012345678901234567890" || evidence["reviewRequests"].Value != "0" || evidence["submittedReviews"].Value != "0" {
+		t.Errorf("radar source evidence = %+v", evidence)
+	}
+	for _, c := range m.Historical {
+		for _, it := range c.Items {
+			if it.Source != "github" || !strings.HasSuffix(it.Ref.ID, "#9") {
+				continue
+			}
+			mapped := map[string]string{}
+			for _, e := range it.Evidence {
+				mapped[e.Field] = e.Value
+				if e.Field == "ci_failed_url" && e.URL != "https://checks.example.test/jobs/42" {
+					t.Errorf("external failed check URL = %v", e)
+				}
+			}
+			if mapped["latest_release"] != "v1.2.3@2026-10-01T00:00:00Z" || mapped["ci_failed_name"] != "build-linux" {
+				t.Errorf("merged radar evidence = %+v", mapped)
+			}
+		}
+	}
+	for _, c := range m.Historical {
+		for _, it := range c.Items {
+			if strings.HasSuffix(it.Ref.ID, "#8") {
+				t.Errorf("non-default-branch PR entered shipped history: %+v", it)
+			}
+		}
+	}
+
 	// A review request found only by the search still reaches the queue.
 	if c := pr("40"); c.Column != board.ColumnWaiting {
 		t.Errorf("#40 = %s, want Waiting on you", c.Column)
@@ -545,6 +584,22 @@ func writeFile(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func TestGitHubTruncatedHeadChecksIsExplicit(t *testing.T) {
+	body := `{"data":{"viewer":{"login":"me"},"attention":{"issueCount":0,"nodes":[]},
+"r0":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":32,"title":"green evidence","body":"","url":"https://github.com/octo-org/demo/pull/32","reviewDecision":"APPROVED","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"1234567890123456789012345678901234567890","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}]}}]},"issues":{"pageInfo":{"nodes":[]},"nodes":[]},"merged":{"pageInfo":{"nodes":[]},"nodes":[]},"closed":{"pageInfo":{"nodes":[]},"nodes":[]}}}}`
+	res := source.GitHub{}.Build([]byte(body), []string{"octo-org/demo"}, githubNow, nil)
+	if res.ReadFailed || len(res.Items) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	mapped := map[string]string{}
+	for _, e := range res.Items[0].Evidence {
+		mapped[e.Field] = e.Value
+	}
+	if mapped["checks"] != "SUCCESS" || mapped["head_checks_truncated"] != "true" {
+		t.Fatalf("head evidence = %+v", mapped)
+	}
 }
 
 func TestGitHubMergedPRIsDone(t *testing.T) {

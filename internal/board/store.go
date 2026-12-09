@@ -1829,7 +1829,6 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.UnreachableRequesters = unreachableRequesters(asks, peers, gone)
 	buildFlow(&m, forge, input, measurements)
 	addRadarFlowCards(&m, now)
-	m.ReviewResponses = s.reviewResponses()
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))

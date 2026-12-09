@@ -11,9 +11,30 @@ import (
 var radarNow = time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
 
 func radarCard(head, decision, checks string) Card {
-	return Card{ID: "pr-1965", Authority: "github", Refs: []Ref{{Kind: RefBead, ID: "demo-g1"}}, Related: []Token{{Ref: Ref{Kind: RefBead, ID: "demo-g1"}}}, Items: []Item{{Source: "github", Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#1965"}, Owner: Owner{Kind: OwnerAgent, Handle: "builder", Session: "session1"}, Evidence: []Evidence{
-		{Field: "type", Value: ForgePullRequest, URL: "https://github.com/demo/project/pull/1965"}, {Field: "headRefOid", Value: head}, {Field: "reviewDecision", Value: decision}, {Field: "checks", Value: checks}, {Field: "mergeable", Value: "MERGEABLE"}, {Field: "createdAt", Value: radarNow.Add(-2 * time.Hour).Format(time.RFC3339)}, {Field: "reviewRequests", Value: "0"}, {Field: "submittedReviews", Value: "0"},
-	}}}}
+	return Card{
+		ID:        "pr-1965",
+		Authority: "github",
+		Refs:      []Ref{{Kind: RefBead, ID: "demo-g1"}},
+		Related:   []Token{{Ref: Ref{Kind: RefBead, ID: "demo-g1"}}},
+		Items: []Item{
+			{
+				Source: "github",
+				Ref:    Ref{Kind: RefForge, ID: "github.com/demo/project#1965"},
+				Owner:  Owner{Kind: OwnerAgent, Handle: "builder", Session: "session1"},
+				Evidence: []Evidence{
+					{Field: "type", Value: ForgePullRequest, URL: "https://github.com/demo/project/pull/1965"},
+					{Field: "headRefOid", Value: head},
+					{Field: "reviewDecision", Value: decision},
+					{Field: "checks", Value: checks},
+					{Field: "mergeable", Value: "MERGEABLE"},
+					{Field: "createdAt", Value: radarNow.Add(-2 * time.Hour).Format(time.RFC3339)},
+					{Field: "reviewRequests", Value: "0"},
+					{Field: "submittedReviews", Value: "0"},
+				},
+			},
+			{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-g1"}},
+		},
+	}
 }
 
 func radarProblemsOf(t *testing.T, kind ProblemKind, m Model) []Problem {
@@ -68,21 +89,31 @@ func TestApprovalMustBeStructuredAndCurrentHeadMergeable(t *testing.T) {
 	}
 }
 
-func TestAMQApprovalIsStructuredTaskBound(t *testing.T) {
-	for _, responses := range []map[string]bool{nil, {"demo-g2": true}, {"demo-g1": true}} {
-		m := Model{ReviewResponses: responses, Columns: []ColumnView{{Cards: []Card{radarCard("1234567890123456789012345678901234567890", "", "SUCCESS")}}}}
-		if got := radarProblemsOf(t, ProblemPRReadyToMerge, m); (len(got) == 1) != responses["demo-g1"] {
-			t.Fatalf("%v ready=%+v", responses, got)
+func TestGreenWithoutGitHubApprovalNeedsLeadDecision(t *testing.T) {
+	for _, decision := range []string{"", "REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		m := Model{Columns: []ColumnView{{Cards: []Card{radarCard("1234567890123456789012345678901234567890", decision, "SUCCESS")}}}}
+		got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m)
+		if len(got) != 1 || len(radarProblemsOf(t, ProblemPRReadyToMerge, m)) != 0 {
+			t.Fatalf("%q green needs decision=%+v", decision, got)
 		}
 	}
 }
 
-func TestRedHasHeadFailureAndBuilder(t *testing.T) {
+func TestRedHasHeadFailureAndBeadBuilder(t *testing.T) {
 	c := radarCard("1234567890123456789012345678901234567890", "", "FAILURE")
+	c.Items[0].Owner = Owner{Kind: OwnerHuman, Handle: "repo-owner"}
 	c.Items[0].Evidence = append(c.Items[0].Evidence, Evidence{Field: "ci_failed_name", Value: "lint"}, Evidence{Field: "ci_failed_url", URL: "https://github.com/demo/project/runs/987"})
-	got := radarProblemsOf(t, ProblemPRCIFailed, Model{Columns: []ColumnView{{Cards: []Card{c}}}})
-	if len(got) != 1 || got[0].Handle != "builder" || !strings.Contains(got[0].Text, "1234567890") || !strings.Contains(got[0].Text, "lint") {
+	forge := c
+	forge.Related, forge.Authority = nil, ""
+	c.Owners = []Owner{{Kind: OwnerAgent, Handle: "assigned-builder", Session: "session1"}}
+	m := Model{Forge: []Card{forge}, Columns: []ColumnView{{Cards: []Card{c}}}}
+	got := radarProblemsOf(t, ProblemPRCIFailed, m)
+	if len(got) != 1 || got[0].Handle != "assigned-builder" || !strings.Contains(got[0].Text, "1234567890") || !strings.Contains(got[0].Text, "lint") {
 		t.Fatalf("red=%+v", got)
+	}
+	red := radarProblemsOf(t, ProblemPRCIFailed, Model{Forge: []Card{forge}})
+	if len(red) != 1 || red[0].Handle != "" || red[0].Session != "" {
+		t.Fatalf("unlinked external PR addressed its forge author: %+v", red)
 	}
 }
 
@@ -128,53 +159,6 @@ func TestOldUnreviewedOpenPRReachesAllFaces(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAMQReviewNeedsARequesterDoneAndCurrentRequest(t *testing.T) {
-	for _, row := range []struct {
-		name      string
-		label     string
-		recipient bool
-		want      bool
-	}{
-		{"requester done", "done", true, true},
-		{"reviewer done is not requester acceptance", "done", false, false},
-		{"review response prose is not GO", "", true, false},
-		{"withdrawn stays open", "withdrawn", true, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			from := "reviewer"
-			if row.recipient {
-				from = "lead"
-			}
-			request := reviewMessage("ask", "lead", []string{"reviewer"}, radarNow.Add(-time.Hour), nil)
-			response := reviewMessage("response", from, []string{func() string {
-				if row.recipient {
-					return "reviewer"
-				}
-				return "lead"
-			}()}, radarNow, []string{"ask"})
-			response.Kind, response.Labels = "status", []string{row.label}
-			responses := requestSnapshot(request, response).reviewResponses()
-			if responses["demo-g1"] != row.want {
-				t.Fatalf("responses=%+v", responses)
-			}
-		})
-	}
-	old := reviewMessage("ask", "lead", []string{"reviewer"}, radarNow.Add(-2*time.Hour), nil)
-	answer := reviewMessage("answer", "lead", []string{"reviewer"}, radarNow.Add(-time.Hour), []string{"ask"})
-	answer.Kind, answer.Labels = "status", []string{"done"}
-	recut := reviewMessage("recut", "lead", []string{"reviewer"}, radarNow, nil)
-	if requestSnapshot(old, answer, recut).reviewResponses()["demo-g1"] {
-		t.Fatal("open replacement reuses the old GO")
-	}
-}
-
-// Tests use this existing fixture lineage; its FrontMatter is not a GO source.
-func reviewMessage(id, from string, to []string, at time.Time, refs []string) Message {
-	m := requestMessage(id, "review_request", "review/demo-g1", from, to, "s1", at, refs...)
-	m.Context = map[string]any{"task_ref": "demo-g1"}
-	return m
 }
 
 func TestUnreleasedReachesNextAndFlowFaces(t *testing.T) {

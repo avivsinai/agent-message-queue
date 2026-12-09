@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -325,7 +326,7 @@ const githubPRFields = `number title body url headRefName isDraft mergeable revi
         reviews(first: 1) { totalCount }
         commits(last: 1) { nodes { commit { oid statusCheckRollup {
           state
-          contexts(first: 10) { nodes { ... on CheckRun { name detailsUrl conclusion } ... on StatusContext { context targetUrl state } } }
+          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion } ... on StatusContext { context targetUrl state } } }
         } } } }`
 
 // GitHubQueryArgv builds the one query: one alias per repo plus the search
@@ -351,13 +352,14 @@ func GitHubQueryArgv(repos []string) []string {
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title body url headRefName createdAt updatedAt mergedAt author { login } }
+      nodes { number title body url headRefName baseRefName createdAt updatedAt mergedAt author { login } }
     }
     closed: issues(states: CLOSED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
       nodes { number title body url updatedAt closedAt stateReason }
     }
-    releases(first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { tagName publishedAt } }
+    latestRelease { tagName publishedAt }
+    defaultBranchRef { name }
   }`, i, i, i, githubPRFields)
 		argv = append(argv, "-f", fmt.Sprintf("owner%d=%s", i, owner), "-f", fmt.Sprintf("name%d=%s", i, name))
 	}
@@ -483,6 +485,7 @@ type ghPR struct {
 	CreatedAt      string   `json:"createdAt"`
 	UpdatedAt      string   `json:"updatedAt"`
 	MergedAt       string   `json:"mergedAt"`
+	BaseRefName    string   `json:"baseRefName"`
 	Author         *ghLogin `json:"author"`
 	ReviewRequests struct {
 		TotalCount int `json:"totalCount"`
@@ -503,6 +506,7 @@ type ghPR struct {
 				StatusCheckRollup *struct {
 					State    string `json:"state"`
 					Contexts struct {
+						ghPage
 						Nodes []ghStatusContext `json:"nodes"`
 					} `json:"contexts"`
 				} `json:"statusCheckRollup"`
@@ -550,12 +554,13 @@ type ghRepo struct {
 		ghPage
 		Nodes []ghIssue `json:"nodes"`
 	} `json:"closed"`
-	Releases struct {
-		Nodes []struct {
-			TagName     string `json:"tagName"`
-			PublishedAt string `json:"publishedAt"`
-		} `json:"nodes"`
-	} `json:"releases"`
+	LatestRelease *struct {
+		TagName     string `json:"tagName"`
+		PublishedAt string `json:"publishedAt"`
+	} `json:"latestRelease"`
+	DefaultBranchRef *struct {
+		Name string `json:"name"`
+	} `json:"defaultBranchRef"`
 }
 
 type ghResponse struct {
@@ -671,9 +676,12 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			}
 		}
 		for _, pr := range rr.repo.Merged.Nodes {
+			if rr.repo.DefaultBranchRef != nil && pr.BaseRefName != "" && pr.BaseRefName != rr.repo.DefaultBranchRef.Name {
+				continue
+			}
 			if it, ok := m.pr(rr.slug, pr); ok {
-				if n := rr.repo.Releases.Nodes; len(n) > 0 && n[0].PublishedAt != "" {
-					it.Evidence = append(it.Evidence, board.Evidence{Field: "latest_release", Value: n[0].TagName + "@" + n[0].PublishedAt, At: it.UpdatedAt})
+				if release := rr.repo.LatestRelease; release != nil && release.PublishedAt != "" {
+					it.Evidence = append(it.Evidence, board.Evidence{Field: "latest_release", Value: release.TagName + "@" + release.PublishedAt, At: it.UpdatedAt})
 				}
 				res.Items = append(res.Items, it)
 			} else {
@@ -838,7 +846,7 @@ type ghStatusContext struct {
 
 func failedStatusCheck(nodes []ghStatusContext) ghFailedCheck {
 	for _, c := range nodes {
-		if c.Name != "" && (c.Conclusion == "FAILURE" || c.Conclusion == "ERROR") {
+		if c.Name != "" && slices.Contains([]string{"FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}, c.Conclusion) {
 			return ghFailedCheck{name: c.Name, url: c.DetailsURL}
 		}
 		if c.Context != "" && (c.State == "FAILURE" || c.State == "ERROR") {
@@ -871,12 +879,12 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	if pr.ReviewDecision != nil {
 		decision = *pr.ReviewDecision
 	}
-	checks, headSHA := "", ""
+	checks, headSHA, checksTruncated := "", "", false
 	var failedCheck ghFailedCheck
 	if n := pr.Commits.Nodes; len(n) > 0 {
 		headSHA = n[len(n)-1].Commit.OID
 		if rollup := n[len(n)-1].Commit.StatusCheckRollup; rollup != nil {
-			checks, failedCheck = rollup.State, failedStatusCheck(rollup.Contexts.Nodes)
+			checks, failedCheck, checksTruncated = rollup.State, failedStatusCheck(rollup.Contexts.Nodes), rollup.Contexts.PageInfo.HasNextPage
 		}
 	}
 	it := board.Item{
@@ -908,13 +916,16 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	fact("submittedReviews", strconv.Itoa(pr.Reviews.TotalCount))
 	fact("mergeable", pr.Mergeable)
 	if failedCheck.name != "" {
-		url := httpsGitHubURL(failedCheck.url)
+		url, _ := httpsURL(failedCheck.url)
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "ci_failed_name", Value: failedCheck.name, At: updated}, board.Evidence{Field: "ci_failed_url", Value: url, URL: url, At: updated})
 	}
 	if !created.IsZero() {
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "createdAt", Value: pr.CreatedAt, At: created})
 	}
 	fact("checks", checks)
+	if checksTruncated {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "head_checks_truncated", Value: "true", Text: "Check contexts past 50 are not fetched", At: updated})
+	}
 	if pr.IsDraft {
 		fact("isDraft", "true")
 	}

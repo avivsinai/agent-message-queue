@@ -14,9 +14,8 @@ type NextAction struct {
 	Reason string `json:"reason"`
 	// Command is optional documented operator advice, never executed.
 	Command string `json:"command,omitempty"`
-	// Repo and PR carry a release summary's evidence without a PR ref.
+	// Repo identifies a release summary's repository.
 	Repo string `json:"repo,omitempty"`
-	PR   int    `json:"pr,omitempty"`
 }
 
 func selectNext(columns []ColumnView) []NextAction {

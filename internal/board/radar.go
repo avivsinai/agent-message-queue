@@ -19,11 +19,13 @@ type radarPR struct {
 	mergeable        string
 	draft            bool
 	checks           string
+	checksTruncated  bool
 	failureName      string
 	failureURL       string
 	title            string
 	url              string
 	owner            Owner
+	builder          Owner
 	createdAt        time.Time
 	mergedAt         time.Time
 	release          string
@@ -31,7 +33,6 @@ type radarPR struct {
 	reviewRequests   int
 	submittedReviews int
 	linkedWork       bool
-	amqApproved      bool
 }
 
 // radarPRs uses both columns and unjoined forge cards. Related tokens name an
@@ -46,13 +47,8 @@ func radarPRs(m Model) []radarPR {
 	seen := map[string]int{}
 	for _, cards := range groups {
 		for _, c := range cards {
-			linkedWork := c.Authority != "" || len(c.Related) > 0
-			var linkedTasks []string
-			for _, ref := range c.Refs {
-				if ref.Kind == RefBead || ref.Kind == "task" {
-					linkedTasks = append(linkedTasks, ref.ID)
-				}
-			}
+			linkedWork := slices.ContainsFunc(c.Items, func(it Item) bool { return it.Source == "beads" || it.Source == "operator" })
+			builder := radarBuilder(c)
 			for _, it := range c.Items {
 				if it.Source != "github" || ForgeType(it) != ForgePullRequest {
 					continue
@@ -63,15 +59,18 @@ func radarPRs(m Model) []radarPR {
 				}
 				pr.title = c.Title
 				pr.linkedWork = linkedWork
-				for _, task := range linkedTasks {
-					if m.ReviewResponses != nil && m.ReviewResponses[task] {
-						pr.amqApproved = true
-					}
-				}
+				pr.builder = builder
+				// Every assigned repair gets a real route, even when a
+				// branch-name join omits the bead from this card's items.
+				linkedWork = linkedWork || builder.Handle != ""
 				key := fmt.Sprintf("%s#%d", pr.repo, pr.number)
 				if at, ok := seen[key]; ok {
 					out[at].linkedWork = out[at].linkedWork || pr.linkedWork
-					out[at].amqApproved = out[at].amqApproved || pr.amqApproved
+					// The joined card, not its free-standing forge duplicate,
+					// carries the bead's assigned builder.
+					if out[at].builder.Handle == "" {
+						out[at].builder = pr.builder
+					}
 					continue
 				}
 				seen[key] = len(out)
@@ -80,6 +79,31 @@ func radarPRs(m Model) []radarPR {
 		}
 	}
 	return out
+}
+
+// radarBuilder reads the joined tracker/card ownership, not a forge login.
+// Several agent owners leave repair routing with the configured lead.
+func radarBuilder(c Card) Owner {
+	var found *Owner
+	for _, owner := range c.Owners {
+		if owner.Kind != OwnerAgent {
+			continue
+		}
+		if found != nil && *found != owner {
+			return Owner{}
+		}
+		candidate := owner
+		found = &candidate
+	}
+	if found != nil {
+		return *found
+	}
+	for _, it := range c.Items {
+		if it.Source == "beads" && it.Owner.Kind == OwnerAgent {
+			return it.Owner
+		}
+	}
+	return Owner{}
 }
 
 func radarFromItem(it Item) (radarPR, bool) {
@@ -104,6 +128,8 @@ func radarFromItem(it Item) (radarPR, bool) {
 			pr.draft = e.Value == "true"
 		case "checks":
 			pr.checks = e.Value
+		case "head_checks_truncated":
+			pr.checksTruncated = e.Value == "true"
 		case "headRefOid":
 			pr.head = e.Value
 		case "ci_failed_name":
@@ -185,13 +211,12 @@ func radarProblems(m Model, now time.Time) []Problem {
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("PR #%d on %s by %s has waited %s with no reviews. Lead: find a reviewer: %s", pr.number, pr.repo, personWords(pr.owner), age(now.Sub(pr.createdAt)), pr.url)})
 		}
-		// Ready and red are tied to one task-linked PR head. Unreviewed above
-		// intentionally includes every author's otherwise-unobserved open PR.
-		if !pr.linkedWork {
-			continue
-		}
 		switch {
 		case pr.checks == "FAILURE" || pr.checks == "ERROR":
+			work := "PR"
+			if pr.linkedWork {
+				work = "Your linked PR"
+			}
 			failure := pr.failureName
 			if failure == "" {
 				failure = "GitHub checks"
@@ -200,11 +225,19 @@ func radarProblems(m Model, now time.Time) []Problem {
 			if url == "" {
 				url = pr.url
 			}
-			out = append(out, Problem{Kind: ProblemPRCIFailed, CardID: key, Handle: pr.owner.Handle, Session: pr.owner.Session,
-				Text: fmt.Sprintf("Your linked PR #%d on %s has red CI on its pushed head (%.10s): %s: %s", pr.number, pr.repo, pr.head, failure, url)})
-		case pr.decision != "CHANGES_REQUESTED" && pr.checks == "SUCCESS" && pr.mergeable == "MERGEABLE" && (pr.decision == "APPROVED" || pr.amqApproved):
-			out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
-				Text: fmt.Sprintf("PR #%d on %s is green and approved on %.10s. Lead: merge it: %s", pr.number, pr.repo, pr.head, pr.url)})
+			out = append(out, Problem{Kind: ProblemPRCIFailed, CardID: key, Handle: pr.builder.Handle, Session: pr.builder.Session,
+				Text: fmt.Sprintf("%s #%d on %s has red CI on its pushed head (%.10s): %s: %s", work, pr.number, pr.repo, pr.head, failure, url)})
+		case !pr.linkedWork:
+			// Green merge readiness requires linked work. External red
+			// stays with the lead, but needs no invented bead authority.
+		case pr.checks == "SUCCESS" && !pr.checksTruncated && pr.mergeable == "MERGEABLE":
+			if pr.decision == "APPROVED" {
+				out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
+					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Lead: merge it: %s", pr.number, pr.repo, pr.head, pr.url)})
+			} else {
+				out = append(out, Problem{Kind: ProblemPRGreenNeedsApproval, CardID: key,
+					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Lead: decide whether it can merge: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
+			}
 		}
 	}
 	for _, r := range unreleasedSummaries(m) {
@@ -235,29 +268,13 @@ func addRadarFlowCards(m *Model, now time.Time) {
 	}
 }
 
-// reviewResponses indexes exact task bindings of settled positive reviews.
-// The requester's structured done label is the acceptance; withdrawn and
-// replacements remain open through the board's ordinary review reduction.
-// Neither verdict prose nor subject text grants approval.
-func (s Snapshot) reviewResponses() map[string]bool {
-	approved := map[string]bool{}
-	for _, ns := range s.requestNamespaces() {
-		for _, ob := range ns.obligations(s, time.Time{}) {
-			if ob.Opener.Kind != "review_request" {
-				continue
-			}
-			ref, ok := questionTaskRef(Message{Thread: ob.Opener.Thread, Context: ob.Opener.Context})
-			if !ok {
-				continue
-			}
-			if ob.Open() {
-				approved[ref] = false
-			} else if ob.ClosedBy != nil && ob.ClosedBy.From == ob.Requester.Handle &&
-				(slices.Contains(ob.ClosedBy.Labels, "done") &&
-					(ob.ClosedBy.Kind == "status" || ob.ClosedBy.Kind == "review_request")) {
-				approved[ref] = true
-			}
-		}
+func approvalWords(decision string) string {
+	switch decision {
+	case "CHANGES_REQUESTED":
+		return "GitHub still records changes requested"
+	case "REVIEW_REQUIRED":
+		return "GitHub has no recorded approval"
+	default:
+		return "the approval state is unknown, so it is not merge-ready"
 	}
-	return approved
 }
