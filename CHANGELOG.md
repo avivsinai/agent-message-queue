@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.238.0](https://github.com/avivsinai/agent-message-queue/compare/v0.237.0...v0.238.0) (2026-12-09)
+
+
+### Features
+
+* **board:** report page service status ([#1975](https://github.com/avivsinai/agent-message-queue/issues/1975)) ([ef977bb](https://github.com/avivsinai/agent-message-queue/commit/ef977bb6a5eb9345bfa8c1b86538fca00a5a77fc))
+* **board:** route contributor PR heads to a designated reviewer ([#2025](https://github.com/avivsinai/agent-message-queue/issues/2025)) ([7fd0226](https://github.com/avivsinai/agent-message-queue/commit/7fd022606bc92f23b138ca8b0122c12d6d57b67e))
+* **board:** show when a Pi seat stops on a model error ([#2021](https://github.com/avivsinai/agent-message-queue/issues/2021)) ([6116a0e](https://github.com/avivsinai/agent-message-queue/commit/6116a0e98a9c93754aaded3d472dfe970502a4fd))
+* **launch:** support cmux in launch seat replace and remove ([#2023](https://github.com/avivsinai/agent-message-queue/issues/2023)) ([26f10cb](https://github.com/avivsinai/agent-message-queue/commit/26f10cbc970c9d4382457e1974694ec9a8520821))
+* **review:** record structured reviewer verdict on exact-commit replies ([#2026](https://github.com/avivsinai/agent-message-queue/issues/2026)) ([27e5661](https://github.com/avivsinai/agent-message-queue/commit/27e5661405190328a96e9f552bd423a8573d32d7))
+
+
+### Bug Fixes
+
+* **notificationattempt:** preserve attempt chronology ([#2024](https://github.com/avivsinai/agent-message-queue/issues/2024)) ([934bf7a](https://github.com/avivsinai/agent-message-queue/commit/934bf7a85eb8339a16a1acf42cb0351d0bb01363))
+
 ## [0.237.0](https://github.com/avivsinai/agent-message-queue/compare/v0.236.0...v0.237.0) (2026-12-09)
 
 
