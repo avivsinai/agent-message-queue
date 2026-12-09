@@ -28,8 +28,9 @@ func TestDecisionsExcludeStandingOrdersAndWithdrawals(t *testing.T) {
 	order.Labels = []string{StandingOrderLabel}
 	withdrawal := requestMessage("withdrawal", format.KindDecision, "standing-orders", reservedHuman, []string{"lead"}, "", requestNow.Add(time.Minute), "order")
 	withdrawal.Labels = []string{WithdrawOrderLabel}
+	reply := requestMessage("ack", format.KindDecision, "standing-orders", "lead", nil, "s1", requestNow.Add(2*time.Minute), "order")
 	var model Model
-	if err := requestSnapshot(order, withdrawal).FillDecisions(&model); err != nil {
+	if err := requestSnapshot(order, withdrawal, reply).FillDecisions(&model); err != nil {
 		t.Fatal(err)
 	}
 	if model.Decisions.Total != 0 || len(model.Decisions.Records) != 0 {

@@ -86,9 +86,11 @@ func (s Snapshot) FillDecisions(m *Model) error {
 		decision format.Decision
 		at       time.Time
 	}
+	// Include orders in the reference index so their inherited-kind replies
+	// are recognized even though Orders owns the displayed records.
 	decisionIDs := make(map[string]bool)
 	for _, msg := range s.Messages {
-		if isDecisionHistory(msg) {
+		if msg.Kind == format.KindDecision {
 			decisionIDs[msg.ID] = true
 			decisionIDs[msg.Key] = true
 			decisionIDs[msg.Namespace+"#"+msg.ID] = true
