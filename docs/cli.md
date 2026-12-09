@@ -228,6 +228,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -dry-run
+        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json
@@ -1359,7 +1361,7 @@ Options:
 ```text
 $ amq launch resume --help
 Usage:
-  amq launch resume --all [--dry-run] [--json]
+  amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]
 
 Reopen sessions whose saved terminals are all absent after a proven host reboot.
 Unindexed pre-upgrade roots outside the current project are undiscoverable.
@@ -1369,8 +1371,12 @@ Options:
         Inspect all registered launch roots and current-project sessions
   -dry-run
         Report eligibility without launching sessions
+  -if-generation string
+        Require this exact prior-boot binding generation with --session
   -json
         Emit per-session results
+  -session string
+        Inspect one current-project session with --if-generation
 ```
 
 ## amq launch seat
@@ -2614,6 +2620,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -dry-run
+        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
         Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
   -json

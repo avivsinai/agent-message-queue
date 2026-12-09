@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -139,143 +138,84 @@ func TestConcurrentAppendsDoNotLoseRecords(t *testing.T) {
 	}
 }
 
-// TestConcurrentAppendsAcrossRotation is the race the lead review caught:
-// the existing 50-goroutine test never crosses a rotation boundary, so it
-// passes even though rotation's unlocked read→merge→truncate could discard an
-// O_APPEND record that landed between the read and the truncate. This test
-// forces appends and rotation to overlap: many appenders run concurrently
-// while a rotator repeatedly trips the cap, and we assert that EVERY appended
-// record survives in current ∪ .1. Before the flock fix (LOCK_SH on append,
-// LOCK_EX on rotation) this test loses records; after the fix it passes.
-//
-// Determinism: the race is timing-dependent, so the test runs many iterations
-// with GOMAXPROCS pressure to make a losing interleaving likely. -race is
-// also valuable here but the assertion is about lost data, not memory races.
+// d0b9: bounded rotation can legitimately evict an old record. Give it
+// expendable history and require every concurrent append to survive.
 func TestConcurrentAppendsAcrossRotation(t *testing.T) {
 	root := t.TempDir()
-	writer := NewWriter(root, "codex")
-	// Tiny cap so rotation triggers frequently and appends are very likely to
-	// land inside the rotation window.
-	writer.maxBytes = 32 * 1024
-
-	const appenders = 8
-	const recordsEach = 40
-	var wg sync.WaitGroup
-	wg.Add(appenders)
-
-	// Each appender writes recordsEach unique records. We collect the IDs it
-	// attempted so the assertion can check every one survived.
-	type appenderResult struct {
-		ids []string
-		at  []string
+	const capBytes = 32 * 1024
+	writer := NewWriterWithMaxBytes(root, "codex", capBytes)
+	const appenders, recordsEach = 8, 40
+	firstAppend := time.Date(2026, 1, 1, 0, 0, 0, 100001000, time.UTC)
+	expected := make(map[string]time.Time)
+	write := func(id, stamp, detail string) error {
+		return writer.append(Record{
+			Schema: SchemaVersion, AttemptID: id, Phase: PhasePrepared,
+			MessageIDs: []string{"msg-xrot"}, Agent: "codex", Mode: "raw",
+			RecordedAt: stamp, Detail: detail,
+		})
 	}
-	results := make([]appenderResult, appenders)
+	// The second seed pushes the first into the archive. Its own padding
+	// leaves room to retain even the appenders that cross the size hint
+	// together. At the next rotation the older archive seed cannot fit.
+	for i, seed := range []struct {
+		stamp   string
+		padding int
+	}{
+		{"2026-01-01T00:00:00.1Z", capBytes - 512},
+		{"2026-01-01T00:00:00.1000009Z", 2048},
+	} {
+		id := fmt.Sprintf("seed-%d", i)
+		at, err := time.Parse(time.RFC3339Nano, seed.stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected[id] = at
+		if err := write(id, seed.stamp, strings.Repeat("x", seed.padding)); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	for a := 0; a < appenders; a++ {
-		a := a
-		go func() {
-			defer wg.Done()
-			local := make([]string, 0, recordsEach)
-			localAt := make([]string, 0, recordsEach)
-			for i := 0; i < recordsEach; i++ {
-				id := fmt.Sprintf("xrot-%d-%d", a, i)
-				rec := Record{
-					Schema:     SchemaVersion,
-					AttemptID:  id,
-					Phase:      PhasePrepared,
-					MessageIDs: []string{"msg-xrot"},
-					Agent:      "codex",
-					Mode:       "raw",
-					RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
-				}
-				if err := writer.append(rec); err != nil {
-					t.Errorf("append %d/%d: %v", a, i, err)
+	var wg sync.WaitGroup
+	for a := range appenders {
+		var batch []string
+		for i := range recordsEach {
+			id := fmt.Sprintf("xrot-%d-%d", a, i)
+			expected[id] = firstAppend
+			batch = append(batch, id)
+		}
+		wg.Go(func() {
+			for _, id := range batch {
+				if err := write(id, firstAppend.Format(time.RFC3339Nano), ""); err != nil {
+					t.Errorf("append %s: %v", id, err)
 					return
 				}
-				local = append(local, id)
-				localAt = append(localAt, rec.RecordedAt)
 			}
-			results[a].ids = local
-			results[a].at = localAt
-		}()
+		})
 	}
 	wg.Wait()
 
-	// Collect every attempted ID.
-	attempted := make(map[string]bool)
-	recordedAt := make(map[string]string)
-	for _, r := range results {
-		for i, id := range r.ids {
-			attempted[id] = true
-			recordedAt[id] = r.at[i]
-		}
-	}
-	if len(attempted) == 0 {
-		t.Fatal("no records were appended (appenders errored above)")
-	}
-
-	// Read both generations and count surviving records. A record is present
-	// if its AttemptID appears as a JSON line in current or .1.
 	dir := filepath.Join(root, "agents", "codex", "receipts")
-	surviving := make(map[string]bool)
 	for _, name := range []string{LogFilename, LogFilename + rotatedSuffix} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			t.Fatalf("read %s: %v", name, err)
+			t.Fatal(err)
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
+		for _, line := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' }) {
 			var rec Record
 			if err := json.Unmarshal([]byte(line), &rec); err != nil {
-				continue
+				t.Fatalf("%s: %v", name, err)
 			}
-			surviving[rec.AttemptID] = true
+			delete(expected, rec.AttemptID)
 		}
 	}
-
-	// The assertion: compaction may drop only the oldest records to honor the
-	// cap, so a lost record must never be newer than a surviving one. If
-	// rotation's read→merge→truncate ran unlocked, an O_APPEND writer could land
-	// a record after rotation's read and before its truncate and lose it while
-	// older records survive — trace would then report "no record" for an
-	// injection that happened.
-	newer := func(x, y string) bool { // x sorts before y in newest-first order
-		if recordedAt[x] == recordedAt[y] {
-			return x < y
-		}
-		return recordedAt[x] > recordedAt[y]
+	if _, evicted := expected["seed-0"]; !evicted {
+		t.Fatal("concurrent appends did not rotate out the old archive")
 	}
-	var lost []string
-	for id := range attempted {
-		if surviving[id] {
-			continue
-		}
-		for other := range surviving {
-			if attempted[other] && newer(id, other) {
-				lost = append(lost, id)
-				break
-			}
+	for id, at := range expected {
+		if !at.Before(firstAppend) {
+			t.Errorf("rotation lost concurrent append %s at %s", id, at)
 		}
 	}
-	if len(lost) > 0 {
-		sort.Strings(lost)
-		t.Fatalf("rotation race lost %d/%d records under concurrent append (sample: %s) — "+
-			"an unlocked read→truncate discarded O_APPEND writes that landed in the window",
-			len(lost), len(attempted), strings.Join(lost[:min(len(lost), 5)], ", "))
-	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // Requirement 2: rotation can never orphan a result. In a single append-only

@@ -362,7 +362,23 @@ legacy overlap cannot be established, the model retains the unpriced tokens.
 The account detail reports `N usage events with unresolved request cost`.
 Cache writes Claude Code and pi record
 as 1-hour writes are priced at `cache_write_1h`; the rest at
-`cache_write`. A cost pi recorded keeps its own kind. The override
+`cache_write`. A cost pi recorded keeps its own kind in
+`cost_usd` and `cost_kind`, unchanged. `list_price_usd` and
+`list_price_kind` carry the independent public table figure for every
+priced event, including pi events with a recorded amount. Estimated
+model and seat rows show the public figure separately; metered figures
+keep the recorded amount. Roster chips retain one recorded-cost figure.
+Fleet list-price totals, their shares and turn figures use only the public
+table pair. `unpriced_tokens`, `doorbell_unpriced_tokens`, and
+`owner_unpriced_tokens` retain their native unresolved-cost meaning.
+`list_price_unpriced_tokens` counts tokens without a table row even when a
+recorded amount exists; the prefixed `doorbell_` and `owner_` variants carry
+the same public coverage for turns and shares. `doorbell_list_price_cost`,
+`owner_list_price_cost`, and `doorbell_list_price_median_cost` supplement the
+existing native turn fields. Public turn figures and their shares use these
+fields and the public unpriced counts; metered figures retain native costs
+and counts. A recorded amount never suppresses a table lookup or substitutes
+for a missing price. The override
 accepts entries shaped `{"match":"<id>","input":0,"cache_read":0,
 "cache_write":0,"output":0}`; every class except `cache_write_1h`
 (default `cache_write`) needs a price from 0 to 1,000,000. A refused
@@ -381,7 +397,8 @@ Percentages are rounded to whole numbers. A balance without a reported
 limit or reset appears on its own. A past reset stays in
 account detail as a historical reading.
 Tokens of a model with no price are never priced at zero; the
-figure that leaves them out says so (`unpriced_tokens` in JSON). A
+figure that leaves them out says so through the public and native counts
+above. A
 plan window half used and used faster than its clock reads, for
 example, `5 h 62% used at 40% of the window: on pace to reach the limit
 before it resets`.
@@ -740,6 +757,26 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
+The optional `pages`, `landing_view`, and `nav_layout` keys control the view
+registry. For example,
+`{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`
+renders only those three HTML pages, in that flat navigation order, and
+lands on Home. Every listed HTML page is primary, even when it normally sits
+under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
+`top` and `sidebar`; the browser's saved Navigation choice takes precedence.
+`pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
+CLI-only IDs are refused with a key-specific warning. The page emits no
+links to unrendered sections. `pages` is a display and navigation filter,
+not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
+full snapshot. The HTML selection does not limit `--view`, selected text, or
+selected JSON; those machine faces keep every registered view, including
+CLI-only IDs. Without these keys, the
+registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+Decisions, and Standing orders show their waiting, open, total, and active
+counts in the navigation.
+A view can provide one of the named `nav-new-team` or `nav-teams` template
+hooks; these templates render nothing until such a view is registered.
+
 Codex plan limits use its installed app-server interface and the
 existing bounded collector cache; Claude Code and pi publish no
 pre-limit figures. `amq presence set` and `amq presence list` read
@@ -873,11 +910,25 @@ amq-board service status --json
 amq-board service uninstall
 ```
 
+From the project directory, `amq-board service status` shows the configured
+reviewer route for each repository in the board's GitHub scope. JSON lists
+these under `review_routes`. The diagnostic checks the watch's store,
+working directory, session, notice settings and running state. A missing
+service leaves an externally supervised notifier unverified. To enable notices,
+substitute registered lead and observer handles in the displayed install
+command. The observer must be distinct from the reviewer. Initial contributor
+review requires a PR older than one hour. A new head after a prior review
+can qualify earlier. A running notifier alone does not establish eligibility
+or delivery for a particular PR.
+
 Omit both notice flags to publish without sending notices. Install starts
 `amq-board sync --watch` and configures it to start at login. If macOS has no
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits
 of its path's SHA-256 digest; reinstalling from another directory using the
 same store replaces the service and updates its working directory.
+Before changing a login unit, install verifies the full published history.
+Large histories can take longer than a board view's ten-second read budget.
+Interrupting this verification leaves the login unit untouched.
 Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2

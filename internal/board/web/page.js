@@ -80,7 +80,8 @@
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
     var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested; });
-    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === (saved.view || document.body.dataset.defaultView); }) || views[0]; }
+    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }); }
+    if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === document.body.dataset.defaultView; }) || views[0]; }
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
@@ -239,7 +240,7 @@
   });
 
   var navigation = document.getElementById("navigation");
-  var placement = "top";
+  var placement = document.body.dataset.navigation || "top";
   try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
   function applyNavigation(value, fromControl) {
     if (value !== "sidebar") { value = "top"; }

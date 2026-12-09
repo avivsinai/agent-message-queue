@@ -51,6 +51,21 @@ func TestLoadConfigRefusals(t *testing.T) {
 				}
 			}
 		}},
+		{"unknown page is refused", `{"liveness_window":"5m","pages":["home","mystery"]}`, oneBadKeyChecks("pages")},
+		{"duplicate page is refused", `{"liveness_window":"5m","pages":["home","home"]}`, oneBadKeyChecks("pages")},
+		{"empty page set is refused", `{"liveness_window":"5m","pages":[]}`, oneBadKeyChecks("pages")},
+		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
+		{"CLI-only landing is refused", `{"liveness_window":"5m","landing_view":"next"}`, oneBadKeyChecks("landing_view")},
+		{"landing must be listed", `{"liveness_window":"5m","pages":["home"],"landing_view":"inbox"}`, oneBadKeyChecks("landing_view")},
+		{"navigation layout is validated", `{"liveness_window":"5m","nav_layout":"rail"}`, oneBadKeyChecks("nav_layout")},
+		{"valid page selection", `{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if len(warnings) != 0 {
+				t.Fatalf("valid page settings warned: %v", warnings)
+			}
+			if strings.Join(cfg.Board.Pages, ",") != "home,decisions,inbox" || cfg.Board.LandingView != "home" || cfg.Board.NavLayout != "sidebar" {
+				t.Fatalf("page settings = %+v", cfg.Board)
+			}
+		}},
 		{"valid provider shape", func() string {
 			b, _ := json.Marshal(map[string]any{"providers": []map[string]any{{"name": "demo", "exec": "/bin/true", "args": []string{"--one"}}}})
 			return string(b)
@@ -67,6 +82,64 @@ func TestLoadConfigRefusals(t *testing.T) {
 			}
 			cfg, warnings := LoadConfig(path, "")
 			tc.check(t, cfg, warnings)
+		})
+	}
+}
+
+// Page-selection review: a project page list must not invalidate or blame
+// a landing view inherited from the user configuration.
+func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
+	dir := t.TempDir()
+	userPath := filepath.Join(dir, "user.json")
+	projectPath := filepath.Join(dir, "project.json")
+	if err := os.WriteFile(userPath, []byte(`{"pages":["home"],"landing_view":"home"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectPath, []byte(`{"pages":["decisions"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(userPath, projectPath)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], projectPath) || !strings.Contains(warnings[0], `"pages"`) {
+		t.Fatalf("project pages warning = %v", warnings)
+	}
+	if strings.Join(cfg.Board.Pages, ",") != "home" || cfg.Board.LandingView != "home" {
+		t.Fatalf("user selection was not preserved: %+v", cfg.Board)
+	}
+}
+
+// Review of PR #2034: refused project values must preserve the complete
+// page selection inherited from the user file.
+func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, project string
+		keys          []string
+	}{
+		{name: "unlisted landing", project: `{"landing_view":"flow"}`, keys: []string{"landing_view"}},
+		{name: "unknown landing", project: `{"landing_view":"mystery"}`, keys: []string{"landing_view"}},
+		{name: "compound change", project: `{"pages":["decisions"],"landing_view":"mystery"}`, keys: []string{"pages", "landing_view"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			userPath := filepath.Join(dir, "user.json")
+			projectPath := filepath.Join(dir, "project.json")
+			if err := os.WriteFile(userPath, []byte(`{"pages":["home"],"landing_view":"home"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(projectPath, []byte(tc.project), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(userPath, projectPath)
+			if len(warnings) != len(tc.keys) {
+				t.Fatalf("warnings = %v, want %d", warnings, len(tc.keys))
+			}
+			for _, key := range tc.keys {
+				if !strings.Contains(strings.Join(warnings, "\n"), `"`+key+`"`) {
+					t.Errorf("warnings = %v, want key %s", warnings, key)
+				}
+			}
+			if strings.Join(cfg.Board.Pages, ",") != "home" || cfg.Board.LandingView != "home" {
+				t.Fatalf("user selection was not preserved: %+v", cfg.Board)
+			}
 		})
 	}
 }

@@ -109,6 +109,35 @@ func TestLiveReloadsConfigAndKeepsLastGoodOnRefusedEdit(t *testing.T) {
 	}
 }
 
+// Review of PR #2034: all three page-selection keys hot-reload together,
+// and a later refused edit keeps the last accepted selection.
+func TestLiveReloadsPageSelectionAndKeepsLastGood(t *testing.T) {
+	userPath := filepath.Join(t.TempDir(), ConfigFile)
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(userPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	live := &Live{
+		Load: func() (FileConfig, []string) { return LoadConfig(userPath, "") },
+		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	}
+	write(`{"pages":["home"],"landing_view":"home","nav_layout":"top"}`)
+	if got := live.ReloadConfig().Board; got.LandingView != "home" || got.NavLayout != "top" || strings.Join(got.Pages, ",") != "home" {
+		t.Fatalf("initial page selection = %+v", got)
+	}
+	write(`{"pages":["decisions","inbox"],"landing_view":"inbox","nav_layout":"sidebar"}`)
+	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || got.NavLayout != "sidebar" || strings.Join(got.Pages, ",") != "decisions,inbox" {
+		t.Fatalf("valid live page selection = %+v", got)
+	}
+	write(`{"pages":["home"],"landing_view":"mystery","nav_layout":"top"}`)
+	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || got.NavLayout != "sidebar" || strings.Join(got.Pages, ",") != "decisions,inbox" {
+		t.Fatalf("refused live page selection = %+v, want last good", got)
+	}
+}
+
 // Design 8 route contract (finding 15): every route needs the token; without
 // it model.json and refresh are 404 and a refresh is never started.
 func TestLiveRoutesNeedTheToken(t *testing.T) {

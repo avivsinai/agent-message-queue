@@ -34,7 +34,7 @@ var (
 var pageTemplate = loadPageTemplate()
 
 func loadPageTemplate() *template.Template {
-	funcs := template.FuncMap{"stripArgs": stripArgs}
+	funcs := template.FuncMap{"stripArgs": stripArgs, "coverageArgs": coverageArgs}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn
 	}
@@ -82,7 +82,7 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
-	return writePage(w, m, buildPage(m, regenerate), boardViews, pageTemplate)
+	return writePage(w, m, buildPage(m, regenerate), viewsForConfig(m.Config), pageTemplate)
 }
 
 // WriteLiveHTML renders the page `amq-board serve` serves: the same page,
@@ -99,7 +99,7 @@ func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice
 	p.Live, p.CSP = true, liveCSP
-	return writePage(w, m, p, boardViews, pageTemplate)
+	return writePage(w, m, p, viewsForConfig(m.Config), pageTemplate)
 }
 
 type pageData struct {
@@ -133,7 +133,11 @@ type pageData struct {
 	Live                     bool
 	TaskChoices              []pageTaskChoice
 	DefaultView              string
+	BrandView                string
+	Navigation               string
+	NewTeamHook, TeamsHook   bool
 	PrimaryNav, SecondaryNav []viewLink
+	views                    map[string]bool
 	Inbox                    pageInbox
 	live                     map[[2]string]string
 
@@ -145,6 +149,11 @@ type pageData struct {
 }
 
 type pageTaskChoice struct{ ID, Title, Label string }
+
+// HasView reports whether this render contains a linked HTML section.
+func (p pageData) HasView(id string) bool {
+	return p.views[id]
+}
 
 // pageModel is the part of the model the page script reads: publication
 // identity and the attachable tasks. Message bodies and evidence stay in
@@ -216,6 +225,15 @@ type pageGap struct {
 
 // pageGaps are the sources a view rests on that were not fully read.
 type pageGaps []pageGap
+
+type pageCoverage struct {
+	Gaps        pageGaps
+	SourcesLink bool
+}
+
+func coverageArgs(gaps pageGaps, sourcesLink bool) pageCoverage {
+	return pageCoverage{Gaps: gaps, SourcesLink: sourcesLink}
+}
 
 // NothingToDo reports that the board knows no gap has an owner step.
 func (gs pageGaps) NothingToDo() bool {
