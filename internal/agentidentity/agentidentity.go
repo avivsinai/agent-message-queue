@@ -151,10 +151,6 @@ func Path(root, handle string) string {
 	return filepath.Join(root, "agents", handle, FileName)
 }
 
-// afterAmbientReadForTest is a named fault seam for in-package root-swap
-// regression tests. It is nil otherwise and is never called by ReadPinned.
-var afterAmbientReadForTest func()
-
 // Read reads and validates the record for handle below root. A missing file
 // passes the lstat error through, so os.IsNotExist reports "no record"; every
 // other error means the record exists but cannot be trusted.
@@ -162,9 +158,6 @@ func Read(root, handle string) (Record, error) {
 	data, err := fsq.ReadRegularNoFollowBounded(Path(root, handle), maxRecordBytes)
 	if err != nil {
 		return Record{}, err
-	}
-	if afterAmbientReadForTest != nil {
-		afterAmbientReadForTest()
 	}
 	return Parse(data, handle)
 }

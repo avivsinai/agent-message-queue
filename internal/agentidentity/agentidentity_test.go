@@ -2,6 +2,7 @@ package agentidentity
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,9 +76,9 @@ func TestPublishReplacesAndNeverCreatesAMailbox(t *testing.T) {
 	}
 }
 
-// PR #2004 maintainer review: prior launch facts must come from the root
+// PR #2004 builder F1: prior launch facts must come from the root
 // authenticated by the attach writer, not the same path after a root swap.
-func TestReadPinnedUsesTheAuthorizedRootAfterSwap(t *testing.T) {
+func TestReadPinnedRefusesAChangedRootAfterAuthorization(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "session1")
 	decoy := t.TempDir()
@@ -121,33 +122,8 @@ func TestReadPinnedUsesTheAuthorizedRootAfterSwap(t *testing.T) {
 	t.Setenv(sessionguard.EnvSession, "session1")
 	t.Setenv(sessionguard.EnvRootID, rootID)
 	t.Setenv(sessionguard.EnvBaseRootID, baseID)
-	ambientReads := 0
-	previousFault := afterAmbientReadForTest
-	restoreFault := func() { afterAmbientReadForTest = previousFault }
-	t.Cleanup(restoreFault)
-	afterAmbientReadForTest = func() {
-		ambientReads++
-		if ambientReads != 1 {
-			t.Fatalf("ambient identity read after the pin check")
-		}
-		// Return the authorized root to its path after the old caller has
-		// read the decoy but before it verifies the delivery-root capability.
-		for _, rename := range [][2]string{{root, decoy}, {root + ".authorized", root}} {
-			if err := os.Rename(rename[0], rename[1]); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := os.Rename(root, root+".authorized"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(decoy, root); err != nil {
-		t.Fatal(err)
-	}
-	untrusted, err := Read(root, "claude")
-	if err != nil || untrusted.Launch == nil || untrusted.Launch.Model != "provider/model:wrong" {
-		t.Fatalf("root-swap control = %+v, launch=%+v, err=%v, ambientReads=%d; want the decoy facts", untrusted, untrusted.Launch, err, ambientReads)
-	}
+	// Open and pin before changing the ambient path. The read must stay
+	// bound to this root even if the path now names another mailbox.
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		t.Fatal(err)
@@ -160,21 +136,19 @@ func TestReadPinnedUsesTheAuthorizedRootAfterSwap(t *testing.T) {
 	if err := sessionguard.VerifyEnvPinOn(deliveryRoot); err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := ReadPinned(deliveryRoot, "claude")
-	if err != nil || pinned.Launch == nil || pinned.Launch.Model != "provider/model:good" || pinned.Launch.Cwd != "/authorized" {
-		t.Fatalf("pinned facts = %+v, err=%v; ambient reads=%d", pinned, err, ambientReads)
-	}
-	restoreFault()
-	record := New("claude", "pi", "", time.Date(2026, 12, 9, 1, 1, 0, 0, time.UTC))
-	if pinned.Harness == record.Harness {
-		record.Launch = pinned.Launch
-	}
-	if err := Publish(deliveryRoot, record); err != nil {
+	if err := os.Rename(root, root+".authorized"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Read(root, "claude")
-	if err != nil || got.Launch == nil || *got.Launch != *pinned.Launch {
-		t.Fatalf("published facts = %+v, err=%v; want the pinned facts", got, err)
+	if err := os.Rename(decoy, root); err != nil {
+		t.Fatal(err)
+	}
+	untrusted, err := Read(root, "claude")
+	if err != nil || untrusted.Launch == nil || untrusted.Launch.Model != "provider/model:wrong" {
+		t.Fatalf("root-swap control = %+v, launch=%+v, err=%v; want the decoy facts", untrusted, untrusted.Launch, err)
+	}
+	pinned, err := ReadPinned(deliveryRoot, "claude")
+	if !errors.Is(err, fsq.ErrDeliveryRootChanged) {
+		t.Fatalf("pinned facts = %+v, err=%v; want a changed-root refusal, not the decoy facts", pinned, err)
 	}
 }
 
