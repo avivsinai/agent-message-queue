@@ -183,6 +183,9 @@ type Station struct {
 	// only when another state rule won; the may_wait_on_prompt state reads
 	// it when nothing else applies.
 	DialogMay string `json:"dialog_may,omitempty"`
+	// ModelStop holds the exact stopped assistant event and its retry class.
+	ModelStop ModelStop `json:"model_stop,omitzero"`
+
 	// lastReadAt and eligibleArrived keep the seat's drain and oldest
 	// wake-eligible unread timestamps for silence checks without changing JSON.
 	lastReadAt      time.Time
@@ -402,7 +405,8 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
-		Wake: StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},
+		Wake:      StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},
+		ModelStop: a.modelStop,
 	}
 	// The published station keeps the seat's own status and note whatever
 	// their age (P1-A). What the plate hides past the freshness window,
