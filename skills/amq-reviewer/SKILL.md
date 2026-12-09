@@ -43,6 +43,8 @@ with a review response to that request.
 - Consult the host project's merge-authority rule. Only if it explicitly
   delegates landing to its exact-head reviewer may you squash-merge a fleet or
   contributor PR after GO on its unchanged head and green required checks;
+  for a dispatched item, record the AMQ GO on the full commit, then run
+  `amq dispatch land <item> --pr <number> --head <full-commit> --json` and
   report the result to the builder. Otherwise return your verdict to the
   authorized merger. A changed head returns to review first.
 - Reviewer disagreement or owner-visible risk returns to the lead. An AMQ

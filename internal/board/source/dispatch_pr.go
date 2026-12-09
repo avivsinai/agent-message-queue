@@ -14,12 +14,13 @@ import (
 type DispatchPR struct {
 	Number              int
 	Repo, State, Commit string
+	Origin, Head, Base  string
 }
 
 type dispatchPRRow struct {
-	Number      int
-	Body, State string
-	MergeCommit *struct{ OID string }
+	Number                               int
+	Body, State, HeadRefOid, BaseRefName string
+	MergeCommit                          *struct{ OID string }
 }
 
 // ReadDispatchPR resolves the project origin and checks the exact linked pull request.
@@ -45,7 +46,8 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if err != nil {
 		return result, err
 	}
-	repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(raw)))
+	origin := strings.TrimSpace(string(raw))
+	repo, ok := GitHubRemoteRepo(origin)
 	if !ok {
 		return result, fmt.Errorf("origin does not identify a GitHub repository")
 	}
@@ -84,7 +86,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if linked == 0 {
 		return result, nil
 	}
-	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit"})
+	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName"})
 	if err != nil {
 		return result, err
 	}
@@ -98,7 +100,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if a, b := beadTrailer(row.Body); a != "" && (a != item || b != "") {
 		return result, fmt.Errorf("PR #%d names a different or ambiguous item", linked)
 	}
-	result = DispatchPR{Number: linked, Repo: repo, State: row.State}
+	result = DispatchPR{Number: linked, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
 	if row.State == "MERGED" {
 		if row.MergeCommit == nil || !format.IsValidCommitOID(row.MergeCommit.OID) {
 			return result, fmt.Errorf("missing merge commit for %s#%d", repo, linked)
