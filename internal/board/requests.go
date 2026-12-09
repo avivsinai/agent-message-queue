@@ -117,6 +117,7 @@ type Request struct {
 	StaleResolved  bool          `json:"stale_resolved,omitempty"`
 	SettleBy       []Participant `json:"settle_by,omitempty"`
 	SettleCommand  string        `json:"settle_command,omitempty"`
+	SettleReason   string        `json:"settle_reason,omitempty"`
 	Settlement     *Settlement   `json:"settlement,omitempty"`
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
@@ -520,15 +521,8 @@ func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread
 	}
 	rows := obligations[r.Message.Key]
 	resolved := false
-	reason := ""
+	reason := settledRequestReason(x, r)
 	for _, task := range r.Tasks {
-		if task.State == StateDone && reason == "" {
-			title := task.Title
-			if title == "" {
-				title = task.TaskID
-			}
-			reason = title + " done"
-		}
 		resolved = resolved || task.State == StateDone
 	}
 	for _, binding := range r.Tasks {
@@ -540,9 +534,6 @@ func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread
 		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
 			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
 				resolved = true
-				if reason == "" {
-					reason = alias + " done or merged"
-				}
 			}
 		}
 	}
@@ -554,6 +545,31 @@ func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread
 		settlement.Reason = reason
 	}
 	return true, settledParticipants(rows), command, settlement
+}
+
+func settledRequestReason(x requestIndex, r Request) string {
+	for _, binding := range r.Tasks {
+		if binding.State != StateDone {
+			continue
+		}
+		title := binding.Title
+		if title == "" {
+			title = binding.TaskID
+		}
+		return title + " done"
+	}
+	for _, binding := range r.Tasks {
+		task, ok := x.s.Tasks[binding.TaskID]
+		if !ok {
+			continue
+		}
+		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
+			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
+				return alias + " done or merged"
+			}
+		}
+	}
+	return ""
 }
 
 func settledParticipants(rows []*thread.Obligation) []Participant {
@@ -634,6 +650,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
 		r.StaleResolved, r.SettleBy, r.SettleCommand, r.Settlement = resolvedRequest(x, r, obligations)
+		r.SettleReason = settledRequestReason(x, r)
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:

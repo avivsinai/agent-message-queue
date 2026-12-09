@@ -15,8 +15,9 @@ type SettledRequest struct {
 
 // SettledRequests selects no request through inference: StaleResolved and
 // Settlement already came from the same request projection as settle_command.
-// Each owner's exact participant identity is preserved in Request.SettleBy.
-func SettledRequests(view RequestView, me, session string, owedBy []string) []SettledRequest {
+// An exact local participant is required, including an exact empty session
+// for a base-root operator. A nil Settlement remains a non-executable preview.
+func SettledRequests(view RequestView, me, session, callerRoot string, owedBy []string) []SettledRequest {
 	requests := slices.Concat(view.Recent, view.Older, view.Undated)
 	slices.SortFunc(requests, func(a, b Request) int {
 		at, aok := messageTime(a.Message)
@@ -44,7 +45,7 @@ func SettledRequests(view RequestView, me, session string, owedBy []string) []Se
 		mine := false
 		filterMatch := len(owedBy) == 0
 		for _, participant := range request.SettleBy {
-			if participant.Handle == me && (session == "" || participant.Session == session) {
+			if participant.Project == "" && participant.Session == session && participant.Handle == me {
 				mine = true
 			}
 			filterMatch = filterMatch || participant.contains(owedBy)
@@ -52,15 +53,17 @@ func SettledRequests(view RequestView, me, session string, owedBy []string) []Se
 		if !filterMatch {
 			continue
 		}
+		if mine && request.Settlement != nil && request.Settlement.Root != callerRoot {
+			mine = false
+		}
 		var settlement *Settlement
-		reason := ""
+		reason := request.SettleReason
 		if request.Settlement != nil {
 			settled := *request.Settlement
 			if len(request.Message.Copies) == 1 {
 				settled.Session = request.Message.Copies[0].Session
 			}
 			settlement = &settled
-			reason = settled.Reason
 		}
 		selected = append(selected, SettledRequest{Request: request, Reason: reason, Settlement: settlement, NotYours: !mine})
 	}

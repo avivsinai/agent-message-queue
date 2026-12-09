@@ -60,6 +60,11 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err != nil {
 		return err
 	}
+
+	if err := guardPinnedSourceContext("settle --stale-resolved", root, false, false, common.rootExplicit()); err != nil {
+		return err
+	}
+	session := threadOpenScanRoot(root).Session
 	base := baseRootOf(root)
 	if pin.Present && isPinnedBaseRootWithPin(root, pin) {
 		base = root
@@ -83,15 +88,33 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snapshot, err := store.ReadView(ctx)
+	if err == nil && !dryRun {
+		snapshot, err = store.ReadPublication(ctx, board.Snapshot{})
+	}
 	if err != nil {
 		return fmt.Errorf("read the board request projection: %w; run amq-board sync to refresh it", err)
 	}
 	now := time.Now().UTC()
-	selected := board.SettledRequests(snapshot.RequestView(now), me, pin.Session, owedBy)
+	if !dryRun {
+		cfg, warnings := board.LoadConfig(filepath.Join(home, board.ConfigFile), "")
+		if len(warnings) > 0 {
+			return fmt.Errorf("board configuration cannot authorize settlement: %s", strings.Join(warnings, "; "))
+		}
+		if err := board.CheckFreshnessAt(snapshot, cfg.Board, now, store.Freshness()); err != nil {
+			return fmt.Errorf("refuse stale-resolved settlement: %w", err)
+		}
+		if err := snapshot.EvidenceError(); err != nil {
+			return fmt.Errorf("refuse stale-resolved settlement from unreadable board evidence: %w; run amq-board sync", err)
+		}
+	}
+	selected := board.SettledRequests(snapshot.RequestView(now), me, session, root, owedBy)
 	result := staleSettleResult{Schema: staleSettledSchema, GeneratedAt: now.Format(time.RFC3339), DryRun: dryRun, Settled: []staleSettleEntry{}}
 	var firstErr error
 	for _, candidate := range selected {
-		entry := staleSettleEntry{Thread: candidate.Request.Message.Thread, OwedBy: candidate.Request.SettleBy[0], Reason: candidate.Reason, SettleCommand: candidate.Request.SettleCommand, Status: "would settle"}
+		entry := staleSettleEntry{Thread: candidate.Request.Message.Thread, Reason: candidate.Reason, SettleCommand: candidate.Request.SettleCommand, Status: "would settle"}
+		if len(candidate.Request.SettleBy) > 0 {
+			entry.OwedBy = candidate.Request.SettleBy[0]
+		}
 		line := fmt.Sprintf("%s owed by %s: resolved: %s; %s", entry.Thread, entry.OwedBy.Handle, entry.Reason, entry.SettleCommand)
 		if candidate.Settlement != nil {
 			entry.OpenerID = candidate.Settlement.RequestID
@@ -107,15 +130,19 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 		}
 		if !candidate.NotYours && candidate.Settlement == nil {
 			entry.Status = "unreadable"
-			entry.Error = "resolved request has no exact settlement command"
-			line = fmt.Sprintf("unreadable: %s in %s has no exact settlement command", entry.Thread, entry.OwedBy.Handle)
-			if firstErr == nil {
-				firstErr = errors.New(entry.Error)
+			line = fmt.Sprintf("unreadable: %s in %s has no exact settlement command; resolved: %s", entry.Thread, entry.OwedBy.Handle, entry.Reason)
+			if !dryRun {
+				entry.Error = "resolved request has no exact settlement command"
+				if firstErr == nil {
+					firstErr = errors.New(entry.Error)
+				}
 			}
 		}
 		if !candidate.NotYours && candidate.Settlement != nil && !dryRun {
 			entry.Status = "settled"
-			entry.MessageID, err = deliverStaleSettlement(common, candidate.Settlement)
+			caller := *common
+			caller.Root = root
+			entry.MessageID, err = deliverStaleSettlement(&caller, candidate.Settlement)
 			if err != nil {
 				entry.Status = "failed"
 				entry.Error = err.Error()
@@ -162,11 +189,18 @@ func readBoardHostID(path string) (string, error) {
 
 // deliverStaleSettlement uses the original message's envelope and the same
 // destination authorization as reply. It never synthesizes the destination
-// recipient or relaxes the source session pin.
+// recipient or relaxes the source session pin. The caller's verified root
+// is carried in common.Root, so a projection cannot author another root.
 func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (id string, err error) {
+	if settlement == nil {
+		return "", UsageError("settlement plan is missing")
+	}
+	finalRoot := absPath(settlement.Root)
+	if finalRoot != absPath(common.Root) {
+		return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
+	}
 	err = runReplyStep([]string{
-		"--root", settlement.Root,
-		"--ignore-session-pin",
+		"--root", finalRoot,
 		"--me", settlement.OwedBy,
 		"--id", settlement.RequestID,
 		"--kind", "status",
