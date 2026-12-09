@@ -265,6 +265,24 @@ Intent example:
 }
 ```
 
+### Worktrees
+
+A committed agent can declare `worktree` instead of `cwd`:
+
+```json
+{"handle":"coder","adapter":"claude","command":["claude","--model","model-id"],"resume_policy":"fresh","worktree":{"path":".worktrees/coder","base":"refs/heads/main"}}
+```
+
+`path` is a clean local path below the canonical project worktree. Absolute paths, escapes, symlink escapes, duplicate paths and foreign or unregistered directories are refused. `base` accepts a Git ref or commit and applies only to first creation. Omitting it selects the repository's local `origin/HEAD`, falling back to `HEAD` when that symbolic ref is absent. AMQ does not fetch to choose it. A public intent accepts the same `worktree` object and must omit `cwd`. A seat may combine a named role with `worktree`; role files themselves do not carry worktree fields, and a separate `cwd` remains incompatible.
+
+Prepare is read-only. For a missing path it resolves the base to an immutable commit and reports `action: create`, that commit and its date. Apply rechecks the path, repository registration and base commit, then runs `git worktree add --detach` before creating a seat. No seat starts when preparation or creation fails.
+
+An existing, Git-registered worktree of the same repository at the exact declared path reports `action: reuse`. Its branch, current commit and dirty state are observations. Branches, agent commits, dirty files and untracked files are preserved: AMQ never resets, pulls, prunes, force-deletes, creates a branch, or switches the seat back to the main checkout. A branch also checked out in another worktree is refused. The initial base is not imposed on reuse.
+
+Preview reports `git_ignored`. When it is false, `ignore_warning` recommends adding the path to `.git/info/exclude`. AMQ does not write ignore rules itself. These repository observations, including dirty and ignore state, do not change launch trust digests.
+
+If creation fails part way through, the path and its evidence are preserved; clean up or repair the worktree manually rather than requiring a destructive automatic retry. A worktree changes only the seat's working directory. An absolute hub base root in `.amqrc` intentionally keeps linked worktrees on one shared mailbox.
+
 ### Project root
 
 `amq setup --project-root <dir>` overrides discovery:

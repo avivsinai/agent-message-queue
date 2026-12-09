@@ -623,6 +623,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 
 	if !recoveredCreate {
+		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
+			return result, err
+		}
 		if !journalActive && detect.Profile.Has(CapCreate) && (joinBinding == nil || tmuxJoinJournal) {
 			journal, err = NewLaunchJournal(request, backendName, detect, plan, planDigest, nonce, plannedAgentResults(result.Agents, planned), plannedConversations(planned), time.Now())
 			if err != nil {
@@ -1334,19 +1337,16 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		cwd := cfg.Cwd
-		if strings.TrimSpace(cwd) == "" {
-			cwd = request.ProjectRoot
-		} else if !filepath.IsAbs(cwd) {
-			cwd = filepath.Join(request.ProjectRoot, cwd)
-		}
-		resolvedCwd, resolveErr := resolvedPath(cwd)
+		cwd, plannedWorktree, resolveErr := resolveSeatWorkdir(request.Context, request.ProjectRoot, cfg.Cwd, cfg.Worktree)
 		if resolveErr != nil {
-			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, "working_directory_unavailable"
+			if worktreeCode(resolveErr) != "" {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, resolveErr.Error()
+			} else {
+				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, "working_directory_unavailable"
+			}
 			result.Agents = append(result.Agents, item)
 			continue
 		}
-		cwd = resolvedCwd
 		policy := cfg.ResumePolicy
 		committedArgs, bypassArgs, partitionErr := PartitionStaticProviderArgs(capabilities.Provider, cfg.Command[1:])
 		if partitionErr != nil {
@@ -1502,6 +1502,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)
+		agentPlan.Worktree = cloneWorktreePlan(plannedWorktree)
 		item.ConversationDisposition, item.Reason = disposition, planReason
 		item.TerminalOnlyReason, item.ApprovalReviewer = agentPlan.TerminalOnlyReason, agentPlan.ApprovalReviewer
 		result.Agents = append(result.Agents, item)

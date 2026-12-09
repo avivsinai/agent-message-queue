@@ -110,6 +110,28 @@ func defaultPrepareAdapter(provider, executable string) internallaunch.HarnessAd
 	}
 }
 
+func toInternalWorktree(worktree *WorktreeV1) *internallaunch.WorktreeDeclaration {
+	if worktree == nil {
+		return nil
+	}
+	return &internallaunch.WorktreeDeclaration{Path: worktree.Path, Base: worktree.Base}
+}
+
+func fromInternalWorktree(worktree *internallaunch.WorktreePlan) *WorktreePreviewV1 {
+	if worktree == nil {
+		return nil
+	}
+	result := &WorktreePreviewV1{Path: worktree.Path, Action: WorktreeActionV1(worktree.Action),
+		BaseRef: worktree.BaseRef, BaseCommit: worktree.BaseCommit, BaseCommitUTC: worktree.BaseCommitUTC, GitIgnored: worktree.GitIgnored}
+	if worktree.Facts != nil {
+		result.Facts = &WorktreeFactsV1{Branch: worktree.Facts.Branch, Commit: worktree.Facts.Commit, Dirty: worktree.Facts.Dirty}
+	}
+	if !worktree.GitIgnored {
+		result.IgnoreWarning = "worktree path is not ignored; add it to .git/info/exclude"
+	}
+	return result
+}
+
 func toInternalPrepareParticipant(participant ParticipantV1, provider string, committedArgs, bypassArgs []string) internallaunch.PrepareParticipant {
 	result := internallaunch.PrepareParticipant{
 		Handle: participant.Handle, Runnable: participant.Runnable, Provider: provider,
@@ -126,6 +148,7 @@ func toInternalPrepareParticipant(participant ParticipantV1, provider string, co
 	if participant.Cwd != nil {
 		result.Cwd = participant.Cwd.Path
 	}
+	result.Worktree = toInternalWorktree(participant.Worktree)
 	if participant.Execution != nil {
 		result.Execution = toInternalExecutionOptions(*participant.Execution)
 	}
@@ -192,6 +215,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 		preview := ParticipantPreviewV1{
 			Handle: participant.Handle, Runnable: participant.Runnable, Provider: participant.Provider,
 			ResumePolicy: ResumePolicy(participant.ResumePolicy), PlannedOutcome: participant.PlannedOutcome,
+			Worktree: fromInternalWorktree(participant.Worktree),
 		}
 		if participant.Command != nil {
 			preview.Command = &CommandV1{
