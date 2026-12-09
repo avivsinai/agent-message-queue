@@ -1,0 +1,281 @@
+// Package instruction projects immutable owner messages as owner evidence and
+// instructions. It never treats a message kind, reserved handle or status reply
+// as owner-channel provenance.
+package instruction
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+const (
+	CaptureSchema   = 1
+	CaptureContext  = "owner_input"
+	captureType     = "terminal_prompt"
+	ChannelTerminal = "terminal"
+)
+
+var (
+	ErrNotFound     = errors.New("owner instruction not found")
+	ErrNotOwner     = errors.New("message is not from the reserved owner mailbox")
+	ErrNotRecord    = errors.New("owner message is not an instruction or terminal capture")
+	ErrNoProof      = errors.New("owner provenance is not recorded")
+	ErrInvalidProof = errors.New("owner provenance is invalid")
+)
+
+// Source is the channel evidence attached by a native terminal adapter. These
+// are facts about the adapter report, not a cryptographic owner signature.
+type Source struct {
+	Channel       string `json:"channel"`
+	Harness       string `json:"harness"`
+	NativeSession string `json:"native_session"`
+	Seat          string `json:"seat"`
+	RootNamespace string `json:"root_namespace"`
+	TargetID      string `json:"target_id"`
+	Instance      string `json:"instance"`
+	EventID       string `json:"event_id"`
+	Method        string `json:"method"`
+}
+
+// Capture is the evidence stored beside exact prompt words in a normal AMQ
+// message. The body digest binds the attestation to those words, without
+// treating the reserved sender handle as proof of origin.
+type Capture struct {
+	Schema     int    `json:"schema"`
+	Type       string `json:"type"`
+	CapturedAt string `json:"captured_at"`
+	BodySHA256 string `json:"body_sha256"`
+	Source     Source `json:"source"`
+}
+
+// Record is the immutable original words plus the separately derived type.
+// Capture is evidence until an explicit later promoter changes its instruction
+// classification; it is not an instruction merely because it was captured.
+type Record struct {
+	ID        string   `json:"id"`
+	MessageID string   `json:"message_id"`
+	Namespace string   `json:"namespace"`
+	Type      string   `json:"type"`
+	Words     string   `json:"words"`
+	Created   string   `json:"created"`
+	Kind      string   `json:"kind"`
+	Capture   *Capture `json:"capture,omitempty"`
+}
+
+// Verification is separate from classification. A legacy typed owner message
+// can be a valid instruction but have no native origin evidence.
+type Verification struct {
+	Checked       bool   `json:"checked"`
+	OwnerVerified bool   `json:"owner_verified"`
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// Lookup reads exactly one owner message. namespace identifies its physical
+// queue root; an empty namespace accepts the pinned root and returns it.
+func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
+	base := filepath.Clean(root.Base())
+	if namespace != "" && filepath.Clean(namespace) != base {
+		return Record{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
+	}
+	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
+		return Record{}, fmt.Errorf("invalid owner message ID: %w", err)
+	}
+	var header format.Header
+	found := false
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
+		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
+		h, err := format.ReadHeaderFileRoot(root, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Record{}, fmt.Errorf("read owner message: %w", err)
+		}
+		if h.ID != id {
+			return Record{}, fmt.Errorf("owner message ID changed while being read")
+		}
+		header, found = h, true
+		break
+	}
+	if !found {
+		return Record{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	messages, err := thread.CollectNamedRoot(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
+	if err != nil {
+		return Record{}, fmt.Errorf("read owner message copies: %w", err)
+	}
+	if len(messages) != 1 {
+		return Record{}, fmt.Errorf("%w: got %d records", ErrNotFound, len(messages))
+	}
+	message := messages[0]
+	if message.From != thread.HumanHandle || message.FromProject != "" {
+		return Record{}, fmt.Errorf("%w: %s", ErrNotOwner, id)
+	}
+	kind, err := classify(message)
+	if err != nil {
+		return Record{}, err
+	}
+	out := Record{ID: base + "#" + id, MessageID: id, Namespace: base,
+		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind}
+	if message.Kind == format.KindEvent {
+		var c Capture
+		if err := decodeCapture(message.Context, &c); err != nil {
+			return Record{}, fmt.Errorf("%w: %v", ErrInvalidProof, err)
+		}
+		out.Capture = &c
+	}
+	return out, nil
+}
+
+func classify(m thread.Entry) (string, error) {
+	if m.ContextError != "" {
+		return "", fmt.Errorf("%w: repeated context key %q", ErrInvalidProof, m.ContextError)
+	}
+	switch m.Kind {
+	case format.KindTodo:
+		return "instruction", nil
+	case format.KindDecision:
+		if slices.Contains(m.Labels, "standing-order") {
+			if slices.Contains(m.Labels, "standing-order-withdrawn") {
+				return "", ErrNotRecord
+			}
+			return "standing_order", nil
+		}
+		return "decision", nil
+	case format.KindEvent:
+		return "terminal_capture", nil
+	default:
+		return "", ErrNotRecord
+	}
+}
+
+func decodeCapture(context map[string]any, out *Capture) error {
+	raw, ok := context[CaptureContext]
+	if !ok {
+		return ErrNoProof
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return err
+	}
+	if out.Schema != CaptureSchema || out.Type != captureType {
+		return fmt.Errorf("unsupported capture schema or type")
+	}
+	return nil
+}
+
+// Verify checks only source-fidelity facts bound to this exact original body.
+// It does not decide approval or authority to execute anything.
+func (r Record) Verify() Verification {
+	v := Verification{Checked: true}
+	if r.Capture == nil {
+		v.State = "missing_provenance"
+		v.Reason = "this owner message has no native terminal attestation"
+		return v
+	}
+	c := r.Capture
+	s := c.Source
+	bad := func(reason string) Verification {
+		v.State, v.Reason = "invalid_provenance", reason
+		return v
+	}
+	if err := fsq.ValidateMessageFilename(s.EventID + ".md"); err != nil || s.EventID != r.MessageID {
+		return bad("source event ID does not match the immutable message ID")
+	}
+	if filepath.Clean(s.RootNamespace) != filepath.Clean(r.Namespace) {
+		return bad("source root does not match the instruction namespace")
+	}
+	if err := fsq.ValidateHandle(s.Seat); err != nil || s.Seat == thread.HumanHandle {
+		return bad("owner-facing seat is missing or invalid")
+	}
+	if s.Channel != ChannelTerminal {
+		return bad("source is not an owner terminal")
+	}
+	var wantMethod string
+	switch s.Harness {
+	case "claude":
+		wantMethod = "UserPromptSubmit"
+	case "pi":
+		wantMethod = "input.interactive"
+	default:
+		return bad("unsupported source harness")
+	}
+	if s.Method != wantMethod {
+		return bad("source method does not prove typed terminal input")
+	}
+	if s.NativeSession == "" || containsControl(s.NativeSession) || len(s.NativeSession) > 512 ||
+		s.TargetID == "" || containsControl(s.TargetID) || len(s.TargetID) > 512 ||
+		s.Instance == "" || containsControl(s.Instance) || len(s.Instance) > 512 {
+		return bad("native session or bound terminal locator is missing or invalid")
+	}
+	captured, err := time.Parse(time.RFC3339Nano, c.CapturedAt)
+	if err != nil {
+		return bad("capture timestamp is not valid")
+	}
+	created, err := time.Parse(time.RFC3339Nano, r.Created)
+	if err != nil || !captured.Equal(created) {
+		return bad("capture timestamp does not match the immutable message")
+	}
+	if captured.After(time.Now().Add(time.Second)) {
+		return bad("capture timestamp is in the future")
+	}
+	digest := sha256.Sum256([]byte(r.Words))
+	if len(c.BodySHA256) != sha256.Size*2 || hex.EncodeToString(digest[:]) != c.BodySHA256 {
+		return bad("exact words do not match the source digest")
+	}
+	v.OwnerVerified = true
+	v.State = "verified_terminal"
+	return v
+}
+
+func containsControl(s string) bool {
+	for _, r := range s {
+		if format.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// Digest identifies the exact stored body; it is not an owner signature.
+func Digest(words string) string {
+	d := sha256.Sum256([]byte(words))
+	return hex.EncodeToString(d[:])
+}
+
+// QualifiedID returns the stable root-qualified message reference.
+func QualifiedID(namespace, id string) string {
+	return filepath.Clean(namespace) + "#" + id
+}
+
+// ParseID separates the existing root-qualified form without allowing a lone
+// prefix or an alternate root to select the message.
+func ParseID(value string) (namespace, id string, err error) {
+	at := strings.LastIndexByte(value, '#')
+	if at < 0 {
+		return "", value, nil
+	}
+	if at == 0 || at == len(value)-1 {
+		return "", "", fmt.Errorf("namespace and message ID must be nonempty")
+	}
+	if strings.Contains(value[:at], "#") {
+		return "", "", fmt.Errorf("too many namespace separators")
+	}
+	return value[:at], value[at+1:], nil
+}

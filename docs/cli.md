@@ -15,6 +15,7 @@ options not repeated here.
 - [amq send](#amq-send)
 - [amq list](#amq-list)
 - [amq read](#amq-read)
+- [amq instruction](#amq-instruction)
 - [amq thread](#amq-thread)
 - [amq trace](#amq-trace)
 - [amq presence](#amq-presence)
@@ -108,6 +109,7 @@ Commands:
   send         Send a message
   list         List inbox messages
   read         Read a message by id
+  instruction  Read owner instructions and terminal evidence
   thread       View a thread
   trace        Join current evidence for a message
   presence     Set or list presence
@@ -414,6 +416,17 @@ Options:
         Target session under the resolved base root
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction
+
+```text
+$ amq instruction --help
+amq instruction — read owner instructions and native terminal evidence
+
+usage: amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]
+
+Run owner operations from an unpinned owner terminal. Raw captures are not instructions, approvals or execution permission.
 ```
 
 ## amq thread
