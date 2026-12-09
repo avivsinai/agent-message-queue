@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -160,5 +161,149 @@ func TestKeepConversationPreflightCanonicalizesProviderExecutable(t *testing.T) 
 	}
 	if err := validateKeepConversationPreflight(&SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "worker", Adapter: ClaudeProvider, Command: []string{ClaudeProvider, "--model", "new"}, ResumePolicy: ResumeEnabled}}}}, ticket, plannedAgent{plan: resume}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Review of PR #2044: fresh vs resumed tickets must compare the right input
+// field for non-daemon Codex, daemon Codex (PreSpawnAcquire), and Grok.
+func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputA := &InitialInputRequest{Kind: InitialInputArgument, Value: "initial prompt", SHA256: initialInputDigest("initial prompt")}
+	inputB := &InitialInputRequest{Kind: InitialInputArgument, Value: "changed prompt", SHA256: initialInputDigest("changed prompt")}
+	resumeIn := &InitialInputRequest{Kind: InitialInputArgument, Value: "continue prompt", SHA256: initialInputDigest("continue prompt")}
+	convID := "0194f3a1-2b4c-7d8e-9f01-23456789abcd"
+	evidenceRef := "sha256:9b90887d1e2510b2cd18a645d0199bb0223bdd82d106bbe1f61373d444fb00b2"
+
+	cases := []struct {
+		name      string
+		provider  string
+		daemon    bool
+		resumed   bool
+		oldInput  *InitialInputRequest
+		oldResume *InitialInputRequest
+		newInput  *InitialInputRequest
+		newResume *InitialInputRequest
+		wantErr   string
+	}{
+		{name: "fresh codex unchanged initial_input", provider: CodexProvider, oldInput: inputA, newInput: inputA},
+		{name: "fresh codex changed initial_input", provider: CodexProvider, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
+		{name: "resumed codex unchanged resume_input with initial_input declared", provider: CodexProvider, resumed: true, oldInput: inputA, oldResume: resumeIn, newInput: inputA, newResume: resumeIn},
+		{name: "fresh codex daemon unchanged initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputA},
+		{name: "fresh codex daemon changed initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
+		{name: "fresh grok unchanged initial_input", provider: GrokProvider, oldInput: inputA, newInput: inputA},
+		{name: "fresh grok added initial_input", provider: GrokProvider, oldInput: nil, newInput: inputA, wantErr: "prompt/initial_input changed"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
+			f.AMQPath = executable
+			_, provider := testExecutable(t, tc.provider)
+			sock := filepath.Join(f.ProjectRoot, "daemon.sock")
+
+			oldReq := PlanRequest{
+				Handle: "worker", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
+				AMQExecutable: f.AMQPath, LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled,
+				CommittedArgs: []string{"--model", "old"}, InitialInput: tc.oldInput, ResumeInput: tc.oldResume,
+			}
+			newReq := oldReq
+			newReq.CommittedArgs = []string{"--model", "new"}
+			newReq.InitialInput = tc.newInput
+			newReq.ResumeInput = tc.newResume
+
+			var prev, next AgentPlan
+			var providerVersion string
+			switch tc.provider {
+			case CodexProvider:
+				adapter := NewCodexAdapter(provider)
+				providerVersion = codexCaptureVerifiedVersion
+				switch {
+				case tc.daemon:
+					providerVersion = CodexDaemonMinimumVersion
+					prev, err = adapter.PlanFreshDaemon(oldReq, sock)
+					if err == nil {
+						next, err = adapter.PlanResumeDaemon(ResumeRequest{
+							PlanRequest:  newReq,
+							Conversation: ConversationIdentity{Provider: CodexProvider, ID: convID},
+							Capture:      ConversationCapture{Source: CodexDaemonThreadV1},
+						}, sock)
+					}
+				case tc.resumed:
+					prev, err = adapter.PlanResume(ResumeRequest{PlanRequest: oldReq, Conversation: ConversationIdentity{Provider: CodexProvider, ID: convID}})
+					if err == nil {
+						next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: CodexProvider, ID: convID}})
+					}
+				default:
+					prev, err = adapter.PlanFresh(oldReq)
+					if err == nil {
+						next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: CodexProvider, ID: convID}})
+					}
+				}
+			case GrokProvider:
+				adapter := NewGrokAdapter(provider)
+				providerVersion = grokBuildVersion
+				prev, err = adapter.PlanFresh(oldReq)
+				if err == nil {
+					next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: GrokProvider, ID: prev.ConversationID}})
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ticketConvID := prev.ConversationID
+			recordConvID := ticketConvID
+			if recordConvID == "" {
+				recordConvID = convID
+			}
+			ticketReq := ExecutionTicketRequest{
+				Handle: "worker", LaunchNonce: testLaunchNonce, Mode: prev.AdapterMode, Provider: tc.provider,
+				ProviderVersion: providerVersion, PreSpawnAcquire: prev.PreSpawnAcquire,
+				Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
+				ConversationID: ticketConvID, ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot,
+				ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: prev.Argv, DynamicArgv: prev.DynamicArgv,
+				InitialInput: prev.InitialInput, TargetEnv: prev.EnvOverlay,
+			}
+			ticket, err := NewExecutionTicket(ticketReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.daemon {
+				ticket.ConversationID = recordConvID
+				ticket.EvidenceRefs = []string{evidenceRef}
+			}
+			ticket.State = ExecutionAcknowledged
+			ticket.Reason = "acknowledged"
+
+			writeReconcileConversation(t, f, ConversationRecord{
+				Version: ConversationVersion, Handle: "worker", State: CaptureReady, LaunchNonce: testLaunchNonce,
+				Identity: ConversationIdentity{Provider: tc.provider, ID: recordConvID},
+				ExecutionEvidence: &ConversationExecutionEvidence{
+					Backend: LauncherCommands, Profile: CommandsProfile().Identity(), Outcome: OutcomeCreated,
+					LaunchNonce: testLaunchNonce, ConversationID: recordConvID,
+				},
+			})
+
+			cfg := ProjectAgentConfig{
+				Handle: "worker", Adapter: tc.provider, Command: []string{tc.provider, "--model", "new"},
+				ResumePolicy: ResumeEnabled, InitialInput: tc.newInput, ResumeInput: tc.newResume,
+			}
+			err = validateKeepConversationPreflight(&SeatReplaceRequest{
+				Root: f.Root, Handle: "worker", KeepConversation: true,
+				Config: ProjectConfig{Agents: []ProjectAgentConfig{cfg}},
+			}, ticket, plannedAgent{plan: next})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }

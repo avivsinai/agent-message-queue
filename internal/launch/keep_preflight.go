@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"slices"
 )
 
 // replacementConversation returns the record for the replacement ticket. A
@@ -78,9 +77,7 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 		return fmt.Errorf("keep_conversation_requires_model_only: executable changed")
 	}
 	newInput := current.InitialInput
-	if ticket.PreSpawnAcquire || ticket.Provider == GrokProvider ||
-		ticket.Provider == ClaudeProvider && !containsPair(ticket.TargetArgv, "--session-id") ||
-		ticket.Provider == CodexProvider && !containsToken(ticket.TargetArgv, "resume") {
+	if ticketUsedResumeInput(ticket) {
 		newInput = nil
 		if target.plan.InitialInput != nil {
 			newInput = &InitialInputRequest{Kind: target.plan.InitialInput.Kind, SHA256: target.plan.InitialInput.SHA256}
@@ -118,12 +115,22 @@ func sameConversationInput(old *PlannedInitialInput, new *InitialInputRequest) b
 	return old == nil && new == nil || old != nil && new != nil && old.Kind == new.Kind && old.SHA256 == new.SHA256
 }
 
-func containsToken(argv []string, want string) bool { return slices.Contains(argv, want) }
-func containsPair(argv []string, key string) bool {
-	for i := 0; i+1 < len(argv); i++ {
-		if argv[i] == key {
-			return true
+func ticketUsedResumeInput(ticket ExecutionTicket) bool {
+	switch ticket.Provider {
+	case ClaudeProvider, GrokProvider:
+		for _, dynamic := range ticket.DynamicArgv {
+			if dynamic.Kind == DynamicArgConversationID && dynamic.Index > 0 && dynamic.Index < len(ticket.TargetArgv) {
+				return ticket.TargetArgv[dynamic.Index-1] == "--resume"
+			}
 		}
+		return false
+	case CodexProvider:
+		if ticket.PreSpawnAcquire {
+			return CodexDaemonResume(ticket)
+		}
+		prefix := terminalExecutionPrefix(ticket.TargetArgv, ticket.Wrapper)
+		return prefix+1 < len(ticket.TargetArgv) && ticket.TargetArgv[prefix+1] == "resume"
+	default:
+		return false
 	}
-	return false
 }
