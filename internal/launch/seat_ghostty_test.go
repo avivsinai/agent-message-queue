@@ -282,6 +282,26 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 	}
 }
 
+func TestGhosttyReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
+	f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+	f.replace.Adapters[ClaudeProvider] = keepConversationTestAdapter(t)
+	keepConversationTestMintTicket(t, f.replace.Root, "coder")
+	f.replace.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
+	f.replace.KeepConversation = true
+	res := ReplaceSeat(f.replace)
+	if res.ExitCode != 0 || res.Target.ConversationDisposition != string(DispositionResumed) {
+		t.Fatalf("keep = %+v remedy=%s", res, seatRemedy(res))
+	}
+	after, err := LoadConversation(f.replace.Root, "coder")
+	if err != nil || !reflect.DeepEqual(after, f.priorConv) {
+		t.Fatalf("saved conversation changed: before=%+v after=%+v err=%v", f.priorConv, after, err)
+	}
+	ticket, err := LoadExecutionTicket(f.replace.Root, "coder")
+	if err != nil || ticket.ConversationID != f.priorConv.Identity.ID || !slices.Contains(ticket.TargetArgv, "new-model") {
+		t.Fatalf("ticket = %+v err=%v", ticket, err)
+	}
+}
+
 func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 	t.Run("busy_pane_refused_with_and_without_stop", func(t *testing.T) {
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
