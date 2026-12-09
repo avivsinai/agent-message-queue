@@ -35,6 +35,7 @@ def test_release_please_config() -> None:
         {"type": "generic", "path": "skills/amq-lead/SKILL.md"},
         {"type": "generic", "path": "skills/amq-builder/SKILL.md"},
         {"type": "generic", "path": "skills/amq-reviewer/SKILL.md"},
+        {"type": "generic", "path": "skills/amq-quality-audit/SKILL.md"},
     ]
 
     manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())
