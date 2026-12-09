@@ -110,10 +110,15 @@ type Model struct {
 	Sources     []SourceView    `json:"sources"`
 	Columns     []ColumnView    `json:"columns"`
 	Next        []NextAction    `json:"next"`
-	Gates       []Gate          `json:"operator_gates"`
-	Roster      []RosterSession `json:"roster"`
-	RosterNote  string          `json:"roster_note,omitempty"`
-	Usage       *UsageView      `json:"usage,omitempty"`
+	// Unreleased is one summary per repository, shared by Next and Flow.
+	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
+	// ReviewResponses is an internal, exact task reference index; prose is
+	// never parsed for approval. An absent map disables AMQ-only approvals.
+	ReviewResponses map[string]bool `json:"-"`
+	Gates           []Gate          `json:"operator_gates"`
+	Roster          []RosterSession `json:"roster"`
+	RosterNote      string          `json:"roster_note,omitempty"`
+	Usage           *UsageView      `json:"usage,omitempty"`
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; see Snapshot.UsageState. Any other value, including the
 	// empty string an older snapshot wrote, means nothing: the reasons

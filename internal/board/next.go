@@ -1,15 +1,22 @@
 package board
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // NextAction points to an existing card and says which recorded fact needs attention.
 type NextAction struct {
 	CardID string `json:"card_id"`
 	Reason string `json:"reason"`
+	// Command is optional documented operator advice, never executed.
+	Command string `json:"command,omitempty"`
+	// Repo and PR carry a release summary's evidence without a PR ref.
+	Repo string `json:"repo,omitempty"`
+	PR   int    `json:"pr,omitempty"`
 }
 
 func selectNext(columns []ColumnView) []NextAction {
@@ -57,7 +64,7 @@ func selectNext(columns []ColumnView) []NextAction {
 				continue
 			}
 			priority, known := recordedPriority(card)
-			candidates = append(candidates, candidate{card, NextAction{card.ID, reason}, tier, priority, known})
+			candidates = append(candidates, candidate{card, NextAction{CardID: card.ID, Reason: reason}, tier, priority, known})
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
@@ -83,6 +90,14 @@ func selectNext(columns []ColumnView) []NextAction {
 	next := make([]NextAction, 0, len(candidates))
 	for _, candidate := range candidates {
 		next = append(next, candidate.next)
+	}
+	return next
+}
+func appendReleaseNext(next []NextAction, rows []UnreleasedSummary) []NextAction {
+	for _, row := range rows {
+		next = append(next, NextAction{CardID: "release:" + row.Repo,
+			Reason:  fmt.Sprintf("%d merged PR(s) newer than %s (published %s); oldest %s", row.Count, row.Release, row.ReleaseAt.Format(time.RFC3339), row.Oldest.Format(time.RFC3339)),
+			Command: row.Command(), Repo: row.Repo})
 	}
 	return next
 }

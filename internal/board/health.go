@@ -99,6 +99,14 @@ func problemLabel(k ProblemKind) string {
 		return "Missing options"
 	case ProblemDoorWithoutGo:
 		return "Door without go"
+	case ProblemPRReadyToMerge:
+		return "PR ready to merge"
+	case ProblemPRCIFailed:
+		return "PR CI failed"
+	case ProblemPRUnreviewed:
+		return "PR unreviewed"
+	case ProblemUnreleasedCommits:
+		return "Unreleased commits"
 	}
 	return string(k)
 }

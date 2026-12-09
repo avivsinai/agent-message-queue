@@ -452,6 +452,18 @@ that pass. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 
+PR checks use the fetched GitHub fields, not PR prose. `pr_ready_to_merge`
+and `pr_ci_failed` have one incident per repo, PR, and head: the former needs
+an APPROVED review or a task-bound `review_response`, a green rollup, and no
+CHANGES_REQUESTED; the latter names the failing check and its URL. A mapped
+builder gets red CI first, with the usual grace-based lead escalation; an
+external author's notice stays with the configured lead. `pr_unreviewed`
+flags every open non-draft PR whose created time is over an hour old and
+whose review-request and submitted-review counts are both zero, regardless
+of author. `unreleased_commits` counts known merged PRs newer than the
+latest release and shows the repository's existing `scripts/release.sh`
+entry point in Next and Shipped Flow cards. AMQ neither merges nor tags.
+
 Delivered pairs are scoped by incident, recipient and that root's
 session, under the board directory. Each successful send records its time;
 older delivery records without a time remain readable. A stale or unusable

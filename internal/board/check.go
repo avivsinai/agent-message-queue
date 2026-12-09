@@ -41,6 +41,14 @@ const (
 	// ProblemReadyQueueLow: zero unassigned ready beads remain while at least
 	// one live seat sits idle with no active card or open todo.
 	ProblemReadyQueueLow ProblemKind = "ready_queue_low"
+	// ProblemPRReadyToMerge identifies one green and structurally approved
+	// head so the lead can merge without a polling loop.
+	ProblemPRReadyToMerge ProblemKind = "pr_ready_to_merge"
+	ProblemPRCIFailed     ProblemKind = "pr_ci_failed"
+	// ProblemPRUnreviewed means no review has been requested or submitted
+	// for over an hour, regardless of the PR's GitHub author.
+	ProblemPRUnreviewed      ProblemKind = "pr_unreviewed"
+	ProblemUnreleasedCommits ProblemKind = "unreleased_commits"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
@@ -69,6 +77,12 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
+	case ProblemPRReadyToMerge, ProblemPRCIFailed:
+		parts = append(parts, p.CardID)
+	case ProblemPRUnreviewed:
+		parts = append(parts, p.CardID)
+	case ProblemUnreleasedCommits:
+		parts = append(parts, p.Source, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
 	case ProblemBoardStale, ProblemReadyQueueLow:
@@ -400,6 +414,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		problems = append(problems, problem)
 	}
+	problems = append(problems, radarProblems(m, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
@@ -437,12 +452,20 @@ func problemSeverity(k ProblemKind) int {
 		return 12
 	case ProblemReadyQueueLow:
 		return 13
-	case ProblemReplyOverdue:
+	case ProblemPRCIFailed:
 		return 14
-	case ProblemNewsOverdue:
+	case ProblemReplyOverdue:
 		return 15
-	default:
+	case ProblemPRReadyToMerge:
 		return 16
+	case ProblemNewsOverdue:
+		return 17
+	case ProblemPRUnreviewed:
+		return 18
+	case ProblemUnreleasedCommits:
+		return 19
+	default:
+		return 20
 	}
 }
 
