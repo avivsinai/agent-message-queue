@@ -2,15 +2,21 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 func TestWatchRunsHistoryAfterFactsPublication(t *testing.T) {
 	s, state := newWatchFixture(t, nil)
 	var order []string
+	historyCalls := 0
 	s.acquire = func(context.Context) (board.Snapshot, error) {
 		order = append(order, "publish")
 		return state, nil
@@ -18,6 +24,7 @@ func TestWatchRunsHistoryAfterFactsPublication(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.history = func(ctx context.Context) {
+		historyCalls++
 		order = append(order, "history")
 		cancel()
 	}
@@ -26,5 +33,76 @@ func TestWatchRunsHistoryAfterFactsPublication(t *testing.T) {
 	}
 	if strings.Join(order, ",") != "publish,history" {
 		t.Fatalf("turn order = %v", order)
+	}
+	if historyCalls != 1 {
+		t.Fatalf("history calls after one acquisition = %d, want one", historyCalls)
+	}
+}
+
+func TestWatchDisabledUsageDoesNotTouchHistory(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "transcripts", "projects", "demo", "one.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	header := `{"sessionId":"session","timestamp":"2026-12-08T10:00:00Z","cwd":"/work/demo","type":"progress"}` + "\n"
+	if err := os.WriteFile(path, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, loader := watchFixture(t)
+	loader.Load = func() (board.FileConfig, []string) {
+		cfg := board.DefaultFileConfig()
+		cfg.SourceGitHub = false
+		cfg.Usage.Enabled = false
+		cfg.Usage.Config.Homes = map[string][]string{boardusage.Claude: {filepath.Join(home, "transcripts")}}
+		return cfg, nil
+	}
+	if _, err := run.pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"index.json", "journal.json", "view.json"} {
+		if _, err := os.Stat(filepath.Join(home, ".amq", "usage", "history-v1", name)); !os.IsNotExist(err) {
+			t.Errorf("disabled usage created %s: %v", name, err)
+		}
+	}
+}
+
+func TestWatchHistoryReportsDerivedViewRecovery(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	source := filepath.Join(home, "transcripts")
+	cache := filepath.Join(home, ".amq", "usage", "history-v1")
+	for _, dir := range []string{source, cache} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cache, "view.json"), []byte(`{"schema":999}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, loader := watchFixture(t)
+	loader.Load = func() (board.FileConfig, []string) {
+		cfg := board.DefaultFileConfig()
+		cfg.SourceGitHub = false
+		cfg.Usage.Enabled = true
+		cfg.Usage.Config.Homes = map[string][]string{boardusage.Claude: {source}}
+		return cfg, nil
+	}
+	var messages strings.Builder
+	scheduler := startEventScheduler(run, nil, func(format string, args ...any) {
+		_, _ = fmt.Fprintf(&messages, format, args...)
+	}, time.Now)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	scheduler.history(ctx)
+	if !strings.Contains(messages.String(), "history view is invalid") {
+		t.Fatalf("derived-view recovery was silent: %q", messages.String())
 	}
 }

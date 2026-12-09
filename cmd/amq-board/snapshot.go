@@ -322,11 +322,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
 	}
-	if r.watch && r.limits != nil {
-		if historyErr := r.limits.collectHistory(ctx, cfg.Usage.Config); historyErr != nil {
-			r.loader.Logf("usage history: %v", historyErr)
-		}
-	}
 	return state, nil
 }
 

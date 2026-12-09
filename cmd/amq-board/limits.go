@@ -90,8 +90,9 @@ func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts
 	return collect.Run(ctx, req, fx)
 }
 
-// collectHistory runs after a watch snapshot is published, in the watch
-// loop's normal sequential turn. A failed history pass never blocks facts.
+// collectHistory is called by the event scheduler after its enabled check
+// and facts publication, in one sequential turn before the wait. A history
+// failure never blocks facts.
 func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config) error {
 	if len(cfg.Homes) == 0 {
 		return nil
