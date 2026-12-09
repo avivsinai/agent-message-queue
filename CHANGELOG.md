@@ -8,6 +8,18 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.237.0](https://github.com/avivsinai/agent-message-queue/compare/v0.236.0...v0.237.0) (2026-12-09)
+
+
+### Features
+
+* **board:** add decisions view ([#2014](https://github.com/avivsinai/agent-message-queue/issues/2014)) ([b1b7e57](https://github.com/avivsinai/agent-message-queue/commit/b1b7e57db5f60596aa302cee13af64e2312217a4))
+* **board:** install page login service ([#1974](https://github.com/avivsinai/agent-message-queue/issues/1974)) ([558039f](https://github.com/avivsinai/agent-message-queue/commit/558039fdaeae58da075aa0c0a206dd84c7b79d56))
+* **board:** publish launch facts; old AMQ may reject role/model tickets ([d403cf9](https://github.com/avivsinai/agent-message-queue/commit/d403cf9cacab7ed1a4905489d9e2239b807a29fb))
+* **board:** send owner messages to base agents ([#2006](https://github.com/avivsinai/agent-message-queue/issues/2006)) ([f6c14a1](https://github.com/avivsinai/agent-message-queue/commit/f6c14a1bd960d0083aeec4a319196d7d26366b26))
+* **launch:** support Ghostty in launch seat replace and remove ([#2017](https://github.com/avivsinai/agent-message-queue/issues/2017)) ([26a27e5](https://github.com/avivsinai/agent-message-queue/commit/26a27e5b9ba981145d87f883f91866b995c48f45))
+* **presence:** add opt-in seat status hooks ([#1968](https://github.com/avivsinai/agent-message-queue/issues/1968)) ([6f357ce](https://github.com/avivsinai/agent-message-queue/commit/6f357ce4828afca892e55c3e5495616aab41dd8b))
+
 ## [0.236.0](https://github.com/avivsinai/agent-message-queue/compare/v0.235.0...v0.236.0) (2026-12-09)
 
 
