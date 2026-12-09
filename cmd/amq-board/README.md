@@ -59,6 +59,7 @@ is true for this pass; the source's name is the incident identity.
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
+| `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
@@ -69,9 +70,23 @@ is true for this pass; the source's name is the incident identity.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
+`decided[].reply_disposition` is `recorded` or `not_recorded` from the published
+owner reply, not from whether a body was hydrated; the reply body is omitted.
+Home text names stale or unavailable fleet evidence instead of treating it as a
+fresh, empty roster. A non-stale, complete AMQ read with no seats is `none`.
+A matching freshness stamp can keep that quiet roster current without changing
+its observation time.
+
 The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
+
+The HTML starts with one navigation bar and a closed More menu. The
+`Navigation` control beside Appearance opts into a desktop sidebar at 960 px
+and above, retaining the same navigation DOM and a browser-local choice. Every
+face keeps the Floor and Cost names. Print removes navigation and gives every
+view a full-width column.
 
 ## The card
 
@@ -611,8 +626,10 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Flow, Floor, Cost, with Requests,
-History and Sources under More. Every figure comes from
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Requests,
+History and Sources under More. Home summarizes the first owner items,
+decisions made without the owner, Flow stages and Floor states, with links
+to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
@@ -620,6 +637,13 @@ selectable command field. The live page polls `pane.json` every
 confirmed read-clock projection exists, and reloads only when Update is
 clicked. Update also drops a source request in the watch's store; a failed
 poll keeps the waiting update with a visible source error.
+
+Every page is one `ViewSpec`: a model projection, a named
+`web/views/<id>.html` template, a text writer, and JSON fields. Home shares
+that list for HTML, text and `--view home [--json]`. Its projection reads the
+same published model as the other views; it acquires no source and has no
+separate poll. The server renders every partial into the page, so Update
+replaces Home with every other section.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 64 KiB as `user` through a per-start token. When
