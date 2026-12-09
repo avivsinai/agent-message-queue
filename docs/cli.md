@@ -146,7 +146,7 @@ Exit codes:
   2  Usage error
   3  Not found
   4  Timeout
-  5  Context mismatch
+  5  Context mismatch (pinned root or AM_ME)
   6  Action required
 
 Use "amq <command> --help" for more information about a command.
@@ -277,6 +277,8 @@ Cross-session example:
 
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
+
+A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -681,6 +683,7 @@ With --json, a delivery that reached only some recipients prints a result with a
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 To follow up on a sent cross-session message, use amq send --session instead.
+A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
