@@ -164,6 +164,20 @@ note, not a floor problem.
 - Done is the user's path working, not a passed test. Close the task record
   yourself, with what was seen: that line is the proof the owner reads.
 
+### The change quality bar
+
+Every change, including setup work, must pass all seven checks before done:
+
+- Follow the language, framework and repository conventions and existing patterns.
+- Reuse an existing helper, module or library before writing new code.
+- Keep the change generic: no hard-coded people, paths, hosts or one-project values.
+- Use the smallest design that solves the real problem; no speculative options or layers.
+- Keep units focused: split files or modules when one unit has several jobs, and use a design pattern only when it removes real complexity.
+- Test the logic with unit tests and the user-visible path end to end. Each test must fail for a real regression.
+- Update every affected README, document and wiki page in the same change.
+
+A change that misses one of these is not done.
+
 ### How a review works
 
 A peer builder reviews first, by the method of the amq-reviewer skill.
