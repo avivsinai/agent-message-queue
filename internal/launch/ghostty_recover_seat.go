@@ -595,7 +595,27 @@ func verifyGhosttyDispatch(root *fsq.DeliveryRoot, ticket ExecutionTicket) error
 		return err
 	}
 	g := ticket.GhosttySeat
-	if ticket.State != ExecutionPending || j.GhosttySeat == nil || j.CandidateBinding == nil || j.LaunchNonce != ticket.LaunchNonce ||
+	if ticket.State != ExecutionPending {
+		return errors.New("ghostty ticket differs from pending seat recovery")
+	}
+	if j.SeatOp != nil {
+		op := j.SeatOp
+		if op.Operation != SeatOpReplace || op.Phase != SeatOpPhaseMutated || !op.Dispatched ||
+			op.Handle != ticket.Handle || op.SeatNonce != ticket.LaunchNonce || j.LaunchNonce != ticket.LaunchNonce ||
+			op.CandidateBinding == nil || op.Baseline.LaunchNonce != g.Layout {
+			return errors.New("ghostty ticket differs from pending seat replacement")
+		}
+		_, terminal, err := ghosttySeatIndex(*op.CandidateBinding, ticket.Handle)
+		if err != nil || terminal != g.Terminal {
+			return errors.New("ghostty terminal differs from pending seat replacement")
+		}
+		base, err := LoadBinding(root)
+		if err != nil || !reflect.DeepEqual(base, op.Baseline) {
+			return errors.New("original Ghostty binding changed before dispatch")
+		}
+		return nil
+	}
+	if j.GhosttySeat == nil || j.CandidateBinding == nil || j.LaunchNonce != ticket.LaunchNonce ||
 		j.GhosttySeat.Handle != ticket.Handle || j.GhosttySeat.Baseline.LaunchNonce != g.Layout {
 		return errors.New("ghostty ticket differs from pending seat recovery")
 	}

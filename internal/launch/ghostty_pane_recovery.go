@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -84,16 +85,12 @@ func ghosttyPaneForeground(raw string) (int, error) {
 	return foreground, nil
 }
 
-func (r ReconcileRequest) ghosttyPaneIdle(handle, terminal string) error {
-	backend, ok := r.Backends[LauncherGhostty].(*GhosttyBackend)
-	if !ok {
-		return &ghosttyPaneBusyError{handle: handle, terminal: terminal, reason: errors.New("ghostty backend unavailable")}
-	}
-	tty, err := backend.run(r.Context, "terminal-tty", terminal)
+func (b *GhosttyBackend) verifyPaneIdle(ctx context.Context, handle, terminal string) error {
+	tty, err := b.run(ctx, "terminal-tty", terminal)
 	if err != nil || !strings.HasPrefix(tty, "/dev/") {
 		return &ghosttyPaneBusyError{handle: handle, terminal: terminal, reason: errors.New("terminal tty unreadable")}
 	}
-	raw, err := backend.run(r.Context, "terminal-processes", strings.TrimPrefix(tty, "/dev/"))
+	raw, err := b.run(ctx, "terminal-processes", strings.TrimPrefix(tty, "/dev/"))
 	foreground := 0
 	if err == nil {
 		foreground, err = ghosttyPaneForeground(raw)
@@ -102,6 +99,14 @@ func (r ReconcileRequest) ghosttyPaneIdle(handle, terminal string) error {
 		return &ghosttyPaneBusyError{handle: handle, terminal: terminal, foreground: foreground, reason: err}
 	}
 	return nil
+}
+
+func (r ReconcileRequest) ghosttyPaneIdle(handle, terminal string) error {
+	backend, ok := r.Backends[LauncherGhostty].(*GhosttyBackend)
+	if !ok {
+		return &ghosttyPaneBusyError{handle: handle, terminal: terminal, reason: errors.New("ghostty backend unavailable")}
+	}
+	return backend.verifyPaneIdle(r.Context, handle, terminal)
 }
 
 func ghosttyRecoveryCandidates(config []ProjectAgentConfig, missing, present []GhosttySeatEvidence) []GhosttySeatEvidence {
