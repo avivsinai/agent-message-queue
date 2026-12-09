@@ -18,7 +18,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v6"
+const GitHubQuerySchema = "amq/board-github/v7"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -319,7 +319,7 @@ func GitHubRemoteRepo(url string) (string, bool) {
 	return m[1] + "/" + m[2], true
 }
 
-const githubPRFields = `number title body url headRefName isDraft mergeable reviewDecision createdAt updatedAt
+const githubPRFields = `number title body url headRefName baseRefName isDraft mergeable mergeStateStatus reviewDecision createdAt updatedAt
         author { login }
         reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
           nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
@@ -353,7 +353,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title body url headRefName baseRefName createdAt updatedAt mergedAt author { login } }
+      nodes { number title body url headRefName baseRefName createdAt updatedAt mergedAt mergeCommit { oid } author { login } }
     }
     closed: issues(states: CLOSED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -475,14 +475,18 @@ type ghLogin struct {
 }
 
 type ghPR struct {
-	Number         int      `json:"number"`
-	Title          string   `json:"title"`
-	Body           string   `json:"body"`
-	URL            string   `json:"url"`
-	HeadRefName    string   `json:"headRefName"`
-	IsDraft        bool     `json:"isDraft"`
-	Mergeable      string   `json:"mergeable"`
-	ReviewDecision *string  `json:"reviewDecision"`
+	Number           int     `json:"number"`
+	Title            string  `json:"title"`
+	Body             string  `json:"body"`
+	URL              string  `json:"url"`
+	HeadRefName      string  `json:"headRefName"`
+	IsDraft          bool    `json:"isDraft"`
+	Mergeable        string  `json:"mergeable"`
+	ReviewDecision   *string `json:"reviewDecision"`
+	MergeStateStatus string  `json:"mergeStateStatus"`
+	MergeCommit      struct {
+		OID string `json:"oid"`
+	} `json:"mergeCommit"`
 	CreatedAt      string   `json:"createdAt"`
 	UpdatedAt      string   `json:"updatedAt"`
 	MergedAt       string   `json:"mergedAt"`
@@ -684,9 +688,6 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			}
 		}
 		for _, pr := range rr.repo.Merged.Nodes {
-			if rr.repo.DefaultBranchRef != nil && pr.BaseRefName != "" && pr.BaseRefName != rr.repo.DefaultBranchRef.Name {
-				continue
-			}
 			if it, ok := m.pr(rr.slug, pr); ok {
 				if release := rr.repo.LatestRelease; release != nil && release.PublishedAt != "" {
 					it.Evidence = append(it.Evidence, board.Evidence{Field: "latest_release", Value: release.TagName + "@" + release.PublishedAt, At: it.UpdatedAt})
@@ -967,6 +968,10 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	}
 	fact("reviewDecision", decision)
 	fact("headRefOid", headSHA)
+	fact("headRefName", pr.HeadRefName)
+	fact("baseRefName", pr.BaseRefName)
+	fact("mergeStateStatus", pr.MergeStateStatus)
+	fact("merge_sha", pr.MergeCommit.OID)
 	fact("reviewRequests", strconv.Itoa(pr.ReviewRequests.TotalCount))
 	fact("submittedReviews", strconv.Itoa(pr.Reviews.TotalCount))
 	reviewState := "unknown"

@@ -15,6 +15,8 @@ type radarPR struct {
 	repo                               string
 	number                             int
 	head                               string
+	headBranch, baseBranch             string
+	mergeState, mergeSHA               string
 	decision                           string
 	mergeable                          string
 	draft                              bool
@@ -134,6 +136,14 @@ func radarFromItem(it Item) (radarPR, bool) {
 			pr.checksTruncated = e.Value == "true"
 		case "headRefOid":
 			pr.head = e.Value
+		case "headRefName":
+			pr.headBranch = e.Value
+		case "baseRefName":
+			pr.baseBranch = e.Value
+		case "mergeStateStatus":
+			pr.mergeState = e.Value
+		case "merge_sha":
+			pr.mergeSHA = e.Value
 		case "ci_failed_name":
 			pr.failureName = e.Value
 		case "ci_failed_url":
@@ -293,6 +303,15 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("PR #%d on %s by %s has waited %s with no reviews. Lead: find a reviewer: %s", pr.number, pr.repo, personWords(pr.owner), age(now.Sub(pr.createdAt)), pr.url)})
 		}
+		if pr.builder.Kind == OwnerAgent && pr.builder.Handle != "" {
+			for _, base := range radarPRs(m) {
+				if base.repo == pr.repo && base.headBranch != "" && base.headBranch == pr.baseBranch && !base.mergedAt.IsZero() && base.mergeSHA != "" {
+					out = append(out, Problem{Kind: ProblemStackBaseMerged, CardID: fmt.Sprintf("stack-base-merge:%s@%s:%s", id, base.mergeSHA, pr.head),
+						Handle: pr.builder.Handle, Session: pr.builder.Session,
+						Text: fmt.Sprintf("Your PR #%d on %s has merged base PR #%d (merge SHA %s). Mergeable: %s; merge state: %s. Next: merge main into your branch, resolve any conflicts, run focused tests, push, and re-request review at the new head: %s", pr.number, pr.repo, base.number, base.mergeSHA, pr.mergeable, pr.mergeState, pr.url)})
+				}
+			}
+		}
 		switch {
 		case pr.checks == "FAILURE" || pr.checks == "ERROR":
 			work := "PR"
@@ -322,7 +341,80 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			}
 		}
 	}
+	out = append(out, radarUnblockedCards(m)...)
 	return out
+}
+
+func radarUnblockedCards(m Model) []Problem {
+	status := map[Ref]Item{}
+	all := [][]Card{m.Forge, m.Historical}
+	for _, col := range m.Columns {
+		all = append(all, col.Cards)
+	}
+	for _, cards := range all {
+		for _, c := range cards {
+			for _, item := range c.Items {
+				if item.Ref.Kind == RefBead {
+					status[item.Ref] = item
+				}
+			}
+		}
+	}
+	var out []Problem
+	for _, cards := range all {
+		for _, c := range cards {
+			if !c.current || c.Requester != nil || c.Historical || !nowStagesIncludes(c.Stage) {
+				continue
+			}
+			owner := radarBuilder(c)
+			relations := []Relation{}
+			for _, item := range c.Items {
+				if item.Ref.Kind == RefBead && item.State != StateDone {
+					relations = append(relations, item.Relations...)
+				}
+			}
+			blockers := []string{}
+			hasBlocker, complete := false, len(relations) > 0
+			last, lastAt := "", time.Time{}
+			for _, rel := range relations {
+				if rel.Basis != "blocks" || rel.To.Kind != RefBead {
+					continue
+				}
+				hasBlocker = true
+				blockers = append(blockers, rel.To.ID)
+				dep, known := status[rel.To]
+				if !known || dep.State != StateDone {
+					complete = false
+					continue
+				}
+				at := dep.Reason.Since
+				for _, e := range dep.Evidence {
+					if e.Field == "closed_at" && !e.At.IsZero() {
+						at = e.At
+					}
+				}
+				if at.After(lastAt) || at.Equal(lastAt) && rel.To.ID > last {
+					last, lastAt = rel.To.ID, at
+				}
+			}
+			if !complete || !hasBlocker || owner.Kind != OwnerAgent || owner.Handle == "" || last == "" {
+				continue
+			}
+			slices.Sort(blockers)
+			text := fmt.Sprintf("unblocked: %s closed. Your card %s (%s) has all blockers closed. Next: take the ready work and follow its acceptance criteria.", last, c.ID, c.Title)
+			if len(blockers) > 1 {
+				text += " Closed dependencies: " + strings.Join(blockers, ", ") + "."
+			}
+			out = append(out, Problem{Kind: ProblemCardUnblocked, CardID: "unblocked:" + c.ID + ":" + strings.Join(blockers, ","),
+				Handle: owner.Handle, Session: owner.Session, Text: text})
+		}
+	}
+	return out
+}
+
+func nowStagesIncludes(stage Stage) bool {
+	_, included := nowStages[stage]
+	return included
 }
 
 // addRadarFlowCards publishes the unreleased summary in Shipped.

@@ -128,8 +128,11 @@ func TestGitHubPlacesCapturedGraphQLResponse(t *testing.T) {
 	if e := fact("15", "ci_failed_url"); e.URL != "https://checks.example.test/jobs/42" {
 		t.Errorf("external failed check URL = %v", e)
 	}
-	if it, found := items["8"]; found {
-		t.Errorf("non-default-branch PR was mapped: %+v", it)
+	if e := fact("8", "baseRefName"); e.Value != "release-v1" {
+		t.Errorf("stacked merge base = %+v", e)
+	}
+	if e := fact("8", "merge_sha"); e.Value != "1234567890123456789012345678901234567891" {
+		t.Errorf("stacked merge SHA = %+v", e)
 	}
 
 	// A review request found only by the search still reaches the queue.

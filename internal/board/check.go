@@ -46,6 +46,9 @@ const (
 	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
 	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
+	// ProblemCardUnblocked and ProblemStackBaseMerged deliver each recorded transition to its assigned builder.
+	ProblemCardUnblocked   ProblemKind = "card_unblocked"
+	ProblemStackBaseMerged ProblemKind = "stack_base_merged"
 	// ProblemPRUnreviewed means no review has been requested or submitted
 	// for over an hour, regardless of the PR's GitHub author.
 	ProblemPRUnreviewed   ProblemKind = "pr_unreviewed"
@@ -78,7 +81,7 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed:
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemCardUnblocked, ProblemStackBaseMerged:
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
@@ -469,6 +472,8 @@ func problemSeverity(k ProblemKind) int {
 		return 17
 	case ProblemPRUnreviewed:
 		return 18
+	case ProblemCardUnblocked, ProblemStackBaseMerged:
+		return 19
 	default:
 		return 20
 	}

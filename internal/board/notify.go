@@ -218,6 +218,20 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			case ProblemCardUnblocked, ProblemStackBaseMerged:
+				incomplete := false
+				for _, source := range report.Model.Sources {
+					incomplete = incomplete || source.ReadFailed || source.Partial
+				}
+				recipients, seatTargeted = plan.explicitSeatRecipients(problem)
+				if incomplete || recipients == nil || !plan.canRouteCard(problem) {
+					canPrune = false
+					continue
+				}
+			case ProblemReadyQueueLow:
+				if !plan.hasOwnIdleSeat(problem) {
+					continue
+				}
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -296,6 +310,23 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 	return false
 }
 
+func (plan NotifyPlan) explicitSeatRecipients(problem Problem) ([]string, bool) {
+	if !plan.canRouteCard(problem) || problem.Handle == "" || problem.ambiguousSession {
+		return plan.Recipients, false
+	}
+
+	for _, entry := range plan.Roster {
+		if entry.Session == problem.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}, true
+		}
+	}
+	return plan.Recipients, false
+}
+
+func (plan NotifyPlan) canRouteCard(problem Problem) bool {
+	return problem.Session == plan.Session || plan.Session == "" && problem.Session == ""
+}
+
 func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {
 	in, ok := plan.Env.Run.(InputRunner)
 	if !ok {
@@ -318,6 +349,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 				text = problem.seatNudge
 			}
 		default:
+			if problem.Kind == ProblemCardUnblocked || problem.Kind == ProblemStackBaseMerged {
+				break
+			}
 			text = fmt.Sprintf("You have ready work that you did not start for %s: %s. Start it now, or tell the lead in one line why not.", age(problem.readyWait), cleanTitle(problem.readyTitle))
 		}
 	}
