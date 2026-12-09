@@ -165,15 +165,18 @@ remote snapshot. Transcript history lives under `history-v1/`:
   larger line is skipped through its next newline, without advancing further
   after the deadline. Unverified row and file format versions stay in the
   records with an explicit count.
-- Setting aside a corrupt index immediately publishes an empty pending
-  checkpoint before reading any recovered record. Index recovery processes
-  sorted records in bounded batches. A committed batch stores its file
-  metadata and last processed record filename, so the next pass resumes after
-  that checkpoint. A non-corruption read error is counted, advances past that
-  file, and requests a full retry after the remaining records are recovered.
-  `Pending` remains set until the rebuilt index is complete, and reading that
-  incomplete state returns a typed pending error. Ordinary record writes use
-  the same pending protocol.
+- Setting aside a corrupt index preserves the source beside it, then
+  atomically publishes an empty pending checkpoint before reading any
+  recovered record. Index recovery processes sorted records in bounded
+  batches. A committed batch stores its file metadata and last processed
+  record filename, so the next pass resumes after that checkpoint. A
+  non-corruption read error is counted, advances past that file, and requests
+  one retry after the remaining records are recovered. A second identical
+  failure records its size, modification time, and mode in a separate
+  metadata marker. The rebuilt usable index clears `Pending` and keeps `More`
+  set; the deferred record is not read again until that metadata changes. A
+  repaired valid record takes precedence over its stale marker. Ordinary
+  record writes use the same pending protocol.
 - An oversized record keeps its last valid cursor and reports a write failure;
   other files can continue while the global index and budgets fit. An index
   write reserves a small amount of room for its capacity marker. If the global
@@ -182,10 +185,12 @@ remote snapshot. Transcript history lives under `history-v1/`:
   can be omitted from the index and included in that count; its retained
   record body is never deleted. Known indexed paths can still append within
   their record limits, but new paths are not admitted while the index is full.
-  Recovery then considers only indexed paths. Capacity checks count omitted
-  records and discovered transcripts from filenames and metadata without
-  re-reading their bodies. Limits never silently delete valid history or
-  bypass the configured budgets.
+  At capacity, selection retains already indexed paths, removes new paths in
+  deterministic order, and writes the fitted index atomically without
+  rebuilding it. Capacity checks count omitted records and discovered
+  transcripts from filenames and metadata without re-reading their bodies.
+  Limits never silently delete valid history or bypass the configured
+  budgets.
 - This is a machine-local, full-history archive: valid records, including
   those for transcripts no longer present, are retained indefinitely. There
   is no total on-disk cap or automatic eviction. Per-file and per-index limits

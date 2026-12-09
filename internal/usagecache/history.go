@@ -22,7 +22,7 @@ const (
 	historyDir       = "history-v1"
 	historyIndexFile = "index.json"
 	historyJournal   = "journal.json"
-	maxHistoryIndex  = 32 << 20
+	maxHistoryIndex  = edge.HistoryIndexLimit
 	maxHistoryRecord = 128 << 20
 )
 
@@ -99,7 +99,83 @@ func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
 	return s.save(historyIndexFile, maxHistoryIndex, index)
 }
 
-func (s *HistoryStore) SetAsideIndex() error { return s.setAside(historyIndexFile) }
+func (s *HistoryStore) SetAsideIndex() error {
+	// Preserve the corrupt source, then let SaveIndex atomically replace the
+	// original with the durable pending checkpoint. There is no interval in
+	// which readers can observe a missing index.
+	file, err := os.Open(filepath.Join(s.dir, historyIndexFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("history index is not a regular file")
+	}
+	if err != nil {
+		_ = file.Close()
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxHistoryRecord+1))
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if len(data) > maxHistoryRecord {
+		return edge.ErrHistoryLimit
+	}
+	_, err = fsq.WriteStateFile(s.dir, historyIndexFile+".unreadable", data, 0600)
+	return err
+}
+
+type historyUnreadable struct {
+	Schema   int    `json:"schema"`
+	Size     int64  `json:"size"`
+	MtimeNS  int64  `json:"mtime_ns"`
+	Mode     uint32 `json:"mode"`
+	Failures int    `json:"failures"`
+}
+
+func (s *HistoryStore) loadUnreadable(name string) (historyUnreadable, bool, error) {
+	var marker historyUnreadable
+	found, err := s.load(name+".read-failure", 4<<10, &marker)
+	if err != nil || !found {
+		return historyUnreadable{}, false, err
+	}
+	if marker.Schema != historySchema || marker.Size < 0 || marker.MtimeNS < 0 || marker.Failures < 1 {
+		return historyUnreadable{}, false, edge.ErrCorrupt
+	}
+	return marker, true, nil
+}
+
+func historyUnreadableMatches(marker historyUnreadable, info os.FileInfo) bool {
+	return marker.Size == info.Size() && marker.MtimeNS == info.ModTime().UnixNano() && marker.Mode == uint32(info.Mode())
+}
+
+// recoverUnreadable records failed reads by filename and source metadata.
+// The second identical failure stops the retry but leaves the file in the
+// recovery set. Metadata changes, including a permission repair, permit the
+// next read. A repaired record still wins over its stale marker.
+func (s *HistoryStore) recoverUnreadable(name string, info os.FileInfo) (bool, bool, error) {
+	marker, found, err := s.loadUnreadable(name)
+	if err != nil {
+		return false, false, err
+	}
+	failures := 1
+	if found && historyUnreadableMatches(marker, info) {
+		failures = marker.Failures + 1
+	}
+	marker = historyUnreadable{Schema: historySchema, Size: info.Size(), MtimeNS: info.ModTime().UnixNano(), Mode: uint32(info.Mode()), Failures: failures}
+	if err := s.save(name+".read-failure", 4<<10, marker); err != nil {
+		return false, false, err
+	}
+	return failures < 2, failures >= 2, nil
+}
 
 func historyRecordName(path string) string {
 	sum := sha256.Sum256([]byte(path))
@@ -203,19 +279,20 @@ func (s *HistoryStore) CountUnindexedRecords(ctx context.Context, indexed map[st
 
 // RecoverRecords returns one bounded batch of valid retained records.
 // os.ReadDir sorts entries, so a completed batch has a stable resume cursor.
-func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (map[string]HistoryFile, string, bool, error) {
+func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (map[string]HistoryFile, string, bool, int, int, error) {
 	var indexedNames map[string]bool
 	if indexed != nil {
 		indexedNames = historyRecordNames(indexed)
 	}
 	if budget == nil {
-		return nil, after, false, errors.New("history recovery requires a byte budget")
+		return nil, after, false, 0, 0, errors.New("history recovery requires a byte budget")
 	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil, after, false, err
+		return nil, after, false, 0, 0, err
 	}
 	out := make(map[string]HistoryFile)
+	readErrs, deferred := 0, 0
 	processed := false
 	for _, entry := range entries {
 		name := entry.Name()
@@ -223,40 +300,62 @@ func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget 
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return out, after, false, err
+			return out, after, false, readErrs, deferred, err
 		}
 		if indexedNames != nil && !indexedNames[name] {
 			after = name
 			continue
 		}
 		if processed && *budget <= 0 {
-			return out, after, false, nil
+			return out, after, false, readErrs, deferred, nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			readErrs++
+			return out, name, true, readErrs, deferred, nil
+		}
+		// An unchanged deferred failure does not cost another record-body read.
+		marker, found, markerErr := s.loadUnreadable(name)
+		if markerErr != nil {
+			return out, after, false, readErrs, deferred, markerErr
+		}
+		if found && marker.Failures >= 2 && historyUnreadableMatches(marker, info) {
+			deferred++
+			after = name
+			continue
 		}
 		// One bounded record can exceed a tiny budget, but must advance.
 		processed = true
-		info, err := entry.Info()
-		if err != nil {
-			return out, name, true, nil
-		}
 		*budget -= min(info.Size(), maxHistoryRecord+1)
 		var record HistoryRecord
 		if _, err := s.loadContext(ctx, name, maxHistoryRecord, &record); err != nil {
 			if ctx.Err() != nil {
-				return out, after, false, ctx.Err()
+				return out, after, false, readErrs, deferred, ctx.Err()
 			}
 			if !errors.Is(err, edge.ErrCorrupt) {
-				return out, name, true, nil
+				readErrs++
+				retry, unreadable, markerErr := s.recoverUnreadable(name, info)
+				if markerErr != nil {
+					return out, after, false, readErrs, deferred, markerErr
+				}
+				if unreadable {
+					deferred++
+					after = name
+					continue
+				}
+				return out, name, retry, readErrs, deferred, nil
 			}
 			after = name
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return out, after, false, err
+			return out, after, false, readErrs, deferred, err
 		}
 		after = name
 		info, err = entry.Info()
 		if err != nil {
-			return out, after, true, nil
+			readErrs++
+			return out, after, true, readErrs, deferred, nil
 		}
 		if historyRecordName(record.Path) != name || validateHistoryRecord(record, record.Path) != nil {
 			continue
@@ -264,7 +363,7 @@ func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget 
 		record.File.RecordSize, record.File.RecordMtimeNS = info.Size(), info.ModTime().UnixNano()
 		out[record.Path] = record.File
 	}
-	return out, "", false, nil
+	return out, "", false, readErrs, deferred, nil
 }
 
 // setAside preserves an invalid file under one bounded recovery name.
