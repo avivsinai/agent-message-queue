@@ -187,7 +187,11 @@ type pageFloor struct {
 	RosterNote  string
 }
 
-type pageCount struct{ State, Glyph, Text string }
+type pageCount struct {
+	State string `json:"state"`
+	Glyph string `json:"glyph"`
+	Text  string `json:"text"`
+}
 
 type pageProblem struct {
 	Kind, KindLabel, Text, SeatID, Detail string
