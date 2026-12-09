@@ -103,6 +103,7 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 // openWorkAsk records one open non-human todo or review_request obligation
 // (timed or untimed) for idle-seat and silence checks.
 type openWorkAsk struct {
+	root     string
 	inspect  string
 	progress *RequestProgress
 
