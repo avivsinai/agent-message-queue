@@ -423,6 +423,11 @@ journal's reclaim supplies process proof, so replay does not mistake AMQ's own
 process for a second external source owner. A record acknowledged after a
 crash is accepted only with that same nonce and exact native identity.
 
+Join replay rechecks an adopted seat only when it is not listed in `join_kept`
+and has no durable `join_deltas` entry. A source that became live elsewhere
+refuses before backend creation and retains the journal. Completed join
+progress is not treated as a new external source owner.
+
 Owner and pending-ticket checks are scoped to the selected session root. A
 foreign matching UUID is not treated as an owner. If a claim has no matching
 original journal, inspect that journal and provider execution before
@@ -436,8 +441,14 @@ If a seat already owns a different ready conversation, the declaration is stale.
 The refusal names the repair: remove `adopt_conversation` for that seat from
 `.amq/launch.json` when intentionally starting another conversation. A fresh
 conflict with a pending claim says explicitly that removal abandons that claim.
-AMQ never rewrites the declaration itself. Use `--dry-run` to inspect the
-resume plan without persisting trust or launch state.
+AMQ never rewrites the declaration itself. `--fresh`, `resume_policy: fresh`
+or `disabled`, and a normal fresh seat replacement refuse while this declaration
+is present, even after adoption has been consumed. They do not replace the
+saved conversation. A model-only `seat replace --keep-conversation` computes
+the fresh trust carrier without creating tickets, then uses the ordinary
+exact-ID resume plan for a matching consumed adoption.
+
+Use `--dry-run` to inspect the resume plan without persisting trust or launch state.
 
 In committed `.amq/launch.json`, `agents[].named` overrides the top-level
 `named` setting, and naming is on by default. A managed Claude fresh plan

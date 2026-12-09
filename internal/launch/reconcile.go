@@ -77,9 +77,12 @@ type ReconcileRequest struct {
 	// FreshReplaceHandle scopes declaration conflicts, not backend mutations,
 	// to this seat while building a fresh replacement plan for the whole project.
 	FreshReplaceHandle string
-	AllowFreshFallback bool
-	RebootGeneration   string // Revalidate this prior-boot layout under the session lease before creating.
-	ResumeOnly         bool
+	// RetainedConversationCarrier computes fresh trust carriers before the
+	// keep-conversation replacement's exact target-only resume plan.
+	RetainedConversationCarrier bool
+	AllowFreshFallback          bool
+	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
+	ResumeOnly                  bool
 	// DryRun performs planning and read-only validation without leases,
 	// trust writes, journals, tickets, or backend creation.
 	DryRun       bool
@@ -529,6 +532,23 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			copied := *journal.JoinBinding
 			joinBinding = &copied
+			var recheck []plannedAgent
+			for _, agent := range planned {
+				if joinAdoptionNeedsRecheck(agent, journal) {
+					recheck = append(recheck, agent)
+				}
+			}
+			if len(recheck) > 0 {
+				index, verifyErr := revalidateAdoptedNativeConversations(request.Context, request, recheck, journal.LaunchNonce, false)
+				if verifyErr != nil {
+					row := &result.Agents[recheck[index].index]
+					row.Code, row.ConversationDisposition, row.Reason = 6, DispositionActionRequired, nativeAdoptionReason(verifyErr)
+					row.DebugDetail = verifyErr.Error()
+					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, row.Reason
+					result.Remedy = fmt.Sprintf("if the selected native conversation is live elsewhere, exit it through its provider-supported seam and retry amq launch with the unchanged declaration: %v", nativeAdoptionCause(verifyErr))
+					return result, nil
+				}
+			}
 		} else {
 			backendName, backend, detect, create, recoveredCreate, err = classifyJournalRecovery(request, journal, binding, hasBinding, &result)
 			outcomeReported = recoveredCreate
@@ -1485,13 +1505,13 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			conversation.Identity == (ConversationIdentity{Provider: adapter.Name(), ID: cfg.AdoptConversation})
 		capabilityRefusal := ""
 		planReason := ""
+		if cfg.AdoptConversation != "" && forceFresh && !unrelatedFreshSeat && (!consumedAdoption || !request.RetainedConversationCarrier) {
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "adoption_fresh_conflict"
+			result.Remedy = freshNativeDeclarationRemedy(cfg.Handle, conversation, ConversationIdentity{Provider: adapter.Name(), ID: cfg.AdoptConversation})
+			result.Agents = append(result.Agents, item)
+			continue
+		}
 		if cfg.AdoptConversation != "" && !consumedAdoption && !unrelatedFreshSeat {
-			if request.Fresh || policy == ResumeFresh || policy == ResumeDisabled {
-				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "adoption_fresh_conflict"
-				result.Remedy = freshNativeDeclarationRemedy(cfg.Handle, conversation, ConversationIdentity{Provider: adapter.Name(), ID: cfg.AdoptConversation})
-				result.Agents = append(result.Agents, item)
-				continue
-			}
 			if !capabilities.Resume {
 				err, capabilityRefusal = errors.New(resumeReason), resumeReason
 			} else {

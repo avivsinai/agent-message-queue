@@ -418,6 +418,84 @@ func TestNativeConversationRecoveryAfterHarnessAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestJoinAdoptionNeedsRecheck(t *testing.T) {
+	journal := LaunchJournal{JoinKept: []string{"kept"}, JoinDeltas: []JoinDelta{{Handle: "joined"}}}
+	for _, test := range []struct {
+		handle  string
+		adopted bool
+		want    bool
+	}{
+		{handle: "added", adopted: true, want: true},
+		{handle: "joined", adopted: true},
+		{handle: "kept", adopted: true},
+		{handle: "added"},
+	} {
+		agent := plannedAgent{adopted: test.adopted, plan: AgentPlan{Handle: test.handle}}
+		if got := joinAdoptionNeedsRecheck(agent, journal); got != test.want {
+			t.Fatalf("join adoption progress for %q = %t, want %t", test.handle, got, test.want)
+		}
+	}
+}
+
+// An uncovered adopted join seat must not acquire another process after its
+// source becomes live again. Kept seats and completed deltas are not claimants.
+func TestJoinReplayRechecksAdoptedSourceBeforeAddingSeat(t *testing.T) {
+	req, backend, _ := seedJoinJournal(t, testConversationID)
+	inspector := req.NativeConversationInspectors[ClaudeProvider].(*recordingNativeInspector)
+	beforeProofCalls := inspector.calls
+	if beforeProofCalls == 0 {
+		t.Fatal("initial adoption did not inspect source proof")
+	}
+	inspector.err = NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("source is live elsewhere"))
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != NativeAdoptionSourceUnverified {
+		t.Fatalf("join replay result = %#v, err = %v", result, err)
+	}
+	if backend.creates != 0 || inspector.calls != beforeProofCalls+1 {
+		t.Fatalf("join replay created a second process: creates=%d proof calls=%d", backend.creates, inspector.calls)
+	}
+	if _, err := LoadJournal(req.Root); err != nil {
+		t.Fatalf("refused join replay lost its journal: %v", err)
+	}
+}
+
+func TestAdoptedConversationRefusesFreshModes(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		fresh  bool
+		policy ResumePolicy
+	}{
+		{name: "fresh flag", fresh: true, policy: ResumeEnabled},
+		{name: "policy fresh", policy: ResumeFresh},
+		{name: "policy disabled", policy: ResumeDisabled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "fresh-native-test", inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			req.Fresh = test.fresh
+			req.Config.Agents[0].ResumePolicy = test.policy
+			req.Config.Agents[0].AdoptConversation = testConversationID
+			before := ConversationRecord{
+				Version: ConversationVersion, Handle: "claude", State: CaptureReady, LaunchNonce: testLaunchNonce,
+				Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+				ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+			}
+			writeReconcileConversation(t, req, before)
+			result, err := Reconcile(req)
+			if err != nil || result.AggregateCode != 6 || result.Reason != "adoption_fresh_conflict" || backend.creates != 0 {
+				t.Fatalf("fresh result = %#v, creates = %d, err = %v", result, backend.creates, err)
+			}
+			if !strings.Contains(result.Remedy, "adopt_conversation") {
+				t.Fatalf("fresh conflict remedy = %q", result.Remedy)
+			}
+			after, err := LoadConversation(req.Root, "claude")
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("fresh start changed the adopted conversation: before=%#v after=%#v err=%v", before, after, err)
+			}
+		})
+	}
+}
+
 type capabilityCountingAdapter struct {
 	reconcileAdapter
 	calls int

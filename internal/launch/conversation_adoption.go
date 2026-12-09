@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -195,6 +196,17 @@ func revalidateAdoptedNativeConversations(ctx context.Context, request Reconcile
 		}
 	}
 	return -1, nil
+}
+
+// joinAdoptionNeedsRecheck excludes kept seats and seats whose join already
+// has durable progress. Their process belongs to this join, not a new claimant.
+func joinAdoptionNeedsRecheck(agent plannedAgent, journal LaunchJournal) bool {
+	if !agent.adopted || slices.Contains(journal.JoinKept, agent.plan.Handle) {
+		return false
+	}
+	return !slices.ContainsFunc(journal.JoinDeltas, func(delta JoinDelta) bool {
+		return delta.Handle == agent.plan.Handle
+	})
 }
 
 func freshNativeDeclarationRemedy(handle string, record ConversationRecord, wanted ConversationIdentity) string {

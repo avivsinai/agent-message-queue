@@ -3,6 +3,7 @@
 package launch
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,29 @@ func TestNativeSeatReplacementIgnoresUnrelatedDeclarationConflict(t *testing.T) 
 	}
 	if len(fixture.closedPanes) != 0 || len(fixture.respawned) != 0 {
 		t.Fatalf("fresh planning mutated terminals: closed=%v respawned=%v", fixture.closedPanes, fixture.respawned)
+	}
+}
+
+func TestFreshSeatReplacementRefusesAdoptedConversation(t *testing.T) {
+	fixture := newSeatReplaceFixture(t, []string{"claude"}, "claude")
+	fixture.req.Config.Agents[0].AdoptConversation = testConversationID
+	record, err := LoadConversation(fixture.req.Root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Identity.ID = testConversationID
+	record.ExecutionEvidence.ConversationID = testConversationID
+	writeReconcileConversation(t, ReconcileRequest{Root: fixture.req.Root}, record)
+	_, _, _, _, reason, err := buildSeatReplaceFreshPlan(fixture.req, fixture.req.Config, fixture.req.AMQPath, "66666666-6666-4666-8666-666666666666")
+	if err == nil || reason != "adoption_fresh_conflict" {
+		t.Fatalf("fresh adopted seat replacement reason = %q, err = %v", reason, err)
+	}
+	if len(fixture.respawned) != 0 {
+		t.Fatalf("refused replacement started provider processes: %v", fixture.respawned)
+	}
+	after, err := LoadConversation(fixture.req.Root, "claude")
+	if err != nil || !reflect.DeepEqual(after, record) {
+		t.Fatalf("refused replacement changed saved conversation: before=%#v after=%#v err=%v", record, after, err)
 	}
 }
 

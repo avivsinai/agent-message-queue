@@ -2134,21 +2134,22 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		return Plan{}, plannedAgent{}, "", seatAuthSnapshot{}, "launch_authority_unverified", err
 	}
 	reconcileReq := ReconcileRequest{
-		Context:              req.Context,
-		ProjectRoot:          req.ProjectRoot,
-		Session:              req.Session,
-		AMQPath:              amqPath,
-		AuthorizedAMQ:        &PreparedExecutable{Path: amqCanon, Identity: amqID},
-		Root:                 req.Root,
-		Config:               cfg,
-		Adapters:             req.Adapters,
-		Fresh:                true,
-		FreshReplaceHandle:   req.Handle,
-		TrustDeclaration:     true,
-		ExecutionOptions:     withAdapterExecution(cfg, req.Adapters, req.ExecutionOptions),
-		CallerContext:        req.CallerContext,
-		TrustAuthorityDigest: req.TrustAuthorityDigest,
-		AllowExternalCwd:     req.AllowExternalCwd,
+		Context:                     req.Context,
+		ProjectRoot:                 req.ProjectRoot,
+		Session:                     req.Session,
+		AMQPath:                     amqPath,
+		AuthorizedAMQ:               &PreparedExecutable{Path: amqCanon, Identity: amqID},
+		Root:                        req.Root,
+		Config:                      cfg,
+		Adapters:                    req.Adapters,
+		Fresh:                       true,
+		FreshReplaceHandle:          req.Handle,
+		RetainedConversationCarrier: req.KeepConversation,
+		TrustDeclaration:            true,
+		ExecutionOptions:            withAdapterExecution(cfg, req.Adapters, req.ExecutionOptions),
+		CallerContext:               req.CallerContext,
+		TrustAuthorityDigest:        req.TrustAuthorityDigest,
+		AllowExternalCwd:            req.AllowExternalCwd,
 	}
 	var res ReconcileResult
 	planned, err := buildReconcilePlan(reconcileReq, seatNonce, &res)

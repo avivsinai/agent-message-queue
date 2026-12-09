@@ -476,25 +476,68 @@ func keepConversationTestMintTicket(t *testing.T, root *fsq.DeliveryRoot, handle
 	return keepConversationTestClaude{ClaudeAdapter: NewClaudeAdapter(path)}
 }
 
-func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
-	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
-	before, err := LoadConversation(f.req.Root, "coder")
+func adoptSeatFixture(t *testing.T, fixture *seatReplaceFixture, handle, nativeID string) ConversationRecord {
+	t.Helper()
+	record, err := LoadConversation(fixture.req.Root, handle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
-	f.req.KeepConversation = true
-	result := ReplaceSeat(f.req)
-	if result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.ConversationDisposition != string(DispositionResumed) {
-		t.Fatalf("keep result = %+v remedy=%s", result, seatRemedy(result))
+	record.Identity.ID = nativeID
+	record.ExecutionEvidence.ConversationID = nativeID
+	ticket, err := LoadExecutionTicket(fixture.req.Root, handle)
+	if err != nil {
+		t.Fatal(err)
 	}
-	after, err := LoadConversation(f.req.Root, "coder")
-	if err != nil || !reflect.DeepEqual(after, before) {
-		t.Fatalf("saved conversation changed: before=%+v after=%+v err=%v", before, after, err)
+	ticket.ConversationID = nativeID
+	for _, dynamic := range ticket.DynamicArgv {
+		if dynamic.Kind == DynamicArgConversationID {
+			ticket.TargetArgv[dynamic.Index] = nativeID
+		}
 	}
-	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
-	if err != nil || ticket.ConversationID != before.Identity.ID || ticket.State != ExecutionAcknowledged || !slices.Contains(ticket.TargetArgv, "new-model") {
-		t.Fatalf("new execution ticket = %+v, err=%v", ticket, err)
+	lease, err := AcquireLease(fixture.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(fixture.req.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExecutionTicket(fixture.req.Root, lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ordinary", true: "adopted"}[adopted], func(t *testing.T) {
+			fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+			before, err := LoadConversation(fixture.req.Root, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if adopted {
+				fixture.req.Config.Agents[1].AdoptConversation = testConversationID
+				before = adoptSeatFixture(t, fixture, "coder", testConversationID)
+			}
+			fixture.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
+			fixture.req.KeepConversation = true
+			result := ReplaceSeat(fixture.req)
+			if result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.ConversationDisposition != string(DispositionResumed) {
+				t.Fatalf("keep result = %+v remedy=%s", result, seatRemedy(result))
+			}
+			after, err := LoadConversation(fixture.req.Root, "coder")
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("saved conversation changed: before=%+v after=%+v err=%v", before, after, err)
+			}
+			ticket, err := LoadExecutionTicket(fixture.req.Root, "coder")
+			if err != nil || ticket.ConversationID != before.Identity.ID || ticket.State != ExecutionAcknowledged || !slices.Contains(ticket.TargetArgv, "new-model") {
+				t.Fatalf("new execution ticket = %+v, err=%v", ticket, err)
+			}
+		})
 	}
 }
 
