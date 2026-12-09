@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,41 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+func TestInstructionShowRejectsAmbiguousIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "both id sources",
+			args: []string{"show", "--id", "first", "second", "--json"},
+			want: "not both",
+		},
+		{
+			name: "multiple positionals",
+			args: []string{"show", "first", "second", "--json"},
+			want: "only one positional",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = captureOutput(t, func() error {
+				if err := runInstruction(tc.args); err == nil || GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error = %v, want usage error containing %q", err, tc.want)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+func TestInstructionHelpListsSubcommands(t *testing.T) {
+	stdout, stderr := captureOutput(t, func() error { return runInstruction([]string{"--help"}) })
+	if !strings.Contains(stdout, "Subcommands:") || !strings.Contains(stdout, "show") {
+		t.Fatalf("help does not expose show to the CLI document generator: stdout=%q stderr=%q", stdout, stderr)
+	}
+}
 
 func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 	// An owner terminal has no agent seat identity; the CLI must not bypass this check for a pinned seat.
@@ -37,8 +73,9 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// PR #2108 review: flags must work both before and after the documented ID.
 	stdout, stderr := captureOutput(t, func() error {
-		return runInstruction([]string{"show", msg.Header.ID, "--root", root, "--json", "--verify-owner"})
+		return runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
 	})
 	var out struct {
 		Record       instruction.Record       `json:"record"`

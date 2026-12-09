@@ -43,6 +43,7 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq instruction show](#amq-instruction-show)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -422,11 +423,15 @@ Options:
 
 ```text
 $ amq instruction --help
-amq instruction — read owner instructions and native terminal evidence
+amq instruction - Project exact owner words and channel provenance without granting execution permission
 
-usage: amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]
+Subcommands:
+  show  Show one immutable owner record as JSON
 
-Run owner operations from an unpinned owner terminal. Raw captures are not instructions, approvals or execution permission.
+Examples:
+  amq instruction show <message-id> --json --verify-owner
+
+Use "amq instruction <subcommand> --help" for details.
 ```
 
 ## amq thread
@@ -1432,6 +1437,44 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 Subcommands:
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
+```
+
+## amq instruction show
+
+```text
+$ amq instruction show --help
+Usage:
+  amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]
+
+Read the exact immutable words and origin evidence of one owner instruction or terminal capture.
+
+A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.
+No inbox message is claimed or moved and no receipt is changed.
+
+Legacy owner messages may be valid records with missing provenance. Verification never upgrades
+an agent quote, reserved sender name, receipt or status reply into owner authorship.
+The result concerns origin only: it is never approval or permission to execute anything.
+
+Example:
+  amq instruction show 2026-01-02T03-04-05.006Z_pid123_abcd1234 --json --verify-owner
+
+Options:
+  -id string
+        Owner message ID (also accepted as the single positional argument)
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -verify-owner
+        Check the exact words against recorded native terminal provenance
 ```
 
 ## amq thread open

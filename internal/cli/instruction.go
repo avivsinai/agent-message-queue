@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -48,8 +49,8 @@ func ownerInstructionFlags(common *commonFlags) error {
 }
 
 func runInstruction(args []string) error {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		return writeStdoutLine("amq instruction — read owner instructions and native terminal evidence\n\nusage: amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]\n\nRun owner operations from an unpinned owner terminal. Raw captures are not instructions, approvals or execution permission.")
+	if len(args) == 0 || isHelp(args[0]) {
+		return printGroupUsage(findCommand("instruction"))
 	}
 	switch args[0] {
 	case "show":
@@ -60,11 +61,6 @@ func runInstruction(args []string) error {
 }
 
 func runInstructionShow(args []string) error {
-	// The registry-wide flag parser owns all other parsing. Translate the one
-	// documented positional argument before calling it.
-	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
-		args = append([]string{"--id", args[0]}, args[1:]...)
-	}
 	fs := flag.NewFlagSet("instruction show", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Owner message ID (also accepted as the single positional argument)")
@@ -84,12 +80,51 @@ func runInstructionShow(args []string) error {
 		"Example:",
 		"  amq instruction show 2026-01-02T03-04-05.006Z_pid123_abcd1234 --json --verify-owner",
 	)
-	if handled, err := parseFlags(fs, args, usage); err != nil {
+	// Go's flag parser stops at the first positional. Collect the single ID
+	// while retaining every registered flag and its value for the shared parser.
+	var flagArgs, positionals []string
+	literal := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" && !literal {
+			literal = true
+			continue
+		}
+		if literal || arg == "-" || !strings.HasPrefix(arg, "-") {
+			positionals = append(positionals, arg)
+			continue
+		}
+		flagArgs = append(flagArgs, arg)
+		if strings.Contains(arg, "=") {
+			continue
+		}
+		fl := fs.Lookup(strings.TrimLeft(arg, "-"))
+		if fl == nil {
+			continue
+		}
+		if value, ok := fl.Value.(interface{ IsBoolFlag() bool }); ok && value.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
+	if len(positionals) > 1 {
+		return UsageError("instruction show accepts only one positional message ID")
+	}
+	if len(positionals) == 1 && *idFlag != "" {
+		return UsageError("instruction show accepts --id or a positional message ID, not both")
+	}
 	idValue := *idFlag
+	if len(positionals) == 1 {
+		idValue = positionals[0]
+	}
 
 	if idValue == "" {
 		return UsageError("instruction show requires one message ID")
