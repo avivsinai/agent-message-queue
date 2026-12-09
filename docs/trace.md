@@ -64,7 +64,11 @@ The top-level status is:
 
 `not_found` still emits the complete text or JSON result, then exits with code
 3. This lets the owner see the next steps while scripts receive the existing AMQ
-not-found signal.
+not-found signal. The text output names the queue root and JSON reports it in
+`root`. For a clean miss, the message leg explains how to retry with
+`--root <queue-root>`. For a configured peer, use
+`amq route explain --to <handle> --project <project> [--session <session>] --json`
+to resolve its `delivery_root`.
 
 ## Follow
 
