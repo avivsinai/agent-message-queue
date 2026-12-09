@@ -759,31 +759,34 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 }
 
 // agent-message-queue-xkwc: floor seat_model_error notice must not dump every
-// open request into the message body while check --json retains the full list.
+// open request into the message body, and its inspect command must stay scoped
+// to the stopped seat's session even when the lead is in another session.
 func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
 	plan.Recipients = []string{"lead"}
-	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "worker", ValidHandle: true})
 	now := time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
 
 	asks := make([]openWorkAsk, 18)
 	for i := range asks {
 		id := fmt.Sprintf("req-%02d", i+1)
 		asks[i] = openWorkAsk{
+			root:    "/base/s2",
 			Key:     "/base#" + id,
 			Kind:    "todo",
 			Subject: fmt.Sprintf("Task %02d", i+1),
-			Owner:   Participant{Session: "s1", Handle: "worker"},
+			Owner:   Participant{Session: "s2", Handle: "worker"},
 			Opened:  now.Add(-time.Duration(i+1) * time.Hour),
-			inspect: fmt.Sprintf("amq thread --root /base/s1 --agents worker --id work-%02d --message-ids %s --include-body", i+1, id),
+			inspect: fmt.Sprintf("amq thread --root /base/s2 --agents worker --id work-%02d --message-ids %s --include-body", i+1, id),
 		}
 	}
 	model := Model{
 		Schema:   Schema,
+		Dir:      "/work/demo",
 		openWork: asks,
 		Stations: []Station{{
-			Session:  "s1",
+			Session:  "s2",
 			Handle:   "worker",
 			State:    StationModelError,
 			StateWhy: "502 no connection to the model service; retry or pick another model in the seat",
@@ -805,8 +808,8 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatalf("notice body has %d lines, want <= 3:\n%s", len(lines), body)
 	}
 	for _, want := range []string{
-		"s1/worker stopped: model error: 502 no connection to the model service; retry or pick another model in the seat",
-		"Open requests: 18; inspect: amq thread open --owed-by worker",
+		"s2/worker stopped: model error: 502 no connection to the model service; retry or pick another model in the seat",
+		"Open requests: 18; inspect: amq thread open --root /base/s2 --owed-by worker",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("notice body missing %q:\n%s", want, body)

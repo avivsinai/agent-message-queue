@@ -32,33 +32,63 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 		msg := s.messageEnvelope(work.Key)
 		recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: index.directReplies(msg, work.Owner)}
 		work.progress = index.resolveRecipientProgress(msg, recipient)
-		if !validMessageID(msg.ID) || !validThread(msg.Thread) || !validHandle(work.Owner.Handle) {
+		if !validHandle(work.Owner.Handle) {
 			continue
 		}
 		for _, c := range msg.Copies {
 			if c.Session != work.Owner.Session || !slices.Contains(c.Agents, work.Owner.Handle) || !filepath.IsAbs(c.Root) || hasControl(c.Root) {
 				continue
 			}
-			ids := msg.ID
-			if p := work.progress; p != nil && validMessageID(p.MessageID) {
-				ids += "," + p.MessageID
+			work.root = c.Root
+			if validMessageID(msg.ID) && validThread(msg.Thread) {
+				ids := msg.ID
+				if p := work.progress; p != nil && validMessageID(p.MessageID) {
+					ids += "," + p.MessageID
+				}
+				work.inspect = Quote([]string{"amq", "thread", "--root", c.Root, "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
 			}
-			work.inspect = Quote([]string{"amq", "thread", "--root", c.Root, "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
 			break
 		}
 	}
 }
 
 // modelErrorNoticeBody keeps the floor notice to two lines: the stop line
-// and the open-request count with one inspect command. Check JSON retains
-// the full per-request detail in Problem.Text.
+// and the open-request count with one scoped inspect command. Check JSON
+// retains the full per-request detail in Problem.Text.
 func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	work := openWorkForSeat(m, st)
 	summary := fmt.Sprintf("Open requests: %d", len(work))
-	if validHandle(st.Handle) {
-		summary += "; inspect: " + Quote([]string{"amq", "thread", "open", "--owed-by", st.Handle})
+	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
+		summary += "; inspect: " + cmd
 	}
 	return clean(stopLine) + "\n" + summary
+}
+
+func modelErrorInspectCommand(m Model, st Station, work []openWorkAsk) string {
+	if validHandle(st.Handle) {
+		root := ""
+		unique := len(work) > 0
+		for _, ask := range work {
+			if !filepath.IsAbs(ask.root) || hasControl(ask.root) {
+				unique = false
+				break
+			}
+			if root == "" {
+				root = ask.root
+			} else if root != ask.root {
+				unique = false
+				break
+			}
+		}
+		if unique && root != "" {
+			return Quote([]string{"amq", "thread", "open", "--root", root, "--owed-by", st.Handle})
+		}
+	}
+	cmd := Quote([]string{"amq-board", "check", "--json"})
+	if filepath.IsAbs(m.Dir) && !hasControl(m.Dir) {
+		return fmt.Sprintf("(cd %s && %s)", Quote([]string{m.Dir}), cmd)
+	}
+	return cmd
 }
 
 func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
