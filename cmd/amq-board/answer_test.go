@@ -563,6 +563,42 @@ func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 	}
 }
 
+// A descendant overrule carries the first decision in its inherited refs.
+// The first decision's click must still pass the source-of-record recheck.
+func TestOwnerOverruleRecheckUsesDirectParent(t *testing.T) {
+	f := newDecisionRecordFixture(t, buildAnswerCLI(t), func(f *answerFixture) {
+		var second struct{ ID string }
+		raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Descendant chose Later", "--thread", "publish", "--refs", f.opener, "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json")
+		if err := json.Unmarshal(raw, &second); err != nil {
+			t.Fatal(err)
+		}
+		ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
+		f.run("reply", "--root", ownerRoot, "--me", "user", "--id", second.ID, "--kind", "todo", "--body", "Overrule: choose Today")
+	})
+	var first *board.DecidedRecord
+	for i := range f.model.Inbox.Decided {
+		if f.model.Inbox.Decided[i].ID == f.key {
+			first = &f.model.Inbox.Decided[i]
+		}
+	}
+	if first == nil || first.Replied != "" || len(first.Overrule) == 0 {
+		t.Fatalf("the first decision is not actionable after its descendant was overruled: %+v", first)
+	}
+	w := f.serve(f.request(`{"action":"overrule","item":"$ITEM","option":"Today"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("first decision overrule status = %d: %s", w.Code, w.Body.String())
+	}
+	todos := 0
+	for _, entry := range auditEntries(t, f, f.rootDir, "asker") {
+		if entry.Kind == "todo" {
+			todos++
+		}
+	}
+	if todos != 2 || len(auditTodos(t, f, f.rootDir)) != 1 {
+		t.Fatalf("delivered todos = %d, want both records overruled, including the first-record target", todos)
+	}
+}
+
 // A served overrule resolves against a decided record, never a command or an
 // option a stale page offers. The shared protocol refusal table above covers
 // origins, tokens, malformed bodies and request size for both action kinds.
