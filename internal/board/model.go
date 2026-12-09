@@ -276,6 +276,7 @@ type RosterSession struct {
 
 // RosterAgent is one chip.
 type RosterAgent struct {
+	modelError string
 	RosterEntry
 	Liveness    string  `json:"liveness,omitempty"`
 	Obligations int     `json:"obligations"`

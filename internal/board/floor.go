@@ -21,6 +21,7 @@ import (
 type StationState string
 
 const (
+	StationModelError  StationState = "model_error"
 	StationLimit       StationState = "limit_reached"
 	StationStalled     StationState = "stalled"
 	StationWorking     StationState = "working"
@@ -47,7 +48,7 @@ const (
 // that say the seat reads nothing (Off, Not measured, Quiet, Unknown);
 // a Limit reached, a Stalled or a Working seat keeps its state and the
 // may note stays in its plate notes.
-var StationStates = []StationState{StationDialog, StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationDialogMay, StationUnknown}
+var StationStates = []StationState{StationDialog, StationModelError, StationLimit, StationStalled, StationWorking, StationOff, StationNotMeasured, StationQuiet, StationDialogMay, StationUnknown}
 
 // Title is the state word.
 func (s StationState) Title() string {
@@ -56,6 +57,8 @@ func (s StationState) Title() string {
 		return "Waits on a prompt"
 	case StationDialogMay:
 		return "May wait on a prompt"
+	case StationModelError:
+		return "Stopped: model error"
 	case StationLimit:
 		return "Limit reached"
 	case StationStalled:
@@ -83,7 +86,7 @@ func (s StationState) Glyph() string {
 		return "◇"
 	case StationLimit:
 		return "■"
-	case StationStalled:
+	case StationModelError, StationStalled:
 		return "▲"
 	case StationWorking:
 		return "●"
@@ -468,6 +471,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			}
 		}
 	}
+
 	// Rule 3 reads the newest usage record alone.
 	workRecent := st.WorkMeasured && !st.WorkActivity.IsZero() && now.Sub(st.WorkActivity) < cfg.LivenessWindow
 	// Rule 4 reads every fact with a time: usage, sent mail, read receipt.
@@ -504,6 +508,11 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
 	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {
 		st.State = stationDormant
+		return st
+	}
+
+	if a.modelError != "" {
+		st.State, st.StateWhy = StationModelError, a.modelError+"; retry or pick another model in the seat"
 		return st
 	}
 

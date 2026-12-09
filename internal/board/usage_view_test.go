@@ -597,3 +597,83 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
 	}
 }
+
+// A Pi seat with queued mail stopped on a provider 503. The floor reported
+// only silence until someone read the last assistant message (agent-message-queue-pafg).
+func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
+	now := time.Date(2026, 12, 9, 7, 41, 0, 0, time.UTC)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "seat.jsonl")
+	const header = `{"type":"session","version":3,"id":"seat","cwd":"/work/demo"}`
+	const failed = `{"type":"message","id":"m1","parentId":"u1","timestamp":"2026-12-09T07:40:00Z","message":{"role":"assistant","content":[],"usage":{"input":0,"output":0},"stopReason":"error","errorMessage":"HTTP 503: circuit breakers open\u001b\nprovider trace"}}`
+	if err := os.WriteFile(file, []byte(header+"\n"+failed+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listed := filepath.Join(dir, "agent", "sessions", "--work-demo--", "seat.jsonl")
+	if err := os.MkdirAll(filepath.Dir(listed), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(file, listed); err != nil {
+		t.Fatal(err)
+	}
+	convs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", State: "ready", SessionFile: file}}
+	mapping := UsageMapping(convs)
+	seat := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", UnreadCount: 1, OldestUnreadAt: now.Add(-time.Hour)}}
+	reader := new(usage.Reader)
+	read := func() (Model, []Problem) {
+		t.Helper()
+		report := reader.Read(usage.Config{Homes: map[string][]string{usage.Pi: {dir}}, SessionFiles: UsageSessionFiles(convs)}, now, []string{"/work/demo"}, mapping)
+		m := WithUsage(Model{
+			Generation: 1, PublishedAt: now, GeneratedAt: now, Conversations: convs,
+			Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{seat}}},
+		}, report, mapping)
+		cfg := DefaultConfig()
+		buildFloor(&m, now, cfg, now, "")
+		problems, err := Check(m, cfg, now)
+		if err != nil {
+			t.Fatalf("floor = %+v, check error = %v", m.Stations, err)
+		}
+		return m, problems
+	}
+	m, problems := read()
+	if len(m.Stations) != 1 {
+		t.Fatalf("floor = %+v", m.Stations)
+	}
+	st := m.Stations[0]
+	const detail = "HTTP 503: circuit breakers open?; retry or pick another model in the seat"
+	if strings.ToLower(st.State.Title()) != "stopped: model error" || st.OldestUnreadAgeSeconds != 3600 || st.StateWhy != detail || len(problems) != 1 || problems[0].Text != "s1/worker stopped: model error: "+detail {
+		t.Fatalf("floor %q %q, problems %+v", st.State.Title(), st.StateWhy, problems)
+	}
+	seat.Dialog = &RosterDialog{State: "open"}
+	if waiting, _ := read(); len(waiting.Stations) != 1 || waiting.Stations[0].State != StationDialog {
+		t.Fatalf("open prompt: %+v", waiting.Stations)
+	}
+	seat.Dialog = nil
+	seat.PresenceSource = ""
+	seat.UnreadCount = 0
+	now = now.Add(48 * time.Hour)
+	if closed, problems := read(); len(closed.Stations) != 0 || len(problems) != 0 {
+		t.Fatalf("closed seat: %+v, %+v", closed.Stations, problems)
+	}
+	now = now.Add(-48 * time.Hour)
+	seat.PresenceSource = "notifier_live"
+	const next = `{"type":"message","id":"u2","timestamp":"2026-12-09T07:41:00Z","message":{"role":"user","content":"retry"}}`
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(next + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, problems = read()
+	if len(m.Stations) != 1 || strings.ToLower(m.Stations[0].State.Title()) == "stopped: model error" || len(problems) != 0 {
+		t.Fatalf("after retry: %+v, %+v", m.Stations, problems)
+	}
+}

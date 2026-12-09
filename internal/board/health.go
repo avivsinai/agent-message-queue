@@ -73,6 +73,8 @@ func shortCheckReason(err error) string {
 // problemLabel names a kind in two words or fewer.
 func problemLabel(k ProblemKind) string {
 	switch k {
+	case ProblemSeatModelError:
+		return "Model error"
 	case ProblemSeatStalled:
 		return "Stalled seat"
 	case ProblemSeatSilentOnWork:
