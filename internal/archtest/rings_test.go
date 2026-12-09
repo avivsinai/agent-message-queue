@@ -43,7 +43,7 @@ var layerMembers = map[string]string{
 	"workspace": `
 		internal/workspace`,
 	"factory": `
-		internal/board internal/board/source internal/board/usage internal/swarm`,
+		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-keepalive cmd/amq-owner-sign
 		cmd/amq-remote internal/cli scripts/amq-bot-envelope-hop-probe-tool`,

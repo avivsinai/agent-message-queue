@@ -56,7 +56,8 @@ schedule; AMQ starts no turn.
    Incidents retain identity through prose and example-card changes.
    `amq thread open` lists what is still owed and to whom.
 3. **Free seat, ready work: dispatch.** Give the seat the highest-priority
-   ready task with a brief (below). Do not start a new task to keep a seat
+   ready task with `amq dispatch assign <item> --to <seat> --body @brief.md`.
+   A Beads card with a description can supply the brief. Do not start a new task to keep a seat
    busy when a started one waits for review: review first. When a seat has
    ready work but cannot name a permitted next step, read the rules it is
    following. If an obsolete or conflicting rule blocks the work, correct it
@@ -68,13 +69,12 @@ schedule; AMQ starts no turn.
    connected session, `amq-remote bindings` shows an approval dialog that is
    open: that seat waits for the owner. Tell the owner; do not replace the seat.
    It works: leave it. It does not answer one direct question by the time you
-   name: reassign the task to another seat. For a named bead, update the
-   tracker assignee and acceptance text first. For any reassignment, send the
-   replacement builder an executable `todo` citing the controlling decision and
-   a scope the former seat no longer edits (if the former seat already edited
-   files, assign disjoint work or explicitly arrange the transfer), and notify
-   the former owner of its retired or narrowed scope referencing the old request
-   ID (no acknowledgment from the retired seat is required before dispatching).
+   name: reassign the task to another seat. Use
+   `amq dispatch move <item> --to <seat> --reason "<reason>"` for an item
+   assigned through dispatch. The new seat receives the brief and the old seat
+   receives a stop notice. If the former seat has edits, arrange their transfer.
+   Use `--body @brief.md` to change the scope and update the card’s acceptance
+   text when it changes.
    To answer "why did a seat not react to a message", run `amq trace <id>` and
    `amq doctor --ops` before you read logs.
 5. **A wait that landed: release it.** For each task that waits for
@@ -84,6 +84,12 @@ schedule; AMQ starts no turn.
    say nothing. Group ready changes into releases at a pace the owner and
    users can absorb. Present related decisions together for review, with a
    separate answer for each approval and prompt notice when one blocks work.
+
+For a merged PR, run `amq dispatch finish <item> --pr <number>`. A reviewer
+can finish for the tracker. When its JSON reports `bus_closed: false`, the
+requester or owner runs finish to close the open request. For completed work
+without a PR, the requester or owner uses `--disposition done --reason <text>`.
+The assignee reports completion with a direct `done` reply.
 
 ## A brief
 

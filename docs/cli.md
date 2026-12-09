@@ -23,6 +23,7 @@ options not repeated here.
 - [amq drain](#amq-drain)
 - [amq monitor](#amq-monitor)
 - [amq reply](#amq-reply)
+- [amq dispatch](#amq-dispatch)
 - [amq handoff](#amq-handoff)
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
@@ -46,6 +47,9 @@ options not repeated here.
 - [amq thread settle](#amq-thread-settle)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
+- [amq dispatch assign](#amq-dispatch-assign)
+- [amq dispatch move](#amq-dispatch-move)
+- [amq dispatch finish](#amq-dispatch-finish)
 - [amq dlq list](#amq-dlq-list)
 - [amq dlq read](#amq-dlq-read)
 - [amq dlq retry](#amq-dlq-retry)
@@ -111,6 +115,7 @@ Commands:
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
+  dispatch     Assign, move, or finish a local work item
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
@@ -739,6 +744,20 @@ Options:
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
         Timeout for --wait-for (default 2m0s)
+```
+
+## amq dispatch
+
+```text
+$ amq dispatch --help
+amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
+
+Subcommands:
+  assign  Send a brief and assign its optional tracker card
+  move    Replace an assignment and notify the former seat
+  finish  Close a work item on verified merge or explicit disposition
+
+Use "amq dispatch <subcommand> --help" for details.
 ```
 
 ## amq handoff
@@ -1550,6 +1569,101 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq dispatch assign
+
+```text
+$ amq dispatch assign --help
+Usage:
+  amq dispatch assign <work-item> [options]
+
+Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -body string
+        Brief text, @file, or - for stdin
+  -follow-up duration
+        Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -news-within duration
+        One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -subject string
+        Assignment subject
+  -to string
+        Local assignee
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
+## amq dispatch move
+
+```text
+$ amq dispatch move --help
+Usage:
+  amq dispatch move <work-item> [options]
+
+Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -body string
+        Brief text, @file, or - for stdin
+  -follow-up duration
+        Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -news-within duration
+        One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
+  -reason string
+        Reason for reassignment or disposition
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -to string
+        Local assignee
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
+## amq dispatch finish
+
+```text
+$ amq dispatch finish --help
+Usage:
+  amq dispatch finish <work-item> [options]
+
+Assign, move, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -disposition string
+        done, wontfix, or withdrawn
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -pr int
+        Associated pull request number
+  -reason string
+        Reason for reassignment or disposition
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -tracker string
+        auto, beads, or none (default "auto")
 ```
 
 ## amq dlq list
