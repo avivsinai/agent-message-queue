@@ -33,6 +33,7 @@ __pycache__/
 /amq-remote
 /amq-owner-sign
 /amq-board
+/amq-team
 .pi/
 .beads.gate.lock
 

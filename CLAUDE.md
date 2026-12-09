@@ -48,7 +48,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-team
 make test           # go test ./...
 make fmt            # gofmt -w
 make vet            # go vet
@@ -77,13 +77,14 @@ graph: only `cmd/amq` links `internal/cli`, and `internal/remote` does not link
 `internal/acp`):
 
 ```text
-cmd/                    amq (CLI), amq-board (fleet snapshot), amq-remote & amq-owner-sign (remote sessions), amq-bridge (cross-host courier), amq-acp (preview ACP v2), amq-keepalive (macOS wake supervisor)
+cmd/                    amq (CLI), amq-board (fleet snapshot), amq-team (team companion), amq-remote & amq-owner-sign (remote sessions), amq-bridge (cross-host courier), amq-acp (preview ACP v2), amq-keepalive (macOS wake supervisor)
 core queue              internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode}
 CLI & routing           internal/{cli,route,sessionguard,agentidentity,agyidentity,claudeidentity,codexidentity,execidentity,writerlock}
 wake & terminal         internal/{harness,dialogguard,desktopnotice,notificationattempt,wakecmd,wakelock,terminalrelay,hookfile,selfupgrade,update,semver}
 launch & supervision    internal/{launch,codexlaunch,keepalive,loginservice}
 fleet board & usage     internal/{board,dirwatch,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
 companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm}
+team companion layer    internal/team (launch-backed team records and lifecycle)
 layering & test         internal/{archtest,testenv}
 ```
 
