@@ -2,12 +2,14 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -67,6 +69,191 @@ func firstNLines(s string, n int) string {
 
 // assertSettleDeliveryProves checks the marker is physically written in the
 // two documented places, receipt status doesn't matter on an explicit route.
+func TestThreadSettleOwnerWithdrawal(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, openers := buildOwnerWithdrawalFixture(t)
+	stdout, errout := captureOutput(t, func() error {
+		return runThread([]string{"settle", "--root", root, "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"})
+	})
+	if errout != "" {
+		t.Fatalf("stderr: %s", errout)
+	}
+	var markerID string
+	if _, err := fmt.Sscanf(strings.TrimSpace(stdout), "settled 1 request to beta in p2p/alpha__beta through "+openers[0].id+" (%q) as %s", new(string), &markerID); err != nil {
+		t.Fatalf("settle output: %q: %v", stdout, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(fsq.AgentInboxNew(root, "beta"), markerID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, err := format.ParseMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marker.Header.Context["settled_for"] != "alpha" || marker.Header.Context["settlement_reason"] != "both seats retired" || marker.Header.Notify != format.NotifyPassive || !strings.Contains(marker.Body, "Owner withdrawn by user: both seats retired") {
+		t.Fatalf("withdrawal evidence: %+v body=%q", marker.Header, marker.Body)
+	}
+
+	stdout, errout = captureOutput(t, func() error {
+		return runThread([]string{"open", "--root", root, "--json", "--max-age", "336h"})
+	})
+	var remaining threadOpenResult
+	if err := json.Unmarshal([]byte(stdout), &remaining); err != nil {
+		t.Fatal(err)
+	}
+	// Exactly beta was selected: gamma keeps its sibling ask and the
+	// separate human-owned question remains open in its original scope.
+	if errout != "" || len(remaining.Obligations) != 3 || remaining.Obligations[0].OwedBy.Handle != "gamma" || remaining.Obligations[1].OwedBy.Handle != "user" || remaining.Obligations[2].OwedBy.Handle != "user" {
+		t.Fatalf("withdrawal did not settle exactly the addressed pair: %s; stderr: %s", stdout, errout)
+	}
+	for _, ob := range remaining.Obligations {
+		if ob.State == "acknowledged" || ob.LastActivity != nil {
+			t.Fatalf("unselected sibling changed on withdrawal: %+v", ob)
+		}
+	}
+	// Ordinary user requests settle without --requester or --reason.
+	userRoot, _ := buildSettleFixture(t)
+	if err := fsq.EnsureAgentDirs(userRoot, "user"); err != nil {
+		t.Fatal(err)
+	}
+	id := settleTestID(time.Now().UTC().Add(-time.Hour), 0, "pid_user_self")
+	userMessage := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: "user", To: []string{"beta"},
+		Thread: "p2p/alpha__beta", Subject: "owner changed my mind", Created: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+		Priority: format.PriorityNormal, Kind: format.KindTodo,
+	}}
+	raw, err = userMessage.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(userRoot, "beta"), id+".md"),
+		filepath.Join(fsq.AgentOutboxSent(userRoot, "user"), id+".md"),
+	} {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, errout = captureOutput(t, func() error {
+		return runThread([]string{"settle", "--root", userRoot, "--me", "user", "--older-than", "0"})
+	})
+	if errout != "" || !strings.Contains(stdout, "settled 1 request to beta") {
+		t.Fatalf("ordinary user self-settlement: %s; stderr: %s", stdout, errout)
+	}
+	for _, selfArgs := range [][]string{
+		{"settle", "--root", root, "--me", "user", "--older-than", "0"},
+		{"settle", "--root", root, "--me", "user", "--requester", "user", "--older-than", "0"},
+	} {
+		userOut, userErr := captureOutput(t, func() error { return runThread(selfArgs) })
+		if userOut != "Nothing to settle.\n" || userErr != "" {
+			t.Fatalf("ordinary user self-settlement without owner withdrawal changed: %s; stderr: %s", userOut, userErr)
+		}
+	}
+	stdout, _ = captureOutput(t, func() error {
+		return runThread([]string{"--root", root, "--id", "p2p/alpha__beta", "--agents", "user,beta"})
+	})
+	if !strings.Contains(stdout, "withdrawn by owner for alpha: both seats retired") {
+		t.Fatalf("thread missing withdrawal reason: %s", stdout)
+	}
+	stdout, _ = captureOutput(t, func() error {
+		return runTrace([]string{"--root", root, "--json", openers[0].id})
+	})
+	var tr traceResult
+	if err := json.Unmarshal([]byte(stdout), &tr); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range tr.Legs["thread"].Evidence {
+		if ev.Relation != nil && ev.Relation.MessageID == markerID {
+			if ev.Relation.Withdrawal == nil || ev.Relation.Withdrawal.Requester != "alpha" || ev.Relation.Withdrawal.Reason != "both seats retired" {
+				t.Fatalf("trace lost the named owner withdrawal: %+v", ev)
+			}
+			return
+		}
+	}
+	t.Fatalf("trace does not contain withdrawal marker: %s", stdout)
+}
+
+func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
+	t.Setenv("AM_ME", "beta")
+	err := runThread([]string{"settle", "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0", "--reason", "not an owner"})
+	if !strings.Contains(err.Error(), "refusing to act as reserved owner handle") || exitcode.GetExitCode(err) != exitcode.ExitContextMismatch {
+		t.Fatalf("seat bypassed owner identity: %v (exit %d)", err, exitcode.GetExitCode(err))
+	}
+	t.Setenv("AM_ME", "")
+	root, _ := buildOwnerWithdrawalFixture(t)
+	err = runThread([]string{"settle", "--root", root, "--me", "beta", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0"})
+	if !strings.Contains(err.Error(), "requires --me user") || exitcode.GetExitCode(err) != exitcode.ExitUsage {
+		t.Fatalf("seat could narrow another requester: %v", err)
+	}
+	paths, err := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, "beta"), "*.md"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("invalid requester command delivered %d files: %v", len(paths), err)
+	}
+}
+
+func buildOwnerWithdrawalFixture(t *testing.T) (string, []testOpener) {
+	t.Helper()
+	root, openers := buildSettleFixture(t)
+	for _, id := range []string{openers[1].id, openers[2].id, openers[3].id} {
+		for _, folder := range []string{fsq.AgentInboxNew(root, "beta"), fsq.AgentOutboxSent(root, "alpha")} {
+			if err := os.Remove(filepath.Join(folder, id+".md")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := fsq.EnsureAgentDirs(root, "user"); err != nil {
+		t.Fatal(err)
+	}
+	// Review of o7s6: the owner is also an ordinary requester. Withdrawing
+	// one agent's request must not settle a separate question owed by user.
+	humanAsk := openers[3]
+	humanAsk.id = settleTestID(time.Now().UTC().Add(-time.Hour), 0, "pid_human_ask")
+	humanAsk.from, humanAsk.to = "alpha", "user"
+	humanAsk.kind, humanAsk.subject = format.KindQuestion, "retain this owner decision"
+	message := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: humanAsk.id, From: humanAsk.from, To: []string{humanAsk.to},
+		Thread: "p2p/alpha__beta", Subject: humanAsk.subject, Created: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+		Priority: format.PriorityNormal, Kind: humanAsk.kind,
+	}}
+	raw, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), humanAsk.id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "alpha"), humanAsk.id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// One opener has two addressees. Beta's withdrawal must leave its
+	// sibling gamma obligation open (codex-lead review of o7s6 round 2).
+	if err := fsq.EnsureAgentDirs(root, "gamma"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(fsq.AgentInboxNew(root, "beta"), openers[0].id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err = format.ParseMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.To = []string{"beta", "gamma", "user"}
+	message.Header.Kind = format.KindQuestion
+	raw, err = message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{
+		fsq.AgentInboxNew(root, "beta"), fsq.AgentInboxNew(root, "gamma"), fsq.AgentOutboxSent(root, "alpha"),
+	} {
+		if err := os.WriteFile(filepath.Join(folder, openers[0].id+".md"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, openers[:3]
+}
+
 func assertSettleDeliveryProves(t *testing.T, root string, openers []testOpener, wantID string) {
 	t.Helper()
 	ownerFiles, err := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, "beta"), "*.md"))

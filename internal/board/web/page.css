@@ -110,6 +110,9 @@ select { min-width: 0; max-width: 100%; color: var(--ink); background: var(--sur
 .sidebar { display: contents; }
 .sidebar-brand, .sidebar-meta { display: none; }
 .sidebar-owner { display: flex; align-items: center; gap: .625rem; width: 100%; padding: .625rem; border-top: 1px solid var(--line); }
+@media (max-width: 959px) {
+  body:has(.sidebar-brand) .sidebar-owner { border-top: 0; }
+}
 .owner-avatar { display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: 50%; color: var(--page); background: var(--ink); font-size: .75rem; font-weight: 600; }
 .owner-name { font-weight: 600; }
 @media (min-width: 960px) {

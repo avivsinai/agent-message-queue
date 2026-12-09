@@ -57,6 +57,14 @@ if (context.current !== "home" || root.attributes["data-view"] !== "home" || hom
 	runPageScript(t, harness, block)
 }
 
+// A narrow configured page keeps the navigation's separator at this boundary.
+func TestConfiguredNarrowOwnerUsesOnlyNavigationRule(t *testing.T) {
+	const rule = "@media (max-width: 959px) {\n  body:has(.sidebar-brand) .sidebar-owner { border-top: 0; }\n"
+	if !strings.Contains(pageCSS, rule) {
+		t.Error("configured narrow Owner footer adds a second rule beside the navigation border")
+	}
+}
+
 func pageScriptBlock(t *testing.T, start, end string) string {
 	t.Helper()
 	data, err := os.ReadFile("web/page.js")

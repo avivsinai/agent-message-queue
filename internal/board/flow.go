@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,17 +294,63 @@ func ciOf(pr Item) CI {
 	return CINone
 }
 
+// publishedForgeLinks applies the same-work resolver to stored task facts and
+// forge observations, which the snapshot reads separately. A group spanning
+// distinct task cards cannot supply an unambiguous owner for a forge item.
+func publishedForgeLinks(m *Model, forge []Item) map[string][]Item {
+	if len(forge) == 0 {
+		return nil
+	}
+	items := slices.Clone(forge)
+	taskIDs := map[taskRef]string{}
+	for _, c := range m.FlowCards() {
+		if !c.current {
+			continue
+		}
+		for _, it := range c.Items {
+			if it.Ref.Kind == RefForge {
+				continue
+			}
+			key := taskRef{it.Namespace, it.Ref}
+			if id, exists := taskIDs[key]; exists && id != c.ID {
+				taskIDs[key] = ""
+			} else {
+				taskIDs[key] = c.ID
+			}
+			items = append(items, it)
+		}
+	}
+	linked := map[string][]Item{}
+	for _, g := range Link(items) {
+		var task string
+		var members []Item
+		for _, it := range g.items {
+			if it.Ref.Kind == RefForge {
+				members = append(members, it)
+				continue
+			}
+			id := taskIDs[taskRef{it.Namespace, it.Ref}]
+			if id == "" || (task != "" && id != task) {
+				task = ""
+				break
+			}
+			task = id
+		}
+		if task != "" && len(members) != 0 {
+			linked[task] = append(linked[task], members...)
+		}
+	}
+	return linked
+}
+
 // buildFlow places every current card, and every forge item no current task
 // claims as the same work, into one stage. A forge item rides on a task card
-// only through the task fact's same_work relation; a pull request that only
+// through an explicit same_work relation in either direction; a pull request that only
 // names a bead stays its own card. forge holds the published forge items;
 // in supplies the clock, window, bead vocabulary, and observation times.
 func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) {
 	shippedAfter := in.Now.Add(-in.Config.ShippedWindow)
-	byRef := map[Ref]Item{}
-	for _, it := range forge {
-		byRef[it.Ref] = it
-	}
+	published := publishedForgeLinks(m, forge)
 	claimed := map[Ref]bool{}
 	byStage := map[Stage][]*Card{}
 	place := func(c *Card) {
@@ -317,17 +364,10 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		if isEpicCard(*c) && epicHasChildren(m, c.Items[0].Ref) {
 			return
 		}
-		var linked []Item
+		linked := published[c.ID]
 		seen := map[Ref]bool{}
-		for _, it := range c.Items {
-			for _, r := range it.Relations {
-				f, ok := byRef[r.To]
-				if r.Kind != RelationSameWork || !ok || seen[r.To] {
-					continue
-				}
-				seen[r.To] = true
-				linked = append(linked, f)
-			}
+		for _, it := range linked {
+			seen[it.Ref] = true
 		}
 		// Every card item beyond the authority fact is a member however it
 		// joined (a relation on the fact, a Bead: body line of its own).

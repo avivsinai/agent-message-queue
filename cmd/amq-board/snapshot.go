@@ -302,6 +302,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
 	acquisition.Messages, acquisition.Evidence = messages, evidence
 	acquisition.AnswerReceipts = answerReceipts
+	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
 	}

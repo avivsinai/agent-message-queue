@@ -152,7 +152,7 @@ func TestDecisionsOverruleReadsBodyFromStoredEvidence(t *testing.T) {
 		t.Fatalf("fixture did not reproduce the body-free projection: %q", got)
 	}
 	model := Model{GeneratedAt: requestNow}
-	if _, err := SelectView("decisions", state, &model, true); err != nil {
+	if _, err := SelectView(t.Context(), "decisions", state, &model, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(model.Decisions.Records) != 1 || model.Decisions.Records[0].State != DecisionOverruled {
@@ -205,7 +205,7 @@ func TestDecisionsShareCleanTextTimesAndReadOnlyLinks(t *testing.T) {
 	record.Context["decision"].(map[string]any)["decided"] = long
 	snapshot := requestSnapshot(record)
 	model := Model{GeneratedAt: requestNow, Inbox: Inbox{Decided: []DecidedRecord{{ID: record.Key}}}}
-	spec, err := SelectView("decisions", snapshot, &model, true)
+	spec, err := SelectView(t.Context(), "decisions", snapshot, &model, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -94,7 +94,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	retained := state
 	state = state.ViewContext(ctx)
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
-	if evidenceErr := state.FillModel(&model, true); evidenceErr != nil {
+	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
 		logf("snapshot evidence not revalidated: %v", evidenceErr)
 		err = evidenceErr

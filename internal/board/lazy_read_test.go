@@ -70,7 +70,7 @@ func TestPlainBoardReadsOnlyPrintedEvidence(t *testing.T) {
 	if err := os.WriteFile(paths[0], []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.FillModel(&model, true); err == nil || !strings.Contains(err.Error(), acq.Messages[0].Key) {
+	if err := state.FillModel(t.Context(), &model, true); err == nil || !strings.Contains(err.Error(), acq.Messages[0].Key) {
 		t.Fatalf("full board with damaged printed evidence: %v", err)
 	}
 }
