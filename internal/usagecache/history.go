@@ -134,6 +134,10 @@ func (s *HistoryStore) SetAsideIndex() error {
 		return err
 	}
 	if err := historyIndexLink(filepath.Join(s.dir, historyIndexFile), stagedPath); err != nil {
+		// SHORTCUT: on a no-link filesystem, the copy can need free space up to
+		// the corrupt index's size. On ENOSPC the pass returns the error and
+		// retries on the next pass, preserving the only copy. Retry after
+		// freeing disk space.
 		// A failed link leaves its destination absent. Recreate the reserved
 		// path without truncating an unexpected entry.
 		_ = staged.Close()
