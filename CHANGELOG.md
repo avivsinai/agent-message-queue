@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.234.0](https://github.com/avivsinai/agent-message-queue/compare/v0.233.0...v0.234.0) (2026-12-09)
+
+
+### Features
+
+* **launch:** retire leftover wakes on amq launch close --stop ([#1994](https://github.com/avivsinai/agent-message-queue/issues/1994)) ([4977301](https://github.com/avivsinai/agent-message-queue/commit/4977301154501cf832f1ab2d8026f80d31e486dd))
+
+
+### Bug Fixes
+
+* **launch:** keep fresh and resume trust per session ([#1997](https://github.com/avivsinai/agent-message-queue/issues/1997)) ([d93afdd](https://github.com/avivsinai/agent-message-queue/commit/d93afdd5b14db823e14d35fd40cb7cb6b4583b69))
+* **wake:** hold input during Claude compaction ([#1996](https://github.com/avivsinai/agent-message-queue/issues/1996)) ([5572a73](https://github.com/avivsinai/agent-message-queue/commit/5572a73076df6b361028cd9d82f6de39b30ef65b))
+
 ## [0.233.0](https://github.com/avivsinai/agent-message-queue/compare/v0.232.0...v0.233.0) (2026-12-08)
 
 
