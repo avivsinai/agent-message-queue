@@ -502,14 +502,18 @@ Usage:
 mailbox under the root: read messages (inbox/cur), sent copies (outbox/sent),
 receipts, and fetched remote files such as images (remote-files), oldest
 first by the creation stamp in the message id, else the modification time. A size
-(B, KB, MB or GB) bounds each mailbox's history by file size. Unread mail,
-dead letters and their receipts, a message whose header does not parse,
-extension data, every copy of a message that 'amq thread open --max-age 0'
+(B, KB, MB or GB) bounds each mailbox's history by file size.
+Unread mail, dead letters and their receipts, a message whose header does not parse,
+messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
+their receipts and referrers, extension data,
+every copy of a message that 'amq thread open --max-age 0'
 lists as open, with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
-this command. A size bound can remove an image an agent has not opened
+this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,
+and their direct referrers stay until removed by hand.
+A size bound can remove an image an agent has not opened
 yet when no unread or open message names it. --history-older-than also
 removes unparsable follow-up timers set aside as follow-ups/*.bad; an
 armed follow-up timer is never removed.
