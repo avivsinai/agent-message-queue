@@ -876,6 +876,9 @@ func requestLine(r Request, now time.Time) string {
 		from = participantLabel(*r.Sender)
 	}
 	line := clean(kindWord(m.Kind, r.Ruling)) + " · " + cleanTitle(m.Subject) + " · from " + clean(from) + " → " + clean(requestRecipients(r)) + " · " + when
+	if r.ReplacedBy != nil {
+		line += " · replaced by " + clean(r.ReplacedBy.ID) + " · " + cleanTitle(r.ReplacedBy.Subject)
+	}
 	return line + requestDeadlineAt(r, now)
 }
 
@@ -902,7 +905,9 @@ func writeRequestProgressLines(b *strings.Builder, r Request, now time.Time) {
 			when = age(now.Sub(p.Created)) + " ago"
 		}
 		line := "latest status · " + clean(participantLabel(p.Seat)) + " · " + when
-		if summary := clean(p.Summary); summary != "" {
+		if p.Deviation {
+			line += " · deviated: " + clean(p.Summary)
+		} else if summary := clean(p.Summary); summary != "" {
 			line += ": " + summary
 		} else if p.Read != nil {
 			line += " · " + p.Read.Command

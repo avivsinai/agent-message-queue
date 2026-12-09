@@ -447,3 +447,19 @@ func TestThreadSettleLeavesAnotherProjectsRequestsWithMyHandle(t *testing.T) {
 		t.Fatalf("beta's inbox holds %d messages, want only the request", len(got))
 	}
 }
+
+func TestThreadSettleRejectsReplacementFromAnotherRequester(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "alpha", "beta")
+	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "old-work", "--kind", "todo", "--subject", "old work", "--body", "old work", "--json")
+	b := runSendJSONForTest(t, "--root", root, "--me", "beta", "--to", "alpha", "--thread", "new-work", "--kind", "todo", "--subject", "new work", "--body", "new work", "--json")
+	err := runThread([]string{"settle", "--root", root, "--me", "alpha", "--thread", "old-work", "--superseded-by", b["id"].(string), "--reason", "work moved"})
+	if exitcode.GetExitCode(err) != exitcode.ExitUsage || !strings.Contains(err.Error(), "from alpha") {
+		t.Fatalf("foreign successor: %v", err)
+	}
+	for _, dir := range []string{fsq.AgentOutboxSent(root, "alpha"), fsq.AgentInboxNew(root, "beta")} {
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 1 {
+			t.Fatalf("expected only the original request in %s, got %v: %v", dir, files, err)
+		}
+	}
+}

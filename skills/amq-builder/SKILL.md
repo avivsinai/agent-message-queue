@@ -84,6 +84,8 @@ any active claimed bead alongside your owed requests.
 
 ## Hand back
 
+When you deviate from a request, use `amq reply --id <request-id> --kind status --labels deviation --subject "<reason>" --body "<progress>"`.
+
 Close the initiator's request when the assignment is complete; with a review,
 that is when the reviewed candidate is ready. Reply on its thread with what
 the brief asks back, and say how you verified it. Then stop.
