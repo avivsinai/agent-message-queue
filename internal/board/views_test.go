@@ -113,6 +113,21 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	}
 	_, nav, _ := strings.Cut(html, `aria-label="Board views">`)
 	nav, _, _ = strings.Cut(nav, "</nav>")
+	if got := strings.Count(nav, `class="nav-icon"`); got != len(m.Config.Pages) {
+		t.Errorf("configured navigation has %d icons, want %d", got, len(m.Config.Pages))
+	}
+	if !strings.Contains(nav, `<summary>Settings</summary>`) || strings.Contains(nav, `<summary>More</summary>`) {
+		t.Error("configured controls are not a collapsed Settings item")
+	}
+	if strings.Contains(nav, `settings-nav" open>`) {
+		t.Error("Settings starts open")
+	}
+	if strings.Contains(nav, `class="sidebar-owner"`) {
+		t.Error("Owner footer must stay outside the scrolling navigation")
+	}
+	if !strings.Contains(html, `</nav><div class="sidebar-owner">`) || !strings.Contains(html, `class="owner-name">Owner</span>`) {
+		t.Error("configured sidebar lacks its static Owner footer")
+	}
 	at := -1
 	for _, id := range []string{"decisions", "home", "flow", "inbox", "requests", "orders"} {
 		next := strings.Index(nav, `data-view-link="`+id+`"`)
@@ -225,6 +240,70 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoDanglingFragments(t, out.String())
+}
+
+func TestConfiguredSidebarMirrorsLiveControls(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"home"}, LandingView: "home", NavLayout: "sidebar"}}
+	var out strings.Builder
+	if err := WriteLiveHTML(&out, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age"} {
+		if got := strings.Count(out.String(), `id="`+id+`"`); got != 1 {
+			t.Errorf("live control %s appears %d times", id, got)
+		}
+	}
+}
+
+func TestHomeOmitsHiddenFloorText(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"home"}}, Stale: true}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Last-known seat evidence is on Floor") {
+		t.Error("Home names Floor outside the configured page set")
+	}
+	html := out.String()
+	stale := strings.Index(html, `<p class="snapshot-stale`)
+	for _, marker := range []string{`<header class="mast-band">`, `<div class="shell">`} {
+		if at := strings.Index(html, marker); stale < 0 || at < 0 || stale > at {
+			t.Errorf("configured stale banner must precede %s", marker)
+		}
+	}
+}
+
+// Regression: a configured Home hid Fleet data when no Floor page was available.
+func TestHomeKeepsFleetFactsWithoutFloor(t *testing.T) {
+	m := healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	m.Config.Pages = []string{"home"}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, fleet, _ := strings.Cut(out.String(), `id="home-floor"`)
+	fleet, _, _ = strings.Cut(fleet, "</section>")
+	if !strings.Contains(fleet, "1 stalled") || strings.Contains(fleet, `class="item-meta current-only"`) {
+		t.Errorf("Home hid its recorded Fleet facts with Floor unavailable: %s", fleet)
+	}
+}
+
+func TestNavigationIconTemplatesCoverEveryConfiguredView(t *testing.T) {
+	for _, v := range boardViews {
+		if v.nav == cliOnly {
+			continue
+		}
+		var out strings.Builder
+		if err := pageTemplate.ExecuteTemplate(&out, "nav-icon", v.ID); err != nil || !strings.Contains(out.String(), "<svg") {
+			t.Errorf("registered HTML view %s has no icon: %v", v.ID, err)
+		}
+	}
+	for _, id := range []string{"org", "status", "roadmap", "projects", "usage", "coders"} {
+		var out strings.Builder
+		if err := pageTemplate.ExecuteTemplate(&out, "nav-icon", id); err != nil || !strings.Contains(out.String(), "<svg") {
+			t.Errorf("upcoming view %s has no icon: %v", id, err)
+		}
+	}
 }
 
 func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
