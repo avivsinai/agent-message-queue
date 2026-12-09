@@ -219,13 +219,19 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		}
 		switch journal.SeatOp.Phase {
 		case SeatOpPhaseSettlingAbsent:
-			if journal.SeatOp.Baseline.Backend == LauncherRex {
+			switch journal.SeatOp.Baseline.Backend {
+			case LauncherRex:
 				return resumeRexSettlingAbsentSeatOp(req, journal, r)
+			case LauncherGhostty:
+				return resumeGhosttySettlingAbsentSeatOp(req, journal, r)
 			}
 			return resumeSettlingAbsentSeatOp(req, journal, r)
 		case SeatOpPhaseIntent, SeatOpPhaseMutated:
-			if journal.SeatOp.Baseline.Backend == LauncherRex {
+			switch journal.SeatOp.Baseline.Backend {
+			case LauncherRex:
 				return resumeRexSeatReplace(req, journal, r)
+			case LauncherGhostty:
+				return resumeGhosttySeatReplace(req, journal, r)
 			}
 			return resumePathBSeatReplace(req, journal, r)
 		default:
@@ -254,11 +260,14 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 
-	if binding.Backend == LauncherRex {
+	switch binding.Backend {
+	case LauncherRex:
 		return replaceRexSeat(req, binding, r)
-	}
-	if binding.Backend != LauncherTMux {
-		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace currently supports tmux and rex (bound backend is %s)", binding.Backend))
+	case LauncherGhostty:
+		return replaceGhosttySeat(req, binding, r)
+	case LauncherTMux:
+	default:
+		r.refuse("seat_backend_unsupported", fmt.Sprintf("seat replace currently supports tmux, rex, and ghostty (bound backend is %s)", binding.Backend))
 		return r
 	}
 	tmuxBackend, ok := req.Backends[LauncherTMux].(*TmuxBackend)
@@ -1937,6 +1946,11 @@ func validateSeatTicketForBinding(root *fsq.DeliveryRoot, b BindingRecord, targe
 		}
 		if ticket.RexSeat.Instance != "" && rexInstancePrefix+ticket.RexSeat.Instance != b.InstanceIdentity && !rexRestoredSeat(b, ticket) {
 			return fmt.Errorf("execution rex server generation differs for %s", target.Agent)
+		}
+	} else if ticket.GhosttySeat != nil {
+		layout = ticket.GhosttySeat.Layout
+		if ticket.GhosttySeat.Terminal != "" {
+			resource = ghosttyTerminalPrefix + ticket.GhosttySeat.Terminal
 		}
 	} else if ticket.SeatLayoutNonce != "" {
 		layout = ticket.SeatLayoutNonce
