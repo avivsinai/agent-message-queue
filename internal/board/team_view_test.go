@@ -2,7 +2,9 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +30,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	discussion := teamTestEntry("question-discussion", "user", "builder-1", 9, "Discuss it in the next review.")
 	discussion.Kind, discussion.Refs, discussion.Labels = "status", []string{discussed.ID}, []string{"discuss"}
 	state := teamEvidenceFixture(t, "alpha", start, older, latest, update, waiting, answered, answer, discussed, discussion)
-	writeTeamRecordAt(t, state.BaseRoot, "alpha", `{"schema_version":1,"session":"alpha","created":"2026-12-01T09:00:00Z"}`)
+	writeTeamRecordAt(t, state.BaseRoot, "alpha", filepath.Join(state.BaseRoot, "checkout"), "2026-12-01T09:00:00Z")
 	model := state.Project(DefaultConfig(), time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC), "test")
 	model.Project = "test" // The declared .amqrc project name.
 	model.Roster = []RosterSession{{Session: "alpha", Agents: []RosterAgent{
@@ -43,7 +45,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 		{Session: "alpha", Handle: "captain", State: StationUnknown, HookActivity: &presence.HookActivity{State: "running", ObservedAt: "2026-12-08T19:58:00Z", SessionID: "session-alpha"}},
 	}
 	t.Setenv("HOME", "/known/home")
-	spec, err := SelectView("team", state, &model, true)
+	spec, err := SelectView(context.Background(), "team", state, &model, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +59,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if team.Agents[2].RoleLabel != "Coder" || team.Agents[2].State != "off" {
 		t.Fatalf("shared seat classification = %+v", team.Agents[2])
 	}
-	if team.Mission == nil || team.Mission.Text != "Bootstrap team" || team.Created != "2026-12-01T09:00:00Z" || team.RecordReadError || team.Repo != "test" {
+	if team.Mission == nil || team.Mission.Text != "Bootstrap team" || team.Created != "2026-12-01T09:00:00Z" || team.RecordReadError || team.Repo != "checkout" {
 		t.Fatalf("derived facts = %+v", team)
 	}
 	if team.Conversation.Coordinator != "hub" || team.Conversation.CoordinatorStatus != "recorded" || team.Conversation.Lead != "captain" {
@@ -90,7 +92,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 			t.Errorf("machine projection exposes %q", leaked)
 		}
 	}
-	for _, expected := range []string{`"view":"team"`, `"role":"lead"`, `"repo":"test"`, `"activity":{"state":"running"`, `"created":"2026-12-08T12:03:00Z"`, `"state":"answered"`, `"state":"discuss"`, `"role":"builder"`, `"from_session":"alpha"`} {
+	for _, expected := range []string{`"view":"team"`, `"role":"lead"`, `"repo":"checkout"`, `"activity":{"state":"running"`, `"created":"2026-12-08T12:03:00Z"`, `"state":"answered"`, `"state":"discuss"`, `"role":"builder"`, `"from_session":"alpha"`} {
 		if !strings.Contains(string(machine), expected) {
 			t.Errorf("machine projection lacks %s", expected)
 		}
@@ -99,7 +101,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if err := WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"id=\"team--alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · builder-model", "provider/builder-model", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#view-inbox\">Answer in the Inbox</a>", "station-waits"} {
+	for _, expected := range []string{"id=\"team/alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · builder-model", "provider/builder-model", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#view-inbox\">Answer in the Inbox</a>", "station-waits"} {
 		if !strings.Contains(html.String(), expected) {
 			t.Errorf("Team HTML lacks %q", expected)
 		}
@@ -144,6 +146,7 @@ func TestTeamReadErrorsKeepTheirOwnSourcesAndHidePaths(t *testing.T) {
 
 func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
 	root := t.TempDir()
+	initTeamRecordRoot(t, root)
 	model := Model{Project: "field-demo", Roster: []RosterSession{
 		{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "coordinator", Role: "coordinator"}}}},
 		{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder", Model: "provider/demo"}}}},

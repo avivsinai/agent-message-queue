@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"html/template"
+	"net/url"
 	"strings"
 	"time"
 
@@ -27,7 +28,8 @@ type teamNavigationLink struct{ ID, Name string }
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.
 type TeamViewPage struct {
-	Sessions []TeamSessionPage `json:"sessions"`
+	Sessions        []TeamSessionPage `json:"sessions"`
+	RecordReadError bool              `json:"record_read_error,omitempty"`
 }
 
 type TeamSessionPage struct {
@@ -64,9 +66,9 @@ type teamAgentFace struct {
 
 func teamSessionID(session string) string {
 	if session == "" {
-		return "team--base"
+		return "team/base"
 	}
-	return "team--" + session
+	return "team/" + url.PathEscape(session)
 }
 
 func teamRoleLabel(role string) string {
@@ -175,6 +177,10 @@ func teamAskLine(questions []TeamOwnerQuestion) string {
 
 func writeTeam(b *strings.Builder, view TeamViewPage) {
 	b.WriteString("\n== Team ==\n")
+	if view.RecordReadError {
+		b.WriteString("Team records could not be read.\n")
+		return
+	}
 	if len(view.Sessions) == 0 {
 		b.WriteString("This is not a team name. Pick a team in the sidebar.\n")
 		return
@@ -232,8 +238,10 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 			if subject := clean(message.Subject); subject != "" {
 				fmt.Fprintf(b, "      %s\n", subject)
 			}
-			if body := clean(message.Body); body != "" {
-				fmt.Fprintf(b, "      %s\n", body)
+			if body := cleanTeamMessageText(message.Body); body != "" {
+				for _, line := range strings.Split(body, "\n") {
+					fmt.Fprintf(b, "      %s\n", line)
+				}
 			}
 			if message.BodyReadError {
 				b.WriteString("      Message body unavailable; metadata remains.\n")
@@ -243,6 +251,16 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 			}
 		}
 	}
+}
+
+func cleanTeamMessageText(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = clean(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func teamCoderCount(agents []teamAgentFace) int {

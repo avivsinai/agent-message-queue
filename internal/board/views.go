@@ -80,7 +80,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "team", Title: "Team", nav: secondaryNav, navHook: "teams",
-		prepare: func(s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
+		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
 		page:    func(_ *pageData, m Model) any { return m.TeamPage },
 		text:    func(b *strings.Builder, m Model) { writeTeam(b, m.TeamPage) },
 		fields:  teamViewFields,

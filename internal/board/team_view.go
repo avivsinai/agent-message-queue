@@ -27,6 +27,12 @@ func (s Snapshot) fillTeam(m *Model) {
 		}
 	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions))}
+	records, err := readTeamRecords(s.BaseRoot)
+	if err != nil {
+		out.RecordReadError = true
+		m.TeamPage = out
+		return
+	}
 	for _, group := range seats.Sessions {
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
@@ -39,7 +45,10 @@ func (s Snapshot) fillTeam(m *Model) {
 		if len(teamSeats) == 0 {
 			continue
 		}
-		record, _ := readTeamRecord(s.BaseRoot, group.Session)
+		record, hasRecord := records[group.Session]
+		if hasRecord && record.closed {
+			continue
+		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
 		agents := teamAgentFaces(teamSeats)
 		for i := range agents {
@@ -49,9 +58,13 @@ func (s Snapshot) fillTeam(m *Model) {
 				}
 			}
 		}
+		repo := teamRepoLabel(m.Project, s.BaseRoot)
+		if hasRecord {
+			repo = record.repo
+		}
 		page := TeamSessionPage{
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
-			Repo: teamRepoLabel(m.Project, s.BaseRoot), Created: record.Created, RecordReadError: record.ReadError,
+			Repo: repo, Created: record.created,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)

@@ -1,9 +1,9 @@
 {{with .Data}}
-<section class="view view-team" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+<section class="view view-team" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}"{{if .RecordReadError}} data-team-record-error{{end}}>
   <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.ID}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
     {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
   </div></div></div>
-  <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if not .Sessions}}This is not a team name. Pick a team in the sidebar.{{end}}</p>
+  <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}This is not a team name. Pick a team in the sidebar.{{end}}</p>
   {{range $index, $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}"{{if $index}} hidden{{end}}>
     <p class="team-facts">{{teamFacts $team}}</p>

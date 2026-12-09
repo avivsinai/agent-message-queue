@@ -26,15 +26,18 @@
       if (text) { text.classList.toggle("clamped", !more.open); }
     });
   }
-  function requestedTeam() {
-    try { return decodeURIComponent(window.location.hash.slice(1)); }
+  function decodedFragment(value) {
+    try { return decodeURIComponent(value); }
     catch (e) { return ""; }
+  }
+  function requestedTeam() {
+    return decodedFragment(window.location.hash.slice(1));
   }
   function selectTeam(view) {
     var articles = Array.prototype.slice.call(view.querySelectorAll(".team-session"));
     var id = requestedTeam();
-    var requested = id.indexOf("team--") === 0;
-    var name = requested ? id.slice(6) : "";
+    var requested = id.indexOf("team/") === 0;
+    var name = requested ? id.slice(5) : "";
     var valid = requested && /^[a-z0-9_][a-z0-9_-]*$/.test(name);
     var selected = null;
     if (valid) {
@@ -50,10 +53,14 @@
       chip.hidden = !selected || chip.dataset.teamState !== selected.id;
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-view-link="team"]'), function (link) {
-      if (selected && link.getAttribute("href") === "#" + selected.id) { link.setAttribute("aria-current", "page"); }
+      if (selected && decodedFragment(link.getAttribute("href")) === "#" + selected.id) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
     var empty = view.querySelector("[data-team-empty]");
+    if (empty && view.hasAttribute("data-team-record-error")) {
+      empty.hidden = false;
+      return;
+    }
     if (empty) {
       empty.hidden = !!selected;
       empty.textContent = !valid ? "This is not a team name. Pick a team in the sidebar." : "No open team has this name. A closed team leaves the sidebar and the Org view.";

@@ -62,7 +62,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	conversation := TeamConversation{Messages: []TeamChatMessage{mission, long}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{question, answered}, Lead: "captain", LeadStatus: "recorded", LeadCount: 1, Coordinator: "hub", CoordinatorStatus: "recorded", CoordinatorCount: 1, Mission: quote, LastReport: &TeamQuote{Message: report, Text: "Ready with receipts"}}
 	conversation.events = []TeamTimelineEntry{{Message: &mission}, {Question: &question}, {Question: &answered}, {Message: &long}}
 	view := TeamViewPage{Sessions: []TeamSessionPage{{
-		Session: "alpha", ID: "team--alpha", Name: "alpha", Repo: "demo-repo", Created: "2026-12-01T09:00:00Z",
+		Session: "alpha", ID: "team/alpha", Name: "alpha", Repo: "demo-repo", Created: "2026-12-01T09:00:00Z",
 		LeadSession: &teamAgentFace{Handle: "captain", Role: "lead", RoleLabel: "Team lead", State: "running", StateWord: "running", Glyph: "●"},
 		Agents: []teamAgentFace{
 			{Handle: "captain", Role: "lead", RoleLabel: "Team lead", Directory: "~/project", Model: "model-a", State: "running", StateWord: "running", Glyph: "●"},
@@ -70,7 +70,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		},
 		Mission: quote, Conversation: conversation,
 	}, {
-		Session: "beta", ID: "team--beta", Name: "beta",
+		Session: "beta", ID: "team/beta", Name: "beta",
 		Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}},
 	}}}
 	spec := ViewSpec{ID: "team", Title: "Team", nav: secondaryNav, navHook: "teams", page: func(_ *pageData, _ Model) any { return view }}
@@ -81,20 +81,20 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team--alpha" data-view-link="team"`, `href="#team--beta" data-view-link="team">beta</a>`, `id="team--beta" data-team-name="beta" hidden`} {
+	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `href="#team%2fbeta" data-view-link="team">beta</a>`, `id="team/beta" data-team-name="beta" hidden`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}
 	}
 	position := -1
-	for _, fragment := range []string{"id=\"team--alpha\"", "Repo demo-repo", "team lead captain", "open since 1 Dec 2026", "<h2>Mission</h2>", "Not in the team record.", "The first message from the lead,", "Mission from the lead", "<h2>Last report to the lead</h2>", "<h2>Agents</h2>", "aria-label=\"Conversation\""} {
+	for _, fragment := range []string{"id=\"team/alpha\"", "Repo demo-repo", "team lead captain", "open since 1 Dec 2026", "<h2>Mission</h2>", "Not in the team record.", "The first message from the lead,", "Mission from the lead", "<h2>Last report to the lead</h2>", "<h2>Agents</h2>", "aria-label=\"Conversation\""} {
 		at := strings.Index(out, fragment)
 		if at < position {
 			t.Fatalf("%q is missing or out of order", fragment)
 		}
 		position = at
 	}
-	for _, expected := range []string{"<details class=\"team-more\">", "Show all", "Show less", "Long body &lt;script&gt;not markup&lt;/script&gt;", "Coder · model-a", "provider/model-a", "Ready with receipts", "aria-label=\"Messages\" tabindex=\"0\" data-team-chat=\"team--alpha\""} {
+	for _, expected := range []string{"<details class=\"team-more\">", "Show all", "Show less", "Long body &lt;script&gt;not markup&lt;/script&gt;", "Coder · model-a", "provider/model-a", "Ready with receipts", "aria-label=\"Messages\" tabindex=\"0\" data-team-chat=\"team/alpha\""} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("rendered Team lacks %q", expected)
 		}
@@ -127,7 +127,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 }
 
 func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
-	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team--alpha", Name: "alpha", Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}}}}}}
+	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}}}}}}
 	var out strings.Builder
 	if err := WriteHTML(&out, model, ""); err != nil {
 		t.Fatal(err)
@@ -145,8 +145,8 @@ func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
 func TestTeamTextOmitsMissingRecordFacts(t *testing.T) {
 	quote := &TeamQuote{Message: TeamChatMessage{From: "hub", To: []string{"captain"}, Created: "2026-12-08T11:00:00Z"}, Text: "First verified instruction"}
 	page := TeamViewPage{Sessions: []TeamSessionPage{
-		{ID: "team--alpha", Name: "alpha", RecordReadError: true, Mission: quote, Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}}},
-		{ID: "team--base", Name: "base root", Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}}},
+		{ID: "team/alpha", Name: "alpha", RecordReadError: true, Mission: quote, Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}}},
+		{ID: "team/base", Name: "base root", Agents: []teamAgentFace{}, Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}}},
 	}}
 	var out strings.Builder
 	writeTeam(&out, page)

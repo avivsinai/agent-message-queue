@@ -79,7 +79,8 @@
   function selectView(focus) {
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
-    var teamRequested = window.location.hash.indexOf("#team--") === 0;
+    var teamRequested = false;
+    try { teamRequested = decodeURIComponent(window.location.hash).indexOf("#team/") === 0; } catch (e) {}
     var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested || (teamRequested && view.dataset.view === "team"); });
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }); }
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === document.body.dataset.defaultView; }) || views[0]; }
@@ -89,7 +90,7 @@
     views.forEach(function (view) { view.hidden = view !== chosen; });
     if (current === "team" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
-      if (current === "team" && link.getAttribute("href").indexOf("#team--") === 0) { return; }
+      if (current === "team" && link.dataset.viewLink === "team") { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });

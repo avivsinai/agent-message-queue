@@ -89,7 +89,7 @@ commands.
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
 and above, retaining the same navigation DOM and a browser-local choice. Every face keeps the Floor and Cost names. Teams sits under More as a list of
-declared teams. `/<token>/#team--<session>` selects one team on the protected
+declared teams. `/<token>/#team/<session>` selects one team on the protected
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
@@ -291,16 +291,16 @@ one declared `coordinator` across the published roster is the general lead.
 Human mailboxes are not agent seats. These rules never infer identity from a
 handle or presence claim.
 
-The optional owner record `<base-root>/extensions/teams/<session>.json` is
-read as an owned regular file of at most 16 KiB. It carries only
-`schema_version: 1`, the matching `session`, and optional RFC 3339 `created`.
-Unknown fields are invalid. That timestamp supplies `open since`. An absent,
-invalid or unreadable record omits that header fact. The unnamed base roster
-has no team record. File timestamps do not replace the owner-recorded creation
-time.
+The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
+is read through `internal/team`, the same reader used by the team companion.
+Its `repo` supplies the header's repository folder name without exposing the
+path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
+not listed. The roster still supplies declared membership; the record does not
+supply Mission text. The unnamed base roster has no team record.
 
-Repo is the declared `.amqrc` project name, or the pinned base-root folder
-name when no project name is declared. It does not expose the project path.
+Without a matching record, an absent record omits `open since`, and Repo is the
+declared `.amqrc` project name or pinned base-root folder name. File timestamps
+do not replace the recorded creation time.
 Mission always says `Not in the team record`, then quotes the earliest
 verified direct message to the declared team lead from the declared
 coordinator or the owner, whichever came first. The respective labels are

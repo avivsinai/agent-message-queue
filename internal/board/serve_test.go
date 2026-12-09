@@ -174,6 +174,7 @@ func TestLiveRoutesNeedTheToken(t *testing.T) {
 		{"/refresh", http.StatusNotFound},
 		{"/0123456789abcdef0123456789abcdee/model.json", http.StatusNotFound},
 		{"/0123456789abcdef0123456789abcdee/refresh", http.StatusNotFound},
+		{"/" + token + "/team", http.StatusNotFound},
 		{"/" + token + "/model.json", http.StatusOK},
 		{"/" + token + "/pane.json", http.StatusOK},
 	} {

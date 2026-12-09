@@ -2,31 +2,108 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	rootconfig "github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 )
 
-func writeTeamRecordFixture(t *testing.T, session, data string) string {
+func initTeamRecordRoot(t *testing.T, root string) {
 	t.Helper()
-	root := t.TempDir()
-	writeTeamRecordAt(t, root, session, data)
-	return root
+	t.Setenv("AM_BASE_ROOT", root)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "meta", "config.json")
+	if _, err := os.Stat(path); err == nil {
+		return
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := rootconfig.WriteConfig(path, rootconfig.Config{Version: 1}, false); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func writeTeamRecordAt(t *testing.T, root, session, data string) {
+func writeTeamRecordAt(t *testing.T, root, session, repo, created string) {
 	t.Helper()
-	path := filepath.Join(root, "extensions", "teams", session+".json")
+	initTeamRecordRoot(t, root)
+	if repo == "" {
+		repo = filepath.Join(root, "repo")
+	}
+	record := teamlayer.Record{
+		Schema: teamlayer.SchemaVersion, Name: session, Repo: repo, Session: session,
+		State: "open", Lead: teamlayer.Seat{Handle: session + "-lead", Program: "pi", Worktree: filepath.Join(repo, "lead")},
+		Coders: []teamlayer.Seat{
+			{Handle: session + "-1", Program: "pi", Worktree: filepath.Join(repo, "builder"), Model: "provider/shared-model"},
+			{Handle: session + "-2", Program: "codex", Worktree: filepath.Join(repo, "reviewer"), Model: "provider/shared-model"},
+		},
+		CreatedUTC: created,
+	}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "extensions", "amq-team", "teams", session+".json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestLiveRefreshesTeamRecordWhenOnlyItChanges(t *testing.T) {
+func setTeamRecordState(t *testing.T, root, session, state string) {
+	t.Helper()
+	path := filepath.Join(root, "extensions", "amq-team", "teams", session+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record teamlayer.Record
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.State = state
+	if state == "closed" && record.ClosedUTC == "" {
+		closed := "2026-12-03T09:00:00Z"
+		record.ClosedUTC = closed
+	}
+	data, err = json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTeamUsesSharedRecordsAndHidesClosedTeams(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "checkout")
+	const created = "2026-12-01T09:00:00+02:00"
+	writeTeamRecordAt(t, root, "alpha", repo, created)
+	facts, err := readTeamRecords(root)
+	if err != nil || facts["alpha"].repo != "checkout" || facts["alpha"].created != created {
+		t.Fatalf("shared record facts = %+v, err = %v", facts, err)
+	}
+	model := Model{Project: "unrelated-project", Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder"}}}}}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Repo != "checkout" || model.TeamPage.Sessions[0].Created != created {
+		t.Fatalf("shared record projection = %+v", model.TeamPage)
+	}
+	setTeamRecordState(t, root, "alpha", "closed")
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 0 || model.TeamPage.RecordReadError {
+		t.Fatalf("closed team was projected: %+v", model.TeamPage)
+	}
+}
+
+func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 	var logs []string
 	var builds int
 	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
@@ -34,86 +111,57 @@ func TestLiveRefreshesTeamRecordWhenOnlyItChanges(t *testing.T) {
 	root := t.TempDir()
 	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
 		model := build(ctx, cfg, force)
-		model.BaseRoot = root
-		record, _ := readTeamRecord(model.BaseRoot, "s1")
-		model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "s1", Created: record.Created, RecordReadError: record.ReadError}}}
+		model.BaseRoot, model.Project = root, "test"
+		facts, _ := readTeamRecords(root)
+		record, ok := facts["s1"]
+		if !ok || record.closed {
+			model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{}}
+			return model
+		}
+		model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "s1", Created: record.created, Repo: record.repo}}}
 		return model
 	}
+	writeTeamRecordAt(t, root, "s1", "", "")
 	l.ReadRequests()
-	// This fixture models unchanged queue facts. The optional file is the
-	// only reason a normal read can need a new projection.
+	// This fixture models unchanged queue facts. Only record facts need a
+	// fresh projection.
 	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
 	l.Refresh(context.Background(), true)
 	start := builds
-	for i, created := range []string{"2026-12-01T09:00:00Z", "2026-12-02T09:00:00Z"} {
-		writeTeamRecordAt(t, l.model.BaseRoot, "s1", `{"schema_version":1,"session":"s1","created":"`+created+`"}`)
+	steps := []struct {
+		repo, created, state, wantRepo, wantCreated string
+	}{
+		{created: "2026-12-01T09:00:00Z", wantRepo: "repo", wantCreated: "2026-12-01T09:00:00Z"},
+		{created: "2026-12-02T09:00:00Z", wantRepo: "repo", wantCreated: "2026-12-02T09:00:00Z"},
+		{repo: filepath.Join(root, "repository"), created: "2026-12-02T09:00:00Z", wantRepo: "repository", wantCreated: "2026-12-02T09:00:00Z"},
+		{repo: filepath.Join(root, "repository"), created: "2026-12-02T09:00:00Z", state: "closed"},
+	}
+	for i, step := range steps {
+		writeTeamRecordAt(t, root, "s1", step.repo, step.created)
+		if step.state != "" {
+			setTeamRecordState(t, root, "s1", step.state)
+		}
 		l.Refresh(context.Background(), false)
-		if got := l.model.TeamPage.Sessions[0].Created; got != created {
-			t.Fatalf("cached creation time = %q, want %q", got, created)
+		if got := len(l.model.TeamPage.Sessions); got != 0 {
+			if got != 1 || l.model.TeamPage.Sessions[0].Repo != step.wantRepo || l.model.TeamPage.Sessions[0].Created != step.wantCreated {
+				t.Fatalf("record projection = %+v, want repo %q and creation %q", l.model.TeamPage.Sessions, step.wantRepo, step.wantCreated)
+			}
+		} else if step.state != "closed" {
+			facts, err := readTeamRecords(root)
+			t.Fatalf("step %d lost its open team: %+v; records = %+v, err = %v", i, l.model.TeamPage, facts, err)
 		}
 		if builds != start+i+1 {
 			t.Fatalf("record %d caused %d builds", i+1, builds)
 		}
 	}
 	l.Refresh(context.Background(), false)
-	if builds != start+2 {
+	if builds != start+len(steps) {
 		t.Fatalf("unchanged record caused an extra build: %d", builds)
 	}
 }
 
-func TestReadTeamRecordUsesTheMatchingSessionAndOptionalCreation(t *testing.T) {
-	root := writeTeamRecordFixture(t, "alpha", `{"schema_version":1,"session":"alpha","created":"2026-12-01T09:00:00+02:00"}`)
-	got, err := readTeamRecord(root, "alpha")
-	if err != nil || got.Created != "2026-12-01T09:00:00+02:00" || got.ReadError {
-		t.Fatalf("record = %+v, err = %v", got, err)
-	}
-	missing, err := readTeamRecord(root, "missing")
-	if err != nil || missing != (teamRecord{}) {
-		t.Fatalf("missing record = %+v, err = %v", missing, err)
-	}
-	withoutTime, err := readTeamRecord(writeTeamRecordFixture(t, "alpha", `{"schema_version":1,"session":"alpha"}`), "alpha")
-	if err != nil || withoutTime != (teamRecord{}) {
-		t.Fatalf("optional creation time = %+v, err = %v", withoutTime, err)
-	}
-	unpinned, err := readTeamRecord("", "alpha")
-	if err == nil || !unpinned.ReadError {
-		t.Fatalf("unpinned record = %+v, err = %v", unpinned, err)
-	}
-}
-
-func TestReadTeamRecordRefusesASymlink(t *testing.T) {
-	root := writeTeamRecordFixture(t, "other", `{"schema_version":1,"session":"alpha","created":"2026-12-01T09:00:00Z"}`)
-	if err := os.Symlink(filepath.Join(root, "extensions", "teams", "other.json"), filepath.Join(root, "extensions", "teams", "alpha.json")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := readTeamRecord(root, "alpha")
-	if err == nil || !got.ReadError || got.Created != "" {
-		t.Fatalf("symlink record = %+v, err = %v", got, err)
-	}
-}
-
-func TestReadTeamRecordRefusesInvalidRecords(t *testing.T) {
-	for _, test := range []struct {
-		name, data string
-	}{
-		{name: "stored mission", data: `{"schema_version":1,"session":"alpha","mission":"not the source"}`},
-		{name: "stored repository", data: `{"schema_version":1,"session":"alpha","repo_key":"not the source"}`},
-		{name: "another session", data: `{"schema_version":1,"session":"other","created":"2026-12-01T09:00:00Z"}`},
-		{name: "invalid creation time", data: `{"schema_version":1,"session":"alpha","created":"yesterday"}`},
-		{name: "invalid UTF-8", data: "{\"schema_version\":1,\"session\":\"alpha\",\"created\":\"\xff\"}"},
-		{name: "unknown field", data: `{"schema_version":1,"session":"alpha","updated_at":"2026-12-08T19:00:00Z"}`},
-		{name: "trailing document", data: `{"schema_version":1,"session":"alpha"} {}`},
-		{name: "oversized record", data: `{"schema_version":1,"session":"alpha","created":"` + strings.Repeat("m", teamRecordLimit) + `"}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := writeTeamRecordFixture(t, "alpha", test.data)
-			got, err := readTeamRecord(root, "alpha")
-			if err == nil || !got.ReadError || got.Created != "" {
-				t.Fatalf("record = %+v, err = %v", got, err)
-			}
-			if strings.Contains(err.Error(), root) {
-				t.Fatalf("public error leaks record path: %v", err)
-			}
-		})
+func TestReadTeamRecordsRefusesAnUnpinnedRoot(t *testing.T) {
+	if _, err := readTeamRecords(""); err == nil {
+		t.Fatal("an unpinned root was accepted")
 	}
 }

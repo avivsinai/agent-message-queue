@@ -202,16 +202,28 @@ func (l *Live) beforeRead() {
 // teamRecordsReady checks records outside the immutable publication. A team
 // writer can atomically rename a record after a queue commit without changing
 // its generation, so the publication check alone is insufficient.
+// Compare the shared record facts even when queue inputs are unchanged. A
+// closed, replaced or unreadable record invalidates the matching page.
 func (l *Live) teamRecordsReady() bool {
 	l.mu.Lock()
-	baseRoot, sessions := l.model.BaseRoot, l.model.TeamPage.Sessions
+	baseRoot, project, page := l.model.BaseRoot, l.model.Project, l.model.TeamPage
 	l.mu.Unlock()
 	if baseRoot == "" {
-		return len(sessions) == 0
+		return !page.RecordReadError && len(page.Sessions) == 0
 	}
-	for _, session := range sessions {
-		current, err := readTeamRecord(baseRoot, session.Session)
-		if err != nil || current.Created != session.Created || current.ReadError != session.RecordReadError {
+	records, err := readTeamRecords(baseRoot)
+	if err != nil || page.RecordReadError {
+		return false
+	}
+	for _, session := range page.Sessions {
+		repo, created := teamRepoLabel(project, baseRoot), ""
+		if record, ok := records[session.Session]; ok {
+			if record.closed {
+				return false
+			}
+			repo, created = record.repo, record.created
+		}
+		if session.Repo != repo || session.Created != created {
 			return false
 		}
 	}
@@ -371,7 +383,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			return
 		}
 		switch rest {
-		case "", "team":
+		case "":
 			l.mu.Lock()
 			page := l.page
 			l.mu.Unlock()
