@@ -90,4 +90,5 @@ type Effects struct {
 	Clock   Clock
 	Command Runner
 	Store   Persistence
+	History HistoryDecoder
 }

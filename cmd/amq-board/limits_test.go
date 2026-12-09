@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 )
 
 // Configured Claude homes reach only Claude's bounded auth read; Codex's
@@ -22,7 +25,7 @@ func TestLimitsRequestUsesConfiguredHarnessHomes(t *testing.T) {
 	t.Setenv("PATH", dir)
 	claudeHome, codexHome := filepath.Join(dir, "c-home"), filepath.Join(dir, "x-home")
 	homes := map[string][]string{boardusage.Claude: {claudeHome}, boardusage.Codex: {codexHome}}
-	got := limitsRequest(homes, 3*time.Second)
+	got := limitsRequest(boardusage.Config{Homes: homes}, 3*time.Second)
 	if got.Claude.Bin != filepath.Join(dir, "claude") || !slices.Equal(got.Claude.Homes, []string{claudeHome}) {
 		t.Errorf("Claude request = %+v", got.Claude)
 	}
@@ -31,5 +34,52 @@ func TestLimitsRequestUsesConfiguredHarnessHomes(t *testing.T) {
 	}
 	if got.Interval != 5*time.Minute || got.Deadline != 3*time.Second {
 		t.Errorf("cadence = %s, deadline = %s", got.Interval, got.Deadline)
+	}
+	if !slices.Equal(got.History.Homes[boardusage.Claude], []string{claudeHome}) {
+		t.Errorf("history request = %+v", got.History)
+	}
+}
+
+func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, transcriptHome := filepath.Join(home, "bin"), filepath.Join(home, "transcripts")
+	path := filepath.Join(transcriptHome, "projects", "demo", "one.jsonl")
+	for _, dir := range []string{bin, filepath.Dir(path)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	header := `{"sessionId":"session","timestamp":"2026-12-08T10:00:00Z","cwd":"/work/demo","type":"progress"}` + "\n"
+	row := `{"sessionId":"session","requestId":"request","timestamp":"2026-12-08T10:00:00Z","version":"2.1.267","type":"assistant","message":{"id":"one","model":"claude-sonnet-4-6","usage":{"input_tokens":1,"output_tokens":2}}}` + "\n"
+	if err := os.WriteFile(path, []byte(header+row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(home, "facts-called")
+	for _, name := range []string{"claude", "codex"} {
+		script := "#!/bin/sh\n" + fmt.Sprintf("echo called >> %q\n", marker) + "exit 0\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", home)
+	(&serveLimits{}).collectHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}})
+	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {
+		t.Fatalf("history ran a facts command: %q, %v", calls, err)
+	}
+	store, err := usagecache.New(filepath.Join(home, ".amq", "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := history.LoadIndex()
+	if err != nil || len(index.Files) != 1 {
+		t.Fatalf("history did not collect the transcript: files=%d, %v", len(index.Files), err)
 	}
 }
