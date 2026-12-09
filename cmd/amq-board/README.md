@@ -853,6 +853,9 @@ Omit both notice flags to publish without sending notices. Install starts
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits
 of its path's SHA-256 digest; reinstalling from another directory using the
 same store replaces the service and updates its working directory.
+Before changing a login unit, install verifies the full published history.
+Large histories can take longer than a board view's ten-second read budget.
+Interrupting this verification leaves the login unit untouched.
 Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2

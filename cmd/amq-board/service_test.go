@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
@@ -336,7 +338,31 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(run.store.Dir, "serve.log"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	install(true)
+	// y6cl: let the full publication read exceed the old ten-second budget
+	// deterministically, without building a large history or delaying CI.
+	synctest.Test(t, func(t *testing.T) {
+		writer, err := os.OpenFile(filepath.Join(run.store.Dir, "writer.lock"), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = writer.Close() }()
+		if held, err := lock.TryLock(writer); err != nil || !held {
+			t.Fatalf("hold publication lock: held=%v err=%v", held, err)
+		}
+		unlocked := make(chan struct{})
+		go func() {
+			defer close(unlocked)
+			time.Sleep(11 * time.Second)
+			if err := lock.Unlock(writer); err != nil {
+				t.Error(err)
+			}
+		}()
+		defer func() { <-unlocked }()
+		withServe := true
+		if code := runServiceInstall("sample", nil, "", &withServe, false); code != 0 {
+			t.Fatalf("install after delayed publication read exited %d", code)
+		}
+	})
 	assertServe(true)
 	info, err := os.Stat(filepath.Join(run.store.Dir, "serve.log"))
 	wantLogMode := os.FileMode(0o644)

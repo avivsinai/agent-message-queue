@@ -301,7 +301,9 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
-	if _, err := store.Read(); err != nil {
+	// Verify the full publication before changing the login service. Its
+	// evidence grows with the project history and can outlast a view read.
+	if _, err := store.ReadContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
