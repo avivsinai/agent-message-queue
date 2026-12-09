@@ -441,33 +441,26 @@ func (keepConversationTestClaude) Capabilities(context.Context) AdapterCapabilit
 	return AdapterCapabilities{Provider: ClaudeProvider, Mode: AdapterModeMint, Available: true, ProviderVersion: "test", Fresh: true, Resume: true}
 }
 
-// keepConversationTestAdapter installs production Claude grammar with a regular,
-// executable provider file while retaining the synthetic terminal backend.
-func keepConversationTestAdapter(t *testing.T) HarnessAdapter {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), ClaudeProvider)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return keepConversationTestClaude{NewClaudeAdapter(path)}
-}
-
 // Match a legacy synthetic seat ticket to the current production carrier. Its
 // saved conversation identity, holder, execution and evidence are unchanged.
-func keepConversationTestMintTicket(t *testing.T, root *fsq.DeliveryRoot, handle string) {
+func keepConversationTestMintTicket(t *testing.T, root *fsq.DeliveryRoot, handle string) HarnessAdapter {
 	t.Helper()
 	ticket, err := LoadExecutionTicket(root, handle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := ticket.ProviderExecutable
-	prefix := slices.Index(ticket.TargetArgv, provider)
-	if prefix < 0 {
-		t.Fatal("fixture provider executable is absent from target argv")
+	path := filepath.Join(t.TempDir(), ClaudeProvider)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	ticket.TargetArgv = append(ticket.TargetArgv[:prefix+1], "--session-id", ticket.ConversationID)
-	ticket.DynamicArgv = []DynamicArg{{Index: prefix + 2, Kind: DynamicArgConversationID}}
-	ticket.ProviderExecutable = provider
+	ticket.TargetArgv = []string{path, "--session-id", ticket.ConversationID}
+	ticket.DynamicArgv = []DynamicArg{{Index: 1 + 1, Kind: DynamicArgConversationID}}
+	canonical, identity, err := canonicalFile(ticket.TargetArgv[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ProviderExecutable = canonical
+	ticket.ProviderExecutableIdentity = identity
 	lease, err := AcquireLease(root, ticket.LaunchNonce)
 	if err != nil {
 		t.Fatal(err)
@@ -479,6 +472,7 @@ func keepConversationTestMintTicket(t *testing.T, root *fsq.DeliveryRoot, handle
 	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
+	return keepConversationTestClaude{ClaudeAdapter: NewClaudeAdapter(path)}
 }
 
 func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {

@@ -284,8 +284,7 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 
 func TestGhosttyReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
-	f.replace.Adapters[ClaudeProvider] = keepConversationTestAdapter(t)
-	keepConversationTestMintTicket(t, f.replace.Root, "coder")
+	f.replace.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.replace.Root, "coder")
 	f.replace.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
 	f.replace.KeepConversation = true
 	res := ReplaceSeat(f.replace)

@@ -671,8 +671,7 @@ func TestCmuxReplaceSeatHappyPath(t *testing.T) {
 
 func TestCmuxReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
-	f.replace.Adapters[ClaudeProvider] = keepConversationTestAdapter(t)
-	keepConversationTestMintTicket(t, f.replace.Root, "coder")
+	f.replace.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.replace.Root, "coder")
 	f.replace.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
 	f.replace.KeepConversation = true
 	res := ReplaceSeat(f.replace)
