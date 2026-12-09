@@ -54,11 +54,7 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"unknown page is refused", `{"liveness_window":"5m","pages":["home","mystery"]}`, oneBadKeyChecks("pages")},
 		{"duplicate page is refused", `{"liveness_window":"5m","pages":["home","home"]}`, oneBadKeyChecks("pages")},
 		{"empty page set is refused", `{"liveness_window":"5m","pages":[]}`, oneBadKeyChecks("pages")},
-		{"CLI-only IDs stay valid for machine faces", `{"pages":["home","next"]}`, func(t *testing.T, cfg FileConfig, warnings []string) {
-			if len(warnings) != 0 || strings.Join(cfg.Board.Pages, ",") != "home,next" {
-				t.Fatalf("CLI-only page config = %+v, warnings %v", cfg.Board.Pages, warnings)
-			}
-		}},
+		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
 		{"CLI-only landing is refused", `{"liveness_window":"5m","landing_view":"next"}`, oneBadKeyChecks("landing_view")},
 		{"landing must be listed", `{"liveness_window":"5m","pages":["home"],"landing_view":"inbox"}`, oneBadKeyChecks("landing_view")},
 		{"navigation layout is validated", `{"liveness_window":"5m","nav_layout":"rail"}`, oneBadKeyChecks("nav_layout")},

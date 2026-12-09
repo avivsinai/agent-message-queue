@@ -680,8 +680,9 @@ renders only those three HTML pages, in that flat navigation order, and
 lands on Home. Every listed HTML page is primary, even when it normally sits
 under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
 `top` and `sidebar`; the browser's saved Navigation choice takes precedence.
-Unknown, duplicate, or empty page IDs are refused with a key-specific
-warning. The page emits no links to unrendered sections. The HTML selection
+`pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
+CLI-only IDs are refused with a key-specific warning. The page emits no
+links to unrendered sections. The HTML selection
 does not limit `--view`, selected text, or selected JSON; those machine faces
 keep every registered view, including CLI-only IDs. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,

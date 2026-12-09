@@ -395,8 +395,12 @@ func validatePages(pages []string) error {
 			return fmt.Errorf("entry %d repeats view %q", i, id)
 		}
 		seen[id] = true
-		if _, err := boardViews.lookup(id); err != nil {
+		v, err := boardViews.lookup(id)
+		if err != nil {
 			return fmt.Errorf("entry %d: %w", i, err)
+		}
+		if v.nav == cliOnly {
+			return fmt.Errorf("entry %d: view %q has no HTML page", i, id)
 		}
 	}
 	return nil

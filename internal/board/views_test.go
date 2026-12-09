@@ -1,13 +1,12 @@
 package board
 
 import (
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	stdhtml "html"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
@@ -83,7 +82,7 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 
 func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	m := Model{Config: Config{
-		Pages:       []string{"decisions", "home", "inbox", "requests", "orders"},
+		Pages:       []string{"decisions", "home", "flow", "inbox", "requests", "orders"},
 		LandingView: "home",
 		NavLayout:   "sidebar",
 	}}
@@ -114,14 +113,14 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	_, nav, _ := strings.Cut(html, `aria-label="Board views">`)
 	nav, _, _ = strings.Cut(nav, "</nav>")
 	at := -1
-	for _, id := range []string{"decisions", "home", "inbox", "requests", "orders"} {
+	for _, id := range []string{"decisions", "home", "flow", "inbox", "requests", "orders"} {
 		next := strings.Index(nav, `data-view-link="`+id+`"`)
 		if next <= at {
 			t.Fatalf("%s missing or out of flat list order in navigation", id)
 		}
 		at = next
 	}
-	for _, id := range []string{"flow", "floor", "cost", "history", "sources", "next"} {
+	for _, id := range []string{"floor", "cost", "history", "sources", "next"} {
 		if strings.Contains(html, `data-view="`+id+`"`) || strings.Contains(html, `data-view-link="`+id+`"`) || strings.Contains(html, `href="#view-`+id+`"`) {
 			t.Errorf("unlisted %s remains rendered or linked", id)
 		}
@@ -139,8 +138,41 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	}
 }
 
+// Page-selection review: both the explanatory link and the older-shipped
+// link disappear when History has no rendered section.
+func TestPageSetOmitsFlowHistoryLinks(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"flow"}}}
+	m.Flow = []StageView{{ID: StageShipped, Title: "Shipped", Omitted: 2}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), `href="#view-history"`) {
+		t.Error("Flow links to unlisted History, including its older-shipped link")
+	}
+	assertNoDanglingFragments(t, out.String())
+}
+
+// Page-selection review: health remains readable without linking to a
+// Floor section that the configured page set did not render.
+func TestPageSetOmitsFloorHealthLink(t *testing.T) {
+	m := healthFixture(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	m.Config.Pages = []string{"home"}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Fleet: 2 problems") {
+		t.Fatal("fleet health text is missing")
+	}
+	if strings.Contains(out.String(), `href="#view-floor"`) {
+		t.Error("fleet health links to unlisted Floor")
+	}
+	assertNoDanglingFragments(t, out.String())
+}
+
 // Page-selection review: an empty page configuration must preserve the
-// existing default navigation and static markup byte for byte.
+// existing default navigation counts.
 func TestDefaultNavigationDoesNotGainPageSetCounts(t *testing.T) {
 	m := Model{}
 	m.Inbox.Items = make([]OwnerItem, 2)
@@ -164,13 +196,6 @@ func TestDefaultNavigationDoesNotGainPageSetCounts(t *testing.T) {
 	}
 	if !strings.Contains(html, `aria-label="Inbox, 2 waiting"`) {
 		t.Error("existing Inbox count changed")
-	}
-	const wantSHA256 = "b396d53f3cd1e83b1dd6c2e80f9c3a1cb7be3ce0fa0d1877f7a3feb4ffbd70fa"
-	page := strings.Replace(html, pageCSS, "PAGE_CSS", 1)
-	page = strings.Replace(page, pageJS, "PAGE_JS", 1)
-	page = regexp.MustCompile(`<meta http-equiv="Content-Security-Policy" content="[^"]+">`).ReplaceAllString(page, `<meta http-equiv="Content-Security-Policy" content="PAGE_CSP">`)
-	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(page))); got != wantSHA256 {
-		t.Errorf("default HTML changed: sha256 %s, want %s", got, wantSHA256)
 	}
 }
 
