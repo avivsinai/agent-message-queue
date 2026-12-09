@@ -18,19 +18,41 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
+const ActionSendHandle = "send.handle"
+
 type AnswerRequest struct {
-	Action, Item, Option, Text string
+	Action, Item, Option, Text      string
+	ActionID, Session, Handle, Kind string
 }
 
 type AnswerResult struct {
-	Recipient   string `json:"recipient,omitempty"`
-	ID          string `json:"id,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	CheckThread string `json:"check_thread,omitempty"`
+	Recipient     string `json:"recipient,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Thread        string `json:"thread,omitempty"`
+	ActionID      string `json:"action_id,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	CheckThread   string `json:"check_thread,omitempty"`
+	Replayed      bool   `json:"replayed,omitempty"`
+	Indeterminate bool   `json:"indeterminate,omitempty"`
 }
 
-// Select resolves only projected, owner-addressed questions. Card actions and
-// commands in a client's request cannot authorize delivery.
+func validOwnerActionID(id string) bool {
+	// The first eight hex digits are the owner's creation minute. The
+	// remaining twelve are random; one id never survives journal expiry.
+	if len(id) != 23 || id[:2] != "A-" || id[10] != '-' {
+		return false
+	}
+	for i := 2; i < len(id); i++ {
+		if i != 10 && (id[i] < '0' || id[i] > '9') && (id[i] < 'a' || id[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// Select resolves only projected, owner-addressed questions. A separate
+// send.handle action accepts a base-roster handle, todo or question, and
+// literal stdin text. Other card actions and client argv authorize no delivery.
 func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	if q.Action == "overrule" {
 		return q.selectOverrule(inbox)
@@ -131,10 +153,19 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		return
 	}
 	if len(request.Text) > answerTextMaxBytes {
-		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("the answer is %d bytes; the limit is %s", len(request.Text), answerTextLimit())})
+		what := "the answer"
+		if request.Action == ActionSendHandle {
+			what = "the message"
+		}
+		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("%s is %d bytes; the limit is %s", what, len(request.Text), answerTextLimit())})
 		return
 	}
 	result := l.Submit(r.Context(), request)
+	if request.Action == ActionSendHandle && result.Indeterminate && l.Logf != nil {
+		// Do not log text or command errors: a failed delivery needs a durable
+		// owner-visible decision without copying the message into server logs.
+		l.Logf("owner-send action=%s recipient=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
+	}
 	status := http.StatusOK
 	if result.CheckThread != "" {
 		status = http.StatusBadGateway
@@ -165,7 +196,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			return AnswerRequest{}, false
 		}
 		switch key {
-		case "action", "item", "option", "text":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -185,20 +216,21 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	if _, err := d.Token(); err != io.EOF {
 		return AnswerRequest{}, false
 	}
-	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"]}
+	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
+		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"]}
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == ""
 	if q.Action == "add-order" {
-		return q, q.Item == "" && q.Option == "" && q.Text != ""
-	}
-	if q.Item == "" {
-		return AnswerRequest{}, false
+		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
 	switch q.Action {
 	case "withdraw-order":
-		return q, q.Option == "" && q.Text == ""
+		return q, q.Item != "" && q.Option == "" && q.Text == "" && standardFieldsEmpty
 	case "answer":
-		return q, (q.Option != "") != (q.Text != "")
+		return q, q.Item != "" && standardFieldsEmpty && (q.Option != "") != (q.Text != "")
 	case "overrule":
-		return q, q.Option != "" && q.Text == ""
+		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
+	case ActionSendHandle:
+		return q, validOwnerSendShape(q)
 	default:
 		return AnswerRequest{}, false
 	}

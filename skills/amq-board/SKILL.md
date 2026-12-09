@@ -1,6 +1,6 @@
 ---
 name: amq-board
-version: 0.235.0 # x-release-please-version
+version: 0.236.0 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective."
 metadata:
   short-description: Fleet board
@@ -22,7 +22,8 @@ amq-board --task TASK_ID --json    # card ID, alias, bead ID or forge number
 amq-board --html --out board.html  # one static page
 ```
 
-Ask for one view with `--view inbox|flow|floor|cost|requests|orders|history|sources|next`.
+Ask for one view with `--view inbox|home|decisions|flow|floor|cost|requests|orders|history|sources|next`.
+Decisions is read-only history under More on the live board.
 Add `--json` to read its fields. With `--task`, use an exact task ID or
 alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow
 and cost. Full `amq-board --json` is for tools that need every record,

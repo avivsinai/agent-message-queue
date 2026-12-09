@@ -23,7 +23,7 @@ func runLaunchSeat(args []string) error {
 			"Manage one seat of a running managed launch without restarting surviving sibling seats.",
 			"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).")
 		usage()
-		_ = writeStdout("\nSubcommands:\n  replace  Replace one exited seat (tmux or rex) with a fresh conversation.\n  remove   Remove one exited, undeclared seat (tmux or rex) from the running layout.\n")
+		_ = writeStdout("\nSubcommands:\n  replace  Replace one exited seat (tmux, rex, or ghostty) with a fresh conversation.\n  remove   Remove one exited, undeclared seat (tmux, rex, or ghostty) from the running layout.\n")
 		if len(args) == 0 {
 			return UsageError("launch seat requires a subcommand: replace or remove")
 		}
@@ -52,7 +52,7 @@ func runLaunchSeatReplace(args []string) error {
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
 		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
-		"Replace one exited seat (tmux or rex) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.",
+		"Replace one exited seat (tmux, rex, or ghostty) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.",
 		"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).",
 		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.")
 
@@ -279,7 +279,7 @@ func runLaunchSeatRemove(args []string) error {
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
 		"amq launch seat remove (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--dry-run] [--if-generation TOKEN] [--json]",
-		"Remove one exited seat (tmux or rex) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.",
+		"Remove one exited seat (tmux, rex, or ghostty) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.",
 		"Remove the handle from .amq/launch.json first; seat remove refuses while it is still declared.",
 		"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).")
 
