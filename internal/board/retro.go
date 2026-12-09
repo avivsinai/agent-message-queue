@@ -39,6 +39,7 @@ type RetroOwnerWait struct {
 	Seconds          float64 `json:"seconds"`
 	BlockingItems    int     `json:"blocking_items"`
 	BlockingSeconds  float64 `json:"blocking_seconds"`
+	MaxSeconds       float64 `json:"max_seconds,omitempty"`
 	WaitingNow       int     `json:"waiting_now"`
 	OldestNowSeconds float64 `json:"oldest_now_seconds,omitempty"`
 	LowerBound       bool    `json:"lower_bound,omitempty"`
@@ -221,7 +222,9 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 				continue
 			}
 			w.Items++
-			w.Seconds += end.Sub(from).Seconds()
+			clipped := end.Sub(from).Seconds()
+			w.Seconds += clipped
+			w.MaxSeconds = max(w.MaxSeconds, clipped)
 			// One board reader: a not-valid block (a repeated context key,
 			// a broken shape, an envelope that disagrees) is not counted as
 			// blocking. The opener Message carries the context_error the
