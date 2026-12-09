@@ -34,8 +34,12 @@ Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails 
 
 ## Completion check
 
-Coder, when a task is done: send your lead one message labelled `task:<id>` whose context is
+Worker, when a task is done: send your lead one message labelled `task:<id>` whose context is
 `{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}` (S under 50 changed lines, M under 300, L above).
+
+```sh
+amq send --to <lead> --labels task:<id> --context '{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}' --body "..."
+```
 
 - Update the README, COOP.md, CLAUDE.md, docs or skills that describe a changed user-visible behavior in the same PR.
 - Report deviations with `amq reply --id <request-id> --kind status --labels deviation --subject "<reason>" --body "<progress>"`.
