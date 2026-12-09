@@ -123,6 +123,10 @@ type HistoryPersistence interface {
 	// requests one complete pass after advancing past read failures. The
 	// caller durably commits the batch.
 	RecoverRecords(ctx context.Context, after string, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, next string, retry bool, readErrs, deferred int, err error)
+	// RecoverUnreadableRecords checks only known read-failure markers.
+	// Unchanged deferred records are not read. One changed record returns
+	// for an index checkpoint before another record is examined.
+	RecoverUnreadableRecords(ctx context.Context, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, remaining bool, readErrs, deferred int, err error)
 }
 
 // HistoryProvider supplies history state separate from plan facts.

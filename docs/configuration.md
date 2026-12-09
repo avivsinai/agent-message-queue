@@ -174,23 +174,25 @@ remote snapshot. Transcript history lives under `history-v1/`:
   one retry after the remaining records are recovered. A second identical
   failure records its size, modification time, and mode in a separate
   metadata marker. The rebuilt usable index clears `Pending` and keeps `More`
-  set; the deferred record is not read again until that metadata changes. A
-  repaired valid record takes precedence over its stale marker. Ordinary
+  set; the deferred record is not read again until that metadata changes.
+  Unchanged deferred records use marker-only checks, without another full
+  recovery or revision bump. A changed marker retries only its named record.
+  A repaired valid record takes precedence over its stale marker. Ordinary
   record writes use the same pending protocol.
 - An oversized record keeps its last valid cursor and reports a write failure;
-  other files can continue while the global index and budgets fit. An index
-  write reserves a small amount of room for its capacity marker. If the global
-  index cannot fit, it commits a readable, capacity-limited subset with
-  `full=true`, `unindexed_files` set, and `pending` cleared. For space, a path
-  can be omitted from the index and included in that count; its retained
-  record body is never deleted. Known indexed paths can still append within
-  their record limits, but new paths are not admitted while the index is full.
-  At capacity, selection retains already indexed paths, removes new paths in
-  deterministic order, and writes the fitted index atomically without
-  rebuilding it. Capacity checks count omitted records and discovered
-  transcripts from filenames and metadata without re-reading their bodies.
-  Limits never silently delete valid history or bypass the configured
-  budgets.
+  other files can continue while the global index and budgets fit. Past 90%
+  of the index limit, the collector commits a readable, capacity-limited
+  subset with `full=true`, `unindexed_files` set, and `pending` cleared. It
+  drops new paths first, then the oldest known paths by transcript
+  modification time, until the index is under 75%. A save does not fail just
+  because the index is too large. Omitted entries and transcripts are counted;
+  their retained record bodies are never deleted. Known indexed paths can
+  still append within their record limits, but new paths are not admitted
+  while the index is full. The collector computes candidate entry sizes once,
+  fits the index once, and writes it atomically. Capacity checks count omitted
+  records and discovered transcripts from filenames and metadata without
+  re-reading their bodies. Limits never silently delete valid history or
+  bypass the configured budgets.
 - This is a machine-local, full-history archive: valid records, including
   those for transcripts no longer present, are retained indefinitely. There
   is no total on-disk cap or automatic eviction. Per-file and per-index limits

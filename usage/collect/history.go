@@ -67,7 +67,7 @@ func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersist
 		return true
 	}
 	index, err := store.LoadIndex()
-	return err != nil || index.More
+	return err != nil || index.More && !index.RetryRecovery
 }
 
 // runHistoryIfDue never takes the facts lock. Its result contains only the
@@ -326,28 +326,40 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	if index.Full {
 		stats.full, stats.unindexed = index.Full, index.UnindexedFiles
 	}
-	if index.RetryRecovery && !index.Full {
-		index.Pending, index.RetryRecovery = true, false
-		index.Recovery = &edge.HistoryRecovery{}
-	}
 	if index.Pending && index.Recovery == nil {
 		index.Recovery = &edge.HistoryRecovery{}
 	}
 	var files []historyPath
 	var listingErrors int
 	saveIndex := func() error {
-		err := store.SaveIndex(index)
+		fitFull := func(dirty bool, cause error) error {
+			var fullErr error
+			stats, fullErr = finishHistoryFull(&index, known, config, store, decoder, pass, files, dirty, stats)
+			if fullErr != nil {
+				if cause != nil {
+					return errors.Join(cause, fullErr)
+				}
+				return fullErr
+			}
+			return errHistoryFull
+		}
+		encoded, err := json.Marshal(index)
+		if err != nil {
+			return err
+		}
+		if len(encoded)+1 > historyHighWater {
+			return fitFull(true, nil)
+		}
+		err = store.SaveIndex(index)
 		if !errors.Is(err, edge.ErrHistoryLimit) {
 			return err
 		}
-		var fullErr error
-		stats, fullErr = finishHistoryFull(&index, known, config, store, decoder, pass, files, false, stats)
-		if fullErr != nil {
-			return errors.Join(err, fullErr)
-		}
-		return errHistoryFull
+		return fitFull(false, err)
 	}
 	if index.Recovery != nil && !index.Full {
+		if index.Recovery.Retry {
+			index.Recovery.After, index.Recovery.Retry = "", false
+		}
 		before := pass.bytes
 		records, after, retry, readErrs, deferred, recoveryErr := store.RecoverRecords(ctx, index.Recovery.After, &pass.bytes, nil)
 		stats.bytesRead += before - pass.bytes
@@ -368,7 +380,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		for path, file := range records {
 			index.Files[path] = file
 		}
-		if recoveryErr == nil && after == "" && !index.Recovery.Retry {
+		if recoveryErr == nil && after == "" && !retry {
 			index.Recovery, index.Pending = nil, false
 			index.Revision++
 			if err := saveIndex(); err != nil {
@@ -464,7 +476,43 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			return nil
 		}
 		index.Pending = true
-		return saveIndex()
+		if err := saveIndex(); err != nil && !errors.Is(err, errHistoryFull) {
+			return err
+		}
+		return nil
+	}
+	for index.RetryRecovery && !index.Full && !pass.spent() {
+		before := pass.bytes
+		recovered, remaining, readErrs, deferred, retryErr := store.RecoverUnreadableRecords(ctx, &pass.bytes, index.Files)
+		stats.bytesRead += before - pass.bytes
+		stats.errors += readErrs
+		if remaining || deferred > 0 || retryErr != nil {
+			stats.more = true
+		}
+		index.RetryRecovery = remaining || deferred > 0
+		for path, file := range recovered {
+			index.Files[path] = file
+			index.Revision++
+			indexChanged = true
+		}
+		if indexChanged {
+			if err := saveIndex(); err != nil {
+				if errors.Is(err, errHistoryFull) {
+					return stats, nil
+				}
+				return stats, err
+			}
+			indexChanged = false
+		}
+		if retryErr != nil {
+			if errors.Is(retryErr, context.Canceled) || errors.Is(retryErr, context.DeadlineExceeded) {
+				return stats, nil
+			}
+			return stats, retryErr
+		}
+		if len(recovered) == 0 || deferred > 0 || readErrs > 0 {
+			break
+		}
 	}
 	for _, file := range files {
 		if _, indexed := index.Files[file.path]; index.Full && !indexed {

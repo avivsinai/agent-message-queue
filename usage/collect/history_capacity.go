@@ -1,70 +1,109 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// fitHistoryIndex computes a bounded preferred subset before one atomic write.
-// It never omits a previously indexed path for a newly recovered path.
+const (
+	historyHighWater = edge.HistoryIndexLimit * 9 / 10
+	historyLowWater  = edge.HistoryIndexLimit * 3 / 4
+)
+
+type historyIndexEntry struct {
+	path string
+	file edge.HistoryFile
+	size int
+	old  bool
+}
+
+// fitHistoryIndex applies capacity selection at 90% and leaves a 75%
+// low-water checkpoint. New paths are omitted first, followed by known paths
+// in oldest transcript-modification order. Only index entries are omitted;
+// retained record bodies are never deleted by fitting.
 func fitHistoryIndex(ctx context.Context, index edge.HistoryIndex, known map[string]edge.HistoryFile) (edge.HistoryIndex, error) {
 	allFiles := index.Files
-	index.Schema = 1
-	index.Full = true
-	index.Pending = false
-	index.Recovery = nil
-	index.UnindexedFiles = int(^uint(0) >> 1)
-	revision := index.Revision
-	index.Revision = ^uint64(0)
-	index.Files = make(map[string]edge.HistoryFile, len(known))
-	for path := range known {
-		if current, ok := allFiles[path]; ok {
-			index.Files[path] = current
+	entries := make([]historyIndexEntry, 0, len(allFiles))
+	for path, file := range allFiles {
+		key, err := json.Marshal(path)
+		if err != nil {
+			return edge.HistoryIndex{}, err
 		}
+		value, err := json.Marshal(file)
+		if err != nil {
+			return edge.HistoryIndex{}, err
+		}
+		_, old := known[path]
+		entries = append(entries, historyIndexEntry{path: path, file: file, size: len(key) + len(value) + 1, old: old})
 	}
+	slices.SortFunc(entries, func(a, b historyIndexEntry) int {
+		if a.old != b.old {
+			if a.old {
+				return 1
+			}
+			return -1
+		}
+		if !a.old {
+			return cmp.Compare(b.path, a.path)
+		}
+		if order := cmp.Compare(a.file.Cursor.MtimeNS, b.file.Cursor.MtimeNS); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.path, b.path)
+	})
+	index.Schema = 1
+	index.Full, index.Pending, index.Recovery = true, false, nil
+	index.Files = map[string]edge.HistoryFile{}
+	revision, unindexed := index.Revision, index.UnindexedFiles
+	index.Revision = ^uint64(0)
+	index.UnindexedFiles += len(entries)
 	base, err := json.Marshal(index)
 	if err != nil {
 		return edge.HistoryIndex{}, err
 	}
-	index.Revision = revision
-	if len(base)+1 > edge.HistoryIndexLimit {
-		return edge.HistoryIndex{}, fmt.Errorf("%w: previously indexed paths no longer fit", edge.ErrHistoryLimit)
-	}
-	paths := make([]string, 0, len(allFiles)-len(index.Files))
-	for path := range allFiles {
-		if _, ok := index.Files[path]; !ok {
-			paths = append(paths, path)
-		}
-	}
-	slices.Sort(paths)
+	index.Revision, index.UnindexedFiles = revision, unindexed
 	size := len(base) + 1
-	for i, path := range paths {
+	for i, entry := range entries {
 		if i%1024 == 0 {
 			if err := ctx.Err(); err != nil {
 				return edge.HistoryIndex{}, err
 			}
 		}
-		key, err := json.Marshal(path)
-		if err != nil {
-			return edge.HistoryIndex{}, err
-		}
-		value, err := json.Marshal(allFiles[path])
-		if err != nil {
-			return edge.HistoryIndex{}, err
-		}
-		entrySize := len(key) + len(value) + 1 // Key, value, and colon.
-		if len(index.Files) > 0 {
-			entrySize++ // Comma before this map entry.
-		}
-		if size+entrySize > edge.HistoryIndexLimit {
+		size += entry.size
+	}
+	if len(entries) > 0 {
+		size += len(entries) - 1
+	}
+	if size <= historyHighWater {
+		index.Files = allFiles
+		return index, nil
+	}
+	drop := map[string]bool{}
+	kept := len(entries)
+	for i, entry := range entries {
+		if size <= historyLowWater {
 			break
 		}
-		index.Files[path] = allFiles[path]
-		size += entrySize
+		if i%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return edge.HistoryIndex{}, err
+			}
+		}
+		drop[entry.path] = true
+		size -= entry.size
+		kept--
+		if kept > 0 {
+			size--
+		}
+	}
+	for path, file := range allFiles {
+		if !drop[path] {
+			index.Files[path] = file
+		}
 	}
 	return index, nil
 }

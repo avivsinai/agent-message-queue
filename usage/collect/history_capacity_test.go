@@ -337,22 +337,29 @@ func TestHistoryRecoveryAdvancesAndRetriesReadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	index, _ = store.LoadIndex()
-	if index.Recovery == nil || index.Recovery.After != "" || index.Recovery.Retry {
-		t.Fatalf("recovery did not schedule a later retry: %+v", index)
+	if err != nil || index.Pending || index.Recovery != nil || !index.RetryRecovery || !index.More {
+		t.Fatalf("complete recovery left more than a deferred marker retry: %+v, %v", index, err)
+	}
+	if stats.errors != 1 {
+		t.Fatalf("the second identical read error was not counted once: %+v", stats)
 	}
 	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
 	index, indexErr := store.LoadIndex()
-	if err != nil || indexErr != nil || stats.errors != 1 || index.Pending || index.Recovery != nil || !index.RetryRecovery || !index.More || len(index.Files) != 2 {
+	if err != nil || indexErr != nil || stats.errors != 0 || index.Pending || index.Recovery != nil || !index.RetryRecovery || !index.More || len(index.Files) != 2 {
 		t.Fatalf("deferred record did not publish usable history: stats=%+v index=%+v err=%v/%v", stats, index, err, indexErr)
 	}
 	markerData, err := os.ReadFile(bad + ".read-failure")
 	if err != nil || !strings.Contains(string(markerData), `"failures":2`) {
 		t.Fatalf("record read failure was not retained: marker=%q err=%v", markerData, err)
 	}
+	deferredRevision := index.Revision
 	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
 	index, indexErr = store.LoadIndex()
 	if err != nil || indexErr != nil || stats.errors != 0 || index.Pending || !index.RetryRecovery || !index.More || len(index.Files) != 2 {
 		t.Fatalf("unchanged deferred record was retried: stats=%+v index=%+v err=%v/%v", stats, index, err, indexErr)
+	}
+	if store.recoverNs != 2 || index.Revision != deferredRevision || stats.bytesRead != 0 {
+		t.Fatalf("unchanged marker caused full recovery: recoveries=%d revision=%d bytes=%d", store.recoverNs, index.Revision, stats.bytesRead)
 	}
 	if err := os.Remove(bad); err != nil {
 		t.Fatal(err)
@@ -360,10 +367,25 @@ func TestHistoryRecoveryAdvancesAndRetriesReadFailure(t *testing.T) {
 	if err := os.Rename(good, bad); err != nil {
 		t.Fatal(err)
 	}
+	markerInfo, err := os.Stat(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
 	index, indexErr = store.LoadIndex()
-	if err != nil || indexErr != nil || stats.errors != 0 || stats.bytesRead == 0 || index.Pending || index.RetryRecovery || index.More || len(index.Files) != 3 {
-		t.Fatalf("repaired record did not complete recovery: stats=%+v index=%+v err=%v/%v", stats, index, err, indexErr)
+	if err != nil || indexErr != nil || stats.errors != 0 || stats.bytesRead != markerInfo.Size() || index.Pending || !index.RetryRecovery || !index.More || len(index.Files) != 3 || store.recoverNs != 2 {
+		t.Fatalf("repair caused an untargeted read: stats=%+v index=%+v recoveries=%d err=%v/%v", stats, index, store.recoverNs, err, indexErr)
+	}
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	repairedRevision := index.Revision
+	index, indexErr = store.LoadIndex()
+	if err != nil || indexErr != nil || stats.errors != 0 || stats.bytesRead != 0 || index.Pending || index.RetryRecovery || index.More || len(index.Files) != 3 || store.recoverNs != 2 || index.Revision != repairedRevision {
+		t.Fatalf("remaining marker scan did not quiesce: stats=%+v index=%+v recoveries=%d err=%v/%v", stats, index, store.recoverNs, err, indexErr)
+	}
+	stats, err = historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	index, indexErr = store.LoadIndex()
+	if err != nil || indexErr != nil || stats.bytesRead != 0 || index.RetryRecovery || index.More || store.recoverNs != 2 || index.Revision != repairedRevision {
+		t.Fatalf("quiescent recovery changed state: stats=%+v index=%+v recoveries=%d err=%v/%v", stats, index, store.recoverNs, err, indexErr)
 	}
 }
 

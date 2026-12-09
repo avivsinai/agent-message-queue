@@ -139,6 +139,8 @@ type historyUnreadable struct {
 	MtimeNS  int64  `json:"mtime_ns"`
 	Mode     uint32 `json:"mode"`
 	Failures int    `json:"failures"`
+	Path     string `json:"path,omitempty"`
+	Repaired bool   `json:"repaired,omitempty"`
 }
 
 func (s *HistoryStore) loadUnreadable(name string) (historyUnreadable, bool, error) {
@@ -147,7 +149,7 @@ func (s *HistoryStore) loadUnreadable(name string) (historyUnreadable, bool, err
 	if err != nil || !found {
 		return historyUnreadable{}, false, err
 	}
-	if marker.Schema != historySchema || marker.Size < 0 || marker.MtimeNS < 0 || marker.Failures < 1 {
+	if marker.Schema != historySchema && (marker.Schema != historySchema+1 || !marker.Repaired || marker.Path == "") || marker.Size < 0 || marker.MtimeNS < 0 || marker.Failures < 1 {
 		return historyUnreadable{}, false, edge.ErrCorrupt
 	}
 	return marker, true, nil
@@ -319,7 +321,7 @@ func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget 
 		if markerErr != nil {
 			return out, after, false, readErrs, deferred, markerErr
 		}
-		if found && marker.Failures >= 2 && historyUnreadableMatches(marker, info) {
+		if found && marker.Failures >= 2 && !marker.Repaired && historyUnreadableMatches(marker, info) {
 			deferred++
 			after = name
 			continue
@@ -364,6 +366,118 @@ func (s *HistoryStore) RecoverRecords(ctx context.Context, after string, budget 
 		out[record.Path] = record.File
 	}
 	return out, "", false, readErrs, deferred, nil
+}
+
+// RecoverUnreadableRecords checks read-failure metadata before opening a
+// changed record. The caller commits each returned record before another
+// index update. A repaired marker is removed only after that commit survives
+// in the supplied file set, so a crash cannot turn a valid repair into a
+// permanently skipped record.
+func (s *HistoryStore) RecoverUnreadableRecords(ctx context.Context, budget *int64, indexed map[string]HistoryFile) (map[string]HistoryFile, bool, int, int, error) {
+	out := make(map[string]HistoryFile)
+	if budget == nil {
+		return out, true, 0, 0, errors.New("history recovery requires a byte budget")
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return out, true, 0, 0, err
+	}
+	readErrs, deferred := 0, 0
+	for position, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".read-failure") {
+			continue
+		}
+		name, markerName := strings.TrimSuffix(entry.Name(), ".read-failure"), entry.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if position%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return out, true, readErrs, deferred, err
+			}
+		}
+		marker, found, err := s.loadUnreadable(name)
+		if err != nil {
+			return out, true, readErrs, deferred, err
+		}
+		if !found {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(s.dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			deferred++
+			continue
+		}
+		if err != nil {
+			return out, true, readErrs + 1, deferred, nil
+		}
+		if marker.Repaired {
+			current, ok := indexed[marker.Path]
+			if ok && current.RecordSize == info.Size() && current.RecordMtimeNS == info.ModTime().UnixNano() {
+				if err := os.Remove(filepath.Join(s.dir, markerName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return out, true, readErrs, deferred, err
+				}
+				continue
+			}
+		} else if marker.Failures >= 2 && historyUnreadableMatches(marker, info) {
+			deferred++
+			continue
+		}
+		if marker.Failures < 2 && !marker.Repaired {
+			deferred++
+			continue
+		}
+		if *budget <= 0 {
+			return out, true, readErrs, deferred, nil
+		}
+		for attempt := 0; attempt < 2; attempt++ {
+			*budget -= min(info.Size(), maxHistoryRecord+1)
+			var record HistoryRecord
+			if _, err := s.loadContext(ctx, name, maxHistoryRecord, &record); err != nil {
+				if ctx.Err() != nil {
+					return out, true, readErrs, deferred, ctx.Err()
+				}
+				if !errors.Is(err, edge.ErrCorrupt) {
+					readErrs++
+					retry, unreadable, markerErr := s.recoverUnreadable(name, info)
+					if markerErr != nil {
+						return out, true, readErrs, deferred, markerErr
+					}
+					if unreadable {
+						deferred++
+					}
+					if !unreadable && retry && attempt == 0 {
+						continue
+					}
+					return out, true, readErrs, deferred, nil
+				}
+				marker = historyUnreadable{Schema: historySchema, Size: info.Size(), MtimeNS: info.ModTime().UnixNano(), Mode: uint32(info.Mode()), Failures: 2}
+				if err := s.save(name+".read-failure", 4<<10, marker); err != nil {
+					return out, true, readErrs, deferred, err
+				}
+				deferred++
+				return out, true, readErrs, deferred, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return out, true, readErrs, deferred, err
+			}
+			info, err = os.Lstat(filepath.Join(s.dir, name))
+			if err != nil {
+				return out, true, readErrs + 1, deferred, nil
+			}
+			if historyRecordName(record.Path) != name || validateHistoryRecord(record, record.Path) != nil {
+				continue
+			}
+			marker.Schema, marker.Path, marker.Repaired = historySchema+1, record.Path, true
+			if err := s.save(name+".read-failure", 4<<10, marker); err != nil {
+				return out, true, readErrs, deferred, err
+			}
+			record.File.RecordSize, record.File.RecordMtimeNS = info.Size(), info.ModTime().UnixNano()
+			out[record.Path] = record.File
+			return out, true, readErrs, deferred, nil
+		}
+	}
+	return out, deferred > 0, readErrs, deferred, nil
 }
 
 // setAside preserves an invalid file under one bounded recovery name.
