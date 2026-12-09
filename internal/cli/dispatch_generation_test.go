@@ -207,3 +207,33 @@ func TestDispatchFinishExpectedAssignmentAfterBuilderDone(t *testing.T) {
 		t.Fatalf("finish after builder done = %+v, card status = %q", finished, card.status)
 	}
 }
+
+// Installed owner Move left the original requester unable to finish the successor.
+func TestDispatchOriginalRequesterFinishesAfterOwnerMove(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "user", "first", "second")
+	card := &generationCard{status: "open"}
+	run := func(argv []string) ([]byte, error) {
+		if argv[0] == "git" {
+			return []byte("https://github.com/example/project.git"), nil
+		}
+		if argv[0] == "gh" && slices.Contains(argv, "list") {
+			return []byte("[]"), nil
+		}
+		return card.run(argv)
+	}
+	dispatchResult(t, root, run, "assign", "work-123", "--me", "lead", "--to", "first", "--body", "Build.", "--tracker", "beads")
+	moved := dispatchResult(t, root, run, "move", "work-123", "--me", "user", "--to", "second", "--reason", "Transfer the work.", "--tracker", "beads")
+	finish := dispatchResult(t, root, run, "finish", "work-123", "--me", "lead", "--expect", moved.Opener, "--disposition", "done", "--reason", "Work complete.", "--tracker", "beads")
+	if !finish.BusClosed || card.status != "closed" || finish.Opener != moved.Opener {
+		t.Fatalf("finish = %+v; card = %+v", finish, card)
+	}
+	notice, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "user"), finish.Notice+".md"))
+	if err != nil || notice.Header.From != "lead" || !slices.Contains(notice.Header.Refs, moved.Opener) {
+		t.Fatalf("owner's notice = %+v, %v", notice, err)
+	}
+	// Read the retained obligation again rather than trusting the command result.
+	replay := dispatchResult(t, root, run, "finish", "work-123", "--me", "lead", "--expect", moved.Opener, "--disposition", "done", "--reason", "Work complete.", "--tracker", "beads")
+	if !replay.BusClosed || replay.Settlement != finish.Settlement || replay.Notice != finish.Notice {
+		t.Fatalf("retained settlement = %+v; first = %+v", replay, finish)
+	}
+}
