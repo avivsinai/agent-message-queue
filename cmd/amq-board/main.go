@@ -119,7 +119,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		return exitGeneral
 	}
 	cfg, warnings := loadConfig(dir)
-	configuredViewNames := board.ViewNames(cfg.Board)
+	configuredViewNames := board.ViewNamesFor(cfg.Board)
 	configuredViewList := strings.Join(configuredViewNames, ", ")
 	usageText := usage
 	if configuredViewList != viewList {

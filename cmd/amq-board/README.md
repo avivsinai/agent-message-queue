@@ -644,8 +644,9 @@ Home. Every listed page is primary, even when it normally sits under More.
 duplicate, empty, or CLI-only page IDs are refused with a key-specific
 warning. Hidden view IDs are also refused by `--view`, and the page emits no
 links to hidden sections. Without these keys, the registry, Inbox landing,
-and top navigation stay unchanged. Inbox, Requests, Decisions, and Standing
-orders show their waiting, open, total, and active counts in the navigation.
+and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+Decisions, and Standing orders show their waiting, open, total, and active
+counts in the navigation.
 A view can provide one of the named `nav-new-team` or `nav-teams` template
 hooks; these templates render nothing until such a view is registered.
 

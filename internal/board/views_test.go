@@ -125,7 +125,7 @@ func TestConfiguredPageSetControlsEveryFace(t *testing.T) {
 			t.Errorf("hidden %s selects for text or JSON", id)
 		}
 	}
-	if got := strings.Join(ViewNames(m.Config), ","); got != "home,decisions,inbox,requests,orders" {
+	if got := strings.Join(ViewNamesFor(m.Config), ","); got != "home,decisions,inbox,requests,orders" {
 		t.Errorf("ViewNames = %s", got)
 	}
 	spec, err := SelectView("home", Snapshot{}, &m, true)
@@ -138,6 +138,32 @@ func TestConfiguredPageSetControlsEveryFace(t *testing.T) {
 	}
 	if err := WriteViewText(&text, m, "flow"); err == nil {
 		t.Fatal("hidden text view was accepted")
+	}
+}
+
+func TestDefaultNavigationDoesNotGainPageSetCounts(t *testing.T) {
+	m := Model{}
+	m.Inbox.Items = make([]OwnerItem, 2)
+	m.Decisions.Total = 3
+	m.Orders = make([]StandingOrder, 2)
+	m.Requests.Recent = []Request{{Open: true}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	for _, id := range []string{"decisions", "requests", "orders"} {
+		_, link, ok := strings.Cut(html, `data-view-link="`+id+`"`)
+		if !ok {
+			t.Fatalf("default navigation lacks %s", id)
+		}
+		link, _, _ = strings.Cut(link, "</a>")
+		if strings.Contains(link, "nav-count") || strings.Contains(link, "aria-label") {
+			t.Errorf("default %s gained a configured-page count: %s", id, link)
+		}
+	}
+	if !strings.Contains(html, `aria-label="Inbox, 2 waiting"`) {
+		t.Error("existing Inbox count changed")
 	}
 }
 

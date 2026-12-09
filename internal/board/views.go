@@ -49,7 +49,6 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "decisions", Title: "Decisions", nav: secondaryNav,
-		badge:   func(m Model) int { return m.Decisions.Total },
 		prepare: func(s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
 		page:    func(_ *pageData, m Model) any { return buildDecisionsPage(m) },
 		text:    writeDecisions,
@@ -80,14 +79,12 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
-		badge:  openRequestCount,
 		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
 		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
 		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
 	},
 	{
 		ID: "orders", Title: "Standing orders", nav: secondaryNav,
-		badge:   func(m Model) int { return len(m.Orders) },
 		page:    func(_ *pageData, m Model) any { return m.Orders },
 		text:    writeOrders,
 		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
@@ -107,12 +104,17 @@ var boardViews = viewRegistry{
 	},
 }
 
-// ViewNames returns the selections accepted by the board CLI.
-func ViewNames(config ...Config) []string {
-	views := boardViews
-	if len(config) > 0 {
-		views = viewsForConfig(config[0])
-	}
+// ViewNames returns the selections accepted without a configured page set.
+func ViewNames() []string {
+	return viewNames(boardViews)
+}
+
+// ViewNamesFor returns the selections accepted under cfg.
+func ViewNamesFor(cfg Config) []string {
+	return viewNames(viewsForConfig(cfg))
+}
+
+func viewNames(views viewRegistry) []string {
 	names := make([]string, 0, len(views))
 	for _, v := range views {
 		names = append(names, v.ID)
@@ -131,9 +133,18 @@ func viewsForConfig(cfg Config) viewRegistry {
 			continue
 		}
 		v.nav = primaryNav
+		if v.badge == nil {
+			v.badge = pageSetBadges[v.ID]
+		}
 		views = append(views, v)
 	}
 	return views
+}
+
+var pageSetBadges = map[string]func(Model) int{
+	"decisions": func(m Model) int { return m.Decisions.Total },
+	"requests":  openRequestCount,
+	"orders":    func(m Model) int { return len(m.Orders) },
 }
 
 func openRequestCount(m Model) int {
