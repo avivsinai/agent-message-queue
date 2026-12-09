@@ -191,7 +191,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 				Kind:    "todo",
 				From:    "claude",
 				To:      []string{"codex"},
-				Body:    "Another seat created this worktree. Do not touch " + wtMergedClean + ".",
+				Body:    "Another seat created this worktree. Do not touch " + wtMergedClean,
 				Created: "2026-12-09T17:50:00Z",
 			},
 		},
