@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -53,9 +54,12 @@ func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
 }
 
 type historySelection struct {
-	path, harness string
-	strings       []string
-	row           edge.HistoryRow
+	path, harness  string
+	strings        [3]string // session, cwd, model
+	at, prompt     int64
+	counts         [5]int64
+	subagent       bool
+	unknownVersion bool
 }
 
 // Merge resolves one newest row per id before any hour is constructed. An
@@ -93,39 +97,42 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 		}
 		for _, row := range record.Rows {
 			previous, ok := selected[row.Hash]
-			if !ok || row.At > previous.row.At || row.At == previous.row.At && path > previous.path {
-				selected[row.Hash] = historySelection{path: path, harness: record.File.Harness, strings: record.Strings, row: row}
+			if !ok || row.At > previous.at || row.At == previous.at && path > previous.path {
+				selected[row.Hash] = historySelection{path: path, harness: record.File.Harness,
+					strings: [3]string{resolveString(record.Strings, row.Refs[0]), resolveString(record.Strings, row.Refs[1]), resolveString(record.Strings, row.Refs[2])},
+					at:      row.At, prompt: row.Prompt, counts: row.Counts, subagent: row.Subagent, unknownVersion: row.UnknownVersion}
 			}
 		}
 	}
 	family := historyModelFamilies(prices, selected)
 	groups := map[string]*HistoryBucket{}
 	for _, row := range selected {
-		session := resolveString(row.strings, row.row.Refs[0])
-		cwd := resolveString(row.strings, row.row.Refs[1])
-		model := resolveString(row.strings, row.row.Refs[2])
+		session, cwd, model := row.strings[0], row.strings[1], row.strings[2]
 		harness := row.harness
 		model = baseModelID(model, harness == "pi")
-		fullySpecific := false
+		wasAlias := false
 		if fallback, bare := prices.Families[model]; bare {
-			model, fullySpecific = fallback, true
+			model, wasAlias = fallback, true
 		}
 		_, known := prices.lookup(model)
-		if resolution, ok := family[historyFamilyKey(session, historyFamilyName(baseModelID(resolveString(row.strings, row.row.Refs[2]), harness == "pi"), prices))]; ok && (fullySpecific || !known) {
+		if resolution, ok := family[historyFamilyKey(session, historyFamilyName(baseModelID(row.strings[2], harness == "pi"), prices))]; ok && (wasAlias || !known) {
 			harness, model = resolution.harness, resolution.model
 		}
-		counts := countsFromHistoryRow(row.row)
-		if !row.row.UnknownVersion {
-			counts, _ = prices.price(event{model: model, prompt: row.row.Prompt, Counts: counts})
+		counts := historyRowCounts(row.counts)
+		if row.unknownVersion {
+			// Keep the same unpriced-token accounting as the live reader.
+			counts.Unpriced = counts.In + counts.CacheRead + counts.CacheWrite + counts.Out
+		} else {
+			counts, _ = prices.price(event{model: model, prompt: row.prompt, Counts: counts})
 		}
-		at := time.Unix(0, row.row.At).UTC().Truncate(time.Hour)
-		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.row.Subagent), counts.CostKind}, "\x00")
+		at := time.Unix(0, row.at).UTC().Truncate(time.Hour)
+		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.subagent), counts.CostKind}, "\x00")
 		bucket := groups[key]
 		if bucket == nil {
-			bucket = &HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: row.row.Subagent, CostKind: counts.CostKind}
+			bucket = &HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: row.subagent, CostKind: counts.CostKind}
 			groups[key] = bucket
 		}
-		bucket.Prompt += row.row.Prompt
+		bucket.Prompt += row.prompt
 		bucket.Counts.In += counts.In
 		bucket.Counts.Out += counts.Out
 		bucket.Counts.CacheRead += counts.CacheRead
@@ -146,10 +153,18 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 	}
 	sort.Slice(buckets, func(i, j int) bool {
 		a, b := buckets[i], buckets[j]
-		if !a.Time.Equal(b.Time) {
-			return a.Time.Before(b.Time)
+		if order := a.Time.Compare(b.Time); order != 0 {
+			return order < 0
 		}
-		return fmt.Sprint(a.Model, a.Cwd, a.Session, a.Harness, a.Subagent, a.CostKind) < fmt.Sprint(b.Model, b.Cwd, b.Session, b.Harness, b.Subagent, b.CostKind)
+		for _, pair := range [][2]string{{a.Model, b.Model}, {a.Cwd, b.Cwd}, {a.Session, b.Session}, {a.Harness, b.Harness}, {a.CostKind, b.CostKind}} {
+			if order := cmp.Compare(pair[0], pair[1]); order != 0 {
+				return order < 0
+			}
+		}
+		if a.Subagent != b.Subagent {
+			return !a.Subagent
+		}
+		return false
 	})
 	m.revision, m.priceHash, m.buckets, m.rows = index.Revision, priceHash, buckets, len(selected)
 	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected)}}, nil
@@ -162,8 +177,8 @@ func resolveString(values []string, ref uint32) string {
 	return values[ref]
 }
 
-func countsFromHistoryRow(row edge.HistoryRow) Counts {
-	return Counts{In: row.Counts[0], Out: row.Counts[1], CacheRead: row.Counts[2], CacheWrite: row.Counts[3] + row.Counts[4], CacheWrite1h: row.Counts[4]}
+func historyRowCounts(row [5]int64) Counts {
+	return Counts{In: row[0], Out: row[1], CacheRead: row[2], CacheWrite: row[3] + row[4], CacheWrite1h: row[4]}
 }
 
 func boolString(value bool) string {
@@ -197,7 +212,7 @@ func historyModelFamilies(prices Prices, selected map[uint64]historySelection) m
 	harnesses := map[string]string{}
 	for _, selected := range selected {
 		harness := selected.harness
-		model := baseModelID(resolveString(selected.strings, selected.row.Refs[2]), harness == "pi")
+		model := baseModelID(selected.strings[2], harness == "pi")
 		if _, bare := prices.Families[model]; bare {
 			continue
 		}
@@ -205,9 +220,9 @@ func historyModelFamilies(prices Prices, selected map[uint64]historySelection) m
 		if _, known := prices.lookup(model); family == "" || !known {
 			continue
 		}
-		session := resolveString(selected.strings, selected.row.Refs[0])
+		session := selected.strings[0]
 		key := historyFamilyKey(session, family)
-		current := candidate{model: model, path: selected.path, at: selected.row.At}
+		current := candidate{model: model, path: selected.path, at: selected.at}
 		previous, ok := latest[key]
 		if !ok || current.at > previous.at || current.at == previous.at && current.path > previous.path {
 			latest[key] = current
@@ -225,12 +240,14 @@ func historyFamilyName(model string, prices Prices) string {
 	if _, ok := prices.Families[model]; ok {
 		return model
 	}
+	best := ""
 	for bare := range prices.Families {
-		if model != bare && strings.Contains("-"+model+"-", "-"+bare+"-") {
-			return bare
+		if model != bare && strings.Contains("-"+model+"-", "-"+bare+"-") &&
+			(len(bare) > len(best) || len(bare) == len(best) && bare < best) {
+			best = bare
 		}
 	}
-	return ""
+	return best
 }
 
 func historyFamilyKey(session, family string) string {

@@ -167,8 +167,19 @@ func TestHistoryMergeNeverPricesUnknownVersionRows(t *testing.T) {
 		t.Fatalf("unknown-version merge = %+v, %v", merged.Buckets, err)
 	}
 	bucket := merged.Buckets[0]
-	if bucket.Counts.In != 1_000_000 || bucket.Counts.Cost != nil || bucket.CostKind != "" {
+	if bucket.Counts.In != 1_000_000 || bucket.Counts.Unpriced != 1_000_002 || bucket.Counts.Cost != nil || bucket.CostKind != "" {
 		t.Fatalf("unknown-version row was priced: %+v", bucket)
+	}
+}
+
+func TestHistoryFamilyNameUsesLongestOverlap(t *testing.T) {
+	prices := Prices{Families: map[string]string{"k2": "k2-full", "kimi-k2": "kimi-k2-full", "a": "a-full", "b": "b-full"}}
+	for _, tc := range []struct{ model, want string }{{"kimi-k2-pro", "kimi-k2"}, {"demo-b-a", "a"}} {
+		for i := 0; i < 100; i++ {
+			if family := historyFamilyName(tc.model, prices); family != tc.want {
+				t.Fatalf("family of %q = %q, want %q", tc.model, family, tc.want)
+			}
+		}
 	}
 }
 
