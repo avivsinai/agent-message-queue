@@ -695,6 +695,26 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
+The optional `pages`, `landing_view`, and `nav_layout` keys control the view
+registry. For example,
+`{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`
+renders only those three HTML pages, in that flat navigation order, and
+lands on Home. Every listed HTML page is primary, even when it normally sits
+under More. `landing_view` must name a listed HTML view. `nav_layout` accepts
+`top` and `sidebar`; the browser's saved Navigation choice takes precedence.
+`pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
+CLI-only IDs are refused with a key-specific warning. The page emits no
+links to unrendered sections. `pages` is a display and navigation filter,
+not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
+full snapshot. The HTML selection does not limit `--view`, selected text, or
+selected JSON; those machine faces keep every registered view, including
+CLI-only IDs. Without these keys, the
+registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
+Decisions, and Standing orders show their waiting, open, total, and active
+counts in the navigation.
+A view can provide one of the named `nav-new-team` or `nav-teams` template
+hooks; these templates render nothing until such a view is registered.
+
 Codex plan limits use its installed app-server interface and the
 existing bounded collector cache; Claude Code and pi publish no
 pre-limit figures. `amq presence set` and `amq presence list` read

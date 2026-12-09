@@ -13,6 +13,12 @@ const Schema = "amq/board/v3"
 
 // Config holds the board's display settings.
 type Config struct {
+	// Pages is the ordered set of HTML views. Empty keeps every registered view.
+	Pages []string
+	// LandingView is the initial HTML view. Empty selects the first primary view.
+	LandingView string
+	// NavLayout is "top" or "sidebar". Empty selects "top".
+	NavLayout    string
 	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string
