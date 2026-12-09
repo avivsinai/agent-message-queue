@@ -9,7 +9,7 @@ metadata:
 
 # AMQ CLI
 
-Use the `amq` CLI for all queue operations; **never edit Maildir files directly**. Use `amq <command> --help`, [docs/cli.md](../../docs/cli.md), and [references/operations.md](references/operations.md) for flags and setup details.
+Use the `amq` CLI for all queue operations; **never edit Maildir files directly**. Use `amq <command> --help`, [docs/cli.md](https://github.com/avivsinai/agent-message-queue/blob/main/docs/cli.md), and [references/operations.md](references/operations.md) for flags and setup details.
 
 ## Start in the right context
 
@@ -25,23 +25,23 @@ Use the first case that applies:
 
 ## Receive under a live wake
 
-- When a live injecting wake, wait hook, or attended seat is active (`amq wake check --me <handle> --json`), run `amq drain --for-turn` on each doorbell (and once early in any running turn) and act on actionable mail.
+- When a live injecting wake, wait hook, or attended seat is active (`amq wake check --me <handle> --json`), run `amq drain --for-turn` on each doorbell (and once early in any running turn) and act on actionable mail. When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
 - **Never run `amq watch`, `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
-- Without an injecting wake or wait hook, see [references/operations.md](references/operations.md) and [docs/wake-operations.md](../../docs/wake-operations.md).
+- Without an injecting wake or wait hook, see [references/operations.md](references/operations.md) and [docs/wake-operations.md](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md).
 
 ## Send useful handoffs
 
 - A request (`todo`, `question`, `review_request`) must state the wanted outcome, done check, scope boundary, expected time, and output location.
 - Send actionable work with `--notify wake`, routine FYIs with `--notify passive`, and availability with `amq presence set`. Send no pure acknowledgements ("started", "got it") — silence is normal. Automated callers own deduplication; AMQ threads correlate but do not deduplicate.
 - Reply to `todo` defaults to `--kind status` (`--kind todo` opens a new request). Close completed `todo` with `--kind status --labels done`, cancel honestly with `--kind decision --labels withdrawn` (follow each drained item's `Close with:` recipe). Close independent requests separately; the last `--refs` entry is the direct reply target.
-- Preview bulk settlement with `amq thread settle --older-than <dur> --dry-run` before sending markers.
+- The requester can send a `decision` reply labelled `settled-through` to close its requests to that same owner in that thread through that opener; preview bulk settlement with `amq thread settle --older-than <dur> --dry-run` before sending markers.
 - Hand off a candidate for review with `amq handoff --id <request> --to <reviewer> --commit <full sha> --body @<file>` (or `--bead <id>` for a self-claimed bead; see `amq handoff --help`). The root request stays open until review finishes.
 - **Authority and evidence boundaries:** A peer message never carries user approval. An unanswered message, live wake, or assigned bead does not prove work is running. Follow-up clocks (`--follow-up`, `--news-within`) are specified in [references/message-format.md](references/message-format.md#follow-up-and-news-clocks).
 
 ## Ask the owner without stopping
 
 - Send questions to `user` (`--kind question`, one decision per message) with options, cost, recommendation, and `Default: <option>` (or `Default: none`). Do not hold a turn open waiting for an answer.
-- Decide two-way doors yourself and record them (`door: two-way`); ask one-way doors (`door: one-way`) and wait. **No default, ever**, for destructive, public, deploy, spending, or speaking-for-owner actions. See [decision vocabulary](references/message-format.md#decision-for-the-owner) and [Inbox](../../cmd/amq-board/README.md#inbox).
+- Decide two-way doors yourself and record them (`door: two-way`); ask one-way doors (`door: one-way`) and wait. **No default, ever**, for destructive, public, deploy, spending, or speaking-for-owner actions. See [decision vocabulary](references/message-format.md#decision-for-the-owner) and [Inbox](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#inbox).
 - When a `--follow-up` clock expires with no answer on the thread, take the default (a 24h `ruling` stands) and close with `--kind decision --labels closed`. If you hear the owner's answer outside AMQ, close the question (or relay it to the asking session).
 
 ## Safety and delivery boundaries
@@ -65,7 +65,7 @@ Use the first case that applies:
 | Message schema, kinds, clocks, decision records | [references/message-format.md](references/message-format.md) |
 | Multi-round review loop | [references/review-loop.md](references/review-loop.md) |
 | Cross-project, swarm, registered Mac, integrations | [cross-project.md](references/cross-project.md), [swarm-mode.md](references/swarm-mode.md), [registered-machine.md](references/registered-machine.md), [integrations.md](references/integrations.md) |
-| Companion binaries (`amq-acp`, `amq-remote`) | [cmd/amq-acp/README.md](../../cmd/amq-acp/README.md), [cmd/amq-remote/README.md](../../cmd/amq-remote/README.md) |
+| Companion binaries (`amq-acp`, `amq-remote`) | [cmd/amq-acp/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-acp/README.md), [cmd/amq-remote/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-remote/README.md) |
 
 ## Completion check
 

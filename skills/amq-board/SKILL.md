@@ -9,7 +9,7 @@ metadata:
 
 # AMQ board
 
-Full reference: [cmd/amq-board/README.md](../../cmd/amq-board/README.md) and `amq-board --help`.
+Full reference: [cmd/amq-board/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md) and `amq-board --help`.
 
 ## Read the board
 
@@ -32,7 +32,7 @@ amq-board --html --out board.html  # static page
 
 ## Retro
 
-- Sync before running `amq-board retro`; stale history is refused. See [Retro](../../cmd/amq-board/README.md#retro).
+- Sync before running `amq-board retro`; stale history is refused. See [Retro](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#retro).
 
 ## Completion check
 

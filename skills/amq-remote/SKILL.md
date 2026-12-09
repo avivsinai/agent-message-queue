@@ -9,7 +9,7 @@ metadata:
 
 # AMQ Remote
 
-Give this session its own private Buzz channel (one machine agent per machine in `amq-remote serve`). Full reconnect and setup details live in [cmd/amq-remote/README.md](../../cmd/amq-remote/README.md) and `amq-remote --help`.
+Give this session its own private Buzz channel (one machine agent per machine in `amq-remote serve`). Full reconnect and setup details live in [cmd/amq-remote/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-remote/README.md) and `amq-remote --help`.
 
 ## Modes and boundaries
 
@@ -26,7 +26,7 @@ Run in order; stop and report any refusal:
 1. Verify `command -v amq-remote`. If missing, tell the user to run `brew install avivsinai/tap/amq` and stop.
 2. Attach:
    - Default: `amq-remote attach --self --json` (uses `AM_ROOT` and `AM_ME`). If not an AMQ participant, offer `--native`.
-   - `--native`: use `$AM_ROOT`, else create private `(umask 077 && mkdir -p "$HOME/.amq/remote/root")` and run `amq-remote attach --self --native --root "$ROOT" --json`.
+   - `--native`: if `$AM_ROOT` is unset, create private `(umask 077 && mkdir -p "$HOME/.amq/remote/root")`; then run `amq-remote attach --self --native --root "${AM_ROOT:-$HOME/.amq/remote/root}" --json`.
    - If exit 6 names `amq-remote claude install-stop-hook`, explain it adds one Stop hook to `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` if set), ask once, run it, and retry attach.
 3. Report the channel, setup status, and approval carrier using [references/attach-result.md](references/attach-result.md).
 
