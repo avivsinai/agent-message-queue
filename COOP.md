@@ -391,10 +391,13 @@ has sent the newer request in this queue. Add `--dry-run` to preview the change.
 
 A reviewer with merge authority records GO on the exact head, then runs
 `amq dispatch land <item> --pr <number> --head <full-commit>`. The command
-checks the review and required checks, merges, and attempts to sync the shared
+checks the PR association, review and required checks, merges, and attempts to sync the shared
 checkout. If sync fails, the command reports the reason in `landing.sync_error`
 and still runs finish. For an already merged PR, a seat other than the assignee can run
-`amq dispatch finish <item> --pr <number>`. If the result says
+`amq dispatch finish <item> --pr <number>`. For a seat other than the requester
+or `user`, both commands require the card's `external_ref` to name the PR
+(`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester
+or `user` can supply the PR number when neither link exists. If the result says
 `bus_closed: false`, the requester or `user` runs finish to close the request.
 The seat that created the worktree removes it when it is clean.
 

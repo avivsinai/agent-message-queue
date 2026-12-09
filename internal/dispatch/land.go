@@ -33,15 +33,11 @@ func (o *operation) land() error {
 
 	o.Result.Opener = assignment.Opener.ID
 	o.Result.Assignee = assignment.Owner.Handle
-	external := ""
-	if o.card != nil {
-		external = o.card.ExternalRef
-	}
 	var reviewed source.DispatchPR
 	verify := func() error {
 		steps.Evidence = false
 		o.Result.FailedLeg = "evidence"
-		pr, err := o.PullRequest(o.Item, external, o.PR)
+		pr, err := o.assignmentPR(assignment.Requester.Handle)
 		if err != nil {
 			return err
 		}
@@ -83,7 +79,7 @@ func (o *operation) land() error {
 	}
 	steps.Merged = true
 	o.Result.FailedLeg = "verify_merge"
-	pr, err := o.PullRequest(o.Item, external, o.PR)
+	pr, err := o.assignmentPR(assignment.Requester.Handle)
 	if err != nil {
 		return err
 	}

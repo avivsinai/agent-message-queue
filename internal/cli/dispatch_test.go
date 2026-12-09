@@ -113,17 +113,20 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "seat", "reviewer")
 	const oid = "1111111111111111111111111111111111111111"
 	status := "in_progress"
+	external, body := "", ""
 	closes := 0
 	run := func(argv []string) ([]byte, error) {
 		switch {
 		case argv[0] == "git":
 			return []byte("https://github.com/example/project.git"), nil
+		case argv[0] == "gh" && slices.Contains(argv, "list"):
+			return []byte(`[]`), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"` + oid + `"}}`), nil
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q}}`, body, oid)), nil
 		case slices.Contains(argv, "where"):
 			return []byte(`{}`), nil
 		case slices.Contains(argv, "list"):
-			return []byte(`[{"id":"work-123","status":"` + status + `","assignee":"seat","external_ref":"gh-7"}]`), nil
+			return []byte(`[{"id":"work-123","status":"` + status + `","assignee":"seat","external_ref":"` + external + `"}]`), nil
 		case argv[1] == "close":
 			// A tracker enforces its own actor/assignee check on third-party finishes.
 			if !slices.Contains(argv, "--force") {
@@ -140,9 +143,21 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		}
 	}
 	a := dispatchResult(t, root, run, "assign", "work-123", "--body", "Build", "--me", "lead", "--to", "seat", "--tracker", "beads")
-	finish := func(actor string) dispatch.Result {
-		return dispatchResult(t, root, run, "finish", "work-123", "--me", actor, "--tracker", "beads")
+	finishArgs := func(actor string) []string {
+		return []string{"finish", "work-123", "--pr", "7", "--me", actor, "--tracker", "beads"}
 	}
+	finish := func(actor string) dispatch.Result {
+		return dispatchResult(t, root, run, finishArgs(actor)...)
+	}
+	// A third-party finish accepted an unrelated merged PR and closed the tracker card.
+	out, _, refusal := captureEnvOutput(t, func() error {
+		return dispatchWithTools(append(finishArgs("reviewer"), "--root", root, "--json"), run, syncSharedPR)
+	})
+	var denied dispatch.Result
+	if GetExitCode(refusal) != ExitActionRequired || json.Unmarshal([]byte(out), &denied) != nil || denied.BusCommitted || closes != 0 {
+		t.Fatalf("unlinked finish = %s, %v; tracker closes = %d", out, refusal, closes)
+	}
+	body = "Bead: work-123"
 	// A failed tracker write leaves the bus leg committed. Retrying must
 	// reuse the first completion notice and finish only the outstanding leg.
 	failedRun := func(argv []string) ([]byte, error) {
@@ -152,12 +167,13 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		return run(argv)
 	}
 	out, _, firstErr := captureEnvOutput(t, func() error {
-		return dispatchWithTools([]string{"finish", "work-123", "--me", "reviewer", "--tracker", "beads", "--root", root, "--json"}, failedRun, syncSharedPR)
+		return dispatchWithTools(append(finishArgs("reviewer"), "--root", root, "--json"), failedRun, syncSharedPR)
 	})
 	var first dispatch.Result
 	if firstErr == nil || json.Unmarshal([]byte(out), &first) != nil || !first.BusCommitted || first.Notice == "" || first.FailedLeg != "tracker" {
 		t.Fatalf("first finish = %s, %v", out, firstErr)
 	}
+	body, external = "", "gh-7"
 	reviewer, retry := finish("reviewer"), finish("reviewer")
 	if reviewer.BusClosed || reviewer.Notice != first.Notice || retry.Notice != reviewer.Notice || reviewer.FailedLeg != "" {
 		t.Fatalf("reviewer %+v, retry %+v", reviewer, retry)
@@ -169,6 +185,7 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	if !slices.Equal(n.Header.Refs, []string{a.Opener}) || !slices.Contains(n.Header.Labels, "done") || !strings.Contains(n.Body, "example/project#7") || !strings.Contains(n.Body, oid) {
 		t.Fatalf("completion notice = %+v", n)
 	}
+	external = ""
 	owner := finish("lead")
 	again := finish("lead")
 	if !owner.BusClosed || !again.BusClosed || owner.Settlement == "" || again.Settlement != "" || closes != 1 {
