@@ -107,8 +107,9 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	if err := store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
+	var historyOpens atomic.Int32
 	cache := &serveSnapshot{store: &facts, now: time.Now, generation: initial.Generation, state: initial,
-		history: func() (edge.HistoryViewPersistence, error) { return store, nil }}
+		history: func() (edge.HistoryViewPersistence, error) { historyOpens.Add(1); return store, nil }}
 	live := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	live.ReadRequests()
@@ -183,5 +184,8 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	missing, unavailable, _ := readView()
 	if missing != nil || unavailable {
 		t.Fatalf("missing document did not become a distinct empty reading state: %+v, unavailable=%t", missing, unavailable)
+	}
+	if got := historyOpens.Load(); got != 1 {
+		t.Fatalf("history store opened %d times across HTTP reads, want one", got)
 	}
 }
