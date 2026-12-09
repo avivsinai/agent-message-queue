@@ -46,7 +46,9 @@ silently refreshed.
 
 `retro` refuses old input and exits 1; `check` exits 6 on floor problems.
 A `source_failed` problem means the applicable source's `read_failed` fact
-is true for this pass; the source's name is the incident identity.
+is true for this pass; the source's name is the incident identity. The
+notifier retains prior delivery records through a failed source read, so
+recovery does not resend notices for ongoing incidents.
 
 ## Selectors
 

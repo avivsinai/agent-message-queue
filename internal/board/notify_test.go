@@ -731,4 +731,19 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	if !strings.Contains(r.calls[1].body, "s1/builder holds open todo") {
 		t.Fatalf("lead escalation body = %q", r.calls[1].body)
 	}
+
+	// yviz: a failed AMQ read hid the silent seat for one pass and the
+	// next successful pass delivered its original nudge a second time.
+	model.Stations = nil
+	model.Sources = []SourceView{{Name: "amq", ReadFailed: true}}
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSourceFailed || len(r.calls) != 3 {
+		t.Fatalf("source failure pass: %+v, calls=%+v", report.Problems, r.calls)
+	}
+	model.Stations = []Station{st}
+	model.Sources = nil
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
+		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
 }
